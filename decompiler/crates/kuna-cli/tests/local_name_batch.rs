@@ -24,7 +24,10 @@ fn decompile_fixture(
     directives: &[&str],
 ) -> (String, Vec<String>) {
     let binary = common::fixture(fixture);
-    let mut args = vec!["decompile", &binary, function, "--mode", "reliable", "--option", "returndup", "on"];
+    // forstep mid keeps the loops' calls reading the locals by name, as the expected lines spell them
+    let mut args = vec![
+        "decompile", &binary, function, "--mode", "reliable", "--option", "returndup", "on", "--option", "forstep", "mid",
+    ];
     for directive in directives {
         args.extend(["--assert", directive]);
     }
@@ -255,7 +258,7 @@ fn mixed_width_register_locals_keep_both_assertions() {
     let flag = "name v1 flag";
     for order in [[text, flag], [flag, text]] {
         let directives: Vec<&str> = prototypes.iter().copied().chain(order).collect();
-        let code = applies("pick_flag", &directives, &["char *text; // rax", "uint4 flag; // eax"]);
+        let code = applies("pick_flag", &directives, &["char *text; // rdi", "uint4 flag; // eax"]);
         assert!(code.contains("if (text)"), "{code}");
         assert!(code.contains("flag = probe(text) != 0;"), "{code}");
         assert!(!code.contains("_0_4_"), "{code}");

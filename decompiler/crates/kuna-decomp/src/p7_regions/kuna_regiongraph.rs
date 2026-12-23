@@ -40,6 +40,7 @@
 //! ported, so [`KunaRegionNode::region`] is an opaque [`RegionPayloadId`]
 //! placeholder; the graph substrate never dereferences it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
@@ -258,12 +259,13 @@ impl KunaNodePool {
 pub type KunaNodeSet = BTreeSet<KunaNodeKey>;
 
 /// Adjacency record for one node (C++ `KunaRegionGraph::Adjacency`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Adjacency {
+    key: KunaNodeKey,
     /// In-neighbors in edge insertion order (C++ `preds`).
-    preds: Vec<KunaNodeId>,
+    preds: smallvec::SmallVec<[KunaNodeId; 2]>,
     /// Out-neighbors in edge insertion order (C++ `succs`).
-    succs: Vec<KunaNodeId>,
+    succs: smallvec::SmallVec<[KunaNodeId; 2]>,
 }
 
 /// (kuna) A mutable directed graph over [`KunaNodeId`] handles
@@ -272,39 +274,31 @@ struct Adjacency {
 /// `networkx.DiGraph` analog: nodes carry insertion-ordered predecessor and
 /// successor lists (mirroring networkx adjacency-dict insertion order), edges
 /// are deduplicated on insert, self-loops are supported, and whole-graph node
-/// iteration is in `KunaNodeOrder` (the `BTreeMap` over [`KunaNodeKey`]).  The
+/// iteration is in `KunaNodeOrder` (the `BTreeSet` over [`KunaNodeKey`]).  The
 /// `Clone` impl performs a full structural copy (the node handles themselves
 /// are shared via the pool, never owned by the graph).
 ///
-/// The graph stores [`KunaNodeKey`]s as the map key so iteration is in
-/// `KunaNodeOrder` without consulting the pool; the key carries the `(addr,
-/// ident)` and id together.
+/// Neighbor queries use the arena id directly. Only `order` drives traversal.
 #[derive(Debug, Clone, Default)]
 pub struct KunaRegionGraph {
-    /// All nodes with their adjacency (C++ `NodeMap nodes`).
-    nodes: BTreeMap<KunaNodeKey, Adjacency>,
-    /// id -> key, so pointer-keyed lookups (`find(n)`) need not hit the pool.
-    keyof: BTreeMap<KunaNodeId, KunaNodeKey>,
+    order: KunaNodeSet,
+    nodes: FxHashMap<KunaNodeId, Adjacency>,
 }
 
 impl KunaRegionGraph {
     /// An empty graph.
     pub fn new() -> KunaRegionGraph {
-        KunaRegionGraph { nodes: BTreeMap::new(), keyof: BTreeMap::new() }
+        Self::default()
     }
 
     /// Is the node in the graph? (C++ `containsNode`).
     pub fn contains_node(&self, n: KunaNodeId) -> bool {
-        self.keyof.contains_key(&n)
+        self.nodes.contains_key(&n)
     }
 
-    /// Add a node, with its ordered key (C++ `addNode`, idempotent).
-    ///
-    /// The key must mirror `KunaNodeOrder` for `n` (use [`KunaNodePool::key`]).
+    /// Add a node by its stable pool key (C++ `addNode`, idempotent).
     pub fn add_node_keyed(&mut self, key: KunaNodeKey) {
-        // Default-construct adjacency if absent (C++ `nodes[n];`).
-        self.nodes.entry(key).or_default();
-        self.keyof.insert(key.id, key);
+        self.adjacency(key);
     }
 
     /// Add a node by id, consulting the pool for its key (convenience).
@@ -312,125 +306,81 @@ impl KunaRegionGraph {
         self.add_node_keyed(pool.key(n));
     }
 
-    /// Look up a node's stored key.
-    fn key_of(&self, n: KunaNodeId) -> Option<KunaNodeKey> {
-        self.keyof.get(&n).copied()
-    }
-
     /// Remove node and all incident edges (C++ `removeNode`).
     pub fn remove_node(&mut self, n: KunaNodeId) {
-        let key = match self.key_of(n) {
-            Some(k) => k,
-            None => return,
-        };
-        // Strip this node out of every neighbor's adjacency (handles
-        // self-loops: the self entry lives in our own lists, erased wholesale).
-        let preds = self.nodes[&key].preds.clone();
-        for p in preds {
-            if p == n {
-                continue;
-            }
-            let pk = self.keyof[&p];
-            let ps = &mut self.nodes.get_mut(&pk).unwrap().succs;
-            if let Some(pos) = ps.iter().position(|&x| x == n) {
-                ps.remove(pos);
+        let Some(adj) = self.nodes.remove(&n) else { return };
+        self.order.remove(&adj.key);
+        // A self-edge disappeared with the adjacency record.
+        for p in adj.preds {
+            if p != n {
+                self.nodes.get_mut(&p).unwrap().succs.retain(|s| *s != n);
             }
         }
-        let succs = self.nodes[&key].succs.clone();
-        for s in succs {
-            if s == n {
-                continue;
-            }
-            let sk = self.keyof[&s];
-            let sp = &mut self.nodes.get_mut(&sk).unwrap().preds;
-            if let Some(pos) = sp.iter().position(|&x| x == n) {
-                sp.remove(pos);
+        for s in adj.succs {
+            if s != n {
+                self.nodes.get_mut(&s).unwrap().preds.retain(|p| *p != n);
             }
         }
-        self.nodes.remove(&key);
-        self.keyof.remove(&n);
     }
 
     /// Does edge a->b exist? (C++ `hasEdge`).
     pub fn has_edge(&self, a: KunaNodeId, b: KunaNodeId) -> bool {
-        let key = match self.key_of(a) {
-            Some(k) => k,
-            None => return false,
-        };
-        self.nodes[&key].succs.contains(&b)
+        self.nodes.get(&a).is_some_and(|adj| adj.succs.contains(&b))
     }
 
     /// Add edge (idempotent, auto-adds endpoints) (C++ `addEdge`).
-    ///
-    /// Endpoints are keyed via the pool, exactly as C++ `nodes[a]`/`nodes[b]`
-    /// default-construct adjacency on first reference.
     pub fn add_edge(&mut self, pool: &KunaNodePool, a: KunaNodeId, b: KunaNodeId) {
-        let succs = &mut self.adjacency(pool, a).succs;
+        let succs = &mut self.adjacency(pool.key(a)).succs;
         if succs.contains(&b) {
             return;
         }
         succs.push(b);
-        self.adjacency(pool, b).preds.push(a);
+        self.adjacency(pool.key(b)).preds.push(a);
     }
 
-    /// The adjacency of `n`, added under its pool key when absent.
-    fn adjacency(&mut self, pool: &KunaNodePool, n: KunaNodeId) -> &mut Adjacency {
-        let key = pool.key(n);
-        match self.nodes.entry(key) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => {
-                self.keyof.insert(n, key);
-                e.insert(Adjacency::default())
-            }
-        }
+    fn adjacency(&mut self, key: KunaNodeKey) -> &mut Adjacency {
+        self.nodes.entry(key.id).or_insert_with(|| {
+            self.order.insert(key);
+            Adjacency { key, preds: Default::default(), succs: Default::default() }
+        })
     }
 
     /// Remove edge if present (C++ `removeEdge`).
     pub fn remove_edge(&mut self, a: KunaNodeId, b: KunaNodeId) {
-        if let Some(ak) = self.key_of(a) {
-            let succs = &mut self.nodes.get_mut(&ak).unwrap().succs;
-            if let Some(pos) = succs.iter().position(|&x| x == b) {
-                succs.remove(pos);
-            }
+        if let Some(adj) = self.nodes.get_mut(&a) {
+            adj.succs.retain(|s| *s != b);
         }
-        if let Some(bk) = self.key_of(b) {
-            let preds = &mut self.nodes.get_mut(&bk).unwrap().preds;
-            if let Some(pos) = preds.iter().position(|&x| x == a) {
-                preds.remove(pos);
-            }
+        if let Some(adj) = self.nodes.get_mut(&b) {
+            adj.preds.retain(|p| *p != a);
         }
     }
 
     /// In-degree (C++ `sizeIn`).
     pub fn size_in(&self, n: KunaNodeId) -> KunaResult<int4> {
-        let key = self
-            .key_of(n)
+        let adj = self.nodes.get(&n)
             .ok_or_else(|| KunaError::lowlevel("kuna regiongraph: sizeIn of node not in graph"))?;
-        Ok(self.nodes[&key].preds.len() as int4)
+        Ok(adj.preds.len() as int4)
     }
 
     /// Out-degree (C++ `sizeOut`).
     pub fn size_out(&self, n: KunaNodeId) -> KunaResult<int4> {
-        let key = self
-            .key_of(n)
+        let adj = self.nodes.get(&n)
             .ok_or_else(|| KunaError::lowlevel("kuna regiongraph: sizeOut of node not in graph"))?;
-        Ok(self.nodes[&key].succs.len() as int4)
+        Ok(adj.succs.len() as int4)
     }
 
     /// In-neighbors in insertion order (C++ `getPreds`).
     pub fn get_preds(&self, n: KunaNodeId) -> KunaResult<&[KunaNodeId]> {
-        let key = self
-            .key_of(n)
+        let adj = self.nodes.get(&n)
             .ok_or_else(|| KunaError::lowlevel("kuna regiongraph: getPreds of node not in graph"))?;
-        Ok(&self.nodes[&key].preds)
+        Ok(&adj.preds)
     }
 
     /// Out-neighbors in insertion order (C++ `getSuccs`).
     pub fn get_succs(&self, n: KunaNodeId) -> KunaResult<&[KunaNodeId]> {
-        let key = self
-            .key_of(n)
+        let adj = self.nodes.get(&n)
             .ok_or_else(|| KunaError::lowlevel("kuna regiongraph: getSuccs of node not in graph"))?;
-        Ok(&self.nodes[&key].succs)
+        Ok(&adj.succs)
     }
 
     /// Out-neighbors in `KunaNodeOrder` (C++ `getSortedSuccs`).
@@ -471,7 +421,7 @@ impl KunaRegionGraph {
 
     /// Snapshot all edges (node-major deterministic order) (C++ `allEdges`).
     pub fn all_edges(&self, res: &mut Vec<(KunaNodeId, KunaNodeId)>) {
-        for (key, adj) in self.nodes.iter() {
+        for (key, adj) in self.iter_adj() {
             for &s in adj.succs.iter() {
                 res.push((key.id, s));
             }
@@ -480,7 +430,7 @@ impl KunaRegionGraph {
 
     /// Snapshot all nodes in `KunaNodeOrder` (C++ `getNodes`).
     pub fn get_nodes(&self, res: &mut Vec<KunaNodeId>) {
-        for key in self.nodes.keys() {
+        for key in self.order.iter() {
             res.push(key.id);
         }
     }
@@ -497,9 +447,7 @@ impl KunaRegionGraph {
             if !self.contains_node(key.id) {
                 continue;
             }
-            // get_succs cannot fail: contains_node was just checked.
-            let succs: Vec<KunaNodeId> = self.nodes[key].succs.clone();
-            for s in succs {
+            for &s in &self.nodes[&key.id].succs {
                 if keep.contains(&pool.key(s)) {
                     res.add_edge(pool, key.id, s);
                 }
@@ -509,30 +457,25 @@ impl KunaRegionGraph {
 
     /// Build edge-reversed copy, same node set (C++ `buildReversed`).
     pub fn build_reversed(&self, pool: &KunaNodePool, res: &mut KunaRegionGraph) {
-        for key in self.nodes.keys() {
+        for key in self.order.iter() {
             res.add_node_keyed(*key);
         }
-        // Collect first to avoid borrowing self while mutating res via the pool.
-        let mut edges: Vec<(KunaNodeId, KunaNodeId)> = Vec::new();
-        for (key, adj) in self.nodes.iter() {
-            for &s in adj.succs.iter() {
-                edges.push((s, key.id));
+        for (key, adj) in self.iter_adj() {
+            for &s in &adj.succs {
+                res.add_edge(pool, s, key.id);
             }
-        }
-        for (a, b) in edges {
-            res.add_edge(pool, a, b);
         }
     }
 
     /// Begin deterministic node iteration (C++ `beginNode`/`endNode`): the
     /// keys are in `KunaNodeOrder`.
     pub fn node_keys(&self) -> impl Iterator<Item = &KunaNodeKey> {
-        self.nodes.keys()
+        self.order.iter()
     }
 
     /// Iterate nodes with their adjacency in `KunaNodeOrder`.
     fn iter_adj(&self) -> impl Iterator<Item = (&KunaNodeKey, &Adjacency)> {
-        self.nodes.iter()
+        self.order.iter().map(|key| (key, &self.nodes[&key.id]))
     }
 
     /// Number of nodes (C++ `numNodes`).
@@ -552,7 +495,7 @@ impl KunaRegionGraph {
     /// Remove all nodes and edges (C++ `clear`).
     pub fn clear(&mut self) {
         self.nodes.clear();
-        self.keyof.clear();
+        self.order.clear();
     }
 }
 
@@ -651,34 +594,49 @@ pub fn kuna_dfs_postorder_deterministic(
 // Quasi-topological sort
 //
 
-/// BFS shortest path length between two nodes; -1 if unreachable
-/// (C++ `kunaShortestPathLength`).
-fn kuna_shortest_path_length(g: &KunaRegionGraph, a: KunaNodeId, b: KunaNodeId) -> KunaResult<int4> {
-    if a == b {
-        return Ok(0);
-    }
-    let mut dist: BTreeMap<KunaNodeId, int4> = BTreeMap::new(); // Membership/lookup only
-    let mut queue: Vec<KunaNodeId> = Vec::new();
-    dist.insert(a, 0);
-    queue.push(a);
-    let mut pos = 0;
-    while pos < queue.len() {
-        let cur = queue[pos];
-        pos += 1;
-        let d = dist[&cur];
-        let succs: Vec<KunaNodeId> = g.get_succs(cur)?.to_vec();
-        for s in succs {
-            if dist.contains_key(&s) {
-                continue;
+/// Pick the last minimum in address order. One breadth-first walk from
+/// each candidate supplies its distances to all the others.
+fn closest_entry(g: &KunaRegionGraph, entries: &[KunaNodeId]) -> KunaResult<KunaNodeId> {
+    let targets: FxHashSet<_> = entries.iter().copied().collect();
+    let mut seen = FxHashSet::default();
+    let mut queue = Vec::new();
+    let mut best = entries[0];
+    let mut minimum = int4::MAX;
+    for &entry in entries {
+        seen.clear();
+        queue.clear();
+        seen.insert(entry);
+        queue.push((entry, 0));
+        let mut total: int4 = 0;
+        let mut remaining = targets.len() - 1;
+        let mut pos = 0;
+        while remaining != 0 {
+            let Some(&(cur, distance)) = queue.get(pos) else {
+                return Err(KunaError::lowlevel(
+                    "kuna regiongraph: SCC members not mutually reachable",
+                ));
+            };
+            pos += 1;
+            for &next in g.get_succs(cur)? {
+                if !seen.insert(next) {
+                    continue;
+                }
+                if targets.contains(&next) {
+                    total += distance + 1;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                queue.push((next, distance + 1));
             }
-            if s == b {
-                return Ok(d + 1);
-            }
-            dist.insert(s, d + 1);
-            queue.push(s);
+        }
+        if total <= minimum {
+            minimum = total;
+            best = entry;
         }
     }
-    Ok(-1)
+    Ok(best)
 }
 
 /// Edge sort key: `src.addr + dst.addr` (port of `GraphUtils._sort_edge` /
@@ -712,7 +670,7 @@ fn kuna_edge_sum_cmp(
 /// form RegionIdentifier uses).
 ///
 /// Collapse non-trivial SCCs to placeholders, topologically sort the
-/// condensation, and expand each SCC recursively after picking its loop head
+/// condensation, and expand each SCC after picking its loop head
 /// (`_append_scc`), including the panic mode that aggressively strips back edges
 /// from huge dense SCCs.  Appends the ordered nodes to `res`.
 pub fn kuna_quasi_topo_sort(
@@ -728,363 +686,299 @@ pub fn kuna_quasi_topo_sort(
         res.push(g.node_keys().next().unwrap().id);
         return Ok(());
     }
-    let num_nodes = num_nodes as usize;
-
-    // --- Find non-trivial strongly connected components (iterative Tarjan) ---
-    // Node indices in deterministic (addr,ident) order.
-    let mut node_list: Vec<KunaNodeId> = Vec::new();
-    g.get_nodes(&mut node_list);
-    let mut node_index: BTreeMap<KunaNodeId, int4> = BTreeMap::new(); // Lookup only
-    for (i, &n) in node_list.iter().enumerate() {
-        node_index.insert(n, i as int4);
-    }
-
-    let mut tarjan_index: Vec<int4> = vec![-1; num_nodes];
-    let mut tarjan_low: Vec<int4> = vec![0; num_nodes];
-    let mut on_stack: Vec<bool> = vec![false; num_nodes];
-    let mut scc_of: Vec<int4> = vec![-1; num_nodes]; // SCC id per node (incl. trivial)
-    let mut scc_members: Vec<Vec<int4>> = Vec::new();
-    {
-        let mut counter: int4 = 0;
-        let mut scc_stack: Vec<int4> = Vec::new();
-        struct TFrame {
-            node: int4,
-            child: int4,
-        }
-        for root in 0..num_nodes as int4 {
-            if tarjan_index[root as usize] != -1 {
-                continue;
-            }
-            let mut stack: Vec<TFrame> = Vec::new();
-            stack.push(TFrame { node: root, child: 0 });
-            tarjan_index[root as usize] = counter;
-            tarjan_low[root as usize] = counter;
-            counter += 1;
-            scc_stack.push(root);
-            on_stack[root as usize] = true;
-            while !stack.is_empty() {
-                let fr_node = stack.last().unwrap().node;
-                let fr_child = stack.last().unwrap().child;
-                let succs: &[KunaNodeId] = g.get_succs(node_list[fr_node as usize])?;
-                if (fr_child as usize) < succs.len() {
-                    let w = node_index[&succs[fr_child as usize]];
-                    stack.last_mut().unwrap().child += 1;
-                    if tarjan_index[w as usize] == -1 {
-                        tarjan_index[w as usize] = counter;
-                        tarjan_low[w as usize] = counter;
-                        counter += 1;
-                        scc_stack.push(w);
-                        on_stack[w as usize] = true;
-                        stack.push(TFrame { node: w, child: 0 });
-                    } else if on_stack[w as usize]
-                        && tarjan_index[w as usize] < tarjan_low[fr_node as usize]
-                    {
-                        tarjan_low[fr_node as usize] = tarjan_index[w as usize];
-                    }
-                } else {
-                    let v = fr_node;
-                    stack.pop();
-                    if let Some(parent_frame) = stack.last() {
-                        let parent = parent_frame.node;
-                        if tarjan_low[v as usize] < tarjan_low[parent as usize] {
-                            tarjan_low[parent as usize] = tarjan_low[v as usize];
-                        }
-                    }
-                    if tarjan_low[v as usize] == tarjan_index[v as usize] {
-                        scc_members.push(Vec::new());
-                        let new_scc = (scc_members.len() - 1) as int4;
-                        loop {
-                            let w = scc_stack.pop().unwrap();
-                            on_stack[w as usize] = false;
-                            scc_members.last_mut().unwrap().push(w);
-                            scc_of[w as usize] = new_scc;
-                            if w == v {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _ = &scc_of; // mirrors C++ (computed; consulted only structurally above)
-
-    // Keep only SCCs with more than one node; sort by (size, min addr) like angr.
-    let mut big_sccs: Vec<int4> = Vec::new();
-    for (i, mem) in scc_members.iter().enumerate() {
-        if mem.len() > 1 {
-            big_sccs.push(i as int4);
-        }
-    }
-    let mut scc_min_addr: Vec<uintb> = vec![0; scc_members.len()];
-    let mut scc_min_ident: Vec<uint4> = vec![0; scc_members.len()];
-    for &bs in big_sccs.iter() {
-        let mem = &scc_members[bs as usize];
-        let mut mn = pool.get(node_list[mem[0] as usize]).get_addr();
-        let mut mi = pool.get(node_list[mem[0] as usize]).get_ident();
-        for &m in mem.iter().skip(1) {
-            let a = pool.get(node_list[m as usize]).get_addr();
-            let id = pool.get(node_list[m as usize]).get_ident();
-            if a < mn || (a == mn && id < mi) {
-                mn = a;
-                mi = id;
-            }
-        }
-        scc_min_addr[bs as usize] = mn;
-        scc_min_ident[bs as usize] = mi;
-    }
-    // Stable sort of big_sccs by (size, minaddr, minident) — insertion sort
-    // (small), transcribing the C++ exactly.
-    for i in 1..big_sccs.len() {
-        let key = big_sccs[i];
-        let mut j = i as int4 - 1;
-        while j >= 0 {
-            let other = big_sccs[j as usize];
-            let greater: bool = if scc_members[other as usize].len() != scc_members[key as usize].len() {
-                scc_members[other as usize].len() > scc_members[key as usize].len()
-            } else if scc_min_addr[other as usize] != scc_min_addr[key as usize] {
-                scc_min_addr[other as usize] > scc_min_addr[key as usize]
-            } else {
-                scc_min_ident[other as usize] > scc_min_ident[key as usize]
-            };
-            if !greater {
-                break;
-            }
-            big_sccs[(j + 1) as usize] = other;
-            j -= 1;
-        }
-        big_sccs[(j + 1) as usize] = key;
-    }
-    // comp_index: node index -> position in big_sccs (or -1).
-    let mut comp_index: Vec<int4> = vec![-1; num_nodes];
-    for (i, &bs) in big_sccs.iter().enumerate() {
-        let mem = &scc_members[bs as usize];
-        for &m in mem.iter() {
-            comp_index[m as usize] = i as int4;
-        }
-    }
-
-    // --- Build the collapsed (condensation-like) graph over integer ids ---
-    // Real node i keeps id i; placeholder for big_sccs[k] gets id num_nodes+k;
-    // the virtual multi-head root gets id num_nodes+num_place.
-    let num_place = big_sccs.len();
-    let total_ids = num_nodes + num_place + 1;
-    let root_id = (num_nodes + num_place) as int4;
-    let mut id_present: Vec<bool> = vec![false; total_ids];
-    let mut id_succs: Vec<Vec<int4>> = vec![Vec::new(); total_ids];
-    let mut id_in_degree: Vec<int4> = vec![0; total_ids];
-    let mut id_succ_set: Vec<BTreeSet<int4>> = vec![BTreeSet::new(); total_ids]; // Dedup helper
-
-    let mut edges: Vec<(KunaNodeId, KunaNodeId)> = Vec::new();
-    g.all_edges(&mut edges);
-    edges.sort_by(|&a, &b| kuna_edge_sum_cmp(pool, a, b));
-    for (efirst, esecond) in edges {
-        let src_idx = node_index[&efirst];
-        let dst_idx = node_index[&esecond];
-        let src = if comp_index[src_idx as usize] >= 0 {
-            (num_nodes as int4) + comp_index[src_idx as usize]
-        } else {
-            src_idx
-        };
-        let dst = if comp_index[dst_idx as usize] >= 0 {
-            (num_nodes as int4) + comp_index[dst_idx as usize]
-        } else {
-            dst_idx
-        };
-        if src == dst {
-            // Same placeholder, or a real self-loop.
-            id_present[src as usize] = true;
-            continue;
-        }
-        id_present[src as usize] = true;
-        id_present[dst as usize] = true;
-        if !id_succ_set[src as usize].contains(&dst) {
-            id_succ_set[src as usize].insert(dst);
-            id_succs[src as usize].push(dst);
-            id_in_degree[dst as usize] += 1;
-        }
-    }
-    // Add loners: nodes with no in or out edges at all.
-    for i in 0..num_nodes {
-        if g.size_out(node_list[i])? == 0 && g.size_in(node_list[i])? == 0 {
-            id_present[i] = true;
-        }
-    }
-
-    // Sort key for ids in the collapsed graph: root first, then
-    // (addr, isPlaceholder, ident).  (angr compares node.addr only;
-    // placeholders carry the SCC's min addr.)  Returns true if a < b.
-    let id_less = |a: int4, b: int4| -> bool {
-        if a == root_id || b == root_id {
-            return a == root_id && b != root_id;
-        }
-        let addr_a = if a >= num_nodes as int4 {
-            scc_min_addr[big_sccs[(a - num_nodes as int4) as usize] as usize]
-        } else {
-            pool.get(node_list[a as usize]).get_addr()
-        };
-        let addr_b = if b >= num_nodes as int4 {
-            scc_min_addr[big_sccs[(b - num_nodes as int4) as usize] as usize]
-        } else {
-            pool.get(node_list[b as usize]).get_addr()
-        };
-        if addr_a != addr_b {
-            return addr_a < addr_b;
-        }
-        let place_a = a >= num_nodes as int4;
-        let place_b = b >= num_nodes as int4;
-        if place_a != place_b {
-            return place_b; // Real node before placeholder on addr tie
-        }
-        if place_a {
-            return scc_min_ident[big_sccs[(a - num_nodes as int4) as usize] as usize]
-                < scc_min_ident[big_sccs[(b - num_nodes as int4) as usize] as usize];
-        }
-        pool.get(node_list[a as usize]).get_ident() < pool.get(node_list[b as usize]).get_ident()
-    };
-
-    // Heads of the collapsed graph.
-    let mut heads: Vec<int4> = Vec::new();
-    for i in 0..(total_ids - 1) {
-        if id_present[i] && id_in_degree[i] == 0 {
-            heads.push(i as int4);
-        }
-    }
-    let head: int4;
-    if heads.len() > 1 {
-        head = root_id;
-        id_present[root_id as usize] = true;
-        for &h in heads.iter() {
-            id_succs[root_id as usize].push(h);
-        }
-    } else if heads.len() == 1 {
-        head = heads[0];
-    } else {
-        return Err(KunaError::lowlevel("kuna regiongraph: collapsed graph has no head"));
-    }
-
-    // Deterministic DFS postorder over the collapsed integer graph.
-    let mut postorder: Vec<int4> = Vec::new();
-    {
-        let mut visited: Vec<bool> = vec![false; total_ids];
-        let mut stack: Vec<(int4, bool)> = Vec::new();
-        stack.push((head, true));
-        while let Some(entry) = stack.pop() {
-            if entry.1 && !visited[entry.0 as usize] {
-                visited[entry.0 as usize] = true;
-                stack.push((entry.0, false));
-                let mut succs: Vec<int4> = id_succs[entry.0 as usize].clone();
-                // Sort ascending by id_less (insertion sort, degrees are small).
-                for i in 1..succs.len() {
-                    let key = succs[i];
-                    let mut j = i as int4 - 1;
-                    while j >= 0 && id_less(key, succs[j as usize]) {
-                        succs[(j + 1) as usize] = succs[j as usize];
-                        j -= 1;
-                    }
-                    succs[(j + 1) as usize] = key;
-                }
-                for &s in succs.iter() {
-                    if !visited[s as usize] {
-                        stack.push((s, true));
-                    }
-                }
-            } else if !entry.1 {
-                postorder.push(entry.0);
-            }
-        }
-    }
-
-    // Walk in REVERSE postorder, expanding placeholders recursively.
-    for i in (0..postorder.len()).rev() {
-        let id = postorder[i];
-        if id == root_id {
-            continue;
-        }
-        if id >= num_nodes as int4 {
-            let mem = &scc_members[big_sccs[(id - num_nodes as int4) as usize] as usize];
-            let mut scc: KunaNodeSet = KunaNodeSet::new();
-            for &m in mem.iter() {
-                scc.insert(pool.key(node_list[m as usize]));
-            }
-            kuna_append_scc(pool, g, res, &scc)?;
-        } else {
-            res.push(node_list[id as usize]);
-        }
-    }
-    Ok(())
+    expand_order(pool, Cow::Borrowed(g), res)
 }
 
-/// Expand one SCC into the ordered list (port of `GraphUtils._append_scc`).
+/// Only earlier components need their parent's graph to stay live for
+/// siblings. After the last SCC, any remaining nodes can be emitted on
+/// the way out without retaining the graph or the condensation tables.
+fn expand_order(
+    pool: &KunaNodePool,
+    mut graph: Cow<'_, KunaRegionGraph>,
+    res: &mut Vec<KunaNodeId>,
+) -> KunaResult<()> {
+    let mut suffix = Vec::new();
+    'level: loop {
+        let nodes: Vec<_> = graph.node_keys().map(|key| key.id).collect();
+        let (postorder, members) = condensation_order(pool, &graph, &nodes)?;
+        let mut remaining = members.len();
+        if remaining == 0 {
+            res.extend(postorder.into_iter().rev().map(|i| nodes[i]));
+            res.extend(suffix.into_iter().rev());
+            return Ok(());
+        }
+        for (pos, &id) in postorder.iter().enumerate().rev() {
+            if id < nodes.len() {
+                res.push(nodes[id]);
+                continue;
+            }
+
+            let component = &members[id - nodes.len()];
+            remaining -= 1;
+            if remaining != 0 {
+                let inner = kuna_append_scc(pool, &graph, res, &nodes, component)?;
+                expand_order(pool, Cow::Owned(inner), res)?;
+                continue;
+            }
+
+            suffix.extend(postorder[..pos].iter().map(|&i| nodes[i]));
+            match &mut graph {
+                Cow::Owned(g) if members.len() == 1 && component.len() > nodes.len() / 2 => {
+                    // All real nodes in this condensation are outside its sole SCC.
+                    // Removing them preserves the order of the surviving edges.
+                    let fringe: FxHashSet<_> = postorder
+                        .iter()
+                        .filter(|&&i| i < nodes.len())
+                        .map(|&i| nodes[i])
+                        .collect();
+                    let head = scc_entry(pool, g, res, |n| !fringe.contains(&n))?;
+                    for n in fringe {
+                        g.remove_node(n);
+                    }
+                    let head = head.unwrap_or_else(|| g.order.first().unwrap().id);
+                    open_component(pool, g, head)?;
+                }
+                _ => graph = Cow::Owned(kuna_append_scc(pool, &graph, res, &nodes, component)?),
+            }
+            continue 'level;
+        }
+        unreachable!("the final component continues with its subgraph");
+    }
+}
+
+type Successors = smallvec::SmallVec<[usize; 2]>;
+
+/// Iterative Tarjan in node order. Singletons keep their node id in the DAG.
+fn nontrivial_sccs(succs: &[Successors]) -> Vec<Vec<usize>> {
+    let mut index = vec![usize::MAX; succs.len()];
+    let mut low = vec![0; succs.len()];
+    let mut on_stack = vec![false; succs.len()];
+    let mut active = Vec::new();
+    let mut frames = Vec::new();
+    let mut components = Vec::new();
+    let mut counter = 0;
+
+    for root in 0..succs.len() {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        frames.push((root, 0));
+        while let Some((v, next)) = frames.last_mut() {
+            let v = *v;
+            if *next == 0 {
+                index[v] = counter;
+                low[v] = counter;
+                counter += 1;
+                active.push(v);
+                on_stack[v] = true;
+            }
+            if let Some(&w) = succs[v].get(*next) {
+                *next += 1;
+                if index[w] == usize::MAX {
+                    frames.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            frames.pop();
+            if let Some(&(parent, _)) = frames.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                on_stack[v] = false;
+                if active.last() == Some(&v) {
+                    active.pop();
+                    continue;
+                }
+                let mut members = Vec::new();
+                loop {
+                    let w = active.pop().unwrap();
+                    members.push(w);
+                    if w == v {
+                        break;
+                    }
+                    on_stack[w] = false;
+                }
+                components.push(members);
+            }
+        }
+    }
+    components
+}
+
+/// Real nodes use their dense node index. Placeholders follow them and
+/// sort after real nodes at the same address.
+fn condensation_order(
+    pool: &KunaNodePool,
+    g: &KunaRegionGraph,
+    nodes: &[KunaNodeId],
+) -> KunaResult<(Vec<usize>, Vec<Vec<usize>>)> {
+    let n = nodes.len();
+    let index: FxHashMap<_, _> = nodes.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut succs: Vec<Successors> = g
+        .iter_adj()
+        .map(|(_, adj)| adj.succs.iter().map(|id| index[id]).collect())
+        .collect();
+    // A graph whose edges only lead forward in node order has no nontrivial SCC.
+    let forward = succs.iter().enumerate().all(|(src, outgoing)| outgoing.iter().all(|&dst| src <= dst));
+    let mut members = if forward {
+        Vec::new()
+    } else {
+        nontrivial_sccs(&succs)
+    };
+    let mut keys: Vec<_> = nodes
+        .iter()
+        .map(|&id| {
+            let node = pool.get(id);
+            (node.get_addr(), false, node.get_ident())
+        })
+        .collect();
+    let tied = keys.windows(2).any(|w| w[0] == w[1]);
+    if tied {
+        // Preserve GraphUtils placeholder order for otherwise equal heads.
+        members.sort_by_cached_key(|scc| (scc.len(), scc.iter().map(|&i| keys[i]).min().unwrap()));
+    }
+    let mut component: Vec<_> = (0..n).collect();
+    for scc in &members {
+        let id = keys.len();
+        for &i in scc {
+            component[i] = id;
+        }
+        let (addr, _, ident) = scc.iter().map(|&i| keys[i]).min().unwrap();
+        keys.push((addr, true, ident));
+        succs.push(Successors::new());
+    }
+
+    let mut has_input = vec![false; keys.len()];
+    if tied {
+        // Identifiers are unique in the decompiler. For synthetic graphs with
+        // equal keys, stable DFS sorting preserves the first edge in sum order.
+        let mut edges = Vec::new();
+        g.all_edges(&mut edges);
+        edges.sort_by(|&a, &b| kuna_edge_sum_cmp(pool, a, b));
+        succs.iter_mut().for_each(Successors::clear);
+        let mut seen = FxHashSet::default();
+        for (src, dst) in edges {
+            let (a, b) = (component[index[&src]], component[index[&dst]]);
+            if a != b && seen.insert((a, b)) {
+                succs[a].push(b);
+                has_input[b] = true;
+            }
+        }
+    } else if members.is_empty() {
+        // Self-edges do not contribute to the head set. DFS skips
+        // them because it marks each node visited before its children.
+        for (src, outgoing) in succs.iter().enumerate() {
+            for &dst in outgoing {
+                if src != dst {
+                    has_input[dst] = true;
+                }
+            }
+        }
+    } else {
+        // Unique DFS keys make the preliminary global edge sort redundant.
+        for i in 0..n {
+            let a = component[i];
+            succs[i].retain(|dst| {
+                *dst = component[*dst];
+                if a == *dst {
+                    return false;
+                }
+                has_input[*dst] = true;
+                true
+            });
+            if a != i {
+                let outgoing = std::mem::take(&mut succs[i]);
+                succs[a].extend(outgoing);
+            }
+        }
+    }
+
+    // Push all heads as children of an implicit virtual root, largest visited first.
+    let mut stack: Vec<_> = (0..keys.len())
+        .filter(|&i| (i >= n || component[i] == i) && !has_input[i])
+        .map(|i| (i, true))
+        .collect();
+    if stack.is_empty() {
+        return Err(KunaError::lowlevel("kuna regiongraph: collapsed graph has no head"));
+    }
+    stack.sort_by_key(|&(i, _)| keys[i]);
+    let mut visited = vec![false; keys.len()];
+    let mut postorder = Vec::with_capacity(n);
+    while let Some((v, enter)) = stack.pop() {
+        if !enter {
+            postorder.push(v);
+        } else if !visited[v] {
+            visited[v] = true;
+            stack.push((v, false));
+            let children = &mut succs[v];
+            children.sort_by_key(|&i| keys[i]);
+            children.dedup();
+            for &child in children.iter() {
+                if !visited[child] {
+                    stack.push((child, true));
+                }
+            }
+        }
+    }
+    Ok((postorder, members))
+}
+
+/// Prepare one SCC for expansion into the ordered list (port of `GraphUtils._append_scc`).
 ///
 /// `loop_head_candidates` is always `None` at RegionIdentifier's call sites, so
 /// that parameter is dropped.
 fn kuna_append_scc(
     pool: &KunaNodePool,
     g: &KunaRegionGraph,
-    ordered: &mut Vec<KunaNodeId>,
-    scc: &KunaNodeSet,
-) -> KunaResult<()> {
-    let mut loop_head: Option<KunaNodeId> = None;
+    ordered: &[KunaNodeId],
+    nodes: &[KunaNodeId],
+    component: &[usize],
+) -> KunaResult<KunaRegionGraph> {
+    let scc: KunaNodeSet = component.iter().map(|&i| pool.key(nodes[i])).collect();
+    let loop_head = scc_entry(pool, g, ordered, |n| scc.contains(&pool.key(n)))?
+        .unwrap_or_else(|| scc.first().unwrap().id);
+    let mut subgraph = KunaRegionGraph::new();
+    g.induced(pool, &scc, &mut subgraph);
+    open_component(pool, &mut subgraph, loop_head)?;
+    Ok(subgraph)
+}
 
-    // Find the first node (scanning ordered backwards) with successors in the
-    // SCC.
-    for i in (0..ordered.len()).rev() {
-        let parent = ordered[i];
-        // SCC members that are successors of parent.
-        let mut scc_succs: Vec<KunaNodeId> = Vec::new();
-        {
-            let mut seen: KunaNodeSet = KunaNodeSet::new();
-            let succs: Vec<KunaNodeId> = g.get_succs(parent)?.to_vec();
-            for s in succs {
-                let sk = pool.key(s);
-                if scc.contains(&sk) && !seen.contains(&sk) {
-                    seen.insert(sk);
-                    scc_succs.push(s);
-                }
+/// The most recently emitted parent with a successor in this SCC
+/// determines its entry. In the absence of one use the minimum node key.
+fn scc_entry(
+    pool: &KunaNodePool,
+    g: &KunaRegionGraph,
+    ordered: &[KunaNodeId],
+    contains: impl Fn(KunaNodeId) -> bool,
+) -> KunaResult<Option<KunaNodeId>> {
+    for &parent in ordered.iter().rev() {
+        // add_edge already ensures that the successors are unique.
+        let mut entries = smallvec::SmallVec::<[KunaNodeId; 2]>::new();
+        for &next in g.get_succs(parent)? {
+            if contains(next) {
+                entries.push(next);
             }
         }
-        if scc_succs.len() == 1 {
-            loop_head = Some(scc_succs[0]);
-            break;
-        }
-        if scc_succs.len() > 1 {
-            // Pick the successor with the lowest total pairwise distance; on a
-            // distance tie the LAST one (in addr order) wins, matching angr's
-            // dict-inversion {v: k} semantics.
-            scc_succs.sort_by(|&a, &b| pool.key(a).cmp(&pool.key(b)));
-            // Overwrites on collision = last wins (C++ map<int4,...>).
-            let mut dist_to_node: BTreeMap<int4, KunaNodeId> = BTreeMap::new();
-            for &j in scc_succs.iter() {
-                let mut total: int4 = 0;
-                for &k in scc_succs.iter() {
-                    if k == j {
-                        continue;
-                    }
-                    let d = kuna_shortest_path_length(g, j, k)?;
-                    if d < 0 {
-                        return Err(KunaError::lowlevel(
-                            "kuna regiongraph: SCC members not mutually reachable",
-                        ));
-                    }
-                    total += d;
-                }
-                dist_to_node.insert(total, j);
+        match entries.len() {
+            0 => continue,
+            1 => return Ok(Some(entries[0])),
+            _ => {
+                // The last entry in address order wins a distance tie.
+                entries.sort_by_key(|&n| pool.key(n));
+                return closest_entry(g, &entries).map(Some);
             }
-            // Minimum total distance (C++ `*distToNode.begin()`).
-            loop_head = Some(*dist_to_node.values().next().unwrap());
-            break;
         }
     }
+    Ok(None)
+}
 
-    let loop_head = match loop_head {
-        Some(lh) => lh,
-        // Minimum (addr,ident) member (C++ `*scc.begin()`).
-        None => scc.iter().next().unwrap().id,
-    };
-
-    let mut subgraph = KunaRegionGraph::new();
-    g.induced(pool, scc, &mut subgraph);
+fn open_component(
+    pool: &KunaNodePool,
+    subgraph: &mut KunaRegionGraph,
+    loop_head: KunaNodeId,
+) -> KunaResult<()> {
     {
         let mut head_in: Vec<(KunaNodeId, KunaNodeId)> = Vec::new();
         subgraph.in_edges(loop_head, &mut head_in)?;
@@ -1095,21 +989,25 @@ fn kuna_append_scc(
 
     // Panic mode: huge dense SCCs converge too slowly one-node-at-a-time.
     const PANIC_THRESHOLD: int4 = 3000;
-    if subgraph.num_nodes() > PANIC_THRESHOLD
-        && (subgraph.num_edges() as f64) > (subgraph.num_nodes() as f64) * 1.4
-    {
-        let mut back_edges: Vec<(KunaNodeId, KunaNodeId)> = Vec::new();
-        kuna_dfs_back_edges(pool, &subgraph, loop_head, &mut back_edges)?;
+    if subgraph.num_nodes() <= PANIC_THRESHOLD {
+        return Ok(());
+    }
+    let limit = (subgraph.num_nodes() as f64) * 1.4;
+    let mut edges = subgraph.num_edges();
+    if (edges as f64) > limit {
+        let mut back_edges = Vec::new();
+        kuna_dfs_back_edges(pool, subgraph, loop_head, &mut back_edges)?;
         back_edges.sort_by(|&a, &b| kuna_edge_sum_cmp(pool, a, b));
+        // DFS visits each source once and the graph has no duplicate edges.
         for (a, b) in back_edges {
             subgraph.remove_edge(a, b);
-            if (subgraph.num_edges() as f64) <= (subgraph.num_nodes() as f64) * 1.4 {
+            edges -= 1;
+            if (edges as f64) <= limit {
                 break;
             }
         }
     }
 
-    kuna_quasi_topo_sort(pool, &subgraph, ordered)?; // Appends to ordered
     Ok(())
 }
 
@@ -1819,6 +1717,42 @@ mod tests {
     }
 
     #[test]
+    fn node_index_preserves_order_through_removal_and_reinsertion() {
+        let mut b = Builder::new();
+        let nodes: Vec<_> = (0..48).map(|i| b.node((i * 7) % 4)).collect();
+        let root = nodes[7];
+        let mut g = b.graph(&[], &[]);
+        for &n in nodes.iter().rev() {
+            g.add_edge(&b.pool, root, n);
+            g.add_edge(&b.pool, n, root);
+            g.add_edge(&b.pool, n, root);
+        }
+        let mut snapshot = g.clone();
+        let mut ordered = nodes.clone();
+        ordered.sort_by_key(|&n| b.pool.key(n));
+        assert_eq!(snapshot.node_keys().map(|k| k.id).collect::<Vec<_>>(), ordered);
+        for &n in nodes.iter().step_by(2) {
+            g.remove_node(n);
+            assert!(!g.contains_node(n));
+            assert!(g.get_succs(n).is_err() && g.get_preds(n).is_err());
+        }
+        let mut expected: Vec<_> = nodes.iter().skip(1).step_by(2).copied().rev().collect();
+        assert_eq!(g.get_preds(root).unwrap(), expected);
+        for &n in nodes.iter().step_by(2) {
+            g.add_edge(&b.pool, root, n);
+            expected.push(n);
+        }
+        assert_eq!(g.get_succs(root).unwrap(), expected);
+        assert_eq!(g.node_keys().map(|k| k.id).collect::<Vec<_>>(), ordered);
+        g.remove_node(root);
+        assert_eq!(g.num_edges(), 0);
+        assert_eq!(snapshot.num_edges(), 95);
+        snapshot.clear();
+        assert_eq!(snapshot.num_nodes(), 0);
+        assert!(snapshot.node_keys().next().is_none());
+    }
+
+    #[test]
     fn edge_dedup_and_self_loop() {
         let mut b = Builder::new();
         let a = b.node(0x10);
@@ -1907,6 +1841,20 @@ mod tests {
     }
 
     #[test]
+    fn singleton_self_edges_do_not_hide_the_heads() {
+        let mut b = Builder::new();
+        let a = b.node(0x10);
+        let mid = b.node(0x20);
+        let z = b.node(0x30);
+        for (start, end) in [(a, z), (z, a)] {
+            let g = b.graph(&[(start, start), (start, mid), (mid, mid), (mid, end), (end, end)], &[]);
+            let mut order = Vec::new();
+            kuna_quasi_topo_sort(&b.pool, &g, &mut order).unwrap();
+            assert_eq!(order, vec![start, mid, end]);
+        }
+    }
+
+    #[test]
     fn topo_sort_single_and_empty() {
         let mut b = Builder::new();
         let a = b.node(0x10);
@@ -1942,6 +1890,121 @@ mod tests {
         let pos_d = order.iter().position(|&x| x == d).unwrap();
         assert!(pos_b < pos_c, "loop head b before c");
         assert!(pos_c < pos_d, "scc before d");
+    }
+
+    #[test]
+    fn topo_sort_keeps_the_suffix_of_each_nested_component_in_order() {
+        let mut b = Builder::new();
+        let chain: Vec<_> = (0..128).map(|i| b.node(0x1000 + i)).collect();
+        let exits: Vec<_> = (0..128).map(|i| b.node(0x2000 + i)).collect();
+        let before = b.node(0x10);
+        let after = b.node(0x20);
+        let mut edges = vec![(before, after), (after, before), (after, chain[0])];
+        for pair in chain.windows(2) {
+            edges.push((pair[0], pair[1]));
+            edges.push((pair[1], pair[0]));
+        }
+        for (&node, &exit) in chain.iter().zip(&exits) {
+            edges.push((node, exit));
+            edges.push((exit, node));
+        }
+        let graph = b.graph(&edges, &[]);
+        let mut order = Vec::new();
+        kuna_quasi_topo_sort(&b.pool, &graph, &mut order).unwrap();
+        let mut expected = vec![before, after];
+        expected.extend(chain);
+        expected.extend(exits.into_iter().rev());
+        assert_eq!(order, expected);
+        assert_eq!(graph.num_edges() as usize, edges.len());
+    }
+
+    #[test]
+    fn dense_component_stops_at_the_same_edge_count() {
+        let mut b = Builder::new();
+        let nodes: Vec<_> = (0..3005).map(|i| b.node(i)).collect();
+        let mut edges = Vec::new();
+        for pair in nodes.windows(2) {
+            edges.push((pair[0], pair[1]));
+            edges.push((pair[1], pair[0]));
+        }
+        let mut graph = b.graph(&edges, &[]);
+        open_component(&b.pool, &mut graph, nodes[0]).unwrap();
+        let limit = (graph.num_nodes() as f64 * 1.4) as usize;
+        assert_eq!(graph.num_edges() as usize, limit);
+        let removed = edges.len() - limit;
+        for (i, pair) in nodes.windows(2).enumerate() {
+            assert!(graph.has_edge(pair[0], pair[1]));
+            assert_eq!(graph.has_edge(pair[1], pair[0]), i >= removed);
+        }
+    }
+
+    #[test]
+    fn multi_entry_head_matches_all_pairs_distances() {
+        let mut b = Builder::new();
+        let nodes = [b.node(1), b.node(2), b.node(3), b.node(4)];
+        // All directed four-node graphs, including unreachable and tied
+        // candidates. The fourth node can shorten paths between the first three.
+        for mask in 0..4096 {
+            let mut edges = Vec::new();
+            let mut dist = [[100; 4]; 4];
+            let mut bit = 1;
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i == j {
+                        dist[i][j] = 0;
+                        continue;
+                    }
+                    if mask & bit != 0 {
+                        edges.push((nodes[i], nodes[j]));
+                        dist[i][j] = 1;
+                    }
+                    bit <<= 1;
+                }
+            }
+            for k in 0..4 {
+                for i in 0..4 {
+                    for j in 0..4 {
+                        dist[i][j] = dist[i][j].min(dist[i][k] + dist[k][j]);
+                    }
+                }
+            }
+            let g = b.graph(&edges, &nodes);
+            for n in 2..=4 {
+                let result = closest_entry(&g, &nodes[..n]);
+                if dist[..n].iter().any(|d| d[..n].contains(&100)) {
+                    assert!(result.is_err());
+                } else {
+                    let best = (0..n).rev().min_by_key(|&i| dist[i][..n].iter().sum::<int4>()).unwrap();
+                    assert_eq!(result.unwrap(), nodes[best], "mask {mask}, candidates {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn topo_sort_orders_scc_exits_by_first_edge_on_a_key_tie() {
+        let mut b = Builder::new();
+        let entry = b.node(0);
+        let first = b.node(1);
+        let second = b.node(uintb::MAX);
+        let x = b.pool.make(NodeKind::Block, 10, 42);
+        let y = b.pool.make(NodeKind::Block, 10, 42);
+        let solo = b.node(11);
+        let graph = b.graph(
+            &[
+                (entry, first),
+                (first, second),
+                (second, first),
+                (second, x),
+                (first, y),
+                (second, y),
+                (solo, solo),
+            ],
+            &[],
+        );
+        let mut order = Vec::new();
+        kuna_quasi_topo_sort(&b.pool, &graph, &mut order).unwrap();
+        assert_eq!(order, vec![entry, first, second, y, x, solo]);
     }
 
     #[test]

@@ -174,6 +174,64 @@ struct PatchRecord {
     slot: int4,
 }
 
+/// A downward trace can touch just one slot of a wide MULTIEQUAL before
+/// failing. Keep that slot inline until a second, distinct input arrives.
+#[derive(Debug, Clone, Default)]
+enum ReplaceInputs {
+    #[default]
+    Empty,
+    One(usize, RvId),
+    // At least two slots. RvId indexes a Vec, so each id plus one
+    // fits in a word and leaves zero for a missing input.
+    Many(Vec<Option<std::num::NonZeroUsize>>),
+}
+
+impl ReplaceInputs {
+    fn set(&mut self, slot: usize, id: RvId) {
+        use std::num::NonZeroUsize;
+        match self {
+            Self::Empty => *self = Self::One(slot, id),
+            Self::One(index, value) if *index == slot => *value = id,
+            Self::One(index, value) => {
+                let mut inputs = vec![None; slot.max(*index) + 1];
+                inputs[*index] = NonZeroUsize::new(*value + 1);
+                inputs[slot] = NonZeroUsize::new(id + 1);
+                *self = Self::Many(inputs);
+            }
+            Self::Many(inputs) => {
+                if slot >= inputs.len() {
+                    inputs.resize(slot + 1, None);
+                }
+                inputs[slot] = NonZeroUsize::new(id + 1);
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(slot, _) => slot + 1,
+            Self::Many(inputs) => inputs.len(),
+        }
+    }
+
+    fn get(&self, slot: usize) -> Option<RvId> {
+        match self {
+            Self::Empty => None,
+            Self::One(index, value) => (*index == slot).then_some(*value),
+            Self::Many(inputs) => inputs.get(slot)?.map(|id| id.get() - 1),
+        }
+    }
+
+    fn filled(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::One(slot, _) => *slot == 0,
+            Self::Many(inputs) => inputs.iter().all(Option::is_some),
+        }
+    }
+}
+
 /// Placeholder node for a PcodeOp operating on smaller logical values
 /// (C++ `SubvariableFlow::ReplaceOp`).
 ///
@@ -194,7 +252,7 @@ struct ReplaceOp {
     /// Varnode output.
     output: Option<RvId>,
     /// Varnode inputs (`None` entries are the C++ null slots while building).
-    input: Vec<Option<RvId>>,
+    input: ReplaceInputs,
 }
 
 // =============================================================================
@@ -440,7 +498,7 @@ impl SubvariableFlow {
             def: None,
         });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("set_replacement: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
 
         let mut inworklist = true;
         // Check if vn already represents the logical variable being traced
@@ -485,7 +543,7 @@ impl SubvariableFlow {
             opc,
             numparams: numparam,
             output: Some(outrvn),
-            input: Vec::new(),
+            input: ReplaceInputs::Empty,
         });
         let rop = self.oplist.len() - 1;
         self.rv_mut(outrvn).def = Some(rop);
@@ -508,14 +566,9 @@ impl SubvariableFlow {
             opc,
             numparams: numparam,
             output: None,
-            input: Vec::new(),
+            input: ReplaceInputs::One(usize::try_from(slot).expect("negative input slot"), inrvn),
         });
-        let rop = self.oplist.len() - 1;
-        while (self.oplist[rop].input.len() as int4) <= slot {
-            self.oplist[rop].input.push(None);
-        }
-        self.oplist[rop].input[slot as usize] = Some(inrvn);
-        rop
+        self.oplist.len() - 1
     }
 
     // -------------------------------------------------------------------------
@@ -791,7 +844,7 @@ impl SubvariableFlow {
     fn add_leaf(&mut self, data: &mut Funcdata, vn: VarnodeId, mask: uintb) -> RvId {
         let res = self.new_rv(ReplaceVarnode { vn: Some(vn), replacement: None, mask, val: 0, def: None });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("add_leaf: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
         self.leaves.push(res);
         res
     }
@@ -2019,10 +2072,7 @@ impl SubvariableFlow {
             self.oplist[rop].output = Some(rep);
             self.rv_mut(rep).def = Some(rop);
         } else {
-            while (self.oplist[rop].input.len() as int4) <= slot {
-                self.oplist[rop].input.push(None);
-            }
-            self.oplist[rop].input[slot as usize] = Some(rep);
+            self.oplist[rop].input.set(slot as usize, rep);
         }
 
         if inworklist {
@@ -2101,10 +2151,7 @@ impl SubvariableFlow {
             def: None,
         });
         if let Some(rop) = rop {
-            while (self.oplist[rop].input.len() as uint4) <= slot {
-                self.oplist[rop].input.push(None);
-            }
-            self.oplist[rop].input[slot as usize] = Some(res);
+            self.oplist[rop].input.set(slot as usize, res);
         }
         res
     }
@@ -2119,10 +2166,7 @@ impl SubvariableFlow {
             val,
             def: None,
         });
-        while (self.oplist[rop].input.len() as uint4) <= slot {
-            self.oplist[rop].input.push(None);
-        }
-        self.oplist[rop].input[slot as usize] = Some(res);
+        self.oplist[rop].input.set(slot as usize, res);
         res
     }
 
@@ -2467,23 +2511,38 @@ impl SubvariableFlow {
     /// (the C++ `~SubvariableFlow` mark cleanup; also used on the early-abort
     /// path so a failed construction does not leak marks).
     fn clear_marks(&self, data: &mut Funcdata) {
-        let marked: Vec<VarnodeId> = self.varmap.keys().copied().collect();
-        for vn in marked {
-            if let Some(v) = data.vbank_mut().get_mut(vn) {
-                v.clear_mark();
-            }
+        for &vn in self.varmap.keys() {
+            data.vbank_mut().clear_trace_mark(vn);
         }
     }
 
     /// Trace logical value through data-flow, constructing transform
     /// (C++ `SubvariableFlow::doTrace`).
     pub fn do_trace(&mut self, data: &mut Funcdata) -> KunaResult<bool> {
+        self.trace_with_lookahead(data, None)
+    }
+
+    fn trace_with_lookahead(
+        &mut self,
+        data: &mut Funcdata,
+        mut low_bit: Option<VarnodeId>,
+    ) -> KunaResult<bool> {
         self.pullcount = 0;
         let mut retval = false;
         let mut traced: KunaResult<()> = Ok(());
+        let root = low_bit;
         if self.valid {
             retval = true;
             while !self.worklist.is_empty() {
+                if let Some(cursor) = low_bit {
+                    if super::kuna_lowbit::requires_input(data, &mut low_bit) {
+                        if let Some(root) = root.filter(|&id| id != cursor) {
+                            super::kuna_lowbit::remember(data, root);
+                        }
+                        retval = false;
+                        break;
+                    }
+                }
                 match self.process_next_work(data) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -2525,7 +2584,7 @@ impl SubvariableFlow {
             rop.output.is_some()
                 && rop.op.is_some()
                 && rop.input.len() as int4 == rop.numparams
-                && rop.input.iter().all(|i| i.is_some())
+                && rop.input.filled()
         })
     }
 
@@ -2608,7 +2667,7 @@ impl SubvariableFlow {
             let newop = self.oplist[idx].replacement.expect("do_replacement: op not materialized");
             let inlen = self.oplist[idx].input.len();
             for i in 0..inlen {
-                let rin = self.oplist[idx].input[i].expect("do_replacement: input slot is null");
+                let rin = self.oplist[idx].input.get(i).expect("do_replacement: input slot is null");
                 let invn = self.get_replace_varnode(data, rin)?;
                 data.op_set_input(newop, invn, i as int4)?;
             }
@@ -3302,7 +3361,8 @@ fn run_subflow_returning(
         Ok(sf) => sf,
         Err(_) => return (0, false), // construction reached a stub (e.g. sext constant check)
     };
-    match subflow.do_trace(data) {
+    let low_bit = (mask == 1 && !sext).then_some(root);
+    match subflow.trace_with_lookahead(data, low_bit) {
         Ok(true) => {}
         _ => return (0, false),
     }
@@ -6869,6 +6929,27 @@ mod tests {
         vn
     }
 
+    #[test]
+    fn replacement_slots_match_dense_inputs_at_each_step() {
+        for first in [0, 1, 15, 4095] {
+            let mut inputs = ReplaceInputs::default();
+            let mut expected = Vec::new();
+            assert_eq!(inputs.len(), 0);
+            assert!(inputs.filled());
+            for (id, slot) in [first, first, 0, 1, 7].into_iter().chain(0..16).enumerate() {
+                inputs.set(slot, id);
+                if id < 2 {
+                    assert!(matches!(inputs, ReplaceInputs::One(_, _)));
+                }
+                expected.resize(expected.len().max(slot + 1), None);
+                expected[slot] = Some(id);
+                assert_eq!(inputs.len(), expected.len());
+                assert_eq!(inputs.filled(), expected.iter().all(Option::is_some));
+                assert!((0..inputs.len()).map(|i| inputs.get(i)).eq(expected.iter().copied()));
+            }
+        }
+    }
+
     // ---- constructor / flowsize (subflow.cc:1372-1404) ---------------------
 
     #[test]
@@ -7208,6 +7289,139 @@ mod tests {
     }
 
     // ---- rule heads: detection guards return 0 cleanly ---------------------
+
+    fn low_bit_pull(fd: &mut Funcdata, root: VarnodeId) {
+        let mask = fd.new_constant(1, 1);
+        let op = mk_op(fd, 0x800, 2, OpCode::CPUI_INT_AND);
+        let out = mk_reg(fd, 0xf00, 1);
+        wire_in(fd, op, root, 0);
+        wire_in(fd, op, mask, 1);
+        wire_out(fd, op, out);
+    }
+
+    #[test]
+    fn low_bit_lookahead_rejects_only_a_required_input_path() {
+        use OpCode::*;
+        for (opc, n, src_size, size) in [
+            (CPUI_COPY, 1, 4, 4), (CPUI_MULTIEQUAL, 2, 4, 4),
+            (CPUI_INT_NEGATE, 1, 4, 4), (CPUI_INT_XOR, 2, 4, 4),
+            (CPUI_INT_ADD, 2, 4, 4), (CPUI_INT_MULT, 2, 4, 4),
+            (CPUI_INT_SEXT, 1, 1, 4), (CPUI_INT_ZEXT, 1, 1, 4),
+            (CPUI_SUBPIECE, 2, 4, 1),
+        ] {
+            let mut fd = build_fd();
+            let input = mk_input(&mut fd, 0x40, src_size);
+            let op = mk_op(&mut fd, 0x100, n, opc);
+            wire_in(&mut fd, op, input, 0);
+            if n == 2 {
+                let other = fd.new_constant(4, 0);
+                wire_in(&mut fd, op, other, 1);
+            }
+            let out = mk_reg(&mut fd, 0x80, size);
+            let root = wire_out(&mut fd, op, out);
+            low_bit_pull(&mut fd, root);
+            let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert!(!full.do_trace(&mut fd).unwrap(), "{opc:?}");
+            let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert!(!fast.trace_with_lookahead(&mut fd, Some(root)).unwrap());
+            assert!(fast.oplist.is_empty());
+            assert!(!fd.vbank().get(root).unwrap().is_mark());
+        }
+    }
+
+    #[test]
+    fn low_bit_lookahead_resumes_and_preserves_a_constant_path() {
+        for from_input in [false, true] {
+            let mut fd = build_fd();
+            let mut root = if from_input {
+                mk_input(&mut fd, 0x40, 4)
+            } else {
+                fd.new_constant(4, 3)
+            };
+            for i in 0..130 {
+                let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+                let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+                wire_in(&mut fd, copy, root, 0);
+                root = wire_out(&mut fd, copy, out);
+            }
+            low_bit_pull(&mut fd, root);
+            let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert_eq!(full.do_trace(&mut fd).unwrap(), !from_input);
+            let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert_eq!(fast.trace_with_lookahead(&mut fd, Some(root)).unwrap(), !from_input);
+            if from_input {
+                assert!(fast.varmap.len() < full.varmap.len() / 2);
+            } else {
+                assert_eq!(fast.pullcount, full.pullcount);
+                assert_eq!(fast.varmap, full.varmap);
+            }
+            assert!(fast.varmap.keys().all(|&v| !fd.vbank().get(v).unwrap().is_mark()));
+        }
+    }
+
+    #[test]
+    fn long_low_bit_proofs_survive_marks_but_end_on_dataflow_edits() {
+        use super::super::kuna_lowbit::requires_input;
+        let mut fd = build_fd();
+        let input = mk_input(&mut fd, 0x40, 4);
+        let constant = fd.new_constant(4, 3);
+        let cmp = mk_op(&mut fd, 0x90, 2, OpCode::CPUI_INT_EQUAL);
+        let mut root = input;
+        let mut copies = Vec::new();
+        for i in 0..130 {
+            let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+            let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+            wire_in(&mut fd, copy, root, 0);
+            root = wire_out(&mut fd, copy, out);
+            copies.push(copy);
+        }
+        low_bit_pull(&mut fd, root);
+        let prove = |fd: &mut Funcdata| {
+            let mut flow = SubvariableFlow::new(fd, root, 1, false, false, false).unwrap();
+            assert!(!flow.trace_with_lookahead(fd, Some(root)).unwrap());
+            assert!(!fd.vbank().get(root).unwrap().is_mark());
+            assert!(requires_input(fd, &mut Some(root)));
+        };
+        prove(&mut fd);
+        fd.obank_mut().change_opcode(cmp, TypeOp::new(OpCode::CPUI_INT_NOTEQUAL, 0, "ne"));
+        assert!(requires_input(&fd, &mut Some(root)));
+        fd.vbank_mut().get_mut(input).unwrap().set_consume(1);
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        let first = copies[0];
+        fd.obank_mut().change_opcode(first, TypeOp::new(OpCode::CPUI_COPY, 0, "copy"));
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        fd.obank_mut().get_mut(first).unwrap().set_input(Some(constant), 0);
+        let mut cursor = Some(root);
+        while cursor.is_some() {
+            assert!(!requires_input(&fd, &mut cursor));
+        }
+    }
+
+    #[test]
+    fn low_bit_lookahead_leaves_cycles_and_boolean_outputs_to_the_trace() {
+        let mut fd = build_fd();
+        let phi = mk_op(&mut fd, 0x100, 2, OpCode::CPUI_MULTIEQUAL);
+        let out = mk_reg(&mut fd, 0x80, 1);
+        let root = wire_out(&mut fd, phi, out);
+        let zero = fd.new_constant(1, 0);
+        wire_in(&mut fd, phi, root, 0);
+        wire_in(&mut fd, phi, zero, 1);
+        low_bit_pull(&mut fd, root);
+        let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+        let result = full.do_trace(&mut fd).unwrap();
+        let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+        assert_eq!(fast.trace_with_lookahead(&mut fd, Some(root)).unwrap(), result);
+        let input = mk_input(&mut fd, 0x40, 1);
+        let op = mk_op(&mut fd, 0x180, 1, OpCode::CPUI_COPY);
+        fd.obank_mut().get_mut(op).unwrap().set_flag(crate::op::pcodeop_flags::booloutput);
+        wire_in(&mut fd, op, input, 0);
+        let out = mk_reg(&mut fd, 0x90, 1);
+        let mut cursor = Some(wire_out(&mut fd, op, out));
+        assert!(!super::super::kuna_lowbit::requires_input(&fd, &mut cursor));
+        assert!(cursor.is_none());
+    }
 
     #[test]
     fn rule_subvar_and_rejects_nonconstant() {

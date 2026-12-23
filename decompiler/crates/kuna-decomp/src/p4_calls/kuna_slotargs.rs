@@ -13,7 +13,8 @@
 //!   would leave the upper half of a returned `rax` an unwritten register. A
 //!   declared pointer result is still the type of a recovered result of its
 //!   width ([`declared_result_type`]), as a vote, so `LoadLibraryW(a0)` needs
-//!   no cast to the `void *` its uses give the handle.
+//!   no cast to the `void *` its uses give the handle. An ELF code import's
+//!   GOT slot takes the whole declaration, as a call to its PLT stub does.
 //! * Every declared stack parameter has to be a slot the caller wrote for this
 //!   call ([`backed`]). The walk runs back from the call over the raw p-code,
 //!   through blocks entered from one predecessor, tracking the stack pointer:
@@ -190,6 +191,34 @@ pub fn stack_params(stack: &AddrSpace, proto: &FuncProto) -> Vec<(i64, int4)> {
 /// Whether every stack parameter of `proto`, placed at the call `call_op`, is a
 /// slot the caller writes for this call.
 pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
+    slots_hold(data, call_op, proto, |stack, need, top, ret| {
+        let (written, _) = written(data, call_op, proto, stack, top, ret, false)?;
+        Some(need.iter().all(|&at| written[at]))
+    })
+}
+
+/// Whether the caller sets every stack parameter of `proto` for this call and no
+/// earlier one. [`backed`] also counts a slot an earlier call was given its own
+/// argument in: `printf("%d %d",a,b); main();` leaves three of those. Here a
+/// slot written ahead of an earlier call has to be a push (the arguments before
+/// a nested call's), and one at least is written after the last call.
+pub fn set_for_call(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
+    slots_hold(data, call_op, proto, |stack, need, top, ret| {
+        let (since, _) = written(data, call_op, proto, stack, top, ret, true)?;
+        let (_, pushed) = written(data, call_op, proto, stack, top, ret, false)?;
+        Some(need.iter().any(|&at| since[at]) && need.iter().all(|&at| since[at] || pushed[at]))
+    })
+}
+
+/// `judge` the bytes the stack parameters of `proto` take above the return
+/// address of the call `call_op`. Nothing is held against a call whose stack
+/// cannot be followed (`judge` answers `None`), or one with no such parameter.
+fn slots_hold(
+    data: &Funcdata,
+    call_op: OpId,
+    proto: &FuncProto,
+    judge: impl FnOnce(&AddrSpace, &[usize], i64, int4) -> Option<bool>,
+) -> bool {
     let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return true };
     let Some(call) = data.obank().get(call_op) else { return false };
     let call_addr: Address = call.get_addr().clone();
@@ -205,8 +234,8 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
     if need.iter().any(|&(off, _)| off < 0) || top > MAX_SLOT_BYTES {
         return false;
     }
-    let Some((written, _)) = written(data, call_op, proto, &stack, top, ret) else { return true };
-    need.iter().all(|&(off, size)| (off..off + size as i64).all(|b| written[b as usize]))
+    let bytes: Vec<usize> = need.iter().flat_map(|&(off, size)| off as usize..off as usize + size as usize).collect();
+    judge(&stack, &bytes, top, ret).unwrap_or(true)
 }
 
 /// The slots above the return address of a call that its caller writes for
@@ -252,7 +281,7 @@ pub fn backing(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> Backing {
     let Some(ret) = crate::p6_variables::kuna_calleepop::return_address_bytes(data, &stack, &call_addr) else {
         return Backing::Any;
     };
-    match written(data, call_op, proto, &stack, MAX_SLOT_BYTES, ret) {
+    match written(data, call_op, proto, &stack, MAX_SLOT_BYTES, ret, false) {
         Some((written, pushed)) => Backing::Walked { ret, written, pushed },
         None => Backing::Any,
     }
@@ -260,7 +289,8 @@ pub fn backing(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> Backing {
 
 /// The bytes from the `ret`-byte return address up to `top` that the caller
 /// writes for the call `call_op`, and those of them it pushes, or `None` when
-/// the stack pointer cannot be tracked.
+/// the stack pointer cannot be tracked. With `since_call` the walk ends at the
+/// call before this one.
 fn written(
     data: &Funcdata,
     call_op: OpId,
@@ -268,6 +298,7 @@ fn written(
     stack: &AddrSpace,
     top: i64,
     ret: int4,
+    since_call: bool,
 ) -> Option<(Vec<bool>, Vec<bool>)> {
     let call = data.obank().get(call_op)?;
     let call_addr: Address = call.get_addr().clone();
@@ -322,6 +353,7 @@ fn written(
         let Some(op) = data.obank().get(op_id) else { break };
         cur = op.basic_neighbours().0;
         match op.code() {
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if since_call => break,
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                 let Some(k) = data.get_call_specs_index(op_id) else { break };
                 let fc = data.get_call_specs(k);

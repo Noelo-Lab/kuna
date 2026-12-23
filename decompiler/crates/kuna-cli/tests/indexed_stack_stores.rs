@@ -901,6 +901,7 @@ fn zeroing_loops_preserve_later_partial_record_fields() {
             r#"
 #include <stdint.h>
 #include <stdio.h>
+#define builtin_memset __builtin_memset
 static unsigned int inspect(void *, unsigned int);
 #define binary_fill_two_requests printed_fill
 #define binary_record_hash inspect

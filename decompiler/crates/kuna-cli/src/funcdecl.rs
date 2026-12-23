@@ -27,6 +27,8 @@
 //! flow following for that function and replaces the clip the inventory reports.
 //! Both halves are optional in the sense that `end` may be omitted — a bare
 //! `--define-function 0x1400` asserts an entry and leaves the extent natural.
+//! `0x1400+0x80` gives the extent as a size instead, and `0x1400-0x1400` is the
+//! one byte at `0x1400` (issue #1971).
 //!
 //! The `@file` form is the durable half: an agent that has worked out the real
 //! boundaries of a packed image keeps them in a file and passes the same
@@ -175,15 +177,56 @@ pub(crate) struct Declared {
     bytes: BTreeMap<u64, DeclaredBytes>,
     notes: Vec<String>,
     fid_databases: Vec<kuna_analysis::fid::kuna_fidapply::FidDbReport>,
+    /// (issue #1971) The `--boundaries` sweep's report; `None` without
+    /// `--boundaries`. Boxed: most runs have none.
+    boundaries: Option<Box<BoundaryFields>>,
+}
+
+/// The `boundaries` object and the `warnings` a `--strict-boundaries` run reports.
+#[derive(Clone, Debug)]
+struct BoundaryFields {
+    json: Json,
+    warnings: Vec<String>,
 }
 
 impl Declared {
     pub(crate) fn of(prog: &ConsoleProgram) -> Declared {
+        let report = prog.boundary_report();
         Declared {
             bytes: prog.declarations().collect(),
             notes: prog.declaration_notes(),
             fid_databases: prog.fid_databases().to_vec(),
+            boundaries: report.map(|report| {
+                Box::new(BoundaryFields {
+                    json: crate::boundaries::json(report),
+                    warnings: crate::boundaries::warnings(report, &|vma| prog.output_code_offset(vma)),
+                })
+            }),
         }
+    }
+
+    /// The document's `boundaries` field, then its `warnings` field when a
+    /// strict run dropped an entry.
+    pub(crate) fn boundaries_fields(&self) -> Vec<(String, Json)> {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        if let Some(boundaries) = &self.boundaries {
+            fields.push(("boundaries".into(), boundaries.json.clone()));
+        }
+        if !self.boundary_warnings().is_empty() {
+            fields.push((
+                "warnings".into(),
+                Json::Array(self.boundary_warnings().iter().cloned().map(Json::Str).collect()),
+            ));
+        }
+        fields
+    }
+
+    pub(crate) fn boundaries(&self) -> Option<&Json> {
+        self.boundaries.as_ref().map(|boundaries| &boundaries.json)
+    }
+
+    pub(crate) fn boundary_warnings(&self) -> &[String] {
+        self.boundaries.as_ref().map_or(&[], |boundaries| &boundaries.warnings)
     }
 
     pub(crate) fn bytes_label(&self, byte_address: u64) -> Option<&'static str> {
@@ -260,12 +303,46 @@ mod tests {
         assert_eq!(one("0x1400").size(), 0);
     }
 
-    /// An inverted or empty range is a caller error, not a silently-unbounded
-    /// function: a declaration kuna cannot honor must say so.
+    /// An inverted range is a caller error, not a silently-unbounded function:
+    /// a declaration kuna cannot honor must say so, and say how to write one.
     #[test]
-    fn an_end_at_or_below_the_start_is_rejected() {
-        assert!(parse_flag("0x1480-0x1400").is_err());
-        assert!(parse_flag("0x1400-0x1400").is_err());
+    fn an_end_below_the_start_is_rejected_with_the_spellings() {
+        let err = parse_flag("0x1480-0x1400").expect_err("refuses");
+        assert!(err.contains("end 0x1400 is below start 0x1480"), "{err}");
+        assert!(err.contains("START-END (END exclusive"), "{err}");
+        assert!(err.contains("START+SIZE"), "{err}");
+    }
+
+    /// (issue #1971) The empty range is the one byte at its start, which a
+    /// loader table's one-byte function needs a spelling for.
+    #[test]
+    fn an_empty_range_is_the_one_byte_at_its_start() {
+        assert_eq!(one("0x1400-0x1400"), FuncDecl { start: 0x1400, end: Some(0x1401), name: None });
+        assert_eq!(one("0x1400-0x1400=ret1").flag_value(), "0x1400-0x1401=ret1");
+        assert!(parse_flag("0xffffffffffffffff-0xffffffffffffffff").is_err());
+    }
+
+    #[test]
+    fn a_size_states_the_extent_in_bytes() {
+        assert_eq!(
+            one("0x1400+0x80=decrypt"),
+            FuncDecl { start: 0x1400, end: Some(0x1480), name: Some("decrypt".into()) }
+        );
+        // Decimal unless it carries 0x, as `--assert readonly <addr>+<size>` reads it.
+        assert_eq!(one("1400+128"), FuncDecl { start: 0x1400, end: Some(0x1480), name: None });
+        assert_eq!(one("0x1400+1").size(), 1);
+        for bad in ["0x1400+0", "0x1400+zz", "0xffffffffffffffff+2"] {
+            assert!(parse_flag(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_words_are_answered_with_both_spellings() {
+        let err = parse_flag("0x1400 0x1480").expect_err("refuses");
+        assert!(
+            err.contains("write 0x1400-0x1480 if 0x1480 is the exclusive end, or 0x1400+0x1480 if it is the size"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -300,6 +377,31 @@ mod tests {
         assert_eq!(decls.len(), 2);
         assert_eq!(decls[0].name.as_deref(), Some("decrypt"));
         assert_eq!(decls[1].start, 0x1480);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (issue #1971) A file is still all or nothing, but its error names every
+    /// line to fix, not just the first.
+    #[test]
+    fn a_file_error_names_every_bad_line_and_the_spellings() {
+        let dir = std::env::temp_dir().join(format!("kuna-funcdecl-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("bounds.txt");
+        let mut text = String::from("\u{feff}0x1400-0x1480=decrypt\n0x1500 0x1580\n");
+        for n in 0..12 {
+            text.push_str(&format!("0x{:x}-0x10 # bad {n}\n", 0x2000 + n));
+        }
+        std::fs::write(&path, text).expect("write");
+        let err = parse_flag(&format!("@{}", path.display())).expect_err("refuses");
+        let shown = path.display();
+        assert!(err.starts_with(&format!(
+            "--define-function @{shown}: 13 of 14 declarations do not parse, so none was applied:\n"
+        )), "{err}");
+        assert!(err.contains(&format!("{shown}:2: \"0x1500 0x1580\": \"0x1500 0x1580\" is two words")), "{err}");
+        assert!(err.contains(&format!("{shown}:3: \"0x2000-0x10\": end 0x10 is below start 0x2000")), "{err}");
+        assert!(!err.contains(&format!("{shown}:12:")), "lists ten: {err}");
+        assert!(err.contains("... and 3 more"), "{err}");
+        assert!(err.ends_with("addresses are hex with or without 0x"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1364,15 +1364,20 @@ use packed_format as pf;
 /// \brief An iterator into the input stream (C++ `PackedDecode::Position`)
 ///
 /// The C++ Position holds a chunk-list iterator plus current/end raw
-/// pointers; the Rust version holds the chunk index and byte offsets.
+/// pointers. The Rust version holds the chunk index and byte offset.
 #[derive(Debug, Clone, Copy, Default)]
 struct Position {
     /// Current byte sequence (index into `in_stream`)
     seq: usize,
     /// Current position in sequence
     current: usize,
-    /// End of current sequence
-    end: usize,
+}
+
+impl Position {
+    #[inline]
+    fn remaining(self, chunks: &[Vec<u8>]) -> usize {
+        chunks[self.seq].len() - self.current
+    }
 }
 
 /// \brief A byte-based decoder designed to marshal info to the decompiler
@@ -1415,13 +1420,18 @@ impl<'a> PackedDecode<'a> {
         }
     }
 
+    /// Packed bytes are nonzero. A NUL ends the stream, even inside a chunk.
+    fn input_bytes(data: &[u8]) -> &[u8] {
+        std::ffi::CStr::from_bytes_until_nul(data).map_or(data, |s| s.to_bytes())
+    }
+
     /// Ingest an owned buffer, keeping it as the leading chunk instead of
     /// copying it into `BUFFER_SIZE` chunks.  Only the trailing partial chunk
     /// is copied, so that `end_ingest` has a chunk to pad.  The chunk
     /// *boundaries* move; the ingested bytes, the NUL termination and the byte
     /// at which the stream ends do not, so decoding matches `ingest_stream`.
     pub fn ingest_owned(&mut self, mut data: Vec<u8>) -> KunaResult<()> {
-        let length = data.iter().position(|&byte| byte == 0).unwrap_or(data.len());
+        let length = Self::input_bytes(&data).len();
         let remainder = length % Self::BUFFER_SIZE as usize;
         let full_length = length - remainder;
         if full_length == 0 {
@@ -1447,7 +1457,7 @@ impl<'a> PackedDecode<'a> {
     /// byte in the stream.
     fn get_byte_plus1(in_stream: &[Vec<u8>], pos: &Position) -> KunaResult<u8> {
         let ptr = pos.current + 1;
-        if ptr == pos.end {
+        if ptr == in_stream[pos.seq].len() {
             let iter = pos.seq + 1;
             if iter == in_stream.len() {
                 return Err(KunaError::decoder("Unexpected end of stream"));
@@ -1461,9 +1471,10 @@ impl<'a> PackedDecode<'a> {
     /// An error is returned if there are no additional bytes in the stream.
     #[inline(always)]
     fn get_next_byte(in_stream: &[Vec<u8>], pos: &mut Position) -> KunaResult<u8> {
-        let res = in_stream[pos.seq][pos.current];
+        let chunk = &in_stream[pos.seq];
+        let res = chunk[pos.current];
         pos.current += 1;
-        if pos.current != pos.end {
+        if pos.current != chunk.len() {
             return Ok(res);
         }
         pos.seq += 1;
@@ -1471,7 +1482,6 @@ impl<'a> PackedDecode<'a> {
             return Err(KunaError::decoder("Unexpected end of stream"));
         }
         pos.current = 0;
-        pos.end = in_stream[pos.seq].len();
         Ok(res)
     }
 
@@ -1482,16 +1492,15 @@ impl<'a> PackedDecode<'a> {
         pos: &mut Position,
         mut skip: u32,
     ) -> KunaResult<()> {
-        // C++ compares `pos.end - pos.current <= skip` with ptrdiff_t vs
-        // uint4 (skip converted up); both sides are non-negative here.
-        while ((pos.end - pos.current) as u64) <= skip as u64 {
-            skip -= (pos.end - pos.current) as u32;
+        let mut remaining = pos.remaining(in_stream);
+        while remaining as u64 <= skip as u64 {
+            skip -= remaining as u32;
             pos.seq += 1;
             if pos.seq == in_stream.len() {
                 return Err(KunaError::decoder("Unexpected end of stream"));
             }
             pos.current = 0;
-            pos.end = in_stream[pos.seq].len();
+            remaining = pos.remaining(in_stream);
         }
         pos.current += skip as usize;
         Ok(())
@@ -1509,7 +1518,7 @@ impl<'a> PackedDecode<'a> {
     #[inline]
     fn read_integer(&mut self, mut len: i32) -> KunaResult<u64> {
         let mut res: u64 = 0;
-        if len >= 0 && (len as usize) < self.cur_pos.end - self.cur_pos.current {
+        if len >= 0 && (len as usize) < self.cur_pos.remaining(&self.in_stream) {
             let end = self.cur_pos.current + len as usize;
             for &byte in &self.in_stream[self.cur_pos.seq][self.cur_pos.current..end] {
                 res = (res << pf::RAWDATA_BITSPERBYTE) | u64::from(byte & pf::RAWDATA_MASK);
@@ -1567,25 +1576,33 @@ impl<'a> PackedDecode<'a> {
     /// The attribute at the \e current position is scanned enough to
     /// determine its length, and the position is advanced to the following
     /// byte.
+    #[inline]
     fn skip_attribute(&mut self) -> KunaResult<()> {
-        let header1 = Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?; // Attribute header
+        let chunk = &self.in_stream[self.cur_pos.seq];
+        let at = self.cur_pos.current;
+        let kind = at + 1 + usize::from(chunk[at] & pf::HEADEREXTEND_MASK != 0);
+        if let Some(&ty) = chunk.get(kind) {
+            let size = match ty >> pf::TYPECODE_SHIFT {
+                pf::TYPECODE_BOOLEAN | pf::TYPECODE_SPECIALSPACE => 0,
+                pf::TYPECODE_STRING => return self.skip_attribute_across_chunks(),
+                _ => Self::read_length_code(ty) as usize,
+            };
+            let next = kind + 1 + size;
+            if next < chunk.len() {
+                self.cur_pos.current = next;
+                return Ok(());
+            }
+        }
+        self.skip_attribute_across_chunks()
+    }
+
+    fn skip_attribute_across_chunks(&mut self) -> KunaResult<()> {
+        let header1 = Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?;
         if (header1 & pf::HEADEREXTEND_MASK) != 0 {
-            Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?; // Extra byte for extended id
+            Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?;
         }
-        let type_byte = Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?; // Type (and length) byte
-        let attrib_type = type_byte >> pf::TYPECODE_SHIFT;
-        if attrib_type == pf::TYPECODE_BOOLEAN || attrib_type == pf::TYPECODE_SPECIALSPACE {
-            return Ok(()); // has no additional data
-        }
-        let mut length = Self::read_length_code(type_byte); // Length of data in bytes
-        if attrib_type == pf::TYPECODE_STRING {
-            // Read length field to get final length of string
-            // cast: uint4 length -> int4 readInteger arg (length code <= 0x1f,
-            // in range); uint8 result -> uint4 truncation, as the C++
-            // assignment `length = readInteger(length)` (marshal.cc:653)
-            length = self.read_integer(length as i32)? as u32;
-        }
-        Self::advance_position(&self.in_stream, &mut self.cur_pos, length) // Skip -length- data
+        let type_byte = Self::get_next_byte(&self.in_stream, &mut self.cur_pos)?;
+        self.skip_attribute_remaining(type_byte)
     }
 
     /// Skip over remaining attribute data, after a mismatch.
@@ -1621,7 +1638,6 @@ impl<'a> PackedDecode<'a> {
         // Set position to beginning of stream
         self.end_pos.seq = 0;
         self.end_pos.current = 0;
-        self.end_pos.end = self.in_stream[0].len();
         // Make sure there is at least one character after ingested buffer
         if buf_pos == Self::BUFFER_SIZE {
             // Last buffer was entirely filled; add one more buffer
@@ -1640,13 +1656,7 @@ impl Decoder for PackedDecode<'_> {
     }
 
     fn ingest_stream(&mut self, s: &[u8]) -> KunaResult<()> {
-        // The C++ loop reads with `istream::get(buf, BUFFER_SIZE+1, '\0')`
-        // while `s.peek() > 0`: the effective input ends at the first NUL
-        // byte (or end of slice).
-        let data = match s.iter().position(|&b| b == 0) {
-            Some(idx) => &s[..idx],
-            None => s,
-        };
+        let data = Self::input_bytes(s);
         let mut gcount: i32 = 0;
         let mut pos = 0usize;
         while pos < data.len() {
@@ -1908,7 +1918,7 @@ impl Decoder for PackedDecode<'_> {
         let mut length = self.read_integer(Self::read_length_code(type_byte) as i32)?;
 
         self.attribute_read = true;
-        let cur_len = (self.cur_pos.end - self.cur_pos.current) as u64;
+        let cur_len = self.cur_pos.remaining(&self.in_stream) as u64;
         if cur_len >= length {
             let start = self.cur_pos.current;
             let res = self.in_stream[self.cur_pos.seq][start..start + length as usize].to_vec();
@@ -1920,7 +1930,7 @@ impl Decoder for PackedDecode<'_> {
         length -= cur_len;
         Self::advance_position(&self.in_stream, &mut self.cur_pos, cur_len as u32)?;
         while length > 0 {
-            let mut cur_len = (self.cur_pos.end - self.cur_pos.current) as u64;
+            let mut cur_len = self.cur_pos.remaining(&self.in_stream) as u64;
             if cur_len > length {
                 cur_len = length;
             }
@@ -2456,6 +2466,16 @@ mod tests {
     }
 
     #[test]
+    fn test_marshal_packed_input_stops_at_first_nul() {
+        let mut bytes = vec![0xff; 4096];
+        assert_eq!(PackedDecode::input_bytes(&bytes), bytes);
+        for at in [4095, 2048, 1025, 1024, 1023, 1, 0] {
+            bytes[at] = 0;
+            assert_eq!(PackedDecode::input_bytes(&bytes), &bytes[..at]);
+        }
+    }
+
+    #[test]
     fn test_marshal_owned_ingestion_matches_borrowed_stream() {
         let manager = test_manager();
         for length in [0, 1, 1000, 1018, 1019, 1020, 1021, 1024, 2042, 4096, 8192] {
@@ -2525,8 +2545,38 @@ mod tests {
             } else {
                 dec.ingest_stream(&input).unwrap();
             }
-            dec.cur_pos = Position { seq: 0, current: 1022, end: 1024 };
+            dec.cur_pos = Position { seq: 0, current: 1022 };
             assert_eq!(dec.read_unsigned_integer().unwrap_err().to_string(), "Unexpected end of stream");
+        }
+    }
+
+    #[test]
+    fn test_marshal_skip_attribute_matches_chunked_reads() {
+        let manager = test_manager();
+        let mut dec = PackedDecode::new(&manager);
+        for header in [pf::ATTRIBUTE, pf::ATTRIBUTE | pf::HEADEREXTEND_MASK] {
+            for ty in 0..=u8::MAX {
+                let mut bytes = vec![0x81, header];
+                if header & pf::HEADEREXTEND_MASK != 0 {
+                    bytes.push(0x82);
+                }
+                bytes.push(ty);
+                bytes.extend([0x81; 18]);
+                for split in 2..bytes.len() {
+                    dec.in_stream = vec![bytes[..split].to_vec(), bytes[split..].to_vec()];
+                    for _ in 0..2 {
+                        let start = Position { seq: 0, current: 1 };
+                        dec.cur_pos = start;
+                        let expected = dec.skip_attribute_across_chunks().map_err(|e| e.to_string());
+                        let pos = dec.cur_pos;
+                        dec.cur_pos = start;
+                        assert_eq!(dec.skip_attribute().map_err(|e| e.to_string()), expected);
+                        assert_eq!(dec.cur_pos.seq, pos.seq);
+                        assert_eq!(dec.cur_pos.current, pos.current);
+                        dec.in_stream.pop(); // also check a stream truncated at the split
+                    }
+                }
+            }
         }
     }
 
@@ -2538,7 +2588,7 @@ mod tests {
             for start in 16..32 {
                 let mut dec = PackedDecode::new(&manager);
                 dec.in_stream = chunks.clone();
-                dec.cur_pos = Position { seq: 0, current: start, end: 32 };
+                dec.cur_pos = Position { seq: 0, current: start };
                 let mut expected_pos = dec.cur_pos;
                 let mut expected = 0u64;
                 for _ in 0..len {
@@ -2549,23 +2599,45 @@ mod tests {
                 assert_eq!(dec.read_integer(len).unwrap(), expected, "{start}, {len}");
                 assert_eq!(dec.cur_pos.seq, expected_pos.seq);
                 assert_eq!(dec.cur_pos.current, expected_pos.current);
-                assert_eq!(dec.cur_pos.end, expected_pos.end);
             }
         }
         let mut dec = PackedDecode::new(&manager);
         dec.in_stream = vec![vec![0xff; 4]];
-        dec.cur_pos = Position { seq: 0, current: 0, end: 4 };
+        dec.cur_pos = Position { seq: 0, current: 0 };
         assert_eq!(dec.read_integer(4).unwrap_err().to_string(), "Unexpected end of stream");
+    }
+
+    #[test]
+    fn test_marshal_packed_cursor_advance_matches_byte_reads() {
+        let chunks = vec![vec![0x81, 0x82], vec![0x83], vec![0xff; 19], vec![0x80]];
+        for (seq, chunk) in chunks.iter().enumerate() {
+            for current in 0..chunk.len() {
+                let start = Position { seq, current };
+                let mut slow = start;
+                for skip in 0.. {
+                    let mut fast = start;
+                    PackedDecode::advance_position(&chunks, &mut fast, skip).unwrap();
+                    assert_eq!((fast.seq, fast.current), (slow.seq, slow.current));
+                    if PackedDecode::get_next_byte(&chunks, &mut slow).is_err() {
+                        let mut past = start;
+                        let err = PackedDecode::advance_position(&chunks, &mut past, skip + 1)
+                            .unwrap_err();
+                        assert_eq!(err.to_string(), "Unexpected end of stream");
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn test_marshal_packed_byte_cursor_bounds() {
         let chunks = vec![vec![0x81, 0x82], vec![0x83]];
-        let mut pos = Position { seq: 0, current: 0, end: 2 };
+        let mut pos = Position { seq: 0, current: 0 };
         assert_eq!(PackedDecode::get_next_byte(&chunks, &mut pos).unwrap(), 0x81);
-        assert_eq!((pos.seq, pos.current, pos.end), (0, 1, 2));
+        assert_eq!((pos.seq, pos.current), (0, 1));
         assert_eq!(PackedDecode::get_next_byte(&chunks, &mut pos).unwrap(), 0x82);
-        assert_eq!((pos.seq, pos.current, pos.end), (1, 0, 1));
+        assert_eq!((pos.seq, pos.current), (1, 0));
         let err = PackedDecode::get_next_byte(&chunks, &mut pos).unwrap_err();
         assert_eq!(err.to_string(), "Unexpected end of stream");
     }

@@ -1,4 +1,4 @@
-/* kuna `loopexitcond tail` fixture: do loops whose body ends in exit tests.
+/* kuna `loopexitcond tail`/`calltail` fixture: do loops whose body ends in exit tests.
    next() hands out the characters of `feed`, then -1; each call is logged in
    `order`.
    Built with gcc -O0 -fno-inline -o loopexittail_gcc_O0_x86_64 loopexittail.c  */
@@ -88,7 +88,8 @@ int between(int k)
     return c;
 }
 
-/* Compiled with optimization: tail leaves it as structured, alltail folds it. */
+/* Compiled with optimization, no call just before the exit test: tail and
+   calltail leave it as structured, alltail folds it. */
 __attribute__((optimize("O2"))) int polled(int k)
 {
     int n = 0;
@@ -100,6 +101,22 @@ __attribute__((optimize("O2"))) int polled(int k)
     seen = n;
     next(k + 2);
     return n;
+}
+
+/* Compiled with optimization, a call just before the exit test: calltail
+   folds it as well. */
+__attribute__((optimize("O2"))) int drained(int k)
+{
+    int c, n = 0;
+    do {
+        n++;
+        c = next(k);
+        if (c == k + 'a')
+            break;
+    } while (c > 0);
+    seen = n;
+    next(k + 2);
+    return c;
 }
 
 #ifndef LOOPEXITTAIL_NO_MAIN
@@ -114,6 +131,8 @@ int main(void)
     printf("%d %d\n", spaces(4), between(5));
     feed = "abcdef";
     printf("%d\n", polled(6));
+    feed = "abhcd";
+    printf("%d\n", drained(7));
     return 0;
 }
 #endif

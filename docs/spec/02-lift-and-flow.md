@@ -825,6 +825,13 @@ pointer moves while retaining its address and scratch allocations. The engine
 stores no instruction-result cache; ordinary translations
 resolve the bytes and painted context on every call.
 
+When computing an instruction mask, the decoder borrows each matched leaf
+and combines its fixed instruction bits at the constructor's byte offset
+before applying context changes. The mask belongs to that decode alone.
+Its final length is the decoded instruction length, and operand masks
+complement the combined bits inside each operand's span. Ordinary translation
+keeps no pattern or mask in the parser nodes.
+
 Assembly-only rendering borrows the engine's reusable mnemonic and operand
 buffers without keeping their `RefCell` borrow across translation or the emitter
 callback (`decompiler/crates/kuna-sleigh/src/sleigh.rs (Sleigh::print_assembly)`).
@@ -869,6 +876,11 @@ handles to scalar template reads instead of cloning the handle and all its
 address-space references. Exports and emitted varnodes still own the spaces
 they retain. Other walker implementations can supply owned handles through the
 same interface (`decompiler/crates/kuna-sleigh/src/kuna_handleview.rs`).
+For a template that selects space, offset and size from one operand,
+the p-code builder reads the handle once. Dynamic operands use the
+temporary space and offset and still issue the load or store. Mixed
+templates resolve each field separately. The builder applies the same
+constant mask, unique-space offset or address wrap in both paths.
 Erased walkers still use the same interfaces. Decision branches and terminal
 patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;
@@ -5136,3 +5148,19 @@ deletes a real call and the stack-overflow fault its page touches can raise.
 Through an arm64e `__auth_ptr` slot (`adrp x16; ldr x16,[x16,#off]; blraaz x16`,
 named by `authptrcall`) the same walk matches, since the slot carries the
 import's function symbol. `off` keeps the call.
+
+## x86 stack probes of a run-time size
+
+The x86 `_chkstk` and `_alloca_probe_16` lower ESP by EAX, and the compiler
+specification's `alloca_probe` call-fixup says so. Where a prologue calls one after
+`mov eax,0x2004`, the fixup gives the frame its size. `_alloca` calls the same
+function with a computed size. ESP is then unknown to the end of the function, and
+every argument pushed after it prints as a store through a pointer. For a probe
+`crtnames` (chapter [01](01-program-prep.md)) named, or a jump thunk to one, the
+flow follower therefore asks
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_stackprobecall.rs (size_is_constant)`
+whether the straight-line code before the call sets EAX to a constant: at most 32
+p-code operations back, stopping at a call, a branch or a partial write. If it does
+not, the call keeps the prototype `void (unsigned int size)` with the size in EAX
+and pops its return address alone, so the frame keeps its offsets and the size is
+printed. A probe a symbol names takes the fixup at every call.

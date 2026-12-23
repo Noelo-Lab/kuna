@@ -47,6 +47,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::context::{BlockId, OpId};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// Most ops in a split block, not counting MULTIEQUAL, INDIRECT and COPY.
 pub const MAX_OPS: usize = 8;
@@ -113,7 +114,8 @@ fn moves_only(data: &Funcdata, b: BlockId) -> bool {
 /// or global write.
 fn tests_only(data: &Funcdata, b: BlockId) -> bool {
     block_ops(data, b).iter().all(|&op| {
-        data.obank().get(op).is_some_and(|o| !o.is_call() && o.code() != OpCode::CPUI_STORE) && !writes_global(data, op)
+        data.obank().get(op).is_some_and(|o| !vs::is_call(data, o) && vs::shape_code(data, o) != OpCode::CPUI_STORE)
+            && !writes_global(data, op)
     })
 }
 

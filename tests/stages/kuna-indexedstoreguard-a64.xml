@@ -84,6 +84,7 @@ f30b40f9fd7bc2a8c0035fd6c0035fd6
 <symbol space="ram" offset="0x10026c" name="m8_sink"/>
 </binaryimage>
 <script>
+  <com>option testjoin off</com>
   <com>lo fu l6b</com>
   <com>decompile</com>
   <com>print C</com>

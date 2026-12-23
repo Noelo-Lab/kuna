@@ -59,6 +59,7 @@ c366662e0f1f8400000000000f1f400031c04885ff0f95c0c30f1f8000000000b801000000c3662e
   <com>decompile</com>
   <com>print C</com>
   <com>option dedupitetail on</com>
+  <com>option testjoin off</com>
   <com>lo fu visit</com>
   <com>decompile</com>
   <com>print C</com>

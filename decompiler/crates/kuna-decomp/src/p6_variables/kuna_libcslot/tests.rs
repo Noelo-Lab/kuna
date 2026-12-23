@@ -380,6 +380,29 @@ fn a_write_reaches_a_hand_off_only_past_no_call_taking_the_record() {
 }
 
 #[test]
+fn a_hand_off_to_the_call_that_takes_the_record_is_the_record() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    // The function clears the members, then one call takes the slot both as
+    // the record and as a `void *`: `VirtualQuery(&mbi, &mbi, sizeof mbi)`.
+    let cleared = |handoff: At| Evidence {
+        claims: vec![(-0xd8, Rc::clone(&st), false, (0, 6))],
+        handoffs: vec![(-0xd8, handoff, true)],
+        writes: vec![(-0xd8, -0xd0, (0, 1)), (-0xd0, -0xc8, (0, 2))],
+        pred: vec![vec![]],
+        ..Default::default()
+    };
+    let mut same = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut same, &cleared((0, 6)), &mut Vec::new(), &unknown, &f);
+    assert_eq!(same[0].type_.num_depend(), 5, "the call's other parameter is handed the record it takes");
+
+    let mut before = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut before, &cleared((0, 4)), &mut Vec::new(), &unknown, &f);
+    assert!(released(&before[0], 32), "a call before it is handed what the writes built");
+}
+
+#[test]
 fn a_byte_pointer_on_a_string_or_struct_member_is_that_member() {
     let f = factory();
     let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
@@ -654,6 +677,30 @@ fn a_fixed_or_locked_record_hint_is_released_to_its_width_or_kept() {
 }
 
 #[test]
+fn only_unlocked_libc_records_and_arrays_can_need_frame_values() {
+    let f = factory();
+    let st = stat(&f);
+    let pair = f.get_type_array(2, Rc::clone(&st)).unwrap();
+    let shell = f.kuna_record_shell(&st).unwrap();
+    let mut locked = hint(0, &st, RangeType::Fixed);
+    locked.flags = crate::varmap::TYPELOCK;
+    for h in [
+        locked,
+        hint(0, &shell, RangeType::Fixed),
+        hint(0, &st, RangeType::Endpoint),
+        hint(0, &charptr(&f), RangeType::Open),
+    ] {
+        assert!(!needs_flow(&[h], &[]));
+    }
+    for h in [hint(0, &st, RangeType::Fixed), hint(0, &pair, RangeType::Open)] {
+        let hints = &[h];
+        assert!(needs_flow(hints, &[]));
+        assert!(needs_flow(hints, &[(1, "stat".into()), (0, "pollfd".into())]));
+        assert!(!needs_flow(hints, &[(0, "stat".into())]));
+    }
+}
+
+#[test]
 fn the_shell_passes_where_its_record_is_asked_for() {
     let f = factory();
     let st = stat(&f);
@@ -755,7 +802,7 @@ fn a_hand_off_or_escape_on_no_path_through_the_call_gives_the_slot_back() {
 
 /// The frame values of one slot, with their users as `set_libc_flow` links them.
 fn with_nodes(mut seen: Evidence, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>) -> Evidence {
-    let mut users = vec![Vec::new(); nodes.len()];
+    let mut users = vec![Users::new(); nodes.len()];
     for (i, (_, _, def)) in nodes.iter().enumerate() {
         let from = match def {
             Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
@@ -1068,4 +1115,114 @@ fn back_edges_and_loops_of_the_control_flow() {
     assert_eq!(c[1], c[2]);
     assert_ne!(c[0], c[1]);
     assert_ne!(c[3], c[1]);
+}
+
+#[test]
+fn only_inputs_exclusive_to_back_edges_are_carried() {
+    let mut arrivals = smallvec::SmallVec::new();
+    let mut carried = Vec::new();
+    for (join, values) in [
+        (1, &[(8, true), (0, true), (3, false), (8, false), (7, true), (7, true)][..]),
+        (2, &[(0, false)][..]),
+        (3, &[(u32::MAX, true), (0, true), (0, false)][..]),
+        (4, &[(8, true), (7, false), (7, true), (3, true)][..]),
+    ] {
+        arrivals.extend_from_slice(values);
+        record_carried(join, 10 + join, &mut arrivals, &mut carried);
+        assert!(arrivals.is_empty());
+    }
+    assert_eq!(carried, [(1, 0, 11), (1, 7, 11), (3, u32::MAX, 13), (4, 3, 14), (4, 8, 14)]);
+}
+
+/// A 24-byte record of the Windows table: two 32-bit halves, a byte array and
+/// a handle.
+fn sdk(f: &TypeFactoryImpl) -> Rc<Datatype> {
+    let word = base(f, 4, type_metatype::TYPE_UINT);
+    let bytes = f.get_type_array(8, base(f, 1, type_metatype::TYPE_INT)).unwrap();
+    let shell = f.get_type_struct("WNDTEST").unwrap();
+    let fields = vec![
+        TypeField::new(0, 0, "low", Rc::clone(&word)),
+        TypeField::new(4, 4, "high", word),
+        TypeField::new(8, 8, "data", bytes),
+        TypeField::new(16, 16, "handle", charptr(f)),
+    ];
+    f.set_fields_struct_raw(&shell, fields, Vec::new(), 24, 8, crate::dtype::flags::sdk_record).unwrap()
+}
+
+#[test]
+fn a_windows_record_keeps_what_initializes_it() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let decide = |t: &Rc<Datatype>, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>| {
+        let seen =
+            Evidence { claims: vec![(-0x40, Rc::clone(t), false, (1, 4))], pred: vec![vec![], vec![0], vec![0], vec![1, 2]], ..Default::default() };
+        let mut hints = vec![hint(-0x40, t, RangeType::Open)];
+        release_shared(&mut hints, &with_nodes(seen, nodes, reads), &mut Vec::new(), &unknown, &f);
+        Rc::ptr_eq(&hints[0].type_, t)
+    };
+    let (own, libc) = (sdk(&f), stat(&f));
+    let fill = (1, 4);
+    let word = |def| (-0x40, -0x38, def);
+
+    // si = {0}; GetStartupInfoW(&si);
+    let cleared = || vec![word(Def::Write((0, 1), false, vec![])), word(Def::Call(fill, Some(0)))];
+    assert!(decide(&own, cleared(), vec![]), "a store the call then fills over");
+    assert!(!decide(&libc, cleared(), vec![]), "a libc record's rule is unchanged");
+    assert!(!decide(&own, cleared(), vec![(0, (0, 2))]), "a value the function reads before the call is another object's");
+
+    // wc = {0}; wc.hCursor = LoadCursorA(...); with nothing reading the zero.
+    let replaced = vec![word(Def::Write((0, 1), false, vec![]))];
+    assert!(decide(&own, replaced, vec![]), "a store nothing reads");
+
+    // if (parent) GetWindowRect(parent, &rc); else rc = mi.rcWork; use(rc.left);
+    let either = || {
+        vec![
+            word(Def::Open),
+            word(Def::Call(fill, Some(0))),
+            word(Def::Write((2, 1), false, vec![])),
+            word(Def::Join(vec![1, 2])),
+        ]
+    };
+    assert!(decide(&own, either(), vec![(3, (3, 1))]), "a store that meets the filled record at a join");
+    assert!(!decide(&libc, either(), vec![(3, (3, 1))]), "a libc record's rule is unchanged");
+    assert!(!decide(&own, either(), vec![(2, (2, 3)), (0, (2, 4))]), "a read of what the other branch held");
+}
+
+#[test]
+fn a_whole_windows_record_used_as_one_number_is_a_number() {
+    let f = factory();
+    let word = base(&f, 4, type_metatype::TYPE_UINT);
+    let shell = f.get_type_struct("FILETIME").unwrap();
+    let halves = vec![TypeField::new(0, 0, "dwLowDateTime", Rc::clone(&word)), TypeField::new(4, 4, "dwHighDateTime", word)];
+    let time = f.set_fields_struct_raw(&shell, halves, Vec::new(), 8, 4, crate::dtype::flags::sdk_record).unwrap();
+    let number = base(&f, 8, type_metatype::TYPE_UINT);
+    let copied = base(&f, 8, type_metatype::TYPE_UNKNOWN);
+    let half = base(&f, 4, type_metatype::TYPE_INT);
+    assert!(!holds(&time, &time, 0, &number), "ticks");
+    assert!(holds(&time, &time, 0, &copied), "a copy of the record");
+    assert!(holds(&time, &time, 4, &half), "its high half");
+    let record = sdk(&f);
+    assert!(holds(&record, &record, 0, &number), "a wider record's first two members, cleared at once");
+    let port = base(&f, 4, type_metatype::TYPE_UNKNOWN);
+    assert!(holds(&record, &record, 10, &port), "a word across later bytes of an array clears them");
+    let shell = f.get_type_struct("SOCKADDR").unwrap();
+    let bytes = f.get_type_array(14, base(&f, 1, type_metatype::TYPE_INT)).unwrap();
+    let fields = vec![TypeField::new(0, 0, "sa_family", base(&f, 2, type_metatype::TYPE_UINT)), TypeField::new(2, 2, "sa_data", bytes)];
+    let address = f.set_fields_struct_raw(&shell, fields, Vec::new(), 16, 2, crate::dtype::flags::sdk_record).unwrap();
+    assert!(!holds(&address, &address, 4, &port), "a SOCKADDR's bytes are another record's members");
+}
+
+/// A pointer sits on an integer member of an SDK record only where the SDK
+/// declares it as wide as one.
+#[test]
+fn an_address_sits_on_a_member_as_wide_as_a_pointer() {
+    let f = factory();
+    let (word, wide) = (base(&f, 4, type_metatype::TYPE_UINT), base(&f, 8, type_metatype::TYPE_UINT));
+    let shell = f.get_type_struct("RECTEST").unwrap();
+    let fields = vec![TypeField::new(0, 0, "code", Rc::clone(&word)), TypeField::new(4, 4, "flags", word), TypeField::new(8, 8, "parameter", wide)];
+    let own = f.set_fields_struct_raw(&shell, fields, Vec::new(), 16, 8, crate::dtype::flags::sdk_record).unwrap();
+    assert!(holds(&own, &own, 8, &charptr(&f)));
+    assert!(!holds(&own, &own, 0, &charptr(&f)), "two members, not an address");
+    let libc = stat(&f);
+    assert!(!holds(&libc, &libc, 8, &charptr(&f)), "a libc record's rule is unchanged");
 }

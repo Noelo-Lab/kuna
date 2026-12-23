@@ -550,8 +550,11 @@ impl Action for ActionDefaultParams {
                     // locked pieces (ghidra-mode `<prototype model=…>`); `None`
                     // on the standalone path, keeping the default-model seed.
                     let pieces = arch.callee_proto_pieces(&entry);
+                    // (kuna) An ELF code import's GOT slot is the import, as
+                    // its PLT stub is, and takes the whole declaration.
+                    let input_only = own_slot && !arch.loader_call_imports.contains(&entry);
                     (
-                        if own_slot { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
+                        if input_only { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
                         arch.callee_proto_model(&entry),
                         arch.bound_proto_model(&entry),
                     )
@@ -583,8 +586,12 @@ impl Action for ActionDefaultParams {
                     // (Phase 3); a storage assignment that fails falls back to
                     // the default-model recovery for this call site.
                     callee_pieces.and_then(|pieces| {
-                        let fp = crate::p4_calls::kuna_slotdeindirect::seed(data, i, &pieces, callee_model)?;
+                        let seed = |pieces: &_, model| crate::p4_calls::kuna_slotdeindirect::seed(data, i, pieces, model);
+                        let mut fp = seed(&pieces, callee_model.clone())?;
                         let op = data.get_call_specs(i).get_op();
+                        if has_funcdata && arch.is_stated_entry(data.get_call_specs(i).get_entry_address()) {
+                            fp = crate::p4_calls::kuna_statedcall::at_call(data, i, &pieces, fp, |p| seed(p, callee_model))?;
+                        }
                         (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
                     })
                 };
@@ -1388,6 +1395,9 @@ impl Action for ActionActiveParam {
         // (kuna `tailmerge`) A merged tail call's trials, before one verdict
         // over the join drops an argument only some paths pass.
         crate::p8_structure::kuna_tailmerge::keep_apart_dropped_trials(data);
+        // (kuna `wintypes`) A call through a `GetProcAddress` result takes the
+        // API's declaration before its trials close.
+        self.base.count += crate::kuna_procaddress::declare_early(data);
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();
@@ -1897,6 +1907,7 @@ impl Action for ActionReturnRecovery {
                 };
                 if crate::p4_calls::kuna_passthrough::returns_tail_result(data, vn, &taddr, tsize)
                     || crate::p4_calls::kuna_cachereturn::returns_cached(data, &return_ops, slot, &taddr, tsize)
+                    || crate::p4_calls::kuna_statedcall::returns_result(data, &return_ops, slot, &taddr, tsize)
                 {
                     active.get_trial_mut(i).mark_active();
                     self.base.count += 1;

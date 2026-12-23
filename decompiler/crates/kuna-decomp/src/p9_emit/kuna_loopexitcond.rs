@@ -39,9 +39,18 @@
 //!   the first one unconditionally. The same block is a source
 //!   `do { x = f(); } while (x != k);` too, so only an `x` nothing but the test
 //!   reads folds, the shape of `while (f() != k);`.
+//! * A retry, a `do` loop whose body is only an inner `do { x = call(...); }
+//!   while (a);` and the outer bottom test `b`, both reading `x` first, prints
+//!   `do { x = call(...); } while (a || b);`: both loops go back to the call,
+//!   and `b` runs exactly when `a` fails, as its only entry is from `a`.
+//! * A `while( true )` loop whose body opens with `if (t) break;`, or with
+//!   `if (t) return;` leaving a loop the void function ends with
+//!   (`voidtailreturn break`), prints `while (!t) { rest }`: leaving that loop
+//!   is returning.  A test that is an `&&`/`||` of leaves prints negated by
+//!   De Morgan (`PrintC::negate_condition_ops`).
 //!
-//! `tail` (the default) also folds the exit tests that END a `do` loop's body
-//! in a function compiled without optimization.  An unoptimizing compiler
+//! `tail` also folds the exit tests that END a `do` loop's body in a function
+//! compiled without optimization.  An unoptimizing compiler
 //! lays `do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test
 //! that leaves the loop and the bottom test, which kuna structured as
 //! `do { c = f(); if (c == 10) break; } while (c != -1);`.  `tail` prints the
@@ -58,7 +67,11 @@
 //!
 //! An optimizing compiler leaves the same shape from a rotated `while` loop
 //! whose body ends in `if (t) break;`, so `tail` leaves optimized code as
-//! structured; `alltail` folds there too.
+//! structured; `alltail` folds there too.  `calltail` (the default) is `tail`,
+//! and in optimized code folds the loops whose last statement before the
+//! first folded test is a call, `x = f(...);` or `f(...);`: a polled call
+//! whose result the loop tests on its way out, as in `do { r = waitpid(...);
+//! } while (r == -1 && errno == EINTR);`.  The fold itself is the same.
 //!
 //! Every test keeps its own expression; only the `!` of a negated test is
 //! added, absorbed into a comparison where the printer can.  C output only.
@@ -83,8 +96,11 @@ pub enum LoopExitCond {
     On,
     /// `On`, and fold the exit tests that end a `do` loop's body into its
     /// condition in a function compiled without optimization.
-    #[default]
     Tail,
+    /// `Tail`, and in an optimized function the tail folds whose statement
+    /// just before the first folded test is a call.
+    #[default]
+    CallTail,
     /// `Tail` in every function.
     AllTail,
 }
@@ -95,8 +111,13 @@ impl LoopExitCond {
         match self {
             LoopExitCond::Off | LoopExitCond::On => false,
             LoopExitCond::Tail => crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd),
-            LoopExitCond::AllTail => true,
+            LoopExitCond::CallTail | LoopExitCond::AllTail => true,
         }
+    }
+
+    /// Whether a tail fold in `fd` needs a call just before its first test.
+    pub(crate) fn tail_after_call_only(self, fd: &Funcdata) -> bool {
+        self == LoopExitCond::CallTail && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)
     }
 }
 
@@ -108,7 +129,12 @@ impl OptionLoopExitCond {
 
     pub fn apply(&self, p1: &str) -> KunaResult<(LoopExitCond, String)> {
         match p1 {
-            "tail" | "" => Ok((
+            "calltail" | "" => Ok((
+                LoopExitCond::CallTail,
+                "Loop exit tests print as the loop condition, also at the end of an unoptimized do loop or after a call"
+                    .to_string(),
+            )),
+            "tail" => Ok((
                 LoopExitCond::Tail,
                 "Loop exit tests print as the loop condition, also at the end of an unoptimized do loop".to_string(),
             )),
@@ -119,7 +145,7 @@ impl OptionLoopExitCond {
             )),
             "off" => Ok((LoopExitCond::Off, "Loop exit tests print where they are structured".to_string())),
             other => Err(KunaError::parse(format!(
-                "Unknown loopexitcond value: {other} (expected off|on|tail|alltail)"
+                "Unknown loopexitcond value: {other} (expected off|on|tail|calltail|alltail)"
             ))),
         }
     }
@@ -134,6 +160,8 @@ pub(crate) struct Fold {
     pub tests: Vec<(BlockId, bool)>,
     /// The body statements left after the folded tests.
     pub rest: Vec<BlockId>,
+    /// The `return;` arms of the folded tests, which print nothing.
+    pub dropped: Vec<BlockId>,
 }
 
 /// How a `do` loop prints with the exit tests that end its body as its condition.
@@ -146,6 +174,8 @@ pub(crate) struct TailFold {
     /// The condition's tests, as in [`Fold`]: the folded exit tests, negated,
     /// and the bottom test.
     pub tests: Vec<(BlockId, bool)>,
+    /// The tests are joined by `||` (each one continues the loop) rather than `&&`.
+    pub or: bool,
 }
 
 impl PrintC {
@@ -176,7 +206,7 @@ impl PrintC {
             }
             k += 1;
         }
-        Some(Fold { embed, tests, rest: list[k..].to_vec() })
+        Some(Fold { embed, tests, rest: list[k..].to_vec(), dropped: Vec::new() })
     }
 
     /// The fold of `BlockDoWhile` `dw` whose body is `if (t) break;` and the
@@ -198,7 +228,7 @@ impl PrintC {
         if latch_ops.len() != 1 || sb.block(*latch).is_unstructured_target() {
             return None;
         }
-        Some(Fold { embed: None, tests: vec![(cond, true), (*latch, false)], rest: Vec::new() })
+        Some(Fold { embed: None, tests: vec![(cond, true), (*latch, false)], rest: Vec::new(), dropped: Vec::new() })
     }
 
     /// The fold of a `do` loop whose body is the one leaf `body` printing
@@ -213,7 +243,45 @@ impl PrintC {
             return None;
         }
         let x = self.embedded_variable(fd, stmt, branch)?;
-        read_only_by_test(fd, x, branch).then(|| Fold { embed: Some((stmt, x)), tests: vec![(body, false)], rest: Vec::new() })
+        read_only_by_test(fd, x, branch).then(|| Fold { embed: Some((stmt, x)), tests: vec![(body, false)], rest: Vec::new(), dropped: Vec::new() })
+    }
+
+    /// The fold of `BlockDoWhile` `dw` whose body is only an inner `do` loop
+    /// of one statement `x = call(...)` and the outer bottom test, both tests
+    /// reading `x` first: `do { x = call(...); } while (x == a || x == b);`.
+    pub(crate) fn nested_retry_fold(&self, fd: &Funcdata, dw: BlockId) -> Option<TailFold> {
+        let sb = fd.sblocks_ref();
+        let body = sb.block(dw).get_block(0);
+        if sb.block(body).get_type() != BlockType::Ls {
+            return None;
+        }
+        let [inner, outer] = *sb.block(body).get_list() else {
+            return None;
+        };
+        if sb.block(inner).get_type() != BlockType::DoWhile || self.loop_tests.top.contains(&inner) {
+            return None;
+        }
+        let leaf = sb.block(inner).get_block(0);
+        let [stmt, branch] = self.leaf_printed_ops(fd, leaf)?[..] else {
+            return None;
+        };
+        let x = self.embedded_variable(fd, stmt, branch)?;
+        let [outer_branch] = self.leaf_printed_ops(fd, outer)?[..] else {
+            return None;
+        };
+        if sb.block(leaf).is_unstructured_target()
+            || sb.block(outer).is_unstructured_target()
+            || !reads_first(fd, outer_branch, x)
+        {
+            return None;
+        }
+        // The outer test is reached only from the inner one.
+        let (prev, next) = (sb.block(leaf).get_copy()?, sb.block(outer).get_copy()?);
+        let bb = fd.bblocks_ref().block(next);
+        if bb.size_in() != 1 || bb.get_in(0) != prev {
+            return None;
+        }
+        Some(TailFold { body: Vec::new(), head: Some(leaf), tests: vec![(leaf, false), (outer, false)], or: true })
     }
 
     /// The fold of `BlockDoWhile` `dw` whose body ends in one or more
@@ -285,7 +353,107 @@ impl PrintC {
                 return None;
             }
         }
-        Some(TailFold { body: seq, head, tests })
+        Some(TailFold { body: seq, head, tests, or: false })
+    }
+
+    /// (`calltail`) Whether the last statement `fold` leaves before its first
+    /// test is a call: `x = f(...);`, `f(...);`, or a cast of the call.
+    pub(crate) fn tail_follows_call(&self, fd: &Funcdata, fold: &TailFold) -> bool {
+        let Some(leaf) = fold.head.or_else(|| fold.body.last().copied()) else {
+            return false;
+        };
+        let Some(mut ops) = self.leaf_ops(fd, leaf) else {
+            return false;
+        };
+        if ops.last().and_then(|&l| fd.obank().get(l)).is_some_and(|o| o.code() == OpCode::CPUI_CBRANCH) {
+            ops.pop();
+        }
+        let is_call = |op: OpId| {
+            fd.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+        };
+        let Some(&last) = ops.last() else {
+            return false;
+        };
+        if is_call(last) {
+            return true;
+        }
+        let Some(o) = fd.obank().get(last) else {
+            return false;
+        };
+        if !matches!(
+            o.code(),
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT | OpCode::CPUI_SUBPIECE | OpCode::CPUI_CAST
+        ) {
+            return false;
+        }
+        o.get_in(0)
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|v| v.is_implied())
+            .and_then(|v| v.get_def())
+            .is_some_and(is_call)
+    }
+
+    /// The fold of `BlockInfLoop` `inf`, if it has one: the body opens with
+    /// `if (t) break;`, or with `if (t) return;` that leaves a loop the void
+    /// function ends with (`voidtailreturn break`).
+    pub(crate) fn inf_exit_fold(&self, fd: &Funcdata, inf: BlockId) -> Option<Fold> {
+        let sb = fd.sblocks_ref();
+        let body = sb.block(inf).get_block(0);
+        let list: Vec<BlockId> =
+            if sb.block(body).get_type() == BlockType::Ls { sb.block(body).get_list().to_vec() } else { vec![body] };
+        let (mut tests, mut dropped) = (Vec::new(), Vec::new());
+        let mut k = 0;
+        while k < list.len() {
+            if let Some(cond) = self.break_test(fd, list[k]) {
+                tests.push((cond, true));
+            } else if let Some((cond, arm)) = self.return_exit_test(fd, list[k]) {
+                tests.push((cond, true));
+                dropped.push(arm);
+            } else {
+                break;
+            }
+            k += 1;
+        }
+        if tests.is_empty() {
+            return None;
+        }
+        Some(Fold { embed: None, tests, rest: list[k..].to_vec(), dropped })
+    }
+
+    /// The test and arm of `if (t) return;` node `blk` when the arm is a leaf
+    /// printing only a `return;` that leaves a loop the void function ends
+    /// with, and the test prints only its condition.
+    fn return_exit_test(&self, fd: &Funcdata, blk: BlockId) -> Option<(BlockId, BlockId)> {
+        let sb = fd.sblocks_ref();
+        let node = sb.block(blk);
+        if node.get_type() != BlockType::If
+            || node.get_size() != 2
+            || node.get_if_goto_target().is_some()
+            || self.switch_plans.ifs.contains_key(&blk)
+            || self.loop_tests.guards.contains_key(&blk)
+        {
+            return None;
+        }
+        let (cond, arm) = (node.get_block(0), node.get_block(1));
+        if !self.loop_exit_returns.contains(&arm) || sb.block(arm).is_unstructured_target() {
+            return None;
+        }
+        let ret = crate::p9_emit::kuna_voidtailloop::bare_return(fd, arm)?;
+        if crate::p9_emit::kuna_voidtailswitch::printed_ops(fd, arm)? != [ret] {
+            return None;
+        }
+        self.test_only(fd, cond).then_some((cond, arm))
+    }
+
+    /// Whether condition `cond` prints only its test: a leaf, or a `&&`/`||`
+    /// of such conditions.
+    fn test_only(&self, fd: &Funcdata, cond: BlockId) -> bool {
+        let node = fd.sblocks_ref().block(cond);
+        match node.get_type() {
+            BlockType::Copy => self.exit_leaf(fd, cond) == Some(1),
+            BlockType::Condition => self.test_only(fd, node.get_block(0)) && self.test_only(fd, node.get_block(1)),
+            _ => false,
+        }
     }
 
     /// The test block of `if (t) break;` node `blk`: a one-arm `if` whose arm is
@@ -324,14 +492,14 @@ impl PrintC {
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
         self.emit_any_label_statement(fd, blk);
-        for &(t, _) in &fold.tests {
+        for &t in fold.tests.iter().map(|(t, _)| t).chain(&fold.dropped) {
             self.emit_comment_block_tree(fd, t);
         }
         self.emit.tag_line();
         self.emit.tag_op(self.lang().kw_while, SyntaxHighlight::KeywordColor, &MarkupRef::none());
         self.emit.spaces(1, 0);
         let id1 = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
-        self.emit_exit_tests(fd, arch, &fold);
+        self.emit_exit_tests(fd, arch, &fold, &tokens::BOOLEAN_AND);
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id1);
         let indent = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_loop));
         self.flush_eol_warnings();
@@ -348,8 +516,8 @@ impl PrintC {
     /// `do { body } while (tests);` for the `BlockDoWhile` `blk`, or
     /// `while (tests) {}` when the body is only its tests.
     pub(crate) fn emit_tail_fold_loop(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, fold: TailFold) {
-        if fold.body.is_empty() && fold.head.is_none() {
-            self.emit_exit_fold_loop(fd, arch, blk, Fold { embed: None, tests: fold.tests, rest: Vec::new() });
+        if fold.body.is_empty() && fold.head.is_none() && !fold.or {
+            self.emit_exit_fold_loop(fd, arch, blk, Fold { embed: None, tests: fold.tests, rest: Vec::new(), dropped: Vec::new() });
             return;
         }
         self.context.push_mod();
@@ -380,15 +548,16 @@ impl PrintC {
         self.emit.spaces(1, 0);
         let paren = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
         self.context.set_mod(modifiers::ONLY_BRANCH);
-        self.emit_exit_tests(fd, arch, &Fold { embed: None, tests: fold.tests, rest: Vec::new() });
+        let tok = if fold.or { &tokens::BOOLEAN_OR } else { &tokens::BOOLEAN_AND };
+        self.emit_exit_tests(fd, arch, &Fold { embed: None, tests: fold.tests, rest: Vec::new(), dropped: Vec::new() }, tok);
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, paren);
         self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
         self.flush_eol_warnings();
         self.context.pop_mod();
     }
 
-    /// The tests of `fold` joined by `&&`, each grouped as a chain clause.
-    fn emit_exit_tests(&mut self, fd: &Funcdata, arch: &Architecture, fold: &Fold) {
+    /// The tests of `fold` joined by `tok` (`&&` or `||`), each grouped as a chain clause.
+    fn emit_exit_tests(&mut self, fd: &Funcdata, arch: &Architecture, fold: &Fold, tok: &'static crate::printlanguage::OpToken) {
         let chain = fold.tests.len() > 1;
         for (i, &(t, negate)) in fold.tests.iter().enumerate() {
             self.context.push_mod();
@@ -404,7 +573,7 @@ impl PrintC {
                 self.context.unset_mod(modifiers::CHAIN_OPERAND);
             }
             if i > 0 {
-                let pol = ReversePolish { tok: &tokens::BOOLEAN_AND, visited: 1, paren: false, op: None, id: 0, id2: 0 };
+                let pol = ReversePolish { tok, visited: 1, paren: false, op: None, id: 0, id2: 0 };
                 self.emit_op(&pol);
             }
             let id = (i > 0).then(|| self.emit.open_group());
@@ -412,8 +581,14 @@ impl PrintC {
                 self.exit_embed = fold.embed;
             }
             self.chain_clause =
-                chain.then_some(crate::kuna_chainassoc::ChainSlot { tok: &tokens::BOOLEAN_AND, clause: false });
+                chain.then_some(crate::kuna_chainassoc::ChainSlot { tok, clause: false });
+            // A negated `&&`/`||` condition prints by De Morgan.
+            let negated = std::mem::replace(
+                &mut self.negate_condition_ops,
+                negate && fd.sblocks_ref().block(t).get_type() == BlockType::Condition,
+            );
             self.emit_block(fd, arch, t);
+            self.negate_condition_ops = negated;
             self.chain_clause = None;
             debug_assert!(self.exit_embed.is_none(), "loopexitcond: head assignment not printed");
             self.exit_embed = None;
@@ -459,46 +634,58 @@ impl PrintC {
             return None;
         }
         let x = s.get_out()?;
-        let b = fd.obank().get(branch)?;
-        if b.code() != OpCode::CPUI_CBRANCH {
-            return None;
-        }
-        let constant = |vn: VarnodeId| fd.vbank().get(vn).is_some_and(|v| v.is_constant());
-        let mut vn = b.get_in(1)?;
-        for _ in 0..32 {
-            if vn == x {
-                return Some(x);
-            }
-            let v = fd.vbank().get(vn)?;
-            if !v.is_implied() {
-                return None;
-            }
-            let d = fd.obank().get(v.get_def()?)?;
-            vn = match d.code() {
-                OpCode::CPUI_BOOL_NEGATE
-                | OpCode::CPUI_INT_ZEXT
-                | OpCode::CPUI_INT_SEXT
-                | OpCode::CPUI_CAST
-                | OpCode::CPUI_BOOL_AND
-                | OpCode::CPUI_BOOL_OR => d.get_in(0)?,
-                OpCode::CPUI_INT_EQUAL
-                | OpCode::CPUI_INT_NOTEQUAL
-                | OpCode::CPUI_INT_LESS
-                | OpCode::CPUI_INT_LESSEQUAL
-                | OpCode::CPUI_INT_SLESS
-                | OpCode::CPUI_INT_SLESSEQUAL => {
-                    let (a, c) = (d.get_in(0)?, d.get_in(1)?);
-                    match (constant(a), constant(c)) {
-                        (false, true) => a,
-                        (true, false) => c,
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            };
-        }
-        None
+        reads_first(fd, branch, x).then_some(x)
     }
+}
+
+/// Whether the test of `branch` reads `x` before anything else it reads:
+/// the path from the test's root to that read passes only through `!`, casts
+/// and extensions, the left operand of `&&`/`||`, and comparisons whose other
+/// operand is a constant.
+fn reads_first(fd: &Funcdata, branch: OpId, x: VarnodeId) -> bool {
+    let Some(b) = fd.obank().get(branch).filter(|b| b.code() == OpCode::CPUI_CBRANCH) else {
+        return false;
+    };
+    let constant = |vn: VarnodeId| fd.vbank().get(vn).is_some_and(|v| v.is_constant());
+    let Some(mut vn) = b.get_in(1) else {
+        return false;
+    };
+    for _ in 0..32 {
+        if vn == x {
+            return true;
+        }
+        let Some(d) = fd.vbank().get(vn).filter(|v| v.is_implied()).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d))
+        else {
+            return false;
+        };
+        let next = match d.code() {
+            OpCode::CPUI_BOOL_NEGATE
+            | OpCode::CPUI_INT_ZEXT
+            | OpCode::CPUI_INT_SEXT
+            | OpCode::CPUI_CAST
+            | OpCode::CPUI_BOOL_AND
+            | OpCode::CPUI_BOOL_OR => d.get_in(0),
+            OpCode::CPUI_INT_EQUAL
+            | OpCode::CPUI_INT_NOTEQUAL
+            | OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL => match (d.get_in(0), d.get_in(1)) {
+                (Some(a), Some(c)) => match (constant(a), constant(c)) {
+                    (false, true) => Some(a),
+                    (true, false) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        vn = next;
+    }
+    false
 }
 
 /// Whether the only variable `x` belongs to is read nowhere but in the test

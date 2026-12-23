@@ -8,6 +8,7 @@
 //!                        [--mode auto|reliable|aggressive|fast]
 //!                        [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load]
 //!                        [--define-function S[-E][=N]|@FILE].. [--option N V]..
+//!                        [--boundaries S-E[=N]|@FILE].. [--strict-boundaries]
 //!                        [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]
 //! ```
 //!
@@ -181,7 +182,7 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
             // order, serially either (`warn_protoorder_inert`), so the serial
             // run these names come from is the plain one.
             /* serial_callee_first= */ false,
-            crate::decompile_all::worker_arm_frames(&prog),
+            crate::decompile_all::worker_discovery(&prog),
             None,
         )?
         .results
@@ -484,11 +485,13 @@ fn analysis_image_base(file: &object::File) -> Option<u64> {
 fn usage() {
     eprintln!(
         "usage: kuna decompile-graph <binary> [-o|--output FILE] [--label TEXT] \\\n\
-         \x20                   [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. [--max-fn-seconds N] \\\n\
+         \x20                   [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. [--rva OFFSET|@FILE].. \\\n\
+         \x20                   [--max-fn-seconds N] \\\n\
          \x20                   [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
          \x20                   [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \n\
@@ -499,7 +502,8 @@ fn usage() {
          key, not `name` -- a thunk and the import it forwards to share a name.\n\
          --label TEXT is copied verbatim into `binary.label`, for a consumer that\n\
          wants to stamp the document with its own version.\n\
-         --functions/--addr take @FILE, one entry per line (see decompile-all -h).\n\
+         --functions/--addr take @FILE, one entry per line (see decompile-all -h);\n\
+         --rva OFFSET|@FILE selects like --addr at the image base plus OFFSET.\n\
          Every function is a node; --functions/--addr narrow which of them are\n\
          decompiled, not which appear.  Unfiltered fast runs default to 10 seconds\n\
          per function, other runs to 120; a function over budget becomes its own\n\

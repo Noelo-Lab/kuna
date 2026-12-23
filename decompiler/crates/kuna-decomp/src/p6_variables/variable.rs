@@ -25,12 +25,9 @@
 //!
 //! `VariableGroup::pieceSet` is a `BTreeSet<VariablePieceId>` ordered by
 //! [`PieceCompareByOffset`] (offset then size) — transcribed from
-//! `variable.cc:33-39`.  `HighIntersectTest::highedgemap` is a
-//! `BTreeMap<HighEdge,bool>`; the C++ `HighEdge::operator<` orders by the raw
-//! `HighVariable *` pointer pair, modelled here by the [`HighVariableId`] `Ord`
-//! (ADR 0002 sanctions transcribing pointer-keyed maps to id-keyed BTreeMaps;
-//! both `(a,b)` and `(b,a)` are always inserted/purged together, so the cache
-//! semantics are order-independent under any consistent total order).
+//! `variable.cc:33-39`. `HighIntersectTest` looks up the first endpoint
+//! directly and walks its neighbors in `HighVariableId` order. Both
+//! directions of each edge are always inserted and purged together.
 //!
 //! ## Boundaries (W4 Symbol link, W7 merge)
 //!
@@ -153,11 +150,39 @@ pub struct VarnodeView {
     pub create_index: uint4,
 }
 
+/// Fields needed to rank a member's type without reading its defining op.
+pub struct VarnodeTypeView {
+    type_: Rc<Datatype>,
+    type_lock: bool,
+    site_locked: bool,
+    size: int4,
+}
+
+impl From<&crate::varnode::Varnode> for VarnodeTypeView {
+    fn from(vn: &crate::varnode::Varnode) -> Self {
+        Self {
+            type_: Rc::clone(vn.get_type()),
+            type_lock: vn.is_type_lock(),
+            site_locked: vn.is_site_locked(),
+            size: vn.get_size(),
+        }
+    }
+}
+
 /// Cross-arena access for [`HighVariable`] methods (the C++ reads these off the
 /// held `Varnode *`/`Symbol *`/`TypeFactory *`).  Implemented by `Funcdata`.
 pub trait HighContext {
     /// Read the [`VarnodeView`] of a member Varnode (`vn->get*`).
     fn vn_view(&self, vn: VarnodeId) -> VarnodeView;
+    /// Fields used in type representative selection.
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        let VarnodeView { type_, type_lock, site_locked, size, .. } = self.vn_view(vn);
+        VarnodeTypeView { type_, type_lock, site_locked, size }
+    }
+    /// Read only the merge group of a moved instance.
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vn_view(vn).merge_group
+    }
     /// (kuna `sitetypelock`) Does this HighVariable (members `insts`) hold a
     /// member FOREIGN to the per-call-site lock on `lock_vn` — a wider storage
     /// piece, or a value not reaching `lock_vn` through only same-value
@@ -669,6 +694,10 @@ impl HighVariable {
         for &vn in &self.inst {
             fl |= ctx.vn_flags(vn);
         }
+        self.set_member_flags(fl);
+    }
+
+    fn set_member_flags(&mut self, fl: uint4) {
         // Keep these flags
         self.flags &= varnode_flags::mark | varnode_flags::typelock;
         // Update all but these
@@ -795,6 +824,10 @@ impl HighVariable {
     /// Find the member Varnode with the most specialized data-type (C++
     /// `HighVariable::getTypeRepresentative`, `variable.cc:377-396`).
     pub fn get_type_representative(&self, ctx: &dyn HighContext) -> VarnodeId {
+        self.type_representative(ctx).0
+    }
+
+    fn type_representative(&self, ctx: &dyn HighContext) -> (VarnodeId, VarnodeTypeView) {
         // (kuna `sitetypelock`) A per-call-site lock is authoritative only when
         // every member of the high is the allocation result or a same-value
         // copy/phi of it; on a high that merges a foreign member it must NOT
@@ -802,16 +835,16 @@ impl HighVariable {
         // true only of one site's result. A mapped-symbol/DWARF lock (not
         // `site_locked`) is unconditionally authoritative, exactly as the C++
         // port has it.
-        let eff_lock = |view: &VarnodeView, vn: VarnodeId| -> bool {
+        let eff_lock = |view: &VarnodeTypeView, vn: VarnodeId| -> bool {
             view.type_lock
                 && !(view.site_locked
                     && ctx.high_has_foreign_member(&self.inst, vn, view.size))
         };
         let mut rep = self.inst[0];
-        let mut rep_view = ctx.vn_view(rep);
+        let mut rep_view = ctx.vn_type_view(rep);
         let mut rep_lock = eff_lock(&rep_view, rep);
         for &vn in self.inst.iter().skip(1) {
-            let vn_view = ctx.vn_view(vn);
+            let vn_view = ctx.vn_type_view(vn);
             let vn_lock = eff_lock(&vn_view, vn);
             if rep_lock != vn_lock {
                 if vn_lock {
@@ -819,13 +852,13 @@ impl HighVariable {
                     rep_view = vn_view;
                     rep_lock = vn_lock;
                 }
-            } else if 0 > vn_view.type_.type_order_formal(&rep_view.type_).unwrap_or(0) {
+            } else if vn_view.type_.kuna_preferred_to(&rep_view.type_, true) {
                 rep = vn;
                 rep_view = vn_view;
                 rep_lock = vn_lock;
             }
         }
-        rep
+        (rep, rep_view)
     }
 
     /// (Re)derive the data-type for \b this from the member Varnodes (C++
@@ -840,9 +873,8 @@ impl HighVariable {
         if (self.highflags & high_flags::type_finalized) != 0 {
             return; // Type has been finalized
         }
-        let vn = self.get_type_representative(ctx);
-        let vn_view = ctx.vn_view(vn);
-        self.type_ = Some(vn_view.type_.clone());
+        let (_, vn_view) = self.type_representative(ctx);
+        self.type_ = Some(vn_view.type_);
         self.strip_type(ctx, symbol_submeta);
         // Update lock flags
         self.flags &= !varnode_flags::typelock;
@@ -869,14 +901,11 @@ impl HighVariable {
     /// `HighVariable::updateInternalCover`, `variable.cc:324-335`).
     pub fn update_internal_cover(&mut self, ctx: &dyn HighContext) {
         if (self.highflags & high_flags::coverdirty) != 0 {
-            self.internal_cover.clear();
-            if ctx.vn_has_cover(self.inst[0]) {
-                for &vn in &self.inst {
-                    if let Some(c) = ctx.vn_cover(vn) {
-                        self.internal_cover.merge(c);
-                    }
-                }
-            }
+            self.internal_cover = if ctx.vn_has_cover(self.inst[0]) {
+                Cover::from_members(self.inst.iter().map(|&vn| ctx.vn_cover(vn)))
+            } else {
+                Cover::new()
+            };
             self.highflags &= !high_flags::coverdirty;
         }
     }
@@ -1144,6 +1173,10 @@ pub struct CompareNameView {
 // HighEdge / HighIntersectTest (variable.hh:239-272, variable.cc:1058-1217)
 // =============================================================================
 
+#[path = "kuna_intersectionrow.rs"]
+mod kuna_intersectionrow;
+use kuna_intersectionrow::NeighborRow;
+
 /// A record for caching a Cover intersection test between two HighVariables
 /// (C++ `class HighEdge`, `variable.hh:239-247`).
 ///
@@ -1172,9 +1205,8 @@ impl HighEdge {
 /// `Varnode::copyShadow` (varnode.cc) is not yet ported and `affectsTest` is the
 /// `PcodeOpSet` owner's secondary test.
 pub struct HighIntersectTest {
-    /// A cache of intersection tests, sorted by HighVariable pair (C++
-    /// `highedgemap`).
-    highedgemap: BTreeMap<HighEdge, bool>,
+    /// Direct row lookup, with neighbors in HighEdge order within a row.
+    highedgemap: crate::kuna_fasthash::FxHashMap<HighVariableId, NeighborRow>,
     /// PcodeOps that may indirectly affect the intersection test (C++
     /// `affectingOps`).
     affecting_ops: PcodeOpSet,
@@ -1183,19 +1215,83 @@ pub struct HighIntersectTest {
     /// (kuna) While a run of tests that edits nothing is open, the instances
     /// of each large high whose Cover has each block.
     instance_blocks: Option<crate::kuna_fasthash::FxHashMap<HighVariableId, InstanceBlocks>>,
+    pub(crate) adjacent_members: Option<AdjacentMembers>,
 }
 
 /// The instances of one HighVariable whose Cover has each block, in instance
 /// order.
 pub type InstanceBlocks = crate::kuna_fasthash::FxHashMap<int4, Vec<VarnodeId>>;
 
+/// A large union of unlocked members with the same unstripped type.
+#[derive(Clone)]
+struct UniformMembers {
+    ty: Rc<Datatype>,
+    flags: uint4,
+}
+
+/// Only live for one mergeAdjacent pass. None records a failed check.
+#[derive(Default)]
+pub(crate) struct AdjacentMembers {
+    types: crate::kuna_fasthash::FxHashMap<HighVariableId, Option<UniformMembers>>,
+    pub(crate) owner: Option<crate::varnode::SharedHigh>,
+}
+
+impl AdjacentMembers {
+    fn uniform_members(
+        &mut self,
+        id: HighVariableId,
+        h: &HighVariable,
+        ctx: &dyn HighContext,
+    ) -> Option<UniformMembers> {
+        if let Some(saved) = self.types.remove(&id) {
+            return saved;
+        }
+        let (&first, rest) = h.inst.split_first()?;
+        let v = ctx.vn_type_view(first);
+        if v.type_lock || v.type_.has_stripped() {
+            return None;
+        }
+        let mut flags = ctx.vn_flags(first);
+        for &vn in rest {
+            let other = ctx.vn_type_view(vn);
+            if other.type_lock || !Rc::ptr_eq(&other.type_, &v.type_) {
+                return None;
+            }
+            flags |= ctx.vn_flags(vn);
+        }
+        // Refreshing a cover can clear this flag during the pass.
+        (flags & varnode_flags::coverdirty == 0).then_some(UniformMembers { ty: v.type_, flags })
+    }
+
+    fn joined(
+        &mut self,
+        bank: &HighVariableBank,
+        a: HighVariableId,
+        b: HighVariableId,
+        ctx: &dyn HighContext,
+    ) -> Option<UniformMembers> {
+        let (left, right) = (bank.get(a)?, bank.get(b)?);
+        if left.inst.len() + right.inst.len() < 32 {
+            return None;
+        }
+        let x = self.uniform_members(a, left, ctx);
+        let y = self.uniform_members(b, right, ctx);
+        let same = x.zip(y).and_then(|(x, y)| {
+            Rc::ptr_eq(&x.ty, &y.ty).then_some(UniformMembers { ty: x.ty, flags: x.flags | y.flags })
+        });
+        self.types.insert(a, same.clone());
+        same
+    }
+}
+
 impl HighIntersectTest {
     pub fn new(affecting_ops: PcodeOpSet) -> HighIntersectTest {
         HighIntersectTest {
-            highedgemap: BTreeMap::new(),
+            highedgemap: Default::default(),
             affecting_ops,
             affecting_ops_revision: 0,
             instance_blocks: None,
+            adjacent_members: None,
         }
     }
 
@@ -1241,22 +1337,17 @@ impl HighIntersectTest {
         if let Some(blocks) = self.instance_blocks.as_mut() {
             blocks.remove(&high);
         }
-        // Collect the `b` endpoints of all (high, b) edges, then erase both
-        // directions of each.  The C++ does the same with lower_bound ranges and
-        // an erase that avoids invalidating the iterator; over a BTreeMap we
-        // gather then remove, which is order-equivalent (both directions removed).
-        let bs: Vec<HighVariableId> = self
-            .highedgemap
-            .range(HighEdge::new(high, HighVariableId(0))..)
-            .take_while(|(e, _)| e.a == high)
-            .map(|(e, _)| e.b)
-            .collect();
-        if bs.is_empty() {
-            return;
+        if let Some(row) = self.highedgemap.remove(&high) {
+            row.for_each(|other, _| self.remove_reverse(other, high));
         }
-        for b in bs {
-            self.highedgemap.remove(&HighEdge::new(b, high));
-            self.highedgemap.remove(&HighEdge::new(high, b));
+    }
+
+    fn remove_reverse(&mut self, a: HighVariableId, b: HighVariableId) {
+        if let Some(row) = self.highedgemap.get_mut(&a) {
+            row.remove(b);
+            if row.is_empty() {
+                self.highedgemap.remove(&a);
+            }
         }
     }
 
@@ -1274,69 +1365,53 @@ impl HighIntersectTest {
         clear_mark: &mut dyn FnMut(HighVariableId),
         is_mark: &dyn Fn(HighVariableId) -> bool,
     ) {
-        let mut yesinter: Vec<HighVariableId> = Vec::new(); // Highs high2 intersects
-        let mut nointer: Vec<HighVariableId> = Vec::new(); // Highs high2 does not
-
-        // Walk the (high2, b) range.
-        let high2_edges: Vec<(HighVariableId, bool)> = self
-            .highedgemap
-            .range(HighEdge::new(high2, HighVariableId(0))..)
-            .take_while(|(e, _)| e.a == high2)
-            .map(|(e, &v)| (e.b, v))
-            .collect();
-        for (b, v) in &high2_edges {
-            if *b == high1 {
-                continue;
-            }
-            if *v {
-                // Save all high2's intersections; still valid for the merge
-                yesinter.push(*b);
-            } else {
-                nointer.push(*b);
-                set_mark(*b); // Mark that high2 did not intersect
-            }
-        }
-        // Purge all high2 tests (both directions).
-        for (b, _) in &high2_edges {
-            self.highedgemap.remove(&HighEdge::new(*b, high2));
-            self.highedgemap.remove(&HighEdge::new(high2, *b));
+        let mut yesinter = smallvec::SmallVec::<[HighVariableId; 4]>::new();
+        let mut nointer = smallvec::SmallVec::<[HighVariableId; 4]>::new();
+        if let Some(row) = self.highedgemap.remove(&high2) {
+            row.for_each(|b, intersects| {
+                self.remove_reverse(b, high2);
+                if b == high1 {
+                    return;
+                }
+                if intersects {
+                    yesinter.push(b);
+                } else {
+                    nointer.push(b);
+                    set_mark(b);
+                }
+            });
         }
 
-        // Walk the (high1, b) range, deleting intersection==false tests that had
-        // no corresponding high2 test (b not marked).
-        let high1_bs: Vec<(HighVariableId, bool)> = self
-            .highedgemap
-            .range(HighEdge::new(high1, HighVariableId(0))..)
-            .take_while(|(e, _)| e.a == high1)
-            .map(|(e, &v)| (e.b, v))
-            .collect();
-        for (b, v) in high1_bs {
-            if !v && !is_mark(b) {
-                // Delete both edges of the test
-                self.highedgemap.remove(&HighEdge::new(b, high1));
-                self.highedgemap.remove(&HighEdge::new(high1, b));
+        // A negative result survives only if both highs had that result.
+        if let Some(mut row) = self.highedgemap.remove(&high1) {
+            row.retain(|b, intersects| {
+                if intersects || is_mark(b) {
+                    return true;
+                }
+                self.remove_reverse(b, high1);
+                false
+            });
+            if !row.is_empty() {
+                self.highedgemap.insert(high1, row);
             }
-            // else keep
         }
-        for &b in &nointer {
+        for b in nointer {
             clear_mark(b);
         }
-        // Reinsert high2's intersection==true tests for high1.
-        for &b in &yesinter {
-            self.highedgemap.insert(HighEdge::new(high1, b), true);
-            self.highedgemap.insert(HighEdge::new(b, high1), true);
+        for b in yesinter {
+            self.cache_result(high1, b, true);
         }
     }
 
     /// Look up a cached test result, if present (C++ `highedgemap.find`).
     pub fn cached(&self, a: HighVariableId, b: HighVariableId) -> Option<bool> {
-        self.highedgemap.get(&HighEdge::new(a, b)).copied()
+        self.highedgemap.get(&a)?.get(b)
     }
 
     /// Cache a symmetric test result (C++ `highedgemap[HighEdge(a,b)] = res; …`).
     pub fn cache_result(&mut self, a: HighVariableId, b: HighVariableId, res: bool) {
-        self.highedgemap.insert(HighEdge::new(a, b), res);
-        self.highedgemap.insert(HighEdge::new(b, a), res);
+        self.highedgemap.entry(a).or_default().insert(b, res);
+        self.highedgemap.entry(b).or_default().insert(a, res);
     }
 
     /// Borrow the affecting-ops set (the untied-call secondary test owner).
@@ -1417,6 +1492,14 @@ impl HighSlots {
     }
 }
 
+/// The public bank interface reports each back-pointer update immediately.
+/// Funcdata can instead take the old member vector and update its Varnodes
+/// in one pass once the shared read view goes out of scope.
+pub(crate) enum MemberWrites<'a> {
+    Immediate(&'a mut dyn FnMut(VarnodeId, HighVariableId, int2)),
+    Deferred(&'a mut smallvec::SmallVec<[(Vec<VarnodeId>, HighVariableId, int2); 1]>),
+}
+
 /// Owns the [`HighVariable`], [`VariableGroup`], and [`VariablePiece`] arenas
 /// for one function (the part of `Funcdata` the C++ `new HighVariable`/`Merge`
 /// allocate into).  Keyed monotonically so [`HighVariableId`] order is stable.
@@ -1431,6 +1514,22 @@ pub struct HighVariableBank {
 }
 
 impl HighVariableBank {
+    /// Save a small destination before it absorbs a much larger high.
+    /// Sharing is limited to plain pairs with representable class offsets.
+    pub(crate) fn adjacent_prefix(&self, a: HighVariableId, b: HighVariableId) -> &[VarnodeId] {
+        let Some(right) = self.highs.get(&b) else { return &[] };
+        if right.inst.len() < 64 || right.piece.is_some() {
+            return &[];
+        }
+        let Some(left) = self.highs.get(&a) else { return &[] };
+        if left.inst.len() > 8 || left.piece.is_some()
+            || left.num_merge_classes + right.num_merge_classes > i32::from(i16::MAX)
+        {
+            return &[];
+        }
+        &left.inst
+    }
+
     /// Construct an empty bank.
     pub fn new() -> HighVariableBank {
         HighVariableBank::default()
@@ -1918,6 +2017,17 @@ impl HighVariableBank {
         ctx: &dyn HighContext,
         set_high: &mut dyn FnMut(VarnodeId, HighVariableId, int2),
     ) -> kuna_base::error::KunaResult<()> {
+        self.merge_members(id1, id2, isspeculative, ctx, &mut MemberWrites::Immediate(set_high))
+    }
+
+    fn merge_members(
+        &mut self,
+        id1: HighVariableId,
+        id2: HighVariableId,
+        isspeculative: bool,
+        ctx: &dyn HighContext,
+        writes: &mut MemberWrites<'_>,
+    ) -> kuna_base::error::KunaResult<()> {
         // highflags |= flagsdirty|namerepdirty|typedirty;
         if let Some(h) = self.highs.get_mut(&id1) {
             h.highflags |= high_flags::flagsdirty | high_flags::namerepdirty | high_flags::typedirty;
@@ -1936,49 +2046,36 @@ impl HighVariableBank {
         }
 
         let num1 = self.highs.get(&id1).unwrap().num_merge_classes;
-        let inst2: Vec<VarnodeId> = self.highs.get(&id2).unwrap().inst.clone();
+        let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
+        if !isspeculative && (num1 != 1 || num2 != 1) {
+            return Err(kuna_base::error::KunaError::lowlevel(
+                "Making a non-speculative merge after speculative merges have occurred",
+            ));
+        }
+
+        // The merge cannot fail from here. Take ownership of the second
+        // high's members and cover instead of cloning them before removal.
+        let h2 = self.highs.remove(&id2).unwrap();
+        let h1 = self.highs.get_mut(&id1).unwrap();
+        let offset = if isspeculative { num1 as int2 } else { 0 };
+        if let MemberWrites::Immediate(set_high) = writes {
+            for &vn in &h2.inst {
+                set_high(vn, id1, ctx.vn_merge_group(vn) + offset);
+            }
+        }
         if isspeculative {
-            for &vn in &inst2 {
-                let mg = ctx.vn_view(vn).merge_group;
-                set_high(vn, id1, mg + num1 as int2);
-            }
-            let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
-            self.highs.get_mut(&id1).unwrap().num_merge_classes += num2;
-        } else {
-            let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
-            if num1 != 1 || num2 != 1 {
-                return Err(kuna_base::error::KunaError::lowlevel(
-                    "Making a non-speculative merge after speculative merges have occurred",
-                ));
-            }
-            for &vn in &inst2 {
-                let mg = ctx.vn_view(vn).merge_group;
-                set_high(vn, id1, mg);
-            }
+            h1.num_merge_classes += num2;
         }
-
-        // std::merge(inst1, inst2) by compareJustLoc into the combined list.
-        let inst1 = std::mem::take(&mut self.highs.get_mut(&id1).unwrap().inst);
-        let merged = Self::merge_inst_lists(inst1, &inst2, ctx);
-        self.highs.get_mut(&id1).unwrap().inst = merged;
-        // internalCover merge (only if neither is cover-dirty), else mark dirty.
-        let (h1_cd, h2_cd) = {
-            let h1 = self.highs.get(&id1).unwrap();
-            let h2 = self.highs.get(&id2).unwrap();
-            (
-                (h1.highflags & high_flags::coverdirty) != 0,
-                (h2.highflags & high_flags::coverdirty) != 0,
-            )
-        };
-        if !h1_cd && !h2_cd {
-            let cover2 = self.highs.get(&id2).unwrap().internal_cover.clone();
-            self.highs.get_mut(&id1).unwrap().internal_cover.merge(&cover2);
-        } else {
-            self.highs.get_mut(&id1).unwrap().highflags |= high_flags::coverdirty;
+        let inst1 = std::mem::take(&mut h1.inst);
+        h1.inst = Self::merge_inst_lists(inst1, &h2.inst, ctx);
+        if let MemberWrites::Deferred(batches) = writes {
+            batches.push((h2.inst, id1, offset));
         }
-
-        // delete tv2
-        self.highs.remove(&id2);
+        if (h1.highflags | h2.highflags) & high_flags::coverdirty == 0 {
+            h1.internal_cover.merge(&h2.internal_cover);
+        } else {
+            h1.highflags |= high_flags::coverdirty;
+        }
         Ok(())
     }
 
@@ -2334,6 +2431,25 @@ impl HighVariableBank {
         clear_mark: &mut dyn FnMut(HighVariableId),
         is_mark: &dyn Fn(HighVariableId) -> bool,
     ) -> kuna_base::error::KunaResult<()> {
+        self.merge_with_writes(
+            id1, id2, isspeculative, ctx, &mut MemberWrites::Immediate(set_high),
+            test_cache, set_mark, clear_mark, is_mark,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn merge_with_writes(
+        &mut self,
+        id1: HighVariableId,
+        id2: HighVariableId,
+        isspeculative: bool,
+        ctx: &dyn HighContext,
+        writes: &mut MemberWrites<'_>,
+        test_cache: Option<&mut HighIntersectTest>,
+        set_mark: &mut dyn FnMut(HighVariableId),
+        clear_mark: &mut dyn FnMut(HighVariableId),
+        is_mark: &dyn Fn(HighVariableId) -> bool,
+    ) -> kuna_base::error::KunaResult<()> {
         if id2 == id1 {
             return Ok(());
         }
@@ -2343,19 +2459,24 @@ impl HighVariableBank {
         }
         let p1 = self.highs.get(&id1).and_then(|h| h.piece);
         let p2 = self.highs.get(&id2).and_then(|h| h.piece);
-        match (p1, p2) {
-            (None, None) => self.merge_internal(id1, id2, isspeculative, ctx, set_high),
+        let uniform = test_cache
+            .as_deref_mut()
+            .filter(|_| isspeculative)
+            .and_then(|cache| cache.adjacent_members.as_mut())
+            .and_then(|types| types.joined(self, id1, id2, ctx));
+        let result = match (p1, p2) {
+            (None, None) => self.merge_members(id1, id2, isspeculative, ctx, writes),
             (Some(p1), None) => {
                 // Keep group that id1 is already in
                 self.mark_extend_cover_dirty(p1);
-                self.merge_internal(id1, id2, isspeculative, ctx, set_high)
+                self.merge_members(id1, id2, isspeculative, ctx, writes)
             }
             (None, Some(_)) => {
                 // Move ownership of the VariablePiece from the freed high
                 self.transfer_piece(id1, id2);
                 let p1 = self.highs.get(&id1).and_then(|h| h.piece).unwrap();
                 self.mark_extend_cover_dirty(p1);
-                self.merge_internal(id1, id2, isspeculative, ctx, set_high)
+                self.merge_members(id1, id2, isspeculative, ctx, writes)
             }
             (Some(p1), Some(p2)) => {
                 if isspeculative {
@@ -2368,13 +2489,23 @@ impl HighVariableBank {
                     if let Some(tc) = test_cache.as_deref_mut() {
                         tc.move_intersect_tests(high1, high2, set_mark, clear_mark, is_mark);
                     }
-                    self.merge_internal(high1, high2, isspeculative, ctx, set_high)?;
+                    self.merge_members(high1, high2, isspeculative, ctx, writes)?;
                 }
                 let p1 = self.highs.get(&id1).and_then(|h| h.piece).unwrap();
                 self.mark_intersection_dirty(p1);
                 Ok(())
             }
+        };
+        if let Some(members) = uniform.filter(|_| result.is_ok()) {
+            let h = self.highs.get_mut(&id1).unwrap();
+            h.set_member_flags(members.flags);
+            if h.highflags & high_flags::type_finalized == 0 {
+                h.type_ = Some(members.ty);
+                h.flags &= !varnode_flags::typelock;
+                h.highflags &= !high_flags::typedirty;
+            }
         }
+        result
     }
 }
 
@@ -2550,6 +2681,63 @@ mod tests {
     }
 
     #[test]
+    fn deferred_member_writes_reuse_the_source_list_and_carry_the_class_offset() {
+        let mut bank = HighVariableBank::new();
+        let a = bank.new_high(vid(1));
+        let b = bank.new_high(vid(3));
+        bank.get_mut(a).unwrap().inst.push(vid(2));
+        bank.get_mut(a).unwrap().num_merge_classes = 2;
+        bank.get_mut(b).unwrap().inst.push(vid(4));
+        let source = bank.get(b).unwrap().inst.as_ptr();
+        let views = (1..=4).map(|i| {
+            (MapCtx::key(vid(i)), view(0, dt(4, type_metatype::TYPE_INT), false))
+        }).collect();
+        let ctx = MapCtx { views, covers: BTreeMap::new() };
+        let mut batches = smallvec::SmallVec::new();
+        bank.merge_members(a, b, true, &ctx, &mut MemberWrites::Deferred(&mut batches)).unwrap();
+        assert_eq!(batches.len(), 1);
+        let (members, id, offset) = batches.pop().unwrap();
+        assert_eq!(members.as_ptr(), source);
+        assert_eq!(members, [vid(3), vid(4)]);
+        assert_eq!((id, offset), (a, 2));
+        assert_eq!(bank.get(a).unwrap().inst, [vid(1), vid(2), vid(3), vid(4)]);
+    }
+
+    #[test]
+    fn moving_members_preserves_order_merge_classes_and_type_lock() {
+        let mut bank = HighVariableBank::new();
+        let a = bank.new_high(vid(1));
+        let b = bank.new_high(vid(2));
+        let c = bank.new_high(vid(3));
+        let locked = dt(4, type_metatype::TYPE_UNKNOWN);
+        let mut views = BTreeMap::new();
+        for i in [1, 2] {
+            views.insert(MapCtx::key(vid(i)), view(0, dt(4, type_metatype::TYPE_INT), false));
+        }
+        views.insert(MapCtx::key(vid(3)), view(0, locked.clone(), true));
+        let mut ctx = MapCtx { views, covers: BTreeMap::new() };
+        bank.merge_internal(b, c, true, &ctx, &mut |v, h, group| {
+            assert_eq!((v, h, group), (vid(3), b, 1));
+        }).unwrap();
+        ctx.views.get_mut(&MapCtx::key(vid(3))).unwrap().merge_group = 1;
+
+        // A rejected forced merge must leave both instance lists available.
+        assert!(bank.merge_internal(a, b, false, &ctx, &mut |_, _, _| unreachable!()).is_err());
+        assert_eq!(bank.get(b).unwrap().inst, [vid(2), vid(3)]);
+        let mut moved = Vec::new();
+        bank.merge_internal(a, b, true, &ctx, &mut |v, h, group| {
+            moved.push((v, h, group));
+        }).unwrap();
+        assert_eq!(moved, [(vid(2), a, 1), (vid(3), a, 2)]);
+        assert!(bank.get(b).is_none());
+        let high = bank.get_mut(a).unwrap();
+        assert_eq!(high.inst, [vid(1), vid(2), vid(3)]);
+        assert_eq!(high.num_merge_classes, 3);
+        assert!(Rc::ptr_eq(&high.get_type(&ctx, None), &locked));
+        assert!(high.is_type_lock(&ctx, None));
+    }
+
+    #[test]
     fn update_type_typelock_wins() {
         // A type-locked UNKNOWN beats an unlocked INT (typelock preferred).
         let mut bank = HighVariableBank::new();
@@ -2668,6 +2856,49 @@ mod tests {
     }
 
     #[test]
+    fn only_uniform_unlocked_adjacent_merges_can_skip_type_selection() {
+        let mut bank = HighVariableBank::new();
+        let ty = dt(4, type_metatype::TYPE_INT);
+        let mut ctx = MapCtx { views: BTreeMap::new(), covers: BTreeMap::new() };
+        let opset = PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| false));
+        let mut cache = HighIntersectTest::new(opset);
+        cache.adjacent_members = Some(Default::default());
+        let mut root = bank.new_high(vid(1));
+        ctx.views.insert(MapCtx::key(vid(1)), view(0, ty.clone(), false));
+        for i in 2..=40 {
+            let next = bank.new_high(vid(i));
+            let flags = match i {
+                5 => varnode_flags::mark | varnode_flags::directwrite,
+                10 => varnode_flags::persist,
+                34 => varnode_flags::addrtied,
+                _ => 0,
+            };
+            ctx.views.insert(MapCtx::key(vid(i)), view(flags, ty.clone(), i == 37));
+            bank.merge(next, root, true, &ctx, &mut |_, _, _| {}, Some(&mut cache),
+                &mut |_| {}, &mut |_| {}, &|_| false).unwrap();
+            root = next;
+            let h = bank.get_mut(root).unwrap();
+            let uniform = (32..37).contains(&i);
+            assert_eq!(h.highflags & high_flags::typedirty == 0, uniform);
+            assert_eq!(h.highflags & high_flags::flagsdirty == 0, uniform);
+            assert_eq!(h.is_persist(&ctx), i >= 10);
+            assert_eq!(h.is_addr_tied(&ctx), i >= 34);
+            assert_eq!(h.flags & (varnode_flags::mark | varnode_flags::directwrite), 0);
+            assert!(Rc::ptr_eq(&h.get_type(&ctx, None), &ty));
+            assert_eq!(h.is_type_lock(&ctx, None), i >= 37);
+        }
+        // A different Rc of the same metatype must still go through ranking.
+        let other = dt(4, type_metatype::TYPE_INT);
+        let mut types = AdjacentMembers::default();
+        ctx.views.get_mut(&MapCtx::key(vid(37))).unwrap().type_lock = false;
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().flags = varnode_flags::coverdirty;
+        assert!(types.uniform_members(root, bank.get(root).unwrap(), &ctx).is_none());
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().flags = 0;
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().type_ = other;
+        assert!(types.uniform_members(root, bank.get(root).unwrap(), &ctx).is_none());
+    }
+
+    #[test]
     fn high_edge_order_and_cache() {
         let populate = || Vec::new();
         let affects = |_: crate::context::OpId, _: &kuna_base::address::Address| false;
@@ -2683,6 +2914,61 @@ mod tests {
         test.purge_high(a);
         assert_eq!(test.cached(a, b), None);
         assert_eq!(test.cached(b, a), None);
+    }
+
+    #[test]
+    fn intersection_rows_preserve_valid_results_and_both_directions() {
+        let ops = PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| false));
+        let mut cache = HighIntersectTest::new(ops);
+        let (a, b) = (HighVariableId(0), HighVariableId(1));
+        let states = [None, Some(false), Some(true)];
+        cache.cache_result(a, b, false);
+        let mut expected = Vec::new();
+        for (i, left) in states.into_iter().enumerate() {
+            for (j, right) in states.into_iter().enumerate() {
+                let other = HighVariableId(u32::MAX - (3 * i + j) as u32);
+                if let Some(v) = left {
+                    cache.cache_result(a, other, v);
+                }
+                if let Some(v) = right {
+                    cache.cache_result(other, b, v);
+                }
+                let keep = match (left, right) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                };
+                expected.push((other, keep));
+            }
+        }
+        // Push both rows past the inline and vector representations.
+        for id in (10..28).rev() {
+            let other = HighVariableId(id);
+            cache.cache_result(a, other, true);
+            cache.cache_result(other, b, true);
+            cache.cache_result(b, other, false);
+            expected.push((other, Some(true)));
+        }
+        let marks = std::cell::RefCell::new(BTreeSet::new());
+        let mut order = Vec::new();
+        cache.move_intersect_tests(a, b, &mut |id| {
+            marks.borrow_mut().insert(id);
+            order.push(id);
+        }, &mut |id| {
+            marks.borrow_mut().remove(&id);
+        }, &|id| marks.borrow().contains(&id));
+        assert!(marks.borrow().is_empty());
+        assert!(order.is_sorted());
+        assert_eq!(order.len(), 21);
+        assert_eq!(cache.cached(a, b), None);
+        for (other, keep) in expected {
+            assert_eq!(cache.cached(b, other), None);
+            assert_eq!(cache.cached(other, b), None);
+            assert_eq!(cache.cached(a, other), keep);
+            assert_eq!(cache.cached(other, a), keep);
+        }
+        cache.purge_high(a);
+        assert!(cache.highedgemap.is_empty());
     }
 
     #[test]

@@ -978,8 +978,13 @@ fn facts(prog: &ConsoleProgram, bytes: &[u8]) -> Option<Facts> {
         }
         last = Some(entry.checked_add(size)?);
     }
-    let index =
-        kuna_analysis::listing::xrefs::build(&file, prog.arch(), prog.arch().translate(), &seeds);
+    let index = kuna_analysis::listing::xrefs::build_call_order_in(
+        &kuna_analysis::kuna_imageview::ObjectView::new(&file),
+        prog.arch(),
+        prog.arch().translate(),
+        &seeds,
+        false,
+    );
     let owner = |at: u64| {
         let (&entry, &size) = owners.range(..=at).next_back()?;
         (at < entry.checked_add(size)?).then_some(entry)

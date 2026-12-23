@@ -89,6 +89,7 @@ use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::Translate;
 
+use super::kuna_guardvalue;
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchflow::{self, Entry, MapAt, MapRead, Selector};
 use super::xrefs::{decode, in_range, FullCapture, FullOp};
@@ -248,6 +249,11 @@ pub(super) struct Reach<'a> {
     /// path into the dispatch is decoded but those only an unread table
     /// reaches, so a range check against a register is read.
     pub drained: bool,
+    /// (kuna `guardvalue`) The read of a dispatch whose index's checks up the
+    /// run gave another count than the nearest check, again once the body
+    /// has drained ([`TableRead::revalue`]): the run's values are final, and
+    /// the rest reads as before.
+    pub revalue: bool,
     /// (kuna `switchchain`) Whether a table read from `from`, given
     /// `(from, table, end, targets)`, stays inside its function: every target
     /// lies between the known entry at or below `from` and the next one, and
@@ -382,6 +388,7 @@ pub(super) fn register_targets(
         let order: Vec<&(u64, Vec<FullOp>)> = slice.iter().collect();
         kuna_switchflow::map_read(&order, at, op, ops, from, Vec::new(), data_space, pool, reach.preserved)
     };
+    let valued = Cell::new(None);
     let guard = guard_limit(
         translate,
         code_space,
@@ -393,7 +400,27 @@ pub(super) fn register_targets(
         (crossed, based),
         (&map_at, Some(pool)),
         Some(&held),
+        Some(&valued),
     );
+    // (kuna `guardvalue`) The run's values are believed once every branch the
+    // walk will decode into the run is in, as a far check's are. A check up
+    // the run admits more values than the table holds where the compiler
+    // knows the `default` of a switch inside it is unreachable, as
+    // `ends_clear` has it: its count stands only for a table that is code of
+    // its own function throughout and ends where nothing else does, and the
+    // nearest check's stands otherwise.
+    let valued = valued.take();
+    if valued.is_some() && !reach.drained && !reach.revalue {
+        return TableRead { revalue: true, ..TableRead::default() };
+    }
+    let guard = match (guard, valued) {
+        (Ok(n), Some(nearest)) if masked.is_none_or(|m| m >= n) => {
+            let k = n.min(max_entries);
+            let cases = read(k);
+            if cases.len() == k && ends_clear(&cases, k) { Ok(n) } else { nearest }
+        }
+        (guard, _) => guard,
+    };
     // A register's constant holds on the paths decoded so far; wait for the
     // rest before the table is read through it.
     if held.get() && !reach.drained {
@@ -730,7 +757,14 @@ pub(super) struct TableRead {
     /// (kuna `switchflow`) The range check compares against a register
     /// ([`kuna_switchflow::held_constant`]): read again once the body drains.
     pub deferred: bool,
+    /// (kuna `guardvalue`) The index's checks up the run give another count
+    /// than the nearest check, which a branch decoded later into the run
+    /// would undo: read again with [`Reach::revalue`] once the body drains.
+    pub revalue: bool,
 }
+
+/// A range check's case count, or where its read stopped for a gap.
+type Guard = Result<usize, Option<u64>>;
 
 /// How many cases the range check ahead of the dispatch admits, or `None` when
 /// there is no range check to read.
@@ -768,6 +802,15 @@ pub(super) struct TableRead {
 /// (kuna `switchflow`) A comparison of the index register against another
 /// register reads that register's constant ([`kuna_switchflow::held_constant`])
 /// and sets `held`, so the caller can wait for the body to drain.
+///
+/// (kuna `guardvalue`) Where the nearest check compares another value than the
+/// index register, or none is read, a jump the walk reads with what its
+/// branches enter takes the count the checks up the straight run that compare
+/// the index's value state, wherever the code keeps it ([`kuna_guardvalue`]);
+/// checks of that value that provably do not bound the index leave no count.
+/// An answer that differs from the nearest check's sets `valued` to the
+/// latter, for the caller to wait for the body to drain and to fall back to
+/// where the table does not end clear.
 #[allow(clippy::too_many_arguments)]
 fn guard_limit(
     translate: &dyn Translate,
@@ -780,6 +823,63 @@ fn guard_limit(
     (crossed, based): (bool, bool),
     (map_at, image): (MapAt, Option<&PoolImage>),
     held: Option<&Cell<bool>>,
+    valued: Option<&Cell<Option<Guard>>>,
+) -> Guard {
+    let other = Cell::new(false);
+    let nearest = nearest_guard(
+        translate,
+        code_space,
+        data,
+        decoded,
+        from,
+        reach,
+        index,
+        (crossed, based),
+        (map_at, image),
+        held,
+        &other,
+    );
+    if nearest.is_ok() && !other.get() {
+        return nearest;
+    }
+    let (Some(entered), Some(index), false) = (reach.entered, index, crossed || based) else { return nearest };
+    if is_call(translate, code_space, from) {
+        return nearest;
+    }
+    let values =
+        kuna_guardvalue::number(translate, code_space, data, decoded, entered, reach.preserved, from, index);
+    let out = match values.and_then(|values| values.index_check(data, reach.max_entries)) {
+        Some(Some(n)) => Ok(n),
+        // A nearer count past the cap bounds nothing either, and the table is
+        // read as far as its entries are code, as before.
+        Some(None) if nearest.is_ok_and(|n| n > reach.max_entries) => nearest,
+        Some(None) => nearest.and(Err(None)),
+        None => nearest,
+    };
+    if out != nearest {
+        if let Some(valued) = valued {
+            valued.set(Some(nearest));
+        }
+    }
+    out
+}
+
+/// [`guard_limit`]'s search for the nearest check; sets `other` where the
+/// count it returns is a near check's that compares no register the index is
+/// followed to.
+#[allow(clippy::too_many_arguments)]
+fn nearest_guard(
+    translate: &dyn Translate,
+    code_space: &Rc<AddrSpace>,
+    data: Option<&Rc<AddrSpace>>,
+    decoded: &dyn Fn(u64) -> bool,
+    from: u64,
+    reach: &Reach,
+    index: Option<(u64, usize, Key)>,
+    (crossed, based): (bool, bool),
+    (map_at, image): (MapAt, Option<&PoolImage>),
+    held: Option<&Cell<bool>>,
+    other: &Cell<bool>,
 ) -> Result<usize, Option<u64>> {
     let max_entries = reach.max_entries;
     let resolver = |at: u64| {
@@ -851,9 +951,15 @@ fn guard_limit(
         // where that does not follow; one that compares another value, which
         // proves no count, is read as before.
         let index = selector.key().filter(|_| selector.map().is_none());
+        let on_index = |compared: &[Key]| index.is_some_and(|k| compared.iter().any(|c| keys_overlap(*c, k)));
+        // (kuna `guardvalue`) A near count of another value than the index's.
+        let took = |n: usize, compared: &[Key]| {
+            other.set(!on_index(compared));
+            Ok(n)
+        };
         let count = |writer: &[FullOp], feeding: &[usize], branch: &[FullOp], at: usize, compared: &[Key]| {
             let cases = |exactly| guard_cases(writer, feeding, branch, at, data, max_entries, false, exactly, held);
-            let on_index = index.is_some_and(|k| compared.iter().any(|c| keys_overlap(*c, k)));
+            let on_index = on_index(compared);
             match () {
                 _ if exact => cases(true),
                 _ if on_index => cases(true).or_else(|| cases(false)),
@@ -866,7 +972,7 @@ fn guard_limit(
                     let want: Vec<Key> = ops[at].ins.get(1).and_then(|vn| key_of(vn, data)).into_iter().collect();
                     let (reads, feeding) = feeders(&ops[..at], want, data);
                     if let Some(n) = count(&[], &feeding, ops, at, &reads) {
-                        return if !checked { Ok(n) } else { checked_count(n, reads) };
+                        return if !checked { took(n, &reads) } else { checked_count(n, reads) };
                     }
                     let reads = reads.into_iter().filter(|k| matches!(k, Key::Reg(..))).collect();
                     guard = Some((ops.to_vec(), at, reads));
@@ -878,7 +984,7 @@ fn guard_limit(
                 if !written.is_empty() {
                     let (compared, feeding) = feeders(ops, written, data);
                     let n = count(ops, &feeding, branch, *at, &compared).ok_or(None)?;
-                    return if !checked { Ok(n) } else { checked_count(n, compared) };
+                    return if !checked { took(n, &compared) } else { checked_count(n, compared) };
                 }
             }
         }
@@ -1094,7 +1200,7 @@ pub(super) fn guard_cases(
 
 /// `vn`'s value when it is a constant, or a temporary `ops` copied one into
 /// (AArch64 SLEIGH spells `cmp x8, #6` as `tmp = 6; tmpCY = tmp <= x8`).
-fn constant_in(ops: &[FullOp], vn: &VarnodeData, data: Option<&Rc<AddrSpace>>) -> Option<u64> {
+pub(super) fn constant_in(ops: &[FullOp], vn: &VarnodeData, data: Option<&Rc<AddrSpace>>) -> Option<u64> {
     if is_constant(vn) {
         return Some(vn.offset);
     }
@@ -1123,7 +1229,7 @@ fn register_in(ops: &[FullOp], vn: &VarnodeData, data: Option<&Rc<AddrSpace>>) -
 /// its `CBRANCH` at `at` after it, and a register `branch` reads that nothing
 /// evaluated is a flag holding `unset`. `None` when the condition does not
 /// follow.
-fn condition_when(
+pub(super) fn condition_when(
     writer: &[FullOp],
     set: usize,
     branch: &[FullOp],
@@ -1287,7 +1393,19 @@ fn dispatch_slice(
             _ => return None,
         };
         let bounded = *bounded.get_or_init(|| {
-            guard_limit(translate, code_space, data, decoded, from, reach, fold.index, (true, false), (&map_at, None), held)
+            guard_limit(
+                translate,
+                code_space,
+                data,
+                decoded,
+                from,
+                reach,
+                fold.index,
+                (true, false),
+                (&map_at, None),
+                held,
+                None,
+            )
                 .is_ok()
                 || fold
                     .index

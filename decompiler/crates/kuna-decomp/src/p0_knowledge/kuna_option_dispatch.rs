@@ -94,6 +94,16 @@ kuna_options! { self, p1;
         self.print_mut().options.set_warn_inline(val);
         Ok(msg)
     },
+    "compactc" => {
+        let (mode, msg) = crate::kuna_compactc::OptionCompactC.apply(p1)?;
+        self.print_mut().options.compact_c = mode;
+        Ok(msg)
+    },
+    "varhomes" => {
+        let (homes, msg) = crate::kuna_varhomes::OptionVarHomes.apply(p1)?;
+        self.print_mut().options.var_homes = homes;
+        Ok(msg)
+    },
     "partialaccess" => {
         let value = on_or_off(p1)?;
         self.print_mut().options.partial_access = value;
@@ -517,7 +527,25 @@ kuna_options! { self, p1;
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
     "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
-    "repstring" => on_off!(rep_string, "rep movs/stos/cmps loops as copy, fill and compare builtins"),
+    "stringcalls" => {
+        let (mode, msg) = crate::kuna_stringcalls::parse_string_calls(p1)?;
+        self.string_calls = mode;
+        Ok(msg)
+    },
+    "repstring" => {
+        let (on, frame) = match p1.trim().to_ascii_lowercase().as_str() {
+            "frame" => (true, true),
+            "" | "on" => (true, false),
+            "off" => (false, false),
+            _ => return Err(KunaError::parse("Must specify off, on or frame")),
+        };
+        self.rep_string = on;
+        self.rep_string_frame = frame;
+        Ok(format!(
+            "rep movs/stos/cmps loops as copy, fill and compare builtins set to {}",
+            if frame { "frame" } else if on { "on" } else { "off" }
+        ))
+    },
     "regionstructure" => {
         let (val, msg) =
             crate::p8_structure::region_structurer::OptionRegionStructure.apply(p1)?;
@@ -543,6 +571,10 @@ kuna_options! { self, p1;
         self.loop_continue_heads = heads;
         Ok(msg)
     },
+    "nestedexit" => on_off!(
+        nested_exit,
+        "Nested loop exit away from the enclosing loop head"
+    ),
     "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
     "regionlooprefine" => on_off!(
         region_loop_refine,
@@ -570,9 +602,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "condstmts" => {
-        let (val, msg) =
+        let ((val, nest), msg) =
             crate::p8_structure::kuna_condstmts::OptionCondStmts.apply(p1)?;
         self.cond_stmts = val;
+        self.cond_stmts_nest = nest;
         Ok(msg)
     },
     "gotoreduce" => {
@@ -594,11 +627,12 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, thread, msg) =
+        let (val, latch, thread, inner, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
         self.latch_thread = thread;
+        self.latch_thread_inner = inner;
         Ok(msg)
     },
     "iteregion" => {
@@ -635,6 +669,11 @@ kuna_options! { self, p1;
         self.ret_shape.guard_fold = val;
         Ok(msg)
     },
+    "retarms" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionRetArms.apply(p1)?;
+        self.ret_shape.arms_partial = val;
+        Ok(msg)
+    },
     "armtail" => {
         let (val, msg) = crate::p8_structure::kuna_armtail::OptionArmTail.apply(p1)?;
         self.ret_shape.arm_tail = val;
@@ -650,6 +689,7 @@ kuna_options! { self, p1;
         self.exit_join = val;
         Ok(msg)
     },
+    "exitthread" => on_off!(exit_thread, "Threaded loop exit rerouting"),
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;
@@ -734,6 +774,10 @@ kuna_options! { self, p1;
         self.call_mechanism_mode = mode;
         Ok(msg)
     },
+    "retbranch" => on_off!(ret_branch, "An unoptimized branch whose two edges reach one exit keeps its if"),
+    "tailjoin" => on_off!(tail_join, "Function tail copied into a returning if arm prints once after the if"),
+    "tailelse" => on_off!(tail_else, "Function-tail if with a returning arm takes the statements before the final return as its else"),
+    "flaghoist" => on_off!(flag_hoist, "Else-if chain setting one variable to one constant prints the assignment once"),
     "voidtailreturn" => {
         let (tail, brk, word) = match p1 {
             "off" => (false, false, "off"),
@@ -751,8 +795,33 @@ kuna_options! { self, p1;
         self.loop_test = mode;
         Ok(msg)
     },
+    "forstep" => {
+        let (mode, msg) = crate::p8_structure::kuna_forstep::parse_for_step(p1)?;
+        self.for_step = mode;
+        Ok(msg)
+    },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
-    "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
+    "threadguard" => on_off!(thread_guard, "rotated loop guard skip edge through the post-loop test"),
+    "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
+    "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
+    "framelesshome" => on_off!(frameless_home, "a value homed in a frameless function's frame as unoptimized evidence"),
+    "testjoin" => {
+        let (join, entry, msg) = crate::p8_structure::kuna_testjoin::parse_test_join(p1)?;
+        self.test_join = join;
+        self.test_join_entry = entry;
+        Ok(msg)
+    },
+    "testsink" => {
+        let (sink, step, word) = match p1 {
+            "off" => (false, false, "off"),
+            "on" => (true, false, "on"),
+            "step" | "" => (true, true, "step"),
+            _ => return Err(KunaError::parse("testsink takes off, on or step")),
+        };
+        self.test_sink = sink;
+        self.test_step = step;
+        Ok(format!("loop latch statements ahead of the exit test turned {word}"))
+    },
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
@@ -805,19 +874,21 @@ kuna_options! { self, p1;
     },
     "callerptr" => on_off!(caller_ptr, "Caller pointer-class parameter typing"),
     "calleereginputs" => {
-        let (on, custom, usercall) = match p1.trim().to_ascii_lowercase().as_str() {
+        let value = p1.trim().to_ascii_lowercase();
+        let (on, custom, usercall) = match value.as_str() {
             "usercall" => (true, true, true),
             "custom" => (true, true, false),
-            "" | "on" => (true, false, false),
+            "" | "on" | "auto" => (true, false, false),
             "off" => (false, false, false),
-            _ => return Err(KunaError::parse("Must specify off, on, custom or usercall")),
+            _ => return Err(KunaError::parse("Must specify auto, off, on, custom or usercall")),
         };
         self.callee_reginputs = on;
+        self.callee_reginputs_auto = value == "auto";
         self.callee_reginputs_custom = custom;
         self.callee_reginputs_usercall = usercall;
         Ok(format!(
             "Callee register-input call models set to {}",
-            if usercall { "usercall" } else if custom { "custom" } else if on { "on" } else { "off" }
+            if value.is_empty() { "on" } else { value.as_str() }
         ))
     },
     "callbacktype" => {
@@ -853,6 +924,15 @@ kuna_options! { self, p1;
     "noreturn_known" => on_off!(analysis_noreturn_known, "No-return-known analysis pass"),
     "libgccsigs" => on_off!(analysis_libgccsigs, "libgcc __divdi3 and __stack_chk_fail_local contracts"),
     "gotypeglobals" => on_off!(analysis_go_type_globals, "Go type-descriptor globals"),
+    "wintypes" => {
+        let mode = crate::kuna_wintypes::parse(p1)?;
+        let on = mode != crate::kuna_wintypes::Mode::Off;
+        self.analysis_wintypes = on;
+        self.wintypes_constants = mode == crate::kuna_wintypes::Mode::Constants;
+        self.load_options_mut().wintypes = mode;
+        crate::kuna_wintypes::set_wintypes_env(mode);
+        Ok(format!("Windows API types set to {}", mode.as_str()))
+    },
     "libctypes" => {
         use crate::kuna_libctypes::LibcTypesLayout;
         let layout = match p1.trim().to_ascii_lowercase().as_str() {
@@ -1080,6 +1160,19 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "crtnames" => {
+        let (enabled, by_behaviour) = match p1 {
+            "off" => (false, false),
+            "" | "on" => (true, true),
+            "table" => (true, false),
+            _ => return Err(KunaError::parse("crtnames expects on, table, or off")),
+        };
+        self.analysis_crtnames = enabled;
+        self.analysis_crtbehave = by_behaviour;
+        let state = if by_behaviour { "on" } else if enabled { "table" } else { "off" };
+        Ok(format!("Statically linked C runtime naming set to {state}"))
+    },
+    "vftableshape" => on_off!(analysis_vftableshape, "MSVC vftable recovery by shape (no RTTI)"),
     "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
     "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
     "jniregister" => on_off!(analysis_jniregister, "Android JNI native registration recovery"),
