@@ -1,0 +1,42 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "field",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_gotpage_mips32.so",
+    "binary_sha256": "be5890a51f89b2da0e6e4e642df93ad5a2b747c51ba9ff5995576fe6da5333a3",
+    "binary_size": 10120,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_gotpage_mips32.so",
+    "selector": "field",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 0
+      }
+    ]
+  },
+  "notes": "`lhu v0,0x3268(v1)` where v1 was loaded from an argument and page 0 is in another register: a displacement."
+}

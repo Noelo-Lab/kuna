@@ -43,31 +43,49 @@ struct Layout {
     symtabno: Option<u64>,
 }
 
+/// The primary GOT of a linked MIPS image.
+struct Got<'a> {
+    layout: Layout,
+    bytes: &'a [u8],
+    ptr: u64,
+    little_endian: bool,
+}
+
+impl<'a> Got<'a> {
+    /// `None` off-MIPS, for a relocatable object, or without the `DT_MIPS_*` tags.
+    fn read(file: &'a object::File) -> Option<Self> {
+        if !matches!(file.architecture(), Architecture::Mips | Architecture::Mips64 | Architecture::Mips64_N32)
+            || file.kind() == object::ObjectKind::Relocatable
+        {
+            return None;
+        }
+        let layout = layout(file)?;
+        let bytes = got_bytes(file, layout.base)?;
+        Some(Got { layout, bytes, ptr: if file.is_64() { 8 } else { 4 }, little_endian: file.is_little_endian() })
+    }
+
+    fn word(&self, index: u64) -> Option<u64> {
+        let at = usize::try_from(index.checked_mul(self.ptr)?).ok()?;
+        Some(uint(self.bytes.get(at..at.checked_add(self.ptr as usize)?)?, self.little_endian))
+    }
+
+    /// The local entries that hold a link-time address, as `(index, word)`.
+    fn local_entries(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let module_ptr = self.word(1).is_some_and(|w| w >> (self.ptr * 8 - 1) != 0);
+        let first = if module_ptr { 2 } else { 1 };
+        (first..self.layout.local).map_while(|i| self.word(i).map(|w| (i, w)))
+    }
+}
+
 /// `[start, stop]` (inclusive) of every primary-GOT slot whose run-time value is
 /// an address the image defines, ascending and coalesced. Empty off-MIPS, for a
 /// relocatable object, or without the `DT_MIPS_*` tags.
 pub fn const_ranges(file: &object::File) -> Vec<(u64, u64)> {
-    if !matches!(file.architecture(), Architecture::Mips | Architecture::Mips64 | Architecture::Mips64_N32)
-        || file.kind() == object::ObjectKind::Relocatable
-    {
-        return Vec::new();
-    }
-    let Some(layout) = layout(file) else { return Vec::new() };
-    let Some(got) = got_bytes(file, layout.base) else { return Vec::new() };
-    let ptr = if file.is_64() { 8u64 } else { 4u64 };
-    let le = file.is_little_endian();
-    let word = |index: u64| -> Option<u64> {
-        let at = usize::try_from(index.checked_mul(ptr)?).ok()?;
-        Some(uint(got.get(at..at.checked_add(ptr as usize)?)?, le))
-    };
+    let Some(got) = Got::read(file) else { return Vec::new() };
+    let (layout, ptr) = (&got.layout, got.ptr);
     let slot_of = |index: u64| layout.base.wrapping_add(index * ptr);
 
-    let mut slots: Vec<u64> = Vec::new();
-    if layout.local > 1 {
-        let module_ptr = word(1).is_some_and(|w| w >> (ptr * 8 - 1) != 0);
-        let first = if module_ptr { 2 } else { 1 };
-        slots.extend((first..layout.local).map_while(|i| word(i).map(|_| slot_of(i))));
-    }
+    let mut slots: Vec<u64> = got.local_entries().map(|(i, _)| slot_of(i)).collect();
 
     let mut defined: Vec<(u64, u64)> = Vec::new();
     for sym in file.dynamic_symbols() {
@@ -84,7 +102,7 @@ pub fn const_ranges(file: &object::File) -> Vec<(u64, u64)> {
         }
     }
     for (got_index, value) in defined {
-        if word(got_index) == Some(value) {
+        if got.word(got_index) == Some(value) {
             slots.push(slot_of(got_index));
         }
     }
@@ -100,6 +118,20 @@ pub fn const_ranges(file: &object::File) -> Vec<(u64, u64)> {
         }
     }
     out
+}
+
+/// How far `$gp` points past the start of the GOT.
+const GP_BIAS: i64 = 0x7ff0;
+
+/// The `$gp` displacements of the local entries that hold page 0, the page of
+/// every address below 0x8000: code that loads one and adds `%lo(f)` adds the
+/// whole address of `f`. Empty for every image [`const_ranges`] is.
+pub(crate) fn zero_page_displacements(file: &object::File) -> Vec<i16> {
+    let Some(got) = Got::read(file) else { return Vec::new() };
+    got.local_entries()
+        .filter(|&(_, word)| word == 0)
+        .map_while(|(i, _)| i16::try_from(i64::try_from(i * got.ptr).ok()? - GP_BIAS).ok())
+        .collect()
 }
 
 /// `DT_PLTGOT`, `DT_MIPS_LOCAL_GOTNO`, `DT_MIPS_GOTSYM` and `DT_MIPS_SYMTABNO`

@@ -1066,6 +1066,7 @@ fn descend(
     let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
     // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
     let records = translate.get_register_data("FPUInstructionPointer").ok();
+    let zero_pages = displacements.then(|| super::kuna_mipspage::ZeroPages::new(view, pool.as_ref())).flatten();
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1815,7 +1816,11 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
+                // The low half of an address on the GOT's page 0 is the address.
+                let whole = zero_pages.as_ref().is_some_and(|pages| {
+                    pages.complete(vma, len, || extent_entries.range(..=vma).next_back().copied().unwrap_or(entry.min(vma)))
+                });
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: displacements && !whole, records: records.as_slice() };
                 data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site)
             };
             if let Some((slot, _)) = proven_call {
@@ -2117,16 +2122,18 @@ fn descend(
             // rather than by buffering (and cloning) the whole p-code.
             if let Some((ctx, base)) = &picbase {
                 let fall_through = vma.wrapping_add(u64::from(len));
+                let mut refs = kuna_picbase::refs_through_base(cap.ops(), base, ctx, &mapped, fall_through);
+                // (kuna) `regoffset`: the instruction's own address kept for the processor.
+                if refs.contains(&(vma, XrefKind::Data)) {
+                    let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: false, records: records.as_slice() };
+                    if super::kuna_regoffset::is_offset(cap.ops(), vma, &site) {
+                        refs.retain(|&r| r != (vma, XrefKind::Data));
+                    }
+                }
                 body.push(kuna_picbase::BaseCandidate {
                     vma,
                     writes_base: kuna_picbase::writes_base(cap.ops(), base),
-                    refs: kuna_picbase::refs_through_base(
-                        cap.ops(),
-                        base,
-                        ctx,
-                        &mapped,
-                        fall_through,
-                    ),
+                    refs,
                 });
             }
         }

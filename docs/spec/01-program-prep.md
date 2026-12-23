@@ -12412,6 +12412,18 @@ when every use the instruction makes of it is one of these:
   an executable section, `DT_TEXTREL`) was not built position-independent and
   keeps its rows too.
 
+One displacement of a position-independent image is an address. MIPS code
+loads the 64 KiB page of a local address from the GOT and adds the low half
+(`lw t9,%got(f)(gp); addiu t9,t9,%lo(f)`), and the page of an address below
+0x8000 is 0, so there the low half is the whole address of `f`. The rows of a
+base register loaded from a GOT entry that holds page 0, itself or added to an
+index, are kept
+(`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (ZeroPages::complete)`):
+the load is looked for back from the instruction in address order, no further
+than the function's entry. The entries are the local ones of the primary GOT
+(`loader/kuna_mipsgot.rs`). An address on any other page, whose low half names
+nothing, files no row.
+
 The flag ops beside the sum (`INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and the
 unsigned comparison that is a subtraction's borrow) and arithmetic on the
 constant alone (A32's carry out of a rotated immediate) are part of the same
@@ -12428,7 +12440,8 @@ before the read (an unpaired MIPS `lwl`), is kept like one read through. An
 instruction's own address is the PC, on any image, where the lift hands it to
 a trap (`udf`, whose processor operation yields where to go next) or copies it
 into the register that records where the processor runs (every x87 instruction
-sets the FPU's instruction pointer). `mov eax,0x401003` at 0x401003 and `adr
+sets the FPU's instruction pointer), and the scan of references through an
+i386 PIC base withholds it too. `mov eax,0x401003` at 0x401003 and `adr
 x0,.` move their address into an ordinary register and keep the row. In 5,386
 sampled `--from` queries over the corpus above and the in-tree fixtures these
 two rules and the `auipc` step below withdraw 572 rows, every one an
