@@ -69,8 +69,17 @@ pub(super) fn call_table_run(mut cases: Vec<u64>, arm: bool, inside: impl Fn(u64
     cases
 }
 
-/// Read every computed jump and call's table in the Listing.
-pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, translate: &dyn Translate) -> CallTables {
+/// Read every computed jump and call's table in the Listing. `guessed` holds the
+/// functions only the gap walk proposed: it accepts the case blocks of a switch
+/// it has not read yet, so such an entry is no evidence that a table dispatches
+/// to functions unless a call reaches it.
+pub fn scan(
+    file: &object::File,
+    listing: &Listing,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    guessed: &BTreeSet<u64>,
+) -> CallTables {
     let mut out = CallTables::default();
     let Some(pool) = PoolImage::new(file) else { return out };
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else { return out };
@@ -132,7 +141,9 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
         reads.push((insn.flow.is_call, owner, read));
     }
     let unchecked = |call: bool, read: &TableRead| read.unbounded || (call && read.stated.is_none());
-    let known = &entries;
+    let called = |e: u64| listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call);
+    let known: BTreeSet<u64> = entries.iter().copied().filter(|e| !guessed.contains(e) || called(*e)).collect();
+    let known = &known;
     let foreign = |owner: Option<u64>| move |t: u64| known.contains(&t) && Some(t) != owner;
     for (call, owner, read) in &reads {
         if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner)) {
@@ -154,7 +165,7 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
     out.case_entries = listing
         .functions()
         .filter(|(e, f)| !f.from_symbol && cases.contains(e) && !calls.contains(e))
-        .filter(|(&e, _)| !listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call))
+        .filter(|(&e, _)| !called(e))
         .map(|(&e, _)| e)
         .collect();
     out

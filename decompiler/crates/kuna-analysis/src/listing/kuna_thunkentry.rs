@@ -13,7 +13,8 @@
 //! 1. the jump is the first instruction of a function entry (a walk seed, a CALL
 //!    target, or a target this pass already promoted), it is a direct
 //!    unconditional branch, and the target is a decoded instruction that is not
-//!    the thunk itself;
+//!    the thunk itself; a `call` to the next address, which SLEIGH lowers to a
+//!    branch, reads the program counter (`call .+5; pop`) and is no jump;
 //! 2. no decoded instruction falls through into the target and no conditional
 //!    branch targets it, so it is not the middle of a straight-line run or a
 //!    loop head;
@@ -55,13 +56,25 @@ pub fn thunk_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
     ) {
         return Vec::new();
     }
-    promote(listing)
+    promote(listing, |vma| opcode_at(file, vma) == Some(CALL_REL))
 }
 
-/// The least fixpoint of the three rules over `listing`'s function set.
-fn promote(listing: &Listing) -> Vec<u64> {
+/// The opcode of a relative `call`.
+const CALL_REL: u8 = 0xe8;
+
+/// The byte the file maps at `vma`.
+fn opcode_at(file: &object::File, vma: u64) -> Option<u8> {
+    use object::read::{Object, ObjectSection, ObjectSegment};
+    let byte = |start: u64, data: &[u8]| data.get(usize::try_from(vma.checked_sub(start)?).ok()?).copied();
+    let from_section = file.sections().find_map(|s| byte(s.address(), s.data().ok()?));
+    from_section.or_else(|| file.segments().find_map(|s| byte(s.address(), s.data().ok()?)))
+}
+
+/// The least fixpoint of the three rules over `listing`'s function set. `is_call`
+/// says whether the instruction there is spelled as a `call`.
+fn promote(listing: &Listing, is_call: impl Fn(u64) -> bool) -> Vec<u64> {
     let known: BTreeSet<u64> = listing.functions().map(|(&a, _)| a).collect();
-    let jumps = thunk_jumps(listing, &known);
+    let jumps = thunk_jumps(listing, &known, is_call);
     let targets: BTreeSet<u64> = jumps
         .values()
         .copied()
@@ -113,7 +126,7 @@ fn jump_target(listing: &Listing, vma: u64) -> Option<u64> {
 /// Every potential thunk keyed to its jump target: the known entries that open
 /// with a direct jump, and the targets of those jumps that do too, up to
 /// [`MAX_CHAIN_HOPS`] jumps from a known entry.
-fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>) -> BTreeMap<u64, u64> {
+fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>, is_call: impl Fn(u64) -> bool) -> BTreeMap<u64, u64> {
     let mut jumps: BTreeMap<u64, u64> = BTreeMap::new();
     let mut frontier: Vec<u64> = known.iter().copied().collect();
     for _ in 0..MAX_CHAIN_HOPS {
@@ -125,6 +138,9 @@ fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>) -> BTreeMap<u64, u64> {
             let Some(target) = jump_target(listing, thunk) else {
                 continue;
             };
+            if listing.instruction_at(thunk).is_some_and(|insn| after(insn) == target) && is_call(thunk) {
+                continue;
+            }
             jumps.insert(thunk, target);
             if !known.contains(&target) {
                 next.push(target);
@@ -342,7 +358,16 @@ mod tests {
     }
 
     fn accepted(l: &Listing) -> Vec<u64> {
-        promote(l)
+        promote(l, |_| false)
+    }
+
+    /// `f: call .+5; pop eax` is clang's i386 PIC prologue, one function; a `jmp`
+    /// to the very next function is a tail call.
+    #[test]
+    fn a_get_pc_call_is_not_a_thunk() {
+        let l = listing(vec![jmp(0x1000, 0x1005), op(0x1005, 1), ret(0x1006)], &[0x1000]);
+        assert!(promote(&l, |vma| vma == 0x1000).is_empty());
+        assert_eq!(promote(&l, |_| false), vec![0x1005]);
     }
 
     /// The issue's table: three adjacent thunks, then three bodies.

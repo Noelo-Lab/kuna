@@ -1354,6 +1354,7 @@ pub fn run_listing_consumers_replaying_observed(
     // rebuild), so the functions they call join the inventory and the consumers
     // below read their code.
     let mut gap_walk = None;
+    let mut guessed = std::collections::BTreeSet::new();
     if arch.analysis_listing && arch.analysis_aif.enabled() {
         if let Some(code_space) = arch.manage().get_default_code_space() {
             let walked = frame_aif.is_some();
@@ -1371,7 +1372,10 @@ pub fn run_listing_consumers_replaying_observed(
                     Vec::new()
                 };
                 let before = seeds.len();
-                seeds.extend(checked.entries.iter().copied().filter(|entry| named.binary_search(entry).is_err()));
+                guessed.extend(checked.entries.iter().copied().filter(|entry| {
+                    named.binary_search(entry).is_err() && listing.function_at(*entry).is_none()
+                }));
+                seeds.extend(guessed.iter().copied());
                 seeds.sort_unstable();
                 seeds.dedup();
                 if seeds.len() != before {
@@ -1448,7 +1452,7 @@ pub fn run_listing_consumers_replaying_observed(
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
     // entry on a switch case that nothing calls is not a function.
     if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
-        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate);
+        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate, &guessed);
         let mut ct_out = AnalysisOutput::default();
         ct_out.entries = tables.entries;
         ct_out.case_entries = tables.case_entries;

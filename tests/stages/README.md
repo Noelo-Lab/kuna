@@ -707,6 +707,14 @@ functions the gap walk (`aif`) finds is in the inventory too, on a stripped
 static AArch64 image without `.eh_frame` whose two callers are reached only
 through a function-pointer table.
 
+`kuna-gapwalk-switch.xml` checks that the case blocks the gap walk takes for
+functions do not turn their switch into a call table, on a stripped i386 image,
+and that the `pop` after a function's opening `call .+5` is no function.
+
+`kuna-falseentry-pic-pool.xml` checks that a number in the literal pool of a
+position-independent Thumb image is not read as a code pointer, which cost the
+function behind the address it spells its entry.
+
 `kuna-sparc-call-continuation.xml` checks that raw-image discovery follows
 the continuation of a SPARC delayed call inside its caller, without adding
 it as a third function beside the caller and callee.

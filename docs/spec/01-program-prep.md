@@ -9757,7 +9757,10 @@ run or a loop head. The address right after the thunk's jump holds no ordinary
 code: it is undecoded, a function entry, another direct jump (the next thunk of a
 table), or the target itself; a function that opens with a jump over its own loop
 body to the loop condition fails here, because the walk decoded that body as a
-branch target of the condition. And the thunk is itself an entry, including one the
+branch target of the condition. A `call` to the next address (`call .+5; pop %eax`,
+how i386 PIC code reads the program counter) is no jump, although SLEIGH lowers it
+to a branch: clang opens functions with it, and their second instruction is no
+function. And the thunk is itself an entry, including one the
 pass promoted, so a thunk-to-thunk chain resolves; the chain is followed at most
 four jumps from a walk entry, so an obfuscator's chain of tens of thousands of
 jumps adds four entries rather than one per jump. The second condition reads the
@@ -10881,7 +10884,14 @@ call references of the dispatcher rather than its switch cases. The other way
 round, a discovered, non-symbol entry that sits on a case of a switch and that
 no call reaches is dropped at the commit (`AnalysisOutput::case_entries`): a
 case body that opens `push rbp; mov rbp,rsp` looks like a function to a
-prologue scan. On the fixture `calltable_x86_64` the two functions of the
+prologue scan. An entry only the gap walk (`aif`) proposed counts as another
+function's entry in the vote when a call reaches it: the gap walk runs before the
+switches of the functions it finds are read and accepts their case blocks, and
+counting those made a switch a call table that added its other cases too
+(coreutils `mv`, i386 without `.eh_frame`: eight functions in
+`version_etc_arn`). On the fixture `gapwalkswitch_i386` the function only the gap
+walk finds is listed and none of its ten case blocks is. On the fixture
+`calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped
 case is no longer a function. On the fixture `calltable_split_x86_64` the
@@ -11053,7 +11063,8 @@ call is taken to return, and a jump through a register counts as a return of the
 function it ends; a direct call to a function no path of which returns and a user
 operation still end the flow — or, failing that, from a
 Thumb code pointer stored in data, in a literal pool the Listing proves, or naming a
-candidate. An entry is **attested** when a symbol, an entry oracle, a load-time
+candidate. The pools of a position-independent image (`ET_DYN`) hold offsets, which
+can equal a code address, so there they are not read. An entry is **attested** when a symbol, an entry oracle, a load-time
 oracle other than the pattern scan, a code-pointer scan, a call table or a direct call
 (from any candidate's decoded code) names it, and an attested entry is never dropped:
 a hand-written routine can fall into a second, separately called one. Three facts make

@@ -283,6 +283,8 @@ pub(crate) fn scan(
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     let wide = code_space.get_addr_size() > 4;
     let sites = code_pointers(file, listing);
+    // A position-independent image's literal pools hold offsets, not addresses.
+    let pools = if object::read::Object::kind(file) == object::ObjectKind::Dynamic { &[] } else { pools };
     let pointed = pointer_roots(listing, &sites, pools, candidates);
     let words: BTreeMap<u64, u64> =
         sites.iter().flat_map(|(&target, at)| at.iter().map(move |&site| (site, target))).collect();
