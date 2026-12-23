@@ -1405,6 +1405,40 @@ fn ghidra_sim_pe_import_calls_and_function_pointers_print_names() {
     }
 }
 
+/// Ghidra mode keeps `msvcstackguard` on. Ghidra replaces a named
+/// `__security_check_cookie` with a call fixup, and a kept call to a checker it
+/// has no name for printed its result as the function's return value.
+#[test]
+fn ghidra_sim_pe_cookie_check_is_removed() {
+    let binary = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/pe_void_cookie_multi_exit_x86_64.exe");
+    let run = run_session_with(&binary, &["sub_1400011e0"], |oracle| {
+        oracle.cspec = "x86-64-win.cspec".to_string();
+    });
+    assert_structure(&run);
+    let c = &run.docs[0].c_text;
+    assert!(!c.contains("__security_check_cookie("), "the cookie check is printed:\n{c}");
+    assert!(c.contains("return 0;"), "the return value is lost:\n{c}");
+}
+
+/// Java resolves a structure only by its database id. A local typed with a
+/// structure kuna synthesized gets a null type there, and
+/// `MappedEntry.decode` throws, so the window shows no C for the function.
+#[test]
+fn ghidra_sim_locals_have_no_synthesized_structure_type() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    let run = run_session(&binary, &["sub_3630"]);
+    assert_structure(&run);
+    for s in run.docs[0].localdb.as_deref().expect("<localdb> present") {
+        assert!(
+            !s.type_name.as_deref().is_some_and(|t| t.starts_with("struct_")),
+            "{} has a type Java cannot resolve: {:?}",
+            s.name,
+            s.type_name
+        );
+    }
+}
+
 /// Ghidra defines a string it finds as a read-only `char[N]` or `wchar[N]`
 /// under a label (`s_NtQueryInformationProcess_140002120`); the call prints
 /// the literal, as the stock decompiler prints it, not the label.

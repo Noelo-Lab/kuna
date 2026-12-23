@@ -1223,10 +1223,14 @@ pub fn kuna_version() -> &'static str {
 /// `<type metatype="code">` elements, which `PcodeDataTypeManager.decodeDataType`
 /// reads back as `undefined1`, so a retyped local would reach the program as
 /// `undefined1 *` where it is `code *` today. Ghidra supplies the loaded image,
-/// so the preset leaves file-loader settings alone. `stackguard` and
-/// `msvcstackguard` are held off: the Listing beside the Decompiler window shows
-/// the canary check's `__stack_chk_fail` / `__security_check_cookie` call, so
-/// deleting it reads as a lost call.
+/// so the preset leaves file-loader settings alone. `stackguard` is held off:
+/// the Listing beside the Decompiler window shows the canary check's
+/// `__stack_chk_fail` call, so deleting it reads as a lost call. Its Windows
+/// twin `msvcstackguard` stays on: Ghidra replaces a named
+/// `__security_check_cookie` with its own call fixup, and a call to an unnamed
+/// checker would print as the function's return value. `stackstruct` is held off
+/// because Java finds a structure by its database id, which a synthesized one
+/// lacks: the local decodes with no type and the whole function fails.
 fn apply_ghidra_mode_defaults(arch: &mut Architecture) {
     arch.name_style_ghidra = true;
     if let Some(overrides) = kuna_decomp::modes::mode_overrides("aggressive") {
@@ -1240,7 +1244,7 @@ fn apply_ghidra_mode_defaults(arch: &mut Architecture) {
     }
     let _ = arch.set_kuna_option("calltargettype", "off");
     let _ = arch.set_kuna_option("stackguard", "off");
-    let _ = arch.set_kuna_option("msvcstackguard", "off");
+    let _ = arch.set_kuna_option("stackstruct", "off");
 }
 
 /// Parse the ASCII-decimal architecture id (C++ `sin >> dec >> id`,
