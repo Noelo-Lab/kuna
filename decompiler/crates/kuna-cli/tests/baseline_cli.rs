@@ -10,6 +10,15 @@ fn run(document: &str, save_first: bool) -> Output {
 }
 
 fn run_at(baseline: &std::path::Path, document: &str, save_first: bool) -> Output {
+    run_with(baseline, document, save_first, false)
+}
+
+fn run_with(
+    baseline: &std::path::Path,
+    document: &str,
+    save_first: bool,
+    exact: bool,
+) -> Output {
     let harness = common::scratch_file("passing-harness", "sh");
     std::fs::write(baseline, document).unwrap();
     std::fs::write(
@@ -25,6 +34,9 @@ fn run_at(baseline: &std::path::Path, document: &str, save_first: bool) -> Outpu
         .arg(baseline);
     if save_first {
         cmd.arg("--save-baseline").arg(baseline);
+    }
+    if exact {
+        cmd.arg("--exact-baseline");
     }
     cmd.output().expect("run parity command")
 }
@@ -92,4 +104,21 @@ fn a_saved_baseline_holds_only_the_sorted_passing_keys() {
         std::fs::read_to_string(&baseline).unwrap(),
         "{\n  \"passing\": [\n    \"data:example\"\n  ]\n}"
     );
+}
+
+#[test]
+fn an_exact_baseline_fails_a_passing_test_it_does_not_list() {
+    let baseline = common::scratch_file("exact-baseline", "json");
+    let missing = r#"{"passing":[]}"#;
+    let out = run_at(&baseline, missing, false);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+
+    let out = run_with(&baseline, missing, false, true);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("newly passing (1): data:example"), "{text}");
+    assert!(text.contains("PARITY FAIL"), "{text}");
+
+    let out = run_with(&baseline, r#"{"passing":["data:example"]}"#, false, true);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }

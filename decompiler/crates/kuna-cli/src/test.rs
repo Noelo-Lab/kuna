@@ -37,6 +37,8 @@ pub struct TestArgs {
     pub sleighpath: Option<String>,
     pub datatests_dir: Option<String>,
     pub baseline: Option<String>,
+    /// A passing test the baseline does not list fails parity too.
+    pub exact_baseline: bool,
     pub save_baseline: Option<String>,
     pub json: bool,
 }
@@ -533,7 +535,9 @@ pub fn run_cmd(args: &TestArgs) -> i32 {
         regressed.sort();
         let mut newly: Vec<String> = now_pass.difference(&base_pass).cloned().collect();
         newly.sort();
-        parity_fail = !regressed.is_empty() || result.returncode != 0;
+        parity_fail = !regressed.is_empty()
+            || result.returncode != 0
+            || (args.exact_baseline && !newly.is_empty());
         parity = Some(Parity {
             regressed,
             newly_passing: newly,
@@ -617,6 +621,9 @@ pub fn run_cmd(args: &TestArgs) -> i32 {
                     shown.join(", "),
                     suffix
                 );
+            }
+            if args.exact_baseline && !p.newly_passing.is_empty() {
+                let _ = writeln!(text, "not in the baseline: re-record it with --save-baseline");
             }
             let _ = writeln!(text, "{}", p.verdict);
         }

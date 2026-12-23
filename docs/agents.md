@@ -36,7 +36,7 @@ commands, work in `decompiler/`. Run the gates locally before each commit.
 | Gate | Expected result |
 |---|---|
 | `make test` | `tests/datatests/` matches `docs/baseline.json` (675/675) |
-| `make test-stages` | `tests/stages/` matches `docs/baseline-stages.json` |
+| `make test-stages` | `tests/stages/` matches `docs/baseline-stages.json` key for key |
 | `make rust-test` | Workspace tests and generated option catalogs pass |
 | `make check-spec` | Chapter anchors, source paths and phase ownership resolve |
 | `make test-jvm` | Every pinned JVM corpus output matches (Java section changes only) |
