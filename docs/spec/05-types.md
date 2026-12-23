@@ -4539,6 +4539,10 @@ sixteen-byte string load would leave the pointer an integer with fewer field
 accesses than with the option off. Two loads from a constant address read by
 nothing else still merge, and the string prints as one load.
 
+(kuna) The one store stands where the later of the two did, so nothing between them may
+read: `mov [esp],eax; mov esi,[esp]; mov [esp+4],edx` read a slot that nothing had
+written (`double.rs (read_between)`). `kuna-cli/tests/stack_store_halves_cli.rs` pins it.
+
 LOADs originating in the short frame byte-copy expansion of chapter 03 keep
 their original byte widths. Their source pointer need only be byte-aligned;
 fusion into a halfword or word would introduce an alignment requirement the

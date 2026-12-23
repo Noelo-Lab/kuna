@@ -5172,6 +5172,28 @@ impl RuleDoubleStore {
     }
 }
 
+/// (kuna) Does a LOAD, or a call, stand between the two stores? `mov [esp],eax;
+/// mov esi,[esp]; mov [esp+4],edx` reads the first half, and with both stored at the
+/// second one it read a slot that nothing had written.
+fn read_between(data: &Funcdata, a: OpId, b: OpId) -> bool {
+    let reaches = |from: OpId, to: OpId| {
+        let mut read = false;
+        let mut at = data.obank().get(from).and_then(|op| op.basic_neighbours().1);
+        while let Some(op) = at {
+            if op == to {
+                return Some(read);
+            }
+            read |= matches!(
+                op_code(data, op),
+                OpCode::CPUI_LOAD | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER
+            );
+            at = data.obank().get(op).and_then(|op| op.basic_neighbours().1);
+        }
+        None
+    };
+    reaches(a, b).or_else(|| reaches(b, a)).unwrap_or(false)
+}
+
 impl Rule for RuleDoubleStore {
     fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
         if !grouplist.contains(&self.group) {
@@ -5243,6 +5265,10 @@ impl Rule for RuleDoubleStore {
                         None => continue, // There was a conflict
                     };
                     if !RuleDoubleStore::test_indirect_use(data, storelo, storehi, &indirects) {
+                        continue;
+                    }
+                    // (kuna) The one store stands where the later of the two did.
+                    if read_between(data, storelo, storehi) {
                         continue;
                     }
                     // Create new STORE op that combines the two smaller STOREs

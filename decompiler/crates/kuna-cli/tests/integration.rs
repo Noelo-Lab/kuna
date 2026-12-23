@@ -1202,5 +1202,8 @@ mod memstated_round_trip;
 mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
+
+#[path = "stack_store_halves_cli.rs"]
+mod stack_store_halves_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
