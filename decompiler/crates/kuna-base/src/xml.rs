@@ -1627,11 +1627,18 @@ mod tests {
                     "{}",
                     path.display()
                 );
+                // A file with no assertion passes whatever the decompiler prints.
+                assert!(
+                    doc.get_root().get_children().iter().any(|c| c.get_name() == "stringmatch"),
+                    "{}: no <stringmatch>",
+                    path.display()
+                );
                 counts[slot] += 1;
             }
         }
         // The vendored datatests change only with an upstream sync. The stage corpus is
-        // open-ended; a stage file that goes missing fails `make test-stages` parity.
+        // open-ended; a stage file that appears or goes missing without its keys in
+        // docs/baseline-stages.json fails `make test-stages`.
         assert_eq!(counts[0], 83, "vendored datatest count drifted");
         assert!(counts[1] > 0, "no stage tests found");
     }

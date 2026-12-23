@@ -81,6 +81,20 @@
 //! constant or the flag enters the loop holding that same constant (gcc
 //! precedes the instruction with `cmp eax, eax` for this). A loop whose final
 //! count or pointers are read afterwards, or any other value, keeps its loop.
+//!
+//! # Under `stringcalls`
+//!
+//! Where that option applies (the Windows compiler models by default) three more
+//! shapes are taken, all of MSVC's:
+//!
+//! * a copy of a run-time length, or at a run-time offset, into the function's
+//!   own frame. Heritage guarded the element store with every slot it might
+//!   reach, and the builtin gets those guards;
+//! * a pointer the head steps before the instruction, where the loop's own step
+//!   and the one around it have become one value (`lea edi, [eax+4]`);
+//! * a `repe cmpsw`/`cmpsd`/`cmpsq`, as a compare of `n * w` bytes, when all that
+//!   is read is whether the elements are equal. Which is lower depends on the
+//!   order of the bytes in an element, so a flag for that declines.
 
 use kuna_base::error::{KunaError, KunaResult};
 use std::rc::Rc;
@@ -173,6 +187,8 @@ struct Rep {
     memory: Vec<VarnodeId>,
     /// For a destination in the function's own frame, the bytes written.
     frame: Option<Frame>,
+    /// Is `frame` only the first byte of a range whose ends are not constant?
+    open: bool,
     /// The frame values read after the loop that heritage carried past it.
     through: Vec<Through>,
 }
@@ -308,27 +324,42 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
     }
     // The head: phis (out, entering value, value from the body), then the branch.
     let mut phis: Vec<(VarnodeId, VarnodeId, VarnodeId)> = Vec::new();
+    let mut stepped: Vec<VarnodeId> = Vec::new();
     for &o in &head_ops {
         let p = op(data, o)?;
         match p.code() {
             CPUI_MULTIEQUAL => phis.push((p.get_out()?, p.get_in(1 - back)?, p.get_in(back)?)),
             CPUI_CBRANCH => {}
             _ if p.get_out() == Some(cond) => {}
+            CPUI_INT_ADD | CPUI_PTRADD if data.get_arch().string_calls => stepped.push(p.get_out()?),
             _ => return None,
         }
     }
     let defined_in = |v: VarnodeId, b: BlockId| def_block(data, v) == Some(b);
+    // (kuna stringcalls) A pointer that enters as another plus the width
+    // (`lea edi, [eax+4]`) has its step in the head: the loop uses the sum, and
+    // the phi under it is one element behind.
+    let mut behind: Vec<(VarnodeId, VarnodeId)> = Vec::new();
     // The body's steps, by the phi they step.
     let mut count = None;
     let mut ptrs: Vec<(VarnodeId, VarnodeId, u64)> = Vec::new();
     let mut memory: Vec<VarnodeId> = Vec::new();
     let mut indirects: Vec<OpId> = Vec::new();
     for &(out, enter, next) in &phis {
-        if defined_in(enter, head) || defined_in(enter, body) || !defined_in(next, body) {
+        if defined_in(enter, head) || defined_in(enter, body) {
             return None;
         }
         let def = data.vbank().get(copied(data, next))?.get_def()?;
         let inc = op(data, def)?;
+        if stepped.contains(&next) {
+            let k = step(data, inc, out)?;
+            ptrs.push((next, next, k));
+            behind.push((next, out));
+            continue;
+        }
+        if !defined_in(next, body) {
+            return None;
+        }
         if inc.code() == CPUI_INDIRECT && inc.get_in(0) == Some(out) {
             memory.push(out);
             indirects.push(def);
@@ -342,6 +373,9 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
         }
     }
     let (count_out, count_in) = count?;
+    if behind.len() != stepped.len() {
+        return None;
+    }
     // The element store, and for a copy the element load.
     let (mut store, mut load) = (None, None);
     for &o in &body_ops {
@@ -369,7 +403,22 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
     let stored = st.get_in(2)?;
     let width = size(data, stored)?;
     let dst = ptrs.iter().find(|(out, _, _)| *out == st_ptr)?;
-    let own_frame = in_frame(data, dst.1);
+    // A phi left behind by its step is only for the step.
+    let only_step = |&(next, out): &(VarnodeId, VarnodeId)| {
+        let by = data.vbank().get(next).and_then(|n| n.get_def());
+        data.vbank().get(out).is_some_and(|n| n.descend_iter().all(|u| Some(u) == by))
+    };
+    if !behind.iter().all(only_step) {
+        return None;
+    }
+    let enters = |v: VarnodeId| {
+        let phi = behind.iter().find(|b| b.0 == v)?.1;
+        Some(phis.iter().find(|p| p.0 == phi)?.1)
+    };
+    let own_frame = in_frame(data, enters(dst.1).unwrap_or(dst.1));
+    if own_frame && enters(dst.1).is_some() {
+        return None;
+    }
     if (own_frame && !data.get_arch().rep_string_frame) || !full_width(data, dst.0) {
         return None;
     }
@@ -410,10 +459,20 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
             }
         }
     }
+    let mut open = false;
     let (frame, through) = if own_frame {
-        let lo = frame_offset(data, dst.1)?;
-        let bytes = copied_constant(data, count_in)?.checked_mul(width as u64)?;
-        let frame = Frame { lo, bytes };
+        let bytes = copied_constant(data, count_in).and_then(|n| n.checked_mul(width as u64));
+        let frame = match (frame_offset(data, dst.1), bytes) {
+            (Some(lo), Some(bytes)) => Frame { lo, bytes },
+            // (kuna stringcalls) A copy of a length or to an offset that is not
+            // constant writes, as its loop did, the locations heritage guarded
+            // the store with, and its first byte.
+            _ if load.is_some() && data.get_arch().string_calls => {
+                open = true;
+                Frame { lo: frame_base(data, dst.1)?, bytes: 1 }
+            }
+            _ => return None,
+        };
         if body_reads_frame(data, &body_ops, &indirects) {
             return None;
         }
@@ -433,6 +492,7 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
         element,
         memory,
         frame,
+        open,
         through,
     })
 }
@@ -458,6 +518,16 @@ fn frame_offset(data: &Funcdata, mut v: VarnodeId) -> Option<u64> {
         v = d.get_in(0)?;
     }
     None
+}
+
+/// The stack offset [`frame_offset`] gives when what is added to it that is not
+/// constant is left out.
+pub(crate) fn frame_base(data: &Funcdata, v: VarnodeId) -> Option<u64> {
+    let stack = data.get_arch().manage().get_stack_space()?;
+    let sum = crate::kuna_strloop::sum_of(data, v)?;
+    let base = |t: &&(VarnodeId, u64)| data.vbank().get(t.0).is_some_and(|n| n.is_spacebase() && n.is_input());
+    let [(_, 1)] = sum.terms.iter().filter(base).collect::<Vec<_>>()[..] else { return None };
+    Some(sum.k & calc_mask(stack.get_addr_size() as i32))
 }
 
 /// Do the `size` bytes at stack offset `at` overlap `frame`?
@@ -639,19 +709,24 @@ fn redirect(data: &mut Funcdata, from: VarnodeId, to: Option<VarnodeId>, inside:
     Ok(())
 }
 
+/// `count * width`, computed before `before`.
+fn byte_count(data: &mut Funcdata, count: VarnodeId, width: i32, before: OpId) -> KunaResult<VarnodeId> {
+    if width == 1 {
+        return Ok(count);
+    }
+    let size = size(data, count).unwrap_or(4);
+    let w = data.new_constant(size, width as uintb);
+    insert(data, CPUI_INT_MULT, &[count, w], size, before)?.1.ok_or_else(|| KunaError::lowlevel("repstring: no size"))
+}
+
 fn rewrite(data: &mut Funcdata, rep: &Rep) -> KunaResult<()> {
     let tail = data.bb_op_tail(rep.head).ok_or_else(|| KunaError::lowlevel("repstring: empty head"))?;
     let ptr_size = size(data, rep.dst_out).unwrap_or(8);
     let count_size = size(data, rep.count_in).unwrap_or(ptr_size);
-    let bytes = if let Some(frame) = rep.frame {
+    let bytes = if let Some(frame) = rep.frame.filter(|_| !rep.open) {
         data.new_constant(count_size, frame.bytes as uintb)
-    } else if rep.width == 1 {
-        rep.count_in
     } else {
-        let w = data.new_constant(count_size, rep.width as uintb);
-        insert(data, CPUI_INT_MULT, &[rep.count_in, w], count_size, tail)?
-            .1
-            .ok_or_else(|| KunaError::lowlevel("repstring: no size"))?
+        byte_count(data, rep.count_in, rep.width, tail)?
     };
     let (id, second, length, src) = match rep.element {
         Element::Copy { src_out, src_in } => (BUILTIN_MEMCPY, src_in, bytes, Some(src_out)),
@@ -737,6 +812,7 @@ struct Compare {
     to_head: i32,
     to_body: i32,
     exit_when_true: bool,
+    width: i32,
     count_in: VarnodeId,
     first_in: VarnodeId,
     second_in: VarnodeId,
@@ -799,15 +875,23 @@ fn read_leaving_head(data: &Funcdata, v: VarnodeId, inside: [BlockId; 2], exit: 
     })
 }
 
-/// `v` as a function of the byte pair `(x, y)` the body loaded, over the
-/// pairs that differ: one constant, `x < y` or `x > y`.
-fn after_difference(data: &Funcdata, v: VarnodeId, x: VarnodeId, y: VarnodeId, body: BlockId) -> Option<After> {
+/// `v` as a function of the pair `(x, y)` the body loaded, each up to `values`,
+/// over the pairs that differ: one constant, `x < y` or `x > y`.
+fn after_difference(
+    data: &Funcdata,
+    v: VarnodeId,
+    x: VarnodeId,
+    y: VarnodeId,
+    body: BlockId,
+    values: u64,
+) -> Option<After> {
     let at = |a: u64, b: u64| eval(data, v, &[(x, a), (y, b)], &[body], 0);
     let first = at(0, 1)?;
     let candidates = [After::Constant(first), After::Less, After::Greater];
-    let mut alive = [true, size(data, v)? == 1, size(data, v)? == 1];
-    for a in 0..=255u64 {
-        for b in 0..=255u64 {
+    let ordered = values == 255 && size(data, v)? == 1;
+    let mut alive = [true, ordered, ordered];
+    for a in 0..=values {
+        for b in 0..=values {
             if a == b {
                 continue;
             }
@@ -828,10 +912,10 @@ fn after_difference(data: &Funcdata, v: VarnodeId, x: VarnodeId, y: VarnodeId, b
     candidates.into_iter().zip(alive).find(|&(_, ok)| ok).map(|(c, _)| c)
 }
 
-/// `v`'s value for every equal byte pair, when it is the same for all of them.
-fn after_equal(data: &Funcdata, v: VarnodeId, x: VarnodeId, y: VarnodeId, body: BlockId) -> Option<u64> {
+/// `v`'s value for every equal pair up to `values`, when it is the same for all of them.
+fn after_equal(data: &Funcdata, v: VarnodeId, x: VarnodeId, y: VarnodeId, body: BlockId, values: u64) -> Option<u64> {
     let first = eval(data, v, &[(x, 0), (y, 0)], &[body], 0)?;
-    (1..=255u64).all(|a| eval(data, v, &[(x, a), (y, a)], &[body], 0) == Some(first)).then_some(first)
+    (1..=values).all(|a| eval(data, v, &[(x, a), (y, a)], &[body], 0) == Some(first)).then_some(first)
 }
 
 /// `v` through COPYs, when that ends in a constant.
@@ -887,7 +971,8 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
             CPUI_CBRANCH => {}
             CPUI_LOAD => {
                 let out = p.get_out()?;
-                if size(data, out)? != 1 {
+                let width = size(data, out)?;
+                if width != 1 && !(data.get_arch().string_calls && matches!(width, 2 | 4 | 8)) {
                     return None;
                 }
                 loads.push((copied(data, p.get_in(1)?), out));
@@ -904,6 +989,10 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
     if p0 == p1 || !full_width(data, p0) || !full_width(data, p1) {
         return None;
     }
+    let width = size(data, b0)?;
+    if size(data, b1)? != width {
+        return None;
+    }
     // The count and the two pointers; every other phi is a flag.
     let (mut count_in, mut ptr_in, mut flags) = (None, [None, None], Vec::new());
     for &(out, enter, next) in &phis {
@@ -914,7 +1003,7 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
             }
             count_in = Some(enter);
         } else if out == p0 || out == p1 {
-            if step != Some(1) || read_outside(data, out, inside) {
+            if step != Some(width as u64) || read_outside(data, out, inside) {
                 return None;
             }
             ptr_in[(out == p1) as usize] = Some(enter);
@@ -934,11 +1023,27 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
     let lead = users.iter().find(|p| ordered(p)).or(users.first())?;
     let swap = lead.get_in(0) == Some(b1);
     let ((x, first_in), (y, second_in)) = if swap { ((b1, in1), (b0, in0)) } else { ((b0, in0), (b1, in1)) };
+    // Elements wider than a byte are only told equal or different, and then two
+    // values of each stand for them all: the sign of `memcmp` is the first
+    // different byte's, not the first different element's.
+    if width > 1 {
+        let tests = |v: VarnodeId| {
+            data.vbank().get(v).is_some_and(|n| {
+                n.descend_iter().all(|u| {
+                    op(data, u).is_some_and(|p| matches!(p.code(), CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL) && reads_both(p))
+                })
+            })
+        };
+        if !tests(b0) || !tests(b1) {
+            return None;
+        }
+    }
+    let values = if width > 1 { 1 } else { 255u64 };
     // The body returns to the head exactly while the bytes are equal.
     let (b_true, b_false) = taken(data, body)?;
     let body_cond = op(data, data.bb_op_tail(body)?)?.get_in(1)?;
-    for a in 0..=255u64 {
-        for b in 0..=255u64 {
+    for a in 0..=values {
+        for b in 0..=values {
             let c = eval(data, body_cond, &[(x, a), (y, b)], &[body], 0)?;
             let to = if c != 0 { b_true } else { b_false };
             if (to == head) != (a == b) {
@@ -953,7 +1058,7 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
         if !read_outside(data, out, inside) {
             continue;
         }
-        let equal = after_equal(data, next, x, y, body)?;
+        let equal = after_equal(data, next, x, y, body, values)?;
         if copied_constant(data, enter) != Some(equal) && !(nonzero_count && read_leaving_head(data, out, inside, exit)) {
             return None;
         }
@@ -962,7 +1067,7 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
     for &o in &body_ops {
         let Some(out) = op(data, o)?.get_out() else { continue };
         if read_outside(data, out, inside) {
-            after.push((out, after_difference(data, out, x, y, body)?));
+            after.push((out, after_difference(data, out, x, y, body, values)?));
         }
     }
     let other = bb.get_out(1 - to_head);
@@ -995,6 +1100,7 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
         to_head,
         to_body,
         exit_when_true: when_zero,
+        width,
         count_in,
         first_in,
         second_in,
@@ -1006,7 +1112,8 @@ fn match_compare(data: &Funcdata, head: BlockId) -> Option<Compare> {
 fn rewrite_compare(data: &mut Funcdata, c: &Compare) -> KunaResult<()> {
     let tail = data.bb_op_tail(c.head).ok_or_else(|| KunaError::lowlevel("repstring: empty head"))?;
     let id = data.new_constant(4, BUILTIN_MEMCMP as uintb);
-    let (_, result) = insert(data, CPUI_CALLOTHER, &[id, c.first_in, c.second_in, c.count_in], 4, tail)?;
+    let bytes = byte_count(data, c.count_in, c.width, tail)?;
+    let (_, result) = insert(data, CPUI_CALLOTHER, &[id, c.first_in, c.second_in, bytes], 4, tail)?;
     let result = result.ok_or_else(|| KunaError::lowlevel("repstring: no result"))?;
     let int = data.get_arch().types().and_then(|t| t.get_base(4, type_metatype::TYPE_INT).ok());
     if let (Some(t), Some(n)) = (int, data.vbank_mut().get_mut(result)) {
@@ -1115,7 +1222,7 @@ pub(crate) fn rep_store_window(data: &Funcdata, store: OpId) -> Option<(u64, u64
 
 /// The live copy and fill builtins this pass placed over a frame destination.
 pub(crate) fn frame_builtins(data: &Funcdata) -> Vec<OpId> {
-    if !data.get_arch().rep_string_frame {
+    if !data.get_arch().rep_string_frame && !data.get_arch().string_calls {
         return Vec::new();
     }
     data.obank()
@@ -1155,7 +1262,63 @@ pub(crate) fn frame_of(data: &Funcdata, op_id: OpId) -> Option<(Frame, i32)> {
 pub(crate) fn writes_frame(data: &Funcdata, op_id: OpId, at: u64, size: i32) -> bool {
     let Some(stack) = data.get_arch().manage().get_stack_space() else { return true };
     let mask = calc_mask(stack.get_addr_size() as i32);
-    frame_of(data, op_id).is_none_or(|(frame, _)| overlaps(at, size as u64, frame, mask))
+    if let Some((frame, _)) = frame_of(data, op_id) {
+        return overlaps(at, size as u64, frame, mask);
+    }
+    // A copy of unknown length writes nothing below where it starts.
+    frame_start(data, op_id).is_none_or(|lo| at.wrapping_add(size as u64).wrapping_sub(lo).wrapping_sub(1) & mask <= mask >> 1)
+}
+
+/// Where a builtin of [`frame_builtins`] starts writing the frame, for one
+/// whose range [`frame_of`] does not give.
+pub(crate) fn frame_start(data: &Funcdata, op_id: OpId) -> Option<u64> {
+    frame_base(data, op(data, op_id)?.get_in(1)?)
+}
+
+/// The bytes the op `op_id` reads or writes through its operand `v`, and
+/// whether it writes them, where it is a builtin fill or copy, or a call of
+/// `memset`, of a constant length.
+pub(crate) fn access_through(data: &Funcdata, op_id: OpId, v: VarnodeId) -> Option<(bool, i32)> {
+    let p = op(data, op_id)?;
+    let width = match p.code() {
+        CPUI_CALL => fill_call(data, data.get_call_specs(data.get_call_specs_index(op_id)?)).map(|_| 1)?,
+        _ => match builtin(data, op_id)? {
+            BUILTIN_MEMSET16 => 2,
+            BUILTIN_MEMSET32 => 4,
+            BUILTIN_MEMSET64 => 8,
+            BUILTIN_MEMCPY | BUILTIN_MEMSET => 1,
+            _ => return None,
+        },
+    };
+    let bytes = copied_constant(data, p.get_in(3)?)?.checked_mul(width).and_then(|n| i32::try_from(n).ok())?;
+    let stores = p.get_in(1) == Some(v);
+    (stores != (p.get_in(2) == Some(v))).then_some((stores, bytes))
+}
+
+/// The ops that fill or copy to a constant range of the frame, as
+/// [`access_through`] describes them, and that range.
+pub(crate) fn frame_fills(data: &Funcdata) -> Vec<(OpId, Frame)> {
+    let builtins = data.obank().iter_code(CPUI_CALLOTHER);
+    data.call_specs()
+        .iter()
+        .filter_map(|spec| Some((spec.get_op(), fill_call(data, spec)?)))
+        .chain(builtins.filter_map(|b| Some((b, frame_of(data, b)?.0))))
+        .collect()
+}
+
+/// Do the bytes of `frame` and the `size` stack bytes at `at` overlap?
+pub(crate) fn covers(data: &Funcdata, frame: Frame, at: u64, size: i32) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return false };
+    overlaps(at, size as u64, frame, calc_mask(stack.get_addr_size() as i32))
+}
+
+/// The frame bytes a call of `memset` with a constant length fills.
+fn fill_call(data: &Funcdata, call: &crate::fspec::FuncCallSpecs) -> Option<Frame> {
+    if call.get_name().trim_start_matches('_') != "memset" {
+        return None;
+    }
+    let p = op(data, call.get_op())?;
+    Some(Frame { lo: frame_offset(data, p.get_in(1)?)?, bytes: copied_constant(data, p.get_in(3)?)? })
 }
 
 /// The builtin a CALLOTHER names, when it is one this pass places.
@@ -1164,6 +1327,28 @@ fn builtin(data: &Funcdata, op_id: OpId) -> Option<u32> {
     [BUILTIN_MEMCPY, BUILTIN_MEMSET, BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP]
         .contains(&id)
         .then_some(id)
+}
+
+/// Is `op_id` a fill builtin?
+pub(crate) fn is_fill(data: &Funcdata, op_id: OpId) -> bool {
+    matches!(
+        builtin(data, op_id),
+        Some(BUILTIN_MEMSET | BUILTIN_MEMSET16 | BUILTIN_MEMSET32 | BUILTIN_MEMSET64)
+    )
+}
+
+/// The fixed address a copy builtin reads from: a constant, or the
+/// `PTRSUB(#0,#address)` the type pass makes of one.
+pub(crate) fn fixed_source(data: &Funcdata, op_id: OpId) -> Option<u64> {
+    if builtin(data, op_id) != Some(BUILTIN_MEMCPY) {
+        return None;
+    }
+    let source = copied(data, op(data, op_id)?.get_in(2)?);
+    constant(data, source).or_else(|| {
+        let address = op(data, data.vbank().get(source)?.get_def()?)?;
+        let based_at_zero = address.code() == CPUI_PTRSUB && constant(data, address.get_in(0)?) == Some(0);
+        based_at_zero.then(|| constant(data, address.get_in(1)?)).flatten()
+    })
 }
 
 /// The type of a pointer operand of a copy, fill or compare builtin: `void *`,
@@ -1181,7 +1366,7 @@ pub(crate) fn input_type(data: &Funcdata, op_id: OpId, slot: int4) -> Option<Rc<
         BUILTIN_MEMSET16 => types.get_base(2, type_metatype::TYPE_UINT).ok()?,
         BUILTIN_MEMSET32 => types.get_base(4, type_metatype::TYPE_UINT).ok()?,
         BUILTIN_MEMSET64 => types.get_base(8, type_metatype::TYPE_UINT).ok()?,
-        BUILTIN_MEMCMP => types.get_type_char(1).ok()?,
+        BUILTIN_MEMCMP if !crate::kuna_stringcalls::compares_elements(data, op_id) => types.get_type_char(1).ok()?,
         _ => types.get_type_void().ok()?,
     };
     let word = arch.manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
