@@ -27,7 +27,7 @@ use kuna_sleigh::translate::Translate;
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchtable::{preserved_registers, register_targets, Reach, TableRead, DEFAULT_MAX_ENTRIES};
 use super::xrefs::{decode, FullCapture};
-use super::{Listing, RefKind};
+use super::Listing;
 
 /// What the scan found.
 #[derive(Debug, Default)]
@@ -141,8 +141,7 @@ pub fn scan(
         reads.push((insn.flow.is_call, owner, read));
     }
     let unchecked = |call: bool, read: &TableRead| read.unbounded || (call && read.stated.is_none());
-    let called = |e: u64| listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call);
-    let known: BTreeSet<u64> = entries.iter().copied().filter(|e| !guessed.contains(e) || called(*e)).collect();
+    let known: BTreeSet<u64> = listing.attested_functions(guessed).into_iter().collect();
     let known = &known;
     let foreign = |owner: Option<u64>| move |t: u64| known.contains(&t) && Some(t) != owner;
     for (call, owner, read) in &reads {
@@ -165,7 +164,7 @@ pub fn scan(
     out.case_entries = listing
         .functions()
         .filter(|(e, f)| !f.from_symbol && cases.contains(e) && !calls.contains(e))
-        .filter(|(&e, _)| !called(e))
+        .filter(|(&e, _)| !listing.is_called(e))
         .map(|(&e, _)| e)
         .collect();
     out

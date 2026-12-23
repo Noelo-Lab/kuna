@@ -10928,7 +10928,9 @@ every predecessor of the target must be an unconditional branch (a fall-through 
 conditional-branch predecessor means the caller's straight-line code runs into it,
 which is ordinary intra-function flow); the branch must **leave the caller's
 entry-ordered function region**, so at least one other discovered entry lies
-between the branch and its target; the target's flow region must reach a `RETURN`
+between the branch and its target (one only the gap walk proposed and no call
+names does not count: it is often a block of the very loop the branch closes); the
+target's flow region must reach a `RETURN`
 or a computed jump, the same terminating-routine validity `ptrentry` uses and with
 the same absence of a length floor; and the target must not open with a stack
 restore, because a function does not begin by tearing down a frame it never built

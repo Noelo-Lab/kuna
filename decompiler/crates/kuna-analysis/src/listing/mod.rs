@@ -1073,6 +1073,18 @@ impl Listing {
         self.refs.to(to)
     }
 
+    /// True iff a call names `entry`.
+    pub fn is_called(&self, entry: u64) -> bool {
+        self.refs_to(entry).iter().any(|r| r.kind == RefKind::Call)
+    }
+
+    /// Every function entry, address-sorted, without the `guessed` ones no call
+    /// names: the gap walk accepts blocks inside a body too, so such an entry is no
+    /// evidence that a function starts there.
+    pub fn attested_functions(&self, guessed: &std::collections::BTreeSet<u64>) -> Vec<u64> {
+        self.functions().map(|(&e, _)| e).filter(|e| !guessed.contains(e) || self.is_called(*e)).collect()
+    }
+
     /// Outgoing references from `from`, sorted by target VMA then kind,
     /// de-duplicated on `(from, to, kind)`.
     pub fn refs_from(&self, from: u64) -> &[Reference] {

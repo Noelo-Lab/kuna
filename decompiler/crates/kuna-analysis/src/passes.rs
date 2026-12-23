@@ -1445,7 +1445,7 @@ pub fn run_listing_consumers_replaying_observed(
     if arch.analysis_listing && arch.analysis_tailcallentry {
         let mut tce_out = AnalysisOutput::default();
         tce_out.entries =
-            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing);
+            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed);
         out.push(("tailcallentry", tce_out));
     }
 
