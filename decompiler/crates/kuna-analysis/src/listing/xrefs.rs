@@ -1816,7 +1816,8 @@ fn descend(
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
                 // The low half of an address on the GOT's page 0 is the address.
                 let whole = zero_pages.as_ref().is_some_and(|pages| {
-                    pages.complete(vma, len, || extent_entries.range(..=vma).next_back().copied().unwrap_or(entry.min(vma)))
+                    let start = || extent_entries.range(..=vma).next_back().copied().unwrap_or(entry.min(vma));
+                    pages.complete(vma, len, start, |at| extent_entries.contains(&at))
                 });
                 let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: displacements && !whole };
                 data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site)

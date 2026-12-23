@@ -12406,7 +12406,10 @@ base register loaded from a GOT entry that holds page 0, itself or added to an
 index, are kept
 (`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (ZeroPages::complete)`):
 the load is looked for back from the instruction in address order, no further
-than the function's entry. The entries are the local ones of the primary GOT
+than the function's entry. An `addiu` whose immediate is the entry of a
+function keeps its row wherever its own function has loaded page 0 before it,
+since a page spilled to the stack or loaded on another path escapes that search.
+The GOT entries it looks for are the local ones of the primary GOT
 (`loader/kuna_mipsgot.rs`). An address on any other page, whose low half names
 nothing, files no row.
 
