@@ -3305,8 +3305,12 @@ level. `printCharacterConstant` instead emits `KERN_WARNING "%s: up\n"`, the
 macro of `include/linux/kern_levels.h` followed by the rest of the literal, and
 the macro alone when nothing follows the prefix (`KERN_CONT`). Only a literal at
 an address the analysis tier reported (`Architecture::kernlog_literals`, chapter
-01, `kernlog`) is respelled, so every other image prints as before. Exercised by
-`tests/stages/kuna-kernlog.xml`.
+01, `kernlog`) is respelled, so every other image prints as before. Rust and Go
+output keeps the escape, which those languages read as two digits. A comparison
+prints the address (`v1 != s_4000d4`): it is the end of the table in front of the
+message, and a literal there would be another object. `decompile-project` defines
+each macro its bodies use in the header (`#define KERN_ERR "\001" "3"`). Exercised
+by `tests/stages/kuna-kernlog.xml`.
 
 (kuna `cstringconst`, default on) A pointer-wide constant inside a string-literal
 section prints as the literal there, whatever type it reaches the printer with

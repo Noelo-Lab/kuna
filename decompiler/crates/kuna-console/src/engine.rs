@@ -6981,7 +6981,6 @@ fn commit_analysis_output(
         prog.arch_mut().kernel_bug_sites = sites;
     }
 
-
     // (kuna `poolextents`) Park the ARM32 literal-pool extents the Listing's
     // trusted instructions prove. Empty without the Listing; `funcboundflow`
     // gates their use at flow time.

@@ -3707,6 +3707,12 @@ The always-on core, in pass order (`passes.rs (passes_for)`):
   `.modinfo` section, 0x01 that opens a literal (the first byte of its section or
   the byte after a NUL), followed by a level character (`0`-`7`, `c`, `d`) and a
   NUL-terminated run of string characters, is one literal starting at the 0x01.
+  A prefix with fewer than four characters after it (`KERN_ERR` passed on its
+  own) is three to six bytes a table holds too, the integer 0x3401 for one. It
+  counts only in an `SHF_STRINGS` section, or in read-only data within eight NULs
+  of the literal before it (a module linked with its string sections merged into
+  `.rodata`), and never inside a sized data object of the symbol table, which
+  keeps its name. Executable sections are not scanned.
   The facts travel beside the 1-byte ones (`AnalysisOutput::kernlog_strings`)
   and the commit plants them first under the option's gate, so the 1-byte run
   inside each finds its address occupied; their addresses are parked on the

@@ -608,3 +608,31 @@ fn an_export_whose_body_prints_null_compiles() {
         );
     }
 }
+
+/// (`kernlog`) An exported kernel module defines each log-level macro its code
+/// prints, so a `printk` format compiles, and a worker prints the same macros.
+#[test]
+fn a_kernel_module_export_defines_its_log_levels() {
+    let fixture = "kernlog_module.o";
+    let all = |jobs: &str| {
+        let (text, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--jobs", jobs, "--option", "protoorder", "off"]);
+        assert_eq!(code, 0, "{stderr}");
+        text
+    };
+    let serial = all("1");
+    assert!(serial.contains("printk(KERN_ERR \"walked\\n\");"), "{serial}");
+    assert_eq!(serial, all("4"), "a worker prints the same macros");
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    for (name, level) in [("KERN_ERR", '3'), ("KERN_WARNING", '4'), ("KERN_CONT", 'c')] {
+        let define = format!("#ifndef {name}\n#define {name} \"\\001\" \"{level}\"\n#endif");
+        assert!(header.contains(&define), "{define}: {header}");
+    }
+    assert!(!header.contains("KERN_INFO"), "{header}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc").args(["-fsyntax-only", "-w"]).arg(dir.join(format!("{fixture}.c"))).capped_output().expect("spawn cc");
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(!errors.contains("KERN_"), "{errors}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -8,7 +8,10 @@ and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
 `kuna-kernlog.xml` loads a synthetic ARM object with a `.modinfo` section and
 checks that a `printk` format opening with `KERN_SOH` and a level prints as
 `KERN_WARNING "..."` by default and as its address with `kernlog off`, while an
-unprefixed format and a stray 0x01 print the same in both passes.
+unprefixed format and a stray 0x01 print the same in both passes. An `int` whose
+value is 0x3401, the bytes of `KERN_WARNING`, keeps its name, the same word in a
+table stays an address, and a loop that ends where a message starts compares
+with the address.
 
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded

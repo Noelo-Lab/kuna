@@ -12732,6 +12732,7 @@ impl PrintC {
                                 None
                             };
                             if self.push_ptr_char_constant_ir(
+                                fd,
                                 arch,
                                 off,
                                 ct.get_size(),
@@ -12820,7 +12821,7 @@ impl PrintC {
             if !v.is_synthetic_literal() && self.out_lang == crate::kuna_lang::OutLang::C {
                 if let Some(sub) = crate::kuna_cstringconst::call_literal_char(arch, fd, op, vn, off, sz) {
                     let point = fd.obank().get(op).map(|o| o.get_addr().clone()).unwrap_or_default();
-                    if self.push_ptr_char_constant_ir(arch, off, sz, &sub, &point, op, vn, None) {
+                    if self.push_ptr_char_constant_ir(fd, arch, off, sz, &sub, &point, op, vn, None) {
                         return;
                     }
                 }
@@ -13382,7 +13383,8 @@ impl PrintC {
 
     /// The registers the last function printed names as variables.
     /// (kuna `wintypes constants`) The `#define` of each SDK name the last
-    /// function printed for a constant (`#define FALSE 0`).
+    /// function printed for a constant (`#define FALSE 0`), and (kuna `kernlog`)
+    /// of each log-level macro it printed.
     pub fn unit_constants(&self) -> impl Iterator<Item = String> + '_ {
         self.unit_constants.iter().map(|(name, value)| format!("#define {name} {value}"))
     }
@@ -13731,6 +13733,7 @@ impl PrintC {
                                     .map(|o| o.get_addr().clone())
                                     .unwrap_or_default();
                                 if self.push_ptr_char_constant_ir(
+                                    fd,
                                     arch,
                                     in1const,
                                     ptr_size,
@@ -14384,6 +14387,7 @@ impl PrintC {
     /// through to the integer print otherwise).
     fn push_ptr_char_constant_ir(
         &mut self,
+        fd: &Funcdata,
         arch: &Architecture,
         val: uintb,
         ptr_size: int4,
@@ -14394,6 +14398,7 @@ impl PrintC {
         indexed: Option<Option<uintb>>,
     ) -> bool {
         if self.out_lang == crate::kuna_lang::OutLang::Go && subct.get_size() != 1 { return false; }
+        if crate::kuna_kernlog::is_compared(arch, fd, op, val) { return false; }
         let spc = match arch.manage().get_default_data_space() {
             Some(s) => std::rc::Rc::clone(s),
             None => return false,
@@ -14457,6 +14462,9 @@ impl PrintC {
         {
             s = crate::kuna_cfstr::wrap(&s, stringaddr.get_offset(), arch.cfstrings_annotate);
         }
+        if let Some((name, value)) = crate::kuna_kernlog::definition(&s) {
+            self.unit_constants.insert(name, value);
+        }
         self.push_atom(&Atom::with_op_vn(
             s,
             TagType::VarToken,
@@ -14504,7 +14512,11 @@ impl PrintC {
             s.push('L');
         }
         // (kuna kernlog) a kernel message's `\x01` + level prefix is its macro.
-        let level = crate::kuna_kernlog::level_macro(arch, addr, &buffer);
+        let level = if self.out_lang == crate::kuna_lang::OutLang::C {
+            crate::kuna_kernlog::level_macro(arch, addr, &buffer)
+        } else {
+            None
+        };
         if let Some(level) = level {
             s.push_str(level);
             *chars_emitted += 2;
