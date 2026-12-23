@@ -1043,7 +1043,9 @@ fn descend(
     };
     let mut pc_thunks = std::collections::HashMap::new();
     // (kuna) `ppc64toc`: the TOC pointer of a PowerPC64 image with one TOC base.
-    let toc = (ptr_width == 8 && !mapped.is_empty())
+    // Not for a call order: an address taken through it would reorder the
+    // functions of a whole-program decompilation, whose text depends on that.
+    let toc = (ptr_width == 8 && !mapped.is_empty() && interior_walks)
         .then(|| kuna_ppc64toc::detect(view.object()?, arch, translate))
         .flatten();
 

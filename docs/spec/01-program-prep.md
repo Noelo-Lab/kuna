@@ -12092,7 +12092,9 @@ its offset while r2 is at the base. In practice the refused bodies are
 hand-written: the `setjmp`, `longjmp` and start-up code of the C library and the
 loader. An update-form access (`lwzu`) is one reference, not also the address it
 leaves. Only the access is filed: a load of a TOC word is a read of the word,
-and nothing is said of what the loaded pointer points at. A function reached
+and nothing is said of what the loaded pointer points at. The walk that orders a
+whole-program decompilation does not run the rule, so decompiled text and its
+call graph are what they were without it. A function reached
 only through an ELFv1 descriptor whose words the file leaves to its relocations
 (an LLD-linked ELFv1 library) is not found by name, as before.
 
