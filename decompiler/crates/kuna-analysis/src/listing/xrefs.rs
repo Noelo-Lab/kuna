@@ -2122,16 +2122,18 @@ fn descend(
             // rather than by buffering (and cloning) the whole p-code.
             if let Some((ctx, base)) = &picbase {
                 let fall_through = vma.wrapping_add(u64::from(len));
+                let mut refs = kuna_picbase::refs_through_base(cap.ops(), base, ctx, &mapped, fall_through);
+                // (kuna) `regoffset`: the instruction's own address kept for the processor.
+                if refs.contains(&(vma, XrefKind::Data)) {
+                    let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: false, records: records.as_slice() };
+                    if super::kuna_regoffset::is_offset(cap.ops(), vma, &site) {
+                        refs.retain(|&r| r != (vma, XrefKind::Data));
+                    }
+                }
                 body.push(kuna_picbase::BaseCandidate {
                     vma,
                     writes_base: kuna_picbase::writes_base(cap.ops(), base),
-                    refs: kuna_picbase::refs_through_base(
-                        cap.ops(),
-                        base,
-                        ctx,
-                        &mapped,
-                        fall_through,
-                    ),
+                    refs,
                 });
             }
         }

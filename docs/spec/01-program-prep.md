@@ -12439,7 +12439,8 @@ before the read (an unpaired MIPS `lwl`), is kept like one read through. An
 instruction's own address is the PC, on any image, where the lift hands it to
 a trap (`udf`, whose processor operation yields where to go next) or copies it
 into the register that records where the processor runs (every x87 instruction
-sets the FPU's instruction pointer). `mov eax,0x401003` at 0x401003 and `adr
+sets the FPU's instruction pointer), and the scan of references through an
+i386 PIC base withholds it too. `mov eax,0x401003` at 0x401003 and `adr
 x0,.` move their address into an ordinary register and keep the row. In 5,386
 sampled `--from` queries over the corpus above and the in-tree fixtures these
 two rules and the `auipc` step below withdraw 572 rows, every one an
