@@ -53,7 +53,7 @@
 //! freshly built copy of the function without the guard
 //! (`withdraw_spoiled_guard`), which prints the unguarded analysis.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -271,11 +271,12 @@ fn locked_byte_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<OpId, (i
 /// guarded slot past them would be a separate local the store never writes.
 /// The unlocked integer hints of another width inside the widened array go,
 /// so a narrower read of an element (`(int)b[6]`) is a piece of the array, not
-/// a local of its own; hints of the element's width join the array. A dropped
-/// constant store is absorbed into the open hint first (`RangeHint::absorb`),
-/// so a zeroed array runs on over the constant slots after it as upstream's.
+/// a local of its own; hints of the element's width join the array. When a
+/// dropped hint is a constant store, the array runs on over the zero
+/// stores after it (`extend_over_zeros`).
 fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, sb: VarnodeId) {
     let bits = space.get_addr_size() as int4 * 8 - 1;
+    let zeros = OnceCell::new();
     for store in fd.indexed_guard_stores() {
         let Some(op) = fd
             .obank()
@@ -336,23 +337,109 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
                     type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
                 )
         };
-        let constants: Vec<RangeHint> = state
+        let written = state
             .hints_mut()
             .iter()
             .filter(|h| !keep(h) && h.flags & COPY_CONSTANT != 0)
-            .cloned()
-            .collect();
-        if let Some(open) = state.hints_mut().iter_mut().find(|h| {
-            h.range_type == RangeType::Open && h.sstart == lo && h.size == width && h.highind >= 0
-        }) {
-            // A dropped constant store still grows the array as upstream's
-            // restructure would, so it can absorb the constant slots after it.
-            for c in &constants {
-                open.absorb(c);
-            }
-        }
+            .map(hint_end)
+            .max();
         state.hints_mut().retain(keep);
+        if let Some(written) = written {
+            let zeros = zeros.get_or_init(|| zero_slots(fd, space));
+            extend_over_zeros(state.hints_mut(), zeros, lo, width, written);
+        }
     }
+}
+
+/// The frame slots a zero store fills right after the store that fills the slot
+/// below, by offset, as `(size, tail)`: gcc zeroes an array with one run of wide
+/// stores and at most one narrower `tail`. No other frame store comes between
+/// the two, as one does for a scalar initialized elsewhere.
+fn zero_slots(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<intb, (intb, bool)> {
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let mut writes: Vec<(BlockId, u32, intb, intb, Option<uintb>)> = fd
+        .vbank()
+        .loc_space_ids(space)
+        .into_iter()
+        .filter_map(|vn| {
+            let v = fd.vbank().get(vn)?;
+            let op = fd.obank().get(v.get_def()?)?;
+            if matches!(op.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL) {
+                return None;
+            }
+            let value = (op.code() == OpCode::CPUI_COPY)
+                .then(|| fd.vbank().get(op.get_in(0)?).filter(|c| c.is_constant()).map(|c| c.get_offset()))
+                .flatten();
+            let lo = sign_extend(v.get_addr().get_offset() as intb, bits);
+            Some((op.get_parent()?, op.get_seq_num().get_order(), lo, v.get_size() as intb, value))
+        })
+        .collect();
+    writes.sort_unstable();
+    writes
+        .windows(2)
+        .filter(|w| {
+            let (below, slot) = (w[0], w[1]);
+            below.0 == slot.0 && below.4.is_some() && slot.4 == Some(0) && slot.2 == below.2 + below.3
+        })
+        .map(|w| (w[1].2, (w[1].3, w[1].3 < w[0].3)))
+        .collect()
+}
+
+/// Run the open hint at `lo` on over the zero stores (`zero_slots`) that follow
+/// `written`, the end of the constant stores dropped inside it: an index with
+/// no bound reaches only the first four elements of a zeroed array. The run
+/// ends at a slot anything else reads or writes, except an element of a wide
+/// slot, because a scalar beside the array can be zeroed the same way
+/// (`int a[4] = {0}; long n = 0;`).
+fn extend_over_zeros(
+    hints: &mut Vec<RangeHint>,
+    zeros: &BTreeMap<intb, (intb, bool)>,
+    lo: intb,
+    width: int4,
+    written: intb,
+) {
+    let constant = |h: &RangeHint| {
+        h.range_type == RangeType::Fixed
+            && h.flags & COPY_CONSTANT != 0
+            && !h.is_type_lock()
+            && matches!(
+                h.type_.get_metatype(),
+                type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
+            )
+    };
+    let mut end = written;
+    while let Some(&(size, tail)) = zeros.get(&end) {
+        let next = end + size;
+        if size % width as intb != 0 {
+            break;
+        }
+        let one_object = hints
+            .iter()
+            .filter(|h| h.sstart < next && h.sstart + h.size.max(1) as intb > end)
+            .all(|h| {
+                h.sstart >= end
+                    && hint_end(h) <= next
+                    && (constant(h)
+                        || (h.range_type == RangeType::Fixed && !h.is_type_lock() && h.size == width && size > width as intb))
+            });
+        if !one_object {
+            break;
+        }
+        end = next;
+        if tail {
+            break;
+        }
+    }
+    let Some(open) = hints
+        .iter_mut()
+        .find(|h| h.range_type == RangeType::Open && h.sstart == lo && h.size == width && h.highind >= 0)
+        .filter(|h| hint_end(h) < end)
+    else {
+        return;
+    };
+    open.highind = ((end - lo) / width as intb - 1) as int4;
+    // Absorbing a constant raises the index one past it, onto the next slot.
+    hints.retain(|h| h.sstart < written || hint_end(h) > end || !constant(h));
 }
 
 /// The stack ranges `[lo, hi)` the written-slot guard alone keeps. A slot is

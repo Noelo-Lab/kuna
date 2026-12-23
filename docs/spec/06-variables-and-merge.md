@@ -3091,12 +3091,15 @@ before `b[6]`. A store whose index has no bound keeps the open hint's four
 elements, and the same hints inside them are dropped when its guard keeps a
 slot there and the C prints it through the local at its base (`b[1] = i;
 b[j] = 3; return (short)b[1];` with `int b[8]` would otherwise split the array
-at `b[1]` and leave a scalar at its base). A dropped hint that a constant COPY
-wrote is first absorbed into the open hint (`RangeHint::absorb`), as upstream's
-restructure would absorb it: gcc -O0 zeroes `int seen[10] = {0}` with five
-qword stores, and the qword at the fourth element is what lets the array reach
-the constant slots after it. Dropped unabsorbed, it left `int v3 [4]` and three
-`unsigned long` scalars whenever the stack canary check was kept
+at `b[1]` and leave a scalar at its base). When a
+dropped hint is one a constant COPY wrote, the array runs on over the zero
+stores that follow it (`extend_over_zeros`): gcc -O0 zeroes `int seen[10] = {0}`
+with five qword stores, of which an index with no bound reaches only two, and
+dropping those two left `int v3 [4]` and three `unsigned long` scalars. The run
+takes a slot only when its zero store comes right after the store of the slot
+below, ends after one narrower store (`int a[7]`), and ends at a slot anything
+else reads or writes, except one element of a wide slot, so a scalar zeroed
+beside the array (`int a[7] = {0}; int i = 0;`) stays a variable of its own
 (`tests/stages/kuna-storereach-constabsorb.xml`).
 
 The second is where an open range ends, which matters when the index is not
