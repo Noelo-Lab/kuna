@@ -128,6 +128,7 @@ use super::{
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
 pub(crate) mod glibc;
+pub(super) mod msvcrt;
 mod streams;
 
 /// How much of an aggregate this table says — the `libctypes` value, as the
@@ -747,6 +748,10 @@ impl AnalysisPass for LibcTypesPass {
         // refused with the rest: the shell's size is a claim too (`structdefs`
         // reports it).
         if layout == Layout::Off {
+            // A PE's runtime publishes one width of its own: `FILE`'s.
+            if ctx.file.format() == object::BinaryFormat::Pe {
+                msvcrt::seed(ctx, &mut out, &imported, &resolved);
+            }
             return out;
         }
         seed_named_prototypes(&mut out, &imported, LIBC_SCALAR_NAMED, types, word_size, layout);

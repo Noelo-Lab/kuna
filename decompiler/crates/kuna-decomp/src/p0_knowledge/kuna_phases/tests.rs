@@ -306,6 +306,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // every `option` command), so no codegen live reader. Default-ON
         // (`opaque`).
         "libctypes",
+        // (kuna) The Windows API declarations and types -- a load-time gate read
+        // through the `KUNA_WINTYPES` env bridge, like `libctypes`. Default-on.
+        "wintypes",
         // (kuna) The libgcc `__divdi3` contract -- an analysis-pass gate read
         // console-side via kuna_live_value, like `libcsigs`. Default-off.
         "libgccsigs",
@@ -383,6 +386,8 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) MSVC vftables by shape: a PE-only Listing-consumer gate read
         // console-side like `rtti`. Default-off.
         "vftableshape",
+        // (kuna) The static C runtime names: a PE-only analysis-tier gate. Default-on.
+        "crtnames",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
@@ -542,6 +547,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (kuna) `repstring` takes `off|on|frame`; its live
                             // value is read console-side via `kuna_live_value`.
                             | "repstring"
+                            // (kuna) `stringcalls` takes `off|auto|on`; its
+                            // live value is `Architecture::string_calls`.
+                            | "stringcalls"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
@@ -616,9 +624,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) four-valued
-                            // (`off|on|custom|usercall`), so its live value is
-                            // read console-side from its three engine flags,
+                            // (kuna `calleereginputs`) five-valued
+                            // (`auto|off|on|custom|usercall`), so its live value
+                            // is read console-side from its four engine flags,
                             // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
@@ -712,6 +720,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (kuna) `compactc` is a PrintC option too:
                             // `PrintC::options.compact_c`.
                             | "compactc"
+                            // (kuna) `varhomes` likewise (`primary|all`):
+                            // `PrintC::options.var_homes`.
+                            | "varhomes"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"

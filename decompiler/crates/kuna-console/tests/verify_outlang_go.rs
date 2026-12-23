@@ -129,17 +129,11 @@ fn run_on_host(command: &mut Command) {
     );
 }
 fn go_available() -> bool {
-    match Command::new("go").arg("version").output() {
-        Ok(output) => {
-            assert!(output.status.success());
-            true
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("Go toolchain absent; external syntax/execution check skipped");
-            false
-        }
-        Err(error) => panic!("go: {error}"),
-    }
+    common::go_at_least("verify_outlang_go", 0)
+}
+/// Output that passes a string's bytes calls `unsafe.StringData`, which Go 1.20 added.
+fn go_with_string_data() -> bool {
+    common::go_at_least("verify_outlang_go", 20)
 }
 /// The parser is a helper, not a fixture, so it is built for and run on the
 /// host itself.
@@ -160,7 +154,7 @@ fn parse(directory: &Path, code: &[String]) {
 
 #[test]
 fn internal_byte_strings_compile_and_preserve_bytes() {
-    if !go_available() { return; }
+    if !go_with_string_data() { return; }
     let code = decompile(
         &root().join("tests/stages/ghangr-go-string-pointers.xml"),
         &["plain", "escaped", "unicode"],
@@ -188,7 +182,7 @@ func main() { plain(); escaped(); unicode(); if len(expected)!=0 { panic("missin
 
 #[test]
 fn go_scalar_functions_compile_and_preserve_effects() {
-    if !go_available() {
+    if !go_with_string_data() {
         return;
     }
     for extra in [

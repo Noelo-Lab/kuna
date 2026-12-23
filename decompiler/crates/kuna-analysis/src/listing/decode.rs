@@ -18,6 +18,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::error::KunaResult;
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::ImageBytes;
 use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit, Translate};
 
 use super::classify::{Classified, FlowCapture};
@@ -327,6 +328,21 @@ pub(super) fn decode_ops(
     let length = translate.one_instruction(&mut cap, &Address::new(Rc::clone(code_space), vma));
     *ops = cap.ops;
     Ok(length?.max(0) as u32)
+}
+
+/// Decode p-code from mapped bytes. `context` receives the decode context when
+/// the lift read only the instruction's bytes and that context, and changed none.
+pub(crate) fn decode_ops_certified(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+    image: &dyn ImageBytes,
+    context: &mut Option<Vec<u32>>,
+) -> KunaResult<(u32, Vec<RawOp>)> {
+    let mut cap = OpCapture::default();
+    let addr = Address::new(Rc::clone(code_space), vma);
+    let length = translate.one_instruction_checked_reusable(&mut cap, &addr, image, context)?;
+    Ok((length.max(0) as u32, cap.ops))
 }
 
 /// AIF needs both flow and text for each new speculative decode. The combined

@@ -243,9 +243,10 @@ python3 -m scripts.pipeline.timeit --record docs/features/<slug>/record.json \
   --option <slug> --binary <bin> --selector <fn> --repeat 5   # splices speed_* into the record
 ```
 
-Before committing, run all five gates.
+Before committing, run the gates.
 `make test` (**PARITY OK** 675/675) · `make test-stages` (**PARITY OK**) ·
-`make test-jvm` · `make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+`make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+Add `make test-jvm` only when the change touches the Java section (`docs/agents.md`).
 
 Use `docs/features/<slug>/` for the working analysis and plan. On a completed
 feature, publish the final record as `docs/features/records/<slug>.json` and

@@ -5,7 +5,9 @@
     after COPY elimination, phi merging, or paired-register return recovery.
     P6 variables / P9 declaration emission. This is a correctness fix under
     the existing P0 presentation policy: namestyle angr includes sources;
-    namestyle ghidra omits them. No new option is introduced.
+    namestyle ghidra omits them. No new option is introduced. The script runs
+    under "option varhomes all", which lists every source; kuna-varhomes.xml
+    covers the default, the one home.
 
     All instructions are independently assembled synthetic x86-64 examples
     (GNU as, Intel syntax), with functions aligned to 16 bytes:
@@ -143,6 +145,7 @@ c4085b415ec3662e0f1f8400000000004156534883ec084889fb4889f0448b33
 <symbol space="ram" offset="0x1320" name="outgoing_independent_write"/>
 </binaryimage>
 <script>
+  <com>option varhomes all</com>
   <com>option partialaccess off</com>
   <com>option namestyle angr</com>
   <com>lo fu copy_home</com>
