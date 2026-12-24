@@ -4234,6 +4234,8 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // functions, so it changes emitted C by construction). Listing consumer;
         // the live gate is the pre-invocation check in `run_listing_consumers`.
         "tailcallentry" => arch.analysis_tailcallentry,
+        // (kuna) The entry after a sized function symbol; default-on Listing consumer.
+        "sizedend" => arch.analysis_sizedend,
         "calltable" => arch.analysis_calltable,
         // (kuna) Stripped Mach-O stub naming from chained binds; default-on,
         // output-changing (names `sub_` stubs), so `off` really skips it.

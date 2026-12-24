@@ -2052,6 +2052,15 @@ way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of
 computed size, through a jump thunk, stays and prints the size (#8), so the call
 after it has its arguments (#9). Main has no such option and fails all but #1.
 
+`kuna-sizedend.xml` checks option `sizedend` (default `on`) on a stripped AArch64
+shared object whose exported functions are sized. Two end in a call nothing proves
+no-return, each followed by a function with no symbol and no direct caller: off,
+their C runs on into the function after them; by default it stops at the call, where
+that function begins. Three near misses keep the code after their stated end as
+their own under both values: a branch of the symbol lands in it, it branches back
+into the symbol, or the symbol's last instruction runs on into it. A Thumb function's
+literal pool, left out of its size, does not become a function.
+
 `kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
 files, whose string and memory routines are of their own writing, so no fingerprint
 knows them. With `table` they are `sub_`s (#1). By default `memcpy`, `strcpy` and

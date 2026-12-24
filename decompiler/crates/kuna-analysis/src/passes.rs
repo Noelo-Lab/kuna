@@ -1496,6 +1496,22 @@ pub fn run_listing_consumers_replaying_observed(
         out.push(("tailcallentry", tce_out));
     }
 
+    // (kuna `sizedend`) A function that ends in a call the walk does not know to be
+    // no-return runs on, in the walk, into the code after it, and a function there
+    // that nothing calls directly is absorbed. The symbol table states where the
+    // first one ends; this starts a function past its end and padding, reading the
+    // completed walk and emitting entries only. See `listing/kuna_sizedend.rs`.
+    if arch.analysis_listing && arch.analysis_sizedend {
+        let mode = arch
+            .manage()
+            .get_default_code_space()
+            .map(|space| crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(space) });
+        let entries = crate::listing::kuna_sizedend::sized_end_entries(&file, &listing, &|at, operands| {
+            crate::aif::kuna_poolentry::literal_target(at, operands, mode.as_ref()?)
+        });
+        out.push(("sizedend", AnalysisOutput { entries, ..Default::default() }));
+    }
+
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
     // entry on a switch case that nothing calls is not a function.
     if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
@@ -1602,7 +1618,7 @@ pub fn run_listing_consumers_replaying_observed(
                 candidates.extend(o.entries.iter().copied());
                 no_return.extend(o.noreturn.iter().map(|f| f.addr));
                 pools.extend(o.arm_pool_extents.iter().copied());
-                if matches!(*id, "ptrentry" | "calltable") {
+                if matches!(*id, "ptrentry" | "calltable" | "sizedend") {
                     vouched.extend(o.entries.iter().copied());
                 }
             }

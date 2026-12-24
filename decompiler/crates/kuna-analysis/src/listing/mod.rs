@@ -48,6 +48,7 @@ pub mod kuna_rawdiscover;
 mod kuna_rawarmdiscover;
 pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
+pub mod kuna_sizedend;
 pub mod kuna_falseentry;
 pub(crate) mod kuna_foreignframe;
 pub mod kuna_thunkentry;

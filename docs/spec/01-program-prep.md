@@ -11195,6 +11195,61 @@ middle of the function that jumps to it: that is a block a profile-guided build 
 behind other functions, and as a function of its own it would take its registers and
 locals from nowhere.
 
+**Entries after sized symbols** (`sizedend`, on by default; kuna;
+`decompiler/crates/kuna-analysis/src/listing/kuna_sizedend.rs (sized_end_entries)`)
+closes the gap a no-return call the walk does not know leaves. The walk follows the
+fall-through of every call it has not proven no-return, so a function whose last
+instruction calls such a routine (a wrapper around `__throw_length_error`, a
+`[[noreturn]]` helper of the same image) runs on, in the walk, into whatever the
+linker placed after it. A function there that nothing calls directly, as a static
+routine reached only through a pointer a `RegisterNatives` table stores, is absorbed:
+it prints no C, its neighbour's `size` runs over it, and the neighbour's C carries its
+body after the call. The symbol table states where the neighbour ends, and an
+exported function keeps its `.dynsym` `st_size` in a stripped image. From
+`st_value + st_size` the pass steps over fill (padding, a zero word, an `ori` of a
+register into itself, or a jump of at most 32 bytes over such fill) that only the
+instruction before each reaches and that is no known entry, and takes the first other
+instruction the walk decoded as an entry when ten guards hold: it is not already an
+entry, a sized symbol's start or inside one; the symbol's last instruction does not
+fall through into its end unless it is a call; no branch or non-call reference of the
+symbol lands in the fill or in the candidate's flow other than on the candidate (a
+switch case or a branch into the code after a size that is short); that flow, stopping
+at known entries, never reaches back into the symbol (an out-of-line block); its
+straight-line code does not restore a stack frame before building one (the symbol's
+own epilogue after a call that returns, under a size that is short); the flow
+closes within 16,384 instructions; the fill holds no zero bytes on x86, where they
+align a constant table that hand-written assembly keeps in `.text`, and on ARM and
+AArch64 no `$d` mapping symbol covers the candidate and no PC-relative load of the
+symbol reads the fill, the candidate or its flow, which would be the literal pool armcc
+and hand-written assembly leave out of the size (`kuna_sizedend.rs (reads_as_pool)`); the
+candidate is no AArch64 `b` over a whole number of 4 KiB, with which GNU ld opens the
+stubs of its Cortex-A53 843419 fix; no code but the candidate's own enters it by a
+conditional branch, or by a jump made while the frame of the function that jumps is
+up (`kuna_sizedend.rs (entered)`); and on x86 the first instruction of the candidate
+to name a register its caller owns saves it (`kuna_sizedend.rs (inherits_registers)`).
+The last two keep out another function's out-of-line block, which a compiler or an
+assembler places after an unrelated function: a branch of its owner leads to glibc's
+MIPS syscall error jump and to a `.cold` piece, and only the unwind tables lead to an
+exception cleanup, which opens on its owner's registers. A jump after the frame is
+gone is a tail call and says nothing against the candidate, but on x86 only when the
+candidate lies on a 16-byte boundary: compilers align functions to one and pack the
+`.cold` pieces. A MIPS jump gives its frame back in the delay slot, so there the
+callee's address just loaded into `t9` marks the tail call. The functions a later
+stage finds are not decoded yet, so on x86 a relative `JMP` or `Jcc` in bytes the walk
+did not decode refuses its target too, whose jumper's frame is unknown
+(`kuna_sizedend.rs (undecoded_x86_branches)`). Like `tailcallentry` it reads the
+completed walk, emits entries only, and never rebuilds the Listing, so no entry can be
+lost; the `falseentry` consumer treats them as attested, as it does `ptrentry`'s, and
+`funcboundflow` then stops the neighbour's flow at the new entry.
+It needs the reference model and the disassembly text and yields nothing without them.
+Over 868 ELF fixtures stripped to `.dynsym` it adds three entries, two of them
+`.symtab` function starts and the third the code after `leaves` in
+`gotslot_ppc_rules.so`, which its source describes as having no symbol and no caller;
+over 876 of the images unstripped it adds that one and the two static functions whose
+symbols `bejoin_unreach_hidden_arm32_be_O2` discards; no entry is lost in either. Over
+15 stripped Android libraries it adds four entries, every one a function IDA lists,
+and `kuna functions` time moves by under 3%.
+
 **Literal-pool inference** (`poolentry`, on by default, ARM-only; kuna;
 `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_poolentry.rs`) is aimed at
 the gap walk itself rather than at what the walk misses. AIF advances its cursor by

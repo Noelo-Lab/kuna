@@ -2598,7 +2598,7 @@ struct InteriorInsn {
 }
 
 /// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
-fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+pub(super) fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
     let mut out: Vec<(u64, u8)> = file
         .symbols()
         .filter_map(|sym| {
