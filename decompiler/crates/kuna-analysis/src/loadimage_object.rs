@@ -719,10 +719,11 @@ pub struct ElfFunctionProvenance {
     pub ambiguous_mips_stubs: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
-    /// The imports that require no symbol version where glibc's functions do.
-    pub unversioned_imports: HashSet<String>,
     /// The Thumb entry in front of an ARM PLT stub, to the stub.
     pub stub_entries: std::collections::HashMap<u64, u64>,
+    /// The import stubs and slots whose import the file ties to no library that the
+    /// built-in signatures describe ([`crate::loader::elf_plt::unproven_imports`]).
+    pub unproven_imports: HashSet<u64>,
 }
 
 /// One **data** symbol: a defined `.symtab`/`.dynsym` `STT_OBJECT` entry (the BFD
@@ -1716,7 +1717,6 @@ impl ObjectLoadImage {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut elf_functions = ElfFunctionProvenance::default();
         elf_functions.ambiguous_mips_stubs = crate::loader::kuna_mipsabi::ambiguous_imports(&file).destinations;
-        elf_functions.unversioned_imports = crate::loader::elf_plt::unversioned_import_names(&file);
         let mut split_candidates: Vec<(u64, Vec<u8>)> = Vec::new();
         let is_elf = file.format() == object::BinaryFormat::Elf;
         let is_macho = file.format() == object::BinaryFormat::MachO;
@@ -1847,6 +1847,8 @@ impl ObjectLoadImage {
                 .then(|| crate::loader::elf_dynseg::bindings(&file, bytes));
             let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes, bindings.as_ref());
             segment_stubs = from_segments;
+            elf_functions.unproven_imports = crate::loader::elf_plt::unproven_imports(&file, &stubs).into_iter()
+                .map(|addr| if arm32_decoder { addr & !1 } else { addr }).collect();
             if let Some(linkage) = &mips_linkage {
                 elf_functions.bound_import_stubs.extend(linkage.stub_entries());
             } else {
@@ -2968,7 +2970,11 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.imports = self.elf_functions.imports.drain()
             .map(|addr| addr.wadd(badjust)).collect();
-        for set in [&mut self.elf_functions.bound_import_stubs, &mut self.elf_functions.bound_import_slots] {
+        for set in [
+            &mut self.elf_functions.bound_import_stubs,
+            &mut self.elf_functions.bound_import_slots,
+            &mut self.elf_functions.unproven_imports,
+        ] {
             *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
         }
         self.elf_functions.ambiguous_mips_stubs = self.elf_functions.ambiguous_mips_stubs.drain()

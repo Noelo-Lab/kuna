@@ -1044,10 +1044,11 @@ impl ConsoleProgram {
         &self.load_notes
     }
 
-    /// (kuna) Whether the ELF file gives its import `name` no symbol version
-    /// although its glibc functions have one, so that nothing ties it to a library.
-    pub fn is_unversioned_import(&self, name: &str) -> bool {
-        self.elf_functions.unversioned_imports.contains(name)
+    /// (kuna) Whether the import whose stub or slot is at `addr` is one the ELF file
+    /// ties to no library that the built-in signatures describe, so that its name
+    /// alone states nothing.
+    pub fn is_unproven_import(&self, addr: u64) -> bool {
+        self.elf_functions.unproven_imports.contains(&addr)
     }
 
     /// What became of each configured `.fid` database (see
@@ -8071,10 +8072,10 @@ fn commit_analysis_output(
             continue;
         }
         let a = Address::new(Rc::clone(code_space), addr);
-        // A stub bound to a function the image defines reaches no import, and an
-        // import without the version its siblings have names no library.
+        // A stub bound to a function the image defines reaches no import, and the
+        // name of an import of no known library is not the table's.
         let stated = declares_import(&pieces)
-            && !prog.is_unversioned_import(&pieces.name)
+            && !prog.is_unproven_import(addr)
             && kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, addr).is_none();
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
         if stated {

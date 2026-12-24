@@ -213,14 +213,50 @@ fn a_library_name_replaces_no_stated_prototype() {
     assert_eq!((pieces.name.as_str(), pieces.intypes.len(), source), ("puts", 1, PrototypeSource::LibraryTable));
 }
 
-/// An import without a symbol version, where the image's others have one, is tied
-/// to no library, so the table does not state its prototype.
+/// Overwrite the first `from` in `elf` with `to`, of the same length.
+fn overwrite(elf: &mut [u8], from: &[u8], to: &[u8]) {
+    let at = elf.windows(from.len()).position(|bytes| bytes == from).expect("the text");
+    elf[at..at + to.len()].copy_from_slice(to);
+}
+
+/// The table states an import's prototype only where the file ties its symbol to a
+/// library the table describes. The edits are to `fauxware`'s `.gnu.version`, whose
+/// entries for `strcmp`, `open` and `exit` lie at 0x3f4, 0x3f8 and 0x3fa (1 is the
+/// global version), and to its version names.
 #[test]
-fn an_import_without_its_siblings_version_states_nothing() {
-    // `exit` is the last `.gnu.version` entry; 1 is the global version.
+fn an_import_of_no_known_library_states_nothing() {
+    let puts = Some((1, PrototypeSource::LibraryTable));
+    let exit = puts;
+    // `exit` has no version where glibc's functions have one.
     let prog = load_edited("fauxware", |elf| elf[0x3fa] = 1);
-    assert_eq!(stated(&prog, "exit"), None);
-    assert_eq!(stated(&prog, "puts"), Some((1, PrototypeSource::LibraryTable)));
+    assert_eq!((stated(&prog, "exit"), stated(&prog, "puts")), (None, puts));
+    // The same where no version is glibc's, as beside musl.
+    let prog = load_edited("fauxware", |elf| {
+        elf[0x3fa] = 1;
+        overwrite(elf, b"GLIBC_2.2.5", b"OTHER_2.2.5");
+    });
+    assert_eq!((stated(&prog, "exit"), stated(&prog, "puts")), (exit, puts));
+    // Every version names a library of the program's own.
+    let prog = load_edited("fauxware", |elf| overwrite(elf, b"libc.so.6", b"libq.so.6"));
+    assert_eq!((stated(&prog, "exit"), stated(&prog, "puts")), (None, None));
+    // No table defines the version 9.
+    let prog = load_edited("fauxware", |elf| elf[0x3f4] = 9);
+    assert_eq!((stated(&prog, "exit"), stated(&prog, "puts")), (None, None));
+}
+
+/// Two imports of one name are judged each by its own symbol: `open`, renamed to
+/// `exit` and without a version, states nothing, and glibc's `exit` still does.
+#[test]
+fn an_unversioned_import_does_not_silence_a_versioned_one_of_its_name() {
+    let prog = load_edited("fauxware", |elf| {
+        elf[0x3f8] = 1;
+        overwrite(elf, b"\0open\0", b"\0exit\0");
+    });
+    let mut stubs = prog.function_entries_canonical();
+    stubs.retain(|entry| entry.import.as_deref() == Some("exit"));
+    stubs.sort_by_key(|entry| entry.addr.get_offset());
+    let sources = stubs.iter().map(|entry| prog.arch().symboltab.stated_prototype(&entry.addr).map(|(_, source)| source));
+    assert_eq!(sources.collect::<Vec<_>>(), [None, Some(PrototypeSource::LibraryTable)]);
 }
 
 /// A stub the image binds to its own function reaches no import, so the table's
