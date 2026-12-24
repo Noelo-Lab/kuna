@@ -3451,8 +3451,10 @@ Used by `tests/stages/kuna-passthrough-byteret.xml`,
 `tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
 `tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json`,
 `tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`,
-`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json` and
-`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`.
+`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json`,
+`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result-on-ppc32.json` and
+`tests/stages/kuna-passthrough-lockedparam.xml` (`fwdbyte_ppc.so`).
 
 ### `fwdread_a64.so`, `fwdread_a64be.so`, `fwdread_arm.so`, `fwdread_thumb.so`, `fwdread_ppc.so`, `fwdread_x64.so` — an argument forwarded to a call that reads it and whose one-byte result is returned
 
