@@ -22,6 +22,10 @@
     Those bytes decode as code that runs into the function, whose start is not
     there. 0x401490 is a block of another function that uses no frame and jumps
     back into the middle of it.
+    Four more open with the common pair and build no frame, behind bytes that decode
+    without a break as code that runs into them: a string (0x401510), an identifier
+    and an odd number of zeros (0x401540), `mov edi,edi` and a switch table
+    (0x401580), and the `add eax,0` MASM aligns with (0x4015a0).
     Pass 2 (`option tailcallentry off`) shows that the branches are what names the
     last three.
 -->
@@ -54,4 +58,6 @@ c3
 <stringmatch name="CRTSTART #8: a function behind a constant starts behind it, in both passes" min="6" max="6">0x(401480|4014b8|4014d8) sub_</stringmatch>
 <stringmatch name="CRTSTART #9: not on the constant" min="0" max="0">0x(40147c|4014a8|4014b0|4014d0) sub_</stringmatch>
 <stringmatch name="CRTSTART #10: a block that jumps back into the function around it is none" min="0" max="0">0x401490 sub_</stringmatch>
+<stringmatch name="CRTSTART #11: nor does code start on a string, an identifier, a switch table or filler" min="0" max="0">0x(4014ff|401500|401537|401572|401574|40159b) sub_</stringmatch>
+<stringmatch name="CRTSTART #12: the function behind each stays, in both passes" min="8" max="8">0x(401510|401540|401580|4015a0) sub_</stringmatch>
 </decompilertest>

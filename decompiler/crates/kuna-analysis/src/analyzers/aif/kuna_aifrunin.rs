@@ -27,13 +27,25 @@
 //! nor a user operation, padding or zero fill, as `listing::kuna_falseentry`
 //! asks of live code.
 //!
+//! # Data in front of a function
+//!
+//! Switch tables, strings, floating-point factors and interface identifiers also
+//! lie in `.text` in front of a function, and decode as code that runs into it. The
+//! candidate is then a real entry, so it stays unless every byte in front of it is
+//! shown to be code:
+//!
+//!  - no address in the hole up to it, past the routine's own start, is named by a
+//!    word anywhere in the code or by an aligned word of the data, none belongs to a
+//!    constant or a string, and no two neighbouring words there are code addresses
+//!    ([`BracketEvidence::holds_data`]);
+//!  - the instructions cover those bytes without a break, and each is one a compiler
+//!    writes ([`is_compiled`]): data soon decodes to a `sti` or an `outsb`;
+//!  - the candidate does not build a frame itself (`push ebp ; mov ebp,esp`), unless
+//!    all that is in front is the `mov edi,edi` of a hot-patchable function.
+//!
 //! i386 only. Its compilers keep no literal pools between functions, so the bytes
-//! after a function's last instruction are the next function or filler; on ARM a
-//! pool word decodes as an instruction and runs into the function behind it. A
-//! switch table in `.text` is told apart by its first word, which is a code
-//! address, and a constant by the instruction that reads it, as Delphi puts a
-//! function's floating-point factors behind it. The text in front of MSVC's
-//! `_except_handler3` and COM's interface identifiers are known by their bytes.
+//! after a function's last instruction are the next function, such data or filler; on
+//! ARM a pool word decodes as an instruction and runs into the function behind it.
 use std::collections::BTreeSet;
 
 use crate::listing::kuna_foreignframe::{foreign_frame, FrameInsn};
@@ -41,10 +53,42 @@ use crate::listing::{FlowKind, Listing};
 
 use super::kuna_aifbracket::{self, BracketEvidence};
 use super::kuna_aifnoppad::{is_padding, is_zero_fill};
-use super::{check_valid_subroutine_with_policy, GapDecoder};
+use super::{check_valid_subroutine_with_policy, GapDecoder, ProbedInsn};
 
 /// The longest filler run read behind the code that ends in front of the hole.
 const MAX_FILLER_INSNS: usize = 64;
+
+/// The instructions a compiler writes, beside the `Jcc`, `SETcc` and `CMOVcc`.
+const COMPILED: [&str; 88] = [
+    "ADC", "ADD", "AND", "BSF", "BSR", "BT", "BTC", "BTR", "BTS", "CALL", "CBW", "CDQ", "CLD", "CMP", "CMPSB", "CMPSD",
+    "CMPSW", "CWD", "CWDE", "DEC", "DIV", "FABS", "FADD", "FADDP", "FCHS", "FCOM", "FCOMP", "FCOMPP", "FDIV", "FDIVP",
+    "FDIVR", "FDIVRP", "FIADD", "FILD", "FIMUL", "FISTP", "FLD", "FLD1", "FLDCW", "FLDZ", "FMUL", "FMULP", "FNSTCW",
+    "FNSTSW", "FST", "FSTP", "FSUB", "FSUBP", "FSUBR", "FSUBRP", "FXCH", "IDIV", "IMUL", "INC", "LEA", "LEAVE",
+    "LODSB", "LODSD", "MOV", "MOVSB", "MOVSD", "MOVSW", "MOVSX", "MOVZX", "MUL", "NEG", "NOP", "NOT", "OR", "POP",
+    "PUSH", "RET", "ROL", "ROR", "SAR", "SBB", "SCASB", "SHL", "SHLD", "SHR", "SHRD", "STOSB", "STOSD", "SUB", "TEST",
+    "WAIT", "XCHG", "XOR",
+];
+
+/// Whether a compiler writes `insn`. `add byte ptr [...],reg` is the encoding zero
+/// bytes have.
+fn is_compiled(insn: &ProbedInsn) -> bool {
+    let mnemonic = insn.mnemonic.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let zeros = mnemonic == "ADD"
+        && insn.operands.starts_with("byte ptr")
+        && insn.operands.rsplit(',').next().is_some_and(|source| !source.trim().starts_with(['0', '-']));
+    !zeros && (["J", "SET", "CMOV"].iter().any(|cc| mnemonic.starts_with(cc)) || COMPILED.contains(&mnemonic.as_str()))
+}
+
+fn is_insn(insn: &ProbedInsn, mnemonic: &str, operands: &str) -> bool {
+    insn.mnemonic.eq_ignore_ascii_case(mnemonic)
+        && insn.operands.chars().filter(|c| !c.is_whitespace()).eq(operands.chars())
+}
+
+/// Whether the function at `at` opens with `push ebp ; mov ebp,esp`.
+fn builds_frame(decoder: &mut GapDecoder, at: u64) -> bool {
+    decoder.probe(at).is_some_and(|insn| is_insn(&insn, "PUSH", "EBP"))
+        && decoder.probe(at + 1).is_some_and(|insn| is_insn(&insn, "MOV", "EBP,ESP"))
+}
 
 /// Where a gap candidate stands to the code in front of it.
 pub(super) enum RunIn {
@@ -73,19 +117,25 @@ pub(super) fn run_in(
     let before = listing.instruction_before(entry).filter(|i| i.addr >= base);
     let decoded = before.map_or(base, |i| i.addr.saturating_add(u64::from(i.len)));
     let dispatched = before.is_some_and(|i| i.flow.kind == FlowKind::ComputedJump) && decoded > consumed;
-    let mut start = decoded.max(consumed);
+    let hole = decoded.max(consumed);
+    let mut start = hole;
     let wide = decoder.code_space.get_addr_size() > 4;
     for _ in 0..MAX_FILLER_INSNS {
         if start >= entry {
             return RunIn::No;
         }
         match decoder.probe(start) {
-            Some(insn) if is_padding(&insn, wide) || is_zero_fill(&insn) => start += u64::from(insn.len),
+            // `add eax,0` is the five bytes MASM aligns with.
+            Some(insn) if is_padding(&insn, wide) || is_zero_fill(&insn) || is_insn(&insn, "ADD", "EAX,0x0") => {
+                start += u64::from(insn.len);
+            }
             Some(_) => break,
             None => return RunIn::No,
         }
     }
-    if evidence.switch_table_at(start) != Some(false) || evidence.constant_at(start) {
+    // `mov edi,edi` opens a hot-patchable function and is filler anywhere else.
+    let hot_patch = start + 2 == entry && decoder.probe(start).is_some_and(|insn| is_insn(&insn, "MOV", "EDI,EDI"));
+    if hot_patch != builds_frame(decoder, entry) || evidence.holds_data(hole, start, entry) {
         return RunIn::No;
     }
     let Some((body, _)) =
@@ -98,7 +148,14 @@ pub(super) fn run_in(
         insn.fall_through == Some(entry) && !insn.is_call && insn.kind != FlowKind::CallOther
             && !is_padding(&insn, wide) && !is_zero_fill(&insn)
     });
-    if !falls_in {
+    let mut next = start;
+    let compiled = body.range(start..entry).all(|&at| {
+        let insn = decoder.recorded(at);
+        let follows = at == next;
+        next = at + u64::from(insn.len);
+        follows && is_compiled(&insn)
+    });
+    if !falls_in || !compiled || next != entry {
         return RunIn::No;
     }
     let block = dispatched

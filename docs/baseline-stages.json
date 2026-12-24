@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7704,
-    7704
+    7706,
+    7706
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -876,6 +876,8 @@
     "data:CRTNAMES #8: a probe of a run-time size prints it",
     "data:CRTNAMES #9: the call after that probe has its arguments",
     "data:CRTSTART #10: a block that jumps back into the function around it is none",
+    "data:CRTSTART #11: nor does code start on a string, an identifier, a switch table or filler",
+    "data:CRTSTART #12: the function behind each stays, in both passes",
     "data:CRTSTART #1: the three functions of the initializer tables, in both passes",
     "data:CRTSTART #2: the function the entry point jumps to, by its branch",
     "data:CRTSTART #3: the two routines a function ends in a jump to, by theirs",

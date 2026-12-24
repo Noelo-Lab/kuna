@@ -10561,13 +10561,25 @@ may not return, a user operation or filler. The routine is itself a block of ano
 function when a computed jump opens its hole, when it uses a frame it never built
 (`foreign_frame`, as for `tailcallentry`), or when the bracket rule above refuses it;
 then nothing is planted and its body is consumed, as for the undecoded exception
-filters and handlers between the blocks of an MSVC function. A hole that opens with a
-switch table, whose first word is a code address, is left to the ordinary walk. So is
-one that opens with a constant, which can decode as code that runs into the function
-behind it: the floating-point factor Delphi puts behind the function whose instruction
-reads it, one of COM's interface identifiers (`...-C000-000000000046`), and the text
-`VC20XC00` in front of MSVC's `_except_handler3`. So are the other architectures: an
-ARM literal pool decodes as code that runs into the next function.
+filters and handlers between the blocks of an MSVC function.
+
+Compilers also keep data in `.text` in front of a function, and most of it decodes as
+code that runs into the function: switch tables, strings, the floating-point factors
+Delphi reads and COM's interface identifiers. The candidate is then a real entry, so it
+stays unless every byte in front of it is shown to be code. Three things have to hold.
+Nothing says that data lies there (`BracketEvidence::holds_data`): no address in the
+hole, other than the routine's own start, is the value of a word anywhere in the code,
+aligned or not, or of an aligned word of the data; none belongs to a constant that an
+instruction a little in front reads, to a string, to an identifier COM itself defines
+(`...-C000-000000000046`) or to the text `VC20XC00` in front of MSVC's
+`_except_handler3`; and no two neighbouring words are code addresses. The instructions
+cover the bytes from the routine's start to the candidate without a break, and each is
+one a compiler writes, since other data soon decodes to a `sti`, an `outsb` or an `add
+byte ptr [eax],al`. And the candidate builds no frame itself (`push ebp ; mov
+ebp,esp`), unless all that is in front of it is the `mov edi,edi` of a hot-patchable
+function. The filler skipped in front of the routine includes MASM's five-byte `add
+eax,0`. The other architectures are left to the ordinary walk: an ARM literal pool
+decodes as code that runs into the next function.
 
 (kuna, GH-299) No gap entry starts on filler
 (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifnoppad.rs`, always on

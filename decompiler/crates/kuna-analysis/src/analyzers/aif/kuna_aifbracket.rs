@@ -78,14 +78,24 @@ const HOLE_SLOT: u64 = 4;
 #[derive(Default)]
 pub struct BracketEvidence {
     pointers: HashSet<u64>,
-    /// On i386, the addresses of those words that lie in executable memory: the
-    /// entries of a switch table the compiler put behind its function
-    /// ([`super::kuna_aifrunin`]).
-    tables: Option<HashSet<u64>>,
-    /// On i386, the addresses in executable memory that hold a constant: what an
-    /// operand a little in front reads, and [`MARKS`].
+    /// The data between an i386 image's functions ([`super::kuna_aifrunin`]).
+    data: Option<CodeData>,
+}
+
+/// What tells data in executable memory from code.
+#[derive(Default)]
+struct CodeData {
+    /// The addresses of the words, aligned or not, that hold a code address.
+    words: HashSet<u64>,
+    /// Those code addresses: what an operand or a table names.
+    named: HashSet<u64>,
+    /// The addresses of the bytes of a constant: what an operand a little in front
+    /// reads, a string, and [`MARKS`].
     constants: HashSet<u64>,
 }
+
+/// The fewest characters of a string.
+const MIN_STRING: usize = 6;
 
 /// Data compilers put right in front of a function, where it decodes as code that
 /// runs into it: the text in front of MSVC's `_except_handler3`, and the second half
@@ -104,7 +114,7 @@ impl BracketEvidence {
         let little = file.is_little_endian();
         let mut evidence = BracketEvidence::default();
         if file.architecture() == object::Architecture::I386 {
-            evidence.tables = Some(HashSet::new());
+            evidence.data = Some(CodeData::default());
         }
         for sec in file.sections() {
             let allocated = match sec.flags() {
@@ -132,8 +142,10 @@ impl BracketEvidence {
             }
             let Ok(data) = sec.data() else { continue };
             evidence.add_pointers(sec.address(), data, width, little, exec);
-            if evidence.tables.is_some() && exec.iter().any(|&(lo, hi)| lo <= sec.address() && sec.address() < hi) {
-                evidence.add_constants(sec.address(), data);
+            if let Some(held) = &mut evidence.data {
+                if exec.iter().any(|&(lo, hi)| lo <= sec.address() && sec.address() < hi) {
+                    held.add(sec.address(), data, exec);
+                }
             }
         }
         evidence
@@ -166,18 +178,64 @@ impl BracketEvidence {
         self.pointers.contains(&addr)
     }
 
-    /// Whether a switch table starts or continues at `at`; `None` off i386.
-    pub(super) fn switch_table_at(&self, at: u64) -> Option<bool> {
-        self.tables.as_ref().map(|tables| tables.contains(&at))
+    /// Whether something says that data lies in `hole..end`, where a routine would
+    /// start at `start`. True off i386, where nothing is known.
+    pub(super) fn holds_data(&self, hole: u64, start: u64, end: u64) -> bool {
+        let Some(data) = &self.data else { return true };
+        (hole..end).any(|at| {
+            data.constants.contains(&at)
+                || at != start && (data.named.contains(&at) || self.pointers.contains(&at))
+                || at + 4 < end && data.words.contains(&at) && data.words.contains(&(at + 4))
+        })
     }
 
-    /// Whether the i386 byte at `at` belongs to a constant and not to code.
-    pub(super) fn constant_at(&self, at: u64) -> bool {
-        self.constants.contains(&at)
+    /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
+    /// value (with or without the Thumb bit) lies in `exec`.
+    fn add_pointers(&mut self, address: u64, data: &[u8], width: u64, little: bool, exec: &[(u64, u64)]) {
+        if !matches!(width, 4 | 8) {
+            return;
+        }
+        let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| lo <= v && v < hi);
+        let skew = ((width - address % width) % width) as usize;
+        for word in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize) {
+            let value = match (width, little) {
+                (8, true) => u64::from_le_bytes(word.try_into().unwrap()),
+                (8, false) => u64::from_be_bytes(word.try_into().unwrap()),
+                (4, true) => u64::from(u32::from_le_bytes(word.try_into().unwrap())),
+                (4, false) => u64::from(u32::from_be_bytes(word.try_into().unwrap())),
+                _ => return,
+            };
+            for v in [value, value & !1] {
+                if in_exec(v) {
+                    self.pointers.insert(v);
+                }
+            }
+        }
     }
+}
 
-    /// Add the constants in the i386 code `data`, mapped at `address`.
-    fn add_constants(&mut self, address: u64, data: &[u8]) {
+impl CodeData {
+    /// Add what the i386 code `data`, mapped at `address`, holds.
+    fn add(&mut self, address: u64, data: &[u8], exec: &[(u64, u64)]) {
+        for (at, word) in (address..).zip(data.windows(4)) {
+            let value = u64::from(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+            if exec.iter().any(|&(lo, hi)| lo <= value && value < hi) {
+                self.words.insert(at);
+                self.named.insert(value);
+            }
+        }
+        let mut length = 0;
+        for (at, byte) in (address..).zip(data) {
+            match byte {
+                b'\t' | b'\r' | b'\n' | b' '..=b'~' => length += 1,
+                _ => {
+                    if *byte == 0 && length >= MIN_STRING {
+                        self.constants.extend(at - length as u64..=at);
+                    }
+                    length = 0;
+                }
+            }
+        }
         for (at, bytes) in (address..).zip(data.windows(8)) {
             if MARKS.iter().any(|mark| bytes == *mark) {
                 self.constants.extend(at..at + 8);
@@ -194,36 +252,6 @@ impl BracketEvidence {
             let read = u32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]]);
             if (4..MAX_CONSTANT_DISTANCE).contains(&read.wrapping_sub(at as u32)) {
                 self.constants.extend(u64::from(read)..u64::from(read) + size);
-            }
-        }
-    }
-
-    /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
-    /// value (with or without the Thumb bit) lies in `exec`.
-    fn add_pointers(&mut self, address: u64, data: &[u8], width: u64, little: bool, exec: &[(u64, u64)]) {
-        if !matches!(width, 4 | 8) {
-            return;
-        }
-        let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| lo <= v && v < hi);
-        let skew = ((width - address % width) % width) as usize;
-        for (n, word) in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize).enumerate() {
-            let value = match (width, little) {
-                (8, true) => u64::from_le_bytes(word.try_into().unwrap()),
-                (8, false) => u64::from_be_bytes(word.try_into().unwrap()),
-                (4, true) => u64::from(u32::from_le_bytes(word.try_into().unwrap())),
-                (4, false) => u64::from(u32::from_be_bytes(word.try_into().unwrap())),
-                _ => return,
-            };
-            for v in [value, value & !1] {
-                if in_exec(v) {
-                    self.pointers.insert(v);
-                }
-            }
-            if let Some(tables) = &mut self.tables {
-                let at = address + skew as u64 + n as u64 * width;
-                if in_exec(value) && in_exec(at) {
-                    tables.insert(at);
-                }
             }
         }
     }
@@ -392,17 +420,32 @@ mod tests {
         code.extend([0, 0, 0, 0]);
         code.extend([0, 0, 0, 0, 0, 0x88, 0xc3, 0x40]);
         code.extend([0x55, 0x8b, 0xec, 0x5d, 0xc3, 0xcc, 0xcc, 0xcc]);
-        let mut evidence = BracketEvidence::default();
-        evidence.add_constants(0x1000, &code);
-        let constants: Vec<u64> = (0x1000..0x1020).filter(|&at| evidence.constant_at(at)).collect();
+        let mut data = CodeData::default();
+        data.add(0x1000, &code, &[]);
+        let constants: Vec<u64> = (0x1000..0x1020).filter(|at| data.constants.contains(at)).collect();
         assert_eq!(constants, (0x100c..0x1018).collect::<Vec<u64>>());
     }
 
     #[test]
     fn known_data_in_front_of_a_function_is_a_constant() {
-        let mut evidence = BracketEvidence::default();
-        evidence.add_constants(0x1000, b"\xc3VC20XC00\x55\x8b\xec\x83\xec\x08\x5d\xc3");
-        assert!(!evidence.constant_at(0x1000) && (0x1001..0x1009).all(|at| evidence.constant_at(at)));
-        assert!(!evidence.constant_at(0x1009));
+        let mut data = CodeData::default();
+        data.add(0x1000, b"\xc3VC20XC00\x55\x8b\xec\x83\xec\x08\x5d\xc3", &[]);
+        assert!((0x1000..0x100c).all(|at| data.constants.contains(&at) == (0x1001..0x1009).contains(&at)));
+    }
+
+    #[test]
+    fn a_range_is_data_where_its_address_or_its_words_say_so() {
+        // mov edx,0x1009 ; two code addresses at an odd address ; a string
+        let mut code = vec![0xba, 0x09, 0x10, 0, 0, 0xc3, 0xc3, 0xc3, 0xc3, 0x40, 0xc3];
+        code.extend([0x01, 0x10, 0, 0, 0x02, 0x10, 0, 0, 0x40]);
+        code.extend(b"\xc3string\0\x40");
+        let mut data = CodeData::default();
+        data.add(0x1000, &code, &[(0x1000, 0x2000)]);
+        let evidence = BracketEvidence { data: Some(data), ..Default::default() };
+        assert!(evidence.holds_data(0x1005, 0x1005, 0x100b));
+        assert!(!evidence.holds_data(0x1009, 0x1009, 0x100b));
+        assert!(evidence.holds_data(0x100a, 0x100a, 0x1014));
+        assert!(evidence.holds_data(0x1013, 0x1013, 0x1018));
+        assert!(BracketEvidence::default().holds_data(0x1009, 0x1009, 0x100b));
     }
 }

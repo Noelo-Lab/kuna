@@ -26,6 +26,11 @@
 ; `_except_handler3`. `split.far` is a block of `split` behind `behind_factor`,
 ; which uses no frame and jumps back into `split`.
 ;
+; `behind_table`, `behind_odd_iid`, `behind_text` and `behind_fill` open with the
+; common pair and build no frame. What lies in front of them decodes, without a
+; break, as code that runs into them: `mov edi,edi` and a switch table, an identifier
+; behind an odd number of zeros, a string, and the `add eax,0` MASM aligns with.
+;
 ; Build: nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm
 %define IMAGE_DLL 0
 %define LEAVES 12
@@ -391,6 +396,72 @@ except_handler:                         ; _except_handler3
     mov esp, ebp
     pop ebp
     ret
+    align 16, db 0xcc
+
+text:
+    mov eax, .text
+    ret
+    times 14 - ($ - $$) % 16 + 1 db 0xcc
+    db 0
+.text: db 'JumpID("","%s")', 0
+
+behind_text:
+    push eax
+    call leaf11
+    pop ecx
+    ret
+    align 16, db 0xcc
+
+identifier_2:
+    mov eax, .iid
+    ret
+    db 0xcc
+    times 9 db 0
+.iid: dd 0, 0, 0x000000c0, 0x46000000
+
+behind_odd_iid:
+    push eax
+    call leaf10
+    pop ecx
+    ret
+    align 16, db 0xcc
+
+chooser:
+    mov eax, [esp+4]
+    cmp eax, 2
+    ja .other
+    jmp [.table+eax*4]
+    times 0x401566 - 0x401000 - ($ - $$) db 0xcc
+.same:                                  ; `66 15 40 00` is `adc ax,40h`
+    add eax, 1
+    ret
+.other:
+    mov eax, [mode]
+    inc eax
+    inc eax
+    ret
+    mov edi, edi
+.table: dd .same, .same, .same
+
+behind_table:
+    push eax
+    call leaf9
+    pop ecx
+    ret
+    align 16, db 0xcc
+
+filled:
+    mov eax, [mode]
+    add eax, 11
+    add eax, eax
+    ret
+    add eax, strict dword 0
+
+behind_fill:
+    push eax
+    call leaf0
+    pop ecx
+    ret
 
 section .rdata
 import_dir:
@@ -405,7 +476,7 @@ iat_end:
 ilt: dd RVA(hn_gettickcount), RVA(hn_exitprocess), 0
 xi_a: dd 0, pre_c_init, post_pgo_init
 xi_z: dd 0
-xc_a: dd 0, pre_cpp_init, late_init
+xc_a: dd 0, pre_cpp_init, late_init, chooser, identifier_2, text, filled
 xc_z: dd 0
 labels: dd left.zero, run_table.next
 labels_end: dd 0
