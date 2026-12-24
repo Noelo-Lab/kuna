@@ -12411,20 +12411,25 @@ when every use the instruction makes of it is one of these:
   an executable section, `DT_TEXTREL`) was not built position-independent and
   keeps its rows too.
 
-One displacement of a position-independent image is an address. MIPS code
-loads the 64 KiB page of a local address from the GOT and adds the low half
-(`lw t9,%got(f)(gp); addiu t9,t9,%lo(f)`), and the page of an address below
-0x8000 is 0, so there the low half is the whole address of `f`. The rows of a
-base register loaded from a GOT entry that holds page 0, itself or added to an
-index, are kept
-(`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (ZeroPages::complete)`):
-the load is looked for back from the instruction in address order, no further
-than the function's entry. An `addiu` whose immediate is the entry of a
-function keeps its row wherever its own function has loaded page 0 before it,
-since a page spilled to the stack or loaded on another path escapes that search.
-The GOT entries it looks for are the local ones of the primary GOT
-(`loader/kuna_mipsgot.rs`). An address on any other page, whose low half names
-nothing, files no row.
+On MIPS the constant beside a register can be the address. Position-independent
+MIPS code loads the 64 KiB page of a local address from the GOT and adds the low
+half (`lw t9,%got(f)(gp); addiu t9,t9,%lo(f)`), and the page of an address below
+0x8000 is 0, so there the low half is the whole address of `f`. A MIPS row is
+therefore filed first and withdrawn after the walk, only where the register is
+proven not to hold page 0
+(`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (Pages::displaced)`).
+The proof follows the base register back over every edge into the instruction,
+through delay slots, moves and sums, and wants each value to be one the function
+was entered with, a constant, `$gp` or `$sp` plus something, or a load whose
+displacement is not that of a GOT entry holding page 0. Everything else keeps
+the row: such a load on any path, a value reloaded from the stack (perhaps a
+spilled page), at an offset from `$sp` or `$fp` or through an address computed
+from them, a move out of a coprocessor, and an edge from bytes the walk did
+not decode. A call is taken to leave every register alone, and a computed jump
+with no known table to go anywhere in its function. Where no GOT entry holds
+page 0 every such row goes. Where the GOT is not found (no section headers) or a
+second one follows it (`loader/kuna_mipsgot.rs`), and in release 6, MIPS16,
+microMIPS and processor-specific code, every row stays.
 
 The flag ops beside the sum (`INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and the
 unsigned comparison that is a subtraction's borrow) and arithmetic on the
