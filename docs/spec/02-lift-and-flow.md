@@ -1546,11 +1546,30 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   An unproven stub keeps its tail call with the arguments and the return
   recovery and `passthrough` find, which are right far more often than not,
   and `kuna_gottailcall.rs (note_unproven)` warns at the call, `gottailcall:
-  unproven tail call: WHY`. A stub that a callee-first run plans before its
-  destination (GNU ld puts `.plt.sec` ahead of `.text`) waits for it like a
-  caller that copied a callee in, and is decompiled again once the destination
-  is filed; `--jobs` workers state nothing, so every stub of an undeclared
-  destination is unproven there. The rule is per path: a stub prints the
+  unproven tail call: WHY`. Two things are still taken from the destination,
+  under the same warning. A list that reaches the stack is given to the call
+  whole, since recovery forwards no stack argument and would leave an i386
+  stub none. And where the destination's last decompile returns a value, the
+  stub hands the same registers back (`kuna_voidret.rs (handed_back)`). A proven list is warned
+  about too when a caller passes the destination fewer arguments than it
+  names (`kuna_voidret.rs (count_passed)`): the body can hand on a register
+  it was never given. A stub without a warning states what its destination
+  states, so a mistake in the destination's recovery is repeated there.
+
+  A callee-first run decompiles every bound stub once, after all its other
+  functions have settled (`kuna-cli/src/decompile_all/callee_first.rs
+  (decompile_bound_stubs)`), whatever its place in the image (GNU ld puts
+  `.plt.sec` ahead of `.text`). Nothing needs it earlier: a call through a
+  stub is built at the destination (`kuna_pltlocal.rs`), so no function reads
+  a stub's statement. The rounds must not see one either. A stub files a read
+  of each register it hands back, and two such reads would count as callers
+  that disagree and withdraw a two-register return; and its lines would count
+  against the budget of the `structsynth` sweep. A destination whose statement
+  that sweep forgot, and whose redo it could not afford, is stated to its stub
+  by the statement parked before the sweep. An ARM stub's Thumb entry comes
+  last, after the stub it goes to. `--jobs` workers state nothing, so every
+  stub of an undeclared destination is unproven there.
+  The rule is per path: a stub prints the
   statement its destination's own decompile gives on the same path, so a
   consumer gets one answer about one prototype whenever it asks. After a whole
   run, both come from the run. Decompiled alone or in a selection (`kuna
@@ -1571,25 +1590,7 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   takes `struct_1 *`, its decompile having minted `struct_0` for
   `TIFFFlushData1` first, and its stub, which states it, takes `struct_1 *`
   too, while after a whole run one process numbers every record and both take
-  `struct_42 *`. The `structsynth` sweep that ends a callee-first run
-  (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
-  forgets every statement that names a superseded structure, so it redoes a
-  bound stub after every other function, once the destination has stated
-  again, and keeps the stub's first decompile when its budget leaves the
-  destination out. The run decompiles the destination again as its callers
-  settle its return (`kuna_voidret.rs`) or its narrow return's signedness
-  (`kuna_narrowret.rs`), and each decompile parks another statement, while
-  each round keeps or drops a stub's redo by its own rules. So a stub whose
-  destination was decompiled after the stub's first decompile is decompiled
-  once more (`kuna-cli/src/decompile_all/callee_first.rs (redo_stale_stubs)`,
-  `kuna_gottailcall.rs (take_stale_stubs)`): before the `structsynth` sweep,
-  whose forgetting the stub then outlasts, and again after the last round if
-  the destination was decompiled since.
-  `libctypes_streams_x86_64.c`'s `say` is first stated `void`, which leaves its
-  stub unproven, and is decompiled again returning `fputs`'s `int`; the stub
-  ends `int say_plt(char *a0)`, as `say` is printed. Nothing reads a stub's
-  statement back (a call through it is built at the destination,
-  `kuna_pltlocal.rs`), so no other function is redone. The destination's
+  `struct_42 *`. The destination's
   statement is the one the decompile the run keeps parked, or none. A park
   that declines (`void f(void)`, a `...`, a hidden return parameter) takes an
   earlier decompile's statement off (`kuna_protoorder.rs (declined)`); a
@@ -1613,19 +1614,25 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   stays, and so does a record `structsynth` minted during it, which a kept
   result can already name.
 
-  The call graph has no edge for a call behind a jump table, so a caller can be
-  decompiled before the definition its stub reaches, and hold a `double` it
-  returns as an integer. When such a definition is first
-  decompiled, the functions that already read it are owed what a redo that
-  changed its return would owe them
-  (`kuna-cli/src/decompile_all/callee_first.rs (VoidReads::read_early)`): each
-  that holds the result as another type is decompiled again.
+  The call graph has no edge for a call behind a jump table, and two functions
+  that call each other have no order, so a caller can be decompiled before the
+  definition its stub reaches, hold a `double` it returns as an integer, and
+  leave out an argument that only the definition's list names. When such a
+  definition is first decompiled, each function that already read a
+  floating-point result of it as another type, or passed it fewer arguments
+  than it states, is decompiled again
+  (`kuna-cli/src/decompile_all/callee_first.rs (VoidReads::read_early)`,
+  `kuna_voidret.rs (Owed::mistyped, short_callers)`). The redo is dropped if one of its calls
+  passes fewer arguments than the first decompile gave it (`kuna_voidret.rs
+  (lost_arguments)`): the definition's statement can cost the call its
+  `double`. The caller then keeps its arguments and the integer type.
 
   The jump of an ARM stub's Thumb entry goes to the stub and not through a
   slot, so the rule for a bound stub does not apply to it
   (`kuna_pltlocal.rs (is_thumb_entry)`). It warns, `gottailcall: arguments of
   this tail call are unknown`, where its call passes less than the export's
-  prototype or statement names (`kuna_gottailcall.rs (note_short_entry)`).
+  prototype or statement names, and otherwise repeats the stub's own warning
+  (`kuna_gottailcall.rs (note_short_entry)`).
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A

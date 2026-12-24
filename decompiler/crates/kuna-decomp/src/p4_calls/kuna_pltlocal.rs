@@ -56,7 +56,7 @@ pub fn target_of(table: &[(u64, u64)], stub: u64) -> Option<u64> {
 /// Is `entry` the Thumb entry four bytes in front of an ARM stub, which the
 /// loader binds to that stub or to what the stub is bound to
 /// (`loader::kuna_pltlocal::bind_thumb_entries`)? No stub is that short.
-pub(crate) fn is_thumb_entry(table: &[(u64, u64)], entry: u64) -> bool {
+pub fn is_thumb_entry(table: &[(u64, u64)], entry: u64) -> bool {
     let stub = entry.wrapping_add(4);
     target_of(table, entry).is_some_and(|to| to == stub || target_of(table, stub) == Some(to))
 }

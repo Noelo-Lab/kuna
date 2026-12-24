@@ -107,10 +107,10 @@ fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_once_its_exports_format_is_r
     assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
 }
 
-/// GNU ld puts `.plt.sec` ahead of `.text`, so the callee-first run reaches the stub first. It is
-/// decompiled again once the export is filed, and its tail call then needs no warning.
+/// GNU ld puts `.plt.sec` ahead of `.text`. The stub is decompiled after its export all the same,
+/// so its tail call needs no warning.
 #[test]
-fn a_bound_stub_planned_before_its_export_is_decompiled_again_with_its_statement() {
+fn a_bound_stub_ahead_of_its_export_takes_its_statement() {
     let out = decompile_all("pltstub_bfd_x86_64.so", &[]);
     assert!(function(&out, "export_it", "0x660").contains("\"exported %d\\n\""), "{out}");
     let stub = function(&out, "export_it", "0x580");
@@ -144,10 +144,19 @@ fn a_bound_stub_of_an_export_that_returns_a_register_pair_is_unproven() {
 
 /// `big` supersedes the structure `get_ab` minted, so the `structsynth` sweep forgets
 /// `get_ab`'s statement and decompiles both again. The stub, ahead of `get_ab` in `.plt.sec`,
-/// is redone after it and still returns what it forwards.
+/// is decompiled after the sweep and returns what it forwards. Its prototype names the structure
+/// too, but the sweep neither redoes it nor charges its lines: in mpfr, stubs used up the lines the
+/// callee of `mpfr_set_flt` needed, and `mpfr_set_flt` lost two arguments and its return.
 #[test]
-fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
-    let out = decompile_all("pltstub_sweep_x86_64.so", &[]);
+fn the_struct_sweep_leaves_a_bound_stub_out_and_its_exports_return_stays() {
+    let traced = std::process::Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-all", &common::fixture("pltstub_sweep_x86_64.so")])
+        .env("KUNA_CALLEEVOTE_TRACE", "1")
+        .output()
+        .expect("spawn kuna");
+    let trace = String::from_utf8_lossy(&traced.stderr).into_owned();
+    assert!(trace.contains("[structsweep] 1 superseded, 2 functions name one, 2 redone, 8 lines\n"), "{trace}");
+    let out = String::from_utf8_lossy(&traced.stdout).into_owned();
     assert!(function(&out, "big", "0x600").contains("long big(struct_"), "{out}");
     let stub = function(&out, "get_ab", "0x4f0");
     assert_eq!(declared_name(&stub), "get_ab_plt", "{stub}");
@@ -156,9 +165,8 @@ fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
 
 /// `say`'s first decompile recovers it `void`, which leaves its stub unproven, ahead of it in `.plt.sec`.
 /// A caller reads its result, so the run decompiles it again returning `fputs`'s `int`
-/// (`voidret`). After the last round the run decompiles again each stub whose export was
-/// decompiled after the stub's first decompile, so each stub states exactly what its export's
-/// last decompile does. `return_hint_caller`'s `alloc_node` and `alloc_sub` are redone the same
+/// (`voidret`). The stubs are decompiled after the last round, so each states exactly what its
+/// export's last decompile does. `return_hint_caller`'s `alloc_node` and `alloc_sub` are redone the same
 /// way, but each hands the registers past its list, unwritten, to `get_mem`, an import no table
 /// states, so nothing proves their lists complete and their stubs are unproven.
 #[test]
@@ -654,4 +662,26 @@ fn a_caller_decompiled_before_the_export_its_stub_reaches_is_decompiled_again() 
     let put = function(&out, "put", "0x320");
     assert!(put.contains("(union { double from; unsigned long long to; }){ .from = number(a0) }).to;"), "{put}");
     assert!(function(&out, "number", "0x310").contains("  v1 = number(a0); // tail-call\n"), "{out}");
+}
+
+/// `buf_init`'s body leaves a0 as it came in, so its callers alone say that it returns a0:a1. Its
+/// stub, a tail call since it is bound, filed a read of each register by itself, and callers that
+/// disagree on the register withdraw the return: the export printed `void buf_init(void)`.
+#[test]
+fn a_bound_stub_does_not_withdraw_the_return_its_exports_callers_read() {
+    let out = decompile_all("pltstub_buf_riscv64.so", &[]);
+    let export = function(&out, "buf_init", "0x2a0");
+    assert!(export.starts_with("undefined16 buf_init(unsigned long a0,unsigned int a1)\n"), "{export}");
+    let stub = function(&out, "buf_init", "0x290");
+    assert!(stub.contains("\n  return buf_init(a0,a1); // tail-call"), "{stub}");
+}
+
+/// `down` and `up` call each other through their stubs. `down` is decompiled before `up` has stated
+/// that it returns a `double`, and is sent back once it has. That redo passes `up` one argument
+/// instead of two, so it is dropped.
+#[test]
+fn a_caller_sent_back_keeps_the_arguments_its_first_decompile_passed() {
+    let out = decompile_all("pltstub_mutual_x86_64.so", &[]);
+    let down = function(&out, "down", "0x10a0");
+    assert!(down.contains("  return (double)up(a0,a1 + -1) - "), "{down}");
 }

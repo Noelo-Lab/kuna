@@ -73,9 +73,10 @@ fn both_entries_decode_without_mapping_symbols() {
     assert!(all.contains("ext(); // tail-call"), "{all}");
     assert!(all.contains("return chk(a0,a1,a2); // tail-call"), "{all}");
     assert!(!all.contains("arguments of this tail call are unknown"), "{all}");
-    // Nothing proves the list of `chk` complete, so its stub says so, and only the stub.
-    assert_eq!(all.matches("gottailcall:").count(), 1, "{all}");
-    assert!(all.contains("chk(a0,a1,a2); // tail-call, warn: gottailcall: unproven tail call:"), "{all}");
+    // Nothing proves the list of `chk` complete, so its stub says so, and so does the entry
+    // in front of the stub, which takes the same prototype. `ext`'s entry has nothing to say.
+    assert_eq!(all.matches("gottailcall:").count(), 2, "{all}");
+    assert_eq!(all.matches("chk(a0,a1,a2); // tail-call, warn: gottailcall: unproven tail call:").count(), 2, "{all}");
     // The export's entry reaches its definition through the stub on its own too.
     let one = kuna(&["decompile", &common::fixture("thumbplt_arm_gcc_stripped.so"), "--addr", "0x1bc"]);
     assert!(one.contains("return chk(a0,a1,a2); // tail-call"), "{one}");

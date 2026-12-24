@@ -227,3 +227,44 @@ fn owed_readers_agree_with_a_look_at_every_reader() {
     owed.changed(&arch, c1, at, &stamp_of);
     check(&arch, &stamp_of, &changed, &mut owed, &[r1, r2, r3, r6], "c1 changed again");
 }
+
+/// liblcms2's `cmsGetProfileVersion` states one parameter after a caller that a jump table hid
+/// from the call graph passed it none. That caller is sent back; one that passed the argument, one
+/// that has since been decompiled again without the call, the function itself and one over the size
+/// cap are not.
+#[test]
+fn a_caller_that_passed_fewer_arguments_than_its_callee_lists_is_sent_back() {
+    let (callee, other) = ((1, 0x100), (1, 0x200));
+    let (short, full, gone, large) = ((1, 0x300), (1, 0x400), (1, 0x500), (1, 0x600));
+    let mut ledger = Ledger::default();
+    ledger.callers.insert(callee, BTreeSet::from([callee, short, full, gone, large]));
+    for (k, calls) in [
+        (callee, vec![(0x104, callee, 0)]),
+        (short, vec![(0x304, callee, 1), (0x308, callee, 0)]),
+        (full, vec![(0x404, callee, 1), (0x408, other, 0)]),
+        (gone, vec![(0x504, other, 0)]),
+        (large, vec![(0x604, callee, 0)]),
+    ] {
+        ledger.passed.insert(k, calls.into_iter().map(|(site, c, n)| (site, (Some(c), n))).collect());
+    }
+    ledger.ops.insert(large, crate::kuna_callrettype::AUDIT_MAX_OPS + 1);
+    assert_eq!(passing_fewer(&ledger, callee, 1), BTreeSet::from([short]));
+    assert!(passing_fewer(&ledger, callee, 0).is_empty());
+}
+
+/// A redo loses an argument where a call it still makes passes fewer than before; a call it drops
+/// and one it adds lose none.
+#[test]
+fn a_redo_that_passes_a_call_fewer_arguments_lost_one() {
+    let mut arch = arch();
+    let (down, up) = ((1, 0x10a0), (1, 0x1030));
+    let calls = |calls: &[(uintb, int4)]| -> Passed { calls.iter().map(|&(site, n)| (site, (Some(up), n))).collect() };
+    arch.kuna_voidret.passed.insert(down, calls(&[(0x10b0, 2), (0x10c0, 1)]));
+    let was = own_rows(&arch, down);
+    for (now, lost) in [(vec![(0x10b0, 1), (0x10c0, 1)], true), (vec![(0x10b0, 2)], false), (vec![(0x10b0, 3), (0x10d0, 0)], false)] {
+        arch.kuna_voidret.passed.insert(down, calls(&now));
+        assert_eq!(lost_arguments(&arch, down, &was), lost, "{now:?}");
+    }
+    restore_rows(&mut arch, down, &was);
+    assert!(!lost_arguments(&arch, down, &was));
+}

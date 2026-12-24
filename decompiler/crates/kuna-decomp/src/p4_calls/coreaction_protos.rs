@@ -507,11 +507,14 @@ impl Action for ActionDefaultParams {
             // call keeps it; only a call without one is given it below.
             let bound_tail = match crate::kuna_gottailcall::bound_tail_pieces(data, i).and_then(|pieces| {
                 if let Some(export) = &pieces {
-                    crate::kuna_gottailcall::take_export_prototype(data, i, export)?;
+                    crate::kuna_gottailcall::take_export_prototype(data, i, &export.pieces)?;
                 }
                 Ok(pieces)
             }) {
-                Ok(pieces) => pieces,
+                Ok(bound) => bound.map(|bound| {
+                    data.get_call_specs_mut(i).set_bound_tail_doubt(bound.doubt);
+                    bound.pieces
+                }),
                 Err(why) => {
                     data.get_call_specs_mut(i).set_bound_tail_doubt(Some(why));
                     None

@@ -30,15 +30,10 @@
 //!   the one the export's own decompile stated, for a stub that hands every
 //!   argument on unchanged. Any other stub keeps the arguments and the return
 //!   recovery finds, and [`note_unproven`] says at the call why they are not
-//!   proven. A stub planned before its export (a `.plt.sec` ahead of `.text`)
-//!   waits for the export to be decompiled, and is decompiled again
-//!   ([`Ledger::take_due`]). The run decompiles the export again too, and
-//!   each time it parks another statement, so a stub whose export was decompiled
-//!   after the stub's first decompile is decompiled once more before the
-//!   `structsynth` sweep, which may forget the export's statement and keep its
-//!   body, and again after the last round if the export was decompiled since
-//!   ([`take_stale_stubs`]): the stub then states what the export's last
-//!   statement does.
+//!   proven. A callee-first run decompiles the bound stubs once each, after
+//!   every round (`callee_first.rs (decompile_bound_stubs)`): nothing reads
+//!   what a stub states, since a call through it is a call to the export, and
+//!   the export's statement is settled by then.
 //!
 //! The reference walk behind decompile-all's callee-first plan does not see
 //! these jumps (a MIPS `$gp` slot is not a constant it reads), so the callee is
@@ -95,10 +90,6 @@ pub struct Ledger {
     /// `(caller, callee)` tail calls [`callable`] allowed in a decompile
     /// [`record`] has not yet checked.
     pub taken: RefCell<BTreeSet<(Key, Key)>>,
-    /// `(stub, export)` tail calls of a PLT stub bound to its export in a
-    /// decompile [`record`] has not yet checked. A loss is no refusal: the
-    /// destination is certain, and refusing would copy the export's body.
-    pub bound: RefCell<BTreeSet<(Key, Key)>>,
     /// `(caller, destination)` one-destination tables a flow followed in a
     /// decompile [`record`] has not yet filed. `RuleSwitchSingle` drops such a
     /// table, so the finished function no longer shows it.
@@ -109,14 +100,6 @@ pub struct Ledger {
     pub planned: BTreeSet<Key>,
     /// The planned functions it has decompiled so far.
     pub seen: BTreeSet<Key>,
-    /// Per function, how many of its decompiles reached [`record`], each
-    /// after `protoorder` parked (or declined) its statement.
-    pub parked: BTreeMap<Key, u64>,
-    /// Per bound PLT stub, the export its first decompile in the run (or since
-    /// [`take_stale_stubs`] last named it) read the statement of
-    /// ([`callable`]), and how many of the export's decompiles had reached
-    /// [`record`] by then.
-    pub first_read: RefCell<BTreeMap<Key, (Key, u64)>>,
 }
 
 /// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
@@ -135,12 +118,6 @@ pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
     let bound = bound_target(arch, data);
     let through = |stub| crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, stub);
     if bound.is_some_and(|b| b == dest.get_offset() || Some(b) == through(dest.get_offset())) {
-        let ledger = &arch.kuna_gottailcall;
-        if let (true, Some((space, _)), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
-            let export = (space, bound.unwrap_or_default());
-            ledger.bound.borrow_mut().insert((own, export));
-            ledger.note_read(own, export);
-        }
         return true;
     }
     let ledger = &arch.kuna_gottailcall;
@@ -202,6 +179,11 @@ const UNPROVEN: &str = "gottailcall: unproven tail call: ";
 /// `ActionDefaultParams` ran, is unproven (`option tailcalljump off`).
 const LATE: &str = "its export was found only after the stub's arguments were settled";
 
+/// Why a call that takes the list the export's body proves is unproven after
+/// all: a caller that passes fewer arguments says the list holds a register the
+/// body only hands on.
+const COUNT: &str = "a caller of its export passes fewer arguments than its recovered list names";
+
 /// Warn at each tail call of a PLT stub to its bound export that
 /// [`bound_tail_pieces`] could not give the export's whole prototype, and say
 /// why. The destination is certain, so the C names the export; the arguments
@@ -215,12 +197,17 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     let Some(export) = bound_export(arch, data) else { return note_short_entry(arch, data) };
     let entry = data.get_address().clone();
     arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.contains(UNPROVEN));
+    let declared = arch.symboltab.function_proto_pieces_across_scopes(&export).is_some();
     let sites: Vec<(Address, String)> = (0..data.num_calls())
         .filter_map(|i| {
             let fc = data.get_call_specs(i);
             let op = data.obank().get(fc.get_op()).filter(|o| !o.is_dead())?;
             let late = !fc.is_bound_tail() && *fc.get_entry_address() == export;
-            let why = fc.bound_tail_doubt().or(late.then_some(LATE))?;
+            let disputed = || {
+                let fewest = arch.kuna_voidret.fewest_passed.get(&key(&export)?)?;
+                (!declared && *fewest < op.num_input() - 1).then_some(COUNT)
+            };
+            let why = fc.bound_tail_doubt().or(late.then_some(LATE)).or_else(disputed)?;
             Some((op.get_addr().clone(), format!("{UNPROVEN}{why}")))
         })
         .collect();
@@ -235,7 +222,8 @@ const SHORT: &str = "gottailcall: arguments of this tail call are unknown";
 
 /// [`note_unproven`] for the Thumb entry in front of an ARM stub: warn where
 /// its call passes less than the declared prototype or the statement of what
-/// the stub is bound to names, or loses its return.
+/// the stub is bound to names, or loses its return, and repeat the stub's own
+/// warning ([`note_unproven`]), whose prototype the entry takes.
 fn note_short_entry(arch: &mut Architecture, data: &mut Funcdata) {
     let Some(dest) = bound_target(arch, data) else { return };
     let entry = data.get_address().clone();
@@ -244,10 +232,17 @@ fn note_short_entry(arch: &mut Architecture, data: &mut Funcdata) {
     // where it forwards every input the entry itself takes.
     let import = entry.get_space().is_some_and(|s| arch.loader_call_imports.contains(&Address::new(Rc::clone(s), dest)));
     let own_inputs = data.get_func_proto().num_params();
-    arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.ends_with(SHORT));
+    arch.commentdb.retain_comments(|c| c.func_addr != entry || !(c.text.ends_with(SHORT) || c.text.contains(UNPROVEN)));
+    let stub = entry.get_space().map(|s| Address::new(Rc::clone(s), entry.get_offset().wrapping_add(4)));
+    let doubt = arch
+        .commentdb
+        .comments()
+        .iter()
+        .find(|c| Some(&c.func_addr) == stub.as_ref() && c.text.contains(UNPROVEN))
+        .and_then(|c| c.text.find(UNPROVEN).map(|at| c.text[at..].to_string()));
     let own_returns =
         data.get_func_proto().get_output_type().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
-    let sites: Vec<Address> = (0..data.num_calls())
+    let sites: Vec<(Address, String)> = (0..data.num_calls())
         .filter_map(|i| {
             let fc = data.get_call_specs(i);
             let op = data.obank().get(fc.get_op()).filter(|o| !o.is_dead())?;
@@ -277,11 +272,12 @@ fn note_short_entry(arch: &mut Architecture, data: &mut Funcdata) {
                         })
                 }
             };
-            (!proven).then(|| op.get_addr().clone())
+            let why = if proven { doubt.clone()? } else { SHORT.to_string() };
+            Some((op.get_addr().clone(), why))
         })
         .collect();
-    for site in sites {
-        data.warning(SHORT, &site);
+    for (site, why) in sites {
+        data.warning(&why, &site);
     }
 }
 
@@ -608,6 +604,13 @@ fn signed(space: &kuna_base::space::AddrSpace, off: uintb) -> i64 {
     kuna_base::address::sign_extend(off as i64, space.get_addr_size() as i32 * 8 - 1)
 }
 
+/// The prototype a bound stub's tail call takes ([`bound_tail_pieces`]).
+pub(crate) struct BoundTail {
+    pub pieces: PrototypePieces,
+    /// Why it is not proven to be the export's whole prototype, to warn with.
+    pub doubt: Option<String>,
+}
+
 /// The prototype `ActionDefaultParams` locks call spec `i` to when it is a PLT
 /// stub's own tail call to the export the image binds the stub to
 /// ([`mark_bound_tail`]), or why none is proven; `None` for every
@@ -641,7 +644,12 @@ fn signed(space: &kuna_base::space::AddrSpace, off: uintb) -> i64 {
 /// call is left to recovery, which is right more often than not (libraries
 /// linked `-z now` on 22 targets: twenty stubs right for each one wrong), and
 /// [`note_unproven`] warns at it with the reason.
-pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<PrototypePieces>, String> {
+///
+/// One unproven list is given all the same, beside the reason to warn: one that
+/// reaches the stack. Recovery forwards no stack argument, so it leaves an
+/// i386 stub none at all, while the export's body reads each one it lists; and
+/// a list past the last register names every register before it.
+pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<BoundTail>, String> {
     let fc = data.get_call_specs(i);
     if !fc.is_bound_tail() {
         return Ok(None);
@@ -664,15 +672,21 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
         if let Some(what) = hands_on_unchanged(data, fc.get_op(), &storage) {
             return Err(format!("the stub writes {what} before its jump, so it does not hand its arguments on unchanged"));
         }
-        return Ok(Some(declared));
+        return Ok(Some(BoundTail { pieces: declared, doubt: None }));
     }
     let Some(stated) = data.kuna_protoorder_types(&entry) else {
         return Err("this decompile states no prototype for its export".to_string());
     };
     // An empty list proves nothing unless the export's body does ([`takes_nothing`]),
     // and a list only where the body takes nothing past it ([`takes_nothing_else`]).
+    let mut doubt = None;
+    let on_stack = stated.inputs.iter().any(|(a, _, _)| !crate::p4_calls::kuna_calleearitybody::is_register(a));
     if !((stated.arity_sound && stated.takes_nothing_else) || stated.takes_nothing) || !stated.vararg_tail.is_empty() {
-        return Err("its export's recovered parameter list is not proven complete".to_string());
+        let why = "its export's recovered parameter list is not proven complete".to_string();
+        if !on_stack || !stated.vararg_tail.is_empty() {
+            return Err(why);
+        }
+        doubt = Some(why);
     }
     // Only a stated value says what the export returns. A recovered `void` is
     // no proof of one: a function that ends `call g; ret` is recovered `void`
@@ -680,13 +694,18 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
     // that (`kuna_voidret`). `return_hint_caller.c`'s `alloc_node` is stated
     // `void` and decompiled again returning the pointer `get_mem` gave it.
     // Only a declaration (above) gives a stub a `void` return.
-    let Some((out_addr, out_size, outtype)) = &stated.output else {
-        return Err(if stated.result.is_some() {
-            "its export's statement does not state the value it returns"
-        } else {
-            "its export's recovered `void` return is not proven"
+    let outtype = match &stated.output {
+        Some((_, _, outtype)) => Rc::clone(outtype),
+        None if stated.result.is_some() => {
+            return Err("its export's statement does not state the value it returns".to_string());
         }
-        .to_string());
+        None => {
+            let why = "its export's recovered `void` return is not proven".to_string();
+            let void = arch.types().and_then(|t| t.get_type_void().ok()).filter(|_| on_stack);
+            let Some(void) = void else { return Err(why) };
+            doubt.get_or_insert(why);
+            void
+        }
     };
     let storage: Vec<(Address, int4)> = stated.inputs.iter().map(|(a, s, _)| (a.clone(), *s)).collect();
     if let Some(what) = hands_on_unchanged(data, fc.get_op(), &storage) {
@@ -694,7 +713,7 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
     }
     let pieces = PrototypePieces {
         name: fc.get_name().to_string(),
-        outtype: Some(Rc::clone(outtype)),
+        outtype: Some(outtype),
         intypes: stated.inputs.iter().map(|(_, _, ct)| Rc::clone(ct)).collect(),
         innames: vec![String::new(); stated.inputs.len()],
         first_var_arg_slot: -1,
@@ -709,12 +728,13 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
         && storage.iter().enumerate().all(|(j, (a, s))| {
             fp.get_param(j as int4).is_some_and(|p| p.get_address() == *a && p.get_size() == *s)
         })
-        && fp.get_output().get_address() == *out_addr
-        && fp.get_output().get_size() == *out_size;
+        && stated.output.as_ref().is_none_or(|(addr, size, _)| {
+            fp.get_output().get_address() == *addr && fp.get_output().get_size() == *size
+        });
     if !placed {
         return Err("its export's parameters are not where the calling convention puts their types".to_string());
     }
-    Ok(Some(pieces))
+    Ok(Some(BoundTail { pieces, doubt }))
 }
 
 /// Lock the bound stub `data`'s own prototype to `pieces`, the export's
@@ -836,26 +856,18 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         return;
     }
     let Some(own) = key(entry) else { return };
-    arch.kuna_gottailcall.note_parked(own);
     let taken: Vec<Key> = {
         let mut t = arch.kuna_gottailcall.taken.borrow_mut();
         let mine: Vec<Key> = t.iter().filter(|(c, _)| *c == own).map(|(_, k)| *k).collect();
         t.retain(|(c, _)| *c != own);
         mine
     };
-    let bound: Vec<Key> = {
-        let mut b = arch.kuna_gottailcall.bound.borrow_mut();
-        let mine: Vec<Key> = b.iter().filter(|(c, _)| *c == own).map(|(_, k)| *k).collect();
-        b.retain(|(c, _)| *c != own);
-        mine
-    };
-    let bound_lost = bound.iter().any(|k| loses(arch, data, *k));
     let lost: Vec<Key> = taken.into_iter().filter(|k| loses(arch, data, *k)).collect();
     for k in &lost {
         arch.kuna_gottailcall.refused.insert((own, *k));
         arch.kuna_gottailcall.waiting.entry(*k).or_default().insert(own);
     }
-    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty() && !bound_lost) {
+    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty()) {
         Some(stated) => arch.kuna_gottailcall.callable.insert(own, stated),
         None => arch.kuna_gottailcall.callable.remove(&own),
     };
@@ -865,9 +877,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         f.retain(|(c, _)| *c != own);
         mine
     };
-    // A bound stub decompiled before its export is filed took the tail call
-    // with nothing stated; it waits like a caller that copied a callee in.
-    for k in followed.into_iter().chain(bound) {
+    for k in followed {
         if k != own && !arch.kuna_gottailcall.callable.contains_key(&k) {
             arch.kuna_gottailcall.waiting.entry(k).or_default().insert(own);
         }
@@ -965,65 +975,13 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
     arch.kuna_gottailcall.take_due()
 }
 
-/// The bound PLT stubs to decompile once more: each one whose export was
-/// decompiled again after the stub's first decompile in the run, or since the
-/// last time this named it. Each is taken off the ledger's first reads, so the
-/// redo the caller makes of it is its first
-/// read from then on.
-///
-/// A stub takes its export's prototype, or is unproven, on the statement the
-/// export's decompiles have parked so far ([`bound_tail_pieces`]). The run
-/// decompiles the export again (its callers settle its return, `voidret`; its
-/// narrow return's signedness, `narrowret`; votes; sweeps), and each such
-/// decompile parks another statement. `return_hint_caller.c`'s `alloc_node` is
-/// first stated `void`, which leaves its stub unproven, and is then decompiled again
-/// returning `get_mem`'s pointer; libpng's `png_handle_as_unknown` is first
-/// stated `char` and in the end `unsigned char`. Each round keeps or drops a
-/// redo by its own rules, so the stub's
-/// result may rest on any statement the export parked after the stub's first
-/// decompile. Nothing reads a stub's statement back (a call through a stub is
-/// built at the export, `kuna_pltlocal`), so the redo changes the stub alone.
-pub fn take_stale_stubs(arch: &mut Architecture) -> BTreeSet<Key> {
-    arch.kuna_gottailcall.take_stale_stubs()
-}
-
-/// Is the trace of the run's stub redos, and of the redos a round drops and
-/// whose statements it puts back, on (`KUNA_GOTTAILCALL_TRACE=1`)?
+/// Is the trace of the redos a round drops, whose statements it puts back, on
+/// (`KUNA_GOTTAILCALL_TRACE=1`)?
 pub fn trace() -> bool {
     std::env::var("KUNA_GOTTAILCALL_TRACE").is_ok_and(|v| v != "0" && !v.is_empty())
 }
 
 impl Ledger {
-    /// Note that a decompile of `k` reached [`record`].
-    fn note_parked(&mut self, k: Key) {
-        *self.parked.entry(k).or_default() += 1;
-    }
-
-    /// Note that a decompile of the bound stub `stub` reads `export`'s
-    /// statement as it stands: the first such read is kept until
-    /// [`Ledger::take_stale_stubs`] takes it.
-    fn note_read(&self, stub: Key, export: Key) {
-        let at = self.parked.get(&export).copied().unwrap_or(0);
-        self.first_read.borrow_mut().entry(stub).or_insert((export, at));
-    }
-
-    /// [`take_stale_stubs`] over the ledger.
-    pub fn take_stale_stubs(&mut self) -> BTreeSet<Key> {
-        if !self.recording {
-            return BTreeSet::new();
-        }
-        let parked = &self.parked;
-        let mut stale = BTreeSet::new();
-        self.first_read.get_mut().retain(|stub, (export, at)| {
-            let again = parked.get(export).copied().unwrap_or(0) != *at;
-            if again {
-                stale.insert(*stub);
-            }
-            !again
-        });
-        stale
-    }
-
     /// [`due`] over the ledger, taking each caller it names off every waiting
     /// list. Waiting for the last planned callee redoes a caller that copied
     /// in many callees (a `switch` of PIC tail calls) once, not once per

@@ -2358,6 +2358,12 @@ impl Statements {
         put_back!(arch.kuna_custom_reg_reads, k.1, self.custom_reads);
     }
 
+    /// Does the function pass fewer arguments at a call than it did when this
+    /// was read (`kuna_voidret`)?
+    pub fn lost_arguments(&self, arch: &Architecture) -> bool {
+        self.key.is_some_and(|k| crate::kuna_voidret::lost_arguments(arch, k, &self.voidret))
+    }
+
     /// What the function had stated about what it returns, for a round that
     /// compares a redo's statement with it.
     pub fn said(&self) -> Said {
