@@ -4616,8 +4616,8 @@ for each candidate output is memoized on the rule for the current heritage pass
 counter and cleared on rule reset, since the disjoint location map is read-only
 inside a rule wave; this removes repeated BTree range queries for the same
 stack/context address across the pool's restarts. The repeated full group scan
-across sibling offers is separately skipped via a per-varnode dirty generation
-(see the SSA/simplification chapter). Neither change alters the emitted C.
+across sibling offers is separately skipped via a per-varnode dirty generation,
+once a scan finds nothing to eliminate (see the SSA/simplification chapter).
 
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy

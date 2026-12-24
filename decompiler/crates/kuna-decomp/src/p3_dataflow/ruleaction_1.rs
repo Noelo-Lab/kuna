@@ -390,11 +390,11 @@ pub struct RuleSelectCse {
     hp_cache: crate::kuna_fasthash::FxHashMap<kuna_base::address::Address, int4>,
     hp_epoch: int4,
     /// Dirty-generation memo for the full `(in0 varnode, opcode)` sibling
-    /// group.  Value is the root varnode's `dirty_gen` observed *after* the
-    /// group was last fully scanned/eliminated.  A later offer with the same
-    /// generation has an identical hash list and is a no-op, so the repeated
-    /// full descend scan that every sibling triggers is skipped.  Cleared on
-    /// [`Rule::reset`] and heritage-epoch change.
+    /// group.  Value is the root varnode's `dirty_gen` when a full scan last
+    /// found nothing to eliminate.  A later offer with the same generation has
+    /// an identical hash list and is a no-op, so the repeated full descend scan
+    /// that every sibling triggers is skipped.  Cleared on [`Rule::reset`] and
+    /// heritage-epoch change.
     cse_done: crate::kuna_fasthash::FxHashMap<(VarnodeId, OpCode), u64>,
 }
 
@@ -467,9 +467,12 @@ impl Rule for RuleSelectCse {
             return 0;
         }
         let res = self.run_group(vn, opc, data);
-        // Record the generation the group settled at *after* our own
-        // eliminations bumped it, so sibling offers skip the identical scan.
-        self.cse_done.insert(key, data.vbank().dirty_gen(vn));
+        // Only a scan that removed nothing settles the group: a run of equal
+        // ops is merged in disjoint pairs, so one scan leaves half of a run of
+        // four, which the next offer merges.
+        if res == 0 {
+            self.cse_done.insert(key, gen);
+        }
         res
     }
 }

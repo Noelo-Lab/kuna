@@ -2513,7 +2513,8 @@ mod tests {
         // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
         // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
         // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
-        assert_eq!(count, 1145, "corpus file count drifted");
+        // and kuna-selectcse-run / a run of equal truncations merges past the first scan
+        assert_eq!(count, 1146, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
