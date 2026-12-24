@@ -294,8 +294,14 @@ impl Funcdata {
     /// Bump the dirty generation of the CSE group rooted at `op`'s in0.  One
     /// call per hash-affecting mutation; the descend hooks already cover slot-0
     /// membership moves, so callers use this for content changes (non-root
-    /// inputs, opcode, output).
+    /// inputs, opcode, output).  With those hooks it counts every change to an
+    /// op, which the `rulecache` declines rely on too.  Nothing is remembered
+    /// before a pool run is long, so nothing is counted there.
+    #[inline]
     pub(crate) fn bump_cse_root(&mut self, op: OpId) {
+        if self.long_rule_run() == 0 {
+            return;
+        }
         if let Some(vn0) = self.obank().get(op).and_then(|o| o.get_in(0)) {
             self.vbank_mut().bump_dirty_gen(vn0);
         }
@@ -338,6 +344,10 @@ impl Funcdata {
         if self.obank().get(op).expect("op_set_output: stale op").get_out() == Some(vn) {
             return Ok(());
         }
+        // The CSE hash includes the output size and the heritage predicate the
+        // output address, so re-attaching an output invalidates this op's group.
+        // Counted first: the attachment can fail once the old output is gone.
+        self.bump_cse_root(op);
         if self.obank().get(op).expect("op_set_output: stale op").get_out().is_some() {
             self.op_unset_output_impl(op, false);
         }
@@ -362,9 +372,6 @@ impl Funcdata {
             self.ensure_varnode_cover(vn);
         }
         self.obank_mut().get_mut(op).expect("op_set_output: stale op").set_output(Some(vn));
-        // The CSE hash includes the output size and the heritage predicate the
-        // output address, so re-attaching an output invalidates this op's group.
-        self.bump_cse_root(op);
         Ok(())
     }
 
@@ -523,9 +530,15 @@ impl Funcdata {
             }
         }
 
+        // A non-root input change alters the hash but not the in0 membership;
+        // slot 0 moves the root and is already bumped by the descend hooks.
+        // Counted first: linking the new input can fail once the old one is gone.
+        if slot != 0 {
+            self.bump_cse_root(op);
+        }
         if self.obank().get(op).expect("op_set_input: stale op").get_in(slot).is_some() {
             // Erase the old link without its root content bump; the single bump
-            // below covers the hash change (slot 0 is already covered by the
+            // above covers the hash change (slot 0 is already covered by the
             // descend erase/add of the two roots).
             self.op_unset_input_impl(op, slot, false);
         }
@@ -533,11 +546,6 @@ impl Funcdata {
         self.vbank_mut().add_descend(vn, op)?;
         // op must be up to date AFTER calling descend_add.
         self.obank_mut().get_mut(op).expect("op_set_input: stale op").set_input(Some(vn), slot);
-        // A non-root input change alters the hash but not the in0 membership;
-        // slot 0 moves the root and is already bumped by the descend hooks.
-        if slot != 0 {
-            self.bump_cse_root(op);
-        }
         Ok(())
     }
 
@@ -604,19 +612,11 @@ impl Funcdata {
     /// Insert space for a new input Varnode before the given slot, then set it
     /// (C++ `Funcdata::opInsertInput`, `funcdata_op.cc:308`).
     pub fn op_insert_input(&mut self, op: OpId, vn: VarnodeId, slot: int4) -> KunaResult<()> {
-        // Inserting at slot 0 moves the current in0 to slot 1; remember it so
-        // its group is invalidated once the op's root changes.
-        let displaced_in0 = if slot == 0 {
-            self.obank().get(op).and_then(|o| o.get_in(0))
-        } else {
-            None
-        };
+        // Inserting at slot 0 moves the current in0 to slot 1, and the insertion
+        // stands even if `vn` cannot be linked, so its group is counted first.
+        self.bump_cse_root(op);
         self.obank_mut().get_mut(op).expect("op_insert_input: stale op").insert_input(slot);
-        let res = self.op_set_input(op, vn, slot);
-        if let Some(root) = displaced_in0 {
-            self.vbank_mut().bump_dirty_gen(root);
-        }
-        res
+        self.op_set_input(op, vn, slot)
     }
 
     // -----------------------------------------------------------------------

@@ -1504,6 +1504,7 @@ impl Action for ActionPool {
             self.run_passes = if self.base.status == statusflags::status_start { 1 } else { self.run_passes + 1 };
             let cascade = data.get_arch().dead_cascade.is_some_and(|n| self.run_passes > n);
             data.set_dead_cascade_now(cascade);
+            data.start_rule_pass(self.run_passes);
             self.resume_after = None;
             self.rule_index = 0;
             let quiet =
@@ -1691,6 +1692,9 @@ pub struct ActionDatabase {
     actionmap: BTreeMap<String, Box<dyn Action>>,
     /// `true` if only the default groups are set (C++ `isDefaultGroups`).
     is_default_groups: bool,
+    /// (kuna) The sticky lowered-switch table [`crate::universalaction::install_universal`]
+    /// hands the installed schedule, kept here so a host can forget it.
+    pub kuna_lowered_switch: crate::kuna_loweredswitch::SharedLoweredSwitchStore,
 }
 
 impl ActionDatabase {

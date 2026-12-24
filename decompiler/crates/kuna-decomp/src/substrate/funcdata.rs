@@ -187,6 +187,9 @@ pub struct Funcdata {
     /// (kuna `flagwidth`) The zero tests each instruction performs, read from
     /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
     pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
+    /// (kuna `rulecache`) The subvariable traces that declined in this rule-pool
+    /// run (`p3_dataflow/kuna_rulecache.rs`).
+    pub(crate) rule_cache: crate::p3_dataflow::kuna_rulecache::RuleCache,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
@@ -860,6 +863,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `machomain`) What this `main`'s calls take of the arguments it was
+    /// passed. See [`crate::kuna_mainargs`].
+    kuna_main_handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>,
     /// (kuna `entrymainproto`) This function's locked prototype states what the
     /// platform passes it, not what its body reads.
     pub(crate) kuna_stated_entry: bool,
@@ -1004,6 +1010,7 @@ impl Funcdata {
             kuna_stack_alloc_settled: false,
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
+            rule_cache: Default::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
@@ -1189,6 +1196,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_main_handed: None,
             kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
@@ -2114,6 +2122,16 @@ impl Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration for this function.
     pub fn kuna_elfmain(&self) -> Option<&crate::kuna_elfmaindecl::Runtime> {
         self.kuna_elfmain.as_deref()
+    }
+
+    /// (kuna `machomain`) Record what this `main`'s calls take of its arguments.
+    pub fn kuna_set_main_handed(&mut self, handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>) {
+        self.kuna_main_handed = handed;
+    }
+
+    /// (kuna `machomain`) What this `main`'s calls take of its arguments.
+    pub fn kuna_main_handed(&self) -> Option<&crate::kuna_mainargs::Handed> {
+        self.kuna_main_handed.as_deref()
     }
 
     pub(crate) fn set_go_string_input(&mut self, formal: Option<crate::kuna_gostringinput::GoStringInput>) {

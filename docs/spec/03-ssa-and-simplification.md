@@ -3597,6 +3597,45 @@ merges, and calling the group settled after the first scan would keep both
 and when the heritage pass epoch changes, because the heritaged test on an
 output address can then give another answer.
 
+Option `rulecache` (default `far`) keeps the declines of the subvariable trigger
+rules described below
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_rulecache.rs`). Each of them traces a
+value across the function before most declines, and every pass of a pool run
+offers it every op of its opcodes. A flattened function runs the pool for tens
+or hundreds of passes, in most of which nearly every trace reads the same graph
+as before. From the 8th pass of a run on, such a trace notes what it reads:
+the subvariable flow reads the graph through `Funcdata::read_vn` and
+`Funcdata::read_op`, which cost a flag test when nothing is noting. When it
+declines, `Funcdata::finish_trace` keeps, under the root, the mask and the kind
+of trace, the change counter of each Varnode read (`Varnode::dirty_gen`, which
+also advances when the definition or the non-zero or consumed mask changes) and
+of the first input of each op read. Every change to an op's opcode, output or
+inputs advances that counter too: the reader links of input 0 count a change of
+input 0 itself, and `Funcdata::bump_cse_root` counts the rest, before the change
+where the change can fail part way. A later trace from the same start whose
+counters all still match is a decline without running it. A trace that rewrites
+is never kept, and the order in which rules are offered ops does not change.
+Before the 8th pass neither this option nor the CSE memo above remembers
+anything, so `bump_cse_root` does nothing there, and the CSE memo is cleared
+between two long runs as well.
+
+A decline that depended on anything the counters do not cover is not kept: the
+trace calls `Funcdata::drop_rule_reads` where it consults the returned-pair
+recognizers, where its low-bit lookahead stops at a path an earlier trace
+proved, before `flagwidth` records a web, and where the pull of a RETURN notes a
+zero-extended word for `voidret`, which a skipped trace would not note again.
+What only other actions change
+(call prototypes, heritage, storage flags, locked types) cannot make an entry
+stale, because a new pool run starts with none. The cheap tests in front of a
+trace are not cached, and neither are other rules: a local test costs about as
+much as the lookup, and the decline of `RuleDoubleIn`, for one, also depends on
+state the counters do not cover.
+
+Noting costs time, so a flattened function whose traces are short, or whose
+graph moves in every pass, runs up to about 3% more instructions than with
+`off`. A switch interpreter, where long traces repeat unchanged, runs about 20%
+fewer.
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow

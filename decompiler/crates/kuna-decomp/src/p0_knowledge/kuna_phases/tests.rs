@@ -604,6 +604,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (kuna) `deadcascade` takes `off|on|<n>`, a pass
                             // count; its live value is `Architecture::dead_cascade`.
                             | "deadcascade"
+                            // (kuna) `rulecache` takes `off|far`; its live value is
+                            // `Architecture::rulecache`.
+                            | "rulecache"
                             // (kuna) `retsplitlimit` takes `off|<n>`, an op count;
                             // its live value is `Architecture::ret_split_limit`.
                             | "retsplitlimit"

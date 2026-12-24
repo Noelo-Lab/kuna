@@ -113,6 +113,7 @@ use crate::listing::{decode::{decode_one_with_assembly, Decoded}, FlowKind, List
 pub(crate) mod kuna_addrtakenentry;
 pub mod kuna_aifbracket;
 pub mod kuna_aifcorroborate;
+mod kuna_aiflinear;
 pub mod kuna_aifnoppad;
 mod kuna_aifpoolslide;
 mod kuna_aifrunin;
@@ -280,7 +281,8 @@ impl LinearRun {
 struct ProbedInsn {
     /// Traversal and occupied bytes, including executed delay slots.
     len: u32,
-    /// Width of the first encoding for section-slot admission.
+    /// Width of the first encoding, without the delay slots `len` folds in:
+    /// section-slot admission and the linear decode ([`kuna_aiflinear`]).
     encoded_len: u32,
     kind: FlowKind,
     is_call: bool,
@@ -313,7 +315,7 @@ impl<'a> GapDecoder<'a> {
     ) -> Self {
         GapDecoder {
             translate, code_space, exec_ranges, prior_partition: None, cache: BTreeMap::new(),
-            measure_encoded_len: translate.translate_base().section_instruction_stride.is_some() && translate.may_have_delay_slots(),
+            measure_encoded_len: translate.may_have_delay_slots(),
             spare: None, frame_instructions: None, memo: None, full_capture: None, keep_ops: true,
             frame_probe: false, prologue_starts: None, straight_line: None, blocks: Vec::new(), scratch: Decoded::default(), mnemonics: Vec::new(),
             visited: HashSet::new(), worklist: Vec::new(), linear_run: None, linear_events: VecDeque::new(),
@@ -1115,9 +1117,22 @@ fn aif_candidates(
     let mut section_start = 0;
     let mut scan_end = 0;
     let mut gap_hi = u64::MAX;
+    // (kuna, `aiflinear`) A declared slot grid has no interior slots to split, and
+    // the frame-root walk starts only at prologues.
+    let mut linear = (stride.is_none() && roots.is_none() && frames.is_empty())
+        .then(kuna_aiflinear::LinearDecode::default);
     // (kuna, `aifrunin`) The end of the last body claimed.
     let mut consumed = 0;
     while let Some(gap_start) = cursor {
+        // Follow the linear decode up to the cursor before the decoder retires the
+        // addresses below it. A hole opens where the decoded code stopped falling
+        // through.
+        if let Some(chain) = &mut linear {
+            if kuna_aifstrict::is_hole_start(listing, gap_start) {
+                chain.restart_at_hole(gap_start);
+            }
+            chain.reach(decoder, listing, literals.as_ref(), gap_start);
+        }
         decoder.retire_before(gap_start);
         while frame_spans.peek().is_some_and(|&(&start, &len)| {
             start.saturating_add(u64::from(len)) <= gap_start
@@ -1196,7 +1211,12 @@ fn aif_candidates(
                 (None, kuna_aifnoppad::Filler::Before(at)) => Some(at),
                 _ => None,
             };
-            let probe = if (pool_end.is_none() && filler == kuna_aifnoppad::Filler::Blocked)
+            // (kuna, `aiflinear`) The entry an accept would state may not split an
+            // instruction of the linear decode; refusing it claims no body.
+            let planned = pool_end.or(padding_entry).unwrap_or(gap_start);
+            let splits = linear.as_mut()
+                .is_some_and(|chain| chain.splits(decoder, listing, literals.as_ref(), planned));
+            let probe = if splits || (pool_end.is_none() && filler == kuna_aifnoppad::Filler::Blocked)
                 || padding_entry.is_some_and(|at| !entry_allowed(decoder, at)) {
                 Probe::Reject
             } else {
@@ -1279,6 +1299,11 @@ fn aif_candidates(
                     claimed.insert(at, last);
                 }
                 advanced = body.last().copied().unwrap_or(gap_start).saturating_add(1);
+                // (kuna, `aiflinear`) The cursor resumes after the start of the
+                // body's last instruction, which is decoded code.
+                if let (Some(chain), Some(&last)) = (&mut linear, body.last()) {
+                    chain.restart(last);
+                }
                 consumed = body.last().map_or(consumed, |&at| at.saturating_add(u64::from(decoder.recorded(at).len)));
             }
             match probe
