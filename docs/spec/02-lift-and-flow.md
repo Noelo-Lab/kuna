@@ -1418,9 +1418,11 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   it, so recovery reads no table from it, and the stub printed as a jump
   through the slot that takes nothing, `unsigned int export_it_plt(void)`
   with `v1 = (*dat_35e8)(); // jump-as-call`. Before any table is read,
-  `flow.rs (FlowInfo::bound_stub_dest)` asks for the definition a call
-  through the stub reaches (`query_call_definition`, which is the binding)
-  and hands it to the same tail-call test, so a lazily bound stub is the same
+  `flow.rs (FlowInfo::bound_stub_dest)` asks for the definition the stub is
+  bound to (`query_stub_definition`), also where the stub declares a prototype
+  of its own, as every stub does in a library with debug info, where a call
+  through it stays at the stub (`query_call_definition`). It hands the
+  definition to the same tail-call test, so a lazily bound stub is the same
   tail call, on AArch64 as well, `return export_it(a0); // tail-call`. Of the
   checks a table's sole destination gets, only a declared extent covering the
   definition and `tailcalljump`'s table option can refuse it there:

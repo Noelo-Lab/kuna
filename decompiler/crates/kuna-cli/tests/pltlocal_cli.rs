@@ -526,6 +526,22 @@ fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() 
     assert!(!stub.contains("unproven tail call") && !stub.contains("printf"), "{stub}");
 }
 
+/// Debug info names a stub's prototype with its export's, so the stub declares one of its own.
+/// Its lazily bound jump reaches the export all the same, with the arguments it declares.
+#[test]
+fn a_lazy_stub_that_declares_a_prototype_calls_its_export() {
+    let out = decompile_all("pltstub_dwarf_x86_64.so", &[]);
+    let put = function(&out, "put", "0x1010");
+    assert!(put.starts_with("void put_plt(int *to,long value)\n"), "{out}");
+    assert!(put.contains("  put(to,value); // tail-call\n"), "{out}");
+    let scale = function(&out, "scale", "0x1020");
+    assert!(scale.starts_with("double scale_plt(double x,int times)\n"), "{out}");
+    assert!(scale.contains("  return scale(x,times); // tail-call\n"), "{out}");
+    let (alone, err, code) = common::run_kuna(&["decompile", &common::fixture("pltstub_dwarf_x86_64.so"), "0x1020"]);
+    assert_eq!(code, 0, "{alone}\n{err}");
+    assert!(alone.contains("  return scale(x,times); // tail-call\n"), "{alone}");
+}
+
 /// `protoorder` states no `void(void)` recovery, so nothing states the export's prototype and
 /// the stub is unproven.
 #[test]
@@ -605,15 +621,15 @@ fn a_project_warns_at_the_stub_of_an_export_whose_return_nothing_proves() {
     assert_eq!(code, 0, "{out}\n{err}");
     let c = std::fs::read_to_string(dir.join("selfplt_x86_64.so.c")).unwrap();
     let h = std::fs::read_to_string(dir.join("selfplt_x86_64.so.h")).unwrap();
-    let unproven = "its export's recovered `void` return is not proven";
+    let why = "its export's recovered `void` return is not proven";
     assert!(function(&c, "bump", "0x1120").starts_with("void bump(int a0)\n"), "{c}");
-    assert_eq!(unproven(&c, "bump", "0x1050"), unproven, "{c}");
+    assert_eq!(unproven(&c, "bump", "0x1050"), why, "{c}");
     assert!(function(&c, "bump_and_read", "0x1150").contains("  bump(a0);\n"), "{c}");
     assert_eq!(h.matches("void bump(").count(), 1, "{h}");
     assert!(h.contains("void bump_plt(int a0);\n") && !h.contains("decompile failed"), "{h}");
     assert!(!h.contains("multiple owning entries"), "{h}");
     let all = decompile_all("selfplt_x86_64.so", &[]);
-    assert_eq!(unproven(&all, "bump", "0x1050"), unproven, "{all}");
+    assert_eq!(unproven(&all, "bump", "0x1050"), why, "{all}");
     let workers = common::scratch_file("pltlocal-project-jobs", "d");
     let (out, err, code) =
         common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);

@@ -187,6 +187,10 @@ pub(crate) fn bound_export(arch: &Architecture, data: &Funcdata) -> Option<Addre
 /// How [`note_unproven`]'s warning begins, before why the call is unproven.
 const UNPROVEN: &str = "gottailcall: unproven tail call: ";
 
+/// Why a call to the export that recovery found only by reading the slot, after
+/// `ActionDefaultParams` ran, is unproven (`option tailcalljump off`).
+const LATE: &str = "its export was found only after the stub's arguments were settled";
+
 /// Warn at each tail call of a PLT stub to its bound export that
 /// [`bound_tail_pieces`] could not give the export's whole prototype, and say
 /// why. The destination is certain, so the C names the export; the arguments
@@ -194,16 +198,16 @@ const UNPROVEN: &str = "gottailcall: unproven tail call: ";
 /// drops the warning an earlier decompile of it published and raises it again
 /// only where it holds.
 pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
-    if bound_target(arch, data).is_none() {
-        return;
-    }
+    let Some(export) = bound_export(arch, data) else { return };
     let entry = data.get_address().clone();
     arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.contains(UNPROVEN));
     let sites: Vec<(Address, String)> = (0..data.num_calls())
         .filter_map(|i| {
             let fc = data.get_call_specs(i);
             let op = data.obank().get(fc.get_op()).filter(|o| !o.is_dead())?;
-            Some((op.get_addr().clone(), format!("{UNPROVEN}{}", fc.bound_tail_doubt()?)))
+            let late = !fc.is_bound_tail() && *fc.get_entry_address() == export;
+            let why = fc.bound_tail_doubt().or(late.then_some(LATE))?;
+            Some((op.get_addr().clone(), format!("{UNPROVEN}{why}")))
         })
         .collect();
     for (site, why) in sites {
