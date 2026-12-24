@@ -66,7 +66,7 @@ fn a_compact_export_defines_its_bitcast_and_compiles() {
     let on = export(&["--option", "compactc", "on"]);
     let (off_c, on_c) = (read(&off, "c"), read(&on, "c"));
     assert!(off_c.contains("((union { float from; unsigned int to; }){ .from = a0 }).to >> 0x17"), "{off_c}");
-    assert!(off_c.contains("int v2; // eax | r12d"), "{off_c}");
+    assert!(off_c.contains("int v2; // r12d"), "{off_c}");
     assert!(off_c.contains("// early-return x2"), "{off_c}");
     assert!(on_c.contains("return KUNA_BITCAST(float, unsigned int, a0) >> 0x17 & 0xff;"), "{on_c}");
     assert!(on_c.contains("KUNA_BITCAST(unsigned int, float, a0 & 0x7fffff | 0x3f800000)"), "{on_c}");

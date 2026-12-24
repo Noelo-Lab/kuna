@@ -30,14 +30,14 @@
       "eq": 0
     },
     "stdout_matches": [
-      "RegOpenKeyA\\(v1,a1,&v2\\)",
-      "void sub_401000\\(unsigned int a0,unsigned int a1\\)"
+      "RegOpenKeyA\\(hKey,a1,&hkResult\\)",
+      "void sub_401000\\(HKEY a0,LPCSTR a1\\)"
     ],
     "stdout_absent": [
-      "RegOpenKeyA\\(v1\\)",
+      "RegOpenKeyA\\(hKey\\)",
       "sub_401000\\(struct_\\d+ \\*a0\\)"
     ]
   },
   "notes": "openkey reads an object in ESI and pushes its incoming EDX as RegOpenKeyA's subkey, a push the opening-line walk takes for a save. Every caller sets ESI, but custom must leave the callee as on prints it: an ESI-only model drops EDX and every argument behind it.",
-  "probe_id": "p-f67ebda2909e"
+  "probe_id": "p-f1c1259514e9"
 }

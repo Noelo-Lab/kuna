@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-8fbb8870b3a5",
+  "probe_id": "a-668056a71075",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -34,8 +34,8 @@
       "0x10c4"
     ],
     "stdout_matches": [
-      "GetDlgItemTextA\\(a0,0x68,0x404000,0x20\\);",
-      "GetDlgItemTextA\\(a0,0x69,0x404020,0x20\\);"
+      "GetDlgItemTextA\\(a0,0x68,\\(LPSTR\\)0x404000,0x20\\);",
+      "GetDlgItemTextA\\(a0,0x69,\\(LPSTR\\)0x404020,0x20\\);"
     ]
   },
   "notes": "Promoted acceptance of pe-import-calls-become, reduced from crypto4.exe at 0x40341c to the deterministic PE32 fixture. The original IAT name RVA 0x173dc is absent broadly, the fixture's corresponding 0x10c4 is absent too, and both distinct GetDlgItemTextA calls with all arguments must remain; deleting one call or cosmetically replacing a raw target cannot pass."

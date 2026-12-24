@@ -1,0 +1,152 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna `wintypes`: GetProcAddress of an API's name returns a pointer to the
+    API as the Windows SDK declares it.
+
+    Stage / sub-stage: P5 type inference (the call's result takes the
+    pointer type) and P4/P9 ActionDeindirect (a call through it takes the
+    prototype, and on x86 the bytes the API pops), over the P1
+    "external-refinement" declarations of `wintypes`; the P6 library naming
+    pass names the variable after the API.  The declarations, and which
+    libraries export each function, are functions.z, generated from
+    Microsoft's Windows metadata by scripts/win32api/gen.py; the rules are
+    kuna-decomp p5_types/kuna_procaddress.rs.
+
+    The fixtures are
+    decompiler/crates/kuna-analysis/tests/fixtures/procaddress_{i386,x86_64}.exe
+    (clang 14 -O2 for i686-pc-windows-msvc and x86_64-pc-windows-msvc,
+    lld-link; source and recipe in procaddress.c), which declare the
+    pointers under their own types.
+
+    Pass 1 (i386) sets `off`: the pointers are `code *`, the snapshot call
+    loses its arguments, and the stack after the EnumProcesses call is read
+    as if the callee popped nothing.  Pass 2 is the shipped default on i386
+    and pass 3 the same on x86-64.  `first_process` and `count_processes`
+    call through kernel32's and psapi's exports, `uptime` through a handle it
+    is given.  The rest keep `code *`: `either` keeps two names' results in one
+    pointer, `elsewhere` asks user32 (which does not export GetTickCount), a
+    library the table does not cover, and the program itself, `by_number`
+    passes an ordinal and a caller's string, and `keep` stores the result in
+    a global, which other functions read.
+
+    Pass 4 is the shipped default on procaddress_declined_i386.exe
+    (procaddress_declined.c), whose results a call may not take the named
+    API's declaration from: `rewritten` asks with a writable name it first
+    rewrites to "Sleep" (the image holds "GetTickCount"), `spaced` asks a
+    library whose path has spaces, `skipped` calls 5 bytes past the API's
+    start, and `table` calls the result read from a table of two names'
+    results at a computed index.  `either` returns one of two names' results;
+    its return type, which a single decompile here does not recover, is
+    checked by kuna-cli/tests/windows_types.rs.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>option wintypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/procaddress_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401190</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option wintypes constants</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/procaddress_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401190</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option wintypes constants</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/procaddress_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option wintypes constants</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/procaddress_declined_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PROCADDRESS #1: off, the snapshot call loses its arguments" min="1" max="1">^  v4 = \(\*v2\)\(\);$</stringmatch>
+<stringmatch name="PROCADDRESS #2: off, the count is read where the arguments were" min="1" max="1">^      v4 = a0 &gt;&gt; 2;$</stringmatch>
+<stringmatch name="PROCADDRESS #3: a pointer to the API, named after it" min="2" max="2">^  HANDLE \(\*CreateToolhelp32Snapshot\)\(DWORD,DWORD\); // [er]di$</stringmatch>
+<stringmatch name="PROCADDRESS #4: the result of GetProcAddress needs no cast" min="2" max="2">^  Process32First = GetProcAddress\(hModule,"Process32First"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #5: a call through it takes its arguments" min="2" max="2">^ +v4 = \(\*CreateToolhelp32Snapshot\)\(2,0\);$</stringmatch>
+<stringmatch name="PROCADDRESS #6: and types the record it fills" min="2" max="2">^ +return v5\.th32ProcessID;$</stringmatch>
+<stringmatch name="PROCADDRESS #7: psapi exports EnumProcesses" min="2" max="2">^  BOOL \(\*EnumProcesses\)\(DWORD \*,DWORD,DWORD \*\); // [er]ax$</stringmatch>
+<stringmatch name="PROCADDRESS #8: after the callee pops its arguments, the count is read" min="2" max="2">^ +v3 = v2 &gt;&gt; 2;$</stringmatch>
+<stringmatch name="PROCADDRESS #9: a handle the function is given" min="2" max="2">^  DWORD \(\*GetTickCount\)\(void\); // [er]ax$</stringmatch>
+<stringmatch name="PROCADDRESS #10: two names in one pointer" min="2" max="2">^    v1 = GetProcAddress\(a0,"lstrlenW"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #11: a library that does not export the name" min="2" max="2">^  v1 = GetProcAddress\(LoadLibraryA\("user32\.dll"\),"GetTickCount"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #12: a library the table does not cover" min="2" max="2">^  v2 = GetProcAddress\(LoadLibraryA\("plugin\.dll"\),"GetTickCount"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #13: the program's own exports" min="2" max="2">^  v3 = GetProcAddress\(GetModuleHandleA\(NULL\),"GetTickCount"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #14: a name the caller passes" min="2" max="2">^  v2 = GetProcAddress\(a0,a1\);$</stringmatch>
+<stringmatch name="PROCADDRESS #15: a global" min="2" max="2">^  dat_403000 = GetProcAddress\(a0,"GetTickCount"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #16: a writable name the program rewrites is not the API's" min="1" max="1">^  \(\*GetProcAddress\(a0,s_403000\)\)\(a1\);$</stringmatch>
+<stringmatch name="PROCADDRESS #17: a library path with spaces is no system library" min="1" max="1">^  \(\*GetProcAddress\(hModule,"MessageBoxA"\)\)\(a0,3\);$</stringmatch>
+<stringmatch name="PROCADDRESS #18: past the API's start is no pointer to it" min="1" max="1">^  \(\*\(code \*\)\(\(int4\)GetProcAddress\(a0,"Sleep"\) \+ 5\)\)\(a1\);$</stringmatch>
+<stringmatch name="PROCADDRESS #19: a table read at a computed index keeps the call's inputs" min="1" max="1">^  \(\*.*\[dat_403010\]\)\(\);$</stringmatch>
+</decompilertest>

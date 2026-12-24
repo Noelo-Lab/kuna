@@ -99,6 +99,11 @@ kuna_options! { self, p1;
         self.print_mut().options.compact_c = mode;
         Ok(msg)
     },
+    "varhomes" => {
+        let (homes, msg) = crate::kuna_varhomes::OptionVarHomes.apply(p1)?;
+        self.print_mut().options.var_homes = homes;
+        Ok(msg)
+    },
     "partialaccess" => {
         let value = on_or_off(p1)?;
         self.print_mut().options.partial_access = value;
@@ -522,6 +527,11 @@ kuna_options! { self, p1;
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
     "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
+    "stringcalls" => {
+        let (mode, msg) = crate::kuna_stringcalls::parse_string_calls(p1)?;
+        self.string_calls = mode;
+        Ok(msg)
+    },
     "repstring" => {
         let (on, frame) = match p1.trim().to_ascii_lowercase().as_str() {
             "frame" => (true, true),
@@ -864,19 +874,21 @@ kuna_options! { self, p1;
     },
     "callerptr" => on_off!(caller_ptr, "Caller pointer-class parameter typing"),
     "calleereginputs" => {
-        let (on, custom, usercall) = match p1.trim().to_ascii_lowercase().as_str() {
+        let value = p1.trim().to_ascii_lowercase();
+        let (on, custom, usercall) = match value.as_str() {
             "usercall" => (true, true, true),
             "custom" => (true, true, false),
-            "" | "on" => (true, false, false),
+            "" | "on" | "auto" => (true, false, false),
             "off" => (false, false, false),
-            _ => return Err(KunaError::parse("Must specify off, on, custom or usercall")),
+            _ => return Err(KunaError::parse("Must specify auto, off, on, custom or usercall")),
         };
         self.callee_reginputs = on;
+        self.callee_reginputs_auto = value == "auto";
         self.callee_reginputs_custom = custom;
         self.callee_reginputs_usercall = usercall;
         Ok(format!(
             "Callee register-input call models set to {}",
-            if usercall { "usercall" } else if custom { "custom" } else if on { "on" } else { "off" }
+            if value.is_empty() { "on" } else { value.as_str() }
         ))
     },
     "callbacktype" => {
@@ -912,6 +924,15 @@ kuna_options! { self, p1;
     "noreturn_known" => on_off!(analysis_noreturn_known, "No-return-known analysis pass"),
     "libgccsigs" => on_off!(analysis_libgccsigs, "libgcc __divdi3 and __stack_chk_fail_local contracts"),
     "gotypeglobals" => on_off!(analysis_go_type_globals, "Go type-descriptor globals"),
+    "wintypes" => {
+        let mode = crate::kuna_wintypes::parse(p1)?;
+        let on = mode != crate::kuna_wintypes::Mode::Off;
+        self.analysis_wintypes = on;
+        self.wintypes_constants = mode == crate::kuna_wintypes::Mode::Constants;
+        self.load_options_mut().wintypes = mode;
+        crate::kuna_wintypes::set_wintypes_env(mode);
+        Ok(format!("Windows API types set to {}", mode.as_str()))
+    },
     "libctypes" => {
         use crate::kuna_libctypes::LibcTypesLayout;
         let layout = match p1.trim().to_ascii_lowercase().as_str() {
@@ -1139,6 +1160,18 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "crtnames" => {
+        let (enabled, by_behaviour) = match p1 {
+            "off" => (false, false),
+            "" | "on" => (true, true),
+            "table" => (true, false),
+            _ => return Err(KunaError::parse("crtnames expects on, table, or off")),
+        };
+        self.analysis_crtnames = enabled;
+        self.analysis_crtbehave = by_behaviour;
+        let state = if by_behaviour { "on" } else if enabled { "table" } else { "off" };
+        Ok(format!("Statically linked C runtime naming set to {state}"))
+    },
     "vftableshape" => on_off!(analysis_vftableshape, "MSVC vftable recovery by shape (no RTTI)"),
     "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
     "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),

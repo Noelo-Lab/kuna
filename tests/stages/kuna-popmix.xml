@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    Undeclared C runtime imports pop nothing, and a pointer difference is no
+    stack address.
+
+    Issue: none filed. On an i386 PE a C runtime import that no table declares
+    (msvcr80's srand and rand) had its pop guessed from the pushes in front of
+    it, and beside a declared __stdcall import (RegCloseKey) the guesses left
+    every stack offset after the call 4 bytes high. And the inline strlen
+    after RegCloseKey, whose declared pop is folded into the IR before the
+    stack solve in such a function, was taken as an address at the slot the
+    arguments of srand were pushed to, so srand lost its argument.
+
+    Stage / sub-stage: P1 analysis tier (`protos/kuna_crtcdecl.rs`: a
+    `__cdecl` model bound at each runtime import's slot) and P4
+    `checkInputTrialUse`'s local-alias boundary
+    (`p4_calls/kuna_directalias.rs`: a stack pointer that is only subtracted,
+    or cancels out of a sum, reaches no frame byte). A strict fix: no option.
+
+    The fixture `popmix_pe_i386.exe` is assembled from `popmix_pe_i386.asm`
+    (see the fixtures README).
+
+    Before: `GetTickCount(); srand();`, and the name buffer split into
+    `BYTE Data [4]; // stack - 0x164` and `char s [284]; // stack - 0x160`
+    with `puts(s)`. After: `srand(GetTickCount());` and one buffer at
+    `stack - 0x164` that RegQueryValueExA fills and puts prints.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/popmix_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="POPMIX #1: srand keeps its argument" min="1" max="1">srand\(GetTickCount\(\)\);</stringmatch>
+<stringmatch name="POPMIX #2: srand is never left without its argument" min="0" max="0">srand\(\);</stringmatch>
+<stringmatch name="POPMIX #3: no slot is read 4 bytes high" min="0" max="0">stack - 0x160</stringmatch>
+<stringmatch name="POPMIX #4: puts prints the buffer RegQueryValueExA fills" min="1" max="1">puts\(\(char \*\)Data\);</stringmatch>
+<stringmatch name="POPMIX #5: RegCloseKey closes the key RegOpenKeyExA opened" min="1" max="1">RegCloseKey\(hkResult\);</stringmatch>
+</decompilertest>
