@@ -36,8 +36,10 @@ mod kuna_signature_names;
 mod kuna_crtnames;
 mod kuna_interiorflow;
 mod kuna_boundaries;
+mod kuna_seededentry;
 
 pub use kuna_boundaries::BoundaryReport;
+pub use kuna_seededentry::EntrySeed;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -794,6 +796,8 @@ pub struct ConsoleProgram {
     /// map when it was made, keyed by the same normalized VMA as
     /// [`Self::declared_entries`] -- what [`Self::declaration_notes`] warns of.
     declared_bytes: BTreeMap<u64, crate::kuna_declaredbytes::Declaration>,
+    /// (kuna `seededentry`) What [`Self::seed_function`] seeded.
+    seeded: kuna_seededentry::Seeds,
     /// Changes whenever `declared_names` (it orders canonical entry names) or
     /// `declared_extents` (it sizes them) does.
     declared_revision: u64,
@@ -3891,6 +3895,16 @@ impl ConsoleProgram {
         &mut self,
         flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
     ) -> KunaResult<()> {
+        self.root_plain_seeds();
+        self.commit_image_analysis(flags)?;
+        self.apply_pending_seeds()
+    }
+
+    /// The commit of the image itself, which knows of no seeded context.
+    fn commit_image_analysis(
+        &mut self,
+        flags: &mut dyn Iterator<Item = (u64, Option<u64>)>,
+    ) -> KunaResult<()> {
         let _load = self.arch().load_scope();
         let rust_profile_request = self.rust_profile_request.take();
         let apply_rust_names = std::mem::take(&mut self.rust_profile_apply);
@@ -4182,13 +4196,18 @@ impl ConsoleProgram {
                         // later writer of the loader's bytes.
                         let plan = kuna_analysis::listing::WalkPlan::from_env(arch);
                         let mut rust_report = None;
-                        let mut observe_rust = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
+                        let mut walked = self.keeps_walked_spans().then(Vec::new);
+                        let observed = profile_request.is_some() || walked.is_some();
+                        let mut observe = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
                             if let Some(request) = profile_request {
                                 rust_report = Some(request.evaluate(file, listing));
                             }
+                            if let Some(walked) = &mut walked {
+                                walked.extend(listing.instructions().map(|(&at, insn)| (at, at + u64::from(insn.len))));
+                            }
                         };
-                        let observer = profile_request.map(|_| {
-                            &mut observe_rust as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
+                        let observer = observed.then(|| {
+                            &mut observe as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
                         });
                         let consumer_out = kuna_analysis::passes::run_listing_consumers_replaying_observed(
                             &bytes,
@@ -4202,6 +4221,8 @@ impl ConsoleProgram {
                             self.arm_frames.as_ref(),
                             observer,
                         );
+                        self.seeded.walked = walked.unwrap_or_default();
+                        kuna_analysis::listing::kuna_seedflow::merge_spans(&mut self.seeded.walked);
                         if profile_request.is_some() {
                             let report = rust_report.unwrap_or_else(|| RustProfileReport::unavailable_for(&bytes));
                             if apply_rust_names {
@@ -5471,6 +5492,7 @@ fn empty_program(
         loader_max_size: 0,
         declared_names: BTreeMap::new(),
         declared_bytes: BTreeMap::new(),
+        seeded: Default::default(),
         declared_revision: 0,
         anonymous_entries: Vec::new(),
         anonymous_symbols: std::cell::OnceCell::new(),

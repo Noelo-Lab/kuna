@@ -84,6 +84,7 @@ mod kuna_unreadtable;
 mod kuna_a32switch;
 mod kuna_x86listingswitch;
 pub(crate) mod kuna_decodememo;
+pub mod kuna_seedflow;
 mod kuna_unmappedentry;
 pub mod kuna_unflaggedcode;
 pub mod model;
