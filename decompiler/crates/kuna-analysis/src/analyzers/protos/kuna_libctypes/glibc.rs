@@ -539,9 +539,10 @@ pub(crate) fn is_x86_64(file: &object::File) -> bool {
 /// same architecture ships different records under different libcs (AArch64
 /// `pthread_mutex_t` is 48 bytes on glibc but 40 on bionic; `sigaction` is
 /// 152 vs 32). Each family is named only by a mark no other system's libc leaves;
-/// an image without one is [`super::super::LibcFamily::Unknown`]. Two names that
+/// an image without one is [`super::super::LibcFamily::Unknown`]. Three names that
 /// look like marks are not: `libc.so` is the soname of musl, bionic and Fuchsia,
-/// and `.note.GNU-stack` is what clang writes for bare metal and the BSDs too.
+/// `libc.so.6` is QNX's as well as glibc's, and `.note.GNU-stack` is what clang
+/// writes for bare metal and the BSDs too.
 pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
     use super::super::LibcFamily;
     use object::{Object, ObjectSection};
@@ -551,21 +552,34 @@ pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
     let section = |name: &str| file.section_by_name(name).and_then(|s| s.data().ok());
     let interp = section(".interp").unwrap_or_default();
     let strings = dynstr(file).unwrap_or_default();
-    if section(".note.android.ident").is_some()
-        || interp.starts_with(b"/system/bin/linker")
-        || strings.split(|b| *b == 0).any(|s| s == b"LIBC")
-    {
-        LibcFamily::Bionic
-    } else if names_glibc(strings)
+    if needs_version(file, |v| v.starts_with(b"GLIBC_"))
         || section(".note.ABI-tag").is_some_and(is_gnu_linux_tag)
         || file.kind() == object::ObjectKind::Relocatable && calls_glibc_only(file)
     {
         LibcFamily::Glibc
+    } else if section(".note.android.ident").is_some()
+        || interp.starts_with(b"/system/bin/linker")
+        || needs_version(file, |v| v == b"LIBC")
+    {
+        LibcFamily::Bionic
     } else if interp.windows(8).any(|w| w == b"/ld-musl") || names_musl(strings) {
         LibcFamily::Musl
     } else {
         LibcFamily::Unknown
     }
+}
+
+/// Does the image require a symbol version that `accepts` takes? A symbol of the
+/// same name does not count.
+fn needs_version(file: &object::File, accepts: impl Fn(&[u8]) -> bool) -> bool {
+    let object::File::Elf64(elf) = file else { return false };
+    let (endian, data, table) = (elf.endian(), elf.data(), elf.elf_section_table());
+    let Ok(Some((needs, link))) = table.gnu_verneed(endian, data) else { return false };
+    let Ok(strings) = table.strings(endian, data, link) else { return false };
+    needs
+        .flatten()
+        .flat_map(|(_, versions)| versions.flatten())
+        .any(|v| v.name(endian, strings).is_ok_and(&accepts))
 }
 
 /// Is this `.note.ABI-tag` GNU's, for Linux (OS 0)? FreeBSD's has its own owner.

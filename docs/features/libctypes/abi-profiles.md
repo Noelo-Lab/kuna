@@ -35,14 +35,15 @@ Family detection (`glibc::libc_family`) uses structural evidence only:
 
 | Evidence | Family |
 | --- | --- |
-| `.note.android.ident`; the loader `/system/bin/linker*`; or `.dynstr` holds the version `LIBC` | bionic |
-| `.dynstr` holds `libc.so.6` or `GLIBC_*`; or GNU's `.note.ABI-tag` for Linux | glibc |
+| `.note.android.ident`; the loader `/system/bin/linker*`; or an import has the symbol version `LIBC` | bionic |
+| an import has a `GLIBC_*` symbol version; or GNU's `.note.ABI-tag` for Linux | glibc |
 | an object file that calls `__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`, `__printf_chk`, `__fprintf_chk` or `gnu_get_libc_version` | glibc |
 | the loader `ld-musl-*`; or `.dynstr` holds `libc.musl-*` or `ld-musl-*` | musl |
 | anything else (`libc.so.7`, `libc.so` alone, most object files) | `Unknown`: `Off` |
 
 Several likely-looking names are not evidence. `libc.so` is the soname of musl,
-bionic and Fuchsia. `liblog.so` may be any vendor's. `.note.GNU-stack` is in every
+bionic and Fuchsia, and `libc.so.6` is QNX's as well as glibc's.
+`liblog.so` may be any vendor's. `.note.GNU-stack` is in every
 clang object, bare metal and the BSDs included. `__errno_location` and
 `__libc_start_main` are in Fuchsia's libc as well as in musl and glibc.
 

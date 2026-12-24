@@ -4297,9 +4297,9 @@ moves.
   `d_name` is at 24, so `pw->pw_dir` would print as `pw[1].pw_name`. The libc is
   therefore read from the image
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs
-  (libc_family)`): glibc by `libc.so.6`, a `GLIBC_` version or, in a static link,
-  GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
-  `/system/bin/linker` loader or a `LIBC` version; musl by the `ld-musl-*` loader or
+  (libc_family)`): glibc by a `GLIBC_` symbol version (`libc.so.6` is QNX's soname too)
+  or, in a static link, GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
+  `/system/bin/linker` loader or a `LIBC` symbol version; musl by the `ld-musl-*` loader or
   the soname `libc.musl-*`. An object file counts only when it calls a name that
   glibc's headers alone produce (`__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`,
   `__printf_chk`): clang writes `.note.GNU-stack` for bare metal and the BSDs too,

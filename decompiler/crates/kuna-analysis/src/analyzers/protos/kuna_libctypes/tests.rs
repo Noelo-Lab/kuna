@@ -1120,10 +1120,12 @@ fn a_libc_is_named_only_by_its_own_marks() {
     check(&image, LibcFamily::Unknown, LibcNaming::Off, "libc.so and liblog.so");
 
     let mut program = fixture_bytes("entrymain_aarch64");
-    replace(&mut program, b"libc.so.6\0", b"libc.so\0\0\0");
-    replace(&mut program, b"GLIBC_", b"NOBODY");
     replace(&mut program, b".note.ABI-tag\0", b".note.ABI-non\0");
-    check(&program, LibcFamily::Unknown, LibcNaming::Off, "no mark left");
+    replace(&mut program, b"\0abort\0", b"\0LIBC\0\0");
+    check(&program, LibcFamily::Glibc, LibcNaming::Lp64Portable, "a symbol named LIBC");
+    replace(&mut program, b"GLIBC_", b"NOBODY");
+    check(&program, LibcFamily::Unknown, LibcNaming::Off, "libc.so.6 alone, as on QNX");
+    replace(&mut program, b"libc.so.6\0", b"libc.so\0\0\0");
     let glibc_loader = b"/lib/ld-linux-aarch64.so.1\0";
     let mut musl = program.clone();
     replace(&mut musl, glibc_loader, b"/lib/ld-musl-aarch64.so.1\0\0");
