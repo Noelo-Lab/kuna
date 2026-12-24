@@ -9472,7 +9472,9 @@ An indirect call has no callee to ask, but `call *releasers(,%rax,8)` or
 program says what the slot holds. Before the pipeline runs, the driver walks the
 function's instructions ([`seed_indirect`]), tracking the registers that hold a
 constant, an index masked by a constant (`which & 1`), or a value loaded from
-such a slot; a `CALLIND` whose target is that load names its slot. The same walk,
+such a slot; a `CALLIND` whose target is that load names its slot. A PLT stub is not
+walked for its own jump: one bound to an export of the image is a call to that export,
+and no fact of the image fills an import's slot. The same walk,
 taken once per run over every function symbol of the image and every address a
 walked call targets, lists the constant stores into memory, the constants handed
 to a call or tail jump in an argument register, and the functions whose address the
