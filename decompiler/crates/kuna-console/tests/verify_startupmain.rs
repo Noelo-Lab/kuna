@@ -142,6 +142,47 @@ fn a_result_handed_to_a_routine_that_does_not_end_the_program_with_it_is_not_mai
     assert_eq!(user_entry("startupmain_pe_x86_64.exe", &[returns]), None, "Apply(result)");
 }
 
+/// The paths that do not exit with the result may only return it, whether the exit is
+/// the import itself or a routine: `if (error) ExitProcess(error); Run();
+/// ExitProcess(0);`.
+#[test]
+fn a_result_the_program_ends_with_on_one_path_only_is_not_mains() {
+    let program = "startupmain_pe_i386.exe";
+    // call is_managed; test al,al; jnz .managed; push esi; call exit_program; int3;
+    // .managed: mov eax,esi; pop edi; pop esi; pop ebp; ret
+    let old: &[u8] = &[
+        0xe8, 0x15, 0, 0, 0, 0x84, 0xc0, 0x75, 0x07, 0x56, 0xe8, 0x1b, 0, 0, 0, 0xcc, 0x89, 0xf0, 0x5f, 0x5e, 0x5d, 0xc3,
+    ];
+    // test REG,REG; jz .out; push esi; call [ExitProcess]; .out: REST
+    let entry = |test: u8, rest: [u8; 11]| {
+        let mut new = vec![0x85, test, 0x74, 0x07, 0x56, 0xff, 0x15, 0x2c, 0x20, 0x40, 0];
+        new.extend(rest);
+        user_entry(program, &[(old, &new)])
+    };
+    let (edi, eax) = (0xff, 0xc0);
+    // nop...; mov eax,esi; pop edi; pop esi; pop ebp; ret
+    let returns = [0x90, 0x90, 0x90, 0x90, 0x90, 0x89, 0xf0, 0x5f, 0x5e, 0x5d, 0xc3];
+    // the same, returning 0
+    let returns_zero = [0x90, 0x90, 0x90, 0x90, 0x90, 0x31, 0xc0, 0x5f, 0x5e, 0x5d, 0xc3];
+    // push 0; call [ExitProcess]; int3
+    let exits_with_zero = [0x6a, 0x00, 0xff, 0x15, 0x2c, 0x20, 0x40, 0, 0xcc, 0xcc, 0xcc];
+    assert_eq!(entry(edi, returns), Some((0x4010b0, "main")), "if (!managed) ExitProcess(result); return result;");
+    assert_eq!(entry(edi, exits_with_zero), None, "if (x) ExitProcess(result); ExitProcess(0);");
+    assert_eq!(entry(edi, returns_zero), None, "if (x) ExitProcess(result); return 0;");
+    assert_eq!(entry(eax, exits_with_zero), None, "if (result) ExitProcess(result); ExitProcess(0);");
+    assert_eq!(entry(eax, returns), None, "if (result) ExitProcess(result); return result;");
+}
+
+/// `Init(&__ImageBase, NULL, "title", SW_SHOW)`, `DllMain(&__ImageBase, 0, NULL)`: a
+/// command line is fetched, not a constant.
+#[test]
+fn a_constant_is_no_command_line() {
+    // call command_line; push eax; push 0  ->  push offset; nop; push 0
+    let old: &[u8] = &[0xe8, 0x5d, 0, 0, 0, 0x50, 0x6a, 0x00];
+    let title: &[u8] = &[0x68, 0x00, 0x20, 0x40, 0, 0x90, 0x6a, 0x00];
+    assert_eq!(user_entry("startupmain_gui_pe_i386.exe", &[(old, title)]), None, "Init(base, NULL, title, show)");
+}
+
 /// The entry point of a protected program leads to no startup. The call that has the
 /// shape of MSVC's `invoke_main` still names `main`, but not where the entry point
 /// leads to it and its result is not the exit status.

@@ -28,15 +28,15 @@
 //!   one's and a third call's result, from three different callees; or
 //! - a 4-byte count and two pointers read from three different globals, the third
 //!   of which the startup has just copied somewhere else; or
-//! - the image base and null.
+//! - the image base, null and a value that is not a constant.
 //!
 //! Any program could pass those, so what the callee returns must also become the
 //! exit status: the startup hands it (`exit(main(...))`) to the import `exit` or
 //! `ExitProcess`, or to a routine of the image that hands it on to one of those
-//! ([`Reader::ends_with`]), and does not go on past that routine to end the program
-//! itself, nor end it with another function's result. In the first and the third
-//! form it may return it instead, to a caller that does (MSVC's debug runtime keeps
-//! `invoke_main` out of line).
+//! ([`Reader::ends_with`]). The startup does not test it, and on its other paths only
+//! returns it ([`exits_with`]): none ends the program with anything else. In the first
+//! and the third form it may return it on all of them, to a caller that does the above
+//! (MSVC's debug runtime keeps `invoke_main` out of line).
 //!
 //! **ELF** ([`elf_main`]). The second argument is the word the initial stack pointer
 //! points at and the third the address of the word after it. Those are `argc` and
@@ -213,6 +213,16 @@ impl Abi {
         let frame = if startup.wide { None } else { Some(cell("EBP")?) };
         Some(Abi { ptr, sp: cell(sp)?, result: cell(result)?, args, clobbered, frame })
     }
+}
+
+/// What a walk does after a call.
+enum After {
+    /// The call returns.
+    Next,
+    /// It does not; the other paths go on.
+    PathEnds,
+    /// The walk has seen enough.
+    Stop,
 }
 
 struct Reader<'a> {
@@ -486,9 +496,9 @@ impl<'a> Reader<'a> {
     }
 
     /// Follow the code from `start`, holding `state` there, to the returns of its
-    /// function, and report each call to `on_call` until it answers `false`.
+    /// function, and report each call to `on_call`, which answers what follows it.
     /// Returns what the result register holds at each return.
-    fn follow(&mut self, start: u64, state: State, on_call: &mut dyn FnMut(Call) -> bool) -> Vec<Val> {
+    fn follow(&mut self, start: u64, state: State, on_call: &mut dyn FnMut(Call) -> After) -> Vec<Val> {
         let mut returned = Vec::new();
         let mut seen = BTreeSet::new();
         let mut work = vec![(start, state)];
@@ -500,8 +510,10 @@ impl<'a> Reader<'a> {
             if let Some(callee) = step.call.or(step.tail) {
                 let args = self.arguments(&mut state);
                 self.return_from(at, &mut state);
-                if !on_call(Call { site: at, callee, args, next: step.next, after: state.clone() }) {
-                    return returned;
+                match on_call(Call { site: at, callee, args, next: step.next, after: state.clone() }) {
+                    After::Next => {}
+                    After::PathEnds => continue,
+                    After::Stop => return returned,
                 }
             }
             if step.returns {
@@ -560,7 +572,7 @@ impl<'a> Reader<'a> {
                 (None, args) if args.contains(&status) => inner.extend(call.target().map(|t| (t, args))),
                 _ => {}
             }
-            !ended
+            if ended { After::Stop } else { After::Next }
         });
         self.status = None;
         if self.computed {
@@ -583,7 +595,7 @@ impl<'a> Reader<'a> {
             for start in routines {
                 self.follow(start, State::default(), &mut |call| {
                     callees.extend(call.target());
-                    true
+                    After::Next
                 });
             }
             match (self.through.contains(&1), self.through.contains(&2)) {
@@ -643,7 +655,7 @@ pub(super) fn pe_user_entry(
             let mut calls: Vec<Call> = Vec::new();
             reader.follow(reached[index].start, State::default(), &mut |call| {
                 calls.push(call);
-                true
+                After::Next
             });
             let callee = |site: u64| calls.iter().find(|c| c.site == site).and_then(Call::target);
             let distinct = |[a, b, c]: [Option<u64>; 3]| {
@@ -672,6 +684,10 @@ pub(super) fn pe_user_entry(
                         (true, None, false)
                     }
                     [Val::Const(base), Val::Const(0), line, _] if base == image_base => {
+                        // A command line is fetched. A fixed string is some title.
+                        if matches!(line, Val::Const(_)) {
+                            continue;
+                        }
                         let fetched = if let Val::Result(site) = line { callee(site) } else { None };
                         (false, fetched, true)
                     }
@@ -724,9 +740,10 @@ pub(super) fn pe_user_entry(
 
 /// Whether the result of `call`, made by the function at an index of `reached`,
 /// becomes the program's exit status: some path hands it, as the first argument, to
-/// an import that ends the program with it or to a routine that does the same and
-/// after which the code does not end the program itself; or, where `may_return`,
-/// returns it to a caller for which the same holds.
+/// an import that ends the program with it or to a routine that does the same; or,
+/// where `may_return`, returns it to a caller for which the same holds. The other
+/// paths may only return it: none may test it, end the program with something else or
+/// return a constant (`if (error) ExitProcess(error); Run(); ExitProcess(0);`).
 fn exits_with(
     reader: &mut Reader,
     reached: &[Reached],
@@ -737,33 +754,46 @@ fn exits_with(
     let mut next = Some(call);
     while let Some((index, call)) = next {
         let result = Val::Result(call.site);
-        let mut ended = false;
-        let mut handed = Vec::new();
-        let returned = reader.follow(call.next, call.after.clone(), &mut |later| {
-            if later.args[0] == result {
+        let (mut exits, mut goes_on) = (false, false);
+        let mut returned = Vec::new();
+        let mut known = BTreeSet::new();
+        let mut starts = vec![(call.next, call.after.clone())];
+        while let Some((at, state)) = starts.pop() {
+            let mut handed = Vec::new();
+            (reader.status, reader.computed) = (Some(result), false);
+            returned.extend(reader.follow(at, state, &mut |later| {
+                let passed = later.args[0] == result;
                 match ends(later.callee) {
-                    Some(import) => ended |= import == Import::Exit,
-                    None => handed.push(later),
+                    Some(Import::Exit) => {
+                        exits |= passed;
+                        goes_on |= !passed;
+                        After::PathEnds
+                    }
+                    None if passed => {
+                        handed.push(later);
+                        After::PathEnds
+                    }
+                    _ => After::Next,
+                }
+            }));
+            reader.status = None;
+            goes_on |= reader.computed;
+            for later in handed.into_iter().filter(|later| known.insert(later.site)) {
+                let routine = later.target().filter(|&t| (reader.startup.local)(t));
+                if routine.is_some_and(|t| reader.ends_with(t, later.args, result, ends, MAX_EXIT_DEPTH)) {
+                    exits = true;
+                    // It may return (`if (fatal) ExitProcess(error);`).
+                    reader.follow(later.next, later.after, &mut |past| {
+                        goes_on |= ends(past.callee) == Some(Import::Exit);
+                        if goes_on { After::Stop } else { After::Next }
+                    });
+                } else {
+                    starts.push((later.next, later.after));
                 }
             }
-            !ended
-        });
-        if ended {
-            return true;
         }
-        for later in handed {
-            let Some(target) = later.target().filter(|&t| (reader.startup.local)(t)) else { continue };
-            if !reader.ends_with(target, later.args, result, ends, MAX_EXIT_DEPTH) {
-                continue;
-            }
-            let mut goes_on = false;
-            reader.follow(later.next, later.after, &mut |past| {
-                goes_on = ends(past.callee) == Some(Import::Exit);
-                !goes_on
-            });
-            if !goes_on {
-                return true;
-            }
+        if exits {
+            return !goes_on && !returned.iter().any(|val| matches!(val, Val::Const(_)));
         }
         if !may_return || !returned.contains(&result) {
             return false;

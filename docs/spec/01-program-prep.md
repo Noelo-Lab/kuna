@@ -9042,7 +9042,8 @@ call whose arguments have a form the startup's source gives them:
   callees distinct;
 - `__initenv = envp; main(argc, argv, envp)`: a 4-byte count and two pointers read
   from three different data addresses, the third also stored somewhere else;
-- `WinMain(&__ImageBase, NULL, command_line, show)`: the image base and null;
+- `WinMain(&__ImageBase, NULL, command_line, show)`: the image base, null and a value
+  that is not a constant;
 - `__libc_start_main(main, sp[0], &sp[1], ...)`, ELF: the address of a function, the
   word the initial stack pointer points at and the address of the word after it,
   which are `argc` and `argv` as the kernel leaves them.
@@ -9057,13 +9058,20 @@ becomes the exit status when a later call hands it, as the first argument, to th
 `exit` or `ExitProcess`, or to a routine of the image that hands it on to one of them,
 or to `TerminateProcess(GetCurrentProcess(), ...)`, itself or through at most four
 routines below it (`exit -> doexit -> ExitProcess`). A routine that takes the result and
-does anything else with it, or tests it first (`if (error) ExitProcess(error);`), is no
-`exit`, and neither is one the code goes on from to end the program itself
-(`Loop(CreateMain(...)); ExitProcess(0)`): the call then names nothing. The code that
-makes the call passes no other function's result to one of those imports. An i386
-routine that returns and releases anything but four arguments is no `WinMain`. A DLL and
-an image whose subsystem is neither the GUI nor the console one have no user entry and
-are not read.
+does anything else with it is no `exit`. Whether the result reaches the import directly
+or through a routine, the code that makes the call may not test it, and its other paths
+may only return it: where one ends the program with something else or returns a
+constant, the call names nothing (`if (error) ExitProcess(error); Run();
+ExitProcess(0);`, `Loop(CreateMain(...)); ExitProcess(0)`). The runtime's own `if
+(!managed) exit(result); return result;` passes. The code that makes the call passes no
+other function's result to one of those imports. An i386 routine that returns and
+releases anything but four arguments is no `WinMain`. A DLL and an image whose subsystem
+is neither the GUI nor the console one have no user entry and are not read.
+
+One limit is left: a routine that exits with the result only in a case of its own (`if
+(fatal) ExitProcess(error);`) reads like the runtime's `doexit`, which can return too.
+Where the code behind it neither exits nor returns (`Report(Load(...)); Work();
+Sleep(INFINITE);`), its argument is still taken for the exit status.
 
 A program a protector wraps starts in the protector's code, which leads to no startup.
 Where none of the above holds on x86-64, `kuna_pemain.rs (static_invoke_main)` looks in
