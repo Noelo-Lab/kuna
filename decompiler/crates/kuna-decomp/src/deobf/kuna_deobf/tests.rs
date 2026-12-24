@@ -40,6 +40,26 @@ fn every_registered_technique_is_a_value_and_names_are_distinct() {
 }
 
 #[test]
+fn only_a_techniques_own_header_lines_of_the_function_are_dropped() {
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace};
+    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 4, 1, 7, addrspace_flags::hasphysical, 1, 1));
+    let (entry, other) = (Address::new(Rc::clone(&ram), 0x1000), Address::new(ram, 0x2000));
+    let mut comments = CommentDatabase::new();
+    let user = crate::comment::comment_type::USER2;
+    for (kind, at, text) in [
+        (comment_type::warningheader, &entry, "WARNING: devirtualize: VM-protected function recovered"),
+        (comment_type::warningheader, &entry, "WARNING: Function flows into unmapped memory"),
+        (user, &entry, "WARNING: devirtualize: a note of the user"),
+        (comment_type::warningheader, &other, "WARNING: devirtualize: incomplete"),
+    ] {
+        comments.add_comment(kind, at, at, text);
+    }
+    drop_reports(&mut comments, &entry);
+    let left: Vec<&str> = comments.comments().iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(left, ["WARNING: Function flows into unmapped memory", "WARNING: devirtualize: a note of the user", "WARNING: devirtualize: incomplete"]);
+}
+
+#[test]
 fn an_unknown_technique_is_refused_with_the_known_ones() {
     for bad in ["on", "devirtualize,unpack", "", "devirtualize,", "auto,devirtualize", "Devirtualize"] {
         let err = Selection::parse(bad).unwrap_err();

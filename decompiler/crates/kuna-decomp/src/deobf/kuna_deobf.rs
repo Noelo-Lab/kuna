@@ -44,11 +44,11 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
-use kuna_base::types::int4;
+use kuna_base::types::{int4, uint4};
 use kuna_sleigh::kuna_pcodeoverlay::PcodeOverlay;
 
 use super::kuna_body::RecoveredBody;
-use crate::architecture::Architecture;
+use crate::architecture::{comment_type, Architecture, CommentDatabase};
 use crate::funcdata::Funcdata;
 
 /// The instruction bound of a flow followed from a recovered body, whose
@@ -162,6 +162,7 @@ fn first<T>(arch: &mut Architecture, mut ask: impl FnMut(&dyn Deobfuscator, &mut
 pub fn front(arch: &mut Architecture, fd: &mut Funcdata) -> Option<Rc<RecoveredBody>> {
     let entry = fd.get_address().get_offset();
     let body = arch.deobf_bodies.get(&entry).cloned().or_else(|| {
+        install(arch, None);
         let body = Rc::new(first(arch, |d, arch, how| d.front(arch, fd, how))?);
         arch.deobf_bodies.insert(entry, Rc::clone(&body));
         Some(body)
@@ -195,6 +196,22 @@ pub fn audit(arch: &Architecture, fd: &mut Funcdata) {
     for d in DEOBFUSCATORS.iter().filter(|d| d.name() == body.by) {
         d.audit(arch, fd, &body);
     }
+}
+
+pub(crate) fn clear_stale_warnings(arch: &mut Architecture, entry: &Address, pending: &[(uint4, Address, String)]) {
+    if arch.deobf_reported {
+        drop_reports(&mut arch.commentdb, entry);
+    }
+    arch.deobf_reported |= pending.iter().any(|(kind, _, text)| is_report(*kind, text));
+}
+
+fn drop_reports(comments: &mut CommentDatabase, entry: &Address) {
+    comments.retain_comments(|c| &c.func_addr != entry || !is_report(c.tp, &c.text));
+}
+
+fn is_report(kind: uint4, text: &str) -> bool {
+    let names_its_technique = |line: &str| DEOBFUSCATORS.iter().any(|d| line.strip_prefix(d.name()).is_some_and(|rest| rest.starts_with(": ")));
+    kind == comment_type::warningheader && text.strip_prefix("WARNING: ").is_some_and(names_its_technique)
 }
 
 /// Point `fd` at its recovered body: the flow follower lifts the overlay
