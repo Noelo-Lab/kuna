@@ -502,6 +502,8 @@ pub struct ElfFunctionProvenance {
     pub ambiguous_mips_stubs: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
+    /// The Thumb entry in front of an ARM PLT stub, to the stub.
+    pub stub_entries: std::collections::HashMap<u64, u64>,
 }
 
 /// One **data** symbol: a defined `.symtab`/`.dynsym` `STT_OBJECT` entry (the BFD
@@ -1249,6 +1251,9 @@ impl ObjectLoadImage {
                     elf_functions.definitions.extend(bindings.definitions);
                 } else {
                     elf_functions.bound_import_slots = crate::loader::elf_plt::undefined::slots(&file);
+                }
+                if file.architecture() == Architecture::Arm {
+                    elf_functions.stub_entries.extend(crate::loader::elf_plt::arm_thumb_pairs(&stubs));
                 }
                 for stub in &stubs {
                     if stub.slot.is_some_and(|slot| elf_functions.bound_import_slots.contains(&slot)) {
@@ -2169,6 +2174,8 @@ impl LoadImage for ObjectLoadImage {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
         }
+        self.elf_functions.stub_entries =
+            self.elf_functions.stub_entries.drain().map(|(entry, stub)| (entry.wadd(badjust), stub.wadd(badjust))).collect();
         if let Some(linkage) = &mut self.mips_linkage {
             for r in &mut linkage.transfers {
                 r.0 = r.0.wadd(badjust);
