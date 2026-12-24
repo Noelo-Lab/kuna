@@ -51,7 +51,7 @@ fn code_addr(prog: &ConsoleProgram, vma: u64) -> Address {
 fn caller_body() -> String {
     let mut prog = load();
     let wrapper = code_addr(&prog, WRAPPER);
-    let name = prog.declare_function(wrapper, Some("ptrace"), 0).expect("the declaration lands");
+    let name = prog.declare_function(wrapper, Some("ptrace"), 0, kuna_console::engine::NameSource::Declared).expect("the declaration lands");
     assert_eq!(name, "ptrace");
 
     let entry = code_addr(&prog, CALLER);
@@ -87,7 +87,7 @@ fn a_declared_libc_name_types_the_call_it_names() {
 fn a_name_the_tables_do_not_know_parks_nothing() {
     let mut prog = load();
     let wrapper = code_addr(&prog, WRAPPER);
-    prog.declare_function(wrapper, Some("stage1"), 0).expect("the declaration lands");
+    prog.declare_function(wrapper, Some("stage1"), 0, kuna_console::engine::NameSource::Declared).expect("the declaration lands");
 
     let entry = code_addr(&prog, CALLER);
     let step = decompile_one(

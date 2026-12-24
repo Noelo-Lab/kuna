@@ -709,6 +709,24 @@ non-executable is **not** exempt: there the flag is a statement about those byte
 and kuna answers it by naming the cause and the `--define-function` that overrides
 it (§1.9), rather than overriding it silently.
 
+(kuna) **A segment keeps the access its format states**
+(`decompiler/crates/kuna-analysis/src/loadimage_object.rs (segment_access)`).
+The segment flags speak only for execute (`CODE`) and write (`READONLY`), so a
+segment the image declares unreadable, such as a `PT_LOAD` with no flags, a PE
+section without `MEM_READ` or a Mach-O `__PAGEZERO`, looked like any other
+non-writable data. The loader reads ELF `p_flags`, Mach-O `initprot` or a PE
+section's `Characteristics` once per segment, derives the flags from it, and
+keeps read, write and execute for `ObjectLoadImage::segment_records`, which
+reaches the console as `ConsoleProgram::segment_records`. The header page above
+is read-only there, as Windows maps it, even where its flags say `CODE`.
+When SectionAlignment is below 0x1000 or not a multiple of it, loaders map a PE image with one protection or merge sections that share a page, so no region's access is stated: the header's and every section's access is unknown.
+Wine maps such an image flat, readable, writable and executable
+(`IMAGE_FLAGS_ImageMappedFlat`), and ReactOS ORs the protections of the sections
+that share a page (`MmspPageAlignSegments`); the segment flags still come from the
+Characteristics (`loadimage_object.rs (pe_access_unstated)`). An ELF or COFF
+relocatable object is laid out by section and lists no segment; a Mach-O
+`MH_OBJECT` keeps its one segment.
+
 (kuna) **A segment's zero-filled tail is mapped, not a hole**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (Segment::mapped_size)`).
 Every format states a segment's RAM footprint separately from the bytes the file
@@ -834,7 +852,9 @@ entry with a non-zero `st_size`, deduplicated by address, `.symtab` before
 `.dynsym`. Zero-size entries are dropped because the linker's section-boundary
 markers (`__bss_start`, `_edata`, `_end`) are exactly the sizeless ones, and a
 sizeless symbol would plant a name on the first byte of whatever object follows
-it. Each surviving entry becomes a named `undefined<size>` global — the same
+it; the data records still list each of them that names a mapped address in a
+data section, as a data marker (`00-overview.md`, `loadimage_object.rs
+(data_markers)`), and nothing installs one. Each surviving entry becomes a named `undefined<size>` global — the same
 shape §1.4's DWARF data globals use, and for the same reason: a size-1 entry does
 not contain a 4- or 8-byte access, so the printer's covering-symbol query would
 miss and fall back to `dat_<addr>`. The behavior matches IDA Pro and Ghidra,
@@ -4194,8 +4214,10 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
-  takes its stdio from `msvcrt.dll`, inert on every other target,
+  default glibc; an x86-64 ELF against glibc gets the whole table, a Linux ELF
+  for AArch64, RISC-V 64, PPC64, S390X or MIPS64 a narrow portable set of it, a
+  PE that takes its stdio from `msvcrt.dll` the stream record, and every other
+  target nothing,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4273,7 +4295,7 @@ moves.
   addresses `&act.sa_mask` of one record; the further slots were not re-measured
   under that layout and stay out.
 
-  Nine decisions shape the pass.
+  These decisions shape the pass.
 
   *The retarget is enumerated slot by slot, never applied in bulk.* The last
   `void *` of `vasprintf`, `vsnprintf`, `__vasprintf_chk`, `__vfprintf_chk`,
@@ -4310,29 +4332,74 @@ moves.
   a return slot, and no `rethidden` appears in either arm — but the table does
   not forbid the wider case; the width is what would answer it correctly.
 
-  *The widths are glibc's x86-64 ones, so nothing is named on another ABI.* A
-  width is a claim about the caller's frame too, not only about offsets inside
-  the shell. A named pointer handed the address of a frame object gives that
-  object the aggregate's width, so the object grows to the declared width
-  wherever frame recovery had seen less of it. On x86-64 against glibc the growth
-  is right, and it does happen: `char v1 [12]` becomes `termios v1` when the
-  program touched only twelve bytes of the 60-byte struct `tcgetattr` fills. On
-  another ABI the same growth runs past the real object and folds the caller's
+  *The widths are the ABI's.* A width is a claim about the caller's frame too, not only about
+  offsets inside the shell. A named pointer handed the address of a frame object
+  gives that object the aggregate's width, so the object grows to the declared
+  width wherever frame recovery had seen less of it. On x86-64 against glibc the
+  growth is right, and it does happen: `char v1 [12]` becomes `termios v1` when
+  the program touched only twelve bytes of the 60-byte struct `tcgetattr` fills.
+  On another ABI the same growth runs past the real object and folds the caller's
   neighbouring locals into it. An i386 `struct timespec` is 8 bytes; handed to
   `clock_getres` as a 16-byte one, it swallowed the two `int` locals above it
   (`v1._12_4_ = a0 + 2`), and an `int k[12]` beside an i386 obstack became a
-  field of an 88-byte one. So the pass runs only where the widths are the ABI's:
-  an ELF for x86-64 that is not dynamically linked against another C library —
-  no `.dynstr` at all (a relocatable object, a static link), or one naming glibc
+  field of an 88-byte one. So `LibcNaming::resolve`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/abi.rs`) decides once
+  per image which names the target's ABI supports:
+
+  | Image | Names |
+  | --- | --- |
+  | x86-64 ELF naming glibc in `.dynstr` | the whole table, with fields |
+  | x86-64 ELF without a `.dynstr` (object, static link) | the whole table, as sized shells |
+  | AArch64, RISC-V 64, PPC64, S390X, MIPS64 ELF showing a Linux libc | the portable set, with fields |
+  | the same on AArch64 showing bionic | the portable set and bionic's `addrinfo` |
+  | anything else | none: the shipped `void *` tables, as `libctypes off` gives |
+
+  The third and fourth rows require the target's pointer and `long` to be 8 bytes
+  each (the type factory's widths, not an architecture name), which refuses MIPS
+  N32. An explicit `opaque` keeps their names and widths and installs no fields.
+  `formatstring static` resolves the same decision, and the declared-name path
+  below is handed it as a fact about the image. The PE's one record is described
+  next.
+
+  *The portable set is what every Linux libc lays out alike.* It is two closed
+  lists: records the kernel fixes, `iovec` (16), `msghdr` (56), `timeval` and
+  `timespec` (16), `pollfd` (8), `fd_set` (128), `rlimit` (16), `itimerval`
+  (32), `utimbuf` (16), `rusage` (144), `utsname` (390), `dirent` (280) and the
+  fieldless `sockaddr` (16); and POSIX records glibc, musl and bionic agree on,
+  `tm` (56), `passwd` (48), `group` (32), `option` (32), `hostent` (32),
+  `servent` (32) and the fieldless `lconv` (96). Every width and offset was
+  compared with the target's own headers
+  (`docs/features/libctypes/abi-profiles.md`), and
+  `lp64_uapi_mints_verified_layouts` pins them. Any other name is refused where
+  the type would be minted (`resolve_named_aggregate`) and prints as `void *`:
+  `stat` is 128 bytes on AArch64, `pthread_mutex_t` 48 there on glibc and 40 on
+  bionic, `sigaction` 32 on bionic.
+
+  *Being LP64 is not enough.* SPARC64's `tv_usec` is 4 bytes, so `timeval` would
+  read its padding. FreeBSD's `passwd` holds `pw_dir` where Linux's ends, and its
+  `d_name` is at 24, so `pw->pw_dir` would print as `pw[1].pw_name`. The libc is
+  therefore read from the image
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs
-  (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
-  `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
-  and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives — save the one PE record described next. `formatstring static` reads the same decision
-  (`effective_libctypes_layout`), and the declared-name path below is handed it as
-  a fact about the image. Scaling the table per architecture would need a
-  measured width for every row on every ABI, and is not attempted.
-  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+  (libc_family)`): glibc by a `GLIBC_` symbol version (`libc.so.6` is QNX's soname too)
+  or, in a static link, GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
+  `/system/bin/linker` loader or a `LIBC` symbol version; musl by the `ld-musl-*` loader or
+  the soname `libc.musl-*`. An object file counts only when it calls a name that
+  glibc's headers alone produce (`__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`,
+  `__printf_chk`): clang writes `.note.GNU-stack` for bare metal and the BSDs too,
+  and `__errno_location` is also Fuchsia's. An image that shows none of these (a
+  BSD's `libc.so.7`, Fuchsia's `libc.so`, most object files) gets no names. Neither
+  does a big-endian musl image, where `msghdr`'s two 4-byte lengths sit at 28 and 44.
+
+  *bionic's `addrinfo` has its own rows.* The record is 48 bytes everywhere, but
+  bionic puts `ai_canonname` at 0x18 and `ai_addr` at 0x20, the reverse of glibc
+  and musl. `kuna_libctypes::bionic_arm64` holds widths and rows that replace the
+  shared table's for an image that shows bionic; elsewhere off x86-64 `addrinfo`
+  stays unnamed. `libc.so` and `liblog.so` do not select these rows: the first is
+  also musl's and Fuchsia's soname, and a vendor may ship the second.
+
+  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness, and
+  `tests/stages/kuna-libctypes-aarch64.xml` the bionic one (`addrinfo` and
+  `msghdr`).
 
   *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
   width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
@@ -4546,17 +4613,22 @@ moves.
   A name the operator declares by hand (`--define-function 0x…=fopen`) arrives
   long after load, with the image out of reach, so it cannot re-run that target
   gate — and it does not re-derive one either. The gate's own answer is carried
-  forward as a fact about the image (`AnalysisOutput::libctypes_glibc`, kept by
-  the console across the load), and the declared-name path is simply told: the
-  gate accepted this target, or it did not. Nothing about the program stands in
-  for that. The member names the kernel ABI fixes are shared by every libc and
-  every architecture — `st_dev` is at offset 0 of a 32-bit MIPS `stat` and a musl
-  `stat` alike — so a program that looks glibc-shaped from the inside is not
-  evidence that its `FILE` is 216 bytes with `_fileno` at `0x70`. An image the
-  gate refused gets the opaque shell for a declared name too, whatever it holds
-  and whatever the run asked for. The width gate travels the same way
-  (`AnalysisOutput::libctypes_refused`): on an image it refused, a declared
-  `fopen` gets the width-stable `void *` signature, as an imported one does.
+  forward as facts about the image (`AnalysisOutput::libctypes_glibc`,
+  `libctypes_refused`, `libctypes_lp64_portable` and
+  `libctypes_lp64_opaque`, kept by the console across the load), and the
+  declared-name path rebuilds the same `LibcNaming` from them: refused →
+  `off`, LP64 opaque → `lp64-opaque`, LP64 portable → `lp64-portable`,
+  glibc → `glibc`, otherwise `opaque`. It is then simply told which profile
+  the target resolved to.
+  Nothing about the program stands in for that. The member names the kernel ABI
+  fixes are shared by every libc and every architecture — `st_dev` is at offset
+  0 of a 32-bit MIPS `stat` and a musl `stat` alike — so a program that looks
+  glibc-shaped from the inside is not evidence that its `FILE` is 216 bytes with
+  `_fileno` at `0x70`. An image the gate refused gets the opaque shell for a
+  declared name too, whatever it holds and whatever the run asked for. The width
+  gate travels the same way (`AnalysisOutput::libctypes_refused`): on an image
+  it refused, a declared `fopen` gets the width-stable `void *` signature, as an
+  imported one does.
 
   The default is `glibc`. No datatest loads a file, so the 675 assertions
   cannot see this tier either way; the stage corpus can, and
@@ -9159,38 +9231,107 @@ answer needs no recovery at all. A stripped Mach-O executable answers
 `kuna functions` with an inventory of `sub_<addr>` and nothing else, so the one
 function an agent needs first — where the program starts — is indistinguishable
 from the other twenty-three, and finding it means reading bodies until one looks
-like a prompt loop. The image already says which it is, and says it somewhere
-`strip` does not reach: `LC_MAIN` is a load command whose `entryoff` field is
-documented as the file offset of `main()`, `ld64` emits it for every
-normally-linked executable, and `dyld` calls `__TEXT.vmaddr + entryoff` as
-`main(argc, argv, envp, apple)`. The name is therefore a restatement of the
-container rather than an inference, and it is applied through the same
-`entry_names` overlay the dynamic `_INIT_<i>`/`_DT_INIT` names ride (§1.6), so
-the commit's idempotent cross-scope probe still lets a real symbol win. It is
-spelled `main`, not `_main`: the underscore is the Mach-O assembler's C-symbol
-decoration, and the C name is what was asked for.
+like a prompt loop. `LC_MAIN` is a load command that `strip` does not reach, and
+`dyld` calls `__TEXT.vmaddr + entryoff` as `main(argc, argv, envp, apple)`. Its
+header comment calls `entryoff` the offset of `main()`, but the command holds only
+an address: the linker writes there whatever its entry symbol is. Go's linker
+points it at the runtime's `_rt0_arm64_darwin`, and `-e` points it anywhere. The
+name `main` is a fact only through the linker's default entry symbol. Apple's `ld`
+takes `_main` when no `-e` names another (`apple-oss-distributions/ld64`,
+`src/ld/Options.cpp`, `Options::reconfigureDefaults`, the `LC_MAIN` case:
+`if ( fEntryName == NULL ) fEntryName = "_main";`), and so does LLVM's `ld64.lld`
+(`lld/MachO/Driver.cpp` at `llvmorg-21.1.8`, `link()`:
+`if (config->outputType == MH_EXECUTE) config->entry =
+symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"), ...)`). Zig's own linker
+has the same default. The pass therefore names the entry in an image whose
+`LC_BUILD_VERSION` lists one of those linkers (tool `LD`, 3, or `LLD`, 4, in
+`mach-o/loader.h`, or Zig's 5), and in one with no `LC_BUILD_VERSION` that has an
+`LC_VERSION_MIN_*` command: Apple's `ld` and `ld64.lld` write that command, which
+names no tool, for macOS 10.13 and earlier. It refuses an image whose
+`LC_BUILD_VERSION` lists any other tool or none (Go's linker writes it with no
+tools), and one with neither command. It also refuses one that carries a Go
+section (`__gopclntab`, `__go_buildinfo`) whatever linked it, and one whose load
+commands do not all read, or whose `LC_BUILD_VERSION` counts more tool records
+than it holds: only a scan that finishes can license the name. The name's source
+is its own, `NameSource::LcMainConvention`, not a composed name. The limit: the
+image does not record `-e`, so an entry linked with `-e _other` is named `main` all
+the same (`tests/fixtures/macho-lc-main/c-x86_64-entry-other-stripped`). The name
+is applied through the same `entry_names` overlay the dynamic
+`_INIT_<i>`/`_DT_INIT` names ride (§1.6), with its source in
+`entry_name_sources`. The commit's idempotent cross-scope probe still lets a real
+symbol win, and the canonical inventory reports a name any source states before
+this one (§0.1). It is spelled `main`, not `_main`: the underscore is the Mach-O
+assembler's C-symbol decoration, and the C name is what was asked for.
 
-The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
-recovery has nothing to find in a `main` that ignores its arguments — but it is
-spelled with two parameters on purpose. `LC_MAIN` *is* the POSIX `main` by
-definition, so the spelling is `int main(int argc, char **argv)`, which also lets a
-string literal render through `argv[i]`. `envp` is deliberately
-not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
-unused slots cost more noise than they buy, and a `main` that really reads `envp`
-still shows the third argument register in its body.
+The declaration rides the same fact, but as a convention, not a fact about the
+function: with the `-e` limit above the entry may be any function. So the pass
+hands `int main(int argc, char **argv, char **envp, char **apple)` over by the entry's
+address through `AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a
+symbol-named `main` (§1.5 below), and locks no input (but for the two cases below),
+where `entrymainproto` applies a PE `main`'s declaration locked because a source
+names that function. The drive locks only the `int` return, and a parameter the
+function's own analysis recovers takes its runtime name and type only where the
+inputs the body reads are exactly the first runtime arguments
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs`). A `main`
+that reads only `argc` declares `int main(int argc)`, and the `-e _other` image's
+entry, `other(int argc)`, declares the same with no input locked
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(the_convention_locks_no_input)`). Where the pass names the entry at all, the
+linker's default made it the C `main` (with the `-e` limit), so the runtime's
+`int` and `char **` are the honest types for what the body reads, which also
+lets a string literal render through `argv[i]`. `envp` and `apple` are declared
+because `dyld` passes them: a `main` that ignores them declares neither, and one that
+reads either keeps the names of all before it.
 
-The refusals are what keep the claim honest, and on the 23 Mach-O images of the
-RE corpus they account for every one of the 15 the pass declines: 12 already
-carry a `_main` symbol at that address (a named entry has a better name coming
-from whatever named it, and the pass never overwrites one), and 3 are
-`LC_UNIXTHREAD`-only pre-10.8 images whose entry is the crt's `start`, not
-`main`, so nothing is claimed. It also refuses anything that is not an
-`MH_EXECUTE` Mach-O, an entry outside every executable section, and an image that
-already defines a symbol spelled `main`, which would make the by-name prototype
-park ambiguous. Of the 8 that fire, 6 change only the declaration line; 2 also
-gain one spurious argument at an unprototyped callee
-(`___chkstk_darwin(CONCAT44(v7,argc))`): a live argument register at a callee with
-no prototype, under a declaration that is not marked as `entrymainproto`'s are. Structurally inert on every ELF, PE and
+Two kinds of `main` do not fit that. One's reads are not the first arguments, such as
+one that reads `argv` and never `argc`: it would take no name. The other leaves an
+argument in its register for a call that takes it, or may
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_mainargs.rs`, chapter 4): it reads
+nothing, and `int main(void)` would drop that call's arguments. Both take the declaration
+locked through the last argument the body reads or a call takes, so they print
+`int main(int argc,char **argv)` with `puts(argv[1])`, and with `run(argc,argv)`.
+`kuna_mainargs::seed` finds that argument in the lifted instructions, before the pipeline
+runs, so such a `main` is decompiled once
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads,
+a_main_that_hands_on_or_skips_an_argument_is_decompiled_once)`,
+`tests/cli/mach-o-main-*.json`).
+
+In two cases only the finished function says which argument is the last, and the drive
+decompiles `main` a second time
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs (restated)`), locked
+through the last argument its analysis kept, or through `argv` where it kept only parameter
+storage none of the four arrives in. The instructions can read an argument whose value
+nothing uses: unoptimized code spills every argument, so a `main` that uses only `argv`
+still reads `argc` first. And a recovered call can pass an `envp` or `apple` that the
+callee's instructions left unknown, as for a function that takes all six x86-64 argument
+registers. Both runs share the function's time budget. The second
+starts only while at least twice the time already spent is left (`rerun_fits`), the first
+result stands if the second fails, and the printer gets the time that was left when the
+first ended.
+
+Declaring `main` without a lock loses two things a locked declaration gave. Both print
+correct C. Unoptimized arm64 compiles a `switch (argc)` of few or sparse cases to compares.
+Such a `main` prints them as an `if` chain, as any other function does, where a locked
+`argc` printed a `switch`. And a program that calls its own `main` learns no type for
+`argv` from it: the caller of `main(2,&v1)` may declare `unsigned long v1` for `char *v1`.
+
+The refusals are what keep the claim honest. The pass refuses anything that is
+not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only
+image's entry is the crt's `start`, not `main`), an entry outside every
+executable section, an entry a symbol, stub or export already names (a named
+entry has a better name coming from whatever named it, and the Mach-O import
+resolver registers the export trie, which `llvm-strip` keeps), an image that
+already defines a symbol spelled `main`, which would give two functions one
+name, and every image the linker rule above refuses
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs
+(entry_main_vma)`, the linker rule last). A sweep of the 23 Mach-O images of the
+RE corpus predates the linker rule. Then the pass fired on 8 and declined 15: 12
+already carried a `_main` symbol at that address and 3 were `LC_UNIXTHREAD`-only
+pre-10.8 images. The rule only adds a refusal, so those 15 are still declined. On
+the 29 Mach-O images of the crackme corpus the rule refuses none that the pass
+named before it: `crackme0x04` lists tool `LD`, and the three built for macOS
+10.11 or earlier have `LC_VERSION_MIN_MACOSX`. Structurally inert on every ELF, PE and
 COFF target, which is also why neither parity corpus can observe it in either
 direction: both are symbol-less ELF bytechunks.
 
@@ -9463,7 +9604,10 @@ reachability walk rooted there returns nothing. The helper rebases only the
 falls through to the raw field otherwise, so an `LC_UNIXTHREAD` image does not have
 `__TEXT.vmaddr` added to an address that already carries it. A `0` entry is
 reported as absent rather than as `0x0`, because a relocatable declares no entry
-and `0` is a real address there. The loader keeps that answer, after the ELFv1
+and `0` is a real address there. A PE `AddressOfEntryPoint` of `0` is absent too:
+`object` adds `ImageBase` to the field, so the helper reads the header's own field
+(`decompiler/crates/kuna-analysis/src/loader/pe_headers.rs (declared_entry_rva)`)
+rather than report a resource-only DLL's image base as its entry. The loader keeps that answer, after the ELFv1
 descriptor resolution of §1.3 and the ARM Thumb-bit fold, as
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage::image_entry)`,
 and every reporting surface reads it from the loaded program's image metadata
@@ -10659,6 +10803,51 @@ also *recovers* entries rather than only removing them, because an accept advanc
 the cursor past the accepted body — a phantom accepted one halfword inside a literal
 pool consumes the real function behind it. `aif on` uses the ordinary byte-granular cursor unless the processor specifies a slot width.
 
+(kuna) Neither cursor states a function inside an instruction of the linear decode
+from the hole's last known boundary
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aiflinear.rs`, always on
+with `aif`). When the real function at a hole's code start fails the fingerprint
+test, the slide walks on into its body, and an aligned address inside one of its
+instructions reads the tail of one encoding and the head of the next. A stripped
+static musl x86-64 `pthread_create` that nothing calls opens with the rare pair
+`push r15; pxor xmm0,xmm0`; its `push r14` (`41 56`) at +0xb puts `56` at the
+aligned +0xc, where `56 41 55` reads as `push rsi; push r13`, a pair five
+discovered functions open with, and the accept stated a function there whose body
+ran to the end of `pthread_create`. So the walk decodes each hole the way the
+processor would from its last known boundary — the last instruction of a body the
+walk accepted or consumed, the end of a run of literal-pool words, or padding that
+aligns code (an `int3`, or a `nop` of more than one byte) — and refuses a candidate
+whose entry (the code after a padding run or a pool, else the candidate itself)
+lies strictly inside one of those instructions. The processor goes on to the next
+instruction only where the one before falls through, so at a hole's first byte,
+which follows a return or a jump, and after every instruction that does not fall
+through, the decode refuses nothing until it has passed such padding: the bytes
+there may be data. MSVC puts an i386 switch's jump table right after the
+function, and the table's last word, `0x0040xxxx`, ends in `00`, which decodes as
+`add r/m8, r8` and takes the next function's `55 8b` as its operand. A one-byte
+`nop` and the `lea` and `mov` self-moves (MSVC's `npad`, which also aligns jump
+tables) are skipped without counting; any other instruction stops the decode. The
+padding ends where GCC, Clang and MSVC align an x86 function, on a 16-byte
+boundary, or it was a pattern in data: a case address whose low byte is `cc` reads
+as `int3`, and `0x00401f0f` as `nop dword [eax+0]`. The boundary is 16 on every
+target, so where functions are aligned less (GCC aligns ARM and Thumb functions to
+4 bytes) the decode stops after padding unless the next function starts
+16-aligned. And the decode stops at any byte decoded code
+reads or forms as a value (the reference walk's `Read` and `Data` rows), so the
+words of a jump table the Listing read, whose base the dispatch names, are never
+taken for padding or code. The refusal claims no body. The decode refuses only while it has
+evidence: it stops until the next boundary at an undecodable byte, at zero fill
+(whose end need not be an instruction boundary: x86 decodes `00 00` pairs, so an
+odd run swallows the next function's first byte), at an instruction that straddles
+decoded code or a literal word, and at the edge of the decoder's windows. An
+instruction spans its own encoding: `one_instruction` folds a delay slot into its
+branch's length, but the slot is the decode's next instruction, so a SPARC `save`
+in the delay slot of a `call` that only the gap's bytes suggest keeps its
+candidate. A declared instruction-slot width has no interior slots to split, and
+the frame-root walk starts only at prologues, so neither uses the decode. The rule
+finds no entry in place of the refused one: `pthread_create` has no reference and a
+rare pair, so nothing places it.
+
 A processor spec can declare a positive byte width with
 `kuna.aif.sectionInstructionStride`. When the object provides section headers,
 the gap walk probes slots counted from each executable section's start, including
@@ -11194,6 +11383,61 @@ Nor may its code go on, past its calls and short of any other function's start, 
 middle of the function that jumps to it: that is a block a profile-guided build moved
 behind other functions, and as a function of its own it would take its registers and
 locals from nowhere.
+
+**Entries after sized symbols** (`sizedend`, on by default; kuna;
+`decompiler/crates/kuna-analysis/src/listing/kuna_sizedend.rs (sized_end_entries)`)
+closes the gap a no-return call the walk does not know leaves. The walk follows the
+fall-through of every call it has not proven no-return, so a function whose last
+instruction calls such a routine (a wrapper around `__throw_length_error`, a
+`[[noreturn]]` helper of the same image) runs on, in the walk, into whatever the
+linker placed after it. A function there that nothing calls directly, as a static
+routine reached only through a pointer a `RegisterNatives` table stores, is absorbed:
+it prints no C, its neighbour's `size` runs over it, and the neighbour's C carries its
+body after the call. The symbol table states where the neighbour ends, and an
+exported function keeps its `.dynsym` `st_size` in a stripped image. From
+`st_value + st_size` the pass steps over fill (padding, a zero word, an `ori` of a
+register into itself, or a jump of at most 32 bytes over such fill) that only the
+instruction before each reaches and that is no known entry, and takes the first other
+instruction the walk decoded as an entry when ten guards hold: it is not already an
+entry, a sized symbol's start or inside one; the symbol's last instruction does not
+fall through into its end unless it is a call; no branch or non-call reference of the
+symbol lands in the fill or in the candidate's flow other than on the candidate (a
+switch case or a branch into the code after a size that is short); that flow, stopping
+at known entries, never reaches back into the symbol (an out-of-line block); its
+straight-line code does not restore a stack frame before building one (the symbol's
+own epilogue after a call that returns, under a size that is short); the flow
+closes within 16,384 instructions; the fill holds no zero bytes on x86, where they
+align a constant table that hand-written assembly keeps in `.text`, and on ARM and
+AArch64 no `$d` mapping symbol covers the candidate and no PC-relative load of the
+symbol reads the fill, the candidate or its flow, which would be the literal pool armcc
+and hand-written assembly leave out of the size (`kuna_sizedend.rs (reads_as_pool)`); the
+candidate is no AArch64 `b` over a whole number of 4 KiB, with which GNU ld opens the
+stubs of its Cortex-A53 843419 fix; no code but the candidate's own enters it by a
+conditional branch, or by a jump made while the frame of the function that jumps is
+up (`kuna_sizedend.rs (entered)`); and on x86 the first instruction of the candidate
+to name a register its caller owns saves it (`kuna_sizedend.rs (inherits_registers)`).
+The last two keep out another function's out-of-line block, which a compiler or an
+assembler places after an unrelated function: a branch of its owner leads to glibc's
+MIPS syscall error jump and to a `.cold` piece, and only the unwind tables lead to an
+exception cleanup, which opens on its owner's registers. A jump after the frame is
+gone is a tail call and says nothing against the candidate, but on x86 only when the
+candidate lies on a 16-byte boundary: compilers align functions to one and pack the
+`.cold` pieces. A MIPS jump gives its frame back in the delay slot, so there the
+callee's address just loaded into `t9` marks the tail call. The functions a later
+stage finds are not decoded yet, so on x86 a relative `JMP` or `Jcc` in bytes the walk
+did not decode refuses its target too, whose jumper's frame is unknown
+(`kuna_sizedend.rs (undecoded_x86_branches)`). Like `tailcallentry` it reads the
+completed walk, emits entries only, and never rebuilds the Listing, so no entry can be
+lost; the `falseentry` consumer treats them as attested, as it does `ptrentry`'s, and
+`funcboundflow` then stops the neighbour's flow at the new entry.
+It needs the reference model and the disassembly text and yields nothing without them.
+Over 868 ELF fixtures stripped to `.dynsym` it adds three entries, two of them
+`.symtab` function starts and the third the code after `leaves` in
+`gotslot_ppc_rules.so`, which its source describes as having no symbol and no caller;
+over 876 of the images unstripped it adds that one and the two static functions whose
+symbols `bejoin_unreach_hidden_arm32_be_O2` discards; no entry is lost in either. Over
+15 stripped Android libraries it adds four entries, every one a function IDA lists,
+and `kuna functions` time moves by under 3%.
 
 **Literal-pool inference** (`poolentry`, on by default, ARM-only; kuna;
 `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_poolentry.rs`) is aimed at

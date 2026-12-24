@@ -1521,6 +1521,9 @@ impl Action for ActionActiveParam {
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
                 crate::p4_calls::kuna_copiedconst::mark(&mut fc);
+                // (kuna `machomain`) `main`'s own arguments in registers this
+                // callee does not take.
+                crate::p4_calls::kuna_mainargs::shed(&mut fc, data);
                 let written = crate::kuna_armfloatargs::written_inputs(&fc, data);
                 // resolveModel(activeinput) + deriveInputMap(activeinput): resolve
                 // the model and fill in the trial → parameter map.
