@@ -3410,8 +3410,7 @@ so the front end rewrites the spellings real headers use that it has no
 reading for: compiler decorations are removed, except the ones that set a
 record's layout (below), an enumerator value or array
 bound that is an integer constant expression over literals and earlier
-enumerators is replaced by its value, an unsized array parameter is spelled as
-a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
+enumerators is replaced by its value, and `__builtin_va_list` is spelled `void *`, the storage every
 supported ABI passes it in. The value is the one C gives the expression: each
 literal takes its C type from its digits and suffix, operands meet under the
 usual arithmetic conversions, unsigned arithmetic wraps at its width, and a
@@ -3480,7 +3479,14 @@ sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
 `void` element type, or stands alone outside a struct is refused. GNU's
 zero-length array (`T data[0]`) is read as a flexible array member, which is
 how GCC and Clang lay it out as a struct's last member; elsewhere it is refused
-with the flexible array's reasons.
+with the flexible array's reasons. A parameter is the exception
+(`decompiler/crates/kuna-console/src/grammar.rs (CParse::array_parameter)`): one
+declared as an array of unknown size, named or not (`char *const argv[]`,
+`int m[][4]`, `char *[]`), is a pointer to its element type qualified by the
+qualifiers inside its brackets, as C11 6.7.6.3p7 adjusts it, so a declaration
+`prototype` or a header states with it is not refused. An array of `void` or of
+functions, or one whose inner dimension is unsized, is still refused, and a
+sized array parameter keeps its array type as upstream's grammar reads it.
 
 The grammar reads MSVC's `__declspec(align(N))` where it reads `aligned(N)`; one
 just before `struct` or `union` sets the record that keyword introduces, as
