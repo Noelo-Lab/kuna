@@ -140,6 +140,10 @@ keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
 
+`kuna-exitjoin-three.xml` checks a loop three conditional returns leave, on an
+ARM object: all three bare epilogues join into one and the exit that stored
+`state + 7` before returning keeps its store.
+
 `kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
 x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
 its guard and both latch tests reach one epilogue, which prints as
