@@ -1,0 +1,118 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna testcase: an indexed stack base that starts a pointer walk a counter
+    ends gets room for everything the walk may touch (option countedwalk,
+    default off).
+
+    Stage:      P6 stack-frame-layout
+                (`kuna-decomp/src/p6_variables/kuna_countedwalk.rs`).
+
+    countedwalk_aarch64.so (source and recipe in countedwalk.c beside it) is
+    ChaCha20 with its 64-byte keystream block at sp + 0x40 (stack - 0xa0).
+    chacha20_xor stores the block's sixteen words and XORs min(len, 64) bytes
+    of it into the output: a 32-byte vector path reads the block's two halves,
+    and an 8-byte loop and a byte loop walk it with post-indexed loads from
+    sp + 0x40 plus a masked start, each ended by a counter stepped to zero.
+    The walks' ends are sp + 0x40 + (n & 0x78) and sp + 0x40 + n, with
+    n = max(min(len, 64), 1), so neither passes the block.
+
+    Off (the default), the block is upstream's four 8-byte elements, `int4 [8]`, and its
+    other half is eight `int4` scalars (#1, #2), past which the printed byte
+    loop reads. On, and with arrayextent off too, it is one `int4 [16]`
+    (#3) whose second half the stores write as elements (#4, #5).
+
+    mcount_x86_64's _dl_runtime_profile_avx (glibc's ld.so trampoline)
+    copies `framesize` bytes of stack arguments to below its register block
+    at stack - 0x3a0 with a loop counted down from `framesize >> 3`: the walk
+    starts below the block and nothing bounds its count, so the block keeps
+    upstream's four elements with the option on (#6).
+
+    walk_u8 and walk_m7 (clang 14, -O2 -fno-vectorize) walk `volatile int a[8]`,
+    the first member of a record whose other three ints the function reads
+    itself, from a[o] for n - o steps:
+
+        int walk_u8(const int *in, unsigned char n, unsigned char o) {
+          struct { volatile int a[8]; volatile int p, q, r; } s;
+          /* s.a[i] = in[i] ^ 5 for i in 0..7; s.p, s.q, s.r = in[29..31]; */
+          int t = 0;
+          if (o < n) { volatile int *x = s.a + o; unsigned long c = n - o;
+                       do t = t * 3 + *x++; while (c -= 1); }
+          s.q++; return t * s.p + s.q * s.r; }
+
+    walk_m7 takes both counts as `unsigned long` and masks them with 7. A count
+    held in a byte says 255 elements, which would take p, q and r into the
+    array, and `n & 7` says seven, one short of it: neither is a bound the
+    function tests for, so both arrays keep the eight elements they have with
+    the option off (#7).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+080040b9a90080520801094ae80f1db8080440b90801094ae80700b9080840b9
+0801094ae80b00b9080c40b90801094ae80f00b9081040b90801094ae81300b9
+081440b90801094ae81700b9081840b90801094ae81b00b9081c40b90801094a
+291c00123f01226be81f00b9087440b9e82300b9087840b9e82700b9087c40b9
+e82b00b9e8031f2a490100544a1c4092e90300912909228b4a0121cb2b4540b8
+0805080b4a0500b16801080b83ffff54e92740b929050011e92700b9e92340b9
+ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="walk_u8"/>
+<bytechunk space="ram" offset="0x102000" readonly="true">
+080040b9a90080520801094ae80f1db8080440b92a0840924b0840925f010beb
+0801094ae80700b9080840b90801094ae80b00b9080c40b90801094ae80f00b9
+081040b90801094ae81300b9081440b90801094ae81700b9081840b90801094a
+e81b00b9081c40b90801094ae81f00b9087440b9e82300b9087840b9e82700b9
+087c40b9e82b00b9e8031f2a29010054e90300916a010acb29090b8b2b4540b8
+0805080b4a0500b16801080b83ffff54e92740b929050011e92700b9e92340b9
+ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x102000" name="walk_m7"/>
+</binaryimage>
+<script>
+  <com>option countedwalk on</com>
+  <com>load function walk_u8</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function walk_m7</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
+  <com>read symbols</com>
+  <com>load function chacha20_xor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
+  <com>option countedwalk on</com>
+  <com>read symbols</com>
+  <com>load function chacha20_xor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
+  <com>option countedwalk on</com>
+  <com>option arrayextent off</com>
+  <com>read symbols</com>
+  <com>load function chacha20_xor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/mcount_x86_64</com>
+  <com>option countedwalk on</com>
+  <com>read symbols</com>
+  <com>load function _dl_runtime_profile_avx</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="COUNTEDWALK #1: off: the block is upstream's eight ints" min="1" max="1">^  int4 v[0-9]+ \[8\]; // stack - 0xa0$</stringmatch>
+<stringmatch name="COUNTEDWALK #2: off: its other half is eight `int4` scalars" min="8" max="8">^  int4 v[0-9]+; // stack - 0x(80|7c|78|74|70|6c|68|64)$</stringmatch>
+<stringmatch name="COUNTEDWALK #3: on, and with arrayextent off too, the block is one array of sixteen ints" min="2" max="2">^  int4 v[0-9]+ \[16\]; // stack - 0xa0$</stringmatch>
+<stringmatch name="COUNTEDWALK #4: the first store past upstream's four elements writes element 8" min="2" max="2">^    v[0-9]+\[8\] = </stringmatch>
+<stringmatch name="COUNTEDWALK #5: the last store writes element 15" min="2" max="2">^    v[0-9]+\[0xf\] = </stringmatch>
+<stringmatch name="COUNTEDWALK #6: a walk that starts below the block with no bound on its count leaves it alone" min="1" max="1">^  unsigned long v[0-9]+ \[4\]; // stack - 0x3a0$</stringmatch>
+<stringmatch name="COUNTEDWALK #7: a count bounded by its width or a mask alone sizes nothing" min="2" max="2">^  uint4 v[0-9]+ \[8\]; // stack - 0x30$</stringmatch>
+</decompilertest>

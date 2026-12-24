@@ -105,17 +105,20 @@ pub struct Ledger {
 /// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
 /// the image's relocations bind to `dest` (`kuna_pltlocal`): the loader has
 /// filled the stub's slot with `dest`, and following that table would print
-/// `dest`'s body at the stub's address. That match is evidence of the
+/// `dest`'s body at the stub's address. An ARM stub's Thumb entry is bound as
+/// its stub is, and reaches the definition through that stub. That match is evidence of the
 /// destination only; what the call passes and returns is checked by [`record`]
 /// and [`note_unproven`]. Elsewhere the tail call loses nothing, which depends
 /// on what this run recorded. A callee that returns a value hands it back only
 /// where every return of the caller is a tail call: passthrough takes no tail
 /// call's result beside a return of the caller's own.
 pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
-    if bound_target(arch, data) == Some(dest.get_offset()) {
+    let bound = bound_target(arch, data);
+    let through = |stub| crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, stub);
+    if bound.is_some_and(|b| b == dest.get_offset() || Some(b) == through(dest.get_offset())) {
         let ledger = &arch.kuna_gottailcall;
-        if let (true, Some(k), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
-            ledger.bound.borrow_mut().insert((own, k));
+        if let (true, Some((space, _)), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
+            ledger.bound.borrow_mut().insert((own, (space, bound.unwrap_or_default())));
         }
         return true;
     }
@@ -171,6 +174,11 @@ fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
 pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     let Some(dest) = bound_target(arch, data) else { return };
     let entry = data.get_address().clone();
+    // The Thumb entry of an import's stub is bound to the stub. An import
+    // that declares nothing has no statement to wait for: its call is proven
+    // where it forwards every input the entry itself takes.
+    let import = entry.get_space().is_some_and(|s| arch.loader_call_imports.contains(&Address::new(Rc::clone(s), dest)));
+    let own_inputs = data.get_func_proto().num_params();
     arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.ends_with(UNPROVEN));
     let own_returns =
         data.get_func_proto().get_output_type().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
@@ -196,7 +204,8 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
                     let returns = key(callee)
                         .and_then(|k| crate::kuna_voidret::returns(arch, k))
                         .is_some_and(|r| r != crate::kuna_voidret::Returns::Void);
-                    arch.pass_through
+                    (import && op.num_input() - 1 >= own_inputs)
+                        || arch.pass_through
                         && data.kuna_protoorder_types(callee).is_some_and(|s| {
                             op.num_input() - 1 >= s.inputs.len() as int4
                                 && ((s.output.is_none() && !returns) || own_returns)
@@ -209,6 +218,12 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     for site in sites {
         data.warning(UNPROVEN, &site);
     }
+}
+
+/// Did [`note_unproven`] warn at a tail call of the function `data`, so that what
+/// the stub hands its export is unknown?
+pub fn left_unproven(arch: &Architecture, data: &Funcdata) -> bool {
+    arch.commentdb.comments().iter().any(|c| &c.func_addr == data.get_address() && c.text.contains(UNPROVEN))
 }
 
 /// Has the flow so far reached a return that is no tail call: a RETURN with

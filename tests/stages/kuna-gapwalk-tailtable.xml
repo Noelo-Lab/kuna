@@ -1,0 +1,33 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna analysis (gap walk): functions reached only through a range-checked
+    table of tail calls stay functions.
+
+    A stripped static x86-64 image without .eh_frame. dispatch (0x4006b0) checks
+    its index and jumps through a table of six functions (0x400610 to 0x4006a0),
+    which is also the shape of a switch. Only the gap walk (aif) finds the six.
+    dispatch has no frame a target could take down and none of the six goes back
+    into it, so nothing shows that they are case blocks.
+
+    Stage: P1 program prep (Listing walk, aif, calltable).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/calltailtable_x64
+    (calltailtable_x64.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/calltailtable_x64</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Gap walk tail table #1: the dispatcher is listed" min="1" max="1">0x4006b0 sub_4006b0</stringmatch>
+<stringmatch name="Gap walk tail table #2: all six functions of the table are listed" min="6" max="6">0x400(610|620|630|660|670|6a0) sub_</stringmatch>
+</decompilertest>

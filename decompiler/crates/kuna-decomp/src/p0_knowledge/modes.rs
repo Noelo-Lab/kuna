@@ -5,7 +5,7 @@
 //! `--option` (last-write-wins, so a user `--option` always overrides the
 //! mode). A mode is **not** a `[[settable]]` row -- it references existing
 //! option names and lives entirely in this table, so it never touches
-//! `phases.toml` / `SETTABLE_TABLE` / the catalog count+tier gates. File
+//! `phases.d/` / `SETTABLE_TABLE` / the catalog count+tier gates. File
 //! frontends resolve an omitted mode as the size-driven `auto` policy.
 //!
 //! Four modes ship:
@@ -607,6 +607,11 @@ mod tests {
               // corpus sweep; the preset must not turn it on yet.
               "regionfalseclause",
               "jnicalls",
+              // `countedwalk` takes the locals after an array into it when a
+              // count is clamped to more than the array holds but not to more
+              // than the function fills (see its catalog row), and over 222
+              // stripped libraries it changed nothing.
+              "countedwalk",
               // `retpop` states pops that are right, but over 604 i386 crackmes
               // PEs the right offsets dropped arguments the guessed ones print
               // at 449 call sites (a GCC SjLj function's stored stack pointer

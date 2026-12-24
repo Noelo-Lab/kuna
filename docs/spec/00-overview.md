@@ -932,6 +932,15 @@ Four front-ends drive one engine assembly:
   GUI has no `--mode` surface) and flips address-derived fallback naming to the
   Ghidra GUI convention `FUN_`/`DAT_`/`LAB_` (DIV-77) via
   `Architecture::kuna_name_style` — kuna's angr-style local naming stays on.
+  The preset holds `stackguard` off
+  (`decompiler/crates/kuna-ghidra/src/process.rs (apply_ghidra_mode_defaults)`):
+  the Listing beside the Decompiler window shows the canary check's
+  `__stack_chk_fail` call, so removing it reads as a lost call.
+  `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
+  `__security_check_cookie`, and the result of a call to an unnamed checker
+  would print as the function's return value. The preset holds `stackstruct`
+  off because Java looks a structure up by its database id: a local typed with
+  a synthesized one gets no type, and the window shows no C for the function.
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 
@@ -2729,6 +2738,26 @@ exact lookup as written, then in upper and lower case, so `rax` is x86's `RAX`. 
 number is still read in C notation (`%4000` is decimal), and its suffix is read
 from where the number ends.
 
+(kuna) **A key names a local by its storage and its first definition.**
+`name` and `type` take `%<register>@<definition>` or
+`stack<+|->0x<offset>@<definition>` in place of a printed name
+(`decompiler/crates/kuna-console/src/kuna_hightarget.rs`, `VariableKey`). The
+key is resolved against the high variables of the decompile the directives
+are applied to: each high not global with an instance at exactly the key's
+register (same space, offset and width) or with its first stack byte at the
+key's offset, a high that is part of a Symbol excluded unless it is the whole of
+a register's (a parameter), identified by the Symbol the naming pass linked it to,
+else by itself. Its definition is the lowest address of an operation writing one of
+its instances in the key's storage, a `MULTIEQUAL` and an `INDIRECT`
+excluded, or none: the register itself, or the stack bytes from the key's
+offset to the end of the widest instance that starts there (a Symbol with no
+instance there: to the end of the Symbol). A register name the language does not
+spell is matched against its register names without case, and must answer to one
+register. Exactly one match binds; none or
+several rejects the directive. A key after a directive
+that recorded a retype that is not a unit retype (`retypes_as_unit`), which
+can split or merge variables in the next decompile, is rejected.
+
 A data assertion with `[space,addr]` resolves the named processor space and
 scales the hexadecimal address by that space's word size before inserting the
 symbol. The mapping and any outer `volatile` qualifier apply only to that
@@ -2786,7 +2815,11 @@ same reason a declared boundary is: an assertion outranks discovery.
 **Function-scoped** directives (`param`, `return`, `comment`, `flow`,
 `callproto`) become
 decompile SEEDS (`assertions::function_seed`), because a prototype fact is
-consumed at flow time and cannot be applied afterwards. **Symbol-scoped** directives (`name`,
+consumed at flow time and cannot be applied afterwards. A `comment` seed is
+stored in the program's comment database, which keeps what it is given across
+decompiles, so it is stored once (`add_comment_no_duplicate`): a program that
+decompiles the function again seeds it again and still prints it once.
+**Symbol-scoped** directives (`name`,
 `type`) can only be applied to an already-decompiled function — the local they
 name does not exist until a decompile has produced it — so
 `decompiler/crates/kuna-console/src/project.rs (decompile_targets)` decompiles,
@@ -3401,8 +3434,7 @@ so the front end rewrites the spellings real headers use that it has no
 reading for: compiler decorations are removed, except the ones that set a
 record's layout (below), an enumerator value or array
 bound that is an integer constant expression over literals and earlier
-enumerators is replaced by its value, an unsized array parameter is spelled as
-a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
+enumerators is replaced by its value, and `__builtin_va_list` is spelled `void *`, the storage every
 supported ABI passes it in. The value is the one C gives the expression: each
 literal takes its C type from its digits and suffix, operands meet under the
 usual arithmetic conversions, unsigned arithmetic wraps at its width, and a
@@ -3471,7 +3503,14 @@ sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
 `void` element type, or stands alone outside a struct is refused. GNU's
 zero-length array (`T data[0]`) is read as a flexible array member, which is
 how GCC and Clang lay it out as a struct's last member; elsewhere it is refused
-with the flexible array's reasons.
+with the flexible array's reasons. A parameter is the exception
+(`decompiler/crates/kuna-console/src/grammar.rs (CParse::array_parameter)`): one
+declared as an array of unknown size, named or not (`char *const argv[]`,
+`int m[][4]`, `char *[]`), is a pointer to its element type qualified by the
+qualifiers inside its brackets, as C11 6.7.6.3p7 adjusts it, so a declaration
+`prototype` or a header states with it is not refused. An array of `void` or of
+functions, or one whose inner dimension is unsized, is still refused, and a
+sized array parameter keeps its array type as upstream's grammar reads it.
 
 The grammar reads MSVC's `__declspec(align(N))` where it reads `aligned(N)`; one
 just before `struct` or `union` sets the record that keyword introduces, as
@@ -4615,6 +4654,17 @@ The wave expands long reader lists once. Removals cannot add a reader, and
 each input replacement explicitly records the new reader. A different rewrite
 discards the wave and its record of expanded lists. Rule order stays unchanged.
 
+`RuleSelectCse` enumerates a shared value's readers and groups them by CSE
+hash with the upstream stable sort by hash; stability keeps equal-hash readers
+in descend-list order, so the adjacent equal-hash candidate pairs — and thus
+the elimination order — match the ported C++. The `heritagePass(addr)` test
+for each candidate output is memoized on the rule for the current heritage pass
+counter and cleared on rule reset, since the disjoint location map is read-only
+inside a rule wave; this removes repeated BTree range queries for the same
+stack/context address across the pool's restarts. The repeated full group scan
+across sibling offers is separately skipped via a per-varnode dirty generation,
+once a scan finds nothing to eliminate (see the SSA/simplification chapter).
+
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy
 `error_toomanyinstructions` and a 100000-instruction ceiling by default
@@ -4641,6 +4691,13 @@ a partial clone beside it. The root label is set where the variant is selected
 (ActionDatabase::set_current)`). This is a measuring instrument, not a decision
 point: it changes nothing the engine emits, and with the variable unset it costs
 one cached read per `apply`.
+
+**What the semantic check reads** (kuna). The developer tool
+`decompiler/crates/kuna-semcheck` runs a function's final IR against its machine code. The
+`semcheck-hooks` cargo feature, which only that tool turns on, compiles
+`decompiler/crates/kuna-decomp/src/infra/kuna_semcheck_hooks.rs`: a cap on how often
+one rule may apply, a record of the stores `varargsave` folds, and the stack alignment
+assumed at entry. Without the feature none of it exists in a build.
 
 ## 0.7 Feedback edges
 
@@ -4679,6 +4736,34 @@ its one question and be discarded, never mutate P0.
 engine-owned restart log
 (`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_restartlog.rs (RestartLog)`),
 because a function that silently decompiles twice is otherwise invisible.
+
+(kuna) A drive that replaces another inside one decompile starts from the
+structures the replaced one found: a re-flow after a restart
+(`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_pipeline)`),
+the drive again after the float scan, the format-string overrides or a
+contradicted call return, a `lazyfuncs` round, and the caller-reads redo
+(`decompiler/crates/kuna-console/src/decompile_step.rs`). The replaced drive's
+structures are destroyed first
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/shard.rs (discard_since)`),
+since they would otherwise answer the next drive's lookups: a function
+restarted for a lowered switch typed its parameter with the structure the
+restarted pass minted after the one the discarded pass left (`struct_1 *`),
+where the same function decompiled with no restart typed it `struct_0 *`
+(`tests/stages/kuna-restart-mints.xml`). A dropped caller-reads redo leaves
+none of its structures either, and a kept drive whose structures went before the
+redo is driven again in its place (one that asked for none stays as it is). A callee statement made during the
+replaced drive (a callee contract) may name one of its structures, so then
+nothing is destroyed. Nor is anything destroyed while a type that a callee statement
+or a recovered return (`kuna_returned_outputs`) holds is built on a structure
+minted since the replaced drive began: a statement that replaced another for
+the same callee leaves the number of statements as it was, and a recovered
+return is no statement, yet a later drive reads both.
+A `--jobs` worker's hook goes back with the factory: the replaced
+drive's lookups leave its record, a forcing hook takes back the answers it gave
+them, and a recording hook forgets the lookups that minted the destroyed names
+(`shard.rs (MintMark, discard_since)`), so the parent replays the function as
+one process decides it and numbers every later structure as the serial run
+does.
 
 ## 0.8 One flow follow per decompile
 

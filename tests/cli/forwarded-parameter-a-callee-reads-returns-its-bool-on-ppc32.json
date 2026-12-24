@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "chk_one"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "binary_sha256": "e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599",
+    "binary_size": 6700,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "selector": "chk_one",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^bool chk_one\\(void \\*a0,int a1\\)",
+      "return chk\\(a0,1,a1\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "^char chk_one"
+    ]
+  },
+  "notes": "The PPC32 build of the same chk_one (`mr r5,r4; li r4,1; b chk`), big-endian with the result in the last byte of r3: the single-function run printed `char chk_one(void *a0,int a1)`."
+}

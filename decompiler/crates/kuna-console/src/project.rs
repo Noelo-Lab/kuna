@@ -168,6 +168,12 @@ impl FuncResult {
     pub fn unstructured_gotos(&self) -> usize {
         self.code.as_deref().map_or(0, kuna_decomp::kuna_langrust::count_unstructured_gotos)
     }
+
+    /// The decompile ran into bytes that do not decode: one of its `warnings`
+    /// has kind `bad-instruction`. The body still counts as decompiled.
+    pub fn hit_bad_instruction(&self) -> bool {
+        self.warnings.iter().any(|warning| warning.kind() == "bad-instruction")
+    }
 }
 
 /// Reconcile calls only after the buffered driver's accepted results are final.
@@ -1023,6 +1029,18 @@ pub fn decompile_pulled(
                     fd.set_display_name(&display);
                 }
                 let emitted_name = fd.get_display_name().to_string();
+                // A jump stub forwards whatever its caller passes, so a C render states
+                // one whose jump kuna could not follow, and that it recovered no
+                // parameters for, as taking any, the export's and `decompile-all`'s
+                // alike (`unknown_stub_params`, below). A stub whose jump kuna resolved
+                // keeps the prototype it proved (`stub_forwards_unknown`). A stub is
+                // one by its shape (`is_jump_stub`), or on any architecture a function
+                // the image links as a stub that does nothing but that jump
+                // (`is_forwarding_stub`).
+                let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
+                    && !fd.get_func_proto().is_input_locked()
+                    && (is_jump_stub(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address))
+                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd);
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
@@ -1094,7 +1112,9 @@ pub fn decompile_pulled(
                     // The prototype must be captured HERE (fd is dropped at the
                     // end of the iteration) and inside the same guard (the
                     // declarator walk shares the printer's fail-fast invariants).
-                    let proto = if want_proto {
+                    // A stub's is captured even where the caller wants none: it
+                    // names the definition line the stub rule rewrites.
+                    let proto = if want_proto || any_args_stub {
                         Some(print_c_prototype(prog.arch_mut(), &fd))
                     } else {
                         None
@@ -1129,13 +1149,16 @@ pub fn decompile_pulled(
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
                     }
-                    let (mut code, mut proto) = (Some(code), proto);
-                    if header_carries_types
-                        && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
-                        && !fd.get_func_proto().is_input_locked()
-                        && is_jump_stub(prog, byte_address)
-                    {
-                        kuna_decomp::kuna_unitcalls::unknown_stub_params(&mut proto, &mut code);
+                    let (mut code, mut proto, mut detail) = (Some(code), proto, detail);
+                    if any_args_stub {
+                        let before = code.clone().unwrap_or_default();
+                        let void = kuna_decomp::kuna_unitcalls::unknown_stub_params(&mut proto, &mut code);
+                        if let (Some(void), Some(detail), Some(after)) = (void, detail.as_mut(), code.as_deref()) {
+                            detail.follow_stub_params(&before, void, after);
+                        }
+                        if !want_proto {
+                            proto = None;
+                        }
                     }
                     sink(FuncResult {
                         name,
@@ -1402,37 +1425,110 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// Is the function at `vma` a jump stub: one indirect jump, such as an x86 PLT
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
-/// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
-/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
-/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
-/// not, and a direct `jmp` to a decompiled function keeps the parameters
-/// recovered for it.
+/// stub forwards whatever its caller passes, so a C render states one whose
+/// jump kuna could not follow, and that it recovered no parameters for, as
+/// taking any ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]): this is
+/// the shape alone. An ELF PLT header, the lazy-binding trampoline, is one too
+/// ([`is_x86_plt_header`]), and on an AArch64 image so is code shaped as a PLT
+/// entry or header ([`is_aarch64_plt_entry`]). On other architectures, and for
+/// other shapes (a Mach-O arm64 stub, `adrp; ldr x16; br x16`, or an ARM PLT
+/// stub, `add; add; ldr pc`), the render asks the decompile instead
+/// ([`kuna_decomp::kuna_unitcalls::only_forwards`]). A direct `jmp` to a
+/// decompiled function keeps the parameters recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
-        || (prog
-            .read_bytes(vma, 4)
-            .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
-            && prog.lone_jump_target(vma + 4) == Some(None))
+        || (starts_with_endbr(prog, vma) && prog.lone_jump_target(vma + 4) == Some(None))
+        || is_x86_plt_header(prog, vma)
         || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
 }
 
-/// An AArch64 PLT entry the loader named for an import, forwarding through its
-/// GOT slot. The loader says which entries are imports; the loader crate says
-/// whether the code is a stub that loads its own slot and branches through it
-/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
-/// Both are required: the shape alone proves no import, and an import's entry of
-/// another shape keeps the parameters recovered for it. AArch64 instructions are
-/// little-endian in either data order.
-fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+/// A stub on any architecture, whatever its code's shape: the decompile `fd`
+/// does nothing but a jump kuna could not follow
+/// ([`kuna_decomp::kuna_unitcalls::only_forwards`]), and the image links the
+/// function as a stub. It is an ELF PLT entry the loader named for an import
+/// (`ObjectLoadImage::is_elf_import_entry`: an ARM, RISC-V or PowerPC PLT or call
+/// stub), it lies in an import-stub section (ELF `.plt`, `.plt.got`, `.plt.sec`,
+/// `.iplt` or `.MIPS.stubs`; Mach-O `__stubs`, `__auth_stubs` or
+/// `__stub_helper`, as [`crate::classify`] names them), or its jump reads a slot
+/// of a section the dynamic linker fills (`.got`, `.got.plt`, PowerPC64's
+/// `.plt`, Mach-O `__got` and the symbol pointers), as a PLT header or
+/// PowerPC64's `__glink_PLTresolve` does. Each hands its caller's arguments on.
+/// A thunk through a pointer in the program's own data, or a function that only
+/// ends in such a jump, is not one. An entry the image binds to its own export
+/// (`kuna_pltlocal`) is left out, as on AArch64 ([`is_aarch64_plt_entry`]).
+fn is_forwarding_stub(prog: &ConsoleProgram, fd: &Funcdata, vma: u64) -> bool {
+    const SLOT_SECTIONS: &[&str] =
+        &[".got", ".got.plt", ".plt", "__got", "__auth_got", "__la_symbol_ptr", "__nl_symbol_ptr"];
+    if !kuna_decomp::kuna_unitcalls::only_forwards(fd)
+        || kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, vma).is_some()
+    {
+        return false;
+    }
+    let loader = prog.arch().translate().loader_rc();
     let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
-        let entry = Address::new(std::rc::Rc::clone(space), vma);
-        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
+        loader.borrow().is_elf_import_entry(&Address::new(std::rc::Rc::clone(space), vma))
     });
-    is_import_entry
-        && aarch64_plt_forwards(vma, |at| {
-            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        })
+    if is_import_entry {
+        return true;
+    }
+    let sections = loader.borrow().kuna_section_names();
+    let section_of = |at: u64| {
+        sections.iter().find(|(start, size, _)| at >= *start && at - *start < *size).map(|(_, _, name)| name.as_str())
+    };
+    let stub_section = section_of(vma).is_some_and(|name| {
+        crate::classify::ELF_STUB_SECTIONS.contains(&name) || crate::classify::MACHO_STUB_SECTIONS.contains(&name)
+    });
+    stub_section
+        || kuna_decomp::kuna_unitcalls::forwarded_slot(prog.arch(), fd)
+            .and_then(section_of)
+            .is_some_and(|name| SLOT_SECTIONS.contains(&name))
+}
+
+/// Does the code at `vma` start with `endbr64` or `endbr32`?
+fn starts_with_endbr(prog: &ConsoleProgram, vma: u64) -> bool {
+    prog.read_bytes(vma, 4)
+        .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
+}
+
+/// An x86 ELF PLT header, the lazy-binding trampoline at the start of `.plt`:
+/// `push [GOT+8]` (`ff 35`, or `ff b3` from `%ebx` in i386 position-independent
+/// code), perhaps after `endbr64` or `endbr32`, then one indirect jump through
+/// `GOT+16`. A lazily bound stub jumps to it with its caller's arguments still
+/// in registers, and the dynamic linker's resolver hands them on, so it takes
+/// whatever its caller passed.
+fn is_x86_plt_header(prog: &ConsoleProgram, vma: u64) -> bool {
+    if !prog.arch().archid.starts_with("x86:") {
+        return false;
+    }
+    let at = if starts_with_endbr(prog, vma) { vma + 4 } else { vma };
+    prog.read_bytes(at, 2).is_some_and(|b| matches!(b.as_slice(), [0xff, 0x35 | 0xb3]))
+        && prog.lone_jump_target(at + 6) == Some(None)
+}
+
+/// AArch64 code shaped as a PLT entry, which loads a GOT slot and branches
+/// through it as GNU ld and lld write it ([`aarch64_plt_forwards`], so the
+/// linker's instruction layout stays in the loader crate), or as a PLT header,
+/// the lazy-binding trampoline, which first pushes `x16` and `x30` (`stp x16,
+/// x30, [sp, #-16]!`, perhaps after `bti c`) and is entered with its caller's
+/// arguments still in registers. The shape is enough, as x86's one indirect jump
+/// is: an import's entry, a function of that shape that jumps through a pointer
+/// kuna cannot read (`plt_shaped_aarch64`), and the header all forward what
+/// their caller passed. An entry the image binds to its own export
+/// (`kuna_pltlocal`) is not taken by the shape: what it forwards is its
+/// export's, which gottailcall's bound tail call settles (`kuna_gottailcall`).
+/// AArch64 instructions are little-endian in either data order.
+fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    const BTI_C: u32 = 0xd503_245f;
+    const STP_X16_X30_PUSH: u32 = 0xa9bf_7bf0;
+    let word = |at: u64| prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut at = vma;
+    if word(at) == Some(BTI_C) && word(at + 4) == Some(STP_X16_X30_PUSH) {
+        at += 4;
+    }
+    if word(at) == Some(STP_X16_X30_PUSH) {
+        at += 4;
+    }
+    aarch64_plt_forwards(at, word) && kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, vma).is_none()
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
@@ -1789,8 +1885,9 @@ pub fn build_header_with_names(
         .map(name_of)
         .collect();
     let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    // (kuna `wintypes constants`) The SDK names the bodies print for constants,
-    // which the functions' declarations carry as `#define NAME VALUE`.
+    // (kuna `wintypes constants`, `kernlog`) The SDK names the bodies print for
+    // constants and a kernel module's log-level macros, which the functions'
+    // declarations carry as `#define NAME VALUE`.
     let mut constants: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for declaration in results.iter().flat_map(|r| &r.call_declarations) {
         if let Some((name, value)) = declaration.strip_prefix("#define ").and_then(|d| d.split_once(' ')) {
@@ -1875,7 +1972,11 @@ pub fn build_header_with_names(
         }
     }
     if !constants.is_empty() {
-        out.push_str("\n/* the Windows SDK's names for constants the code uses */\n");
+        out.push_str(if constants.keys().all(|name| kuna_decomp::kuna_kernlog::is_level_macro(name)) {
+            "\n/* the Linux kernel's log-level prefixes the code uses */\n"
+        } else {
+            "\n/* the Windows SDK's names for constants the code uses */\n"
+        });
     }
     for (name, values) in &constants {
         let value = values.iter().next().copied().unwrap_or_default();
@@ -2026,7 +2127,10 @@ impl GlobalLayout {
 /// * otherwise the one type the direct accesses agree on, where a named
 ///   object a function uses only in ways any integer of its width serves
 ///   takes the integer type the other functions' accesses agree on;
-/// * otherwise, with direct accesses at two types, nothing, and a comment says so;
+/// * otherwise, with direct accesses at two types, nothing, and a comment says so,
+///   unless the batch declared the global once first ([`crate::kuna_globaltypes`]),
+///   which leaves one direct type; a global it declared by its bytes keeps a
+///   comment naming the types its accesses read ([`crate::kuna_globaltypes::note`]);
 /// * a name only read and written directly whose bytes another global's
 ///   overlap gets nothing, and a comment: two declarations would make one
 ///   storage two objects, so a store through one would never reach the other;
@@ -2118,7 +2222,9 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
         }
         let others: Vec<String> =
             decls.iter().filter(|(g, _)| g.declaration != chosen).map(|(g, _)| quote(&g.declaration)).collect();
-        if others.is_empty() {
+        if let Some(note) = direct.iter().find_map(|g| crate::kuna_globaltypes::note(g)) {
+            let _ = writeln!(out, "extern {chosen}; /* {} */", quote(&note));
+        } else if others.is_empty() {
             let _ = writeln!(out, "extern {chosen};");
         } else {
             let _ = writeln!(out, "extern {chosen}; /* also used as: {} */", others.join(", "));
@@ -2504,6 +2610,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         result.globals = vec![object("counter", 0x5000), object("counter", 0x5000)];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int counter;\n");
@@ -2537,6 +2644,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer,
+            read_as: Vec::new(),
         };
         let mut agnostic = streamed("void bump(void)", "int");
         agnostic.globals = vec![named("unsigned long count", true, true)];
@@ -2566,6 +2674,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: ty != "float",
+            read_as: Vec::new(),
         };
         result.globals = vec![direct("unsigned int")];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int dat_5000;\n");
@@ -2593,6 +2702,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let at = |line, column, ty: &str| Name {
             text: "mode".into(),
@@ -2644,8 +2754,10 @@ mod tests {
         assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
     }
 
-    /// A global is left undeclared, and no text changes, when a function uses
-    /// it at two types or a recorded site no longer spells its name.
+    /// A global is left undeclared, and no text changes, when its functions use
+    /// it at two widths, a function has no record of its access, or a recorded
+    /// site no longer spells its name, has no type it may take, or was not
+    /// resolved to it.
     #[test]
     fn a_global_that_cannot_be_cast_everywhere_is_left_undeclared() {
         use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
@@ -2659,6 +2771,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |code: &str, types: &[&str], column| {
             let mut r = streamed("void f(void);", "long");
@@ -2702,18 +2815,17 @@ mod tests {
             r
         };
         for results in [
-            vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
             vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
             vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
-            // Equal widths C does not let alias, and a pointer with an integer.
-            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), function("z = mode;", &["unsigned int"], 4)],
-            vec![function("x = mode;", &["long"], 4), function("y = mode;", &["long long"], 4), function("z = mode;", &["long long"], 4)],
-            vec![function("x = mode;", &["char *"], 4), function("y = mode;", &["unsigned long"], 4), function("z = mode;", &["unsigned long"], 4)],
             // A function that already has the chosen type but no record of its access.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), unrecorded("z = mode;", "unsigned short")],
             // A site with no emitted type, and one emitted at a type the summary does not hold.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), untyped("z = mode;", "short")],
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), retyped("z = mode;", "short", "int")],
+            // The same two for a pair the bytes declare: a typed function's site
+            // with no type, and a site at a type no function's facts hold.
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), untyped("z = mode;", "unsigned int")],
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), retyped("z = mode;", "unsigned int", "int")],
             // A token spelled like the global that the render did not resolve to it.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), shadowed("z = mode;", "unsigned short")],
         ] {
@@ -2722,6 +2834,235 @@ mod tests {
             assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
             assert!(global_declarations(&after).contains("read at two types"));
         }
+    }
+
+    /// `name` declared at `ty`, a type spelled without a name: `float`,
+    /// `char *` or `int (*)(int)`.
+    fn declare(ty: &str, name: &str) -> String {
+        match ty.split_once("(*)") {
+            Some((head, tail)) => format!("{head}(*{name}){tail}"),
+            None if ty.ends_with('*') => format!("{ty}{name}"),
+            None => format!("{ty} {name}"),
+        }
+    }
+
+    /// What the two-type pass may change in each result: its text and globals.
+    fn texts_and_globals(results: &[FuncResult]) -> Vec<(Option<String>, Vec<super::GlobalInfo>)> {
+        results.iter().map(|r| (r.code.clone(), r.globals.clone())).collect()
+    }
+
+    /// A result of `code` whose `globals` hold `name` at each of `facts`
+    /// (`(type, unknown)`), the global being `size` bytes at `0x5000`, and
+    /// whose record holds a token of it at each `(line, column, type)`.
+    fn global_user(
+        name: &str,
+        size: i64,
+        code: &str,
+        facts: &[(&str, bool)],
+        tokens: &[(usize, usize, Option<&str>)],
+    ) -> FuncResult {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let mut r = streamed("void f(void);", "long");
+        r.code = Some(code.into());
+        r.globals = facts
+            .iter()
+            .map(|&(ty, unknown)| super::GlobalInfo {
+                address: 0x5000,
+                name: name.into(),
+                declaration: declare(ty, name),
+                size,
+                unknown,
+                direct: true,
+                aggregate: false,
+                elem: false,
+                integer: !ty.contains('*') && !ty.contains('(') && !ty.contains("float") && !ty.contains("double"),
+                read_as: Vec::new(),
+            })
+            .collect();
+        let names = tokens
+            .iter()
+            .map(|&(line, column, ty)| Name {
+                text: name.into(),
+                position: Position { line, column },
+                storage: Some(0x5000),
+                declaration: ty.map(|ty| declare(ty, name)),
+            })
+            .collect();
+        r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+        r
+    }
+
+    /// libtiff's `Fltsize` kind: `level` is a `float` to `doubled` and the
+    /// `unsigned int` of its bits to `bits` and `set_bits`, a pair C does not
+    /// let alias. It is declared by its four bytes; every access reads or
+    /// writes them at the type it printed, `set_bits` storing through its cast,
+    /// and the header's comment says which types and that rebuilding needs
+    /// `-fno-strict-aliasing`.
+    #[test]
+    fn a_global_read_as_a_float_and_as_its_bits_is_declared_by_its_bytes() {
+        let float = Some("float");
+        let bits = Some("unsigned int");
+        let mut results = vec![
+            global_user("level", 4, "float doubled(void)\n{\n  return level + level;\n}", &[("float", false)], &[(3, 9, float), (3, 17, float)]),
+            global_user("level", 4, "unsigned long bits(void)\n{\n  return (unsigned long)level / 3;\n}", &[("unsigned int", false)], &[(3, 24, bits)]),
+            global_user("level", 4, "void set_bits(unsigned int a0)\n{\n  level = a0;\n}", &[("unsigned int", false)], &[(3, 2, bits)]),
+        ];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        let code: Vec<&str> = results.iter().map(|r| r.code.as_deref().unwrap_or_default()).collect();
+        assert_eq!(
+            code,
+            [
+                "float doubled(void)\n{\n  return (*(float *)&level) + (*(float *)&level);\n}",
+                "unsigned long bits(void)\n{\n  return (unsigned long)(*(unsigned int *)&level) / 3;\n}",
+                "void set_bits(unsigned int a0)\n{\n  (*(unsigned int *)&level) = a0;\n}",
+            ]
+        );
+        for result in &results {
+            let [global] = result.globals.as_slice() else { panic!("{:?}", result.globals) };
+            assert_eq!(global.declaration, "undefined4 level");
+            assert_eq!(global.read_as, ["float level", "unsigned int level"]);
+        }
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined4 level; /* level is read at two types (float, unsigned int): declared by its 4 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+        let once = texts_and_globals(&results);
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(texts_and_globals(&results), once, "a second pass changes nothing");
+    }
+
+    /// `handler` is a function pointer to `fire`, which calls through it, and
+    /// an integer to `set_handler`, which stores one, `armed`, which compares
+    /// it with zero, and `tag`, which shifts it. It is declared by its eight
+    /// bytes: the call goes through the slot read as the pointer, the store
+    /// writes the slot as the integer, and `armed`'s compare, which any integer
+    /// of the width serves, keeps its text.
+    #[test]
+    fn a_function_pointer_slot_read_as_an_integer_is_declared_by_its_bytes() {
+        let pointer = Some("int (*)(int)");
+        let integer = Some("unsigned long");
+        let mut results = vec![
+            global_user(
+                "handler",
+                8,
+                "int fire(int a0)\n{\n  int v1; // eax\n  \n  v1 = (*handler)(a0 + 1);\n  return v1 * 3;\n}",
+                &[("int (*)(int)", false)],
+                &[(5, 9, pointer)],
+            ),
+            global_user("handler", 8, "void set_handler(unsigned long a0)\n{\n  handler = a0;\n}", &[("unsigned long", false)], &[(3, 2, integer)]),
+            global_user("handler", 8, "bool armed(void)\n{\n  return handler != 0;\n}", &[("unsigned long", true)], &[(3, 9, None)]),
+            global_user("handler", 8, "unsigned long tag(void)\n{\n  return handler >> 4;\n}", &[("unsigned long", false)], &[(3, 9, integer)]),
+        ];
+        let armed = results[2].code.clone();
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int fire(int a0)\n{\n  int v1; // eax\n  \n  v1 = (*(*(int (*(*))(int))&handler))(a0 + 1);\n  return v1 * 3;\n}")
+        );
+        assert_eq!(results[1].code.as_deref(), Some("void set_handler(unsigned long a0)\n{\n  (*(unsigned long *)&handler) = a0;\n}"));
+        assert_eq!(results[2].code, armed);
+        assert_eq!(results[3].code.as_deref(), Some("unsigned long tag(void)\n{\n  return (*(unsigned long *)&handler) >> 4;\n}"));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined8 handler; /* handler is read at two types (int (*)(int), unsigned long): declared by its 8 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+    }
+
+    /// One function that writes `level` as an `unsigned int` and reads it as a
+    /// `float` is cast at each access, as two functions would be: each cast is
+    /// the type its own token was recorded at. A function that reads `mode` as
+    /// `short` and as `unsigned short` gets its two bytes, and no flag, since
+    /// either type may access them.
+    #[test]
+    fn a_function_that_reads_a_global_at_two_types_is_cast_at_each() {
+        let mut results = vec![global_user(
+            "level",
+            4,
+            "float store_then_double(unsigned int a0)\n{\n  level = a0;\n  sink();\n  return level + level;\n}",
+            &[("unsigned int", false), ("float", false)],
+            &[(3, 2, Some("unsigned int")), (5, 9, Some("float")), (5, 17, Some("float"))],
+        )];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("float store_then_double(unsigned int a0)\n{\n  (*(unsigned int *)&level) = a0;\n  sink();\n  return (*(float *)&level) + (*(float *)&level);\n}")
+        );
+        assert!(global_declarations(&results).starts_with("extern undefined4 level; /* level is read at two types (float, unsigned int)"));
+        let mut results = vec![global_user(
+            "mode",
+            2,
+            "int quarter(void)\n{\n  return mode / 4 + (mode >> 2);\n}",
+            &[("short", false), ("unsigned short", false)],
+            &[(3, 9, Some("short")), (3, 21, Some("unsigned short"))],
+        )];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int quarter(void)\n{\n  return (*(short *)&mode) / 4 + ((*(unsigned short *)&mode) >> 2);\n}")
+        );
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined2 mode; /* mode is read at two types (short, unsigned short): declared by its 2 bytes, \
+             each access cast to the type it reads */\n"
+        );
+    }
+
+    /// Two types of one width that C does not let alias take the bytes, and
+    /// the comment asks for `-fno-strict-aliasing`. (A pair it lets alias
+    /// takes the bytes only when one function reads both, above, and then
+    /// needs no flag.)
+    #[test]
+    fn the_bytes_take_every_pair_the_vote_cannot_and_name_the_flag_per_global() {
+        for (types, declaration, flag) in [
+            (["float", "unsigned int", "unsigned int"], "undefined4 mode", true),
+            (["int", "unsigned int", "float"], "undefined4 mode", true),
+            (["long", "long long", "long long"], "undefined8 mode", true),
+            (["char *", "unsigned long", "unsigned long"], "undefined8 mode", true),
+            (["double", "unsigned long", "long"], "undefined8 mode", true),
+        ] {
+            let size = if declaration.starts_with("undefined8") { 8 } else { 4 };
+            let mut results: Vec<FuncResult> = types
+                .iter()
+                .map(|&ty| global_user("mode", size, "x = mode;", &[(ty, false)], &[(1, 4, Some(ty))]))
+                .collect();
+            crate::kuna_globaltypes::reconcile(&mut results);
+            let header = global_declarations(&results);
+            assert!(header.starts_with(&format!("extern {declaration}; /* mode is read at ")), "{types:?}: {header}");
+            assert_eq!(header.contains("-fno-strict-aliasing"), flag, "{types:?}: {header}");
+            for (result, ty) in results.iter().zip(types) {
+                let pointer = if ty.ends_with('*') { format!("{ty}*") } else { format!("{ty} *") };
+                assert_eq!(result.code.as_deref(), Some(format!("x = (*({pointer})&mode);").as_str()), "{types:?}");
+            }
+        }
+    }
+
+    /// A global of a width no integer has is declared as an array of its bytes,
+    /// `undefined1 big[16]`, which only a cast access can read; so a function
+    /// whose read any integer would serve, and which has no type of its own to
+    /// cast to, leaves it undeclared.
+    #[test]
+    fn a_global_of_another_width_is_declared_as_an_array_of_its_bytes() {
+        let wide = |code: &str, ty: &str| global_user("big", 16, code, &[(ty, false)], &[(1, 4, Some(ty))]);
+        let mut results = vec![wide("x = big;", "long double"), wide("y = big;", "unsigned __int128")];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(results[0].code.as_deref(), Some("x = (*(long double *)&big);"));
+        assert_eq!(results[1].code.as_deref(), Some("y = (*(unsigned __int128 *)&big);"));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined1 big[16]; /* big is read at two types (long double, unsigned __int128): declared by its 16 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+        let mut results = vec![
+            wide("x = big;", "long double"),
+            wide("y = big;", "unsigned __int128"),
+            global_user("big", 16, "z = big;", &[("unsigned __int128", true)], &[(1, 4, None)]),
+        ];
+        let before = texts_and_globals(&results);
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(texts_and_globals(&results), before);
+        assert!(global_declarations(&results).contains("big is read at two types, so it is not declared"));
     }
 
     /// `dat_5000` read as `long` and `unsigned long` would be cast, but a direct
@@ -2740,6 +3081,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |ty: &str, extra: Option<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -2786,6 +3128,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |pair: &str, with: Vec<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -2865,6 +3208,7 @@ mod tests {
                 aggregate: false,
                 elem: false,
                 integer: true,
+                read_as: Vec::new(),
             }];
             let names = vec![Name {
                 text: "mode".into(),
@@ -2898,6 +3242,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![global(0x5000, "unsigned int", 4, true), global(0x5004, "unsigned int", 4, true)];
@@ -2920,6 +3265,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -2935,6 +3281,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -2956,6 +3303,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("char *sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3025,6 +3373,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3072,6 +3421,7 @@ mod tests {
         result.globals = vec![super::GlobalInfo {
             address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         }];
         result.code = Some("void sample(undefined10 a0) { undefined8 v1; undefined12 v2; xundefined7 v3; }".into());
         let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
@@ -3148,6 +3498,7 @@ mod tests {
         let global = |address| super::GlobalInfo {
             address, name: "undefined9".into(), declaration: "int undefined9".into(), size: 4,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+            read_as: Vec::new(),
         };
         result.globals = vec![global(0x5000), global(0x6000)];
         let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
@@ -3163,6 +3514,7 @@ mod tests {
         let global = |address, name: &str, declaration: &str, size| super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+            read_as: Vec::new(),
         };
         let mut user = streamed("void use(void);", "int");
         user.code = Some("void use(void) { consume(undefined9); if (undefined9 != 0) {} }".into());
@@ -3189,6 +3541,7 @@ mod tests {
         let global = |address, name: &str, declaration: &str| super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void);", "int");
         result.globals = vec![
@@ -3206,6 +3559,7 @@ mod tests {
         super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size: 4,
             unknown: false, direct, aggregate: false, elem: false, integer: direct,
+            read_as: Vec::new(),
         }
     }
 
@@ -3352,6 +3706,7 @@ mod tests {
         first.globals.push(super::GlobalInfo {
             address: 0x5000, name: "linked".into(), declaration: "int linked".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         assert_eq!(conflicts("", &[first]), 1);
     }
@@ -3483,6 +3838,7 @@ mod tests {
         result.globals.push(super::GlobalInfo {
             address: 0x5000, name: "environ".into(), declaration: "char **environ".into(),
             size: 8, unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         let header = super::build_header("fresh", "", "", &[result]).unwrap();
         let block = "\n/* the imports the code calls with no known prototype */\n\
@@ -3534,6 +3890,7 @@ mod tests {
         data_collision.globals.push(super::GlobalInfo {
             address: 0x5000, name: "producer".into(), declaration: "int producer".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         assert!(super::build_header("fresh", "", "", &[data_collision]).is_err());
         for change in 0..3 {
@@ -3906,6 +4263,7 @@ mod tests {
                         aggregate: true,
                         elem: false,
                         integer: false,
+                        read_as: Vec::new(),
                     });
                 }
                 results.push(r);

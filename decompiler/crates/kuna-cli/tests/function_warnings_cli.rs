@@ -280,3 +280,37 @@ fn a_line_width_leaves_json_records_on_their_lines() {
     let words = |text: &str| text.split_whitespace().collect::<String>();
     assert_eq!(words(&broken), words(&unbroken));
 }
+
+/// `callerargs_thumb` is Thumb code. Decoded as ARM, each of its six functions
+/// runs into bad instructions and still decompiles: the run says how many, and
+/// a clean run prints and carries nothing new.
+#[test]
+fn a_whole_program_run_counts_the_functions_that_hit_bad_instructions() {
+    let image = common::fixture("callerargs_thumb");
+    let arm = ["--isa", "arm"];
+    let clean = document(&["decompile-all", &image, "--json"]);
+    assert_eq!(clean.get("bad_instruction_functions"), None, "{clean}");
+    let doc = document(&[&["decompile-all", &image, "--json"][..], &arm].concat());
+    let functions = doc["functions"].as_array().unwrap();
+    let hit = functions
+        .iter()
+        .filter(|f| f["warnings"].as_array().unwrap().iter().any(|w| w["kind"] == "bad-instruction"))
+        .count();
+    assert_eq!((functions.len(), hit, &doc["error"]), (6, 6, &Value::Null), "{doc}");
+    assert_eq!(doc["bad_instruction_functions"], 6, "{doc}");
+    let workers = document(&[&["decompile-all", &image, "--json", "--jobs", "2"][..], &arm].concat());
+    assert_eq!(workers["bad_instruction_functions"], 6, "{workers}");
+    let one = document(&[&["decompile", &image, "scale", "--json"][..], &arm].concat());
+    assert_eq!(one["bad_instruction_functions"], 1, "{one}");
+
+    for stream in [&[][..], &["--stream"][..]] {
+        for (isa, clause) in [(&[][..], "; code: "), (&arm[..], "; 6 ran into bad instructions; code: ")] {
+            let out = common::scratch_file("bad-instruction-project", "kuna");
+            let args = [&["decompile-project", &image, "-o", out.to_str().unwrap()][..], stream, isa].concat();
+            let (stdout, stderr, code) = common::run_kuna(&args);
+            assert_eq!(code, 0, "{args:?}: {stderr}");
+            assert!(stdout.contains(&format!("functions: 6 ok, 0 failed{clause}")), "{args:?}: {stdout}");
+            std::fs::remove_dir_all(&out).unwrap();
+        }
+    }
+}

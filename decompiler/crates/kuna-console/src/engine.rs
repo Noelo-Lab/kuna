@@ -78,6 +78,7 @@ use kuna_sleigh::translate::register_translate_ids;
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
+pub use kuna_sleigh::kuna_operandpieces::{OperandPiece, PieceKind, StructuredAssembly};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -666,6 +667,19 @@ pub struct ConsoleProgram {
     /// width-stable `void *` signature, exactly as an imported one did. `false`
     /// on every path with no analysis tier.
     libctypes_refused: bool,
+    /// (kuna `libctypes`) The load-time pass admitted the LP64-portable set on
+    /// a non-x86-64 image (`AnalysisOutput::libctypes_lp64_portable`). A
+    /// declared name then resolves under [`LibcNaming::Lp64Portable`], not the
+    /// x86 table.
+    libctypes_lp64_portable: bool,
+    /// (kuna `libctypes`) The load-time pass resolved a non-x86-64 LP64 image
+    /// under explicit `opaque` (`AnalysisOutput::libctypes_lp64_opaque`):
+    /// restricted portable names as fieldless shells.
+    libctypes_lp64_opaque: bool,
+    /// (kuna `libctypes`) The load-time pass resolved an AArch64 bionic image
+    /// (`AnalysisOutput::libctypes_bionic_aarch64`): the portable set plus the
+    /// measured bionic overlay rows.
+    libctypes_bionic_aarch64: bool,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -1846,6 +1860,9 @@ impl ConsoleProgram {
                 if let Some(entry) = self.lone_elf_definition(&candidates) {
                     return Ok(entry);
                 }
+                if self.drop_thumb_stub_entries(&mut candidates) {
+                    return self.one_candidate(selector, candidates);
+                }
                 let want = kuna_decomp::kuna_symbolnamebound::bound_scope_path(want, "::");
                 if self.keep_direct_candidates(&mut candidates, &want) {
                     return self.one_candidate(selector, candidates);
@@ -1916,6 +1933,18 @@ impl ConsoleProgram {
             }
         }
         definition.cloned()
+    }
+
+    /// Drop each candidate that is the Thumb entry of an ARM PLT stub which is
+    /// a candidate too: one import, selected at its stub. Says whether any was
+    /// dropped.
+    fn drop_thumb_stub_entries(&self, candidates: &mut Vec<FunctionEntry>) -> bool {
+        let present: BTreeSet<u64> = candidates.iter().map(|entry| entry.addr.get_offset()).collect();
+        let before = candidates.len();
+        candidates.retain(|entry| {
+            self.elf_functions.stub_entries.get(&entry.addr.get_offset()).is_none_or(|stub| !present.contains(stub))
+        });
+        candidates.len() != before
     }
 
     /// (kuna, RE-need `string-owner-function-name`) The address an ENGINE-MINTED
@@ -2190,6 +2219,28 @@ impl ConsoleProgram {
         );
         let addr = Address::new(code_space, vma);
         self.arch().translate().print_assembly_into(&addr, mnem, body)
+    }
+
+    /// (kuna) Disassemble the instruction at code-space VMA `vma` with typed
+    /// operand pieces: registers, constants and addresses (dereferenced fixed
+    /// locations, flow targets and PC-relative values resolved to their
+    /// target), each with its byte span in the body. Length, mnemonic and body
+    /// match [`Self::disassemble_at`].
+    ///
+    /// Like [`Self::disassemble_at`], this decodes against the current context
+    /// database: ARM32 callers relying on ELF `$t`/symbol Thumb markers should
+    /// run [`Self::commit_pending_analysis`] first (or decode unannotated
+    /// Thumb addresses under [`Self::with_thumb_pointer`]).
+    pub fn disassemble_structured_at(&self, vma: u64) -> KunaResult<StructuredAssembly> {
+        let code_space = Rc::clone(
+            self.arch()
+                .manage()
+                .get_default_code_space()
+                .ok_or_else(|| KunaError::lowlevel("no default code space"))?,
+        );
+        self.arch()
+            .translate()
+            .print_assembly_structured(&Address::new(code_space, vma))
     }
 
     /// Lift exactly one instruction, before decompiler passes or SSA construction.
@@ -3176,19 +3227,27 @@ impl ConsoleProgram {
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
-        // The layout is the load-time pass's decision, not a fresh one: only an
-        // image whose own target gate passed may be handed the glibc field
-        // layouts (see `Self::libctypes_glibc`).
-        let layout = if self.libctypes_refused {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Off
+        // The ABI policy is the load-time pass's decision, not a fresh one:
+        // only an image the target gate accepted may be handed the glibc field
+        // layouts (see `Self::libctypes_glibc`), and a non-x86-64 LP64 image gets
+        // the LP64-portable set, fielded unless the run asked for `opaque`
+        // (`Self::libctypes_lp64_portable` / `_lp64_opaque`).
+        let naming = if self.libctypes_refused {
+            kuna_analysis::protos::LibcNaming::Off
+        } else if self.libctypes_bionic_aarch64 {
+            kuna_analysis::protos::LibcNaming::BionicAArch64
+        } else if self.libctypes_lp64_opaque {
+            kuna_analysis::protos::LibcNaming::Lp64Opaque
+        } else if self.libctypes_lp64_portable {
+            kuna_analysis::protos::LibcNaming::Lp64Portable
         } else if self.libctypes_glibc {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc
+            kuna_analysis::protos::LibcNaming::Glibc
         } else {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque
+            kuna_analysis::protos::LibcNaming::Opaque
         };
         let pieces = {
             let types = self.arch().types();
-            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, layout)
+            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming)
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
@@ -4196,6 +4255,8 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // functions, so it changes emitted C by construction). Listing consumer;
         // the live gate is the pre-invocation check in `run_listing_consumers`.
         "tailcallentry" => arch.analysis_tailcallentry,
+        // (kuna) The entry after a sized function symbol; default-on Listing consumer.
+        "sizedend" => arch.analysis_sizedend,
         "calltable" => arch.analysis_calltable,
         // (kuna) Stripped Mach-O stub naming from chained binds; default-on,
         // output-changing (names `sub_` stubs), so `off` really skips it.
@@ -5028,6 +5089,9 @@ fn empty_program(
         dwarf_locals: Vec::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
+        libctypes_lp64_portable: false,
+        libctypes_lp64_opaque: false,
+        libctypes_bionic_aarch64: false,
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -6636,6 +6700,9 @@ fn commit_analysis_output(
     //     `load file` of a foreign-arch image clears what the first established.
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
+    prog.libctypes_lp64_portable = out.libctypes_lp64_portable;
+    prog.libctypes_lp64_opaque = out.libctypes_lp64_opaque;
+    prog.libctypes_bionic_aarch64 = out.libctypes_bionic_aarch64;
     prog.arch_mut().image_sdk_types = out.sdk_types;
     prog.arch_mut().sdk_constants = out.sdk_types.then_some(kuna_analysis::protos::kuna_wintypes::constants_line as _);
     prog.arch_mut().sdk_prototype = out.sdk_types.then_some(kuna_analysis::protos::kuna_wintypes::API);
@@ -7194,6 +7261,17 @@ fn commit_analysis_output(
     let wide = if prog.arch().analysis_widestrings { out.wide_strings.as_slice() } else { &[] };
     let wide32 =
         if prog.arch().analysis_widestrings32 { out.wide_strings32.as_slice() } else { &[] };
+    //    (kuna `kernlog`) A kernel module's level-prefixed literals go before the
+    //    1-byte facts, whose run starts one byte inside each; the addresses are
+    //    parked for the printer, which spells the prefix as its macro.
+    let kernlog =
+        if prog.arch().analysis_kernlog { out.kernlog_strings.as_slice() } else { &[] };
+    if !kernlog.is_empty() {
+        let mut literals: Vec<u64> = kernlog.iter().map(|fact| fact.addr).collect();
+        literals.sort_unstable();
+        literals.dedup();
+        prog.arch_mut().kernlog_literals = Rc::new(literals);
+    }
     //    The shared `len / char_size` element count stays exact for both: a
     //    terminated fact's len includes its NUL slot, a bounded fact's len IS
     //    the element count (char_size 1, no terminator byte to add).
@@ -7203,6 +7281,7 @@ fn commit_analysis_output(
         .map(|f| (f, 1u32))
         .chain(wide32.iter().map(|f| (f, 4u32)))
         .chain(wide.iter().map(|f| (f, 2u32)))
+        .chain(kernlog.iter().map(|f| (f, 1u32)))
         .chain(out.strings.iter().map(|f| (f, 1u32)))
     {
         if blob_extents.contains(fact.addr) {

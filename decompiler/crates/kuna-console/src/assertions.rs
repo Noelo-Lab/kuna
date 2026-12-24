@@ -819,6 +819,9 @@ pub(crate) fn park_prototype(
 fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usize) -> Result<(), String> {
     use std::cell::RefCell;
     let org = data_org(prog);
+    if decl.contains("KUNA_ANY_ARGS") {
+        return Err("KUNA_ANY_ARGS stands for parameters kuna does not know: state them, or `void` for none".into());
+    }
     let text = format!("extern {}", with_semicolon(decl));
     let captured: RefCell<Option<(PrototypePieces, String)>> = RefCell::new(None);
     let models = model_names(prog);
@@ -1319,7 +1322,10 @@ fn seed_one(
             let at = code_addr(prog, *addr)?;
             let arch = prog.arch_mut();
             let ctype = arch.print().instruction_comment_flags();
-            arch.commentdb.add_comment(ctype, entry, &at, text);
+            // A program that decompiles the function again seeds its
+            // directives again, into a comment database that keeps what it
+            // was given: the comment is stored once, not once per decompile.
+            arch.commentdb.add_comment_no_duplicate(ctype, entry, &at, text);
             Ok(())
         }
         Body::Flow { addr, kind, .. } => {

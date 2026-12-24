@@ -3031,7 +3031,7 @@ impl SleighSymbol {
         self.print_with_address(s, walker, table, false)
     }
 
-    fn print_with_address(
+    pub(crate) fn print_with_address(
         &self,
         s: &mut String,
         walker: &mut (impl SymbolWalker + ?Sized),
