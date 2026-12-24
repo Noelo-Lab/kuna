@@ -125,11 +125,9 @@ impl FrameBase {
             }
             FrameBase::Register(register, constant) => (register, constant),
         };
-        let stack = tables.stack?;
-        let rows = tables.eh.rows(entry, &tables.left).or_else(|| tables.debug.rows(entry, &tables.left))?;
-        let (_, at_entry) = rows.first()?.cfa.filter(|&(by, _)| by == stack)?;
-        let in_body = if register == stack {
-            stack_pointer_distance(&rows, stack, bodies)?
+        let (rows, at_entry) = tables.rows(entry)?;
+        let in_body = if Some(register) == tables.stack {
+            stack_pointer_distance(&rows, register, bodies)?
         } else {
             agreed(rows.iter().filter_map(|row| row.cfa).filter(|&(by, _)| by == register))?.1
         };
@@ -161,6 +159,7 @@ pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>, left: &Budget) -> Vec<
 
 /// The code from `start` to `end`, where the call frame address is a register
 /// plus a constant, or something else.
+#[derive(PartialEq)]
 struct Row {
     start: u64,
     end: u64,
@@ -257,8 +256,27 @@ pub(super) struct Tables<'a> {
     stack: Option<gimli::Register>,
 }
 
+impl Tables<'_> {
+    /// The rows of the function that starts at `entry`, and how far below the call
+    /// frame address the stack pointer is there. This is where the evidence of both
+    /// tables is weighed: `None` unless both were read to their ends, one of them has
+    /// a record for `entry`, and every record for it could be read and says the same.
+    fn rows(&self, entry: u64) -> Option<(Vec<Row>, i64)> {
+        if !(self.eh.whole && self.debug.whole) {
+            return None;
+        }
+        let stated = [self.eh.rows(entry, &self.left), self.debug.rows(entry, &self.left)];
+        let rows = agreed(stated.into_iter().flatten())??;
+        let (_, at_entry) = rows.first()?.cfa.filter(|&(by, _)| Some(by) == self.stack)?;
+        Some((rows, at_entry))
+    }
+}
+
 struct Table<'a, S: UnwindSection<Reader<'a>>> {
     section: S,
+    /// Whether the table was read to its end and within its limits. Otherwise what was
+    /// not read may contradict what was.
+    whole: bool,
     bases: &'a gimli::BaseAddresses,
     /// The entries that records share, by offset, each read once.
     shared: BTreeMap<usize, gimli::Result<gimli::CommonInformationEntry<Reader<'a>>>>,
@@ -267,34 +285,58 @@ struct Table<'a, S: UnwindSection<Reader<'a>>> {
     records: BTreeMap<u64, Option<S::Offset>>,
 }
 
-impl<'a, S: UnwindSection<Reader<'a>>> Table<'a, S> {
+impl<'a, S: UnwindSection<Reader<'a>> + gimli::Section<Reader<'a>>> Table<'a, S> {
     /// Reads `bytes`, those of `section`, from length to length: gimli's own iterator
     /// ends at the first shared entry it cannot read, such as that of AArch64 code
     /// signed with the B key. Here only the records of such an entry are left out.
+    ///
+    /// Records may share overlapping entries, so an entry's length is held to
+    /// [`MAX_RECORD`] and to a budget before the entry is read.
     fn new(section: S, bytes: Reader<'a>, bases: &'a gimli::BaseAddresses) -> Self {
         let (mut shared, mut records) = (BTreeMap::new(), BTreeMap::new());
+        let (mut whole, left) = (true, Budget::new(bytes.len()));
         let mut rest = bytes;
-        loop {
+        // Fewer bytes than a length has are padding.
+        while rest.len() >= 4 {
             let at = S::Offset::from(bytes.len() - rest.len());
-            let Ok(()) = rest.read_initial_length().and_then(|(length, _)| rest.skip(length)) else { break };
+            let skipped = rest.read_initial_length().and_then(|(length, _)| rest.skip(length).map(|()| length));
+            let Ok(length) = skipped else {
+                whole = false;
+                break;
+            };
+            // The unwinder stops here.
+            if length == 0 && S::id() == gimli::SectionId::EhFrame {
+                break;
+            }
             let parsed = section.fde_from_offset(bases, at, |section, bases, at| {
-                let read = || section.cie_from_offset(bases, at);
+                let read = || {
+                    let length = entry_length(bytes, UnwindOffset::into(at));
+                    let allowed = length.is_some_and(|length| length <= MAX_RECORD && left.allows(length));
+                    whole &= allowed;
+                    if allowed { section.cie_from_offset(bases, at) } else { Err(gimli::Error::UnsupportedOffset) }
+                };
                 shared.entry(UnwindOffset::into(at)).or_insert_with(read).clone()
             });
             let Ok(record) = parsed else { continue };
-            let short = record.entry_len().max(record.cie().entry_len()) <= MAX_RECORD;
+            let short = record.entry_len() <= MAX_RECORD;
             records
                 .entry(record.initial_address())
                 .and_modify(|known| *known = None)
                 .or_insert(short.then(|| S::Offset::from(record.offset())));
         }
-        Table { section, bases, shared, records }
+        Table { section, whole, bases, shared, records }
     }
 
-    /// The rows of the function that starts at `entry`. `None` without a record that
-    /// can be read, and when `left` does not allow the read.
-    fn rows(&self, entry: u64, left: &Budget) -> Option<Vec<Row>> {
-        let offset = (*self.records.get(&entry)?)?;
+    /// The rows of the function that starts at `entry`. `None` without a record for
+    /// it, and `Some(None)` where that record cannot be read or is one of two.
+    fn rows(&self, entry: u64, left: &Budget) -> Option<Option<Vec<Row>>> {
+        let offset = *self.records.get(&entry)?;
+        Some(offset.and_then(|offset| self.read(offset, left)))
+    }
+
+    /// The rows of the record at `offset`. `None` when it cannot be read, and when
+    /// `left` does not allow the read.
+    fn read(&self, offset: S::Offset, left: &Budget) -> Option<Vec<Row>> {
         let shared = |_: &S, _: &_, at: S::Offset| self.shared[&UnwindOffset::into(at)].clone();
         let record = self.section.fde_from_offset(self.bases, offset, shared).ok()?;
         if !left.allows(record.entry_len() + record.cie().entry_len()) {
@@ -312,6 +354,12 @@ impl<'a, S: UnwindSection<Reader<'a>>> Table<'a, S> {
         }
         Some(rows)
     }
+}
+
+/// The length the entry at `at` of `table` states.
+fn entry_length(mut table: Reader<'_>, at: usize) -> Option<usize> {
+    table.skip(at).ok()?;
+    table.read_initial_length().ok().map(|(length, _)| length)
 }
 
 #[cfg(test)]
@@ -364,41 +412,74 @@ mod tests {
         assert_eq!(stack_pointer_distance(&framed, SP, &[0x1020]), None);
     }
 
-    /// A `.debug_frame` whose functions start 8 bytes under the call frame address,
-    /// as x86-64's do. A shared entry gimli cannot read is in front of them.
-    fn debug_frame(functions: &[(u64, &[u8])]) -> Vec<u8> {
-        let record = |body: &[u8]| [&(body.len() as u32).to_le_bytes()[..], body].concat();
+    fn record(body: &[u8]) -> Vec<u8> {
+        [&(body.len() as u32).to_le_bytes()[..], body].concat()
+    }
+
+    /// An unwind table with no function. Each starts 8 bytes under the call frame
+    /// address, as x86-64's do. A shared entry gimli cannot read is in front of them.
+    fn no_functions(eh: bool) -> Vec<u8> {
+        let id: [u8; 4] = if eh { [0; 4] } else { [0xff; 4] };
         // Version 1, factors 1 and -8, then `DW_CFA_def_cfa r7, 8`.
-        let mut table = record(&[0xff, 0xff, 0xff, 0xff, 1, 0, 1, 0x78, 16, 0x0c, 7, 8]);
-        table.extend(record(b"\xff\xff\xff\xff\x01zRB\0\x01\x78\x10\x01\x1b"));
+        let mut table = record(&[&id[..], &[1, 0, 1, 0x78, 16, 0x0c, 7, 8]].concat());
+        table.extend(record(&[&id[..], b"\x01zRB\0\x01\x78\x10\x01\x1b"].concat()));
+        table
+    }
+
+    /// Adds the record of the function at `entry`, whose shared entry is at `shared`:
+    /// `.eh_frame` states the distance to it, `.debug_frame` its offset.
+    fn add_function(table: &mut Vec<u8>, eh: bool, shared: usize, entry: u64, instructions: &[u8]) {
+        let shared = if eh { table.len() + 4 - shared } else { shared };
+        let range = [entry, 0x40].map(u64::to_le_bytes).concat();
+        table.extend(record(&[&(shared as u32).to_le_bytes()[..], &range, instructions].concat()));
+    }
+
+    fn unwind_table(eh: bool, functions: &[(u64, &[u8])]) -> Vec<u8> {
+        let mut table = no_functions(eh);
         for &(entry, instructions) in functions {
-            let range = [entry, 0x40].map(u64::to_le_bytes).concat();
-            table.extend(record(&[&[0; 4], &range[..], instructions].concat()));
+            add_function(&mut table, eh, 0, entry, instructions);
         }
         table
     }
 
-    #[test]
-    fn a_base_is_placed_from_its_functions_record_or_not_at_all() {
-        // `push rbp; mov rbp, rsp`, then the same and one more push.
-        let framed = [0x41, 0x0e, 16, 0x43, 0x0d, 6];
-        let moved = [&framed[..], &[0x41, 0x0e, 24]].concat();
-        let long = vec![0; MAX_RECORD];
-        let sections = Sections {
-            eh: Vec::new(),
-            debug: debug_frame(&[
-                (0x1000, &framed),
-                (0x2000, &[]),
-                (0x3000, &moved),
-                (0x4000, &framed),
-                (0x4000, &framed),
-                (0x5000, &long),
-            ]),
-            bases: gimli::BaseAddresses::default(),
+    fn sections(eh: Vec<u8>, debug: Vec<u8>) -> Sections {
+        Sections {
+            eh,
+            debug,
+            bases: gimli::BaseAddresses::default().set_eh_frame(0),
             endian: gimli::RunTimeEndian::Little,
             address_size: 8,
             architecture: object::Architecture::X86_64,
-        };
+        }
+    }
+
+    /// `push rbp; mov rbp, rsp`.
+    const FRAMED: [u8; 6] = [0x41, 0x0e, 16, 0x43, 0x0d, 6];
+
+    /// Where the frame pointer of the function at `entry` is.
+    fn frame_pointer(sections: &Sections, entry: u64) -> Option<i64> {
+        let tables = LazyCell::new(|| sections.tables());
+        FrameBase::Register(FP, 0).offset(8, entry, &tables, &LazyCell::new(Vec::new))
+    }
+
+    #[test]
+    fn a_base_is_placed_from_its_functions_record_or_not_at_all() {
+        let moved = [&FRAMED[..], &[0x41, 0x0e, 24]].concat();
+        let long = vec![0; MAX_RECORD];
+        let sections = sections(
+            Vec::new(),
+            unwind_table(
+                false,
+                &[
+                    (0x1000, &FRAMED),
+                    (0x2000, &[]),
+                    (0x3000, &moved),
+                    (0x4000, &FRAMED),
+                    (0x4000, &FRAMED),
+                    (0x5000, &long),
+                ],
+            ),
+        );
         let tables = LazyCell::new(|| sections.tables());
         let bodies = LazyCell::new(Vec::new);
         for (base, entry, expected) in [
@@ -423,6 +504,63 @@ mod tests {
         let read = places.iter().take_while(|&&place| place == Some(-8)).count();
         assert!(read > 0 && read < places.len());
         assert!(places[read..].iter().all(Option::is_none));
+    }
+
+    /// Behind the terminator are a second record of one function and one of another.
+    #[test]
+    fn eh_frame_ends_at_its_terminator() {
+        let mut eh = unwind_table(true, &[(0x1000, &FRAMED)]);
+        eh.extend([0; 4]);
+        add_function(&mut eh, true, 0, 0x1000, &[]);
+        add_function(&mut eh, true, 0, 0x2000, &FRAMED);
+        let sections = sections(eh, Vec::new());
+        assert_eq!(frame_pointer(&sections, 0x1000), Some(-8));
+        assert_eq!(frame_pointer(&sections, 0x2000), None);
+    }
+
+    #[test]
+    fn records_of_both_tables_place_a_register_only_where_they_agree() {
+        let eh = unwind_table(true, &[(0x1000, &FRAMED), (0x2000, &FRAMED), (0x3000, &FRAMED), (0x3000, &FRAMED)]);
+        // `push rbp; push rbx; mov rbp, rsp`.
+        let other = [0x42, 0x0e, 24, 0x43, 0x0d, 6];
+        let debug = unwind_table(false, &[(0x1000, &FRAMED), (0x2000, &other), (0x3000, &FRAMED), (0x4000, &FRAMED)]);
+        let sections = sections(eh, debug);
+        for (entry, expected) in [(0x1000, Some(-8)), (0x2000, None), (0x3000, None), (0x4000, Some(-8))] {
+            assert_eq!(frame_pointer(&sections, entry), expected, "{entry:#x}");
+        }
+    }
+
+    /// What was not read may hold another record of the same function.
+    #[test]
+    fn a_table_read_in_part_places_nothing() {
+        let eh = unwind_table(true, &[(0x1000, &FRAMED)]);
+        let mut cut = unwind_table(false, &[(0x2000, &FRAMED), (0x3000, &FRAMED)]);
+        assert_eq!(frame_pointer(&sections(eh.clone(), cut.clone()), 0x1000), Some(-8));
+        cut.pop();
+        let sections = sections(eh, cut);
+        assert_eq!(frame_pointer(&sections, 0x1000), None);
+        assert_eq!(frame_pointer(&sections, 0x2000), None);
+    }
+
+    /// `count` records whose shared entries of `length` bytes overlap, behind a function
+    /// that has its own.
+    fn overlapping(count: usize, length: usize) -> Sections {
+        let mut table = unwind_table(false, &[(0x1000, &FRAMED)]);
+        let first = table.len() + 4;
+        table.extend(record(&(length as u32).to_le_bytes().repeat(length / 4 + count)));
+        for k in 0..count {
+            add_function(&mut table, false, first + 4 * k, 0x2000, &[]);
+        }
+        sections(Vec::new(), table)
+    }
+
+    /// An entry's length is checked before the entry is read, or a few records could
+    /// each read almost all of a large table.
+    #[test]
+    fn shared_entries_are_read_within_their_limits() {
+        assert_eq!(frame_pointer(&overlapping(1, 0x3000), 0x1000), Some(-8));
+        assert_eq!(frame_pointer(&overlapping(1, MAX_RECORD + 4), 0x1000), None, "one is too long");
+        assert_eq!(frame_pointer(&overlapping(32, 0x3000), 0x1000), None, "all are more than the budget");
     }
 
     /// Runs `check` on the unit of a clang image whose line table is `cut` bytes short.

@@ -5272,8 +5272,12 @@ moves.
   A stack pointer that never moves is where it was at entry. One that does has the
   offset it has where the line table says the prologue ends, and it is refused
   where a frame appears only after that mark (a shrink-wrapped function) or the
-  line table is damaged. A record
-  of more than 16 KiB is not read, and neither is one whose format is unknown.
+  line table is damaged. Nothing is placed from the records unless both sections
+  were read to their ends (`.eh_frame` ends at its zero length) and every record that
+  starts at the function's entry could be read and states the same rows. A record of
+  more than 16 KiB is not read. A record whose format is unknown is passed over: its
+  function is unknown too, and such a function's variables are left out. The length
+  of an entry that records share is checked before the entry is read.
   Subprograms can share an address and units a line table, so the records and the
   line tables are each read for at most eight times their size in all, and a
   register that needs more has no place. Any other list or expression, an absent base
