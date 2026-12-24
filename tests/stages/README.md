@@ -2080,4 +2080,6 @@ max(min(len, 64), 1)`. Off, the block is upstream's four 8-byte elements, `int4
 `arrayextent off`, it is one `int4 [16]` (#3) whose second half the stores write
 as elements (#4, #5). A walk that starts below its block, with no bound on its
 count (glibc's `_dl_runtime_profile_avx` in `mcount_x86_64`), leaves the block
-at upstream's four elements (#6).
+at upstream's four elements (#6). Two walks over an `int [8]` with three more
+`int` locals after it, whose counts only a byte's width and a mask of 7 limit,
+leave the array at eight (#7).

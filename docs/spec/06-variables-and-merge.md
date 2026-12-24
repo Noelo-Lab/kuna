@@ -2698,14 +2698,19 @@ where `bounded_items` finds no bound, proves the walk's reach:
   the end value are linear forms over leaf values
   (`kuna_countedwalk.rs (linear)`), so a leaf added to both the pointer and the
   count cancels: `(sp + 0x40 + i) + (n - i)` is `sp + 0x40 + n`.
-- Each remaining leaf is bounded from above by a constant, by a mask (`x & m`
-  is at most `m` and at most `x`), or by the value-set analysis upstream runs
-  for load guards (`rangeutil.rs (ValueSetSolver)`), whose branch constraints
-  give `n = max(min(len, 64), 1)` the range `[1, 64]`; a leaf subtracted
-  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`).
+- Each remaining leaf is bounded from above by a constant or by the value-set
+  analysis upstream runs for load guards (`rangeutil.rs (ValueSetSolver)`), whose
+  branch constraints give `n = max(min(len, 64), 1)` the range `[1, 64]`; `x & m`
+  is at most `m` and at most `x` when `x` has such a bound, and a leaf subtracted
+  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`). The width
+  of a value or a mask alone is no bound: a count held in a byte says 255 of an
+  `int a[8]`, and room up to there takes in the `int` locals after the array,
+  which the function reads itself and `arrayextent` leaves out for that reason.
 
 The base's open hint then reaches the bound, no further than the next pointer
-base above it, as `bounded_items` reaches a known-bits bound; a bound past 64
+base above it. The bound may stop short of the array, so a base `bounded_items`
+cannot bound stays one `arrayextent on` extends, and the room only adds to that;
+a bound past 64
 KiB is no bound, before that stop applies (glibc's `_dl_runtime_profile_avx`
 copies `framesize` bytes to below its register block with such a walk). The reach is
 index evidence only: `RangeHint::attempt_join` joins the following hints of

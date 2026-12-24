@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7700,
-    7700
+    7701,
+    7701
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -829,6 +829,7 @@
     "data:COUNTEDWALK #4: the first store past upstream's four elements writes element 8",
     "data:COUNTEDWALK #5: the last store writes element 15",
     "data:COUNTEDWALK #6: a walk that starts below the block with no bound on its count leaves it alone",
+    "data:COUNTEDWALK #7: a count bounded by its width or a mask alone sizes nothing",
     "data:CP selectors #1: region numbers are constants",
     "data:CP selectors #2: CPU data stays dynamic",
     "data:CP selectors #3: read numbers are constants",

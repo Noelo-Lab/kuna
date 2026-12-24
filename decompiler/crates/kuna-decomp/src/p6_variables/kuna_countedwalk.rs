@@ -42,14 +42,18 @@
 //!   the entry pointer plus `step` times the steps and the widest dereference,
 //!   is then the stack pointer plus such a sum, in which a leaf added to both
 //!   the pointer and the count cancels (`(buf + i) + (len - i)`).
-//! - Each leaf left has an upper bound: a constant, a mask (`x & m` is at most
-//!   `m` and at most `x`), or the value-set analysis upstream runs for load
-//!   guards, which applies the branch conditions (`len < 64 ? len : 64`). A
-//!   leaf subtracted contributes its lower bound, or zero.
+//! - Each leaf left has an upper bound the function tests for: a constant, or
+//!   the value-set analysis upstream runs for load guards, which applies the
+//!   branch conditions (`len < 64 ? len : 64`). `x & m` is at most `m` and at
+//!   most `x` when `x` has such a bound. The bits a value has room for are no
+//!   bound: a count held in a byte says 255 of an array of eight, and room up to
+//!   there would take in the locals after the array. A leaf subtracted
+//!   contributes its lower bound, or zero.
 //!
 //! The base then gets room up to that bound (a bound past [`MAX_REACH`] is
-//! none), as `arrayextent bound` gives an index bounded by its known bits, and
-//! no further than the next pointer base above it. The room is index evidence
+//! none), and no further than the next pointer base above it. The bound may stop
+//! short of the array, so `arrayextent` still extends the base as before and the
+//! room only adds to it. The room is index evidence
 //! on the open range, so upstream's merge joins the following slots of the
 //! array's element width into the array, and still ends it at a slot of
 //! another width (a 16-byte vector store split into two 8-byte halves past an
@@ -446,7 +450,8 @@ fn value_range(fd: &Funcdata, vn: VarnodeId) -> Option<(uintb, uintb)> {
     Some((range.get_min(), range.get_max()))
 }
 
-/// An upper bound on the unsigned value of `vn`.
+/// An upper bound on the unsigned value of `vn` that a comparison or a constant
+/// states. A mask or the width of the value alone is none.
 fn upper(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<i128> {
     if let Some(v) = fd.vbank().get(vn).filter(|v| v.is_constant()) {
         return Some(v.get_offset() as i128);
@@ -461,21 +466,14 @@ fn upper(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<i128> {
                     let (a, b) = (o.get_in(0)?, o.get_in(1)?);
                     let (x, m) = if fd.vbank().get(b)?.is_constant() { (a, b) } else { (b, a) };
                     let mask = fd.vbank().get(m).filter(|v| v.is_constant()).map(|v| v.get_offset() as i128);
-                    return match (mask, upper(fd, x, depth - 1)) {
-                        (Some(m), Some(u)) => Some(m.min(u)),
-                        (Some(m), None) => Some(m),
-                        (None, u) => u,
-                    };
+                    return upper(fd, x, depth - 1).map(|u| mask.map_or(u, |m| m.min(u)));
                 }
                 _ => {}
             }
         }
     }
     let known = fd.vbank().get(vn)?.get_nz_mask() as i128;
-    Some(match value_range(fd, vn) {
-        Some((_, max)) => known.min(max as i128),
-        None => known,
-    })
+    value_range(fd, vn).map(|(_, max)| max as i128).filter(|&max| max < known)
 }
 
 /// A lower bound on the unsigned value of `vn`.
