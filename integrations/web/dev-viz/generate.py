@@ -141,6 +141,18 @@ def parse_commits(log: str, names: dict[str, str]) -> list[dict]:
     return sorted(commits, key=lambda c: (c["date"], c["sha"]))
 
 
+def data_footer(baseline: dict) -> list[int]:
+    """`[passed, total]` datatest assertions of a recorded baseline.
+
+    A baseline records only passing keys, so a file without the footer counts its
+    `data:` keys for both figures.
+    """
+    if "data_footer" in baseline:
+        return baseline["data_footer"]
+    passed = sum(key.startswith("data:") for key in baseline["passing"])
+    return [passed, passed]
+
+
 def finite(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -286,7 +298,7 @@ def export(repo: Path) -> dict:
             "groups": int(novel_match[2].replace(",", "")) if novel_match else None,
             "path": "docs/decbench/novel.md",
         },
-        "baselines": {"upstream": baseline["data_footer"], "stages": stages["data_footer"]},
+        "baselines": {"upstream": data_footer(baseline), "stages": data_footer(stages)},
         "architecture": architecture(repo),
     }
 
