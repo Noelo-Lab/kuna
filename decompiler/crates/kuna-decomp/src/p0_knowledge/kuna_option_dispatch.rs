@@ -513,6 +513,7 @@ kuna_options! { self, p1;
     },
     "callarrayextent" => on_off!(call_array_extent, "Call-escaped frame array extent"),
     "stackstruct" => on_off!(stack_struct, "Address-taken frame record layout"),
+    "countedwalk" => on_off!(counted_walk, "Counted stack pointer-walk extent"),
     "arrayextent" => {
         let (val, msg) =
             crate::p6_variables::kuna_arrayextent::OptionArrayExtent.apply(p1)?;
@@ -1203,7 +1204,16 @@ kuna_options! { self, p1;
     "tailcallentry" => {
         on_off!(analysis_tailcallentry, "Tail-call function-entry recovery Listing consumer")
     },
+    "sizedend" => on_off!(analysis_sizedend, "The entry after a sized function symbol, a Listing consumer"),
     "calltable" => on_off!(analysis_calltable, "Call-table recovery and the call-table vs switch vote"),
+    "regoffset" => {
+        self.analysis_regoffset_all = match p1 {
+            "pic" => false,
+            "all" => true,
+            other => return Err(KunaError::parse(format!("regoffset takes pic or all, not {other}"))),
+        };
+        Ok(format!("Register displacements read as offsets set to {p1}"))
+    },
     "stubbinds" => on_off!(analysis_stubbinds, "Stripped Mach-O stubs named from their slot's chained bind"),
     "thunknames" => on_off!(analysis_thunknames, "Placeholder jump thunks named j_<target>"),
     "objc" => on_off!(analysis_objc, "Mach-O Objective-C metadata recovery pass"),

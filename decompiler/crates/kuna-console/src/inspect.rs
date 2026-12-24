@@ -150,6 +150,33 @@ impl FuncDetail {
         }
     }
 
+    /// Follow a jump stub's parameter list respelled as `(KUNA_ANY_ARGS)`
+    /// ([`kuna_decomp::kuna_unitcalls::unknown_stub_params`]): `void`, at
+    /// `void` in `before`, reads `KUNA_ANY_ARGS` in `after`, and the tokens
+    /// behind it on its line move right. The macro names no type, so its token
+    /// is syntax and carries none. A map that then fails to rebuild `after` is
+    /// withdrawn with the reason.
+    pub fn follow_stub_params(&mut self, before: &str, void: std::ops::Range<usize>, after: &str) {
+        use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
+        if self.tokens_error.is_some() {
+            return;
+        }
+        let edit = [(void.start, void.end, "KUNA_ANY_ARGS".to_owned())];
+        if let Err(error) = self.try_follow_renames(before, &edit, after, &|spelled: &str| Some(spelled.to_owned())) {
+            *self = FuncDetail { tokens_error: Some(format!("after the stub's parameter list: {error}")), ..FuncDetail::default() };
+            return;
+        }
+        let head = &before[..void.start];
+        let line = head.matches('\n').count() + 1;
+        let col = head[head.rfind('\n').map_or(0, |i| i + 1)..].encode_utf16().count();
+        if let Some(t) = self.tokens.iter_mut().find(|t| (t.line, t.col) == (line, col) && t.text == "KUNA_ANY_ARGS") {
+            t.kind = TokenKind::Syntax;
+            t.color = SyntaxHighlight::NoColor;
+            t.type_text = None;
+            t.decl = None;
+        }
+    }
+
     fn try_follow_renames(
         &mut self,
         before: &str,
@@ -692,5 +719,49 @@ mod tests {
             pointer_slots(&clipped, 4, &BTreeSet::from([0x4010, 0x4020])),
             BTreeMap::from([(0x4010, vec![0x2000])])
         );
+    }
+
+    /// A stub's `(void)` respelled as `(KUNA_ANY_ARGS)` keeps its token map:
+    /// the `void` token reads the macro, as syntax with no type, and the `)`
+    /// behind it moves right. A map the new code does not match is withdrawn.
+    #[test]
+    fn a_stub_s_token_map_follows_its_open_parameter_list() {
+        use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
+        let token = |line: usize, col: usize, kind: TokenKind, text: &str| CodeToken {
+            line,
+            col,
+            len: text.encode_utf16().count(),
+            kind,
+            color: if kind == TokenKind::Type { SyntaxHighlight::TypeColor } else { SyntaxHighlight::NoColor },
+            text: text.to_owned(),
+            address: None,
+            callee: None,
+            var: None,
+            decl: None,
+            type_text: (kind == TokenKind::Type).then(|| text.to_owned()),
+        };
+        let tokens = vec![
+            token(1, 0, TokenKind::Type, "void"),
+            token(1, 5, TokenKind::FuncName, "f"),
+            token(1, 6, TokenKind::Syntax, "("),
+            token(1, 7, TokenKind::Type, "void"),
+            token(1, 11, TokenKind::Syntax, ")"),
+            token(2, 0, TokenKind::Syntax, "{"),
+            token(3, 0, TokenKind::Syntax, "}"),
+        ];
+        let (before, after) = ("void f(void)\n{\n}", "void f(KUNA_ANY_ARGS)\n{\n}");
+        let mut detail = FuncDetail { tokens: tokens.clone(), ..FuncDetail::default() };
+        detail.follow_stub_params(before, 7..11, after);
+        assert_eq!(detail.tokens_error, None);
+        let open = &detail.tokens[3];
+        assert_eq!((open.col, open.text.as_str(), open.len, open.kind, open.type_text.as_deref()), (7, "KUNA_ANY_ARGS", 13, TokenKind::Syntax, None));
+        assert_eq!((detail.tokens[4].col, detail.tokens[4].text.as_str()), (20, ")"));
+        assert_eq!(detail.tokens[0].type_text.as_deref(), Some("void"));
+        assert!(kuna_srcmap::verify(&detail.tokens, after).is_ok());
+
+        let mut detail = FuncDetail { tokens, ..FuncDetail::default() };
+        detail.follow_stub_params(before, 7..11, "void f(KUNA_ANY_ARGS) \n{\n}x");
+        assert!(detail.tokens.is_empty());
+        assert!(detail.tokens_error.is_some_and(|error| error.starts_with("after the stub's parameter list: ")));
     }
 }

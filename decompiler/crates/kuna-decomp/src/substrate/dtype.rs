@@ -4518,6 +4518,12 @@ pub trait TypeFactory {
         None
     }
 
+    /// (kuna `structsynth`) The name of every structure the ledger minted, in the
+    /// order it minted them, whether or not the name is still held.
+    fn kuna_mint_log(&self) -> Option<&RefCell<Vec<String>>> {
+        None
+    }
+
     /// (kuna `structsynth`) Every name held that begins with `prefix`, in name
     /// order, or `None` for a factory that cannot list its names.
     fn kuna_names_starting_with(&self, _prefix: &str) -> Option<Vec<String>> {
@@ -5331,6 +5337,8 @@ pub struct TypeFactoryImpl {
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
     ledger_index: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_mint_log`].
+    mint_log: RefCell<Vec<String>>,
 }
 
 impl Default for TypeFactoryImpl {
@@ -5378,6 +5386,7 @@ impl TypeFactoryImpl {
             filled_parameters: RefCell::new(BTreeSet::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
+            mint_log: RefCell::new(Vec::new()),
         }
     }
 
@@ -8069,6 +8078,9 @@ impl TypeFactory for TypeFactoryImpl {
     }
     fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
         Some(&self.ledger_index)
+    }
+    fn kuna_mint_log(&self) -> Option<&RefCell<Vec<String>>> {
+        Some(&self.mint_log)
     }
     fn kuna_names_starting_with(&self, prefix: &str) -> Option<Vec<String>> {
         let store = self.store.borrow();

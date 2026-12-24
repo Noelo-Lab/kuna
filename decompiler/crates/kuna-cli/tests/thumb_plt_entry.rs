@@ -103,7 +103,7 @@ fn a_project_defines_the_imports_name_once() {
     kuna(&["decompile-project", &common::fixture("thumbplt_arm_gcc.so"), "-o", dir.to_str().unwrap()]);
     let header = std::fs::read_to_string(dir.join("thumbplt_arm_gcc.so.h")).unwrap();
     assert!(!header.contains("C name conflicts"), "{header}");
-    for line in ["void ext_plt(void);", "unsigned int ext(void);", "int chk_plt(int a0,int a1,int a2);", "unsigned int chk_plt_1(void);"] {
+    for line in ["void ext_plt(void);", "unsigned int ext(KUNA_ANY_ARGS);", "int chk_plt(int a0,int a1,int a2);", "unsigned int chk_plt_1(void);"] {
         assert!(header.contains(line), "{line}\n{header}");
     }
 }

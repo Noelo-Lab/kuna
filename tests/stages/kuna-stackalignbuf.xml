@@ -222,7 +222,7 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
+<stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(v1 \+ 0x1ffU &amp; 0xfffffffffffffe40 \| 0x40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
 <stringmatch name="Stack align buffer #2: the entry stack pointer is not taken as 64-aligned" min="0" max="0">Stack0000000000000000</stringmatch>
 <stringmatch name="Stack align buffer #3: only the buffer is masked, not the realigned frame" min="2" max="2">0xffffffffffffffc0</stringmatch>
 <stringmatch name="Stack align buffer #6: a difference across the realignment is not a constant" min="0" max="0">return 0x38;</stringmatch>

@@ -1790,6 +1790,9 @@ impl Funcdata {
         // Descend add BEFORE setInput (ordering is load-bearing).
         self.vbank_mut().add_descend(vn, op)?;
         self.obank_mut().get_mut(op).expect("op_set_input: stale op").set_input(Some(vn), slot);
+        if slot != 0 {
+            self.bump_cse_root(op);
+        }
         Ok(())
     }
 

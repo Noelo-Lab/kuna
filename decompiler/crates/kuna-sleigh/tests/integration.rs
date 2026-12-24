@@ -114,3 +114,6 @@ mod octeon_core;
 
 #[path = "sla_reuse.rs"]
 mod sla_reuse;
+
+#[path = "operand_pieces.rs"]
+mod operand_pieces;

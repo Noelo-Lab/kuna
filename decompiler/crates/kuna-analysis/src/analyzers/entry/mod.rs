@@ -95,6 +95,7 @@ pub mod kuna_elfmain;
 pub mod kuna_machomain;
 pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
+mod kuna_startupargs;
 pub mod kuna_cortexmvectors;
 pub mod kuna_mapvectors;
 pub mod kuna_coldentry;
@@ -407,7 +408,7 @@ pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
 
 /// The `[start, end)` extent of each sized function symbol, sorted and unmerged
 /// ([`sized_function_bodies`] merges them).
-fn sized_function_symbols(file: &object::File) -> Vec<(u64, u64)> {
+pub(crate) fn sized_function_symbols(file: &object::File) -> Vec<(u64, u64)> {
     let descriptors = crate::loader::elfv1::Descriptors::read(file);
     let opd = file.section_by_name(".opd").map(|s| s.index());
     let sized = || {

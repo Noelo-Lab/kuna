@@ -1492,6 +1492,9 @@ writeup, not here.
 | `kuna-armtail.xml` | an optimized function printed its source's nested `if (m != 3) { note(..); work(m); } return -1;` as the guard `if (a1 == 3) return -1;` and a second `return -1` (authored C, gcc -O2, the fixture loaded whole); the function's top-level guards stay `tailform`'s | P8 goto-quality, print-tree edit after final structuring | `option armtail on\|off` |
 | `kuna-forstep.xml` | an optimized function printed its source's `for (i = 0; i < n; i++) sink(8, 0);` as `while (n > i) { i += 1; sink(8,0); }` because gcc scheduled the step ahead of the call (authored C, gcc -O2, the fixture's code loaded as bytes); a step followed by a return of the stepped value prints the step's expression in that return, and a step through a temporary prints as the update | P8 goto-quality, print plan beside looptest | `option forstep off\|mid\|wide\|on` |
 | `kuna-countedstoreguard.xml` | kuna [#2192](https://github.com/Noelo-Lab/kuna/issues/2192) (clang -O2 sets bits through `nx[i >> 3]` in a counted loop over a zeroed stack array, then copies it out with 16-byte moves; the copy printed as stores of 0: `*(unsigned long *)out = 0;`, and a round loop reset its state to 0; the same for a loop counting down) | P3 stack STORE guard and P6 store reach (a counted loop's counter is bounded by its exit test, `kuna_counterbound.rs`, through `kuna_storereach.rs (index_bound)`, so the array is one local and the guard is not withdrawn; a clang -O0 loop body sees the counter below its limit, so `key[i]` does not reach the spilled argument after `key`; clang -O2's count-down `for (i = 127; i >= 0; i--)`, two counters stepping by -2 and one tested, bounds both) | default correctness fix (no option), single pass |
+| `kuna-storereach-constabsorb.xml` | gcc -O0 `-fstack-protector-all` `int seen[10] = {0}` indexed by a digit beside a kept canary check printed as `int v3 [4]` plus three `unsigned long` scalars | P6 store reach (`kuna_storereach.rs (extend_over_zeros)` runs the array on over the zero stores that follow the dropped ones; with the canary check removed, and where a counter, a scalar or a second array owns some of the touching zeros, the layout is the one without it) | correctness fix, single pass; acts only under `option stackguard off`, both settings checked |
+| `kuna-storereach-constabsorb-a64.xml` | aarch64 gcc -O2 `int a[6] = {1}`, which the layout sizes exactly, must keep its last element beside that run | P6 store reach (`kuna_storereach.rs (joined_end)`: the run acts only where the layout would end the array inside it) | correctness fix, single pass, `option stackguard off` |
+| `kuna-storereach-zerorun.xml` | x86-64 gcc -O0, a zeroed array whose run over the next zero stores spoils the store guard; without a retry `return last + c[3] + t[15] + a[0]` prints without `c[3]` and `a[0]` | P0 drive (`decompile_drive.rs`, a spoiled function is analyzed again without runs first) and P6 store reach (`kuna_storereach.rs (extend_over_zeros)`) | correctness fix, single pass, `option stackguard off` |
 
 `kuna-minss-nan.xml` pins an authored scalar MINSS and ratio/clamp probe.
 P3 and P9 preserve the negation of an ordered float comparison as `!(a < b)`
@@ -1592,6 +1595,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-vcallthis-a64.xml` | the AArch64 twin of `kuna-vcallthis.xml`, with the object in x0 | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs`) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-dataname.xml` | naming a global took `data <addr> <decl>`, which also states and locks a type; `map data-name` states the name alone, and `dat_f00` prints as `ticks` with the rest of the C unchanged (hand-assembled x86-64) | P9 naming-policy (`p9_emit/printc.rs (global_data_name)`, `kuna-console/src/kuna_dataname.rs`) | the first decompile, before the directive |
 | `kuna-dataname-alias.xml` | an authored SPARC function that walks a structure passed by value through its pointer; `map data-name` gives data the name that pointer's local would take (`node_addr`), so the local is `node_addr_1` | P9 emission (`p9_emit/printc.rs (emit_indirect_input_aliases, global_names_taken)`) | always on |
+| `kuna-restart-mints.xml` | a function restarted to recover a lowered switch typed its first parameter with the structure the restarted pass minted after the one the discarded pass left (`struct_1 *`), where a decompile with no restart typed it `struct_0 *` | P5 structure synthesis across a restart (`p5_types/kuna_structsynth/shard.rs (discard_since)` destroys the discarded pass's structures before the re-flow, `infra/decompile_drive.rs (run_pipeline)`) | the first decompile before the fix = the bug; `option loweredswitch off`, which needs no restart, gives `struct_0 *` |
 
 `kuna-storecopyeffects.xml` pins the AArch64 address-spill store across calls,
 repeated stores, a load between calls, and a truly dead-store control. The
@@ -2033,6 +2037,13 @@ into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
 
+`kuna-selectcse-run.xml` checks that `RuleSelectCse` merges a whole run of equal
+truncations of one register (gcc -O1 PowerPC64 LE), not only the pairs its first
+scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xffffffff`.
+
+`kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
+an OR of three bit fields moves onto the one field that needs it.
+
 `kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
 and x64, whose runtime helpers have no symbols. With the option off the i386
 function calls the stack probe and the cookie check by address and its call to
@@ -2042,6 +2053,15 @@ itself has its name (#5), and a function that compares another global the same
 way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of a
 computed size, through a jump thunk, stays and prints the size (#8), so the call
 after it has its arguments (#9). Main has no such option and fails all but #1.
+
+`kuna-sizedend.xml` checks option `sizedend` (default `on`) on a stripped AArch64
+shared object whose exported functions are sized. Two end in a call nothing proves
+no-return, each followed by a function with no symbol and no direct caller: off,
+their C runs on into the function after them; by default it stops at the call, where
+that function begins. Three near misses keep the code after their stated end as
+their own under both values: a branch of the symbol lands in it, it branches back
+into the symbol, or the symbol's last instruction runs on into it. A Thumb function's
+literal pool, left out of its size, does not become a function.
 
 `kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
 files, whose string and memory routines are of their own writing, so no fingerprint
@@ -2129,6 +2149,24 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 (hand-written i386) the copy's only own location is the argument pushed for a
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
+
+`kuna-countedwalk.xml` checks option `countedwalk` (default `off`) on ChaCha20
+built for AArch64 Android, whose 64-byte keystream block at `sp + 0x40` an
+8-byte loop and a byte loop walk with post-indexed loads, each ended by a
+counter stepped to zero; the walks end at `sp + 0x40 + n` and below, with `n =
+max(min(len, 64), 1)`. Off, the block is upstream's four 8-byte elements, `int4
+[8]`, and its other half eight `int4` scalars (#1, #2). On, and with
+`arrayextent off` too, it is one `int4 [16]` (#3) whose second half the stores write
+as elements (#4, #5). A walk that starts below its block, with no bound on its
+count (glibc's `_dl_runtime_profile_avx` in `mcount_x86_64`), leaves the block
+at upstream's four elements (#6). Two walks over an `int [8]` with three more
+`int` locals after it, whose counts only a byte's width and a mask of 7 limit,
+leave the array at eight (#7).
+
+`kuna-countedwalk-near.xml` turns the option on for five ARM walks over an `int
+[8]` that must keep eight elements: a read behind the exit test (#1), a read under
+a condition (#2), a loop with a second way out (#3), and a count that only a byte's
+width bounds or that is clamped past everything the function stores (#4).
 
 `kuna-signedchar.xml` checks option `signedchar` (default `on`) on the same functions
 built for AArch64 Android, whose plain `char` is unsigned, and for Apple arm64, whose

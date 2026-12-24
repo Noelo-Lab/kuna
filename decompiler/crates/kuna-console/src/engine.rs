@@ -78,6 +78,7 @@ use kuna_sleigh::translate::register_translate_ids;
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
+pub use kuna_sleigh::kuna_operandpieces::{OperandPiece, PieceKind, StructuredAssembly};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -2207,6 +2208,28 @@ impl ConsoleProgram {
         self.arch().translate().print_assembly_into(&addr, mnem, body)
     }
 
+    /// (kuna) Disassemble the instruction at code-space VMA `vma` with typed
+    /// operand pieces: registers, constants and addresses (dereferenced fixed
+    /// locations, flow targets and PC-relative values resolved to their
+    /// target), each with its byte span in the body. Length, mnemonic and body
+    /// match [`Self::disassemble_at`].
+    ///
+    /// Like [`Self::disassemble_at`], this decodes against the current context
+    /// database: ARM32 callers relying on ELF `$t`/symbol Thumb markers should
+    /// run [`Self::commit_pending_analysis`] first (or decode unannotated
+    /// Thumb addresses under [`Self::with_thumb_pointer`]).
+    pub fn disassemble_structured_at(&self, vma: u64) -> KunaResult<StructuredAssembly> {
+        let code_space = Rc::clone(
+            self.arch()
+                .manage()
+                .get_default_code_space()
+                .ok_or_else(|| KunaError::lowlevel("no default code space"))?,
+        );
+        self.arch()
+            .translate()
+            .print_assembly_structured(&Address::new(code_space, vma))
+    }
+
     /// Lift exactly one instruction, before decompiler passes or SSA construction.
     pub fn raw_pcode_at(&self, vma: u64) -> KunaResult<(int4, Vec<RawPcodeOp>)> {
         let space = Rc::clone(
@@ -4218,6 +4241,8 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // functions, so it changes emitted C by construction). Listing consumer;
         // the live gate is the pre-invocation check in `run_listing_consumers`.
         "tailcallentry" => arch.analysis_tailcallentry,
+        // (kuna) The entry after a sized function symbol; default-on Listing consumer.
+        "sizedend" => arch.analysis_sizedend,
         "calltable" => arch.analysis_calltable,
         // (kuna) Stripped Mach-O stub naming from chained binds; default-on,
         // output-changing (names `sub_` stubs), so `off` really skips it.
