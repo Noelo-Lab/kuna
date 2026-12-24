@@ -795,7 +795,12 @@ splitter reads it. `ident` additionally reduces each `::` component to
 `[A-Za-z0-9_]` through the same routine the Itanium RTTI recovery uses for a
 class name (`kuna_symbolnamechars (sanitize_ident_chain)`, called unconditionally
 by `kuna_itaniumrtti (sanitize_class_name)`), which is what a reader who intends
-to *compile* the export wants; it is not the default because the most common
+to *compile* the export wants. A symbol name that is already a `::` chain of
+identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
+reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
+each component's edges, which put libtiff's static `_TIFFVSetField` under its
+export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
+definitions with one name. It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the
@@ -11296,6 +11301,35 @@ several veneers through one slot. Candidates that do not all share a class are
 distinct functions and keep the refusal, with every candidate still named. The fold
 therefore still rests on the decoded jump and never on the shared name; the name only
 selects which addresses to check.
+
+(kuna) A **data import's name** selects the slot the loader fills with its
+address, since the object itself has no address in the image
+(`decompiler/crates/kuna-analysis/src/loader/kuna_importdataslots.rs (slots)`). Where
+`importdata` paints the slot the name was already found there; the lookup now
+reads the same identity from the undefined dynamic symbol and what refers to
+it, so `--to stdout` answers the same with `importdata off` and on machines
+nothing paints. It covers x86, ARM, AArch64, PowerPC32 and RISC-V: a `GLOB_DAT`
+word, or, where relocations state their addend (PowerPC32, RISC-V, x86-64,
+AArch64), an absolute-address word with no addend in a `.got*` section
+(PowerPC `-fPIC` keeps `R_PPC_ADDR32` words in `.got2`; a RISC-V GOT entry is
+an `R_RISCV_64`). The name must select one import: a symbol typed as a
+function, one the image calls through a `JUMP_SLOT` and a thread-local one are
+not data imports, and a name two undefined symbols carry, one per symbol
+version, selects neither. A symbol with neither a type nor a `JUMP_SLOT`, as in
+a library linked without its dependencies, is taken for data, so there a
+function whose address is only ever taken is answered by the reads of its GOT
+word. The lookup runs after every lookup that names something the image
+defines, so a defined global still resolves to itself, and an import with no
+slot keeps the `no symbol named` answer. An import held in several slots (one
+`.got2` word per object file) resolves to the lowest; `--to` answers for all of
+them, its header and `target.aliases` naming the others, and `--from`, which
+asks what one address holds, for that one alone. A reference to the slot is a
+read of the pointer, not of the object. The name is found by `kuna xrefs`
+alone: no symbol is added, so other commands and the rows of other queries do
+not name the slot unless `importdata` paints it. MIPS, whose global GOT entries
+carry no relocation and whose reads through `gp` the walk does not file, and
+PowerPC64, whose reads through the TOC pointer it does not file either, keep
+the refusal.
 
 (kuna) Because the query runs that descent **itself**, it takes its own analysis
 bundle rather than a decompiling surface's. `kuna functions` and `kuna decompile-all`

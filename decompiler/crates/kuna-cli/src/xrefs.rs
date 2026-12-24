@@ -106,6 +106,10 @@ struct Target {
     name: Option<String>,
     class: BTreeSet<u64>,
     by_name: bool,
+    /// The slots holding a data import's address, when `--to` names one: an
+    /// import kept in several (a `.got2` word per object file) is answered for
+    /// all of them.
+    slots: BTreeSet<u64>,
 }
 
 /// Canonical names are stable throughout one read-only reference query.
@@ -302,7 +306,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     // "no references" about the very address the caller named. A name several
     // entries carry points the walk at all of them and is settled afterwards,
     // because whether they are one callable is the walk's own finding.
-    let resolution = target_address(&prog, &args.spec)?;
+    let resolution = target_address(&prog, &file, &args.spec)?;
     let source = unflagged_source(&file, &unflagged, args.direction, &resolution);
     let declared: Vec<u64> = match &resolution {
         Resolution::Settled(spec) if !source.is_empty() && declared_function(&file, spec.addr).is_some() => {
@@ -320,7 +324,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         &declared,
     );
 
-    let target = resolve_target(&prog, &file, &index, &names, resolution.settle(&index)?);
+    let target = resolve_target(&prog, &file, &index, &names, resolution.settle(&index)?, args.direction == Direction::To);
     let android_calls = std::rc::Rc::clone(&prog.arch().android_calls);
     let java_calls = if args.java && args.direction == Direction::From {
         java::from(&android_calls, target.addr, index.is_function_entry(target.addr) || names.at(target.addr).is_some())
@@ -936,7 +940,10 @@ fn data_rows(
 /// [`Resolution::Contested`] instead, because an import is routinely two entries
 /// under one name and refusing it would be a refusal to answer a question that
 /// has exactly one answer.
-fn target_address(prog: &ConsoleProgram, spec: &str) -> Result<Resolution, String> {
+///
+/// A data symbol the image imports is looked up last: it resolves to the
+/// lowest slot the loader fills with its address, whatever `importdata` paints.
+fn target_address(prog: &ConsoleProgram, file: &object::File, spec: &str) -> Result<Resolution, String> {
     let spec = spec.trim();
     if let Some(body) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
         let addr = u64::from_str_radix(body, 16)
@@ -983,6 +990,9 @@ fn target_address(prog: &ConsoleProgram, spec: &str) -> Result<Resolution, Strin
             return Ok(Resolution::Settled(TargetSpec { addr: slot.address, name: Some(spec.to_string()), fallback: None }));
         }
     }
+    if let Some(&addr) = kuna_analysis::loader::kuna_importdataslots::slots(file, spec).first() {
+        return Ok(Resolution::Settled(TargetSpec { addr, name: Some(spec.to_string()), fallback: None }));
+    }
     if let Ok(addr) = u64::from_str_radix(spec, 16) {
         return Ok(Resolution::Settled(TargetSpec { addr, name: None, fallback: None }));
     }
@@ -1003,12 +1013,21 @@ fn resolve_target(
     index: &XrefIndex,
     names: &EntryNames,
     spec: TargetSpec,
+    to: bool,
 ) -> Target {
     let TargetSpec { addr, name, fallback } = spec;
     let by_name = name.is_some() || fallback.is_some();
     let mut class =
         if by_name { index.export_alias_class(file, addr) } else { index.alias_class(addr) };
     let name = name.or_else(|| name_at(prog, index, names, addr)).or(fallback);
+    let mut import_slots = BTreeSet::new();
+    if let Some(name) = name.as_deref().filter(|_| by_name && to) {
+        let named = kuna_analysis::loader::kuna_importdataslots::slots(file, name);
+        if named.contains(&addr) {
+            class.extend(named.iter().copied());
+            import_slots.extend(named);
+        }
+    }
     if by_name && prog.arch().analysis_ppc32picimports.scoped() {
         let slots = &prog.arch().ppc32_pic_imports;
         if !slots.is_empty() && declared_function(file, addr).is_some() {
@@ -1018,7 +1037,7 @@ fn resolve_target(
             class.extend(slots.values().filter(|s| Some(&s.name) == name.as_ref()).map(|s| s.address));
         }
     }
-    Target { addr, name, class, by_name }
+    Target { addr, name, class, by_name, slots: import_slots }
 }
 
 /// Say on stderr when the name the target was selected by also names a function
@@ -1168,8 +1187,9 @@ fn result_json(
                 aliases(target)
                     .into_iter()
                     .map(|a| {
+                        let import = target.name.clone().filter(|_| target.slots.contains(&a));
                         function_json(
-                            &name_at(prog, index, names, a).unwrap_or_else(|| format!("0x{a:x}")),
+                            &import.or_else(|| name_at(prog, index, names, a)).unwrap_or_else(|| format!("0x{a:x}")),
                             a,
                         )
                     })
@@ -1257,6 +1277,10 @@ fn render_text(
     // match a raw disassembly grep of the target explains itself on the spot.
     let import = index.alias_class(target.addr);
     for a in aliases(target) {
+        if target.slots.contains(&a) {
+            let _ = writeln!(out, "# same import at 0x{a:x} - another slot holding its address");
+            continue;
+        }
         let (what, how) = if import.contains(&a) {
             ("import", "a forwarding veneer and the pointer slot it jumps through")
         } else if index.veneer_slot(a).is_some() || index.is_export_stub(target.addr, a) {
@@ -1342,7 +1366,8 @@ fn render_text(
 
 /// The addresses other than the target's own that name the same callable: the
 /// pointer slot a forwarding veneer jumps through, the veneers that jump through
-/// a slot, or an export's own PLT stub and its slot. Empty for almost everything.
+/// a slot, or an export's own PLT stub and its slot; or the other slots holding
+/// a data import's address. Empty for almost everything.
 fn aliases(target: &Target) -> Vec<u64> {
     target.class.iter().copied().filter(|&a| a != target.addr).collect()
 }
