@@ -3479,6 +3479,13 @@ address is renamed whatever its size, and the per-high arm then defers to it.
 Ghidra records its 8-byte `local_res18` for a home slot the restructure maps
 as a 16-byte array; renaming only the 8-byte store's high split the store and
 the call's argument into two variables.
+A record inside a Symbol that starts below it names nothing, as upstream's
+`findOverlap` entry must start at the recorded address. Ghidra's analysis
+records a local for each slot the code touches, such as a buffer's `short` field
+(`local_56` in `struct faillog`) or each 8-byte store that zeroes an `int[10]`.
+Naming that slot's high printed the field as a variable of its own beside the
+buffer that `fread` fills, or declared unused `undefined8` locals over the
+array.
 A variable whose storage is a HASH rather than an address needs the parallel
 list: C++ keeps `dynRecommend` and re-applies it through
 `DynamicHash::findVarnode` (varmap.cc:1557-1573).  kuna ports that too

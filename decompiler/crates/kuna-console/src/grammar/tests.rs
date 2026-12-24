@@ -437,6 +437,57 @@ fn proto_uint1_pointer_param() {
     assert_eq!(p.intypes[0].get_ptr_to().unwrap().get_name(), "uint1");
 }
 
+#[test]
+fn proto_unsized_array_params_are_pointers() {
+    // C11 6.7.6.3p7: a parameter declared `T x[]` is `T *x`, named or not,
+    // with or without qualifiers on either side of the brackets.
+    let f = factory();
+    let p = parse_protopieces(
+        "int4 main(int4 n,char *const argv[],const char *envp[],int4 m[][4],char *[],int4 q[const]);",
+        &f,
+        org(),
+    )
+    .unwrap();
+    assert_eq!(p.innames, vec!["n", "argv", "envp", "m", "", "q"]);
+    for i in [1, 2, 4] {
+        let ty = &p.intypes[i];
+        assert_eq!(ty.get_metatype(), meta::TYPE_PTR, "parameter {i}");
+        let pointee = ty.get_ptr_to().unwrap();
+        assert_eq!(pointee.get_metatype(), meta::TYPE_PTR, "parameter {i}");
+        assert_eq!(pointee.get_ptr_to().unwrap().get_name(), "char", "parameter {i}");
+    }
+    let rows = &p.intypes[3];
+    assert_eq!(rows.get_metatype(), meta::TYPE_PTR);
+    let row = rows.get_ptr_to().unwrap();
+    assert_eq!(row.get_metatype(), meta::TYPE_ARRAY);
+    assert_eq!(row.get_size(), 16);
+    assert_eq!(p.intypes[5].get_metatype(), meta::TYPE_PTR);
+    assert_eq!(p.intypes[5].get_ptr_to().unwrap().get_name(), "int4");
+}
+
+#[test]
+fn proto_sized_array_params_keep_their_array_type() {
+    let f = factory();
+    for decl in ["void f(char *v[2]);", "void f(char *[2]);"] {
+        let p = parse_protopieces(decl, &f, org()).unwrap();
+        assert_eq!(p.intypes[0].get_metatype(), meta::TYPE_ARRAY, "{decl}");
+        assert_eq!(p.intypes[0].get_size(), 2 * org().addr_size, "{decl}");
+    }
+}
+
+#[test]
+fn proto_array_params_of_incomplete_elements_are_rejected() {
+    let f = factory();
+    for decl in [
+        "void f(int4 m[4][]);",
+        "void f(int4 m[][]);",
+        "void f(void v[]);",
+        "void f(int4 g[](void));",
+    ] {
+        assert!(parse_protopieces(decl, &f, org()).is_err(), "{decl}");
+    }
+}
+
 // ===========================================================================
 // parse_type — the single-type entry point
 // ===========================================================================
