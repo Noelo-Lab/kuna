@@ -160,3 +160,30 @@ A report of a disagreement, in an issue or a pull request, states:
 
 A finding without that chain is reported as a difference, not as an error of any one
 party.
+
+## Differences the corpus keeps
+
+`baseline.json` records about 140 `DIFFERS`. Not all of them have been triaged; the ones that
+have fall into these groups. Look here before reporting one again.
+
+- **A pass that shows a bug on purpose.** A stage test decompiles the function with its fix's
+  option off, and the pass with the option on agrees. This is the largest group, about 55:
+  `kuna-narrowext`, `kuna-syscallregs-*`, `kuna-x64syscall`, `kuna-passthroughslot`,
+  `kuna-calleepurge`, `ghdec-indexaliasguard` and more. The test's own comment names the option.
+- **A limitation the test documents:** `kuna-indexedstoreguard*`, `overlapbranch`,
+  `kuna-calleearitycut` and `kuna-calleearityscratch`, and the functions of
+  `kuna-varargsave-a64` whose callee has no recovered prototype.
+- **An argument the callee reads and kuna does not pass:** `call at A to B: the callee reads R`
+  in a pass with the default options, such as `kuna-calleearitylive` `caller2`,
+  `kuna-returnfilledslot-arm` `get_id` and `kuna-repframecopy` `sub_401340`. These are kuna's.
+- **A call result read as an unassigned local:** `kuna-callretpairhalf`,
+  `kuna-declaring-double-score-return` `clobber_caller`. These are kuna's.
+- **This tool's own limits:**
+  - `injectoverride` and `kuna-sehentry`: kuna replaces a call by a call fixup, and the machine
+    side runs the real callee;
+  - `kuna-nullable-relocations` and `kuna-mipsgot-weak`: an undefined weak symbol is not
+    resolved to 0 in the image;
+  - `kuna-calleeretpreserves` `f`: `int 0x29` does not return, and the machine side goes on;
+  - `kuna-declaring-double-score-return` `score`: the stub kills a register kuna proved the
+    callee leaves alone.
+- **Undefined in the source:** `kuna-arrayextent` `d4_clang` indexes past its array.

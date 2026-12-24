@@ -234,7 +234,7 @@ Run from the repository root:
    - `Makefile`: the `-include` line;
    - `docs/agents.md`: the line in the doc map;
    - `docs/spec/00-overview.md`: the paragraph "What the semantic check reads";
-   - `decompiler/crates/kuna-decomp/Cargo.toml`: the `semcheck-hooks` feature and its comment;
+   - `decompiler/crates/kuna-decomp/Cargo.toml`: the `[features]` section, which holds only this;
    - `decompiler/crates/kuna-decomp/src/infra/mod.rs`, `src/infra/action.rs` and
      `src/p4_calls/kuna_varargsave.rs`: each `#[cfg(feature = "semcheck-hooks")]` line with
      the one statement or item under it.
