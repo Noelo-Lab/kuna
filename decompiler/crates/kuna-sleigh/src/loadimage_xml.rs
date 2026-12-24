@@ -328,6 +328,20 @@ impl LoadImage for LoadImageXml {
         &self.filename
     }
 
+    // (kuna `passthrough`) A test image is the whole program: it exports nothing and
+    // loads nothing.
+    fn is_externally_visible(&self, _addr: &Address, _writable: bool) -> bool {
+        false
+    }
+
+    fn fixup_coverage(&self) -> crate::loadimage::FixupCoverage {
+        crate::loadimage::FixupCoverage::Complete(Default::default())
+    }
+
+    fn closed_world(&self) -> crate::loadimage::ClosedWorld {
+        crate::loadimage::ClosedWorld::Closed("an XML test image holds the whole program".into())
+    }
+
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
         // cast: the C++ `int4 size` parameter (slice length; see trait docs)
         let mut size: i32 = ptr.len() as i32;

@@ -110,6 +110,8 @@ impl Architecture {
         self.kuna_callee_write_cache.clear();
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
+        self.kuna_indirect_scan.clear();
+        self.kuna_indirect_program = None;
         self.kuna_callee_dead_cache.clear();
         self.kuna_carried_walks.clear();
         self.kuna_callee_memory_cache.clear();
@@ -170,7 +172,7 @@ mod tests {
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",
-                "stated_entries", "stated_jump_targets",
+                "stated_entries", "stated_jump_targets", "unplaced_prototypes",
             ],
         ),
         (

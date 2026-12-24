@@ -8550,7 +8550,8 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   and the tail claim the `w0` inside it, heritage joins the halves with a
   `PIECE` that reads the upper four bytes, and the function was taken to test
   the count (`fwdwidth_a64`'s `keep`, which then passed `setk(v * 2.0)`
-  without the `base` it hands on);
+  without the `base` it hands on). Nor is the register a call reads its own
+  target from: `mov hook(%rip),%rax; jmp *%rax` writes the target;
 - the calling function is not variadic itself: its entry block does not read that
   return-only register before writing it or calling anything (`test %al,%al`). Its
   own recovery would read every register its prologue saves, and one argument
@@ -9780,6 +9781,139 @@ of the 72 distinct wrappers checked against DWARF or a public header 50 return
 the import's value while 22 are source `void`, most of them `memcpy` or
 `memset` wrappers whose callers already hold the destination; on the decbench
 corpus it changed 10 functions, 3 right and 7 source `void`.
+
+#### An indirect call (`kuna_passthrough/indirect.rs`)
+
+An indirect call has no callee to ask, but `call *releasers(,%rax,8)` or
+`call *runtime_hook(%rip)` names the slot its target is loaded from, and the
+program says what the slot holds. Before the pipeline runs, the driver walks the
+function's instructions ([`seed_indirect`]), tracking the registers that hold a
+constant, an index masked by a constant (`which & 1`), or a value loaded from
+such a slot; a `CALLIND` whose target is that load names its slot. A PLT stub is not
+walked for its own jump: one bound to an export of the image is a call to that export,
+and no fact of the image fills an import's slot. The same walk,
+taken once per run over every function symbol of the image and every address a
+walked call targets, lists the constant stores into memory, the constants handed
+to a call or tail jump in an argument register, and the functions whose address the
+code takes. A slot word's known targets are the non-NULL function addresses its
+image initializer holds, the constants those stores write into it, and, when a
+function stores its own incoming parameter register unmodified into the word, the
+function addresses every direct call or tail jump of that function passes in that
+register.
+
+A register `R` the function forwards to the call, untouched or read first, is an
+argument when every known target takes `R`, by a declared library prototype
+(`free` takes `rdi`) or a recovered one whose body reads `R`, under the terms the
+direct case has: no variadic target, a stated list that is an arity claim, a call
+the caller did not set up as variadic, and the function's own incoming value at
+the call. The forwarding function then takes `R` itself, as one that hands it to a
+declared parameter does (`kuna_entryreads.rs (indirect_forwards)`), so its own callers
+pass it. The slot is refused, and the call keeps no argument, when:
+
+* an indexed slot's index is not masked or the mask names more than 64 entries,
+  or its scale is not the pointer width;
+* a word holds a non-NULL value that is no function symbol, a store of another
+  width than the word's, up to 64 bytes, writes into it, or the loader cannot read it
+  (unknown, not zero);
+* a known target is variadic, or no register is common to all of them;
+* it is known to hold more than 1,024 functions, so that an image cannot make one
+  function's calls take minutes;
+* the loader's fixup coverage (`LoadImage::fixup_coverage`) is not complete, which
+  refuses every slot: `Complete` (every relocation table read, or an ELF with no
+  `PT_DYNAMIC`) is the only coverage under which the image's bytes stand for a
+  word's run-time value, `Partial` (a table that no section covers, say) and
+  `Unknown` (a loader that lists nothing, a Mach-O or PE image, a relocatable
+  object) are not. Under `Complete`, a word a load-time fixup writes with a value
+  the loader did not apply (`kuna_dynrelocs::fixup_sites`) refuses the slot; a
+  zero word nothing relocates is NULL, a `.bss` hook included;
+* no target counts, as for a `.bss` hook only a setter fills. Which targets count
+  depends on whether the slot can hold a function that is not known.
+
+**When every writer is known**, every target counts, by its declared prototype or its
+recovered one, and a target with neither, or whose prototype declares its own parameter
+storage (not read), refuses the slot. **When one is not**, only a target with a declared
+prototype counts (a library's, debug information's or the user's), so that the answer
+does not depend on which functions were decompiled before. The argument is then possible,
+not certain, because C lets a program store a pointer to a function of another type.
+jansson's `do_free`, which starts as `free` and which
+`json_set_alloc_funcs` replaces, is such a slot. A writer is not known when:
+
+* a store writes a value the walks cannot name into the word;
+* a function stores its own parameter into the word, and it has no direct call in the
+  image (an exported one in a proven closed world is never called, and adds no target),
+  is exported from a library or from an open executable (a call through its PLT stub, or
+  from another module), has its address taken (as a constant, or by a load from a word of
+  the image that holds it, a GOT word included), sits in a data word, or is named by a cut
+  function; or one of its calls passes a non-constant or leaves the register unknown.
+  Otherwise the constants its calls and tail jumps pass are the word's targets;
+* the program hands the address of the object holding it to a call or tail jump,
+  stores it as a value, returns it, adds an unbounded term to it and stores
+  through the sum, or drops it from a register at a join of two paths; the check covers
+  the data symbol that holds the slot, and the slot alone when the image names none (a
+  stripped image does not see an enclosing object whose address a call is handed, a known
+  limit);
+* a word of the image's data segments points into that object (the ranges the
+  loader's program headers and dynamic section name as metadata, the `PT_NOTE`
+  segments and the dynamic tables, are skipped; a section's name never skips one, so
+  a pointer in a section called `.note.callbacks` counts), or a shared
+  library exports it (another module can write it). An executable's exported
+  object (`-rdynamic`'s `runtime_hook`) is private only when the loader proves the
+  closed world below; an image whose loader reports nothing about its exports has no
+  private object. At most 256 MiB of data segments are read for the words that point
+  into an object; past that, or when a region cannot be read, one may point into any.
+
+A jump through one fixed word (`jmp *do_free(%rip)`) names its slot like a call where
+flow makes it a tail call; its function still counts as cut (below).
+
+A value stored after a load from an import's GOT slot names that import: the
+slot's symbol carries the library prototype, and an import with none refuses the
+slot. So does a table word an absolute load-time relocation fills with an
+undefined, non-weak dynamic symbol plus zero (`R_X86_64_64 free+0`), the value
+the loader stores exactly: the target is the image's bound import stub of that
+name, or its GOT slot (code built with `-fno-plt`), or, when only data names the import,
+the library prototype kept by its name (`Architecture::unplaced_prototypes`). An import
+nothing declares, or a data object, is a target without a prototype. The slot is refused
+when the addend is not zero, when the symbol is weak or defined in the image (a preemptible local), and for every other unapplied
+relocation.
+
+**The closed world.** The loader answers `Closed(evidence)` or `Open(reason)`;
+`Closed` is the loader's checks passing, as its evidence names them. An
+executable's closed world is accepted when it is an ELF
+executable that imports and defines none of the dynamic-loading entry points
+(`dlopen`, `dlmopen`, `__libc_dlopen_mode`, `android_dlopen_ext`; the PE
+`LoadLibrary*` and `LdrLoadDll` and Mach-O `NSAddImage` names are listed too, but
+only an ELF image can be proven, because the system-library list below is an ELF
+one) and every `DT_NEEDED` entry equals, as a whole name, one of a list of system sonames
+(`libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`,
+`libgcc_s.so.1`, `libstdc++.so.6`, the musl and libc++ ones, and the architectures'
+`ld-linux*` and `ld-musl*` loaders), which are taken not to import an application's
+symbols. A name that only starts with one (`libc.so.example`, `libm.so.plugin`) is
+another library, and any other name opens the world. A static executable (decided from
+the program headers: no `PT_INTERP` and no `PT_DYNAMIC`) is accepted; a `PT_DYNAMIC`
+that cannot be read opens the world. A shared library is never closed. The boundary: `LD_PRELOAD`-style interposition and any
+other change the environment makes to the process is outside any static analysis,
+and a stripped static executable that links `dlopen` in cannot be told.
+
+A function whose walk is cut (an undecodable instruction, an indirect jump such
+as a switch's table jump, the instruction budget) may store into any slot, and
+call any function, from the part no walk decoded. The constants of an
+instruction starting at every byte of its extent that no walk decoded (up to the
+next function the walks know) are read, and a slot whose object, or a setter of which,
+one of them names has a writer that is not known. The read happens only for a slot
+with no other such writer, and covers at most 2 MiB of cut extents in all; past that,
+when a cut function's extent is unknown or above 1 MiB, or when the walks decode more
+than four million instructions in all, every slot of the image has one. A walk cut at an
+indirect jump keeps every register that holds a slot's address as an escape, so a
+switch case that stores through such a register is a writer that is not known. A cut that
+decoded no instruction is swept over its whole extent. The walks and what is taken
+over them are rebuilt when a function symbol or alias is added. The call of
+a function whose own walk was cut names no slot. An x86-64 `[rip+d]` operand is a
+direct memory varnode with no LOAD or STORE op, and the walk reads and writes it
+as one. Enabling `lazyfuncs` disables this recovery: its function symbols depend on the
+decompiles before. Known limits: an address assembled from two constants, a
+function with no symbol and no direct call, and a data word not aligned to the
+pointer width are not seen. The evidence is otherwise one-sided, as everywhere
+this pass reads a body.
 
 ### (kuna) `vcallthis` — the object an indirect call dispatches on
 

@@ -865,6 +865,9 @@ pub struct Funcdata {
     /// writes the return register, which carries no argument, just before them
     /// (`xor %eax,%eax` is SysV's vector-register count).
     kuna_passthrough_vararg_calls: Vec<crate::context::OpId>,
+    /// (kuna `passthrough`) The indirect calls whose slot's known targets all take
+    /// a register, by the call instruction's address.
+    kuna_passthrough_indirect: std::collections::HashMap<u64, std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectCall>>,
     /// (kuna `passthrough`) The CALL ops the caller hands a stack argument,
     /// past a full argument-register file.
     kuna_passthrough_stack_arg_calls: Vec<crate::context::OpId>,
@@ -1241,6 +1244,7 @@ impl Funcdata {
             kuna_callret_returned: Vec::new(),
             kuna_passthrough_claims: Vec::new(),
             kuna_passthrough_vararg_calls: Vec::new(),
+            kuna_passthrough_indirect: std::collections::HashMap::new(),
             kuna_passthrough_stack_arg_calls: Vec::new(),
             kuna_passthrough_stub_jump: None,
             kuna_msvc_byval_sites: Vec::new(),
@@ -2492,6 +2496,29 @@ impl Funcdata {
     /// (kuna `passthrough`) Record the CALL ops set up as variadic calls.
     pub fn kuna_set_passthrough_vararg_calls(&mut self, ops: Vec<crate::context::OpId>) {
         self.kuna_passthrough_vararg_calls = ops;
+    }
+
+    /// (kuna `passthrough`) Record the indirect calls whose slot's targets take a register.
+    pub fn kuna_set_passthrough_indirect(
+        &mut self,
+        calls: std::collections::HashMap<u64, std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectCall>>,
+    ) {
+        self.kuna_passthrough_indirect = calls;
+    }
+
+    /// (kuna `passthrough`) What the slot of indirect call `op` says its targets take,
+    /// while the call is still the indirect call the slot was read from: an override
+    /// that redirected it to a direct call asks its own callee.
+    pub fn kuna_passthrough_indirect(&self, op: crate::context::OpId) -> Option<&crate::p4_calls::kuna_passthrough::IndirectCall> {
+        if self.kuna_passthrough_indirect.is_empty() {
+            return None;
+        }
+        let o = self.obank().get(op)?;
+        if o.code() != kuna_num::opcodes::OpCode::CPUI_CALLIND {
+            return None;
+        }
+        let at = o.get_addr().get_offset();
+        self.kuna_passthrough_indirect.get(&at).map(|c| c.as_ref())
     }
 
     /// (kuna `passthrough`) The CALL ops set up as variadic calls.

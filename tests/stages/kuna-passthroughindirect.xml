@@ -1,0 +1,625 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A function that only forwards, or reads and then forwards, its argument
+    register to an indirect call gives the call no argument, although every
+    function the call's slot can hold takes it.
+
+        typedef void (*fn_t)(void *);
+        void (*releasers[2])(void *) = { rel_free, rel_free2 };
+        static void (*runtime_hook)(void *);          /* .bss, set by init_hooks */
+        void init_hooks(void) { runtime_hook = rel_free; }
+        void exit_or_release(void *p, int which) { releasers[which & 1](p); g_done = 1; }
+        int possible_free_sizes(char *p, int which) { int n = p[0]; releasers[which & 1](p); return n; }
+        void hook_forward(void *p) { if (runtime_hook) runtime_hook(p); g_done = 4; }
+        int hook_read(char *p) { int n = p[1]; if (runtime_hook) runtime_hook(p); return n; }
+        void mixed_release(void *p, int which) { mixed[which & 1](p); g_done = 5; }
+        void no_target(void *p) { if (unset_hook) unset_hook(p); g_done = 6; }
+
+    The callees are declared (rel_free and rel_free2 take a pointer, rel_tick
+    takes nothing), as a library prototype is.  gcc 14.2 -O2
+    -fcf-protection=none -fno-stack-protector -fno-pic -no-pie -fno-builtin,
+    linked -nostdlib -static -Ttext=0x401000 -Tdata=0x403000.  The tables sit at
+    0x403000 (tbl), 0x403010 (mixed2), 0x403020 (mixed) and 0x403030
+    (releasers), the .bss slots at 0x403040 (unset_hook) and 0x403050
+    (runtime_hook).  exit_or_release never touches rdi, so the call gets no
+    trial for it; possible_free_sizes and hook_read read it first, and the
+    trial is refused as no active movement.  The call of the first two goes
+    through the initialized table, hook_forward and hook_read through a .bss
+    slot the program fills with one function address, in another function.
+    kuna printed `()` at all four.
+
+    Controls, which keep `()` in both passes: mixed's slot holds rel_tick,
+    which takes nothing; unset_hook is stored by no function, so its call has
+    no known target; mixed2's slot gets rel_tick from a direct store in quiet,
+    an access with no LOAD or STORE op on x86-64 (rip-relative).  tbl's address
+    is loaded through by reset and then handed to install_defaults in a tail
+    call, which stores rel_tick into it, so the walks do not know every writer:
+    tbl_release gets its argument from the two declared functions they do know
+    (hand assembled, with quiet, mixed2_release and install_defaults).
+
+    A slot filled by a store of the function's own parameter holds the function addresses every call passes (second
+    image, gcc 14.2 with the same flags and -Ttext=0x4011c0 -Tdata=0x403080;
+    noipa keeps the calls and the stores):
+
+        typedef void (*fn_t)(void *);
+        fn_t volatile ptab[2] = { rel_free, rel_free };       /* 0x4030b0 */
+        void install_p(fn_t fn) { ptab[1] = fn; }
+        void init_p(void) { install_p(rel_free2); install_p(rel_free); }
+        void use_p(void *p, int which) { ptab[which & 1](p); g_done2 = 1; }
+
+    Every function is decompiled under each option state, behind an echo marker
+    (`@@name on@@`, `@@name off@@`), and one assertion per function and state binds
+    its expected call shape to it.  The image is a test image: its loader reports
+    it private and closed, so an exported slot, an installer exported from a
+    library, an import relocation word, and the closed-world proof need an ELF
+    image and are not expressible here.
+
+    use_p gets its argument: every caller of install_p is seen.  use_q has the same
+    shape and keeps `()`: init_q also passes 0x1234, no function.  use_r and use_s get
+    theirs although a caller may pass a function the walks do not know (init_r forwards
+    its own parameter, take_s stores install_s's address into a variable): the slot
+    holds rel_free, which is declared to take rdi.  pick1 loads
+    its call target through a base that cmov chooses between two tables, one
+    holding rel_tick, so the call names no slot, and crashy calls through
+    a table at the negative displacement -8, which once overflowed the walk's
+    address arithmetic.
+
+    A caller of the storing function can also hide from the walks (third image, the same flags and -Ttext=0x401400
+    -Tdata=0x403100, jump tables in the text segment after the code; noipa):
+
+        fn_t volatile tab_g[2] = { rel_free, rel_free };       /* 0x403100 */
+        void install_g(fn_t fn) { tab_g[1] = fn; }             /* no caller */
+        void use_g(void *p, unsigned w) { tab_g[w & 1](p); g_done3 = 1; }
+        void (*volatile got_d)(fn_t) = install_d;     /* data word 0x403120 */
+        void take_d(void) { setter_d = got_d; }   /* loads install_d's address */
+        void config_d(fn_t user) { setter_d(user); }
+        void init_d(void) { install_d(rel_free2); }
+        void sw_h(unsigned i) { switch (i) { ... case 2: tab_h[1] = rel_tick; ... } }
+        void sw_i(unsigned i, fn_t user) { switch (i) { ... case 2: install_i(user); ... } }
+        void init_i(void) { install_i(rel_free2); }
+
+    All four get their argument from the slot's declared targets.
+    install_g has no caller the walks saw, install_d's address is read from a data
+    word and called through a pointer, and sw_i calls install_i with a non-constant
+    past the jump its walk ends at.  sw_h's walk ends at the jump through its
+    switch's table, and the case that stores rel_tick into tab_h is in the part no
+    walk decoded.  The bytes of a function whose walk was cut are scanned for the
+    constants they name, and a slot one names may have another writer.  An exported installer, a function pointer in a data initializer
+    and a PLT call need an ELF image and are probed outside this file.
+
+    Stage: P4 active input-trial scoring (p4_calls/kuna_passthrough/indirect.rs,
+    option passthrough, on by default).  Pass 1 is the default; pass 2 sets
+    passthrough off, where all eighteen calls print with no argument.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+c366662e0f1f8400000000000f1f4000
+c7052e20000002000000c30f1f440000
+c7051e20000003000000c30f1f440000
+48c7051520000000104000c30f1f4000
+4883ec0883e601ff14f530304000c705
+f01f0000010000004883c408c30f1f00
+530fbe1f83e601ff14f53030400089d8
+5bc366662e0f1f8400000000000f1f00
+488b05c91f00004885c0741c4883ec08
+ffd0c705ac1f0000040000004883c408
+c30f1f8000000000c705961f00000400
+0000c366662e0f1f8400000000006690
+488b05891f0000530fbe5f014885c074
+02ffd089d85bc3660f1f840000000000
+4883ec0883e601ff14f520304000c705
+501f0000050000004883c408c30f1f00
+488b05391f00004885c0741c4883ec08
+ffd0c7052c1f0000060000004883c408
+c30f1f8000000000c705161f00000600
+0000c366662e0f1f8400000000006690
+48c705cd1e000020104000c30f1f4000
+4883ec0883e601ff14f510304000c705
+e01e0000070000004883c408c30f1f00
+48c7470820104000c30f1f8000000000
+83e70148833cfd00304000007402c390
+bf00304000ebd9660f1f840000000000
+4883ec0883e601ff14f500304000c705
+901e0000080000004883c408c3
+</bytechunk>
+<bytechunk space="ram" offset="0x403000">
+00104000000000001010400000000000
+00104000000000001010400000000000
+00104000000000002010400000000000
+00104000000000001010400000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x403040">
+00000000000000000000000000000000
+00000000000000000000000000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x4011c0" readonly="true">
+48893dc11e0000c30f1f840000000000
+48893de11e0000c30f1f840000000000
+4883ec08bf10104000e8e2ffffffbf00
+1040004883c408ebd70f1f8000000000
+4883ec0883e601488b04f5b0304000ff
+d0c705cd1e0000010000004883c408c3
+48893d811e0000c30f1f840000000000
+4883ec08bf10104000e8e2ffffffbf34
+1200004883c408ebd70f1f8000000000
+4883ec0883e601488b04f5a0304000ff
+d0c7057d1e0000020000004883c408c3
+48893d211e0000c30f1f840000000000
+ebee66662e0f1f8400000000000f1f00
+4883ec0883e601488b04f590304000ff
+d0c7053d1e0000030000004883c408c3
+bf10104000e906ffffff660f1f440000
+48c705151e0000c0114000c30f1f4000
+4883ec0883e601488b04f580304000ff
+d0c705fd1d0000040000004883c408c3
+4883ec08b8d030400085d2bac0304000
+480f45c283e601ff14f0c705d41d0000
+070000004883c408c30f1f8000000000
+4883ec0883e601ff14f5f8ffffffc705
+b01d0000080000004883c408c3
+</bytechunk>
+<bytechunk space="ram" offset="0x403080">
+00104000000000000010400000000000
+00104000000000000010400000000000
+00104000000000000010400000000000
+00104000000000000010400000000000
+20104000000000002010400000000000
+00104000000000001010400000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x4030e0">
+00000000000000000000000000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x401400" readonly="true">
+48893d011d0000c30f1f840000000000
+4883ec0883e601488b04f500314000ff
+d0c705251d0000010000004883c408c3
+48893de11c0000c30f1f840000000000
+bf10104000ebe9660f1f840000000000
+488b05c91c0000488905121d0000c390
+ff250a1d0000662e0f1f840000000000
+4883ec0883e601488b04f510314000ff
+d0c705c51c0000020000004883c408c3
+83ff06771589ffff24fd001640006690
+c705be1c00000d000000c30f1f440000
+c705aa1c00000b000000c30f1f440000
+c7058a1c000003000000c30f1f440000
+c7057e1c000005000000c30f1f440000
+48c7054d1c000020104000c30f1f4000
+c705621c000007000000c30f1f440000
+c705561c000009000000c30f1f440000
+4883ec0883e601488b04f530314000ff
+d0c705251c0000030000004883c408c3
+48893d111c0000c30f1f840000000000
+bf10104000ebe9660f1f840000000000
+89f883f8067713ff24c5381640006690
+c705fe1b00000d000000c30f1f440000
+c705ea1b00000b000000c30f1f440000
+c705ca1b000003000000c30f1f440000
+c705be1b000005000000c30f1f440000
+4889f7eb8b0f1f00c705aa1b00000700
+0000c30f1f440000c7059e1b00000900
+0000c366662e0f1f8400000000006690
+4883ec0883e601488b04f540314000ff
+d0c705651b0000040000004883c408c3
+c705561b000005000000c30000000000
+c014400000000000d014400000000000
+e014400000000000f014400000000000
+0015400000000000b014400000000000
+a0144000000000008015400000000000
+9015400000000000a015400000000000
+a815400000000000b815400000000000
+70154000000000006015400000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x403100">
+00104000000000000010400000000000
+00104000000000000010400000000000
+30144000000000000000000000000000
+00104000000000000010400000000000
+00104000000000000010400000000000
+</bytechunk>
+<bytechunk space="ram" offset="0x403150">
+00000000000000000000000000000000
+00000000000000000000000000000000
+0000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="rel_free"/>
+<symbol space="ram" offset="0x401010" name="rel_free2"/>
+<symbol space="ram" offset="0x401020" name="rel_tick"/>
+<symbol space="ram" offset="0x401030" name="init_hooks"/>
+<symbol space="ram" offset="0x401040" name="exit_or_release"/>
+<symbol space="ram" offset="0x401060" name="possible_free_sizes"/>
+<symbol space="ram" offset="0x401080" name="hook_forward"/>
+<symbol space="ram" offset="0x4010c0" name="hook_read"/>
+<symbol space="ram" offset="0x4010e0" name="mixed_release"/>
+<symbol space="ram" offset="0x401100" name="no_target"/>
+<symbol space="ram" offset="0x401140" name="quiet"/>
+<symbol space="ram" offset="0x401150" name="mixed2_release"/>
+<symbol space="ram" offset="0x401170" name="install_defaults"/>
+<symbol space="ram" offset="0x401180" name="reset"/>
+<symbol space="ram" offset="0x4011a0" name="tbl_release"/>
+<symbol space="ram" offset="0x4011c0" name="install_s"/>
+<symbol space="ram" offset="0x4011d0" name="install_p"/>
+<symbol space="ram" offset="0x4011e0" name="init_p"/>
+<symbol space="ram" offset="0x401200" name="use_p"/>
+<symbol space="ram" offset="0x401220" name="install_q"/>
+<symbol space="ram" offset="0x401230" name="init_q"/>
+<symbol space="ram" offset="0x401250" name="use_q"/>
+<symbol space="ram" offset="0x401270" name="install_r"/>
+<symbol space="ram" offset="0x401280" name="init_r"/>
+<symbol space="ram" offset="0x401290" name="use_r"/>
+<symbol space="ram" offset="0x4012b0" name="init_s"/>
+<symbol space="ram" offset="0x4012c0" name="take_s"/>
+<symbol space="ram" offset="0x4012d0" name="use_s"/>
+<symbol space="ram" offset="0x4012f0" name="pick1"/>
+<symbol space="ram" offset="0x401320" name="crashy"/>
+<symbol space="ram" offset="0x401400" name="install_g"/>
+<symbol space="ram" offset="0x401410" name="use_g"/>
+<symbol space="ram" offset="0x401430" name="install_d"/>
+<symbol space="ram" offset="0x401440" name="init_d"/>
+<symbol space="ram" offset="0x401450" name="take_d"/>
+<symbol space="ram" offset="0x401460" name="config_d"/>
+<symbol space="ram" offset="0x401470" name="use_d"/>
+<symbol space="ram" offset="0x401490" name="sw_h"/>
+<symbol space="ram" offset="0x401510" name="use_h"/>
+<symbol space="ram" offset="0x401530" name="install_i"/>
+<symbol space="ram" offset="0x401540" name="init_i"/>
+<symbol space="ram" offset="0x401550" name="sw_i"/>
+<symbol space="ram" offset="0x4015d0" name="use_i"/>
+<symbol space="ram" offset="0x4015f0" name="end_marker"/>
+</binaryimage>
+<script>
+  <com>parse line extern void rel_free(void *p);</com>
+  <com>parse line extern void rel_free2(void *p);</com>
+  <com>parse line extern void rel_tick(void);</com>
+  <com>echo @@exit_or_release on@@</com>
+  <com>lo fu exit_or_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@possible_free_sizes on@@</com>
+  <com>lo fu possible_free_sizes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@hook_forward on@@</com>
+  <com>lo fu hook_forward</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@hook_read on@@</com>
+  <com>lo fu hook_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@mixed_release on@@</com>
+  <com>lo fu mixed_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@no_target on@@</com>
+  <com>lo fu no_target</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@mixed2_release on@@</com>
+  <com>lo fu mixed2_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@tbl_release on@@</com>
+  <com>lo fu tbl_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_p on@@</com>
+  <com>lo fu use_p</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_q on@@</com>
+  <com>lo fu use_q</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_r on@@</com>
+  <com>lo fu use_r</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_s on@@</com>
+  <com>lo fu use_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@pick1 on@@</com>
+  <com>lo fu pick1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@crashy on@@</com>
+  <com>lo fu crashy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_g on@@</com>
+  <com>lo fu use_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_d on@@</com>
+  <com>lo fu use_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_h on@@</com>
+  <com>lo fu use_h</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_i on@@</com>
+  <com>lo fu use_i</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>echo @@exit_or_release off@@</com>
+  <com>lo fu exit_or_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@possible_free_sizes off@@</com>
+  <com>lo fu possible_free_sizes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@hook_forward off@@</com>
+  <com>lo fu hook_forward</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@hook_read off@@</com>
+  <com>lo fu hook_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@mixed_release off@@</com>
+  <com>lo fu mixed_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@no_target off@@</com>
+  <com>lo fu no_target</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@mixed2_release off@@</com>
+  <com>lo fu mixed2_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@tbl_release off@@</com>
+  <com>lo fu tbl_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_p off@@</com>
+  <com>lo fu use_p</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_q off@@</com>
+  <com>lo fu use_q</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_r off@@</com>
+  <com>lo fu use_r</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_s off@@</com>
+  <com>lo fu use_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@pick1 off@@</com>
+  <com>lo fu pick1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@crashy off@@</com>
+  <com>lo fu crashy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_g off@@</com>
+  <com>lo fu use_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_d off@@</com>
+  <com>lo fu use_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_h off@@</com>
+  <com>lo fu use_h</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@use_i off@@</com>
+  <com>lo fu use_i</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="passthroughindirect exit_or_release passthrough on: the call gets its argument" min="1" max="1">^@@exit_or_release on@@$
+^\s*$
+^void exit_or_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403030\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect possible_free_sizes passthrough on: the call gets its argument" min="1" max="1">^@@possible_free_sizes on@@$
+^\s*$
+^int4 possible_free_sizes\(char \*a0,uint4 a1\)$
+^\{$
+^  char v1; // tmp$
+^\s*$
+^  v1 = \*a0;$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403030\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect hook_forward passthrough on: the call gets its argument" min="1" max="1">^@@hook_forward on@@$
+^\s*$
+^void hook_forward\(unsigned long a0\)$
+^\{$
+^  if \(dat_403050\)$
+^    \(\*dat_403050\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect hook_read passthrough on: the call gets its argument" min="1" max="1">^@@hook_read on@@$
+^\s*$
+^int4 hook_read\(void \*a0\)$
+^\{$
+^  char v1; // tmp$
+^\s*$
+^  v1 = \(\(char \*\)a0\)\[1\];$
+^  if \(dat_403050\)$
+^    \(\*dat_403050\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect mixed_release passthrough on: the call keeps no argument" min="1" max="1">^@@mixed_release on@@$
+^\s*$
+^void mixed_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403020\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect no_target passthrough on: the call keeps no argument" min="1" max="1">^@@no_target on@@$
+^\s*$
+^void no_target\(void\)$
+^\{$
+^  if \(dat_403040\)$
+^    \(\*dat_403040\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect mixed2_release passthrough on: the call keeps no argument" min="1" max="1">^@@mixed2_release on@@$
+^\s*$
+^void mixed2_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403010\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect tbl_release passthrough on: the call gets its argument" min="1" max="1">^@@tbl_release on@@$
+^\s*$
+^void tbl_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403000\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_p passthrough on: the call gets its argument" min="1" max="1">^@@use_p on@@$
+^\s*$
+^void use_p\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x4030b0\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_q passthrough on: the call keeps no argument" min="1" max="1">^@@use_q on@@$
+^\s*$
+^void use_q\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x4030a0\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_r passthrough on: the call gets its argument" min="1" max="1">^@@use_r on@@$
+^\s*$
+^void use_r\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403090\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_s passthrough on: the call gets its argument" min="1" max="1">^@@use_s on@@$
+^\s*$
+^void use_s\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403080\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect pick1 passthrough on: the call keeps no argument" min="1" max="1">^@@pick1 on@@$
+^\s*$
+^void pick1\(unsigned long a0,uint4 a1,int4 a2\) // ternary$
+^\{$
+^  int8 v1; // rax$
+^\s*$
+^  v1 = \(a2\) \? 0x4030c0 : 0x4030d0;$
+^  \(\*\*\(code \*\*\)\(v1 \+ \(a1 \&amp; 1\) \* 8UL\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect crashy passthrough on: the call keeps no argument" min="1" max="1">^@@crashy on@@$
+^\s*$
+^void crashy\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ \-8\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_g passthrough on: the call gets its argument" min="1" max="1">^@@use_g on@@$
+^\s*$
+^void use_g\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403100\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_d passthrough on: the call gets its argument" min="1" max="1">^@@use_d on@@$
+^\s*$
+^void use_d\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403110\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_h passthrough on: the call gets its argument" min="1" max="1">^@@use_h on@@$
+^\s*$
+^void use_h\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403130\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect use_i passthrough on: the call gets its argument" min="1" max="1">^@@use_i on@@$
+^\s*$
+^void use_i\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403140\)\)\(a0\);$</stringmatch>
+<stringmatch name="passthroughindirect exit_or_release passthrough off: the call keeps no argument" min="1" max="1">^@@exit_or_release off@@$
+^\s*$
+^void exit_or_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403030\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect possible_free_sizes passthrough off: the call keeps no argument" min="1" max="1">^@@possible_free_sizes off@@$
+^\s*$
+^int4 possible_free_sizes\(char \*a0,uint4 a1\)$
+^\{$
+^  char v1; // tmp$
+^\s*$
+^  v1 = \*a0;$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403030\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect hook_forward passthrough off: the call keeps no argument" min="1" max="1">^@@hook_forward off@@$
+^\s*$
+^void hook_forward\(void\)$
+^\{$
+^  if \(dat_403050\)$
+^    \(\*dat_403050\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect hook_read passthrough off: the call keeps no argument" min="1" max="1">^@@hook_read off@@$
+^\s*$
+^int4 hook_read\(void \*a0\)$
+^\{$
+^  char v1; // tmp$
+^\s*$
+^  v1 = \(\(char \*\)a0\)\[1\];$
+^  if \(dat_403050\)$
+^    \(\*dat_403050\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect mixed_release passthrough off: the call keeps no argument" min="1" max="1">^@@mixed_release off@@$
+^\s*$
+^void mixed_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403020\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect no_target passthrough off: the call keeps no argument" min="1" max="1">^@@no_target off@@$
+^\s*$
+^void no_target\(void\)$
+^\{$
+^  if \(dat_403040\)$
+^    \(\*dat_403040\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect mixed2_release passthrough off: the call keeps no argument" min="1" max="1">^@@mixed2_release off@@$
+^\s*$
+^void mixed2_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403010\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect tbl_release passthrough off: the call keeps no argument" min="1" max="1">^@@tbl_release off@@$
+^\s*$
+^void tbl_release\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403000\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_p passthrough off: the call keeps no argument" min="1" max="1">^@@use_p off@@$
+^\s*$
+^void use_p\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x4030b0\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_q passthrough off: the call keeps no argument" min="1" max="1">^@@use_q off@@$
+^\s*$
+^void use_q\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x4030a0\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_r passthrough off: the call keeps no argument" min="1" max="1">^@@use_r off@@$
+^\s*$
+^void use_r\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403090\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_s passthrough off: the call keeps no argument" min="1" max="1">^@@use_s off@@$
+^\s*$
+^void use_s\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403080\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect pick1 passthrough off: the call keeps no argument" min="1" max="1">^@@pick1 off@@$
+^\s*$
+^void pick1\(unsigned long a0,uint4 a1,int4 a2\) // ternary$
+^\{$
+^  int8 v1; // rax$
+^\s*$
+^  v1 = \(a2\) \? 0x4030c0 : 0x4030d0;$
+^  \(\*\*\(code \*\*\)\(v1 \+ \(a1 \&amp; 1\) \* 8UL\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect crashy passthrough off: the call keeps no argument" min="1" max="1">^@@crashy off@@$
+^\s*$
+^void crashy\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ \-8\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_g passthrough off: the call keeps no argument" min="1" max="1">^@@use_g off@@$
+^\s*$
+^void use_g\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403100\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_d passthrough off: the call keeps no argument" min="1" max="1">^@@use_d off@@$
+^\s*$
+^void use_d\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403110\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_h passthrough off: the call keeps no argument" min="1" max="1">^@@use_h off@@$
+^\s*$
+^void use_h\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403130\)\)\(\);$</stringmatch>
+<stringmatch name="passthroughindirect use_i passthrough off: the call keeps no argument" min="1" max="1">^@@use_i off@@$
+^\s*$
+^void use_i\(unsigned long a0,uint4 a1\)$
+^\{$
+^  \(\*\*\(code \*\*\)\(\(a1 \&amp; 1\) \* 8UL \+ 0x403140\)\)\(\);$</stringmatch>
+</decompilertest>

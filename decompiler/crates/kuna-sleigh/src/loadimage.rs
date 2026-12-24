@@ -87,6 +87,29 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
 }
 
+/// What an image's loader says about the modules it can run with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClosedWorld {
+    /// The loader's checks passed, as this evidence names them.
+    Closed(String),
+    /// Not established, for this reason.
+    Open(String),
+}
+
+/// Which load-time fixups a loader lists, so a reader knows whether the bytes of a
+/// word can stand for its run-time value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixupCoverage {
+    /// Every fixup the image carries was read. The words listed (`vma -> width`) are
+    /// written at load time with a value the image bytes do not hold; every other
+    /// word holds its run-time value in the image.
+    Complete(std::sync::Arc<std::collections::BTreeMap<u64, u8>>),
+    /// Some fixup tables could not be read, for this reason: no word's bytes are proven.
+    Partial(String),
+    /// The loader does not say, for this reason.
+    Unknown(String),
+}
+
 /// Read bytes by loaded address and expose initial image metadata.
 ///
 /// Symbols, sections and other metadata populate the decompiler's database
@@ -94,6 +117,38 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
 pub trait LoadImage {
     /// Whether this code entry is exported by the linked ELF dynamic symbol table.
     fn is_elf_exported_function(&self, _entry: &Address) -> bool { false }
+
+    /// (kuna `passthrough`) Whether another module can reach this address by name: an
+    /// export of the image (a function or an object), or any address of a relocatable
+    /// object, statics included. A caller there is a module this image does not hold.
+    /// With `writable` asked about an object a module could write: a library's exports
+    /// are, an executable's are not (see [`LoadImage::closed_world`] for when they are
+    /// private). A loader that cannot say answers `true`: unknown is reachable.
+    fn is_externally_visible(&self, _addr: &Address, _writable: bool) -> bool { true }
+
+    /// (kuna `passthrough`) What the loader's own checks establish about the modules the
+    /// image runs with: `Closed(evidence)` says those checks passed (the evidence names
+    /// them), `Open(reason)` that they did not or could not be made. The checks are the
+    /// loader's; the consumer takes `Closed` as its word that no module outside the image
+    /// and the libraries the loader names can write the image's objects. A loader that
+    /// reports no image facts is `Open`.
+    fn closed_world(&self) -> ClosedWorld { ClosedWorld::Open("the loader reports no image facts".into()) }
+
+    /// (kuna `passthrough`) The name of the undefined symbol a load-time relocation
+    /// fills the word at `addr` with exactly (an absolute relocation, addend zero),
+    /// whatever the symbol's kind (a function, an object or untyped). Whether it is a
+    /// function the image can call is the consumer's check.
+    fn kuna_import_word(&self, _addr: u64) -> Option<String> { None }
+
+    /// (kuna `passthrough`) The load-time fixups the loader lists. A loader that does
+    /// not list them is [`FixupCoverage::Unknown`]: its bytes are not a run-time value.
+    fn fixup_coverage(&self) -> FixupCoverage { FixupCoverage::Unknown("the loader lists no fixups".into()) }
+
+    /// (kuna `passthrough`) `(vma, size)` of each range the loader's parsed structure
+    /// (program headers and the dynamic section's tables) says is metadata, not program
+    /// data. Never taken from section names; empty when the loader parses none, so
+    /// nothing is skipped.
+    fn kuna_metadata_ranges(&self) -> Vec<(u64, u64)> { Vec::new() }
 
     /// (kuna `passthrough`) Whether a call that reaches this code entry through the
     /// dynamic linker (a PLT stub, a GOT slot) may run another object's body: a
