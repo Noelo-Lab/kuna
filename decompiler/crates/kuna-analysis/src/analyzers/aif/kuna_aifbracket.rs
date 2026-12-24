@@ -59,7 +59,7 @@
 //! Most of the mid-body entries that remain never touch decoded code (a hole that
 //! is the tail of a function, ending in its own return), which this rule cannot see.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::listing::{FlowKind, Listing};
 
@@ -78,7 +78,33 @@ const HOLE_SLOT: u64 = 4;
 #[derive(Default)]
 pub struct BracketEvidence {
     pointers: HashSet<u64>,
+    /// The data between an i386 image's functions ([`super::kuna_aifrunin`]).
+    data: Option<CodeData>,
 }
+
+/// What tells data in executable memory from code.
+#[derive(Default)]
+struct CodeData {
+    /// The words, aligned or not, that hold a code address, and that address.
+    words: HashMap<u64, u64>,
+    /// The code addresses among them: what an operand or a table names.
+    named: HashSet<u64>,
+    /// The addresses of the bytes of a constant: what an operand a little in front
+    /// reads, a string, and [`MARKS`].
+    constants: HashSet<u64>,
+}
+
+/// The fewest characters of a string.
+const MIN_STRING: usize = 6;
+
+/// Data compilers put right in front of a function, where it decodes as code that
+/// runs into it: the text in front of MSVC's `_except_handler3`, and the second half
+/// of `IID_IUnknown` and the other identifiers COM itself defines.
+const MARKS: [&[u8; 8]; 2] = [b"VC20XC00", b"\xc0\0\0\0\0\0\0\x46"];
+
+/// How far behind the instruction that names it a constant between two functions
+/// may lie.
+const MAX_CONSTANT_DISTANCE: u32 = 0x1000;
 
 impl BracketEvidence {
     pub fn from_object(file: &object::File, exec: &[(u64, u64)]) -> Self {
@@ -87,6 +113,9 @@ impl BracketEvidence {
         let width = if file.is_64() { 8 } else { 4 };
         let little = file.is_little_endian();
         let mut evidence = BracketEvidence::default();
+        if file.architecture() == object::Architecture::I386 {
+            evidence.data = Some(CodeData::default());
+        }
         for sec in file.sections() {
             let allocated = match sec.flags() {
                 object::SectionFlags::Elf { sh_flags } => {
@@ -113,6 +142,11 @@ impl BracketEvidence {
             }
             let Ok(data) = sec.data() else { continue };
             evidence.add_pointers(sec.address(), data, width, little, exec);
+            if let Some(held) = &mut evidence.data {
+                if exec.iter().any(|&(lo, hi)| lo <= sec.address() && sec.address() < hi) {
+                    held.add(sec.address(), data, exec);
+                }
+            }
         }
         evidence
     }
@@ -144,6 +178,27 @@ impl BracketEvidence {
         self.pointers.contains(&addr)
     }
 
+    /// Whether something says that data lies in `hole..end`, where a routine would
+    /// start at `start`. True off i386, where nothing is known.
+    pub(super) fn holds_data(&self, hole: u64, start: u64, end: u64) -> bool {
+        let Some(data) = &self.data else { return true };
+        (hole..end).any(|at| {
+            data.constants.contains(&at)
+                || at != start && (data.named.contains(&at) || self.pointers.contains(&at))
+                || at + 4 < end && data.words.contains_key(&at) && data.words.contains_key(&(at + 4))
+        })
+    }
+
+    /// Whether `at` is a word of the switch table behind a function: the word there and
+    /// a neighbour hold addresses inside that function. False off i386, where nothing
+    /// is known.
+    pub(super) fn in_switch_table(&self, listing: &Listing, at: u64) -> bool {
+        let Some(data) = self.data.as_ref().filter(|data| data.words.contains_key(&at)) else { return false };
+        let Some(owner) = listing.function_containing(at).map(|f| f.entry) else { return false };
+        let case = |word: u64| data.words.get(&word).is_some_and(|&to| owner < to && to < at);
+        case(at) && (case(at + 4) || at.checked_sub(4).is_some_and(case))
+    }
+
     /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
     /// value (with or without the Thumb bit) lies in `exec`.
     fn add_pointers(&mut self, address: u64, data: &[u8], width: u64, little: bool, exec: &[(u64, u64)]) {
@@ -164,6 +219,49 @@ impl BracketEvidence {
                 if in_exec(v) {
                     self.pointers.insert(v);
                 }
+            }
+        }
+    }
+}
+
+impl CodeData {
+    /// Add what the i386 code `data`, mapped at `address`, holds.
+    fn add(&mut self, address: u64, data: &[u8], exec: &[(u64, u64)]) {
+        for (at, word) in (address..).zip(data.windows(4)) {
+            let value = u64::from(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+            if exec.iter().any(|&(lo, hi)| lo <= value && value < hi) {
+                self.words.insert(at, value);
+                self.named.insert(value);
+            }
+        }
+        let mut length = 0;
+        for (at, byte) in (address..).zip(data) {
+            match byte {
+                b'\t' | b'\r' | b'\n' | b' '..=b'~' => length += 1,
+                _ => {
+                    if *byte == 0 && length >= MIN_STRING {
+                        self.constants.extend(at - length as u64..=at);
+                    }
+                    length = 0;
+                }
+            }
+        }
+        for (at, bytes) in (address..).zip(data.windows(8)) {
+            if MARKS.iter().any(|mark| bytes == *mark) {
+                self.constants.extend(at..at + 8);
+            }
+            // An x87 or integer instruction with a `[disp32]` operand, or a `mov`
+            // between one and the accumulator.
+            let (disp, size) = match (bytes[0], bytes[1]) {
+                (0xa0..=0xa3, _) => (&bytes[1..5], 4),
+                (0xdc | 0xdd, m) if m & 0xc7 == 0x05 => (&bytes[2..6], 8),
+                (0xdb, 0x2d | 0x3d) => (&bytes[2..6], 10),
+                (_, m) if m & 0xc7 == 0x05 => (&bytes[2..6], 4),
+                _ => continue,
+            };
+            let read = u32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]]);
+            if (4..MAX_CONSTANT_DISTANCE).contains(&read.wrapping_sub(at as u32)) {
+                self.constants.extend(u64::from(read)..u64::from(read) + size);
             }
         }
     }
@@ -321,5 +419,43 @@ mod tests {
             evidence.add_pointers(0x1000, &data, width, true, &exec);
         }
         assert!(evidence.pointers.is_empty());
+    }
+
+    /// A constant is as long as the instruction that reads it says: the code behind
+    /// a zero dword is code, the upper half of a double is not.
+    #[test]
+    fn a_constant_ends_where_the_operand_does() {
+        // mov al,[0x100c] ; fmul qword ptr [0x1010] ; ret, from 0x1000
+        let mut code = vec![0xa0, 0x0c, 0x10, 0, 0, 0xdc, 0x0d, 0x10, 0x10, 0, 0, 0xc3];
+        code.extend([0, 0, 0, 0]);
+        code.extend([0, 0, 0, 0, 0, 0x88, 0xc3, 0x40]);
+        code.extend([0x55, 0x8b, 0xec, 0x5d, 0xc3, 0xcc, 0xcc, 0xcc]);
+        let mut data = CodeData::default();
+        data.add(0x1000, &code, &[]);
+        let constants: Vec<u64> = (0x1000..0x1020).filter(|at| data.constants.contains(at)).collect();
+        assert_eq!(constants, (0x100c..0x1018).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn known_data_in_front_of_a_function_is_a_constant() {
+        let mut data = CodeData::default();
+        data.add(0x1000, b"\xc3VC20XC00\x55\x8b\xec\x83\xec\x08\x5d\xc3", &[]);
+        assert!((0x1000..0x100c).all(|at| data.constants.contains(&at) == (0x1001..0x1009).contains(&at)));
+    }
+
+    #[test]
+    fn a_range_is_data_where_its_address_or_its_words_say_so() {
+        // mov edx,0x1009 ; two code addresses at an odd address ; a string
+        let mut code = vec![0xba, 0x09, 0x10, 0, 0, 0xc3, 0xc3, 0xc3, 0xc3, 0x40, 0xc3];
+        code.extend([0x01, 0x10, 0, 0, 0x02, 0x10, 0, 0, 0x40]);
+        code.extend(b"\xc3string\0\x40");
+        let mut data = CodeData::default();
+        data.add(0x1000, &code, &[(0x1000, 0x2000)]);
+        let evidence = BracketEvidence { data: Some(data), ..Default::default() };
+        assert!(evidence.holds_data(0x1005, 0x1005, 0x100b));
+        assert!(!evidence.holds_data(0x1009, 0x1009, 0x100b));
+        assert!(evidence.holds_data(0x100a, 0x100a, 0x1014));
+        assert!(evidence.holds_data(0x1013, 0x1013, 0x1018));
+        assert!(BracketEvidence::default().holds_data(0x1009, 0x1009, 0x100b));
     }
 }

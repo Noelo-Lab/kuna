@@ -1,0 +1,27 @@
+<!-- (kuna) Init and fini array elements stated only by their relative
+     relocations; strict correction, no option. LLD leaves the array words of
+     this AArch64 PIE zero, so the constructor and destructor were dropped as
+     null pointers and `load function _INIT_0` failed. Fixture provenance:
+     decompiler/crates/kuna-analysis/tests/fixtures/README.md
+     (initarray_aarch64_lld). The image is not run. -->
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd6</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/initarray_aarch64_lld</com>
+  <com>read symbols</com>
+  <com>load function _INIT_0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _FINI_0</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="The constructor is found through its relocation" min="1" max="1">void _INIT_0\(void\)</stringmatch>
+<stringmatch name="The constructor's body" min="1" max="1">\+= 1;</stringmatch>
+<stringmatch name="The destructor is found through its relocation" min="1" max="1">void _FINI_0\(void\)</stringmatch>
+<stringmatch name="The destructor's body" min="1" max="1">-= 1;</stringmatch>
+</decompilertest>

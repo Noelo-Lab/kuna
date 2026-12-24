@@ -57,7 +57,7 @@ fn declare(prog: &mut ConsoleProgram, vma: u64, name: &str, size: i32) {
         .get_default_code_space()
         .cloned()
         .expect("a default code space");
-    prog.declare_function(Address::new(Rc::clone(&space), vma), Some(name), size)
+    prog.declare_function(Address::new(Rc::clone(&space), vma), Some(name), size, kuna_console::engine::NameSource::Declared)
         .expect("the declaration is accepted");
 }
 
