@@ -8,6 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# What decompiler/crates/kuna-semcheck reads from the engine; no other crate sets it.
+semcheck-hooks = []
+
 [dependencies]
 kuna-base.workspace = true
 kuna-num.workspace = true

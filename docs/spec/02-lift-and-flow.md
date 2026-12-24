@@ -886,6 +886,24 @@ patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;
 compound expressions retain left-to-right evaluation and wrapping arithmetic.
 
+Structured disassembly (`Translate::print_assembly_structured`,
+`Sleigh::print_assembly_structured`, and `ConsoleProgram::disassemble_structured_at`)
+returns the same length, mnemonic and body text as text disassembly alongside
+typed operand pieces (`decompiler/crates/kuna-sleigh/src/kuna_operandpieces.rs`).
+The piece walk mirrors `Constructor::printBody` (descending flow-through
+wrappers and keeping the 64-bit code-address formatting flag), emits non-empty
+pieces whose spans tile `body`, coalesces adjacent literal text within one
+root-constructor operand, and classifies each leaf from its resolved handle and
+enclosing subtable handles as literal text, a register (with register-space
+storage), a constant, or an address (`space`, byte `offset` scaled by space
+word size for `inst_start`/`inst_next`/`inst_next2` expressions, `code` from
+SLEIGH's unbracketed flow-target operand mark, and `deref` when a non-code
+memory-space handle addresses the location rather than a flow target or
+un-dereferenced PC-relative value). Classification uses resolved handles rather
+than inspecting parent p-code ops, and `OTHER`-space handles remain text.
+Synthetic p-code overlays, unresolvable handles, and structured-walk errors
+fall back to text rendering with one text piece for a non-empty body.
+
 Decoded compound expressions prepare an evaluation plan on their first runtime use
 (`decompiler/crates/kuna-sleigh/src/kuna_expressionplan.rs`). It folds only
 literal constant subtrees and combines operations with leaf or constant operands,
@@ -5148,3 +5166,19 @@ deletes a real call and the stack-overflow fault its page touches can raise.
 Through an arm64e `__auth_ptr` slot (`adrp x16; ldr x16,[x16,#off]; blraaz x16`,
 named by `authptrcall`) the same walk matches, since the slot carries the
 import's function symbol. `off` keeps the call.
+
+## x86 stack probes of a run-time size
+
+The x86 `_chkstk` and `_alloca_probe_16` lower ESP by EAX, and the compiler
+specification's `alloca_probe` call-fixup says so. Where a prologue calls one after
+`mov eax,0x2004`, the fixup gives the frame its size. `_alloca` calls the same
+function with a computed size. ESP is then unknown to the end of the function, and
+every argument pushed after it prints as a store through a pointer. For a probe
+`crtnames` (chapter [01](01-program-prep.md)) named, or a jump thunk to one, the
+flow follower therefore asks
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_stackprobecall.rs (size_is_constant)`
+whether the straight-line code before the call sets EAX to a constant: at most 32
+p-code operations back, stopping at a call, a branch or a partial write. If it does
+not, the call keeps the prototype `void (unsigned int size)` with the size in EAX
+and pops its return address alone, so the frame keeps its offsets and the size is
+printed. A probe a symbol names takes the fixup at every call.

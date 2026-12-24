@@ -14,7 +14,7 @@
 //! `verify_go_morestack` pattern, same hermetic build recipe).
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
 use kuna_console::ifacedecomp::{
@@ -26,15 +26,10 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
-/// `true` if a runnable `go` toolchain is on PATH.
+/// The fold matches the numbered `gcWriteBarrier1`-`8` thunks of Go 1.21 and later;
+/// an older Go calls per-register thunks (`gcWriteBarrierCX`) that it leaves alone.
 fn go_available() -> bool {
-    Command::new("go")
-        .arg("version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::common::go_at_least("verify_go_writebarrier", 21)
 }
 
 /// `main.push` writes two heap pointers (`n.next = head; head = n`), so the
@@ -174,7 +169,6 @@ fn decompile_fns(bin: &str, option: Option<&str>, names: &[String]) -> String {
 #[test]
 fn stripped_go_pointer_store_folds_its_write_barrier_under_auto() {
     if !go_available() {
-        eprintln!("verify_go_writebarrier: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_wb_{}", std::process::id()));
@@ -281,7 +275,6 @@ fn program_store_count(code: &str) -> usize {
 #[test]
 fn phi_fed_barrier_arms_fold_and_preserve_every_program_store() {
     if !go_available() {
-        eprintln!("verify_go_writebarrier: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_wbphi_{}", std::process::id()));
@@ -349,7 +342,6 @@ fn phi_fed_barrier_arms_fold_and_preserve_every_program_store() {
 #[test]
 fn staged_return_across_barrier_is_not_folded() {
     if !go_available() {
-        eprintln!("verify_go_writebarrier: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_wbret_{}", std::process::id()));

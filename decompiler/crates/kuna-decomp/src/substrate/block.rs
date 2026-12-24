@@ -2208,12 +2208,27 @@ impl BlockGraph {
         }
     }
 
+    /// (kuna) Point out edge `slot` of `in_id` at `outafter`, leaving any other
+    /// edge to the same block alone.
+    pub fn switch_out_edge(&mut self, in_id: BlockId, slot: int4, outafter: BlockId) {
+        self.replace_out_edge(in_id, slot, outafter);
+    }
+
     /// Move the indicated \e out edge to a new input FlowBlock
     /// (C++ `BlockGraph::moveOutEdge`, `block.cc:1505`).
     pub fn move_out_edge(&mut self, blold: BlockId, slot: int4, blnew: BlockId) {
         let outbl = self.arena[blold].get_out(slot);
         let i = self.arena[blold].get_out_rev_index(slot);
         self.replace_in_edge(outbl, i, blnew);
+    }
+
+    /// (kuna) Take `dead` out of `graph_id`'s component list, leaving the
+    /// blocks in the arena: print-tree surgery for components no path reaches.
+    pub fn kuna_detach_components(&mut self, graph_id: BlockId, dead: &[BlockId]) {
+        self.arena[graph_id].list.retain(|c| !dead.contains(c));
+        for &bl in dead {
+            self.arena[bl].parent = None;
+        }
     }
 
     /// Remove a FlowBlock from \b this BlockGraph and delete it
@@ -2795,6 +2810,53 @@ impl BlockGraph {
             self.arena.remove(w);
         }
         cond
+    }
+
+    /// (kuna `condstmts nest`) `if (t1 && .. && tn) S` -> `if (t1 && .. &&
+    /// t(k-1)) { if (tk && .. && tn) S }`: the `if` `outer`, whose condition is
+    /// the `&&` chain `chain` over `terms` (its node `ands`), keeps the first
+    /// `split` terms as its condition and takes a new `if` over the rest and its
+    /// body.  `chain` sits in `outer` or, when the condition is a list, as the
+    /// last member of `holder`.  `ands` are freed.  A print-tree edit only:
+    /// edges and p-code are untouched.  Returns the new inner `if`.
+    pub fn kuna_split_nested_if(
+        &mut self,
+        outer: BlockId,
+        holder: BlockId,
+        terms: &[BlockId],
+        ands: &[BlockId],
+        split: usize,
+    ) -> BlockId {
+        let body = self.arena[outer].list[1];
+        let chain = |this: &mut Self, ts: &[BlockId]| {
+            let mut acc = ts[0];
+            for &t in &ts[1..] {
+                let c = this.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+                this.kuna_set_components(c, vec![acc, t]);
+                acc = c;
+            }
+            acc
+        };
+        let left = chain(self, &terms[..split]);
+        let right = chain(self, &terms[split..]);
+        let inner = self.arena.insert(FlowBlock::new_kind(BlockKind::If {
+            gototype: block_flags::f_goto_goto,
+            gototarget: None,
+        }));
+        self.kuna_set_components(inner, vec![right, body]);
+        if holder == outer {
+            self.kuna_set_components(outer, vec![left, inner]);
+        } else {
+            let mut list = self.arena[holder].list.clone();
+            *list.last_mut().expect("kuna_split_nested_if: empty holder") = left;
+            self.kuna_set_components(holder, list);
+            let cond = self.arena[outer].list[0];
+            self.kuna_set_components(outer, vec![cond, inner]);
+        }
+        for &a in ands {
+            self.arena.remove(a);
+        }
+        inner
     }
 
     /// Build a new BlockList collapsing the given components

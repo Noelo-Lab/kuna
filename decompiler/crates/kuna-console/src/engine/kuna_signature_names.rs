@@ -20,7 +20,7 @@ impl SignatureNames {
         out: &AnalysisOutput,
         zero_size_data_names: Vec<String>,
     ) -> Self {
-        if !out.fid_names.iter().any(|m| m.by_signature) {
+        if out.crt_names.is_empty() && !out.fid_names.iter().any(|m| m.by_signature) {
             return Self::default();
         }
         let provided_entries = prog

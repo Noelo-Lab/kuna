@@ -38,6 +38,7 @@ pub mod kuna_unsignedread; // (kuna) an unsigned read of an expression C evaluat
 pub mod kuna_narrowselector; // (kuna) a switch on a narrow expression casts it to its own width
 pub mod stringmanage;
 pub mod kuna_naming;
+pub mod kuna_varhomes; // (kuna) the one storage location a declaration's comment names
 pub mod kuna_varsources;
 mod kuna_calltransport;
 mod kuna_lanetrace;
@@ -80,6 +81,7 @@ pub mod kuna_armconstantshift;
 pub(crate) mod kuna_acleintrinsics; // (kuna) AArch64 barrier, hint and memory-tagging user ops as ACLE intrinsics
 pub mod kuna_emptystrconst;
 pub mod kuna_cstringconst;
+pub mod kuna_kernlog;
 pub mod kuna_cfstr; // (kuna) CFSTR("...") for a Mach-O __cfstring entry
 pub mod kuna_swiftstrobj; // (kuna) a Swift string object is not a pointer to the bytes it lands on
 pub mod kuna_renderfault; // (kuna) test-only: panic one function's render partway through
@@ -87,6 +89,7 @@ pub mod kuna_truncarg;
 pub mod kuna_pointerargs; // (kuna) a scalar's address passed to a character-pointer parameter
 pub mod kuna_functionwarnings; // (kuna) the analysis warnings a render wrote, where the engine recorded them
 pub mod kuna_castimplied; // (kuna) casts C's own conversions already perform
+pub mod kuna_signedchar; // (kuna) a signed byte read through plain `char` where plain `char` is unsigned
 pub mod kuna_castnarrow; // (kuna) a narrowing C's own assignment, argument or return conversion performs keeps no cast
 pub mod kuna_declorder; // (kuna) the order local declarations print in
 pub mod kuna_castternary; // (kuna) a conditional arm keeps no cast the conditional performs
@@ -98,6 +101,7 @@ pub mod kuna_namedglobals;
 pub mod kuna_globalref; // (kuna) a constant address used as a pointer prints as its global
 pub mod kuna_unitcalls; // (kuna) the helpers and user-defined operations a function's C calls
 pub mod kuna_unitregisters; // (kuna) the registers a function's C names as variables
+pub mod kuna_winconstants; // (kuna) the SDK's names for constants in a Windows API call's slots
 pub mod kuna_namespaces; // (kuna) which namespaces print in front of a name
 pub mod kuna_funcptrnames;
 pub(crate) mod kuna_rustfuncptr;

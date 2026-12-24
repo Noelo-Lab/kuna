@@ -1541,6 +1541,7 @@ impl Funcdata {
             if i < 0 {
                 continue;
             }
+            crate::kuna_varhomes::note_read(self, op, vn, newvn);
             self.op_set_input_local(op, newvn, i)?;
         }
         Ok(())
@@ -2607,7 +2608,9 @@ impl Funcdata {
             }
             let is_typelock =
                 self.vbank().get(invn).map(|v| v.is_type_lock()).unwrap_or(false);
-            if !is_typelock {
+            // (kuna) The platform's declaration of `main` says what the register
+            // holds, not that a call the body leaves it in takes it.
+            if !is_typelock || self.kuna_stated_entry {
                 return Ancestry::NONE;
             }
             // typelocked input is as good as written.

@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-80447d103843",
+  "probe_id": "p-84025b0b47fc",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -33,14 +33,14 @@
     "stdout_matches": [
       "unsigned char next_byte\\(char a0\\)",
       "bool above\\(unsigned int a0,unsigned int a1\\)",
-      "unsigned char v1; // r0 \\| r5",
-      "bool v1; // r0 \\| r6",
+      "unsigned char v1; // r5",
+      "bool v1; // r6",
       "return mix\\(v2 \\|\\| v1,a0\\) \\+ 1;",
-      "\\n  int v1; // r0 \\| r5",
-      "int keeps_width\\(unsigned int a0\\)\\n\\{\\n  unsigned int v1; // r0 \\| r5"
+      "\\n  int v1; // r5",
+      "int keeps_width\\(unsigned int a0\\)\\n\\{\\n  unsigned int v1; // r5"
     ],
     "stdout_absent": [
-      "unsigned int v1; // r0 \\| r6"
+      "unsigned int v1; // r6"
     ]
   },
   "notes": "ON: next_byte (uxtb) and above (a comparison) are decompiled first and state the narrow value they return zero-extended, so larger_byte holds the results as unsigned char and count_above as bool (v2 || v1). Controls keep their width: keeps_sign's sign-extended byte stays int, keeps_width's 32-bit result unsigned int."

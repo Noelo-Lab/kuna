@@ -33,6 +33,7 @@
 mod lazy_inventory;
 mod kuna_thunknames;
 mod kuna_signature_names;
+mod kuna_crtnames;
 mod kuna_interiorflow;
 mod kuna_boundaries;
 
@@ -77,6 +78,7 @@ use kuna_sleigh::translate::register_translate_ids;
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
+pub use kuna_sleigh::kuna_operandpieces::{OperandPiece, PieceKind, StructuredAssembly};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -1845,6 +1847,9 @@ impl ConsoleProgram {
                 if let Some(entry) = self.lone_elf_definition(&candidates) {
                     return Ok(entry);
                 }
+                if self.drop_thumb_stub_entries(&mut candidates) {
+                    return self.one_candidate(selector, candidates);
+                }
                 let want = kuna_decomp::kuna_symbolnamebound::bound_scope_path(want, "::");
                 if self.keep_direct_candidates(&mut candidates, &want) {
                     return self.one_candidate(selector, candidates);
@@ -1915,6 +1920,18 @@ impl ConsoleProgram {
             }
         }
         definition.cloned()
+    }
+
+    /// Drop each candidate that is the Thumb entry of an ARM PLT stub which is
+    /// a candidate too: one import, selected at its stub. Says whether any was
+    /// dropped.
+    fn drop_thumb_stub_entries(&self, candidates: &mut Vec<FunctionEntry>) -> bool {
+        let present: BTreeSet<u64> = candidates.iter().map(|entry| entry.addr.get_offset()).collect();
+        let before = candidates.len();
+        candidates.retain(|entry| {
+            self.elf_functions.stub_entries.get(&entry.addr.get_offset()).is_none_or(|stub| !present.contains(stub))
+        });
+        candidates.len() != before
     }
 
     /// (kuna, RE-need `string-owner-function-name`) The address an ENGINE-MINTED
@@ -2189,6 +2206,28 @@ impl ConsoleProgram {
         );
         let addr = Address::new(code_space, vma);
         self.arch().translate().print_assembly_into(&addr, mnem, body)
+    }
+
+    /// (kuna) Disassemble the instruction at code-space VMA `vma` with typed
+    /// operand pieces: registers, constants and addresses (dereferenced fixed
+    /// locations, flow targets and PC-relative values resolved to their
+    /// target), each with its byte span in the body. Length, mnemonic and body
+    /// match [`Self::disassemble_at`].
+    ///
+    /// Like [`Self::disassemble_at`], this decodes against the current context
+    /// database: ARM32 callers relying on ELF `$t`/symbol Thumb markers should
+    /// run [`Self::commit_pending_analysis`] first (or decode unannotated
+    /// Thumb addresses under [`Self::with_thumb_pointer`]).
+    pub fn disassemble_structured_at(&self, vma: u64) -> KunaResult<StructuredAssembly> {
+        let code_space = Rc::clone(
+            self.arch()
+                .manage()
+                .get_default_code_space()
+                .ok_or_else(|| KunaError::lowlevel("no default code space"))?,
+        );
+        self.arch()
+            .translate()
+            .print_assembly_structured(&Address::new(code_space, vma))
     }
 
     /// Lift exactly one instruction, before decompiler passes or SSA construction.
@@ -3170,9 +3209,10 @@ impl ConsoleProgram {
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
     /// named an entry that already carries a locked prototype from a stronger
-    /// source.
-    fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) {
-        if self.mips_library_vetoes.contains(&addr.get_offset()) { return; }
+    /// source. Returns whether the libc table seeded a signature; the SDK table's
+    /// (`wintypes`) sets its own calling convention and returns `false`.
+    fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
+        if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The layout is the load-time pass's decision, not a fresh one: only an
         // image whose own target gate passed may be handed the glibc field
@@ -3192,7 +3232,29 @@ impl ConsoleProgram {
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
         if let Some(pieces) = pieces {
             self.arch_mut().set_function_prototype_pieces_at(addr, pieces);
+            return true;
         }
+        if !self.arch().analysis_wintypes {
+            return false;
+        }
+        // (kuna `wintypes`) The SDK's declaration, with its own calling
+        // convention: not a libc signature, so the caller keeps its model.
+        let arch = self.arch();
+        let Some((pieces, cdecl)) =
+            kuna_analysis::protos::kuna_wintypes::declared_prototype(name, &arch.archid, arch.types(), word_size)
+        else {
+            return false;
+        };
+        let model = if cdecl { arch.get_model("__cdecl").cloned() } else { None };
+        let arch = self.arch_mut();
+        arch.image_sdk_types = true;
+        arch.sdk_constants = Some(kuna_analysis::protos::kuna_wintypes::constants_line);
+        arch.sdk_prototype = Some(kuna_analysis::protos::kuna_wintypes::API);
+        arch.set_function_prototype_pieces_at(addr, pieces);
+        if let Some(model) = model {
+            arch.set_function_prototype_model_at(addr, model);
+        }
+        false
     }
 
     /// (kuna) Build the `map addr`-shaped stack-symbol specs for the DWARF stack
@@ -3817,7 +3879,15 @@ impl ConsoleProgram {
                             self.arch(),
                         ));
                     }
-                    if merged.fid_names.iter().any(|m| m.by_signature) {
+                    // (kuna `crtnames`) Without a Listing the load-time entries are
+                    // the functions there are.
+                    if !want_listing && !want_fast_funcdisc && self.arch().analysis_crtnames {
+                        let entries = merged.entries.iter().copied()
+                            .chain(self.function_entries().map(|(_, addr)| addr.get_offset()))
+                            .collect();
+                        merged.merge(kuna_analysis::passes::run_crt_names(&bytes, self.arch(), entries));
+                    }
+                    if !merged.crt_names.is_empty() || merged.fid_names.iter().any(|m| m.by_signature) {
                         zero_size_data_names =
                             kuna_analysis::flirt::kuna_elf_data_names::zero_size_data_names(&bytes);
                     }
@@ -3972,6 +4042,16 @@ fn suppress_pdb_interior_entries(
         no_return,
         decode,
     );
+}
+
+/// The model of a C runtime function where the image's default convention leaves
+/// the cleanup to each callee (`x86win.cspec`'s `__stdcall`): `__cdecl`.
+fn c_runtime_model(arch: &Architecture) -> Option<Rc<kuna_decomp::fspec::ProtoModel>> {
+    use kuna_decomp::fspec::EXTRAPOP_UNKNOWN;
+    arch.default_fp().filter(|m| m.get_extra_pop() == EXTRAPOP_UNKNOWN)?;
+    arch.get_model("__cdecl")
+        .filter(|m| m.get_alias_parent().is_none() && m.get_extra_pop() != EXTRAPOP_UNKNOWN)
+        .cloned()
 }
 
 /// Tag the function `sid` with the cspec or kuna call-fixup whose `<target>`
@@ -4130,6 +4210,9 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // PE-only (the pass + its passes_for registration both self-gate on PE), so
         // a default run / every non-PE binary commits nothing here.
         "rtti" => arch.analysis_rtti,
+        // (kuna) MSVC vftables by shape: a PE-only Listing consumer, default-off.
+        "vftableshape" => arch.analysis_vftableshape,
+        "crtnames" => arch.analysis_crtnames,
         // (kuna, NOVEL) Itanium (GCC/Clang) RTTI + vtable recovery — the class
         // names, typeinfo/vtable labels and per-slot virtual-method names are
         // computed at LOAD but COMMITTED only when this gate is on. Default-OFF
@@ -6193,6 +6276,9 @@ pub(crate) fn bootstrap_object(
     // auto` acts only when it is.
     sleigh.base_mut().unwrap().image_windows_user =
         kuna_analysis::loader::format::pe::is_windows_user_mode_image(&bytes);
+    // (kuna `calleereginputs`) And whether Microsoft's linker wrote the image:
+    // `option calleereginputs auto` recovers MSVC's register arguments only then.
+    sleigh.base_mut().unwrap().image_rich_header = kuna_analysis::sourcelang::has_rich_header(&bytes);
     // (kuna `syscallregs`) And whether this is a program for an operating
     // system's user space, whose system calls return a result: `option
     // syscallregs auto` acts only when it is.
@@ -6588,6 +6674,11 @@ fn commit_analysis_output(
     //     `load file` of a foreign-arch image clears what the first established.
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
+    prog.arch_mut().image_sdk_types = out.sdk_types;
+    prog.arch_mut().sdk_constants = out.sdk_types.then_some(kuna_analysis::protos::kuna_wintypes::constants_line as _);
+    prog.arch_mut().sdk_prototype = out.sdk_types.then_some(kuna_analysis::protos::kuna_wintypes::API);
+    prog.arch_mut().wintypes_constants =
+        kuna_decomp::kuna_wintypes::wintypes_mode() == kuna_decomp::kuna_wintypes::Mode::Constants;
 
     // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
     //     reported constant: painted `Varnode::readonly` like 1b below AND added to
@@ -7079,6 +7170,9 @@ fn commit_analysis_output(
         }
     }
 
+    // (kuna `crtnames`) The static C runtime, after a name any other source gives.
+    kuna_crtnames::commit(prog, code_space, &out.crt_names, &signature_names)?;
+
     // 3''. Lowest-priority names (`cvftrace`), after every other name source:
     //      only an existing placeholder is renamed, and never to a name that any
     //      function, data symbol or registered alias already uses.
@@ -7138,6 +7232,17 @@ fn commit_analysis_output(
     let wide = if prog.arch().analysis_widestrings { out.wide_strings.as_slice() } else { &[] };
     let wide32 =
         if prog.arch().analysis_widestrings32 { out.wide_strings32.as_slice() } else { &[] };
+    //    (kuna `kernlog`) A kernel module's level-prefixed literals go before the
+    //    1-byte facts, whose run starts one byte inside each; the addresses are
+    //    parked for the printer, which spells the prefix as its macro.
+    let kernlog =
+        if prog.arch().analysis_kernlog { out.kernlog_strings.as_slice() } else { &[] };
+    if !kernlog.is_empty() {
+        let mut literals: Vec<u64> = kernlog.iter().map(|fact| fact.addr).collect();
+        literals.sort_unstable();
+        literals.dedup();
+        prog.arch_mut().kernlog_literals = Rc::new(literals);
+    }
     //    The shared `len / char_size` element count stays exact for both: a
     //    terminated fact's len includes its NUL slot, a bounded fact's len IS
     //    the element count (char_size 1, no terminator byte to add).
@@ -7147,6 +7252,7 @@ fn commit_analysis_output(
         .map(|f| (f, 1u32))
         .chain(wide32.iter().map(|f| (f, 4u32)))
         .chain(wide.iter().map(|f| (f, 2u32)))
+        .chain(kernlog.iter().map(|f| (f, 1u32)))
         .chain(out.strings.iter().map(|f| (f, 1u32)))
     {
         if blob_extents.contains(fact.addr) {
@@ -7480,17 +7586,7 @@ fn commit_analysis_output(
     //     convention leaves the cleanup to each callee (`x86win.cspec`'s
     //     `__stdcall`), so its signature must not be read as bytes it pops.
     //     An x87 math intrinsic (`_CIsin`) keeps the x87 model bound in 7a.
-    let default_pop_unknown = prog
-        .arch()
-        .default_fp()
-        .is_some_and(|m| m.get_extra_pop() == kuna_decomp::fspec::EXTRAPOP_UNKNOWN);
-    let cdecl = prog
-        .arch()
-        .get_model("__cdecl")
-        .filter(|m| m.get_alias_parent().is_none())
-        .filter(|m| m.get_extra_pop() != kuna_decomp::fspec::EXTRAPOP_UNKNOWN)
-        .cloned();
-    if let (true, Some(cdecl)) = (default_pop_unknown, cdecl) {
+    if let Some(cdecl) = c_runtime_model(prog.arch()) {
         for name in &out.c_runtime_imports {
             if kuna_decomp::kuna_x87intrinsic::is_intrinsic(name) {
                 continue;
@@ -7777,6 +7873,11 @@ fn commit_analysis_output(
             &fact.text,
         );
     }
+
+    // 9a. (kuna `entrymainproto`) The declarations of a PE's `main` and `WinMain`,
+    //     on whatever function carries the name now. A prototype any stream above
+    //     parked there (DWARF, a decorated name) is kept.
+    crate::kuna_userentries::commit(prog, code_space, out.user_entries);
 
     // 10. (kuna `thunknames`) A renamed jump thunk takes its target's prototype,
     //     after every prototype stream above has parked its own.
