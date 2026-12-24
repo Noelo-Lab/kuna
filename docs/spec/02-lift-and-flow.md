@@ -2942,7 +2942,8 @@ the case targets.
    flow back to the dispatch, and multistage recovery finds the other rows. A
    computed value more than 0xffff bytes from the jump, scaled to bytes and
    aligned as the table holds it, is no destination: the one-address check would
-   call it a thunk, whose jump prints with no warning.
+   call it a thunk, whose jump prints with no warning. Nor is a read-only word
+   that names the function's own code that far away.
    If that normalized variable is itself the output of a byte-sized LOAD, a
    bounded common input farther down the meld may prove a smaller, exact output
    domain. Kuna emulates every input value through the path, with one total

@@ -2147,21 +2147,26 @@ const GUARD_EVALUATION_OPS: usize = 32;
 /// computed value past the reach of a table's one address, as the table would
 /// hold it ([`JumpBasicModel::destination`]), counts for nothing:
 /// [`JumpTable::sanity_check`] would call it a thunk, whose jump prints with no
-/// warning, though it can be the first case of a function over 64 KiB.
+/// warning, though it can be the first case of a function over 64 KiB. Nor does a
+/// word past that reach that names the function's own code: a thunk's names another
+/// function.
 fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Option<uintb>> {
+    let (space, mask) = JumpBasicModel::destination_space(fd, jump);
+    let jump = fd.obank().get(jump).unwrap().get_addr().get_offset();
+    let local = |raw| {
+        let dest = JumpBasicModel::destination(&space, mask, raw).get_offset();
+        crate::kuna_constselectjump::kuna_destination_is_local(jump, dest)
+    };
     let v = fd.vbank().get(vn).unwrap();
     if v.is_read_only() {
         let addr = Address::new(Rc::clone(v.get_space()), v.get_offset());
-        return fd.get_arch().get_load_image_value(&addr, v.get_size()).map(Some);
+        let raw = fd.get_arch().get_load_image_value(&addr, v.get_size())?;
+        let case = local(raw) || !crate::p2_lift::kuna_bytemaprows::own_code(fd, raw);
+        return Ok(case.then_some(raw));
     }
     let mut emul = EmulateFunction::new(fd);
     emul.set_readonly_image_required(true);
-    let (space, mask) = JumpBasicModel::destination_space(fd, jump);
-    let jump = fd.obank().get(jump).unwrap().get_addr().get_offset();
-    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| {
-        let dest = JumpBasicModel::destination(&space, mask, raw).get_offset();
-        crate::kuna_constselectjump::kuna_destination_is_local(jump, dest)
-    }))
+    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
 }
 
 /// (kuna) The deepest op chain [`same_value`] compares.

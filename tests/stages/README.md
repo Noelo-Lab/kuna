@@ -1110,8 +1110,9 @@ places a `.cold` block: that row is real, so the table keeps it and ends at row
 constant index: the word of the table that index selects is followed first, and
 the case it leads to brings flow back to the dispatch with the whole range.
 `kuna-switchfirstfar.xml` checks the same switch with its cases out of a table's
-reach: the jump stays unresolved and says so. `kuna-switchfirsttag.xml` checks it
-where only the alignment of the destination puts the case out of reach.
+reach: the jump stays unresolved and says so. `kuna-switchfirstfarword.xml` checks
+it with a table of addresses, and `kuna-switchfirsttag.xml` where only the alignment
+of the destination puts the case out of reach.
 
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
