@@ -735,6 +735,8 @@ pub struct ArchContext {
     pub call_mechanisms: Rc<crate::kuna_callmechanisms::Mechanisms>,
     /// (kuna) `callmechanisms` — apply compiler-spec prototype entry/return p-code.
     pub call_mechanism_effects: bool,
+    /// (kuna `kernlog`) The sorted addresses of a kernel module's message literals.
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) `callmechanisms auto` — only return payloads whose stored slot the next instruction
     /// reloads, forwarded into that reload when possible.
     pub call_mechanism_reload_only: bool,
@@ -1877,6 +1879,7 @@ impl ArchContext {
         ArchContext {
             call_mechanisms: Rc::default(),
             call_mechanism_effects: false,
+            kernlog_literals: Rc::default(),
             call_mechanism_reload_only: false,
             manage,
             min_laned_register_size: 4,

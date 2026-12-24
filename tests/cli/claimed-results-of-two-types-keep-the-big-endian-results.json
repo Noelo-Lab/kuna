@@ -1,0 +1,42 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so",
+    "binary_sha256": "05977c0130ac9ff7349a5be6bffc8518a64f2cd1546bda8f45ba013132f9f5be",
+    "binary_size": 7112,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "char pick\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}",
+      "char pick2\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return uc\\(a0\\); // tail-call\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "char pick_sc\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(a1 != 7\\)\\n    return same\\(a0\\); // tail-call\\n  return sc\\(a0\\); // tail-call\\n\\}",
+      "char pick_fw\\(void \\*a0,int a1\\)\\n\\{\\n  return pick\\(a0,a1\\); // tail-call\\n\\}",
+      "return 9 < \\(unsigned char\\)pick\\(a0,a1\\);"
+    ],
+    "stdout_absent": [
+      "\\(bool\\)",
+      "bool pick(2|_fw|_sc)?\\("
+    ]
+  },
+  "notes": "pick returns `uc(base)` on one path and `same(base)` on the other, around `unsigned char uc` and `_Bool same`; pick2 swaps the arms and pick_sc is the same around `signed char sc`. On big-endian AArch64 each call lost its result (`same(a0); return v1;`). The results are kept, and `bool` is handed on only where every producer of the result states it, so nothing is declared or cast `bool`."
+}
