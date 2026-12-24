@@ -2193,3 +2193,6 @@ selector is never negative there. The signed low bytes of two loaded words compa
 
 `kuna-a64lowregister.xml` checks that `fcvtzs`, `fmov` and `umov` into `w0` leave the
 pointer whole that the function passes on in `x0` on its other path.
+
+`kuna-a64halffixed.xml` checks that the four half-precision conversions to a fixed-point
+number with 4 fraction bits multiply by 16.

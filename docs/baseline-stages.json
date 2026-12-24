@@ -21,6 +21,7 @@
     "data:A glibc import no table declares on MIPS keeps today's recovery",
     "data:A glibc import that returns a value keeps its argument",
     "data:A glibc-versioned void import receives the pointer it is passed in N32, O32, N64, from libpthread and under its own declared name",
+    "data:A half-precision conversion to fixed point multiplies by its scale",
     "data:A known exception return can resume at the local body",
     "data:A later declaration cannot strand an installed destination set",
     "data:A lowercase legacy compiler hash remains elided",

@@ -7058,7 +7058,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_1621=0b011000 & b_15=1 & Rd_GPR32
 :fcvtzs Rd_GPR64, Rn_FPR16, FBitsOp
 is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_1621=0b011000 & Rd_GPR64 & Rn_FPR16 & FBitsOp & FBits16
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR64 = trunc(tmp1);
 }
 
@@ -7240,7 +7240,7 @@ is b_2331=0b011111110 & b_22=1 & b_1015=0b111111 & Imm_shr_imm32 & Rn_FPR64 & Rd
 :fcvtzu Rd_GPR32, Rn_FPR16, FBitsOp
 is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=1 & b_15=1 & FBitsOp & FBits16 & Rn_FPR16 & Rd_GPR32 & Rd_GPR64
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR32 = trunc(tmp1);
 	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
@@ -7254,7 +7254,7 @@ is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=
 :fcvtzu Rd_GPR64, Rn_FPR16, FBitsOp
 is sf=1 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=1 & FBitsOp & FBits16 & Rn_FPR16 & Rd_GPR64
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR64 = trunc(tmp1);
 }
 

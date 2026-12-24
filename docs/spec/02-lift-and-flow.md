@@ -259,7 +259,9 @@ An instruction of `AARCH64neon.sinc` with a 32-bit general destination (a float
 conversion, `FMOV`, `UMOV`, `SMOV`) ends in one write of the 64-bit register,
 `Rd_GPR64 = zext(Rd_GPR32)`, as the integer instructions do. A second write of
 the upper half alone would split the register into two values of 4 bytes, and a
-pointer passed in it on another path would lose its upper half.
+pointer passed in it on another path would lose its upper half. The half-precision
+fixed-point conversions multiply by two to the power of their fraction bits
+(`FBits16`), as the single and double ones do.
 
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and
