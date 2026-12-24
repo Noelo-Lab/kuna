@@ -237,7 +237,8 @@ fn typed_object_pointers_keep_the_caller_address() {
 
 /// AArch64 enters a function with its stack pointer at the caller's area: the
 /// startup code passes `argv` as the entry stack pointer plus 8, and the
-/// project that prints it compiles.
+/// project that prints it compiles, with the host's compiler and with Clang for
+/// AArch64, each of which must know the builtin the header picks for it.
 #[test]
 fn an_aarch64_incoming_address_reads_the_entry_stack_pointer() {
     let project = common::scratch_file("caller-stack-aarch64", "dir");
@@ -249,13 +250,55 @@ fn an_aarch64_incoming_address_reads_the_entry_stack_pointer() {
     let start = code.split("// Function: ").find(|f| f.contains("@ 0x600\n")).unwrap_or(&code);
     assert!(start.contains("__attribute__((noinline)) void "), "{start}");
     assert!(start.contains(",((char *)KUNA_ENTRY_SP + 0x8),0,0,a0);"), "{start}");
-    let output = Command::new("cc")
-        .args(["-std=gnu11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
-        .args(common::CC_GCC15_DEMOTE)
-        .arg(&c)
-        .capped_output()
-        .expect("compile the AArch64 project");
-    assert!(output.status.success(), "{}\n{code}", String::from_utf8_lossy(&output.stderr));
+    for compiler in [&["cc"][..], &["clang", "--target=aarch64-linux-gnu"]] {
+        if compiler[0] == "clang" && Command::new("clang").arg("--version").capped_output().is_err() {
+            eprintln!("an_aarch64_incoming_address_reads_the_entry_stack_pointer: no `clang`");
+            continue;
+        }
+        let output = Command::new(compiler[0])
+            .args(&compiler[1..])
+            .args(["-std=gnu11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg("-Werror=implicit-function-declaration")
+            .arg(&c)
+            .capped_output()
+            .expect("compile the AArch64 project");
+        assert!(output.status.success(), "{compiler:?}: {}\n{code}", String::from_utf8_lossy(&output.stderr));
+    }
+    #[cfg(all(target_arch = "aarch64", unix))]
+    entry_sp_is_the_callers_stack_pointer(&std::fs::read_to_string(project.join("entrymain_aarch64.h")).unwrap());
+}
+
+/// Runs the `KUNA_ENTRY_SP` that `header` defines in a function with a frame of its
+/// own: it must give the stack pointer its caller held at the call.
+#[cfg(all(target_arch = "aarch64", unix))]
+fn entry_sp_is_the_callers_stack_pointer(header: &str) {
+    let define = &header[header.find("#if defined(__clang__) && defined(__aarch64__)").expect(header)..];
+    let define = &define[..define.find("#endif").expect(define)];
+    let source = common::scratch_file("entry-sp", "c");
+    std::fs::write(
+        &source,
+        format!(
+            "{define}#endif
+__attribute__((noinline)) char *entry(int n) {{ volatile char frame[64]; frame[n] = 0; return (char *)KUNA_ENTRY_SP + frame[n]; }}
+int main(void) {{ char *sp; __asm__ volatile(\"mov %0, sp\" : \"=r\"(sp)); return entry(3) != sp; }}
+"
+        ),
+    )
+    .unwrap();
+    for opt in ["-O0", "-O2"] {
+        let exe = common::scratch_file("entry-sp", "bin");
+        let built = Command::new("cc")
+            .args([opt, "-Werror=implicit-function-declaration"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .capped_output()
+            .expect("compile the entry stack pointer");
+        assert!(built.status.success(), "{opt}: {}", String::from_utf8_lossy(&built.stderr));
+        let run = Command::new(&exe).capped_output().expect("run the entry stack pointer");
+        assert!(run.status.success(), "{opt}: {}", run.status);
+    }
 }
 
 /// The entry stack pointer itself ends an AArch64 function's locals and starts
