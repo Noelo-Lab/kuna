@@ -15,6 +15,9 @@ pub(crate) struct CheckedAif {
     /// Addresses accepted post-frame AIF bodies run into by straight-line flow,
     /// and every address of a body that gap walk refused.
     pub straight_line: std::collections::BTreeSet<u64>,
+    /// Code found in gaps that is a block of another function: no entry, but what
+    /// it calls is one.
+    pub blocks: Vec<u64>,
 }
 
 /// All checks use the partition preceding the optional AIF rewalk. Pointer and
@@ -30,6 +33,7 @@ pub(crate) fn run(
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
 ) -> CheckedAif {
     let mut straight_line = std::collections::BTreeSet::new();
+    let mut blocks = Vec::new();
     let poolslide = (arch.analysis_aifpoolslide && crate::loadimage_object::is_arm32_language(&arch.archid))
         .then_some(arch);
     let mut entries = if let Some(prior) = pre_frame {
@@ -56,6 +60,7 @@ pub(crate) fn run(
             bracket,
             poolslide,
             memo,
+            &mut blocks,
         )
     };
     let mut pool_entries = Vec::new();
@@ -77,5 +82,6 @@ pub(crate) fn run(
         pool_entries,
         pointer_entries,
         straight_line,
+        blocks,
     }
 }

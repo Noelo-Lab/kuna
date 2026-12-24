@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    kuna analysis (gap walk): the case blocks the gap walk takes for functions
+    are no evidence that the switch is a table of functions.
+
+    A stripped static i386 image without .eh_frame. pick (0x80497d0) is called
+    through a computed address, so only the gap walk (aif) finds it, and it
+    also accepts five of pick's case blocks, which open like twenty other
+    functions. Once pick is walked its jump table is read. Counting those five
+    as known functions made the table a call table, and all ten case blocks
+    (0x80497f0 to 0x80498e8) became functions; without walking pick the five
+    did. None of them is one.
+
+    here (0x8049000) opens with `call .+5; pop %eax`. SLEIGH lowers that call to
+    a branch, and thunkentry made its second instruction, 0x8049005, a function.
+
+    Stage: P1 program prep (Listing walk, aif, calltable, thunkentry).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/gapwalkswitch_i386
+    (gapwalkswitch_i386.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gapwalkswitch_i386</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Gap walk switch #1: the function only the gap walk finds is listed" min="1" max="1">0x80497d0 sub_80497d0</stringmatch>
+<stringmatch name="Gap walk switch #2: none of its case blocks is a function" min="0" max="0">0x80497[e-f][0-9a-f] sub_|0x80498[0-9a-f]{2} sub_</stringmatch>
+<stringmatch name="Gap walk switch #3: the function after it is listed" min="1" max="1">0x8049910 sub_8049910</stringmatch>
+<stringmatch name="Gap walk switch #4: a function that opens with a get-PC call is one function" min="1" max="1">0x8049000 sub_8049000</stringmatch>
+<stringmatch name="Gap walk switch #5: the pop after the get-PC call is no function" min="0" max="0">0x8049005 sub_</stringmatch>
+</decompilertest>

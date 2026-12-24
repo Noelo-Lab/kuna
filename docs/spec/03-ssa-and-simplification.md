@@ -2519,6 +2519,26 @@ function hands back (`mov eax,edi; rol ax,8; ret` keeps edi's high word), and a
 copied pair, such as a big-endian `r3:r4` a function keeps across another
 call, is concatenated while its output is still being recovered.
 
+`RuleAndDistribute` (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_1.rs`)
+applies the distributive law to an `INT_AND` with an `INT_OR` input:
+`(a | b) & c` becomes `(a & c) | (b & c)`, via two new `INT_AND` ops with fresh
+unique outputs and the original op rewritten to the `INT_OR`. The guards are
+the upstream ones (both OR inputs and the shared operand heritage-known, a
+non-zero/non-full NZ mask, and the constant-operand triviality checks); the
+rewrite body was previously a W3 `newUniqueOut` stub that returned 0 and now
+runs. Completing it closes the PPC32 computed-LR case the pre-pass proves
+internally but does not rewrite: `(a0 | 3) & 3` distributes to `(a0 & 3) | 3`,
+which `RuleOrCollapse` folds to 3, so the computed transfer specializes to
+`return 7` rather than remaining a single-case switch with no fall-through
+return; `ppc32_computed_lr` compiles the emitted C with
+`-Werror=return-type`. A distribution that only regrouped a frame rounding
+(`(x | 0x40) & 0xfffffffffffffe40` to `(x & mask) | 0x40`, equal because
+`0x40` is a subset of the mask) keeps the value and the frame reference; the
+`kuna-stackalignbuf` `part_test` pin records that distributed form. Where a
+compiler keeps one mask over an OR of bit fields, the mask is dropped from the
+fields it does not change and joins the mask of the one it does
+(`tests/stages/kuna-anddistribute.xml`).
+
 `RuleAndMask` and `RuleHighOrderAnd` drop an `INT_AND` whose mask clears
 only bits its input already has clear, and fold `(V + c) & mask` into
 `V + (c & mask)` when `V` is aligned; the OR rules fold `(V + c) | k` into an
@@ -3551,6 +3571,31 @@ or `ActionVarnodeProps` may drop the value in between (a `SUBPIECE` kept for
 its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
 (`funcdata_op.rs (Funcdata::cse_join_consume)`).
+
+`RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
+member offer: the first offer already collects, sorts and eliminates the whole
+group, while each of the other siblings repeats the identical descend scan. On
+a flattened dispatcher where thousands of `SUBPIECE`/`INT_SRIGHT` ops read one
+shared varnode this is quadratic in the group size and dominated the dataflow
+pool (a 59k-instruction VM interpreter spent over 100 s in the rule). The rule
+therefore memoizes a completed group keyed by `(in0, opcode)` together with the
+root varnode's structural dirty generation
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (Varnode::dirty_gen)`).
+The generation advances on every descend-link add/erase/clear (membership moves,
+which already covers an in0 edge being added or removed) and, through one
+`Funcdata::bump_cse_root` helper at each mutation chokepoint, whenever a reader
+op's opcode, any non-root input, or its output is rewritten
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs`): the CSE hash
+reads the opcode, every input identity/constant and the output size, and the
+heritaged predicate reads the output address, so attaching or replacing an
+output must invalidate the group too. Slot insertion/removal that renumbers a
+later input into in0 bumps both the displaced and the new root. Only a scan that
+eliminated nothing is memoized. One scan merges a run of equal ops in disjoint
+adjacent pairs, so a run of four leaves two that the next sibling's offer
+merges, and calling the group settled after the first scan would keep both
+(`tests/stages/kuna-selectcse-run.xml`). The memo is cleared on `Rule::reset`
+and when the heritage pass epoch changes, because the heritaged test on an
+output address can then give another answer.
 
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a

@@ -372,12 +372,21 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Every signed stack range a layout pass found
     /// only the guard keeps (`p6_variables/kuna_storereach.rs`).
     guard_only_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
+    /// (kuna `stackstoreguard`) Every signed stack range a layout pass saw the
+    /// code use by name (`p6_variables/kuna_storereach.rs`).
+    touched_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
     /// (kuna `stackstoreguard`) Set when the guard is off for this function.
     /// Survives `clear()`.
     stack_store_guard_withdrawn: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
+    /// zero stores after it (`p6_variables/kuna_storereach.rs`).
+    zero_run_seen: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when no pass may (the drive's try after such
+    /// a layout spoiled the guard). Survives `clear()`.
+    zero_runs_off: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE guards only
     /// four elements from its base (the drive's second try). Survives `clear()`.
     stack_store_guard_narrow: std::cell::Cell<bool>,
@@ -1048,8 +1057,11 @@ impl Funcdata {
             indexed_guard_stores: std::cell::RefCell::new(Default::default()),
             indexed_guard_indirects: std::cell::RefCell::new(Default::default()),
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
+            touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            zero_run_seen: std::cell::Cell::new(false),
+            zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
             stack_store_guard_widened: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
@@ -3149,6 +3161,19 @@ impl Funcdata {
         seen.clone()
     }
 
+    /// (kuna `stackstoreguard`) Add the stack ranges a layout pass saw the code
+    /// use by name; returns every one noted since the analysis began.
+    pub(crate) fn note_touched(
+        &self,
+        ranges: Vec<(kuna_base::types::intb, kuna_base::types::intb)>,
+    ) -> Vec<(kuna_base::types::intb, kuna_base::types::intb)> {
+        let mut seen = self.touched_seen.borrow_mut();
+        seen.extend(ranges);
+        seen.sort_unstable();
+        seen.dedup();
+        seen.clone()
+    }
+
     /// (kuna `stackstoreguard`) The STOREs heritage guarded written stack
     /// ranges against.
     pub(crate) fn indexed_guard_stores(&self) -> std::collections::BTreeSet<OpId> {
@@ -3384,6 +3409,29 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?
     pub fn stack_store_guard_spoiled(&self) -> bool {
         self.stack_store_guard_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over
+    /// the zero stores after it.
+    pub(crate) fn note_zero_run(&self) {
+        self.zero_run_seen.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Did a layout pass run an array on over the zero
+    /// stores after it?
+    pub(crate) fn zero_run_seen(&self) -> bool {
+        self.zero_run_seen.get()
+    }
+
+    /// (kuna `stackstoreguard`) Run no array on over the zero stores after it
+    /// for the rest of this function's analysis.
+    pub(crate) fn withdraw_zero_runs(&self) {
+        self.zero_runs_off.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Are those runs off for this function?
+    pub(crate) fn zero_runs_off(&self) -> bool {
+        self.zero_runs_off.get()
     }
 
     /// (kuna `stackstoreguard`) Guard only four elements from an unbounded
@@ -4715,6 +4763,13 @@ impl Funcdata {
                 bank.add_descend(newvn, op)?;
                 if let Some(o) = obank.get_mut(op) {
                     o.set_input(Some(newvn), i);
+                    // Slot 0 is the new CSE root already bumped by add_descend;
+                    // a non-root slot change alters the hash but not membership.
+                    if i != 0 {
+                        if let Some(vn0) = o.get_in(0) {
+                            bank.bump_dirty_gen(vn0);
+                        }
+                    }
                 }
             }
             Ok(())
@@ -5365,6 +5420,7 @@ impl Funcdata {
         self.stack_byte_copy_ops.clear();
         self.indexed_guard_indirects.borrow_mut().clear();
         self.guard_only_seen.borrow_mut().clear();
+        self.touched_seen.borrow_mut().clear();
         self.kuna_forced_return_planted.clear();
         self.kuna_float_pair_halves.clear();
         self.kuna_vfp_core_moves.clear();

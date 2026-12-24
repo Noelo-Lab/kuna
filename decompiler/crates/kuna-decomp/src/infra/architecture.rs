@@ -1087,6 +1087,10 @@ pub struct Architecture {
     /// of its indices, `2` = also over contiguous write-only slots. See
     /// [`crate::p6_variables::kuna_arrayextent`] (option `arrayextent`).
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: an indexed stack base that starts a pointer
+    /// walk a counter ends gets room for every element the walk may touch
+    /// (`p6_variables/kuna_countedwalk.rs`).
+    pub counted_walk: bool,
     /// (kuna) End an escaped stack buffer at the byte count its calls state:
     /// `0` = upstream's gap, `1` = library call lengths, `2` = also constant
     /// call arguments. See [`crate::p6_variables::kuna_arraysize`] (option
@@ -2295,12 +2299,26 @@ pub struct Architecture {
     /// (`--option listing on` builds it); a no-op when the Listing is absent, so
     /// every parity gate is byte-identical.
     pub analysis_tailcallentry: bool,
+    /// (kuna) Gate the entry after a sized function symbol (`sizedend`); default
+    /// **on**. The Listing walk follows the fall-through of a call it does not know
+    /// to be no-return, so a function that ends in such a call runs on into the
+    /// code after it, and a function there that nothing calls directly is absorbed.
+    /// This reads the completed walk and starts a function at the first instruction
+    /// past a sized symbol's `st_value + st_size` and its padding, unless the
+    /// symbol's own flow says the size is short or the code there runs back into
+    /// it. Additive: it emits entries and never rebuilds the Listing. Reads the
+    /// Listing; a no-op when the Listing is absent.
+    pub analysis_sizedend: bool,
     /// (kuna) Call tables, the call-table vs switch vote and the switch-case
     /// entries it drops (`calltable`). Default on; reads the Listing.
     pub analysis_calltable: bool,
     /// (kuna) Name a stripped Mach-O stub from the chained bind on its slot
     /// (`stubbinds`). Default on; Mach-O only.
     pub analysis_stubbinds: bool,
+    /// (kuna `regoffset`) Read a constant beside a register as a displacement
+    /// in every ELF image of a fixed-width machine, not only in position-independent
+    /// ELF images (`regoffset all`). Default off (`pic`).
+    pub analysis_regoffset_all: bool,
     /// (kuna) Name a placeholder jump thunk `j_<target>` (`thunknames`). Default on.
     pub analysis_thunknames: bool,
     /// (kuna) Gate the Mach-O Objective-C metadata recovery pass (`objc`); default
@@ -2994,6 +3012,7 @@ impl Architecture {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0, // (kuna) option arrayextent; reset_defaults sets the shipped default
+            counted_walk: false, // (kuna) option countedwalk; reset_defaults sets the shipped default
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
@@ -3221,8 +3240,10 @@ impl Architecture {
             analysis_aif: crate::kuna_aif::AifMode::Off,
             analysis_aifpoolslide: true,
             analysis_tailcallentry: false,
+            analysis_sizedend: false,
             analysis_calltable: false,
             analysis_stubbinds: false,
+            analysis_regoffset_all: false,
             analysis_thunknames: false,
             analysis_objc: false,
             analysis_swiftmetadata: false,
@@ -3405,6 +3426,7 @@ impl Architecture {
         self.index_alias_guard = crate::p3_dataflow::kuna_indexaliasguard::LEVEL_GLOBAL; // (kuna) DIV-147 restored upstream Heritage::guardLoads (heritage.cc:1570), which kuna shipped behind a hard-coded highPtrPossible == false; default `global` adds guardStores' INDIRECT on a global at each STORE into its space and a LOAD guard COPY of a global at each LOAD that may read it (0/675 datatest); `load` drops both, `off` drops all, `full` adds upstream guardStores
         self.call_array_extent = false;
         self.stack_struct = false;
+        self.counted_walk = false; // (kuna) countedwalk default-off: a count clamped to more than the array holds can take in the locals after it
         self.array_extent = crate::p6_variables::kuna_arrayextent::LEVEL_ON; // (kuna) GH-867 default-on: an indexed stack array covers the slots its known-bits bound reaches and, unbounded, the contiguous write-only slots after it (0/675 datatest)
         self.array_size = crate::p6_variables::kuna_arraysize::LEVEL_ON; // (kuna) option arraysize default-on: an escaped stack buffer ends at the byte count a library call states for it when that count lies within the alignment padding below the gap (0/675 datatest)
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
@@ -3666,9 +3688,11 @@ impl Architecture {
         // (kuna, GH-299) AIF literal-pool slide -- default-ON; inert without `aif`.
         self.analysis_aifpoolslide = true;
         self.analysis_tailcallentry = true; // tail-call function-entry recovery (ARM-only, needs listing)
+        self.analysis_sizedend = true; // the entry after a sized function symbol (needs listing)
         self.analysis_calltable = true; // call tables and the call-table vs switch vote (needs listing)
         self.analysis_thunknames = true; // (kuna) placeholder jump thunks named j_<target>
         self.analysis_stubbinds = true; // (kuna) stripped Mach-O stubs named from their slot's chained bind (Mach-O-only pass)
+        self.analysis_regoffset_all = false; // (kuna `regoffset`) pic: displacements only in position-independent ELF
         self.analysis_objc = true; // Mach-O Objective-C metadata recovery (Mach-O-only pass)
         self.analysis_swiftmetadata = true; // Swift runtime-metadata recovery (inert without swift5_* sections)
         self.analysis_cfstrings = true; // (kuna) Mach-O __cfstring constant-string recovery default-on: Mach-O-only and real-binary-path only, so the XML datatest corpus never runs it (0/675); on an 80 MB third-party arm64 iOS app one decompile is within noise (min 2.324 s off, 2.359 s on, medians 2.442 / 2.372 over 6 interleaved runs)
@@ -4363,6 +4387,7 @@ impl Architecture {
         ctx.call_array_extent = self.call_array_extent;
         ctx.stack_struct = self.stack_struct;
         ctx.array_extent = self.array_extent; // arrayextent
+        ctx.counted_walk = self.counted_walk; // countedwalk
         ctx.array_size = self.array_size; // arraysize
         ctx.stack_alias_deadstore = self.stack_alias_deadstore; // stackalias
         ctx.stack_views = self.stack_views;

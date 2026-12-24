@@ -4654,6 +4654,17 @@ The wave expands long reader lists once. Removals cannot add a reader, and
 each input replacement explicitly records the new reader. A different rewrite
 discards the wave and its record of expanded lists. Rule order stays unchanged.
 
+`RuleSelectCse` enumerates a shared value's readers and groups them by CSE
+hash with the upstream stable sort by hash; stability keeps equal-hash readers
+in descend-list order, so the adjacent equal-hash candidate pairs — and thus
+the elimination order — match the ported C++. The `heritagePass(addr)` test
+for each candidate output is memoized on the rule for the current heritage pass
+counter and cleared on rule reset, since the disjoint location map is read-only
+inside a rule wave; this removes repeated BTree range queries for the same
+stack/context address across the pool's restarts. The repeated full group scan
+across sibling offers is separately skipped via a per-varnode dirty generation,
+once a scan finds nothing to eliminate (see the SSA/simplification chapter).
+
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy
 `error_toomanyinstructions` and a 100000-instruction ceiling by default
@@ -4680,6 +4691,13 @@ a partial clone beside it. The root label is set where the variant is selected
 (ActionDatabase::set_current)`). This is a measuring instrument, not a decision
 point: it changes nothing the engine emits, and with the variable unset it costs
 one cached read per `apply`.
+
+**What the semantic check reads** (kuna). The developer tool
+`decompiler/crates/kuna-semcheck` runs a function's final IR against its machine code. The
+`semcheck-hooks` cargo feature, which only that tool turns on, compiles
+`decompiler/crates/kuna-decomp/src/infra/kuna_semcheck_hooks.rs`: a cap on how often
+one rule may apply, a record of the stores `varargsave` folds, and the stack alignment
+assumed at entry. Without the feature none of it exists in a build.
 
 ## 0.7 Feedback edges
 
@@ -4718,6 +4736,34 @@ its one question and be discarded, never mutate P0.
 engine-owned restart log
 (`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_restartlog.rs (RestartLog)`),
 because a function that silently decompiles twice is otherwise invisible.
+
+(kuna) A drive that replaces another inside one decompile starts from the
+structures the replaced one found: a re-flow after a restart
+(`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_pipeline)`),
+the drive again after the float scan, the format-string overrides or a
+contradicted call return, a `lazyfuncs` round, and the caller-reads redo
+(`decompiler/crates/kuna-console/src/decompile_step.rs`). The replaced drive's
+structures are destroyed first
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/shard.rs (discard_since)`),
+since they would otherwise answer the next drive's lookups: a function
+restarted for a lowered switch typed its parameter with the structure the
+restarted pass minted after the one the discarded pass left (`struct_1 *`),
+where the same function decompiled with no restart typed it `struct_0 *`
+(`tests/stages/kuna-restart-mints.xml`). A dropped caller-reads redo leaves
+none of its structures either, and a kept drive whose structures went before the
+redo is driven again in its place (one that asked for none stays as it is). A callee statement made during the
+replaced drive (a callee contract) may name one of its structures, so then
+nothing is destroyed. Nor is anything destroyed while a type that a callee statement
+or a recovered return (`kuna_returned_outputs`) holds is built on a structure
+minted since the replaced drive began: a statement that replaced another for
+the same callee leaves the number of statements as it was, and a recovered
+return is no statement, yet a later drive reads both.
+A `--jobs` worker's hook goes back with the factory: the replaced
+drive's lookups leave its record, a forcing hook takes back the answers it gave
+them, and a recording hook forgets the lookups that minted the destroyed names
+(`shard.rs (MintMark, discard_since)`), so the parent replays the function as
+one process decides it and numbers every later structure as the serial run
+does.
 
 ## 0.8 One flow follow per decompile
 
