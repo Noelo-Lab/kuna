@@ -810,14 +810,15 @@ impl Facts {
     /// integer register, so the rest of the signature is still known: the word is
     /// stated with its size alone (`undefined8`), and the engine types it by its
     /// uses. A type that is not provably such a word, or whose target is missing,
-    /// is refused.
+    /// is refused. Kind 0 states nothing: Go's linker leaves it on the pointers it
+    /// makes itself, such as the `*hchan<int>` a channel is.
     fn opaque_pointer(&self, mut offset: usize) -> Option<Scalar> {
         let word = Scalar { size: 8, meta: type_metatype::TYPE_UNKNOWN, float: false };
         for _ in 0..64 {
             let die = self.dies.get(&offset)?;
             let extra = self.extras.get(&offset)?;
             if extra.invalid || die.declaration || !matches!(die.byte_size, None | Some(8))
-                || !matches!(extra.kind, None | Some(18 | 19 | 21 | 22))
+                || !matches!(extra.kind, None | Some(0 | 18 | 19 | 21 | 22))
             {
                 return None;
             }
@@ -1149,6 +1150,8 @@ mod tests {
         for offset in [3, 4] {
             assert_eq!(word(&facts, offset), Some((8, true, false)), "{offset}");
         }
+        facts.extras.get_mut(&3).unwrap().kind = Some(0);
+        assert_eq!(word(&facts, 4), Some((8, true, false)), "a channel of a pointer the linker made");
         for offset in [1, 2, 9999] {
             assert_eq!(word(&facts, offset), None, "no pointer at {offset}");
         }

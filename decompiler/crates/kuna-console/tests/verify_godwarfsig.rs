@@ -114,7 +114,7 @@ fn rejected_signatures_preserve_inference() {
 fn a_pointer_it_cannot_describe_keeps_the_rest_of_the_signature() {
     let binary = root().join("tests/fixtures/go-pair-results/go1.27.3-pair");
     let names = ["runtime.selectnbsend", "runtime.chansend1", "runtime.(*timer).stop",
-        "runtime.makechan", "runtime.allocm"];
+        "runtime.makechan", "runtime.allocm", "runtime.typesEqual"];
     let header = |body: &String| body.lines().find(|line| line.starts_with("func ")).unwrap().to_string();
     let on: Vec<String> = decompile(&binary, &names, true, &[]).iter().map(header).collect();
     let off: Vec<String> = decompile(&binary, &names, false, &[]).iter().map(header).collect();
@@ -123,6 +123,7 @@ fn a_pointer_it_cannot_describe_keeps_the_rest_of_the_signature() {
     assert!(on[2].contains("stop(t ") && on[2].contains(") bool {"), "{}", on[2]);
     assert!(on[3].starts_with("func makechan(t ") && on[3].contains(", size int64) "), "{}", on[3]);
     assert!(on[4].starts_with("func allocm(pp ") && on[4].contains(", fn ") && on[4].contains(", id int64) "), "{}", on[4]);
+    assert!(on[5].starts_with("func typesEqual(t ") && on[5].contains(", seen ") && on[5].contains(") bool {"), "{}", on[5]);
     assert!(!off[0].contains(") bool {") && !off[1].contains(") {"), "{off:?}");
 }
 
