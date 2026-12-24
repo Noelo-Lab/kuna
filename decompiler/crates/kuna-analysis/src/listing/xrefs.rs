@@ -1090,11 +1090,12 @@ fn descend(
     let preserved = kuna_switchtable::preserved_registers(arch);
     // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
     let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
-    let displacements = super::kuna_regoffset::has_displacements_only(view);
+    let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
     // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
     let records = translate.get_register_data("FPUInstructionPointer").ok();
-    // On MIPS the row waits in `beside` for the walk to show what the register holds.
-    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32);
+    // In position-independent MIPS code the row waits in `beside` for the walk to show what the register holds.
+    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32)
+        && super::kuna_regoffset::has_displacements_only(view, false);
     let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
     let displacements = displacements && !mips;
     let mut beside: Vec<(u64, u64)> = Vec::new();

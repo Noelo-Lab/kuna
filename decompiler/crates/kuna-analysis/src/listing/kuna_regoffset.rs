@@ -40,9 +40,12 @@
 //!    x86's `mov eax,[ebx*4+0x804a000]` and m68k's `jmp tbl(pc,d0.w)` do carry
 //!    a table's address beside an index, and so may `lwz r3,0x3268(r4)` in
 //!    firmware linked at 0, where one instruction does not tell a table from a
-//!    field: a fixed-address image keeps those rows.
-//!    MIPS needs more than the instruction, since the register may hold page 0
-//!    of the GOT; [`super::kuna_mipspage`] decides there after the walk.
+//!    field: a fixed-address image keeps those rows. Option `regoffset all`
+//!    reads them as displacements in every ELF image of those machines, an
+//!    estimate that loses such addresses.
+//!    Position-independent MIPS code needs more than the instruction, since the
+//!    register may hold page 0 of the GOT; [`super::kuna_mipspage`] decides
+//!    there after the walk.
 //!
 //! A constant is an offset only if every use the instruction makes of it is
 //! one: the flag ops beside the sum, and arithmetic on the constant alone
@@ -70,15 +73,20 @@ use super::xrefs::{links, FullOp};
 /// An `ET_DYN` image whose code the loader relocates (`DT_TEXTREL`) was not
 /// built position-independent: its instructions hold addresses, and it keeps
 /// its rows like a fixed-address image.
-pub(super) fn has_displacements_only(view: &dyn crate::kuna_imageview::ImageView) -> bool {
+///
+/// (kuna `regoffset`) `all` takes every ELF image of those families instead: an
+/// estimate, since a fixed-address image can form a true address beside an
+/// index register.
+pub(super) fn has_displacements_only(view: &dyn crate::kuna_imageview::ImageView, all: bool) -> bool {
     use object::{Object, ObjectSection};
     view.object().is_some_and(|file| {
         let relocated = |at: u64| {
             file.sections().any(|s| s.kind() == object::SectionKind::Text && at >= s.address() && at - s.address() < s.size())
         };
         file.format() == object::BinaryFormat::Elf
-            && file.kind() == object::ObjectKind::Dynamic
-            && !file.dynamic_relocations().is_some_and(|mut relocs| relocs.any(|(at, _)| relocated(at)))
+            && (all
+                || file.kind() == object::ObjectKind::Dynamic
+                    && !file.dynamic_relocations().is_some_and(|mut relocs| relocs.any(|(at, _)| relocated(at))))
     }) && matches!(
         view.architecture(),
         Architecture::Aarch64

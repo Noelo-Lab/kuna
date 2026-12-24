@@ -3918,6 +3918,33 @@ with the tools and `msvcrt.dll` import libraries of `fileptr.c` (the header comm
 stream object's control call takes one `void *` that is a stream (`_fileno`), the address the caller wants the
 stream written to, or a file name (`fopen`), by command. No symbols. Used by `tests/stages/kuna-fileptr.xml`.
 
+## crtstart_pe_i386.exe
+
+`crtstart_pe_i386.exe` (3,072 bytes, PE32/i386, no symbols, SHA-256
+`6b995d1c96c22d2ef4ef082ef23b0f922807619a39ffbd56013b68e25d06bac7`) is a clean-room reduction of the
+startup code of a 32-bit MSVC program. Nothing calls `pre_c_init` (`0x4012ce`), `post_pgo_init`
+(`0x4012f1`) and `pre_cpp_init` (`0x4012f9`): they are the words of two initializer tables in
+`.rdata`, whose ends `common_main` (`0x401305`) passes to `run_table_e` and `run_table`.
+`common_main` is reached only by the `jmp` that ends the entry point (`0x401386`), `report`
+(`0x401260`) and `flush` (`0x4012b0`) only by the one that ends `check_cookie` and `finish`. `push
+eax; call`, which four wrappers open with, also stands on a 4-byte boundary inside `pre_c_init`
+(`0x4012e0`) and inside the `__except` filter of `common_main` (`0x401354`), which alone calls
+`filter_helper` (`0x4015b0`). Three lookalikes are no functions: the code addresses `0x40121b` and
+`0x401105`, whose table `add_up` only sums; `left.tail` (`0x401240`), a block of `left` behind
+`right`; and `hop.after` (`0x4013b6`), where `drop_return` jumps back to, behind the call of it and
+a byte nothing executes. Three functions nothing names start right behind a constant that decodes as
+code: `behind_factor` (`0x401480`) behind the factor `scaled` multiplies by, `behind_iid`
+(`0x4014b8`) behind the interface identifier `identifier` returns, and `except_handler` (`0x4014d8`)
+behind the text `VC20XC00`, as MSVC lays out `_except_handler3`. `split.far` (`0x401490`) is a block
+of `split` that uses no frame and jumps back into it. Four more build no frame and open with the
+common pair behind bytes that decode, without a break, as code that runs into them: `behind_text`
+(`0x401510`) behind a string, `behind_odd_iid` (`0x401540`) behind an identifier and an odd number
+of zeros, `behind_table` (`0x401580`) behind `mov edi,edi` and a switch table, and `behind_fill`
+(`0x4015a0`) behind the `add eax,0` MASM aligns with.
+Rebuild from this directory with nasm 3.01:
+`nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm`. Used by
+`tests/stages/kuna-crtstart.xml` and `tests/cli/msvc-x86-startup-functions.json`.
+
 ## startupmain (a startup whose C runtime is linked in)
 
 Nine stripped images, each one startup that calls `main` with nothing in the image naming the C

@@ -2315,6 +2315,10 @@ pub struct Architecture {
     /// (kuna) Name a stripped Mach-O stub from the chained bind on its slot
     /// (`stubbinds`). Default on; Mach-O only.
     pub analysis_stubbinds: bool,
+    /// (kuna `regoffset`) Read a constant beside a register as a displacement
+    /// in every ELF image of a fixed-width machine, not only in position-independent
+    /// ELF images (`regoffset all`). Default off (`pic`).
+    pub analysis_regoffset_all: bool,
     /// (kuna) Name a placeholder jump thunk `j_<target>` (`thunknames`). Default on.
     pub analysis_thunknames: bool,
     /// (kuna) Gate the Mach-O Objective-C metadata recovery pass (`objc`); default
@@ -3239,6 +3243,7 @@ impl Architecture {
             analysis_sizedend: false,
             analysis_calltable: false,
             analysis_stubbinds: false,
+            analysis_regoffset_all: false,
             analysis_thunknames: false,
             analysis_objc: false,
             analysis_swiftmetadata: false,
@@ -3687,6 +3692,7 @@ impl Architecture {
         self.analysis_calltable = true; // call tables and the call-table vs switch vote (needs listing)
         self.analysis_thunknames = true; // (kuna) placeholder jump thunks named j_<target>
         self.analysis_stubbinds = true; // (kuna) stripped Mach-O stubs named from their slot's chained bind (Mach-O-only pass)
+        self.analysis_regoffset_all = false; // (kuna `regoffset`) pic: displacements only in position-independent ELF
         self.analysis_objc = true; // Mach-O Objective-C metadata recovery (Mach-O-only pass)
         self.analysis_swiftmetadata = true; // Swift runtime-metadata recovery (inert without swift5_* sections)
         self.analysis_cfstrings = true; // (kuna) Mach-O __cfstring constant-string recovery default-on: Mach-O-only and real-binary-path only, so the XML datatest corpus never runs it (0/675); on an 80 MB third-party arm64 iOS app one decompile is within noise (min 2.324 s off, 2.359 s on, medians 2.442 / 2.372 over 6 interleaved runs)

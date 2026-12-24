@@ -425,6 +425,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) Call tables: an analysis-pass gate read console-side, like
         // `tailcallentry` above. Default-on.
         "calltable",
+        // (kuna) The images whose register displacements the reference walk
+        // reads as offsets: valued `pic|all`, read console-side.
+        "regoffset",
         // (kuna) Stripped Mach-O stub naming: an analysis-pass gate read
         // console-side, like `calltable` above. Default-on.
         "stubbinds",
