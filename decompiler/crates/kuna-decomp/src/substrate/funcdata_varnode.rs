@@ -598,6 +598,7 @@ impl Funcdata {
             vbank.create_def(s, m.clone(), ct, def, &mut replace)?
         };
         self.obank_mut().get_mut(op).expect("new_varnode_out: stale op").set_output(Some(vn));
+        self.bump_cse_root(op);
         self.assign_high(vn);
         if laned && s >= self.get_min_laned_size() {
             self.check_for_laned_register(s, m);
@@ -631,6 +632,7 @@ impl Funcdata {
             vbank.create_def_unique(s, ct, def, &mut replace)?
         };
         self.obank_mut().get_mut(op).expect("new_unique_out: stale op").set_output(Some(vn));
+        self.bump_cse_root(op);
         self.assign_high(vn);
         if laned && s >= self.get_min_laned_size() {
             let addr =
@@ -905,6 +907,7 @@ impl Funcdata {
                 if let Some(o) = self.obank_mut().get_mut(op) {
                     o.clear_input(slot);
                 }
+                self.bump_cse_root(op);
             }
         }
         let def = self.vbank().get(vn).and_then(|v| v.get_def());
@@ -912,6 +915,7 @@ impl Funcdata {
             if let Some(o) = self.obank_mut().get_mut(defop) {
                 o.set_output(None);
             }
+            self.bump_cse_root(defop);
             self.vbank_mut().make_free_for_destroy(vn);
         }
         // ~Varnode(): if (high != 0) { high->remove(this); if (high->isUnattached())
@@ -1781,6 +1785,9 @@ impl Funcdata {
                 vn = cvn;
             }
         }
+        if slot != 0 {
+            self.bump_cse_root(op);
+        }
         let old = self.obank().get(op).and_then(|o| o.get_in(slot));
         if let Some(oldvn) = old {
             self.vbank_mut().erase_descend(oldvn, op);
@@ -1789,9 +1796,6 @@ impl Funcdata {
         // Descend add BEFORE setInput (ordering is load-bearing).
         self.vbank_mut().add_descend(vn, op)?;
         self.obank_mut().get_mut(op).expect("op_set_input: stale op").set_input(Some(vn), slot);
-        if slot != 0 {
-            self.bump_cse_root(op);
-        }
         Ok(())
     }
 

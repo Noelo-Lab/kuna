@@ -385,16 +385,16 @@ pub struct RuleSelectCse {
     /// The `LocationMap` is read-only while an oppool wave runs, but the same
     /// stack/context addresses are queried for thousands of candidate pairs
     /// across the pool's restarts; the BTree range query is otherwise repeated
-    /// every time.  Invalidated on [`Rule::reset`] and whenever the heritage
-    /// pass counter advances.
+    /// every time.  Invalidated on [`Rule::reset`] and whenever `epoch` moves.
     hp_cache: crate::kuna_fasthash::FxHashMap<kuna_base::address::Address, int4>,
-    hp_epoch: int4,
+    /// The heritage pass and the long pool run both memos are for.  A shorter
+    /// run ([`Funcdata::long_rule_run`] is 0) remembers nothing.
+    epoch: (int4, u32),
     /// Dirty-generation memo for the full `(in0 varnode, opcode)` sibling
     /// group.  Value is the root varnode's `dirty_gen` when a full scan last
     /// found nothing to eliminate.  A later offer with the same generation has
     /// an identical hash list and is a no-op, so the repeated full descend scan
-    /// that every sibling triggers is skipped.  Cleared on [`Rule::reset`] and
-    /// heritage-epoch change.
+    /// that every sibling triggers is skipped.  Cleared with `hp_cache`.
     cse_done: crate::kuna_fasthash::FxHashMap<(VarnodeId, OpCode), u64>,
 }
 
@@ -404,13 +404,16 @@ impl RuleSelectCse {
         RuleSelectCse {
             group: g.into(),
             hp_cache: crate::kuna_fasthash::FxHashMap::default(),
-            hp_epoch: -1,
+            epoch: (-1, 0),
             cse_done: crate::kuna_fasthash::FxHashMap::default(),
         }
     }
 
     /// `Funcdata::heritage_pass` memoized for the current epoch.
     fn heritage_pass_cached(&mut self, data: &Funcdata, addr: &kuna_base::address::Address) -> int4 {
+        if self.epoch.1 == 0 {
+            return data.heritage_pass(addr);
+        }
         if let Some(pass) = self.hp_cache.get(addr) {
             return *pass;
         }
@@ -430,7 +433,7 @@ impl Rule for RuleSelectCse {
 
     fn reset(&mut self, _data: &mut Funcdata) {
         self.hp_cache.clear();
-        self.hp_epoch = -1;
+        self.epoch = (-1, 0);
         self.cse_done.clear();
     }
 
@@ -441,12 +444,13 @@ impl Rule for RuleSelectCse {
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
         // Drop the memo when heritage moved to a new pass (a rebuild without
-        // a Rule::reset still changes the LocationMap answers).
-        let epoch = data.get_heritage_pass();
-        if epoch != self.hp_epoch {
+        // a Rule::reset still changes the LocationMap answers), and between long
+        // runs, where changes to ops advanced no generation.
+        let epoch = (data.get_heritage_pass(), data.long_rule_run());
+        if epoch != self.epoch {
             self.hp_cache.clear();
             self.cse_done.clear();
-            self.hp_epoch = epoch;
+            self.epoch = epoch;
         }
         let vn = data.obank().get(op).expect("RuleSelectCse: stale op").get_in(0).expect(
             "RuleSelectCse: op has no in0",
@@ -461,6 +465,9 @@ impl Rule for RuleSelectCse {
             }
         }
 
+        if epoch.1 == 0 {
+            return self.run_group(vn, opc, data);
+        }
         let gen = data.vbank().dirty_gen(vn);
         let key = (vn, opc);
         if self.cse_done.get(&key).copied() == Some(gen) {

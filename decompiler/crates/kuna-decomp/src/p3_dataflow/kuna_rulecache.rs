@@ -6,10 +6,11 @@
 //! every pass. From the [`FIRST_PASS`]th pass of a run on, the trace notes what
 //! it reads, through [`Funcdata::read_vn`] and [`Funcdata::read_op`], and a
 //! decline is kept under what the trace started from, with the generation of
-//! each Varnode and op read. The next trace from there whose generations all
-//! still match would decline again and is skipped. The entries live for one run
-//! of the pool, so what only other actions change (prototypes, heritage, locked
-//! types) cannot make one stale.
+//! each Varnode read and of the first input of each op read, which every change
+//! to the op advances ([`Funcdata::bump_cse_root`]). The next trace from there
+//! whose generations all still match would decline again and is skipped. The
+//! entries live for one run of the pool, so what only other actions change
+//! (prototypes, heritage, locked types) cannot make one stale.
 
 use std::cell::{Cell, RefCell};
 
@@ -41,16 +42,16 @@ pub(crate) struct Start {
 }
 
 /// The generations a declined trace read.
-struct Decline {
-    vns: Box<[(VarnodeId, u64)]>,
-    ops: Box<[(OpId, u64)]>,
-}
+type Decline = Box<[(VarnodeId, u64)]>;
 
 /// The declines of the current pool run, and what the trace now running read.
 #[derive(Default)]
 pub(crate) struct RuleCache {
     /// `None` until the run is long enough to keep declines.
     declines: Option<FxHashMap<Start, Decline>>,
+    /// The number of the current long pool run, 0 before its [`FIRST_PASS`].
+    run: u32,
+    runs: u32,
     noting: Cell<bool>,
     vns: RefCell<Vec<VarnodeId>>,
     ops: RefCell<Vec<OpId>>,
@@ -103,11 +104,24 @@ impl Funcdata {
 
     /// A rule pool begins pass `pass` (from 1) of a run.
     pub(crate) fn start_rule_pass(&mut self, pass: u32) {
+        if pass < FIRST_PASS {
+            self.rule_cache.run = 0;
+        } else if self.rule_cache.run == 0 {
+            self.rule_cache.runs += 1;
+            self.rule_cache.run = self.rule_cache.runs;
+        }
         if pass < FIRST_PASS || !self.get_arch().rulecache {
             self.rule_cache.declines = None;
         } else if self.rule_cache.declines.is_none() {
             self.rule_cache.declines = Some(Default::default());
         }
+    }
+
+    /// The number of the current long pool run, or 0 in a run too short to
+    /// remember anything, in which a change to an op advances no generation.
+    #[inline(always)]
+    pub(crate) fn long_rule_run(&self) -> u32 {
+        self.rule_cache.run
     }
 
     /// Would the trace from `start` decline again, having read only what is
@@ -120,8 +134,7 @@ impl Funcdata {
     #[inline(never)]
     fn known_decline(&self, declines: &FxHashMap<Start, Decline>, start: &Start) -> bool {
         let known = declines.get(start).is_some_and(|e| {
-            e.vns.iter().all(|&(id, gen)| self.vbank().get(id).is_some_and(|v| v.dirty_gen() == gen))
-                && e.ops.iter().all(|&(id, gen)| self.obank().get(id).is_some_and(|o| o.struct_gen() == gen))
+            e.iter().all(|&(id, gen)| self.vbank().get(id).is_some_and(|v| v.dirty_gen() == gen))
         });
         if !known {
             self.rule_cache.vns.borrow_mut().clear();
@@ -148,20 +161,24 @@ impl Funcdata {
             declines.remove(&start);
             return;
         }
-        let (mut vns, mut ops) = (cache.vns.borrow_mut(), cache.ops.borrow_mut());
+        let mut vns = cache.vns.borrow_mut();
+        for &op in cache.ops.borrow().iter() {
+            let Some(first) = self.obank().get(op).and_then(|o| o.get_in(0)) else {
+                declines.remove(&start);
+                return;
+            };
+            vns.push(first);
+        }
         vns.sort_unstable();
         vns.dedup();
-        ops.sort_unstable();
-        ops.dedup();
-        let vn_gens: Option<_> = vns.iter().map(|&id| Some((id, self.vbank().get(id)?.dirty_gen()))).collect();
-        let op_gens: Option<_> = ops.iter().map(|&id| Some((id, self.obank().get(id)?.struct_gen()))).collect();
-        let (Some(vns), Some(ops)) = (vn_gens, op_gens) else {
+        let gens: Option<Decline> = vns.iter().map(|&id| Some((id, self.vbank().get(id)?.dirty_gen()))).collect();
+        let Some(decline) = gens else {
             declines.remove(&start);
             return;
         };
         if declines.len() >= MAX_ENTRIES {
             declines.clear();
         }
-        declines.insert(start, Decline { vns, ops });
+        declines.insert(start, decline);
     }
 }

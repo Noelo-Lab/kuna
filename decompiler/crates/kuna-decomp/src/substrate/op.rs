@@ -524,9 +524,6 @@ pub struct PcodeOp {
     addlflags: uint4,
     flags: uint4,
     opcode: Option<OpCode>,
-    /// (kuna rulecache) Monotonic structural version: bumped on every
-    /// opcode/input/output mutation, used to validate op-read dependencies.
-    struct_gen: u64,
 }
 
 impl PcodeOp {
@@ -539,7 +536,6 @@ impl PcodeOp {
             opcode: None,
             flags: 0,
             addlflags: 0,
-            struct_gen: 0,
             start: sq,
             parent: None,
             links: IntrusiveLinks::default(),
@@ -588,13 +584,11 @@ impl PcodeOp {
         } else {
             self.details_mut().custom_opcode = Some(Box::new(t_op));
         }
-        self.struct_gen = self.struct_gen.wrapping_add(1);
     }
 
     /// Set the output Varnode (C++ `setOutput`).
     pub fn set_output(&mut self, vn: Option<VarnodeId>) {
         self.output = vn;
-        self.struct_gen = self.struct_gen.wrapping_add(1);
     }
     /// Clear a specific input Varnode to \e null (C++ `clearInput`).
     pub fn clear_input(&mut self, slot: int4) {
@@ -609,12 +603,6 @@ impl PcodeOp {
         } else {
             self.tail_mut()[i - 2] = vn;
         }
-        self.struct_gen = self.struct_gen.wrapping_add(1);
-    }
-
-    /// (kuna rulecache) Structural version for dependency validation.
-    pub(crate) fn struct_gen(&self) -> u64 {
-        self.struct_gen
     }
     /// Set specific boolean attribute(s) (C++ `setFlag`).
     pub fn set_flag(&mut self, fl: uint4) {
@@ -648,7 +636,6 @@ impl PcodeOp {
             tail.clear();
             tail.resize(len, None);
         }
-        self.struct_gen = self.struct_gen.wrapping_add(1);
     }
 
     /// Eliminate an input and close the gap (C++ `removeInput`, `op.cc:324`).
@@ -671,7 +658,6 @@ impl PcodeOp {
             self.tail_mut().remove(i - 2);
         }
         self.input_count -= 1;
-        self.struct_gen = self.struct_gen.wrapping_add(1);
     }
 
     /// Insert a null slot before `slot` (C++ `insertInput`, `op.cc:334`).
@@ -692,7 +678,6 @@ impl PcodeOp {
             self.tail_mut().insert(i - 2, None);
         }
         self.input_count += 1;
-        self.struct_gen = self.struct_gen.wrapping_add(1);
     }
 
     /// Order this op within the ops for a single instruction (C++ `setOrder`).
@@ -2847,34 +2832,6 @@ mod tests {
         op.set_opcode(TypeOp::new(OpCode::CPUI_COPY, pcodeop_flags::unary, "copy"));
         assert!(!op.is_commutative());
         assert_eq!(op.get_eval_type(), pcodeop_flags::unary);
-    }
-
-    #[test]
-    fn struct_gen_advances_on_every_structure_mutation() {
-        let m = build_manager();
-        let mut op = PcodeOp::new(2, SeqNum::new(ram(&m, 0x100), 0));
-        assert_eq!(op.struct_gen(), 0);
-        op.set_opcode(TypeOp::new(OpCode::CPUI_INT_ADD, pcodeop_flags::binary, "+"));
-        assert_eq!(op.struct_gen(), 1);
-        let mut vbank = VarnodeBank::new(&m, 0).unwrap();
-        let v = vbank.create(4, ram(&m, 0x10), dt(4));
-        op.set_output(Some(v));
-        assert_eq!(op.struct_gen(), 2);
-        op.set_num_inputs(2);
-        assert_eq!(op.struct_gen(), 3);
-        op.set_input(Some(v), 0);
-        assert_eq!(op.struct_gen(), 4);
-        op.clear_input(0);
-        assert_eq!(op.struct_gen(), 5);
-        op.insert_input(1);
-        assert_eq!(op.struct_gen(), 6);
-        op.remove_input(1);
-        assert_eq!(op.struct_gen(), 7);
-        // A zero-input removal is a no-op and must not advance the clock.
-        op.set_num_inputs(0);
-        let before = op.struct_gen();
-        op.remove_input(0);
-        assert_eq!(op.struct_gen(), before);
     }
 
     // --- get_repeat_slot ---------------------------------------------------

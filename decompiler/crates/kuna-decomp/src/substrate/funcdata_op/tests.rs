@@ -931,6 +931,7 @@ fn cse_dirty_generation_tracks_group_content() {
     // alter the group's hash list: descend edges, any input rewrite, and an
     // opcode change.  Replacing in0 dirties both the old and the new root.
     let mut fd = build_fd();
+    fd.start_rule_pass(8);
     let root = mk_input(&mut fd, 0x10);
     let other = mk_input(&mut fd, 0x20);
     let op = mk_op_flags(
@@ -965,8 +966,59 @@ fn cse_dirty_generation_tracks_group_content() {
 }
 
 #[test]
+fn every_change_to_an_op_advances_its_first_input() {
+    // A declined subvariable trace (option `rulecache`) checks an op it read by
+    // the generation of the op's first input alone.
+    let mut fd = build_fd();
+    let (a, b) = (mk_input(&mut fd, 0x10), mk_input(&mut fd, 0x20));
+    let op = mk_op_flags(&mut fd, 2, 0x100, OpCode::CPUI_INT_ADD, pcodeop_flags::binary);
+    fd.op_set_input(op, a, 0).unwrap();
+    fd.op_set_input(op, b, 1).unwrap();
+    let before = fd.vbank().dirty_gen(a);
+    fd.op_set_opcode_code(op, OpCode::CPUI_INT_AND);
+    assert_eq!(fd.vbank().dirty_gen(a), before, "a short pool run counts nothing");
+
+    fd.start_rule_pass(8);
+    fn moves(fd: &mut Funcdata, first: VarnodeId, what: &str, change: impl FnOnce(&mut Funcdata)) {
+        let before = fd.vbank().dirty_gen(first);
+        change(fd);
+        assert!(fd.vbank().dirty_gen(first) > before, "{what}");
+    }
+    moves(&mut fd, a, "new unique output", |fd| {
+        fd.new_unique_out(4, op).unwrap();
+    });
+    moves(&mut fd, a, "output removed", |fd| fd.op_unset_output(op));
+    moves(&mut fd, a, "new output", |fd| {
+        let addr = Address::new(ram_space(fd), 0x40);
+        fd.new_varnode_out(4, &addr, op).unwrap();
+    });
+    moves(&mut fd, a, "output destroyed", |fd| {
+        let out = op_out(fd, op);
+        fd.destroy_varnode(out).unwrap();
+    });
+    moves(&mut fd, a, "later input removed", |fd| fd.op_remove_input(op, 1));
+    moves(&mut fd, a, "later input inserted", |fd| fd.op_insert_input(op, b, 1).unwrap());
+    moves(&mut fd, a, "inputs swapped", |fd| fd.op_swap_input(op, 0, 1));
+    moves(&mut fd, b, "inputs swapped back", |fd| fd.op_swap_input(op, 0, 1));
+
+    // Linking an input can fail after the op has changed.
+    let free = mk_vn(&mut fd, 0x30);
+    let reader = mk_op(&mut fd, 1, 0x104, OpCode::CPUI_COPY);
+    fd.op_set_input(reader, free, 0).unwrap();
+    moves(&mut fd, a, "failed replacement", |fd| assert!(fd.op_set_input(op, free, 1).is_err()));
+    moves(&mut fd, a, "failed insertion", |fd| assert!(fd.op_insert_input(op, free, 1).is_err()));
+
+    let read = mk_op_flags(&mut fd, 2, 0x108, OpCode::CPUI_INT_ADD, pcodeop_flags::binary);
+    let later = mk_input(&mut fd, 0x50);
+    fd.op_set_input(read, a, 0).unwrap();
+    fd.op_set_input(read, later, 1).unwrap();
+    moves(&mut fd, a, "later input destroyed", |fd| fd.destroy_varnode(later).unwrap());
+}
+
+#[test]
 fn cse_dirty_generation_tracks_output_and_slot0_renumber() {
     let mut fd = build_fd();
+    fd.start_rule_pass(8);
     let a = mk_input(&mut fd, 0x10);
     let b = mk_input(&mut fd, 0x20);
     let op = mk_op_flags(
