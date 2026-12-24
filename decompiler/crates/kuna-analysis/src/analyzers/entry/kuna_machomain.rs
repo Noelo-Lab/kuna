@@ -1,6 +1,6 @@
 //! (kuna) `machomain` — name the Mach-O `LC_MAIN` entry routine `main` and
-//! declare the C runtime's `int main(int, char **, char **)` as far as its
-//! body reads the arguments (P1 program prep).
+//! declare the `int main(int, char **, char **, char **)` that `dyld` calls as
+//! far as its body reads the arguments or hands them on (P1 program prep).
 //!
 //! On a stripped Mach-O executable every function comes out `sub_<addr>`, and
 //! the one an agent needs first — the program's entry — is indistinguishable
@@ -42,35 +42,36 @@
 //! - the **name** `main`, through the `entry_names` overlay the commit boundary
 //!   already consults for the ELF `_INIT_<i>`/`_DT_INIT` names, with its own
 //!   source, [`NameSource::LcMainConvention`];
-//! - the **declaration** `int main(int argc, char **argv, char **envp)`, by
-//!   the entry's address through `AnalysisOutput::main_decl_at`, which
-//!   `elfmain` uses for a symbol-named `main` too. It is a convention, not a
-//!   fact about this function, so it locks no input: the drive locks only the
+//! - the **declaration** `int main(int argc, char **argv, char **envp, char
+//!   **apple)`, by the entry's address through `AnalysisOutput::main_decl_at`,
+//!   which `elfmain` uses for a symbol-named `main` too. It is a convention, not
+//!   a fact about this function, so it locks no input: the drive locks only the
 //!   `int` return, and a parameter the function's own analysis recovers takes
-//!   `argc`, `argv` or `envp`,
-//!   with its type, only where the inputs the body reads are exactly the first
-//!   runtime arguments ([`kuna_decomp::kuna_elfmaindecl`]). The `-e _other`
-//!   image's entry, `other(int argc)`, is declared `int main(int argc)`. Where
-//!   the inputs read are not the first ones (`argv` without `argc`), the drive
-//!   locks the declaration through the last argument read instead.
+//!   its runtime name and type only where the inputs the body reads are exactly
+//!   the first runtime arguments ([`kuna_decomp::kuna_elfmaindecl`]). The `-e
+//!   _other` image's entry, `other(int argc)`, is declared `int main(int argc)`.
+//!   Where the inputs read are not the first ones (`argv` without `argc`), or a
+//!   call takes an argument the body only leaves in its register, the drive
+//!   locks the declaration through the last argument read or handed on instead
+//!   ([`kuna_decomp::kuna_mainargs`]).
 //!
 //! The declaration is the Mach-O analog of what [`super::kuna_entrymainproto`]
 //! states on a PE, applied differently on purpose. A PE's `main` is a function
 //! a source names, so that pass's declaration is locked; the `LC_MAIN` entry is
-//! `main` only by the linker's default, so this one locks no input. kuna reads a
-//! callee's parameters out of the callee's OWN body, so a `main` that ignores
-//! its arguments declares none, and the declaration adds none: a declared
-//! parameter would be a locked input the analysis hands to the next call though
-//! the body never reads it. The `LC_MAIN` entry of an image these linkers built
+//! `main` only by the linker's default, so this one locks no input at first. kuna
+//! reads a callee's parameters out of the callee's OWN body, so a `main` that
+//! neither reads its arguments nor hands them to a call declares none: a declared
+//! parameter is a locked input the analysis hands to the next call though the
+//! body never reads it. Where the drive does lock them, a call keeps such an
+//! argument only if its callee may take it. The `LC_MAIN` entry of an image these linkers built
 //! with their default is the POSIX `main`, so the runtime's `int` / `char **`
 //! are the honest types for what the body reads, and let a string literal
 //! render through `argv[i]`.
 //!
-//! `envp` is declared as `elfmain` declares it. `dyld` passes it (and a fourth
-//! `apple` pointer), and the declaration adds no parameter the body does not
-//! read, so declaring `envp` costs a `main` that ignores it nothing. Left out,
-//! a `main` that reads it reads more runtime arguments than the declaration
-//! has, and none of the three is named (`int main(int a0,long a1,char **a2)`).
+//! `envp` and `apple` are declared because `dyld` passes them, and a `main` that
+//! ignores them is declared without them. Left out, a `main` that reads one reads
+//! more runtime arguments than the declaration has, and none is named (`int
+//! main(int a0,long a1,char **a2)`).
 //!
 //! ## What it refuses
 //!
@@ -249,8 +250,9 @@ fn go_marker(file: &object::File, linker: &LinkerCommands) -> bool {
         || file.sections().any(|section| section.name().is_ok_and(|name| GO_SECTIONS.contains(&name)))
 }
 
-/// `int main(int argc, char **argv, char **envp)`: the C runtime's declaration,
-/// which names and types only what the entry's body reads.
+/// `int main(int argc, char **argv, char **envp, char **apple)`: what `dyld`
+/// calls the entry with, which names and types only what the entry's body reads
+/// or hands on.
 fn main_prototype(ctx: &AnalysisCtx) -> Option<PrototypePieces> {
     let (_addr_size, word_size) = ctx.arch.data_org();
     let types = ctx.arch.types();
@@ -262,8 +264,8 @@ fn main_prototype(ctx: &AnalysisCtx) -> Option<PrototypePieces> {
     Some(PrototypePieces {
         name: MAIN.to_string(),
         outtype: Some(std::rc::Rc::clone(&int4)),
-        intypes: vec![int4, std::rc::Rc::clone(&charpp), charpp],
-        innames: vec!["argc".to_string(), "argv".to_string(), "envp".to_string()],
+        intypes: vec![int4, std::rc::Rc::clone(&charpp), std::rc::Rc::clone(&charpp), charpp],
+        innames: ["argc", "argv", "envp", "apple"].map(str::to_string).to_vec(),
         first_var_arg_slot: -1,
         output_storage: None,
         input_storage: Vec::new(),

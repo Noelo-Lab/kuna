@@ -26,8 +26,9 @@
 //!
 //! The entry of a Mach-O `LC_MAIN` image (`machomain`) is the exception to that
 //! last step: nothing but the convention names it, so a `main` that reads
-//! `argv` but not `argc`, or only `envp`, is decompiled again with the runtime's
-//! declaration stated through the last argument it reads ([`Runtime::stated`]).
+//! `argv` but not `argc`, reads only `envp`, or hands an argument it does not
+//! read to a call, is decompiled again with the runtime's declaration locked
+//! through the last argument it reads or hands on ([`restated`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -53,7 +54,7 @@ pub struct Slot {
 /// The runtime's `main` declaration, laid out by the calling convention.
 #[derive(Debug, Clone)]
 pub struct Runtime {
-    /// `argc`, `argv`, `envp`, in order.
+    /// `argc`, `argv`, `envp` and, on a Mach-O, `apple`, in order.
     pub slots: Vec<Slot>,
     /// Every storage range the convention can pass a parameter in.
     pub entries: Vec<(Address, int4)>,
@@ -112,21 +113,52 @@ impl Runtime {
         self.locked
     }
 
-    /// The declaration through the last runtime argument the finished `fd`
-    /// reads, for a drive that locks it. `None` when `fd` reads no runtime
-    /// argument, or reads parameter storage none of the three arrives in.
-    pub fn stated(&self, fd: &Funcdata) -> Option<Runtime> {
-        let mut through = 0;
-        for (addr, size) in read_storage(fd, self) {
-            let slot = self.slots.iter().position(|s| overlaps(&addr, size, &s.addr, s.size))?;
-            through = through.max(slot + 1);
-        }
-        let read = self.slots.get(..through).filter(|read| !read.is_empty())?;
+    /// The first `through` parameters of the declaration, for a drive that locks
+    /// them.
+    fn stated(&self, through: usize) -> Runtime {
+        let read = &self.slots[..through.min(self.slots.len())];
         let mut output = self.output.clone();
         output.intypes = read.iter().map(|s| Rc::clone(&s.ct)).collect();
         output.innames = read.iter().map(|s| s.name.clone()).collect();
-        Some(Runtime { output, typed: Cell::new(false), locked: true, ..self.clone() })
+        Runtime { output, typed: Cell::new(false), locked: true, ..self.clone() }
     }
+
+    /// Through which runtime argument the finished `fd` reads one. A read of
+    /// parameter storage none of them arrives in counts as the `argc` and `argv`
+    /// every `main` is declared with.
+    fn read_through(&self, fd: &Funcdata) -> usize {
+        read_storage(fd, self)
+            .iter()
+            .map(|(addr, size)| {
+                self.slots.iter().position(|s| overlaps(addr, *size, &s.addr, s.size)).map_or(DECLARED, |p| p + 1)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// How many arguments a `main` nothing else is known of is declared with.
+const DECLARED: usize = 2;
+
+/// The declaration to decompile the Mach-O `main` (`machomain`) `fd` under
+/// again, or `None` where `fd` stands.
+///
+/// The seeded drive stands when its declaration is settled and no call takes, or
+/// may take, an argument register the body never wrote
+/// ([`crate::kuna_mainargs`]). Otherwise the declaration is locked through the
+/// last argument the body reads or such a call takes.
+pub fn restated(rt: &Runtime, fd: &Funcdata) -> Option<Runtime> {
+    if rt.is_locked() {
+        return None;
+    }
+    let handed = fd.kuna_main_handed().map_or(0, |h| h.through);
+    if handed == 0 && settled(fd) {
+        return None;
+    }
+    Some(rt.stated(match rt.read_through(fd).max(handed) {
+        0 => DECLARED,
+        through => through,
+    }))
 }
 
 fn overlaps(a: &Address, asize: int4, b: &Address, bsize: int4) -> bool {
@@ -151,7 +183,7 @@ fn read_storage(data: &Funcdata, rt: &Runtime) -> Vec<(Address, int4)> {
 /// How many runtime arguments the body reads, when the inputs it reads in
 /// parameter storage are exactly the first k runtime slots; `None` otherwise
 /// (an unread slot before a read one, a read of a wider or narrower register
-/// than the slot, a read past the third).
+/// than the slot, a read past the last).
 pub fn read_slots(data: &Funcdata) -> Option<usize> {
     let rt = data.kuna_elfmain()?;
     let read = read_storage(data, rt);

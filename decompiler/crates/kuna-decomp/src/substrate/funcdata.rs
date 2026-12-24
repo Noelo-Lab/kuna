@@ -851,6 +851,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `machomain`) What this `main`'s calls take of the arguments it was
+    /// passed. See [`crate::kuna_mainargs`].
+    kuna_main_handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>,
     /// (kuna `entrymainproto`) This function's locked prototype states what the
     /// platform passes it, not what its body reads.
     pub(crate) kuna_stated_entry: bool,
@@ -1177,6 +1180,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_main_handed: None,
             kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
@@ -2102,6 +2106,16 @@ impl Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration for this function.
     pub fn kuna_elfmain(&self) -> Option<&crate::kuna_elfmaindecl::Runtime> {
         self.kuna_elfmain.as_deref()
+    }
+
+    /// (kuna `machomain`) Record what this `main`'s calls take of its arguments.
+    pub fn kuna_set_main_handed(&mut self, handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>) {
+        self.kuna_main_handed = handed;
+    }
+
+    /// (kuna `machomain`) What this `main`'s calls take of its arguments.
+    pub fn kuna_main_handed(&self) -> Option<&crate::kuna_mainargs::Handed> {
+        self.kuna_main_handed.as_deref()
     }
 
     pub(crate) fn set_go_string_input(&mut self, formal: Option<crate::kuna_gostringinput::GoStringInput>) {

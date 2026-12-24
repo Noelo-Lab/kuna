@@ -17,6 +17,11 @@ else names the entry.
 | `c-arm64-envp-stripped` | 49960 | `1dcf301bad3cfe965b06f332917b34f602003669c37205603c6969ea42ee7588` |
 | `c-x86_64-argv-stripped` | 12452 | `79ad4674bee6b79c07768e522d68b7497f2db76bdacd768eb73d1aefbe4c7860` |
 | `c-arm64-argc-envp-stripped` | 49888 | `17e1624a454516e7b85e9cb3934b483ea5f359cf53b760eee55961ec4d093575` |
+| `c-arm64-hands-on-stripped` | 49936 | `9a15815b9318bc0363ab9cbcf6705ea6dd2b141ef9f3af0dc720194f4ec54a5d` |
+| `c-arm64-takes-nothing-stripped` | 49936 | `98ebe909c15519491980353f1fd0ce6e3ef0a891b2dcc05ab158391b9b8f4487` |
+| `c-x86_64-takes-nothing-stripped` | 16596 | `9a78ff185ffd1f647a95d041c8f25e12cfe7e962aca3ffa140ac2ec160f0f2cc` |
+| `c-arm64-apple-stripped` | 49888 | `4a5161210ce1105393ddba60da6b59c72c41f01556dfa040afbfa3ca43d1ac78` |
+| `c-x86_64-apple-stripped` | 16548 | `1579ff5d587ea1786432c4c2755ceef673617c330396915199be28021ff31dd6` |
 
 ## Go: `tiny.go`, go1.26.0, internal linking
 
@@ -89,5 +94,23 @@ one it reads.
   `LC_VERSION_MIN_MACOSX` and no `LC_BUILD_VERSION`, which would name the linker.
 - **`c-arm64-argc-envp-stripped`:** reads `argc` and `envp` and not `argv`. `LC_BUILD_VERSION`
   lists tool `LLD` (4).
+
+## C: `handoff.c`, the same toolchain
+
+```
+clang-21 -target <arch>-apple-macos11 -<opt> -D<case> -c -o handoff.o handoff.c
+ld64.lld-21 -arch <arch> -platform_version macos 11.0 11.0 -no_exported_symbols \
+  -undefined dynamic_lookup -o <file> handoff.o
+llvm-strip-21 --strip-all <file>
+```
+
+`LC_BUILD_VERSION` lists tool `LLD` (4). The tests are `tests/cli/mach-o-main-*.json`.
+
+- **`c-arm64-hands-on-stripped`** (`-O2 -DHANDS_ON`): `main` reads neither argument, and passes
+  both to `run`, at `0x100000560`.
+- **`c-arm64-takes-nothing-stripped`, `c-x86_64-takes-nothing-stripped`** (`-O2 -DTAKES_NOTHING`):
+  `main` reads only `argv`, after a call of `hello(void)`.
+- **`c-arm64-apple-stripped`** (`-O0 -DAPPLE`) and **`c-x86_64-apple-stripped`** (`-O2 -DAPPLE`):
+  `main` reads `argv` and `dyld`'s fourth argument, `apple`.
 
 Every build above is reproducible: a second build gives the same SHA-256.

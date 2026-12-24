@@ -2623,6 +2623,9 @@ fn decompile_func_full_with_objects_inner(
             // unlocked and take the runtime's names and types only as far as
             // their own recovery goes (`kuna_elfmaindecl`).
             fd.apply_locked_prototype_with_model(&rt.output, None)?;
+            if image_apple {
+                crate::kuna_mainargs::seed(arch, &mut fd, &rt.slots);
+            }
             if !rt.is_locked() {
                 fd.get_func_proto_mut().set_input_lock(false);
                 fd.kuna_set_elfmain(Some(rt.fresh()));
@@ -2795,9 +2798,10 @@ fn decompile_func_full_with_objects_inner(
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed. (kuna
-        // `machomain`) A Mach-O's is decompiled again with the declaration stated
-        // through the last argument it reads.
+        // `machomain`) A Mach-O's is decompiled again with the declaration locked
+        // through the last argument it reads or hands on.
         let mut elfmain = elfmain_rt.clone();
+        let mut settled = None;
         let result = loop {
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
@@ -2807,7 +2811,7 @@ fn decompile_func_full_with_objects_inner(
             // it prints fewer loops and no more gotos.
             let mut threaded: Option<(KunaResult<Funcdata>, (usize, int4))> = None;
             let mut thread_judged = false;
-            let result = loop {
+            let mut result = loop {
                 let latch_join = joined.is_none();
                 let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
@@ -2889,9 +2893,16 @@ fn decompile_func_full_with_objects_inner(
                 }
             };
             if let Some(rt) = elfmain.take() {
-                if !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
-                    let finished = result.as_ref().ok().filter(|_| image_apple && !rt.is_locked());
-                    elfmain = finished.and_then(|fd| rt.stated(fd));
+                let stands = result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled);
+                if let Some(fd) = result.as_ref().ok().filter(|_| image_apple) {
+                    elfmain = crate::kuna_elfmaindecl::restated(&rt, fd);
+                    if elfmain.is_some() {
+                        settled = Some(result).filter(|_| stands);
+                        continue;
+                    }
+                } else if let Some(first) = settled.take() {
+                    result = first;
+                } else if !stands {
                     continue;
                 }
             }

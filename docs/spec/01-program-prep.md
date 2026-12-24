@@ -9090,14 +9090,13 @@ assembler's C-symbol decoration, and the C name is what was asked for.
 
 The declaration rides the same fact, but as a convention, not a fact about the
 function: with the `-e` limit above the entry may be any function. So the pass
-hands `int main(int argc, char **argv, char **envp)` over by the entry's address through
-`AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a symbol-named
-`main` (§1.5 below), and locks no input (but for the case below of a `main` that
-skips an argument), where `entrymainproto` applies a PE
-`main`'s declaration locked because a source names that function. The drive
-locks only the `int` return, and a parameter the function's own analysis
-recovers takes `argc`, `argv` or `envp`, with its type, only where the inputs
-the body reads are exactly the first runtime arguments
+hands `int main(int argc, char **argv, char **envp, char **apple)` over by the entry's
+address through `AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a
+symbol-named `main` (§1.5 below), and locks no input (but for the two cases below),
+where `entrymainproto` applies a PE `main`'s declaration locked because a source
+names that function. The drive locks only the `int` return, and a parameter the
+function's own analysis recovers takes its runtime name and type only where the
+inputs the body reads are exactly the first runtime arguments
 (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs`). A `main`
 that reads only `argc` declares `int main(int argc)`, and the `-e _other` image's
 entry, `other(int argc)`, declares the same with no input locked
@@ -9105,17 +9104,23 @@ entry, `other(int argc)`, declares the same with no input locked
 (the_convention_locks_no_input)`). Where the pass names the entry at all, the
 linker's default made it the C `main` (with the `-e` limit), so the runtime's
 `int` and `char **` are the honest types for what the body reads, which also
-lets a string literal render through `argv[i]`. `envp` is declared as `elfmain`
-declares it: `dyld` passes it and a fourth `apple` pointer, and a `main` that
-ignores `envp` declares no third parameter, while one that reads it keeps the
-names of all three. A `main` whose reads are not the first arguments, such as one
-that reads `argv` and never `argc`, takes no name that way. The drive decompiles it
-again with the declaration locked through the last argument it reads
-(`Runtime::stated`), so it prints `int main(int argc,char **argv)` and
-`puts(argv[1])`; one that also reads storage none of the three arrives in stays as
-its own analysis finds it
+lets a string literal render through `argv[i]`. `envp` and `apple` are declared
+because `dyld` passes them: a `main` that ignores them declares neither, and one that
+reads either keeps the names of all before it.
+
+Two kinds of `main` do not fit that. One's reads are not the first arguments, such as
+one that reads `argv` and never `argc`: it would take no name. The other leaves an
+argument in its register for a call that takes it, or may
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_mainargs.rs`, chapter 4): it reads
+nothing, and `int main(void)` would drop that call's arguments. The drive decompiles
+both again with the declaration locked through the last argument the body reads or a
+call takes (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs
+(restated)`), so they print `int main(int argc,char **argv)` with `puts(argv[1])`, and
+with `run(argc,argv)`. A `main` that reads parameter storage none of the four arrives in
+is locked through `argv` at least. Locking costs that `main` a second decompile
 (`decompiler/crates/kuna-console/tests/verify_machomain.rs
-(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads)`).
+(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads)`,
+`tests/cli/mach-o-main-*.json`).
 
 The refusals are what keep the claim honest. The pass refuses anything that is
 not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only

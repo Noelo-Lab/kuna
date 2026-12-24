@@ -657,7 +657,7 @@ pub struct AnalysisOutput {
     /// The C runtime declaration for an executable's own `main`, keyed by entry
     /// address (an ARM Thumb symbol's mode bit cleared): `elfmain`'s for a
     /// symbol-named `main` (argc/argv/envp), and `machomain`'s for the Mach-O
-    /// `LC_MAIN` convention's (argc/argv/envp). The commit keeps it OFF the symbol;
+    /// `LC_MAIN` convention's (argc/argv/envp/apple). The commit keeps it OFF the symbol;
     /// the drive applies it inside `main`'s own analysis, naming and typing only
     /// the parameters that analysis recovers and locking no input
     /// (`kuna_decomp::kuna_elfmaindecl`).
