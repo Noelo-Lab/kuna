@@ -45,9 +45,10 @@
 //!   prototype slot takes the type too, and a global.
 //!
 //! A field of a record the target is read from is not: its call is cast to the
-//! call's type at the call, and no answer declares the field from its calls
-//! ([`bare_call`]). Every answer that prints the record, the whole program's
-//! export included, prints it as the factory holds it.
+//! call's type at the call ([`bare_call`]), and a function printed alone prints
+//! the record as the factory holds it. A project export, which has every call it
+//! prints, drops the casts and declares the field where they all agree
+//! ([`FieldCall`]).
 //!
 //! A variable that feeds calls of different signatures has no single type, so
 //! it is left alone rather than guessed. So is one whose address is taken, a
@@ -84,6 +85,16 @@ use crate::context::{HighVariableId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::fspec::{FuncProto, ParameterPieces, ProtoParameter, PrototypePieces};
 use crate::funcdata::Funcdata;
+
+/// A call through a field of a synthesized record that C cannot call as the
+/// record declares it. Every such call is listed, one whose type is not known
+/// too, so that a project export declares the field only from all of them.
+#[derive(Debug, Clone)]
+pub struct FieldCall {
+    pub op: OpId,
+    pub record: String,
+    pub field: String,
+}
 
 /// Carries `calltargettype` to the DWARF type mapper, which runs at `load file`
 /// before any option is applied; the CLI exports it ahead of the load.
@@ -422,6 +433,7 @@ type Group = Vec<(OpId, Rc<Datatype>)>;
 pub fn retype_call_targets(data: &mut Funcdata) {
     let Some(tlst) = data.get_arch().types_rc() else { return };
     let tlst: &dyn TypeFactory = &*tlst;
+    note_field_calls(data);
     let mut groups: BTreeMap<HighVariableId, Group> = BTreeMap::new();
     let mut casts: Vec<(OpId, Rc<Datatype>)> = Vec::new();
     let ops: Vec<OpId> = (0..data.num_calls())
@@ -494,26 +506,60 @@ pub fn retype_call_targets(data: &mut Funcdata) {
     }
 }
 
-/// Is the target of `op` printed as a read of a record field (`o->fn`) whose
-/// type is a pointer C cannot call ([`uncallable_pointer`])?
-fn reads_uncallable_field(data: &mut Funcdata, op: OpId) -> bool {
-    let Some((mut rec, mut off)) = read_from_record(data, op) else { return false };
+/// List every indirect call `data` makes through a field of a synthesized
+/// record ([`FieldCall`]).
+fn note_field_calls(data: &mut Funcdata) {
+    for i in 0..data.num_calls() {
+        let op = data.get_call_specs(i).get_op();
+        if !data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_CALLIND && !o.is_dead()) {
+            continue;
+        }
+        let Some((rec, field)) = uncallable_field(data, op) else { continue };
+        if crate::kuna_structsynth::ledger::is_minted(&rec) {
+            data.kuna_add_field_call(FieldCall { op, record: rec.get_name().to_string(), field });
+        }
+    }
+}
+
+/// Can a header declare a field of any record with `ty`: does it name only C's
+/// own types and records, whose tags are declared ahead of every definition. An
+/// enum or a typedef can be declared after the record.
+pub fn declarable_in_record(ty: &Datatype) -> bool {
+    if ty.is_enum_type() || ty.get_typedef().is_some() {
+        return false;
+    }
+    match ty.get_metatype() {
+        type_metatype::TYPE_ARRAY => false,
+        type_metatype::TYPE_PTR => ty.get_ptr_to().is_none_or(|to| declarable_in_record(&to)),
+        type_metatype::TYPE_CODE => ty.get_code_prototype().is_none_or(|proto| {
+            proto.get_output_type().is_none_or(|out| declarable_in_record(out))
+                && (0..proto.num_params())
+                    .filter_map(|i| proto.get_param(i)?.get_type())
+                    .all(|param| declarable_in_record(param))
+        }),
+        _ => true,
+    }
+}
+
+/// The record and the field the target of `op` is printed as a read of
+/// (`o->fn`), when that field is a pointer C cannot call ([`uncallable_pointer`]).
+fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, String)> {
+    let (mut rec, mut off) = read_from_record(data, op)?;
     for _ in 0..8 {
         if rec.get_metatype() != type_metatype::TYPE_STRUCT {
-            return false;
+            return None;
         }
-        let Some(field) = (0..).map_while(|i| rec.get_field(i)).find(|f| {
+        let field = (0..).map_while(|i| rec.get_field(i)).find(|f| {
             f.offset <= off && off < f.offset + f.field_type.get_size().max(1)
-        }) else {
-            return false;
-        };
+        })?;
         if field.offset == off && uncallable_pointer(&field.field_type) {
-            return true;
+            let name = field.name.clone();
+            return Some((rec, name));
         }
         off -= field.offset;
         rec = Rc::clone(&field.field_type);
     }
-    false
+    None
 }
 
 /// The type the target of `op` is loaded through a pointer to, and the offset
@@ -542,16 +588,16 @@ fn read_from_record(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
 
 /// Does the call `op` print without a cast: the calls through its target agree
 /// (`agreed`), and the target is not a read of a record field whose type C
-/// cannot call ([`reads_uncallable_field`]). A field that holds a function
+/// cannot call ([`uncallable_field`]). A field that holds a function
 /// pointer is called bare.
 ///
 /// Such a read prints as the member access (`a0->field_0x10`), and the member
 /// access has the field's C type whatever type the value read is given, so the
 /// call is cast to its own type there (`(*(void (*)(void))a0->field_0x10)()`)
 /// and the field keeps the type its record gives it. Chapter 05 of the spec
-/// says why no call declares a field.
+/// says why one function's calls declare no field.
 fn bare_call(data: &mut Funcdata, op: OpId, agreed: bool) -> bool {
-    agreed && !reads_uncallable_field(data, op)
+    agreed && uncallable_field(data, op).is_none()
 }
 
 fn instances(data: &Funcdata, high: HighVariableId) -> Vec<VarnodeId> {

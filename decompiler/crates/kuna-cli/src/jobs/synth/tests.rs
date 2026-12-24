@@ -116,7 +116,7 @@ fn the_report_names_the_serial_run_it_can_actually_replay() {
 
 #[test]
 fn a_structure_rename_rebases_recorded_pointer_arguments() {
-    use kuna_decomp::kuna_pointerargs::{Call, Name, Position, Record};
+    use kuna_decomp::kuna_pointerargs::{Call, FieldSite, Name, Position, Record};
     let mut r = sample_result();
     r.code = Some("struct_3 *p; sink(&v1);".into());
     r.pointerargs = Some(Record {
@@ -128,6 +128,13 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
             site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
         }],
         names: vec![Name { text: "v1".into(), position: Position { line: 1, column: 18 }, storage: Some(0x5000), declaration: None }],
+        fields: vec![FieldSite {
+            record: "struct_3".into(),
+            field: "field_0x18".into(),
+            declaration: Some("void (*field_0x18)(struct_3 *)".into()),
+            position: Position { line: 1, column: 18 },
+            bare: false,
+        }],
     });
     let own = [Some(("struct_3".into(), Some(request(4))))];
     let serial = [Some(("struct_100".into(), Some(request(4))))];
@@ -135,6 +142,9 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
     assert_eq!(renamed.code.as_deref(), Some("struct_100 *p; sink(&v1);"));
     assert_eq!(renamed.pointerargs.as_ref().unwrap().calls[0].position.column, 19);
     assert_eq!(renamed.pointerargs.as_ref().unwrap().names[0].position.column, 20);
+    let site = &renamed.pointerargs.as_ref().unwrap().fields[0];
+    assert_eq!((site.record.as_str(), site.position.column), ("struct_100", 20));
+    assert_eq!(site.declaration.as_deref(), Some("void (*field_0x18)(struct_100 *)"));
     let mut typed = r.clone();
     let record = typed.pointerargs.as_mut().unwrap();
     record.calls[0].actual = "struct_3 *".into();

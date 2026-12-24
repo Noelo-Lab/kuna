@@ -276,13 +276,13 @@ fn identifier(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn line_starts(code: &str) -> Vec<usize> {
+pub(crate) fn line_starts(code: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(code.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
 }
 
-fn offset(starts: &[usize], position: Position) -> Option<usize> {
+pub(crate) fn offset(starts: &[usize], position: Position) -> Option<usize> {
     starts
         .get(position.line.checked_sub(1)?)?
         .checked_add(position.column)

@@ -1527,7 +1527,9 @@ serial output with `--option protoorder off` on both.
 (`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** A project
 export's batch, the one whose header declares the globals, reconciles a named
 global its functions print at two scalar types just before it reconciles
-calls (`project.rs (reconcile_export)`); `decompile-all` and
+calls (`project.rs (reconcile_export)`), after the calls through a synthesized
+record's field lose the casts they all agree on (`calltargettype`, chapter
+[05](05-types.md)); `decompile-all` and
 `decompile-graph`, which print no header, keep each function's own spelling.
 Each such function reads the global at one type (libtiff's `tiffcp`
 reads `compression` as `short` in one function and `unsigned short` in another).
@@ -5437,7 +5439,8 @@ forward-declaration block first, then bodies, an incomplete struct printing as
 _pad<hexoff>[N];`. Each record is the factory's, which is also what the JSON
 `types` array lists: what the function's own calls through a field state is
 cast at those calls (`calltargettype`, chapter [05](05-types.md)) and never
-declared here, so two answers that print one record print it alike. It is
+declared here. A project export's header declares such a field where all the
+calls the export prints agree. The preamble is
 emitted as whole lines rather than tokens, before
 `begin_function`, because a type definition has no `PcodeOp` or `Varnode` for
 the markup back-end to bind to. A `kuna decompile-project` export therefore

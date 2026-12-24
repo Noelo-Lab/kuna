@@ -699,6 +699,21 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
             None => out.push(0),
         }
     }
+    // `bare` is the parent's: a worker reconciles nothing.
+    put_u32(out, record.fields.len() as u32);
+    for site in &record.fields {
+        put_str(out, &site.record);
+        put_str(out, &site.field);
+        match &site.declaration {
+            Some(declaration) => {
+                out.push(1);
+                put_str(out, declaration);
+            }
+            None => out.push(0),
+        }
+        put_u64(out, site.position.line as u64);
+        put_u64(out, site.position.column as u64);
+    }
 }
 
 fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
@@ -756,7 +771,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Name, Parameter, Position, Record, Site};
+    use kuna_decomp::kuna_pointerargs::{Call, FieldSite, Name, Parameter, Position, Record, Site};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -806,7 +821,22 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             },
         });
     }
-    Some(Some(Record { entry, parameters, calls, names }))
+    let n = r.u32()? as usize;
+    let mut fields = r.sized(n);
+    for _ in 0..n {
+        fields.push(FieldSite {
+            record: r.string()?,
+            field: r.string()?,
+            declaration: match r.u8()? {
+                0 => None,
+                1 => Some(r.string()?),
+                _ => return None,
+            },
+            position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+            bare: false,
+        });
+    }
+    Some(Some(Record { entry, parameters, calls, names, fields }))
 }
 
 fn put_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {

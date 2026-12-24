@@ -251,6 +251,12 @@ fn rename_result(
         for call in &mut record.calls {
             call.actual = text(&call.actual)?;
         }
+        for site in &mut record.fields {
+            site.record = text(&site.record)?;
+            if let Some(declaration) = &mut site.declaration {
+                *declaration = text(declaration)?;
+            }
+        }
     }
     out.proto = match r.proto.as_deref() {
         Some(proto) => Some(text(proto)?),

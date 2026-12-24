@@ -1951,31 +1951,48 @@ does not hold. What receives the type then depends on the target:
   each call is cast to its own type at the call,
   `(*(void (*)(void))a0->field_0x10)();`
   (`decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
-  (bare_call)`), and no answer declares the field from its calls. A record
+  (bare_call)`), and one function's calls never declare the field. A record
   `structsynth` minted is one type, shared by every function that took a
   pointer to it, and nothing proves one type for its called field: a call
   through a copy of the field's value (`v = o->f; v(x)`) types the local, not
   the field, so it states nothing about the field; a function that failed to
   decompile states none of its calls; and a record that stands for a library's
-  type can be called through by code outside the binary. So every answer that
-  prints the record -- the `structdefs` preamble, the JSON `types` array, a
-  selection's header (`--addr`, `--functions`, a server's `unit`) and the whole
-  program's header -- prints it as the factory holds it, `void *field_0x10;`,
-  and one process defines each record once whatever was asked before. The
-  field of a declared record keeps the type the declaration gives it, and its
-  calls are cast the same way.
+  type can be called through by code outside the binary. So a function printed
+  alone -- its `structdefs` preamble and the JSON `types` array -- prints the
+  record as the factory holds it, `void *field_0x10;`. The field of a declared
+  record keeps the type the declaration gives it, and its calls are cast the
+  same way.
+- A project export holds every call it prints, so it can compare them
+  (`decompiler/crates/kuna-console/src/kuna_calledfields.rs`). Each call
+  through a synthesized record's field is listed on the `Funcdata`
+  (`note_field_calls`), one whose type could not be built too, and the printer
+  records where each one's cast begins and the field declared with the cast's
+  type (`kuna_pointerargs::FieldSite`). The records reach the export with the
+  pointer arguments', through a `--jobs` worker's result frame and its structure
+  renaming. Where every call through a field, by the record's name and the
+  field's, states one declaration and its cast is where the render recorded it,
+  `reconcile` takes the casts out and the header declares the field
+  `void (*field_0x10)(void);`: the call reads `(*a0->field_0x10)();` and has the
+  type its cast gave it. Otherwise the field stays `void *` and every call keeps
+  its cast. So it does when the type names an enum or a typedef, which the
+  header can define after the record (`declarable_in_record`). What is compared
+  is the calls the export prints: a selection's are its own functions', and the
+  three cases above stay unseen, so the declaration says how the printed C calls
+  the field, not what the record's author declared. `--stream` writes each body
+  before the last call is known, and `decompile-all` prints no header, so both
+  keep the casts.
 
-  Before, the preamble declared the fields the function's own calls agreed on,
-  a selection's header the fields its functions' calls agreed on, and the whole
-  program's header the fields every printed call agreed on, so one record
-  printed two ways in one process: libtiff's `TIFFFlushData` declared its
-  record's field 0x388 `unsigned long (*)(void)` and `TIFFFlush`, which calls it
-  through no field, `void *`. Over one server's per-function units of the
-  real-corpus images, 55 of 1,206 records printed two definitions, in 206 of
-  5,120 units. The JSON `types` array printed `void *` beside a preamble that
-  declared the field, and a whole-program header whose functions disagreed kept
-  `void *` while their bodies called the field bare: a call of a `void *`,
-  which no C compiler accepts.
+  Before, the preamble declared the fields the function's own calls agreed on
+  and the header the fields its functions' calls agreed on, with every call
+  printed bare, so one record printed two ways in one process: libtiff's
+  `TIFFFlushData` declared its record's field 0x388 `unsigned long (*)(void)`
+  and `TIFFFlush`, which calls it through no field, `void *`. Over one
+  server's per-function units of the real-corpus images, 55 of 1,206 records
+  printed two definitions, in 206 of 5,120 units. The JSON `types` array
+  printed `void *` beside a preamble that declared the field, and a
+  whole-program header whose functions disagreed kept `void *` while their
+  bodies called the field bare: a call of a `void *`, which no C compiler
+  accepts.
 
 In C output, a target that keeps a pointer C cannot call -- its calls disagree,
 it meets a different function-pointer type, it is also used as data, or it is
@@ -2034,9 +2051,10 @@ with the build before them, the `called object is not a function` errors fall
 from 63 to 0, and the casts of `decompile-all`, counted while a call through a
 synthesized record's field still printed bare, from 17,288 to 16,687 (38 added,
 636 removed, most by the record identity; casts on a call's target 28 to 44).
-Every such call is cast now: on libz, libpng16 and libtiff (amd64 and arm64)
-under `decompile-all --json --option structdefs on`, the casts on a call's
-target go from 124 to 256, the 132 calls through a field that printed bare.
+`decompile-all` casts every such call now: on libz, libpng16 and libtiff
+(amd64 and arm64) under `decompile-all --json --option structdefs on`, the
+casts on a call's target go from 124 to 256, the 132 calls through a field
+that printed bare.
 One statement gains an error: in bash's `rl_bind_key` a register variable that
 also holds a keymap entry's function is now typed as that function pointer and
 indexed. The cost is gcc's incompatible-pointer-type warnings, 247 to 312: a

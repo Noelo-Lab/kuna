@@ -10981,26 +10981,34 @@ fn record_of(text: &str, function: &str) -> String {
     defs[0].replacen(&head, "struct R {", 1)
 }
 
-/// (kuna `calltargettype`) A record `structsynth` minted prints alike in every
-/// answer: decompiled alone, on the text surface and as `--json` (its `code`
-/// and its `types`), and in a selection's header and the whole program's, the
-/// record each function takes has one definition, the same in each, with its
-/// called field `void *`, and each call through the field is cast to its own
-/// type, so the export compiles. Chapter 05 of the spec says why no call
-/// declares the field.
+/// (kuna `calltargettype`) A function printed alone, as text and as `--json`
+/// (its `code` and its `types`), prints its record as `structsynth` holds it,
+/// the called field `void *`, and casts the call through it. A project export
+/// declares the field with the call's type and prints the call bare where every
+/// call it prints through the field agrees (`notify`, or any one function's
+/// selection), and keeps `void *` and the casts where they do not (`release`)
+/// or where the bodies are written first (`--stream`). Each export compiles.
 #[test]
-fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
+fn an_export_declares_a_called_field_only_where_every_call_agrees() {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
     let bin = bin.to_str().unwrap();
     let sp = specs();
     let calls = [
-        ("0x1440", "release_one", "  (*(void (*)(long))a0->field_0x20)(a0->field_0x28 + 1);", "    void *field_0x20;"),
-        ("0x1470", "release_two", "  (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);", "    void *field_0x20;"),
-        ("0x14a0", "notify_one", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 3);", "    void *field_0x18;"),
-        ("0x14d0", "notify_two", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 4);", "    void *field_0x18;"),
+        ("0x1440", "release_one", "field_0x20", "long", "a0->field_0x28 + 1", false),
+        ("0x1470", "release_two", "field_0x20", "long,long", "a0->field_0x28 + 1,a1 + 2", false),
+        ("0x14a0", "notify_one", "field_0x18", "long", "a0->field_0x28 + 3", true),
+        ("0x14d0", "notify_two", "field_0x18", "long", "a0->field_0x28 + 4", true),
     ];
+    // How a call and its field print: cast and `void *`, or bare and declared.
+    let held = |field: &str, params: &str, args: &str| {
+        (format!("  (*(void (*)({params}))a0->{field})({args});"), format!("    void *{field};"))
+    };
+    let declared = |field: &str, params: &str, args: &str| {
+        (format!("  (*a0->{field})({args});"), format!("    void (*{field})({params});"))
+    };
     let mut alone = Vec::new();
-    for (addr, name, call, field) in calls {
+    for (addr, name, field, params, args, _) in calls {
+        let (call, field) = held(field, params, args);
         let base = ["decompile", bin, addr, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"];
         let (text, stderr, ok) = run_kuna(&base);
         assert!(ok, "kuna decompile {addr} failed: {stderr}");
@@ -11027,7 +11035,7 @@ fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
         for (surface, c) in [("text", text.as_str()), ("json", code)] {
             assert!(c.lines().any(|l| l == call), "{addr} on {surface} does not print `{call}`:\n{c}");
         }
-        alone.push((addr, name, record_of(&text, name)));
+        alone.push(record_of(&text, name));
     }
     let export = |selection: &[&str]| -> (PathBuf, String, String) {
         let dir = common::scratch_file("calltarget_fields", "kuna");
@@ -11039,29 +11047,41 @@ fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
         let (header, body) = (read("h"), read("c"));
         (dir, header, body)
     };
-    let (dir, header, body) = export(&[]);
-    for (addr, name, record) in &alone {
-        assert_eq!(&record_of(&header, name), record, "the whole program's header and {addr} alone define {name}'s record two ways");
-        let selected = export(&["--addr", addr]).1;
-        assert_eq!(&record_of(&selected, name), record, "a selection of {addr} and {addr} alone define {name}'s record two ways");
+    let mut exports = Vec::new();
+    for (options, reconciled) in [(&[][..], true), (&["--jobs", "2"][..], true), (&["--stream"][..], false)] {
+        let (dir, header, body) = export(options);
+        for ((_, name, field, params, args, agrees), record) in calls.into_iter().zip(&alone) {
+            let (_, plain) = held(field, params, args);
+            let spelled = if reconciled && agrees { declared(field, params, args) } else { held(field, params, args) };
+            assert_eq!(record_of(&header, name), record.replace(&plain, &spelled.1), "{options:?}: {name}'s record");
+            assert!(body.lines().any(|l| l == spelled.0), "{options:?} does not print `{}`:\n{body}", spelled.0);
+        }
+        exports.push(dir);
     }
-    for (_, _, call, _) in calls {
-        assert!(body.lines().any(|l| l == call), "the export does not print `{call}`:\n{body}");
+    for ((addr, name, field, params, args, _), record) in calls.into_iter().zip(&alone) {
+        let (dir, header, body) = export(&["--addr", addr]);
+        let (_, plain) = held(field, params, args);
+        let (call, field) = declared(field, params, args);
+        assert_eq!(record_of(&header, name), record.replace(&plain, &field), "a selection of {addr}");
+        assert!(body.lines().any(|l| l == call), "a selection of {addr} does not print `{call}`:\n{body}");
+        exports.push(dir);
     }
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
-        eprintln!("a_called_field_prints_as_its_record_holds_it_in_every_answer: skipping the compile (no `cc`)");
+        eprintln!("an_export_declares_a_called_field_only_where_every_call_agrees: skipping the compile (no `cc`)");
         return;
     }
-    // Before, both bodies called the `void *` field bare: "called object type
+    // Before, both `release` bodies called the `void *` field bare: "called object type
     // 'void' is not a function or function pointer".
     // The demotions turn implicit-function-declaration back into a warning, so
     // the error flag comes after them.
-    let out = Command::new("cc")
-        .args(["-std=c11", "-fsyntax-only"])
-        .args(common::CC_GCC15_DEMOTE)
-        .arg("-Werror=implicit-function-declaration")
-        .arg(dir.join("calltarget_fields_x86_64.so.c"))
-        .capped_output()
-        .expect("spawn cc");
-    assert!(out.status.success(), "the export does not compile:\n{}", String::from_utf8_lossy(&out.stderr));
+    for dir in exports {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg("-Werror=implicit-function-declaration")
+            .arg(dir.join("calltarget_fields_x86_64.so.c"))
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{} does not compile:\n{}", dir.display(), String::from_utf8_lossy(&out.stderr));
+    }
 }

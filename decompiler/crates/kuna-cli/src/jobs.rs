@@ -2394,6 +2394,16 @@ mod tests {
                 storage: Some(0x5000),
                 declaration: Some("unsigned short mode".into()),
             }],
+            fields: [Some("void (*field_0x18)(long)".to_string()), None]
+                .into_iter()
+                .map(|declaration| kuna_decomp::kuna_pointerargs::FieldSite {
+                    record: "struct_3".into(),
+                    field: "field_0x18".into(),
+                    declaration,
+                    position: kuna_decomp::kuna_pointerargs::Position { line: 5, column: 4 },
+                    bare: false,
+                })
+                .collect(),
         });
         let warning = |address, text: &str, line| {
             kuna_decomp::kuna_functionwarnings::Warning { address, text: text.into(), line }
@@ -2570,6 +2580,7 @@ mod tests {
             })],
             calls: Vec::new(),
             names: Vec::new(),
+            fields: Vec::new(),
         };
         for (before, warnings, records) in [
             (None, vec![at.clone(), shell.clone()], [at_bytes.as_slice(), &shell_bytes]),
