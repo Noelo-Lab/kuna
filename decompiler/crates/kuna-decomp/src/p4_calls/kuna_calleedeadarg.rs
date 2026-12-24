@@ -173,6 +173,8 @@ use stackargs::{FirstStackArg, Stored, Temps};
 pub struct CalleeEntryDead {
     /// Every user op ends its path, one that only computes a value too.
     stops_at_user_ops: bool,
+    /// Every path runs on as if nothing were known of the condition flags.
+    ignores_flags: bool,
     /// Did the walk read on past a user op that computes a value?
     past_user_op: bool,
     /// The `register` space's manager index — the only space this summary
@@ -865,6 +867,7 @@ impl CalleeEntryDead {
             undecodable: false,
             prefix_read_bytes: ByteSet::new(),
             stops_at_user_ops: false,
+            ignores_flags: false,
             past_user_op: false,
             complete,
         }
@@ -1217,7 +1220,12 @@ fn taken_reads(
             match arch.default_fp().cloned() {
                 Some(model) if dead.complete => {
                     let regs = crate::p4_calls::kuna_passthrough::general_arg_registers(&model);
-                    let run = crate::p4_calls::kuna_passthrough::taken_run(&dead, through.as_ref(), &regs, full);
+                    let mut run = crate::p4_calls::kuna_passthrough::taken_run(&dead, through.as_ref(), &regs, full);
+                    // A variadic's prologue saves the registers behind the ones
+                    // it names, whatever its caller left there.
+                    if let Some(k) = arch.kuna_protoorder_variadic.get(&key).and_then(|named| named.named_general) {
+                        run.truncate(k as usize);
+                    }
                     let reads = through.as_ref().map_or(&dead.reads_live, |t| &t.reads_live);
                     reads.iter().filter(|r| run.iter().any(|(a, s)| overlaps_read(a, *s, r))).copied().collect()
                 }
@@ -1630,7 +1638,9 @@ pub fn probe_entry_with<T: kuna_sleigh::translate::Translate + ?Sized>(
 ///
 /// A walk that reads on past a user op may run out of instructions where one
 /// that ends there would not: box2d's `b2UpdateBodyMassData` meets AArch64's
-/// `movi` early on. The shorter walk then answers.
+/// `movi` early on. The shorter walk then answers. So does the one that does not
+/// tell the condition flags apart where only they lead a path into bytes that
+/// do not decode: such a path is no evidence against what the others read.
 #[allow(clippy::too_many_arguments)]
 fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
@@ -1642,16 +1652,21 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     first: Option<&FirstStackArg>,
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
 ) -> CalleeEntryDead {
-    let probe = |stop| probe_once(tr, entry, reg_idx, follow, traps, stack_args, first, raw_caller, stop);
-    let res = probe(false);
-    if res.complete || res.undecodable || !res.past_user_op {
+    let probe = |stop, blind| probe_once(tr, entry, reg_idx, follow, traps, stack_args, first, raw_caller, stop, blind);
+    let res = probe(false, false);
+    if res.undecodable {
+        let blind = probe(false, true);
+        return if blind.answers() { blind } else { res };
+    }
+    if res.complete || !res.past_user_op {
         return res;
     }
-    let short = probe(true);
+    let short = probe(true, false);
     if short.complete { short } else { res }
 }
 
-/// [`probe_walk`], ending every path at a user op with `stops_at_user_ops`.
+/// [`probe_walk`], ending every path at a user op with `stops_at_user_ops`, and
+/// blind to the condition flags with `ignores_flags`.
 #[allow(clippy::too_many_arguments)]
 fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
@@ -1663,8 +1678,10 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
     first: Option<&FirstStackArg>,
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
     stops_at_user_ops: bool,
+    ignores_flags: bool,
 ) -> CalleeEntryDead {
-    let mut res = CalleeEntryDead { reg_idx, complete: true, stops_at_user_ops, ..CalleeEntryDead::default() };
+    let fresh = || CalleeEntryDead { reg_idx, complete: true, stops_at_user_ops, ignores_flags, ..CalleeEntryDead::default() };
+    let mut res = fresh();
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
         return res;
@@ -1684,7 +1701,7 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
     let skip_to = if follow { Skips::Aside(&mut skips) } else { Skips::Dropped };
     walk(tr, &mut res, start, skip_to, traps, stack_args, first, raw_caller);
     if res.complete && !skips.is_empty() {
-        let mut late = CalleeEntryDead { reg_idx, complete: true, stops_at_user_ops, ..CalleeEntryDead::default() };
+        let mut late = fresh();
         walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first, raw_caller);
         res.skipped = Some(Box::new(late));
     }
@@ -2165,8 +2182,8 @@ fn step_instruction(
                         // instruction's included, knows the condition from here on.
                         let cond = op.ins.get(1).filter(|_| op.opc == OpCode::CPUI_CBRANCH && !emit.internal_flow);
                         let on = |value: bool| match cond {
-                            Some(c) => flags.assume(&emit.ops[..k], c, value, res.reg_idx),
-                            None => Some(flags.clone()),
+                            Some(c) if !res.ignores_flags => flags.assume(&emit.ops[..k], c, value, res.reg_idx),
+                            _ => Some(flags.clone()),
                         };
                         let (jump, fall) = (on(true), on(false));
                         let Some(jump) = jump else { continue };
@@ -2552,7 +2569,8 @@ pub fn trial_is_dead_in_callee(
         return false;
     }
     let call = data.get_call_specs(call_idx);
-    let dead = match data.kuna_callee_entry_dead(entry) {
+    // A body that ran into bytes that do not decode proves nothing.
+    let dead = match data.kuna_callee_entry_dead(entry).filter(|d| d.answers()) {
         Some(d) if crate::kuna_armfloatargs::vfp_slot(data, call, trial_addr, trial_size) => {
             d.proves_dead_firmly(trial_addr, trial_size)
         }

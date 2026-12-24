@@ -1950,9 +1950,13 @@ pub fn park_recovered(
         } else {
             Vec::new()
         };
-        let live = arch.pass_through.then(|| crate::kuna_entryreads::live_inputs(data));
+        // A body with bad instructions was read wrong or in part: what it does
+        // not use proves nothing, and its list is no arity claim.
+        let sound = !data.has_bad_data();
+        let live = (arch.pass_through && sound).then(|| crate::kuna_entryreads::live_inputs(data));
         let used = if arch.pass_through { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
         let arity_sound = arch.pass_through
+            && sound
             && !crate::p4_calls::kuna_passthrough::states_save_area(proto, storage.iter().map(|(a, n)| (a, *n)), &spilled)
             && arity_claim_sound(arch, entry, &pieces, &storage);
         let output = if arch.pass_through { recovered_output(proto, data) } else { None };
@@ -2248,19 +2252,40 @@ pub fn stated_key(entry: &Address) -> Option<(int4, uintb)> {
     Some((entry.get_space()?.get_index(), entry.get_offset()))
 }
 
-/// Forget every statement with a parameter type that names one of `names`,
-/// through any depth of pointer.
+/// Take every type that names one of `names`, through any depth of pointer, out
+/// of the statements: the parameter keeps its storage and size and has no type.
 ///
 /// The `structsynth` convergence sweep calls this with the superseded structures
-/// before it decompiles anything again.  Such a statement was made before the
+/// before it decompiles anything again.  Such a type was stated before the
 /// survivor existed, and a redo that read it would type an argument with the
-/// structure the redo exists to replace.  A callee the sweep redoes states again.
+/// structure the redo exists to replace.  Which registers the callee takes was
+/// read off its body, and stands until the callee states again: a caller redone
+/// before its callee (mujs `jsV_tointeger`, in one cycle with `jsV_tonumber`)
+/// passes what it passed the first time.
 pub fn forget_statements_naming(arch: &mut Architecture, names: &[String]) {
     if names.is_empty() {
         return;
     }
-    arch.kuna_protoorder_types
-        .retain(|_, stated| !stated.inputs.iter().any(|(_, _, ct)| names_type(ct, names)));
+    let mut statements = std::mem::take(&mut arch.kuna_protoorder_types);
+    let untyped = |size: int4| arch.types().get_base(size, type_metatype::TYPE_UNKNOWN).ok();
+    statements.retain(|_, stated| {
+        let named = stated.inputs.iter().any(|(_, _, ct)| names_type(ct, names));
+        if !named {
+            return true;
+        }
+        let mut kept = RecoveredTypes::clone(stated);
+        for (_, size, ct) in kept.inputs.iter_mut().filter(|(_, _, ct)| names_type(ct, names)) {
+            let Some(unknown) = untyped(*size) else { return false };
+            *ct = unknown;
+        }
+        kept.priors.retain(|(_, _, ct)| !names_type(ct, names));
+        if kept.output.as_ref().is_some_and(|(_, _, ct)| names_type(ct, names)) {
+            kept.output = None;
+        }
+        *stated = Rc::new(kept);
+        true
+    });
+    arch.kuna_protoorder_types = statements;
 }
 
 /// Is `ct`, or what it points at at any depth, named one of `names`?

@@ -508,7 +508,10 @@ fn body_run(
     let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
     let regs = general_arg_registers(proto.model());
     let full = data.kuna_passthrough_stack_arg_calls().contains(&call);
-    let run = taken_run(dead, data.kuna_callee_entry_through(entry), &regs, full);
+    let mut run = taken_run(dead, data.kuna_callee_entry_through(entry), &regs, full);
+    if let Some(k) = data.kuna_protoorder_variadic(entry).and_then(|named| named.named_general) {
+        run.truncate(k as usize);
+    }
     let stop = regs.get(run.len()).cloned();
     (!run.is_empty()).then_some((run, stop))
 }
@@ -649,7 +652,14 @@ fn vector_count_register(proto: &crate::fspec::FuncProto, addr: &Address, size: 
 /// register its body saves (gnulib `open_safer(char const *,int,...)` saves only
 /// `rdx`), so the caller's side is what says the tail is optional. An injected
 /// no-op (a MIPS mode switch's `v0 = v0`) is neither read nor write.
+///
+/// Only x86 has the count. gcc loads a caller's own result ahead of a call that
+/// leaves it alone (MIPS `li v0,6; bal dsoft`), and that is no setup.
 pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
+    let arch = data.get_arch();
+    if !arch.x64_float_lane && !arch.x86_32_slots {
+        return false;
+    }
     let fc = data.get_call_specs(idx);
     let proto = fc.proto();
     let mut cur = data.op_previous_op(fc.get_op());
@@ -3361,7 +3371,9 @@ fn fixed_plan(
         use crate::kuna_entryreads::{body_reads, body_uses};
         let (at, size) = &stated[k];
         let entry = fc.get_entry_address();
-        !saved(at) && (body_reads(data, entry, at, *size, strict) || (only_forwards && body_uses(data, entry, at, *size)))
+        // AArch64 `x8` is no argument register, so a call that shows none in it
+        // still places every argument it passes.
+        !saved(at) && !hidden_return_slot(fc, at, *size) && (body_reads(data, entry, at, *size, strict) || (only_forwards && body_uses(data, entry, at, *size)))
     };
     let plan = bound_plan(
         current,
