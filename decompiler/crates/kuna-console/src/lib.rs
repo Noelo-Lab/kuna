@@ -70,5 +70,6 @@ mod kuna_undefinedwidths;
 mod kuna_blobdata;
 mod kuna_userentries;
 mod kuna_dataidentifiers;
+mod kuna_calledfields;
 mod kuna_globaltypes;
 mod kuna_stringoverlaps;

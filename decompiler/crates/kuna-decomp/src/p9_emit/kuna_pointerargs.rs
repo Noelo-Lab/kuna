@@ -102,6 +102,30 @@ pub struct Name {
     pub declaration: Option<String>,
 }
 
+/// A call through a field of a synthesized record
+/// ([`FieldCall`](crate::kuna_calltargettype::FieldCall)), printed
+/// `(*(void (*)(long))a0->field_0x18)(..)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldSite {
+    pub record: String,
+    pub field: String,
+    /// The field declared with the type the call is cast to,
+    /// `void (*field_0x18)(long)`, or `None` when the render printed no cast or
+    /// a header cannot declare a field so: missing evidence, never agreement.
+    pub declaration: Option<String>,
+    /// Where the cast begins.
+    pub position: Position,
+    /// The export dropped the cast, so its header must declare the field.
+    pub bare: bool,
+}
+
+impl FieldSite {
+    /// The cast the call prints, `(void (*)(long))`.
+    pub fn cast(&self) -> Option<String> {
+        Some(format!("({})", self.declaration.as_ref()?.replacen(&self.field, "", 1)))
+    }
+}
+
 /// Facts from the same successful render as the function's code. A prototype
 /// slot without a parameter stays `None`; no inferred declaration crosses a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +134,7 @@ pub struct Record {
     pub parameters: Vec<Option<Parameter>>,
     pub calls: Vec<Call>,
     pub names: Vec<Name>,
+    pub fields: Vec<FieldSite>,
 }
 
 impl Record {
@@ -121,6 +146,17 @@ impl Record {
             parameters: vec![None; slots],
             calls: Vec::new(),
             names: Vec::new(),
+            fields: fd
+                .kuna_field_calls()
+                .iter()
+                .map(|call| FieldSite {
+                    record: call.record.clone(),
+                    field: call.field.clone(),
+                    declaration: None,
+                    position: Position::default(),
+                    bare: false,
+                })
+                .collect(),
         })
     }
 
@@ -132,12 +168,15 @@ impl Record {
         for name in &mut self.names {
             name.position.line = name.position.line.saturating_sub(skip);
         }
+        for site in &mut self.fields {
+            site.position.line = site.position.line.saturating_sub(skip);
+        }
     }
 
     /// Structure renaming preserves lines, but can move later columns. The
     /// identifier edits of one text never overlap.
     pub fn renamed(&mut self, original: &str, edits: &[(usize, usize, String)]) {
-        if (self.calls.is_empty() && self.names.is_empty()) || edits.is_empty() {
+        if (self.calls.is_empty() && self.names.is_empty() && self.fields.is_empty()) || edits.is_empty() {
             return;
         }
         let mut spans: Vec<_> = edits
@@ -166,6 +205,9 @@ impl Record {
         }
         for name in &mut self.names {
             moved(&mut name.position);
+        }
+        for site in &mut self.fields {
+            moved(&mut site.position);
         }
     }
 }

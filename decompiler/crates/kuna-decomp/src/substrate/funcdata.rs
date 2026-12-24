@@ -4289,7 +4289,7 @@ impl Funcdata {
     pub fn kuna_view_cast_before(&self, op: OpId, slot: int4) -> Option<&Rc<crate::dtype::Datatype>> {
         self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, t)| t)
     }
-    /// (kuna `calltargettype`) Forget every recorded call target type.
+    /// (kuna `calltargettype`) Forget every recorded call target type and field call.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
         self.kuna_field_calls.clear();

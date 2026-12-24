@@ -2739,6 +2739,23 @@ impl PrintC {
         }
     }
 
+    /// Record where the cast `op` to `ct`, whose `(` and type were just printed,
+    /// begins, when it casts the target of a call through a field of a
+    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)).
+    fn record_field_cast(&mut self, fd: &Funcdata, op: OpId, ct: &std::rc::Rc<crate::dtype::Datatype>) {
+        let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) else { return };
+        let call = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.lone_descend(out));
+        let Some(at) = fd.kuna_field_calls().iter().position(|c| Some(c.op) == call) else { return };
+        let Some(site) = record.fields.get_mut(at) else { return };
+        let mut position = emit.position();
+        let printed = declaration_text(ct, "", self.rt_ctx.clone()).len() + 1;
+        let Some(column) = position.column.checked_sub(printed) else { return };
+        position.column = column;
+        site.position = position;
+        site.declaration = crate::kuna_calltargettype::declarable_in_record(ct)
+            .then(|| declaration_text(ct, &site.field, self.rt_ctx.clone()));
+    }
+
     /// Record pointer-argument facts during the next plain C render, discarding
     /// any record a previous render left behind.
     pub fn set_record_pointer_arguments(&mut self, on: bool) {
@@ -3362,7 +3379,10 @@ impl PrintC {
     /// renderer `kuna decompile-project` builds its `.h` type block with, so a
     /// preamble line and a header line for one type are one line.  A project
     /// export's bodies therefore suppress it (they include that header);
-    /// see [`crate::kuna_structdefs`].
+    /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
+    /// it, the definition the JSON `types` array lists: what this function's
+    /// own calls through a field state is cast at those calls, never declared
+    /// here (`kuna_calltargettype`).
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the
@@ -3385,7 +3405,6 @@ impl PrintC {
         if types.is_empty() {
             return;
         }
-        let types = crate::kuna_calltargettype::with_declared_fields(types, fd);
         let text = render_type_definitions(&types, self.rt_ctx.clone());
         for line in text.trim_end_matches('\n').split('\n') {
             self.emit.tag_line();
@@ -8999,6 +9018,7 @@ impl PrintC {
         }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
+            self.record_field_cast(fd, op, ct);
         }
         if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
             let covered = cast_ty.as_ref().filter(|_| self.out_lang == crate::kuna_lang::OutLang::C)

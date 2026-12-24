@@ -5888,8 +5888,10 @@ int main(void) {
 /// that clang -O2 passes to one `fprintf` through the register a string also
 /// takes.  The printed functions are compiled with the option off and on, with
 /// gcc and clang, and each build must print what the fixture binary prints.
-/// `ops_run` is checked by spelling only: kuna spells a code pointer `void *`,
-/// so a call through one is not C in either arm.  `cell_val` is left out of the
+/// `ops_run` is checked by spelling only, its call through the field cast to the
+/// call's type in either arm (`calltargettype`): the field is `long` with the
+/// option off and `void *`, kuna's spelling of a code pointer, with it on.
+/// `cell_val` is left out of the
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
@@ -5949,7 +5951,7 @@ int main(void) {
     const CELL: &str = "cell 4 -12 2.5\n";
     const PCTX: &str = " 42| 99|  7|path| 2a|z|(none) NULL(none) 0\n";
     const WANT: &str = "buf 1054690 4 1  fie\nent 10 -1 13 -2\nrange 1600 1 0\ncell 4 -12 2.5\n 42| 99|  7|path| 2a|z|(none) NULL(none) 0\nslot 10\n";
-    let changed: [(&str, &str); 6] = [
+    let changed: [(&str, &str); 5] = [
         ("    long field_0x0;\n    long field_0x8;", "    void *field_0x0;\n    long field_0x8;"),
         (
             "memmove((void *)a0->field_0x0,(void *)(a0->field_0x0 + (a0->field_0x8 - a0->field_0x10)),a0->field_0x10);",
@@ -5958,8 +5960,11 @@ int main(void) {
         ("len = strlen((char *)a0->field_0x10);", "len = strlen(a0->field_0x10);"),
         ("    long field_0x10;\n    long field_0x18;", "    long *field_0x10;\n    long *field_0x18;"),
         ("a0->field_0x0 = a0->field_0x0 + 8;", "a0->field_0x0 = &a0->field_0x0[1];"),
-        ("v1 = (*(long (*)(unsigned long))a0->field_0x8)(a0->field_0x10);", "v1 = (*a0->field_0x8)(a0->field_0x10);"),
     ];
+    // (kuna `calltargettype`) `ops_run` calls through its record's field: one
+    // function's call does not declare a field of a synthesized record, so the
+    // call is cast to its own type with the field a pointer or a number.
+    let ops_call = "v1 = (*(long (*)(unsigned long))a0->field_0x8)(a0->field_0x10);";
     let index_stays_a_number = "    int field_0x0;\n    char field_0x4[4];\n    long field_0x8;";
     let number_stays_a_number = "    long field_0x0;\n    char *field_0x8;\n    unsigned int field_0x10;";
     let sp = specs();
@@ -6004,6 +6009,7 @@ int main(void) {
                     let want = if opt == "on" { on } else { off };
                     assert!(all.contains(want), "{fixture} option {opt} does not print `{want}`:\n{all}");
                 }
+                assert!(all.contains(ops_call), "{fixture} option {opt} does not print `{ops_call}`:\n{all}");
             }
             if !clang {
                 assert!(
@@ -6070,21 +6076,33 @@ int main(void) {
 fn first_definitions(printed: &str) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut out = String::new();
-    let mut lines = printed.lines();
+    for (_, item) in printed_items(printed) {
+        if !(item.starts_with("typedef ") || item.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `text` line by line, with each record definition, a `struct NAME {` line
+/// through its `};`, taken as one item; `true` marks those.
+fn printed_items(text: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
     while let Some(line) = lines.next() {
-        let mut item = format!("{line}\n");
-        if line.starts_with("struct ") && line.ends_with('{') {
+        let record = line.starts_with("struct ") && line.ends_with(" {");
+        let mut item = line.to_string();
+        if record {
             for l in lines.by_ref() {
-                item.push_str(l);
                 item.push('\n');
+                item.push_str(l);
                 if l == "};" {
                     break;
                 }
             }
         }
-        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
-            out.push_str(&item);
-        }
+        out.push((record, item));
     }
     out
 }
@@ -10940,5 +10958,130 @@ fn a_float_result_held_as_bits_round_trips() {
             got, "4011000000000000 c00a000000000000 40880000 c0500000 1025 1024 c00a000000000000",
             "{cc}: the printed C computes something else:\n{printed}"
         );
+    }
+}
+
+/// Every record definition of `text` ([`printed_items`]), in order.
+fn record_blocks(text: &str) -> Vec<String> {
+    printed_items(text).into_iter().filter_map(|(record, item)| record.then_some(item)).collect()
+}
+
+/// The one definition `text` gives the record `function`'s first parameter
+/// points to, its name read off `function`'s prototype or signature and put
+/// as `R`, since every answer numbers its own records.
+#[track_caller]
+fn record_of(text: &str, function: &str) -> String {
+    let call = format!(" {function}(");
+    let signature = text.lines().find(|l| l.contains(&call)).unwrap_or_else(|| panic!("no {function} in:\n{text}"));
+    let name = signature.split_once(&call).and_then(|(_, rest)| rest.split_once(" *")).map(|(n, _)| n);
+    let name = name.unwrap_or_else(|| panic!("{function} takes no record: {signature}"));
+    let head = format!("struct {name} {{");
+    let defs: Vec<String> = record_blocks(text).into_iter().filter(|b| b.lines().next() == Some(head.as_str())).collect();
+    assert_eq!(defs.len(), 1, "{function}'s {name} has {} definitions in:\n{text}", defs.len());
+    defs[0].replacen(&head, "struct R {", 1)
+}
+
+/// (kuna `calltargettype`) A function printed alone, as text and as `--json`
+/// (its `code` and its `types`), prints its record as `structsynth` holds it,
+/// the called field `void *`, and casts the call through it. A project export
+/// declares the field with the call's type and prints the call bare where every
+/// call it prints through the field agrees (`notify`, or any one function's
+/// selection), and keeps `void *` and the casts where they do not (`release`)
+/// or where the bodies are written first (`--stream`). Each export compiles.
+#[test]
+fn an_export_declares_a_called_field_only_where_every_call_agrees() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
+    let bin = bin.to_str().unwrap();
+    let sp = specs();
+    let calls = [
+        ("0x1440", "release_one", "field_0x20", "long", "a0->field_0x28 + 1", false),
+        ("0x1470", "release_two", "field_0x20", "long,long", "a0->field_0x28 + 1,a1 + 2", false),
+        ("0x14a0", "notify_one", "field_0x18", "long", "a0->field_0x28 + 3", true),
+        ("0x14d0", "notify_two", "field_0x18", "long", "a0->field_0x28 + 4", true),
+    ];
+    // How a call and its field print: cast and `void *`, or bare and declared.
+    let held = |field: &str, params: &str, args: &str| {
+        (format!("  (*(void (*)({params}))a0->{field})({args});"), format!("    void *{field};"))
+    };
+    let declared = |field: &str, params: &str, args: &str| {
+        (format!("  (*a0->{field})({args});"), format!("    void (*{field})({params});"))
+    };
+    let mut alone = Vec::new();
+    for (addr, name, field, params, args, _) in calls {
+        let (call, field) = held(field, params, args);
+        let base = ["decompile", bin, addr, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"];
+        let (text, stderr, ok) = run_kuna(&base);
+        assert!(ok, "kuna decompile {addr} failed: {stderr}");
+        let mut with_json = base.to_vec();
+        with_json.push("--json");
+        let (json, stderr, ok) = run_kuna(&with_json);
+        assert!(ok, "kuna decompile {addr} --json failed: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let function = &doc["functions"][0];
+        let code = function["code"].as_str().unwrap();
+        let listed: Vec<String> = function["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["definition"].as_str().unwrap().trim_end().to_string())
+            .filter(|d| d.starts_with("struct "))
+            .collect();
+        let printed = record_blocks(&text);
+        assert_eq!(printed.len(), 1, "{addr} prints one record:\n{text}");
+        assert!(printed[0].lines().any(|l| l == field), "{addr} does not print `{field}`:\n{text}");
+        assert!(!printed[0].contains("(*field_"), "{addr} declares a field from its own call:\n{text}");
+        assert_eq!(record_blocks(code), printed, "{addr}: the JSON code and the text print other records");
+        assert_eq!(listed, printed, "{addr}: the JSON types list other records than the code prints");
+        for (surface, c) in [("text", text.as_str()), ("json", code)] {
+            assert!(c.lines().any(|l| l == call), "{addr} on {surface} does not print `{call}`:\n{c}");
+        }
+        alone.push(record_of(&text, name));
+    }
+    let export = |selection: &[&str]| -> (PathBuf, String, String) {
+        let dir = common::scratch_file("calltarget_fields", "kuna");
+        let mut args = vec!["decompile-project", bin, "-o", dir.to_str().unwrap(), "--sleighpath", sp.as_str()];
+        args.extend_from_slice(selection);
+        let (_stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-project {selection:?} failed: {stderr}");
+        let read = |ext: &str| std::fs::read_to_string(dir.join(format!("calltarget_fields_x86_64.so.{ext}"))).unwrap();
+        let (header, body) = (read("h"), read("c"));
+        (dir, header, body)
+    };
+    let mut exports = Vec::new();
+    for (options, reconciled) in [(&[][..], true), (&["--jobs", "2"][..], true), (&["--stream"][..], false)] {
+        let (dir, header, body) = export(options);
+        for ((_, name, field, params, args, agrees), record) in calls.into_iter().zip(&alone) {
+            let (_, plain) = held(field, params, args);
+            let spelled = if reconciled && agrees { declared(field, params, args) } else { held(field, params, args) };
+            assert_eq!(record_of(&header, name), record.replace(&plain, &spelled.1), "{options:?}: {name}'s record");
+            assert!(body.lines().any(|l| l == spelled.0), "{options:?} does not print `{}`:\n{body}", spelled.0);
+        }
+        exports.push(dir);
+    }
+    for ((addr, name, field, params, args, _), record) in calls.into_iter().zip(&alone) {
+        let (dir, header, body) = export(&["--addr", addr]);
+        let (_, plain) = held(field, params, args);
+        let (call, field) = declared(field, params, args);
+        assert_eq!(record_of(&header, name), record.replace(&plain, &field), "a selection of {addr}");
+        assert!(body.lines().any(|l| l == call), "a selection of {addr} does not print `{call}`:\n{body}");
+        exports.push(dir);
+    }
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_declares_a_called_field_only_where_every_call_agrees: skipping the compile (no `cc`)");
+        return;
+    }
+    // Before, both `release` bodies called the `void *` field bare: "called object type
+    // 'void' is not a function or function pointer".
+    // The demotions turn implicit-function-declaration back into a warning, so
+    // the error flag comes after them.
+    for dir in exports {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg("-Werror=implicit-function-declaration")
+            .arg(dir.join("calltarget_fields_x86_64.so.c"))
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{} does not compile:\n{}", dir.display(), String::from_utf8_lossy(&out.stderr));
     }
 }
