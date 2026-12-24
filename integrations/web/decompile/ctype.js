@@ -124,7 +124,7 @@ export function parseSignature(proto) {
   const inner = text.slice(open + 1, close).trim();
   let params = [];
   let varargs = false;
-  if (inner && inner !== 'void') {
+  if (inner && inner !== 'void' && inner !== 'KUNA_ANY_ARGS') {
     for (const part of splitTop(inner)) {
       if (part === '...') varargs = true;
       else params.push(parseParam(part));
