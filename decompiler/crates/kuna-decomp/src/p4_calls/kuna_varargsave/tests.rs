@@ -80,3 +80,16 @@ fn offsets_widen_past_the_cap_and_stay_wide() {
     assert!(other.merge(&walk));
     assert!(other.wide);
 }
+
+/// A `va_list` copied into the four words that end at a 64-bit stack's base
+/// is one object at -32, though its last word ends at 0, past `u64::MAX` as
+/// an absolute end. A run of three words is no whole object.
+#[test]
+fn a_va_list_ending_at_the_stack_base_is_one_object() {
+    let stack = AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 0, 0);
+    let at = |back: u64| back.wrapping_neg();
+    let copies = [(at(32), 8), (at(24), 8), (at(16), 8), (at(8), 8)];
+    assert_eq!(va_list_words(&stack, &copies), [at(32)]);
+    assert_eq!(va_list_words(&stack, &copies[1..]), Vec::<u64>::new());
+    assert_eq!(va_list_words(&stack, &[(0x40, 16), (0x50, 16)]), [0x40]);
+}

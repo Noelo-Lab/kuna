@@ -862,7 +862,14 @@ fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
         }
         if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
             let same = w.get_space().get_index() == v.get_space().get_index();
-            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+            if same
+                && w.get_space().range_contains(
+                    w.get_offset(),
+                    w.get_size().max(0) as u64,
+                    addr.get_offset(),
+                    size.max(0) as u64,
+                )
+            {
                 return true;
             }
         }

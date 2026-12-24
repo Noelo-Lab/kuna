@@ -27,6 +27,18 @@ fn overlaps_is_byte_range_intersection() {
     assert!(!overlaps(&[], &at(&r, 0x30), 8));
 }
 
+/// At the top of a 64-bit space the ranges are compared in the space's
+/// arithmetic, without passing `u64::MAX`; a constant's range holds no byte.
+#[test]
+fn overlaps_at_the_top_of_a_space_and_not_for_a_constant() {
+    let sp = reg_space();
+    let top = 8u64.wrapping_neg();
+    assert!(overlaps(&[(at(&sp, top), 8)], &at(&sp, top + 4), 4));
+    assert!(!overlaps(&[(at(&sp, top), 8)], &at(&sp, 0), 4));
+    let constant = Rc::new(kuna_base::space::ConstantSpace::new());
+    assert!(!overlaps(&[(at(&constant, u64::MAX), 8)], &at(&constant, u64::MAX), 8));
+}
+
 #[test]
 fn takes_and_width_cover_reads_and_declared_passes() {
     let r = reg_space();

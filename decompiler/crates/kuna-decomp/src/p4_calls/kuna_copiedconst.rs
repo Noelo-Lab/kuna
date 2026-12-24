@@ -214,8 +214,12 @@ fn free_between(data: &Funcdata, from: OpId, to: OpId, addr: &Address, size: int
     let overlaps = |vn: VarnodeId| {
         data.vbank().get(vn).is_some_and(|v| {
             v.get_space().get_index() == addr.get_space().map_or(-1, |s| s.get_index())
-                && v.get_offset() < addr.get_offset() + size as u64
-                && addr.get_offset() < v.get_offset() + v.get_size() as u64
+                && v.get_space().ranges_overlap(
+                    v.get_offset(),
+                    v.get_size().max(0) as u64,
+                    addr.get_offset(),
+                    size.max(0) as u64,
+                )
         })
     };
     let mut cur = data.obank().get(from).and_then(|o| o.basic_neighbours().1);

@@ -1310,10 +1310,14 @@ fn rewrite(data: &mut Funcdata, regs: &Regs, site: &Site) -> KunaResult<bool> {
     let rax = regs.rax.get_offset();
     for rec in regs.model.effect_list() {
         let at = rec.get_address();
-        let (off, size) = (at.get_offset(), rec.get_size() as u64);
-        let in_register_space = at.get_space().is_some_and(|sp| sp.get_index() == regs.reg_space);
-        let fast_writes = site.fast_written.iter().any(|&(o, z)| o < off + size && off < o + z as u64);
-        let returned = site.returns_this && off <= rax && rax < off + size;
+        let (off, size) = (at.get_offset(), rec.get_size().max(0) as u64);
+        // The ranges are taken only in the register space, in its own
+        // arithmetic: an effect record of the stack or of memory is no register.
+        let register_space = at.get_space().filter(|sp| sp.get_index() == regs.reg_space);
+        let in_register_space = register_space.is_some();
+        let fast_writes = register_space
+            .is_some_and(|sp| site.fast_written.iter().any(|&(o, z)| sp.ranges_overlap(o, z.max(0) as u64, off, size)));
+        let returned = site.returns_this && register_space.is_some_and(|sp| sp.range_contains(off, size, rax, 1));
         let kind = if rec.get_type() == effect_type::KILLEDBYCALL && in_register_space && !fast_writes && !returned {
             effect_type::UNAFFECTED
         } else {

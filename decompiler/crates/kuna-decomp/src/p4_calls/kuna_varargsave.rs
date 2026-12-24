@@ -118,7 +118,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -354,6 +354,28 @@ fn object_type<T: crate::dtype::TypeFactory + ?Sized>(types: &T) -> Option<std::
     types.get_type_array((VA_LIST_SIZE / 8) as int4, word).ok()
 }
 
+/// The `va_list` objects that `copies` hold: the copied words, `(offset,
+/// size)` in offset order, joined into runs of contiguous bytes, each word
+/// starting where the run so far ends. A run a whole number of objects long
+/// holds one at each multiple of `VA_LIST_SIZE` from its start. Offsets are
+/// taken in the space's own arithmetic, so a run that ends at a 64-bit
+/// stack's base (its last word at -8, 0xffff_ffff_ffff_fff8) does not pass
+/// `u64::MAX`.
+fn va_list_words(space: &AddrSpace, copies: &[(u64, u64)]) -> Vec<u64> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(offset, size) in copies {
+        match runs.last_mut() {
+            Some((start, len)) if offset == space.wrap_offset(start.wrapping_add(*len)) => *len += size,
+            _ => runs.push((offset, size)),
+        }
+    }
+    let object = VA_LIST_SIZE as u64;
+    runs.into_iter()
+        .filter(|&(_, len)| len % object == 0)
+        .flat_map(|(start, len)| (0..len / object).map(move |k| space.wrap_offset(start.wrapping_add(k * object))))
+        .collect()
+}
+
 /// Frame objects of a folded function: the `va_list` each `va_start` defines and
 /// every copy of it (or of a copy) the body fills one word at a time, which is
 /// handed on as a whole. Each 32-byte run of copied words is its own object, so a
@@ -401,23 +423,9 @@ pub(crate) fn coalesce(
         }
         copies.sort_unstable();
         copies.dedup();
-        let mut run: Option<(u64, u64)> = None;
-        for &(off, size) in copies.iter().chain(std::iter::once(&(u64::MAX, 0))) {
-            match run {
-                Some((start, end)) if off == end => run = Some((start, end + size)),
-                Some((start, end)) => {
-                    let len = end - start;
-                    if len % VA_LIST_SIZE as u64 == 0 {
-                        for k in 0..len / VA_LIST_SIZE as u64 {
-                            let word = start + k * VA_LIST_SIZE as u64;
-                            if !targets.contains(&word) {
-                                targets.push(word);
-                            }
-                        }
-                    }
-                    run = (off != u64::MAX).then_some((off, off + size));
-                }
-                None => run = Some((off, off + size)),
+        for word in va_list_words(space, &copies) {
+            if !targets.contains(&word) {
+                targets.push(word);
             }
         }
     }
