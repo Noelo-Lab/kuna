@@ -10304,29 +10304,47 @@ it, is refused before any state changes. Such a seed never changes how the rest 
 the image reads. The commit runs as if the seed were absent, and what the image's
 functions then decode is final
 (`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (CodeCover)`):
-every listed function decoded from its entry in the committed context, plus the
-instructions of the commit's own object walk, which knows the jump tables. An
-entry whose bytes do not decode holds no code. The seed is walked afterwards in
-the context it states
-(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (seed_flow)`),
-through fall-through, direct branches and direct calls, over the executable
-sections (or segments, on a sectionless image) outside that code. When the image
-reads the seed's own address in another context, the walk also takes over that
-function, up to the next function start. A call or branch whose `globalset`
-switches the mode (ARM `blx`, MIPS `jalx`) is followed into the mode it switches
-to. The instruction after an unconditional direct call is held back until the walk
-shows that the callee reaches a return (or an indirect jump, or a call of itself),
-since the bytes after a call that never comes back are often another function in
-another mode. The instructions the walk decoded are painted and the functions they
-call are listed, unless an exact boundary (`ConsoleProgram::set_exact_boundaries`)
-leaves them out. A walk that decodes nothing only lists the seed. All walks read
-the image without any seed, so the order of the seeds does not matter to what they
-reach. The walk follows no jump table, and the commit's other facts about a
-function, such as signature names, do not cover the functions only a seed adds.
-Decoding the image's functions a second time makes a commit with such seeds take
-1.1 to 1.7 times the instructions of one without.
-Seeded after the commit, an entry is listed and painted at once, and the functions
-it calls are not listed.
+every listed function decoded from its entry in the committed context. In a function
+with a computed jump, the instructions of the commit's own object walk count too, since
+that walk knows the jump tables. Elsewhere they do not: it also decodes from starts the
+commit does not list. A table that walk could not read leaves its cases open to a seed.
+Where the commit kept no such walk (a raw image or a memory map, or a seed that came
+after the commit on a target other than ARM and MIPS), a reference walk over the
+loader's sections reads the tables
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (Switches)`), and a
+function with a table it cannot read to the end is closed to the seeds up to the next
+function start, since its cases can be anywhere in there. An entry whose bytes do not
+decode holds no code. The seed is walked afterwards in the context it states
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (seed_flow)`), through
+fall-through, direct branches and direct calls, over the executable sections (or
+segments, on a sectionless image) outside that code. When the image reads the seed's own
+address in another context, the walk also takes over that function, up to the next
+function start. A call or branch whose `globalset` switches the mode (ARM `blx`, MIPS
+`jalx`) is followed into the mode it switches to. The instruction after an unconditional
+direct call is held back until the walk shows that the callee reaches a return (or an
+indirect jump, or a call of itself), since the bytes after a call that never comes back
+are often another function in another mode. The instructions the walk decoded are
+painted and the functions they call are listed, unless an exact boundary
+(`ConsoleProgram::set_exact_boundaries`) leaves them out. A walk that decodes nothing
+only lists the seed.
+
+The function at a seed (what the walk reaches from it without a call, up to the next
+function start or seed) is as final as the image's own. Every seed is first walked
+on its own over the image without any seed, which gives those functions. A walk
+that reads bytes of another seed's function in another context is done again, and
+stops there. The order the seeds were given in therefore changes nothing, on either
+side of the commit: a seed that comes after it has the earlier ones walked again
+where it is in their way, and so does the removal of one. Of two seeds at one
+address the later replaces the earlier. Where two walks read a function no seed
+names in two contexts, the one from the higher address decides. A seed without a
+context counts as a function of the image. What runs before the commit
+(`pending_raw_listing_for_fid`, `raw_mode_scope`) ignores the seeds with a context.
+
+The walk follows no jump table, and the commit's other facts about a function, such as
+signature names, do not cover the functions only a seed adds. Decoding the image's
+functions a second time makes a commit with such seeds take 1.1 to 1.7 times the
+instructions of one without. Seeded after the commit, an entry is listed and painted at
+once, and the functions it calls are not listed.
 
 `remove_function` is the inverse: it removes the function's symbol (including odd
 loader symbols on architectures that encode mode in bit 0, such as ARM Thumb and

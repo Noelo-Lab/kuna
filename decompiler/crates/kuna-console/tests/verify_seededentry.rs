@@ -776,6 +776,179 @@ fn a_seeds_mode_stops_at_a_call_that_never_returns() {
     }
 }
 
+/// `image` with the A32 `bx lr` at 0 as its only function, and `seeds` in their
+/// order, the first `before` of them before the commit.
+fn seeded_in_order(image: &[u8], seeds: &[(u64, ArmIsa)], before: usize) -> ConsoleProgram {
+    let stated: Vec<_> = seeds.iter().map(|&(vma, isa)| (vma, Some(isa))).collect();
+    let mut prog = raw(image, ArmIsa::Arm, &[0], &stated[..before]);
+    for &(vma, isa) in &stated[before..] {
+        let seed = arm_seed(&prog, vma, isa);
+        prog.seed_function(seed).unwrap();
+    }
+    prog
+}
+
+fn modes(prog: &ConsoleProgram) -> Vec<bool> {
+    (0..0x130).step_by(2).map(|at| thumb_at(prog, at)).collect()
+}
+
+/// The function at a seed keeps the mode stated for it, and the order of the
+/// seeds changes nothing, whichever side of the commit they come in.
+#[test]
+fn a_seed_keeps_its_mode_from_the_other_seeds_in_any_order() {
+    // Thumb `push {lr}; bl 0x120; pop {pc}` at 0x100 runs into the A32
+    // `mov r0,#1; bx lr` at 0x120.
+    let mut into = arm_image_with_thumb();
+    into[0x104..0x106].copy_from_slice(&0xf80du16.to_le_bytes());
+    // The Thumb caller at 0x100 and the A32 `push {lr}; bl 0x110; pop {pc}` at
+    // 0x120 both call 0x110, which no seed names.
+    let mut shared = arm_image_with_thumb();
+    shared.resize(0x130, 0);
+    for (i, w) in [0xe52d_e004u32, 0xebff_fff9, 0xe49d_f004].iter().enumerate() {
+        shared[0x120 + 4 * i..0x124 + 4 * i].copy_from_slice(&w.to_le_bytes());
+    }
+    let (thumb, arm) = ((0x100, ArmIsa::Thumb), (0x120, ArmIsa::Arm));
+    for (what, image) in [("into", into), ("shared", shared)] {
+        let want = modes(&seeded_in_order(&image, &[thumb, arm], 2));
+        for (order, before) in [
+            ([thumb, arm], 1),
+            ([thumb, arm], 0),
+            ([arm, thumb], 2),
+            ([arm, thumb], 1),
+            ([arm, thumb], 0),
+        ] {
+            let case = format!("{what}: {order:x?} before={before}");
+            let mut prog = seeded_in_order(&image, &order, before);
+            assert_eq!(modes(&prog), want, "{case}");
+            assert!(thumb_at(&prog, 0x100) && !thumb_at(&prog, 0x120), "{case}");
+            if what == "into" {
+                let c = decompile(&mut prog, 0x120);
+                assert!(c.contains("return 1;"), "{case}: {c}");
+            }
+            // What is left after a removal is what the other seed gives alone.
+            for (gone, left) in [(thumb, arm), (arm, thumb)] {
+                let mut prog = seeded_in_order(&image, &order, before);
+                assert!(prog.remove_function(gone.0).unwrap(), "{case}");
+                let alone = seeded_in_order(&image, &[left], 0);
+                assert_eq!(modes(&prog), modes(&alone), "{case}: without {:#x}", gone.0);
+            }
+        }
+        // Stating another mode for one address changes that function alone.
+        for before in 0..=3 {
+            let order = [(0x120, ArmIsa::Thumb), thumb, arm];
+            let prog = seeded_in_order(&image, &order, before);
+            assert_eq!(modes(&prog), want, "{what}: restated, before={before}");
+        }
+    }
+}
+
+/// A seed without a context reads as the image does, whichever comes first.
+#[test]
+fn a_seed_without_a_context_keeps_the_images_mode_from_the_other_seeds() {
+    let mut image = arm_image_with_thumb();
+    image[0x104..0x106].copy_from_slice(&0xf80du16.to_le_bytes());
+    for plain_first in [true, false] {
+        for before in [true, false] {
+            let mut seeds = vec![(0x120, None), (0x100, Some(ArmIsa::Thumb))];
+            if !plain_first {
+                seeds.reverse();
+            }
+            let (first, last) = seeds.split_at(if before { 2 } else { 0 });
+            let mut prog = raw(&image, ArmIsa::Arm, &[0], first);
+            for &(vma, isa) in last {
+                let seed = arm_seed(&prog, vma, isa);
+                prog.seed_function(seed).unwrap();
+            }
+            let case = format!("plain first={plain_first} before={before}");
+            assert!(thumb_at(&prog, 0x100) && !thumb_at(&prog, 0x120), "{case}");
+            let c = decompile(&mut prog, 0x120);
+            assert!(c.contains("return 1;"), "{case}: {c}");
+        }
+    }
+}
+
+/// The cases of a listed function's switch are its code, on an image no object
+/// walk reads as well.
+#[test]
+fn a_seed_leaves_the_switch_of_a_raw_image_alone() {
+    // Thumb `cmp r0,#3; bhi 0x1c; tbb [pc,r0]` with four cases from 0xc on, and
+    // `b 0x14` at 0x40 when read as A32.
+    let mut image = vec![0u8; 0x50];
+    let halves = [
+        0x2803u16, 0xd80b, 0xe8df, 0xf000, 0x0402, 0x0806, 0x200b, 0x4770, 0x2016, 0x4770, 0x202c,
+        0x4770, 0x2001, 0x4770, 0x2063, 0x4770,
+    ];
+    for (i, half) in halves.iter().enumerate() {
+        image[2 * i..2 * i + 2].copy_from_slice(&half.to_le_bytes());
+    }
+    image[0x40..0x44].copy_from_slice(&0xeaff_fff3u32.to_le_bytes());
+    // Reading at most two entries leaves the table open, so its cases can be
+    // anywhere up to the next function.
+    for max in [None, Some("2")] {
+        let load = |seeds: &[u64], before: bool| {
+            let map = LoadMap::new()
+                .region(LoadRegion::bytes(0, image.clone()).executable(true))
+                .entry(LoadEntry::new(0));
+            let mut prog = Bootstrap::new(&specs())
+                .target("ARM:LE:32:v8")
+                .arm_isa(Some(ArmIsa::Thumb))
+                .options(&LoadOptions::default())
+                .memory_map("image.bin", &map)
+                .unwrap();
+            if let Some(max) = max {
+                prog.arch_mut().set_kuna_option("jumptablemax", max).unwrap();
+            }
+            if !before {
+                prog = commit(prog);
+            }
+            for &vma in seeds {
+                let seed = arm_seed(&prog, vma, Some(ArmIsa::Arm));
+                prog.seed_function(seed).unwrap();
+            }
+            commit(prog)
+        };
+        let want = try_decompile(&mut load(&[], true), 0);
+        if max.is_none() {
+            let c = want.as_ref().unwrap();
+            assert!(c.contains("switch") && c.contains("return 0x16;"), "{c}");
+        }
+        for before in [true, false] {
+            let mut prog = load(&[0x40], before);
+            assert!(!thumb_at(&prog, 0x40), "{max:?} before={before}");
+            for at in (0..0x20).step_by(2) {
+                assert!(thumb_at(&prog, at), "{max:?} before={before}: {at:#x}");
+            }
+            assert_eq!(try_decompile(&mut prog, 0), want, "{max:?} before={before}");
+        }
+    }
+}
+
+/// The object walk also decodes from starts no function is listed at, so its code
+/// is a function's only where that function has a computed jump.
+#[test]
+fn the_object_walk_covers_the_cases_of_a_switch_and_no_other_code() {
+    use kuna_analysis::listing::kuna_seedflow::{CodeCover, SeedImage, Switches};
+    // A32 `bx lr`, or `mov pc,r0`, at 0 and `bx lr` at 0x30; `mov r0,#1; bx lr`
+    // at 0x10 and at 0x40.
+    for (first, switches) in [(0xe12f_ff1eu32, false), (0xe1a0_f000, true)] {
+        let mut image = vec![0u8; 0x50];
+        for (at, word) in [(0, first), (0x10, 0xe3a0_0001), (0x40, 0xe3a0_0001)] {
+            image[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        for at in [0x14, 0x30, 0x44] {
+            image[at..at + 4].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+        }
+        let prog = raw(&image, ArmIsa::Arm, &[0], &[]);
+        let space = Rc::clone(prog.arch().manage().get_default_code_space().unwrap());
+        let image = SeedImage { arch: prog.arch(), code_space: &space, ranges: &[(0, 0x50)], noreturn: &[] };
+        let walked = [(0, 4), (0x10, 0x18), (0x30, 0x34), (0x40, 0x48)];
+        let cover = CodeCover::build(&image, &[0, 0x30], &["TMode"], &walked, &Switches::default()).unwrap();
+        assert!(cover.contains(0));
+        assert_eq!(cover.contains(0x14), switches);
+        assert!(!cover.contains(0x40), "0x30 has no computed jump");
+    }
+}
+
 /// A callee the image reads in the wrong mode is no evidence that a call never
 /// returns.
 #[test]

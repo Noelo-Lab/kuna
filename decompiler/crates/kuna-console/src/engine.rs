@@ -3798,7 +3798,7 @@ impl ConsoleProgram {
                         // later writer of the loader's bytes.
                         let plan = kuna_analysis::listing::WalkPlan::from_env(arch);
                         let mut rust_report = None;
-                        let mut walked = self.seeded.pending_context().then(Vec::new);
+                        let mut walked = self.keeps_walked_spans().then(Vec::new);
                         let observed = profile_request.is_some() || walked.is_some();
                         let mut observe = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
                             if let Some(request) = profile_request {
