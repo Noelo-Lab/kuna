@@ -4841,6 +4841,8 @@
     "data:X87INTRINSICS #6: pow and fmod take both operands",
     "data:X87INTRINSICS #7: an imported _CIcos takes the value loaded into ST0",
     "data:X87INTRINSICS #8: the imported _CIcos reads nothing off the caller's stack",
+    "data:X87MOVED #1: what a call left in ST0 is no result after a double is copied",
+    "data:X87MOVED #2: a double loaded before the copy is the result",
     "data:XADD writes the second operand",
     "data:ZCMP #1: keep has no float store",
     "data:ZCMP #2: keep has no jump-as-call epilogue",

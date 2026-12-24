@@ -3958,6 +3958,15 @@ stub does not cast its own result. Partial register results, multiple selected o
 resources do not establish this x87 scalar protocol. Value width remains ten
 bytes; stack slots retain the architecture's aligned object size.
 
+A push or pop moves every x87 register, so copies between them are bookkeeping.
+The 32-bit x86 processor specification says so in `<incidentalcopy>`
+(`infra/architecture.rs (decode_property_ranges)`), and return recovery walks
+through them. A load and a store of a double behind a call therefore do not turn
+what that call left in ST0 into a result. It is one where the callee returns a
+float (`kuna_x87return.rs (left_by_call)`): a caller pops a float it does not
+want. Where nothing is known of the callee, the function prints as `void`, as it
+does without the load and the store.
+
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_bejoin.rs (never_reached)`).

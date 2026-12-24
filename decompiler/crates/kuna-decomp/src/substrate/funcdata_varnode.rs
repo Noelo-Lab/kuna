@@ -2629,9 +2629,8 @@ impl Funcdata {
         match code {
             OpCode::CPUI_INDIRECT => {
                 if self.obank().get(def).map(|o| o.is_indirect_creation()).unwrap_or(false) {
-                    return Ancestry::of(
-                        self.kuna_forced_scoring() && self.only_op_use(invn, op, trial, main_flags),
-                    );
+                    let result = self.kuna_forced_scoring() || crate::kuna_x87return::left_by_call(self, def);
+                    return Ancestry::of(result && self.only_op_use(invn, op, trial, main_flags));
                 }
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
                 if let Some(in0) = in0 {

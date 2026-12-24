@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A double copied through the x87 stack is no result of the function. The load moves what
+    stands in ST0 to ST1 and the store moves it back, so at the return ST0 holds what the
+    call left there, of which nothing is known. The function printed as `long double`, and
+    its callee as a function that returns one.
+
+    Stage:  P4 (return recovery), by the `<incidentalcopy>` list of x86.pspec, which
+            infra/architecture.rs (decode_property_ranges) reads.
+
+    moves, 0x10060:                         second, 0x10080:
+        push %ebx                               mov  4(%esp),%eax
+        mov  12(%esp),%ebx                      fldl (%eax)
+        call *8(%esp)                           fldl 8(%eax)
+        mov  16(%esp),%ecx                      fstpl 16(%eax)
+        fldl (%ecx)                             ret
+        fstpl (%ebx)
+        pop  %ebx
+        ret
+
+    `second` returns the first double it loads, which the second one moved the same way.
+-->
+<bytechunk space="ram" offset="0x10060" readonly="true">
+538b5c240cff5424088b4c2410dd01dd1b5bc390909090909090909090909090
+8b442404dd00dd4008dd5810c3</bytechunk>
+<symbol space="ram" offset="0x10060" name="moves"/>
+<symbol space="ram" offset="0x10080" name="second"/>
+</binaryimage>
+<script>
+  <com>lo fu moves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="X87MOVED #1: what a call left in ST0 is no result after a double is copied" min="1" max="1">void moves\(</stringmatch>
+<stringmatch name="X87MOVED #2: a double loaded before the copy is the result" min="1" max="1">long double second\(</stringmatch>
+</decompilertest>

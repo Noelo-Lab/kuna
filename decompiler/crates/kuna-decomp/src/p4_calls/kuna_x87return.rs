@@ -1,9 +1,26 @@
-//! Recover the scalar type of a finalized, otherwise untyped native x87 result.
+//! Recover the scalar type of a finalized, otherwise untyped native x87 result, and the
+//! result a function hands on by leaving it on the x87 stack.
 
+use crate::context::OpId;
 use crate::dtype::{type_class, type_metatype};
 use crate::fspec::ParamActive;
 use crate::funcdata::Funcdata;
 use kuna_num::opcodes::OpCode;
+
+/// Did the call that the INDIRECT creation `def` guards return a float in ST0? The caller has
+/// to pop a float it does not want, so one that still stands there at a RETURN is its result.
+pub(crate) fn left_by_call(data: &Funcdata, def: OpId) -> bool {
+    let Some(creation) = data.obank().get(def) else { return false };
+    let in_top = data
+        .get_arch()
+        .x87_empty_storage
+        .as_ref()
+        .zip(creation.get_out())
+        .is_some_and(|(storage, out)| crate::kuna_x87emptyreturn::overlaps(data, out, &storage.top));
+    in_top
+        && crate::kuna_voidret::call_of(data, creation)
+            .is_some_and(|callee| crate::kuna_voidret::returns_float(data, callee))
+}
 
 pub fn type_returns(data: &mut Funcdata, active: &ParamActive) {
     if data.get_func_proto().is_output_locked() {
