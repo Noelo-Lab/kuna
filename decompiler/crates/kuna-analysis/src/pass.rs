@@ -201,6 +201,18 @@ pub struct NoReturnFact {
     pub name: String,
 }
 
+/// (kuna) A function a no-return rule would have concluded, but for a point an
+/// exception can resume it at that the image's tables do not state, or a landing
+/// pad kuna has not decoded. It keeps the default (its calls return); the commit
+/// drops it when another rule concluded the function, and its render says why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoReturnRefusal {
+    /// The function's entry.
+    pub addr: u64,
+    /// Why the rule did not conclude it.
+    pub reason: &'static str,
+}
+
 /// A named, typed function-LOCAL recovered from DWARF (`DW_TAG_variable` /
 /// `DW_TAG_formal_parameter` with a `DW_OP_fbreg` stack location), to be installed
 /// in the owning function's stack scope so the decompiler renders `int count`
@@ -538,6 +550,9 @@ pub struct AnalysisOutput {
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
     pub noreturn: Vec<NoReturnFact>,
+    /// (kuna `noreturn_propagate`, `noreturn_disc`) The functions a no-return rule
+    /// refused. See [`NoReturnRefusal`].
+    pub noreturn_refusals: Vec<NoReturnRefusal>,
     /// (kuna, Ghidra-gap) Addresses of `call error(nonzero,…)` / `error_at_line`
     /// sites whose fall-through must be PRUNED — glibc `error()` with a nonzero
     /// constant status calls `exit()` and never returns, so the CALL must not fall
@@ -1074,6 +1089,7 @@ impl AnalysisOutput {
         self.entry_name_sources.extend(other.entry_name_sources);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
         self.noreturn.extend(other.noreturn);
+        self.noreturn_refusals.extend(other.noreturn_refusals);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);
         self.call_returns.extend(other.call_returns);
         self.kernel_bugs.extend(other.kernel_bugs);

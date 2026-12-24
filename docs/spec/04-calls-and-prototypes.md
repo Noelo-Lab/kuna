@@ -182,8 +182,8 @@ caller forwards is never passed as the callee's stated double.
 
 Every rule above reads the callee's body through the bounded decode from its
 entry, which credits a conditionally executed write (ARM's `vmovgt s0,s1`, a
-Thumb IT block) on both paths, and ends the path at a conditional return such
-as `bxlt lr` without decoding the code after it. With the option on, the
+Thumb IT block) only on the path that runs it, and ends the path at a
+conditional return such as `bxlt lr` without decoding the code after it. With the option on, the
 paths that skip such a return are decoded too, separately and each from the
 registers written before the return's condition, and only the leaf rule reads
 them, so every other rule sees the decode as before. A register counts as
@@ -3075,10 +3075,16 @@ classified:
   whether the callee **overwrites** those bytes on every path before ever
   reading them. Each path carries the register bytes already written on it; a
   read of a byte not in that set vetoes the range for the whole callee. Every
-  path *ends* somewhere — at a `RETURN`, at a nested call, at an unresolved
-  `BRANCHIND`, at a `LOAD`/`STORE` naming the register space, or at an
-  undecodable instruction — and the range must already be written when it does,
-  because past that point the walk is not reading the code that runs. That is
+  path *ends* somewhere — at a `RETURN`, at a nested call, at a `CALLOTHER` with
+  no output or a system call's, at an unresolved `BRANCHIND`, at a
+  `LOAD`/`STORE` naming the register space, or at an undecodable instruction —
+  and the range must already be written when it does, because past that point
+  the walk is not reading the code that runs. A `CALLOTHER` that computes a
+  value runs no other code, so the walk reads through it: AArch64's fixed-point
+  `scvtf s1, s1, #8` is one, and libtiff `TIFFCIELab16ToXYZ` stores through the
+  `x4` and `x6` it is handed only after it, so its wrapper `TIFFCIELabToXYZ`
+  handed on `x5` alone and the call refused it (`kuna_calleedeadarg.rs`,
+  `step_instruction`). That is
   what lets a body which overwrites `x0` and *then* calls `printf` still prove
   `x0` dead, while a body whose first act is a call proves nothing. A walk that
   records *no* terminator at all proves nothing either, and that case has to be
@@ -3098,18 +3104,60 @@ classified:
   The return-write, callee-memory, wide-return and `swiftself` probes skip
   the slot the same way. An
   instruction whose p-code branches inside itself is scored against the set it
-  was entered with and credits none of its writes, so a conditionally-executed
-  write cannot hide a later read. ARM's conditional execution branches to the
-  next instruction instead, so the walk credits such a write (`vmovgt s0,s1`, a
-  Thumb IT block) on both paths. With `armfloatargs` on, a VFP range that
-  some path writes that way before any instruction that always runs is not
-  proven dead; an integer register keeps
-  the walk's answer, so `int pick(int a, int b, int c) { if (c > 3) a = b;
-  return a; }` (`movgt r0,r1`) still loses its first argument at a caller that
-  holds an earlier call's result there. With `armfloatargs` on, the paths that
+  was entered with and those of its writes none of its branches may skip, so a
+  conditionally-executed write cannot hide a later read and AArch64's `sdiv`,
+  which skips only the division by zero, still writes its result
+  (`kuna_calleedeadarg.rs (skip_end)`). ARM's conditional execution, a Thumb IT
+  block and x86's `cmov` branch to the next instruction instead (`CBRANCH
+  inst_next`, then the write), and the path that takes that branch starts from
+  the registers written before it, so the write counts only on the path that
+  runs it (`kuna_calleedeadarg.rs (step_instruction)`). `int pick(int a, int b,
+  int c) { if (c > 3) a = b; return a; }` (`movgt r0,r1`) reads `a` on the path
+  that skips the move, and gcc -O2's `free_one_of(p, q, c)` (`test
+  %edx,%edx; cmovne %rsi,%rdi; movsbl (%rdi),%eax`) reads `p`: a caller that
+  holds an earlier call's result there keeps it as the first argument, where
+  the walk once credited the write on both paths, proved the register dead and
+  dropped it, and a use-after-free test's call lost all three arguments. With
+  `armfloatargs` on, a VFP range that some path writes that way before any
+  instruction that always runs is not proven dead firmly either. Each side of
+  a conditional branch also knows the condition from there on, as the values of
+  the one-byte flags it was computed from that it allows, until one of them is
+  written, and only where the instruction has not rewritten one since the
+  condition read it: SPARC's `be` tests the flags its delay-slot `cmp` replaces
+  (fixture `callargs_delayslot_sparc64`)
+  (`kuna_calleedeadarg/flagpaths.rs (FlagPath)`): Thumb's `ite ne; movne r3,#1;
+  moveq r3,#0` always writes `r3`, and no path skips both moves (jansson armhf's
+  `json_real_set(json, value)`, whose call lost its `json_t *` to an `r3` the
+  callee never reads; fixture `callargs_ite_arm`). A write an instruction makes
+  before its own first branch does count: `mrs r0,IPSR` clears `r0` and then
+  ors the mode into it (fixture `callargs_mrs_arm`). A register filled piece by
+  piece is written, not read, where the pieces after the first replace all it
+  kept before anything reads that
+  (`kuna_calleedeadarg/bitinsert.rs (fills)`): gcc -O0 returns box2d's `b2Vec2`
+  with `bfxil x0,x1,#0,#32; bfi x0,x1,#32,#32`, and every call of `b2Sub` took
+  the pointer its caller had left in `x0` (fixture
+  `callargs_replacedreg_aarch64`). A walk that runs out of budget reading
+  through a `CALLOTHER` that computes a value is made again ending there
+  (`probe_walk`), since box2d's `b2UpdateBodyMassData` is complete only so. One
+  that meets an undecodable instruction is made again without the flag values,
+  whose answer stands where that walk meets none.
+  AArch64's `csel` branches inside itself, and was scored against the set it was entered
+  with all along. With `armfloatargs` on, the paths that
   skip a conditional return are also walked, separately, for that option's leaf
   rule alone; no answer described here reads them. A proven-dead register trial
-  is scored `no-use` like any other definitely-unused trial.
+  is scored `no-use` like any other definitely-unused trial, unless the callee's
+  own `protoorder` statement names the register, and does not name it only as
+  part of a variadic save area: a call binds its arguments by
+  slot, so leaving that one out would refuse every argument behind it. libtiff
+  arm64 `_TIFFfreeExt(tif, p)` is `mov x0,x1; b _TIFFfree`, and
+  `TIFFGetConfiguredCODECs` passes NULL as `tif` in the `x0` its failed
+  `_TIFFreallocExt` returned; the call keeps it, `_TIFFfreeExt(0,v7)`, where it
+  once refused the `x1` behind it (`kuna_calleedeadarg.rs
+  (trial_is_dead_in_callee)`). Without a statement the same holds for a register
+  in front of one of its file the callee reads (`registers_behind`), since no
+  trial behind an unused one is an argument: mujs's `jsV_numbertostring(J, buf,
+  f)` never reads `J`, and with `protoorder off` its calls lost `buf` (fixture
+  `callargs_unreadlead_aarch64`).
 
   The same walk records a second, narrower fact for `argclobber` to read: for
   each terminator that leaves the callee, what was written on the way to it, and
@@ -3220,7 +3268,14 @@ classified:
   `calleedeadarg` caches. The callee never *takes* `x8` when no path reads it
   before writing it and no path leaves for code the walk did not read (a call,
   a `CALLOTHER` such as `svc`, an indirect branch, an undecodable instruction)
-  with it still unwritten, and then the trial is vetoed. Unlike
+  with it still unwritten, and then the trial is vetoed. A path may also hand
+  `x8` unwritten to a direct call, where the walk continued through the
+  target, and every target it reaches, shows no read of it and the callee's
+  own statement does not take it, as `passthrough`'s trailing drop asks
+  (`kuna_passthrough.rs (callee_never_reads)`): musl's `__copy_tls` hands the
+  mmap syscall number its caller left in `x8` to `memcpy`, which writes `x8`
+  before reading it. That proof is never taken at a callee another object can
+  interpose. Unlike
   `calleedeadarg`, a `RETURN` needs no write first. That rule exists so that a
   stub's ignored source-level argument survives, and `x8` is no source-level
   argument. A callee whose walk shows it reading `x8` keeps the argument
@@ -3232,7 +3287,19 @@ classified:
   calls by the user op the language's `svc` lowers to, the one `syscallregs`
   names.
 
-  Where the body does not settle it, facts about the value do. First, a
+  Where the body does not settle it, a locked prototype can. A callee whose
+  stated return comes back in registers, or that returns nothing, has no
+  result buffer, so `x8` carries nothing it takes, and the trial is vetoed
+  (`kuna_hiddenretarg.rs (returns_without_buffer)`). That is the variadic
+  import an AArch64 `-fno-plt` build reaches through its GOT slot:
+  `ldr x8,[x8,#slot]; mov w1,w19; blr x8` leaves `printf`'s own address in
+  `x8`, and `printf`'s body is not in the image, so the variadic tail's trials
+  printed it as one more argument, `printf("exported %d\n",printf,a0)`. A
+  locked return too large for the output registers keeps the trial: the
+  prototype model returns it through the buffer (its output is indirect
+  storage), so that callee does take `x8`.
+
+  Where neither settles it, facts about the value do. First, a
   value already vetoed from another call is vetoed here too. clang -O0
   computes a comparison into `w8` ahead of two calls on different paths
   (`if (pg < 1) return corrupt(4321); if (pagecount(bt) == 0) ...`). The value
@@ -3523,7 +3590,19 @@ classified:
   `r0` or `traj` in `r1`. A variadic callee is left alone: one that reads the model's last
   float argument register (a register-save prologue saves `xmm0`-`xmm7`) or that
   reads, on entry, a general register that carries the return value and no
-  argument (SysV `test %al,%al` on the vector-register count). Two other gates
+  argument (SysV `test %al,%al` on the vector-register count). A callee that
+  states its list answers for its float slots by that statement, and where the
+  caller wrote the slot inside a wider register, which heritage then guards as
+  that register, the statement registers the slot's trial itself
+  (`kuna_calleefloatreads.rs (stated_slot_width)`): gcc's `pxor %xmm0,%xmm0`
+  in front of `cvtss2sd 4(%rdi),%xmm0`, `movapd %xmm7,%xmm0` and `movq
+  %rax,%xmm0` all write the whole `xmm0`, and libtiff `L16fromY` printed
+  `LogL16fromY(em)` against `int LogL16fromY(double a0,int a1)`, the `em`
+  bound to the `double`; libpng's `png_set_cHRM` passed none of its eight
+  doubles to `png_fixed`. A SysV variadic callee, which states no float slot,
+  answers for as many of them as the call counts in `al` (`kuna_calleefloatreads.rs
+  (counted_slot_width)`): gcc -O0 passes a variadic `double` with `movq
+  %rcx,%xmm0` (fixture `callargs_countedxmm_x86_64`). Two other gates
   take the same evidence. The ARM hard-float model refuses a `d`-register call
   trial without a callee contract (`kuna_armfloatreturn.rs (call_input_allowed)`),
   and a body that reads the whole `d` register is one, so `twocalls` passes the
@@ -7679,12 +7758,17 @@ even where the surviving one was in reach, which an address-order run would
 have replaced. `lock` runs no sweep: a prototype it parked is declared, and a
 second decompile would read that function's own first answer back.
 
-Before it decompiles anything again, the sweep forgets every stated type list
-that names a superseded structure, at any pointer depth
+Before it decompiles anything again, the sweep takes every type that names a
+superseded structure, at any pointer depth, out of the stated lists
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_protoorder.rs
-(forget_statements_naming)`). A redone callee states again before its redone
-callers read it, so a callee planned first loses nothing, and a statement that is
-still stale when a redo reaches the call is not read at all. Under `types` a
+(forget_statements_naming)`). The parameter keeps its storage and size, and has
+no type until the callee states again: which registers the callee takes was read
+off its body, not off the structure. mujs's `jsV_tointeger(J, v)` is redone
+before `jsV_tonumber`, which it calls in one cycle, and lost both arguments of
+that call where the sweep forgot the whole list. A redone callee states again
+before its redone callers read it, so a callee planned first loses nothing, and
+a type that is still stale when a redo reaches the call is not read at all.
+Under `types` a
 function's callees are planned before it (a call the graph misses is the
 exception), so on the corpus measured this changes nothing there. Under `cycles`
 it is what keeps a redo from reading a stale answer made after its own first
@@ -8285,14 +8369,29 @@ CALL the flow made from a tail jump (a CALL with an artificial `RETURN` at its
 own address), decompiles those callees in a nested drive
 (`decompile_drive.rs (bootstrap_tail_callees)`), and states each one's recovered
 prototype as a callee-first run parks it: the types, the arity where it is
-sound, the output and the forwarded inputs. At most four callees are tried, and
+sound, the output and the forwarded inputs. A nested drive installs the format
+sites the loader parked for its callee (`formatstring static`), withdraws those
+the console's audit finds contradicted, adds those the console's format loop
+finds in that drive (`formatstring full`) and drives the callee again, as the
+callee's own decompile does (`decompile_drive.rs (recover_isolated_callee)`,
+`Architecture::format_site_audit`, `Architecture::format_site_discovery`):
+without them a `printf("%d", x)` in the callee typed `x` `unsigned int` where
+its own decompile says `int`, and a format only the loop finds left the
+callee's argument `unsigned long` where its own decompile says `char *`. At most four callees are tried, and
 a callee of more than 512 instructions stops while its flow is followed and
 states nothing, which bounds the cost: over 40 tail-calling functions of gawk,
 decompiled one at a time, the bound costs 2.0% more user-mode instructions and
 keeps 261 of the 265 output lines the unbounded bootstrap changes, where no
 bound costs 11.0%. The nested drives do not recurse, and declared or
-already-stated callees are skipped. `protoorder off` decompiles the function
-from its own body alone.
+already-stated callees are skipped. The one exception is the export a PLT
+stub is bound to, whose statement is the stub's whole prototype (chapter
+[02](02-lift-and-flow.md)). It is decompiled the way its own decompile on the
+same surface is: the drive at depth 0, with its own callee-contract arming
+and tail-callee bootstrap and no instruction bound but the run's
+(`decompile_drive.rs (recover_own_export)`). Only its statement is kept, and
+that drive starts no other: a call through a stub in the export's body is a
+call to the stub's export, stated as any tail callee is. `protoorder off`
+decompiles the function from its own body alone.
 
 The bootstrap also states, after the tail callees and within the same four, the
 direct callee of the CALL just before each tail call whose callee it stated
@@ -8356,7 +8455,8 @@ forwarder `ldr x8,[x3]; cbz x8,L; b target` the selected function printed
 `target(); // tail-call` while `kuna decompile` printed
 `target(a0,a1,a2,a3,a4); // tail-call`. Such a batch now runs the same
 bootstrap for each of its functions (`Architecture::kuna_tail_callee_batch`,
-set around the loop by `decompile_entries`), under the same two bounds, and a
+set around the loop by `decompile_entries`, and around a selection's export by
+`decompile_project.rs (decompile_project)`), under the same two bounds, and a
 callee stated for one function of the batch is not decompiled again for the
 next. A whole-program run, callee-first or not, does not run it. Over the first
 3000 functions of git 2.54 (x86-64, `decompile-all --limit 3000`) the bootstrap
@@ -8390,7 +8490,7 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   callee decompiled first) has a parameter starting at `R`;
 - that list is one `lock` would accept as an **arity claim**, or every register
   it names in `R`'s register file is one the callee's body takes (*What a body
-  takes*, below; *A gap stops its own register file* says what a file is)
+  takes*, below; *Arguments bind by position* says what a file is)
   (`RecoveredTypes::arity_sound`, computed only while the option is on): every
   parameter is in a register, the callee's body does not read the register its
   next parameter would arrive in (a variadic's register-save prologue does,
@@ -8438,7 +8538,19 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   argument but the return value, written and not read again between the call and
   the call or block start before it, is SysV's vector-register count (`xor
   %eax,%eax`), and a variadic callee may state an optional tail register it saves
-  (gnulib `open_safer(char const *,int,...)` saves only `rdx`);
+  (gnulib `open_safer(char const *,int,...)` saves only `rdx`). The count is an
+  integer, so only a register of a general output entry is taken for it
+  (`kuna_passthrough.rs (vector_count_register)`): an AArch64 `fmov d0,#9.0`
+  also zeroes the rest of the SVE register `z0` eight bytes at a time, and the
+  last of those writes, a piece of a float return register no parameter holds,
+  read as the count, so every call after a `double` the caller loads was taken
+  to be variadic and passed nothing it forwards (an x87 `fadd` that leaves
+  `ST0` for the call did the same on 32-bit x86). Nor is a piece of an
+  argument register the count: where a call's trial reads all of AArch64 `x0`
+  and the tail claim the `w0` inside it, heritage joins the halves with a
+  `PIECE` that reads the upper four bytes, and the function was taken to test
+  the count (`fwdwidth_a64`'s `keep`, which then passed `setk(v * 2.0)`
+  without the `base` it hands on);
 - the calling function is not variadic itself: its entry block does not read that
   return-only register before writing it or calling anything (`test %al,%al`). Its
   own recovery would read every register its prologue saves, and one argument
@@ -8463,7 +8575,12 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   recovered with a third parameter because the call to the variadic `sshfatal`
   is set up with `push %rdx; …; xor %eax,%eax`, and that push is gcc's
   stack-alignment filler; gnulib `open_safer` reads `rdx` only to pass it to
-  `open`'s `mode`;
+  `open`'s `mode`. A float register is never such a parameter: a caller passes
+  a float in a variadic tail only where it states so (SysV counts the vector
+  registers it fills in `al`), and no compiler pads a variadic call with one.
+  jansson `jsonp_dtostr(buf,size,value,prec)` hands `value` to
+  `snprintf(buf,size,"%.17g",value)` with `mov $1,%eax`, and taking that `xmm0`
+  for a tail value bound the buffer to the `double` at every call;
 - where the function touches the register nowhere, so that this pass has to
   claim it into existence (*The claim*, below), the claim does not fill a
   **hole** (`no_hole_before`). Parameters are positional: a claim at the third
@@ -8473,7 +8590,11 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   WRITES before reading. Otherwise the register becomes a parameter nothing
   sets: the `protoorder` fixture's `overrec` sets `rsi` to 16 and forwards
   `rdx`, and rendered `void overrec(unsigned long *a0,unsigned long a1,long a2)`
-  with `a1` in no statement, against the call site `overrec(v1)`;
+  with `a1` in no statement, against the call site `overrec(v1)`. The function's
+  own list is positional within one register file, so only the earlier stated
+  registers of the claimed register's file count: a `double` the function loads
+  into `xmm0` for the call is no hole in front of the `edi` it hands on
+  (`halve(a, 9.0)`);
 - the value at the call is the function's own input Varnode for exactly the
   trial's storage, or that input put back together from the pieces heritage
   split it into around a narrower read of the same register (`reassembled`,
@@ -8503,7 +8624,47 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   the proof, AArch64 C code gained parameters nobody passes: dash `killcmd`
   became `killcmd(int, void *, unsigned long a2)` forwarding `x2` past `kill`
   and `strerror` to `sh_warnx`, whose `va_start` save reads `x2` (fixture
-  `passthrough_clobbered_aarch64`).
+  `passthrough_clobbered_aarch64`). The register the call reads may also be a
+  part of a wider value, followed by its bytes through a `SUBPIECE` and the half
+  of a `PIECE` that holds them: x86-64 `movapd %xmm0,%xmm7` at entry and
+  `movapd %xmm7,%xmm0` before the call copy the incoming `double` as the low
+  halves of whole `xmm` registers, which heritage joins with a `PIECE` because
+  `pxor %xmm0,%xmm0` reads all of `xmm0`. libtiff `DoubleToRational`'s first
+  call printed `ToRationalEuclideanGCD()` with its four integer arguments
+  refused; it passes `a0` now (fixture `callargs_vecpiece_x86_64`). An
+  INDIRECT on the way is asked of the register it carries, which a copy may
+  have changed.
+
+  A float argument slot the callee's statement names and its body reads is the
+  call's argument when the register holds a realistic value there, whatever
+  else the value does (`kuna_passthrough.rs (stated_taken)`). Trial
+  scoring takes such a register only where the call is the value's one use,
+  and a float slot is its own resource section, so an inactive float trial is
+  never brought in by the integer arguments after it, which the stated list
+  then binds to the slot in front of them. jansson `pack` loads a `double`
+  into `rbp`, calls `json_real`, then `movq %rbp,%xmm0` for
+  `json_real_set(json, value)`; that callee leaves `xmm0` alone, so the value
+  merges on past the call, and `json_real_set()` refused the `json_t *`
+  (fixture `callargs_floatpast_x86_64`). The callee reads the register at its
+  entry, so what the register holds there is its argument: gcc's IPA-RA sets
+  `d0` for `i_mixed(g_buf, 1, 1.0, 2)` before two calls it knows leave it
+  alone, and the call passes the `d0` it reaches with as an unknown, its other
+  three arguments in their own slots. It is no argument where the list is no
+  arity claim and the register may hold only what an earlier call left in it, on
+  some path (`left_by_call`): mujs armhf `jsY_next(J)` is recovered with a
+  `double` in front of `J` that no caller passes. A float register past the
+  first of a struct an earlier call returns is that call's result, not what it
+  left: where the callee reads two or more vector registers in a row that the
+  body of the call in front of it all wrote, each is passed as an unknown the
+  call returned (`returned_member`), and clang AArch64's `create(b, id, def,
+  type)`, `make(b, id, get(b), def, type)` in the source, prints four floats and
+  its four integers (fixture `callargs_structfloats_aarch64`). A general register of an arity
+  claim that the body reads is taken the same way (`read_general`), as wide as
+  the callee states it: sqlite's `sqlite3ExprListDup(db, p, 0)` passes a zero it
+  also stores, and cephes's `ldexp(x, -e)` on Windows x64 four bytes of `rdx`. For a
+  constant it is enough that the finished callee uses the register, since the
+  entry walk counts no store as a read and `sqlite3ExprListDup` only stores `r2`
+  in its frame there.
 
 The variadic-call test itself reads the writing instruction's own ops as its own:
 `xor %eax,%eax` reads the register it zeroes, as its operand and again in `ZF =
@@ -8549,11 +8710,16 @@ registers the body takes, from their input Varnodes' readers. A register is
 followed through copies, phis and low `SUBPIECE`s; as wide as the low bytes that
 result needs (`lea 0x19(%rdx),%ecx` feeding a byte store reads four bytes, the
 32-bit result, not `rdx`); and not as a call's argument, across a call's side
-effect (an `INDIRECT`), as a stored value (a register-save prologue, an
-alignment push), as the preserved high part of a partial write (`PIECE`), or in
-an op whose result does not depend on it (`xor %esi,%esi`, `sbb %ecx,%ecx`'s
-compares, `and $0`, `or $-1`, matched through the separate pieces heritage gives
-two reads of one register). A register handed untouched to a named parameter
+effect (an `INDIRECT`), as a value stored into the function's own frame (a
+register-save prologue, an alignment push: an address the incoming stack pointer
+gives, moved by constants), as the preserved high part of a partial write
+(`PIECE`), or in an op whose result does not depend on it (`xor %esi,%esi`, `sbb
+%ecx,%ecx`'s compares, `and $0`, `or $-1`, matched through the separate pieces
+heritage gives two reads of one register). A store anywhere else consumes the
+value: libtiff `TIFFWriteDirectoryTagData` uses its `datatype` only by storing
+it into `dir[m].tdir_type`, and with that store left out its statement named a
+register its body did not take, so `TIFFWriteDirectoryTagLongLong8Array`'s call
+passed none of its eight arguments (`kuna_entryreads.rs (in_own_frame)`). A register handed untouched to a named parameter
 of a declared prototype (an import's library signature) is taken there; one
 handed untouched to a direct call is taken if that callee takes it. With each
 callee's types `protoorder` states what the body reads and the part it reads
@@ -8789,39 +8955,219 @@ argument, never an argument on its own), and the pass acts twice outside it:
   stand on the function's own input Varnode for exactly the trial's storage and
   satisfy the evidence, and keeps those Varnodes;
 - at the end of `ActionActiveParam::apply`, after `calleearityfwd`,
-  `calleearitylive` and `calleearitybody`, each such call's final list is
-  extended with the registers its callee's stated list names next, in order,
-  stopping at the first one the function does not forward. The final list must
-  be a leading run of the stated one, and a list holding a stack argument is
-  left alone.
+  `calleearitylive` and `calleearitybody`, each such call's final list is bound
+  to its callee's stated list by position (*Arguments bind by position*,
+  below): the stated registers in the stated order, each the call's own
+  argument or one the function forwards, up to the first that is neither. A
+  list holding a stack argument is left alone.
 
-**A gap stops its own register file.** Parameters are positional within one
-register file, not across files the convention fills independently
-(`kuna_passthrough.rs (extension_past_gaps)`). AAPCS-VFP, AAPCS64 and SysV
-x86-64 allocate float and core argument registers apart, so a stated `d0` or
-`xmm0` parameter the call does not get -- typically one the callee recovered
-as an integer, which the evidence above declines to forward because a
-float-register parameter of integer type is no claim about its kind -- leaves
-every core register after it where it was. Stopping at that first stated
-register dropped every forwarded argument behind it: Debian 12 armhf
-libasan's `__interceptor_modf` is `b __interceptor_modf.part.0`, and with the
+**Arguments bind by position.** An argument binds to the parameter at its
+position in the call's list: in the C, in a unit's declaration of the callee and
+in the facts' argument index alike (`kuna_passthrough.rs (positional_plan)`).
+AAPCS-VFP, AAPCS64 and SysV x86-64 allocate float and core argument registers
+apart, but the list prints the float registers first, so a call that loses a
+float the callee states moves every core argument into a float slot, and one
+that keeps a float the callee does not state moves them the other way. A
+wrapper that hands its own `double` on in `xmm0` and loads an `int` into `edi`
+(`double call_scale(double x) { return scale(x, 7) + 1.0; }`) printed
+`scale(7)` against `double scale(double a0,int a1)`, the `7` bound to the
+`double`; `int call_mix(int a) { return mix(a, 2.5) + 1; }` printed
+`mix(dat_2f8)` against `int mix(int a0)`, whose `double` goes unread to an
+import, the `2.5` bound to the `int`. So a forwarded register goes where the
+stated list has it, in front of the call's own arguments too, and a stated
+register the call neither passes nor forwards ends the list: an argument past
+it would bind to the parameter in front of its own. Of the call's own
+arguments the stated list does not name, one the model's fill order puts after
+every argument kept, once the whole stated list is kept, follows it, and then
+the others the callee may read, which its definition prints no parameter for. One
+the callee never reads, and every argument past the end of the kept run, is
+refused, except that one past the whole stated list the callee's entry walk
+proves it never reads is dropped, with the same warning, where the register only happens to hold a value
+(`kuna_passthrough.rs (leftover_register)`): something past the call reads it
+(gcc's IPA-RA sets `rdi` and `esi` for the next call before calling
+`fscale(float)`, which leaves them alone), it is the second result of an
+instruction run for its first (`idiv` leaves a remainder in `edx` beside the
+quotient a caller passes), or the function neither writes nor reads it and hands
+it to no callee that reads it, so passing it on would give the function a
+parameter too. Any other value is the caller's argument as far as
+the caller shows, and the call keeps it: bash's `hash_remove(name, functions,
+0)` ignores its flags, and u-boot's `ubifs_debugging_init(c)` its `c` (fixture
+`callargs_unreadarg_x86_64`). A path may also hand the register unwritten to a direct call: it is
+dropped there only where the walk continued through that call's target, and
+every target it reaches in turn, shows no read of it (the forward summary
+`argclobber` reads, `ForwardTransfer::transfer_free`, in which a recursive
+component, an import, an indirect transfer or a body the run did not decompile
+is a hole), and the callee's own statement neither names, reads nor hands it
+on. musl's `__copy_tls` reaches `memcpy` with the syscall number its caller
+left in `x8`, and its `vsnprintf` reaches `vfprintf` with a `va_list` word
+there; neither takes it (`kuna_passthrough.rs (callee_never_reads)`). The
+hidden-return veto takes the same proof. Only the body that runs proves
+anything: a shared library's function exported with default visibility is the
+body a call through the dynamic linker reaches only until another object
+interposes the symbol, so nothing is dropped at a call built past its PLT stub
+or at such a callee reached through its GOT slot (`-fno-plt`'s `call
+*f@GOTPCREL(%rip)`, AArch64's `adrp; ldr; blr`), and the argument is kept
+(`kuna_passthrough.rs (interposable)`, `LoadImage::is_interposable_function`;
+`FuncCallSpecs::through_slot` marks a call the decompile turned direct from an
+indirect transfer: a destination override, an import slot, a computed jump's
+one table destination).
+A protected or hidden function, and an executable's own, binds where it is
+defined, and a direct branch runs the body it names: a linker branches
+straight to a symbol another object can interpose only through a PLT entry,
+so a direct call to the definition (`-Bsymbolic-functions`, as Ubuntu links
+libjansson, or gcc's `-fno-semantic-interposition` alias) still drops (fixtures
+`callargs_unreadarg_x86_64`, whose `rem` keeps the remainder where it is linked to call `half`
+through its PLT stub, and `callargs_interpose_<arch>`). Only a trailing run of them is dropped, since dropping one moves every
+argument after it a slot forward: `count(seed, kind, id)` never reads `seed`,
+and `count(2, id)` would bind the `2` to it. libpng 1.6.43's `png_write_tEXt`
+(a hidden symbol) reassigns `text_len` before reading it (`pngwutil.c`
+1543-1547), and `png_write_zTXt`'s `png_write_tEXt(png_ptr, key, text, 0)` keeps the
+`0` it computes for it. A forwarded register past a stated
+register the call neither passes nor forwards is refused at the call with a
+warning, as the call's own arguments are (`kuna-passthrough-filegap.xml`). An insertion in front of the call's own arguments moves them, so it is made only
+where the model assigns the kept list (the settled list included) to exactly
+its stated storage at the callee's stated types. Where a float slot also
+consumes a core one, the register sits elsewhere once a gap is removed, and the
+insertion is not made: MIPS o32 rules make a leading float consume `a0`/`a1`.
+Windows x64 groups `xmm0` with `rcx`, so either register is the callee's first
+argument (`kuna_passthrough.rs (model_rank)`): a wrapper recovered taking its
+untouched `double` in `rcx` passes it to a callee that states `xmm0` (fixture
+`callargs_slots_pe_x86_64`).
+
+A stated list may name a parameter its callee does not have. Where the list is
+no sound claim of arity (`RecoveredTypes::arity_sound`), it orders a call's
+arguments, but a plan that would refuse one the list names, for a parameter in
+front of it that the call does not pass, is not applied, and the call keeps the
+list its own scoring gave it (`kuna_passthrough.rs (refuses_stated)`). clang's
+AArch64 prologue of a variadic function stores `q0`, which jansson's
+`error_set` recovers as a first `double`; each `error_set(error, lex, code,
+msg)` keeps its four arguments (fixture `callargs_unprovenlist_aarch64`). A register file is the type class of
+the model input entries the register overlaps, with grouped entries one file,
+as upstream's resource sections count them.
+
+This reverses an earlier rule that let a gap stop only its own file. Debian 12
+armhf libasan's `__interceptor_modf` is `b __interceptor_modf.part.0`, the
 callee recovered as `double part.0(unsigned long long a0,unsigned int a1)`
-(`a0` in `d0`) the wrapper printed `void modf(void)` and the call
-`__interceptor_modf.part.0()`, where `--option protoorder off` kept `r0`.
-gcc -O2 x86-64 `f(double x,int *p)` that moves `x` with `movq %xmm0,%rax` is
-recovered `(unsigned long a0,unsigned int *a1)`, and its tail-calling wrapper
-printed `f()` the same way. A register file is the type class of the model
-input entries the register overlaps, with grouped entries one file, as
-upstream's resource sections count them. So a stated register the call does
-not get stops the extension for the later stated registers of its own file
-only. A register of another file is taken only while the model assigns the
-list kept so far (the settled list included) to exactly its stated storage at
-the callee's stated types. Where a float slot also consumes a core one, the
-register sits elsewhere once the gap is removed, and the extension does not
-take it: Windows x64 groups `xmm0` with `rcx`, and MIPS o32 rules make a
-leading float consume `a0`/`a1`. The pass still never forwards the declined
-float register itself, so the wrapper prints `modf(unsigned int a0)` with
-`__interceptor_modf.part.0(a0)`, as with the option off.
+(`a0` in `d0`), and the pass declines to forward `d0` because a float-register
+parameter of integer type is no claim about its kind. Kept past that gap, the
+wrapper printed `__interceptor_modf.part.0(a0)`, the wrapper's `r0` bound to
+the callee's `d0` parameter; now the call passes nothing it cannot bind.
+
+A register the function forwards includes the result of an earlier call handed
+on in the storage it came back in, with no move between (`kuna_passthrough.rs
+(handed_call_result)`): libpng `png_get_sCAL_fixed` calls `strtod` and passes its
+`double` in `xmm0` straight to `png_fixed(png_ptr,fp,text)`, and the caller's
+own scoring left that trial inactive.
+
+**Every call binds to its callee's statement.** The same positional plan is
+applied, last in `ActionActiveParam::apply`, to every unlocked, non-variadic,
+direct call whose arguments are registers, or registers followed by stack
+slots, and whose callee states a list in registers or stack slots, whether or
+not the pass captured anything for it (`kuna_passthrough.rs
+(bind_to_statement)`), under the one policy the extension above binds by
+(`fixed_plan`). It is part of `passthrough`: with
+the option off, a call's list stays as upstream's scoring left it. An argument
+no slot binds truthfully is refused, and a warning at the call names it:
+`argument in d0 not printed: sub_10748's recovered parameters do not take it`,
+or `... take XMM0_Qa in front of it, which this call does not pass`.
+
+An argument the callee's list does not name, which its body may still read, has
+no parameter to bind to in the printed definition. It goes last, behind every
+argument the list names, stack slots too, a float behind the general ones, so the
+named ones keep their places and nothing is left out. gcc -O0's `f0(long,int,int,double,double,
+double unused)` stores `xmm2` and never reads it again, and its definition prints
+five parameters; a call passes all six arguments, the unread one last; printed third,
+it moved every integer a parameter on. `forward(k, 2.5, 7)`,
+whose `double` the callee only hands on, prints `forward(k,7,2.5)` (fixture
+`callargs_forwarddouble_x86_64`). One the callee provably never reads is refused.
+
+AArch64's `x8` is no argument register, so a call that shows none in it still
+places every argument behind it: a wrapper that returns the struct its own callee
+writes through `x8` leaves its caller's `x8` alone, and a function's own list has
+no `x8` to state. A caller of such a wrapper passes the buffer in `x8`, and the
+call keeps it, behind the arguments the wrapper's list names, where a body the
+wrapper hands it to reads it (`ForwardTransfer::reaches_read`; fixture
+`callargs_hiddenret_aarch64`).
+
+A stated register the body never reads makes no gap (`positional_plan`): mujs
+armhf `jsY_next(J)` is recovered as `double jsY_next(double a0,struct_40 *a1)`,
+and its calls keep `J` (fixture `callargs_phantomfloat_arm`). A list that is no
+arity claim makes none for any parameter the call lacks, since the list is in
+doubt as much as the call (`unproven_plan`): the call keeps its own arguments,
+less those the callee provably never reads, and the forwarded registers the body
+reads go in between by the convention's order (fixture
+`callargs_mixedvec_x86_64`). A call that only forwards registers loses none
+of its own, so it ends its list at a gap the body shows is real, by reading the
+register or storing it: `bits_tail`, a wrapper of `bits(xmm0, rdi)` that cannot
+forward an `xmm0` the list states as an integer, refuses its `rdi`
+(`body_proves`). A list that
+fills an argument register file whose last register its body only spills
+(`spilled_inputs`) is the save area of a variadic function
+(`states_save_area`), no arity claim either: clang AArch64's
+`logf_(o, "%.16g", x)` prints the `double` its format names. Nor does the
+slot of a general register there type the argument in it, since `va_arg` reads
+some other one through it (`stated_argument_type`, fixture
+`callargs_savedslot_aarch64`): `take(k, "ii", 2021, v)` printed the `2021` as
+`9.98506670245159e-321`.
+
+A register the finished callee no longer uses is not read, whatever its first
+instructions did with it (`kuna_entryreads.rs (live_inputs)`). A body cut short
+at bytes that are no instruction, or at the instruction limit, shows no such
+thing (`kuna_entryreads.rs (cut_short)`). Its list still says which registers a
+wrapper hands on, but binds, reorders and removes no argument (`funcdata.rs
+(kuna_binding_statement)`): libcares ppc64el's `ares_streq` keeps
+`ares_strcmp(a0,a1)` (fixture `callargs_cutforward`), and libnghttp2 armhf's
+`nghttp2_pack_settings_payload2` uses its `r0` only for a last call into code
+kuna decodes in the wrong instruction set, and every call of it keeps the `r0`
+(fixture `callargs_badtail_armhf`). Nor is a store into the function's own
+frame a use, also where the offset was moved through a register, as gcc's Thumb
+stack probe does (`in_own_frame`). A general one an arity claim names and the
+finished callee computes with (`used_inputs`) is taken even where the entry
+walk proved nothing, and a wrapper hands it on (`stated_width`): sqlite's
+`fts5ExprSynonymList` saves its last two parameters in its frame and reads them
+back behind a loop. What only a join reads is no such use: the value may belong
+to a path that never runs, as in betaflight's `microsISR()`. A general register
+an arity claim names in front of an argument the call passes is forwarded even
+where nothing shows yet that the callee uses it (`hole_width`): mujs's
+`jsV_tonumber` is in a call cycle, and lua's `luaK_dischargevars` on PowerPC
+only hands `fs` to the targets of its jump table.
+
+Each
+refused argument is also recorded with its CALL
+(`Funcdata::kuna_refused_arguments`), so a host that reads the analysed
+function knows the call's list is incomplete. A list with a parameter joined from several
+registers is left alone, since position says nothing about its pieces. A
+stack argument binds to the stated parameter at its position too
+(`bound_plan`): the registers in front of it are planned as above against the
+stated list's registers, and a stack argument is kept where every stated
+register is kept, the call passes each stated stack parameter in front of it,
+and it holds part of a stated one (a callee may state a narrower parameter in
+the slot, as libtiff's `TIFFWriteDirectoryTagData` states a `uint32` at
+`stack:8`) or lies past the whole stated list. The bytes decide, not the count:
+a 32-bit callee may read a `double` as two words, which its caller passes as
+one, and every argument behind it still follows in the stated order (fixture
+`callargs_words_i386`). Any other stack argument is refused and named (`argument in stack slot 0x8 not
+printed: ...`), and a register past the stated registers is refused where a
+stated stack parameter follows them, since it would bind to that one. Nothing
+is dropped from such a list. Both paths skipped a call with a stack argument
+before, so a missing leading float still moved every integer argument behind
+it: `call_sc9(x)` hands its `double` on and loads nine integers, the last ones
+on the stack, and printed `sc9(1,2,3,4,5,6,7,8,9)`, the `1` bound to the
+`double` (fixture `passthrough_stackargs_<arch>`). A rewrite whose inputs do not
+relink puts the call's old inputs back and says so in a warning at the call
+(`rebind`). A
+callee whose recovered prototype is variadic states no types, but files its
+named parameters' storage and what it returns, for a tail call that hands it
+back (`kuna_protoorder.rs (state_variadic)`): a call's
+arguments in them go first, in their order, and every other argument follows
+as a variadic one, a `double` in `xmm0` too. A function that hands a register on
+to such a callee takes it only where it is a named one: the prologue saves the
+others whatever the call passed (sqlite's `deleteCell` reaches `sqlite3_log`, and
+its calls gained two arguments nothing sets). A PLT stub's own jump hands on
+every argument register, whatever the export's body does with it, so one bound to
+a variadic export passes the whole general register file, and one whose export
+only spills a parameter passes that too (`Funcdata::kuna_passthrough_stub_jump`,
+fixture `callargs_varstub_aarch64`).
 
 **A forwarded register fills its slot.** A register trial the scoring leaves
 inactive because it stands on the function's own value -- its input Varnode, or
@@ -10218,8 +10564,11 @@ that hands its `va_list` to a callee (`vfprintf(f, fmt, ap)`), and
 `body_reads_save_area` refuses it otherwise: a load from a saved slot (gcc folds
 a `va_arg` whose offset it knows into `mov 0x28(%rsp),%eax`); a pointer into a
 saved slot, or `R` itself, loaded through, passed to a call or returned, or
-turned into another 64-bit value (`carries_pointer`; a flag, a comparison or
-the `eax` half `xor %eax,%eax` reads is none of these), except `R` stored as a
+turned into another 64-bit value (`carries_pointer`; a flag, a comparison,
+the `eax` half `xor %eax,%eax` reads, or a mask by a constant below `0x10000`
+is none of these: clang's frame puts the save area at the stack pointer itself,
+and the parity flag of `sub $0xd0,%rsp`, `popcount(rsp & 0xff)`, is no use of
+the area), except `R` stored as a
 value into a frame slot, the `va_list`'s `reg_save_area` field (a `va_arg` loop
 that keeps `R` in a register and adds `gp_offset` to it is refused); a load
 from a `va_list` whose `reg_save_area` field holds `R` (an unoptimized
@@ -10235,9 +10584,97 @@ parameters, and `ActionInputPrototype` gives the recovered prototype its `...`
 (mark_variadic)`); a prototype with no named parameter prints `(...)`. The
 `va_list` field initialisations stay as assignments (`v1 = 8; v3 = 0x30;
 v4 = __builtin_dwarf_cfa(); v5 = v2;`), and `va_arg` in a function's own body
-is not recognised. `protoorder` still declines a variadic recovered prototype
-(`Decline::Variadic`), so callers recover their own arguments to such a
-function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+is not recognised. `protoorder` still declines to state the types of a
+variadic recovered prototype (`Decline::Variadic`), but files its named
+parameters' storage, and a call binds its first arguments to them (*Every call
+binds to its callee's statement*, under `passthrough`).
+
+**A prologue that matches but cannot be folded** still makes the function
+variadic (`kuna_varargsave.rs (mark_unnamed)`): the saves stay in the body,
+reading the registers past the named ones as unnamed inputs (`in_XMM0_Qa`),
+and the recovered prototype is the named parameters and `...`, never the eight
+`xmm` registers first. The compiler starts each save area at the first unnamed
+register of its file, so the registers below it are named, and they stay
+parameters whether or not the body reads them (`mark_named`): an `-O0`
+`first0(int n, ...)` that never reads `n` keeps it. A file with no save area
+proves nothing (gcc saves none of a file `va_arg` never reads there), and none
+of its registers is made a parameter. libtiff `TIFFErrorExtR(tif,module,fmt,...)` builds the
+save area's address in `rcx` for its `va_list`, leaves it there at its error
+handler's call, and no callee read can prove the handler ignores `rcx`; it
+printed fourteen parameters, the `xmm` registers first, and each of its 417
+calls bound `tif` to a `double`. The same holds for an AArch64 prologue whose
+fold is refused for the body's reads (`find_aapcs64`), unless the prototype is
+locked or a `<stdarg.h>` name refuses it. Where its `va_list` initialisation
+stores `__stack` above the entry stack pointer, beside a `__gr_top` that is the
+entry stack pointer (`named_stack_bytes`), a named argument is on the stack,
+and the named list is not all of it: gcc's `ninth(double, ..., double, int n,
+...)` passes eight doubles in `d0`-`d7`, which no save area shows and its body
+never reads, and the ninth on the stack, so its prototype prints `n` and
+`...` only. The refusal says so in a warning (`a named argument is on the
+stack (__stack is the entry stack pointer plus 0x8), so the named parameters
+printed are not all of them`). A System V prologue, folded or not, shows the
+same in `overflow_arg_area`, the entry stack pointer plus 8 plus the named
+stack arguments' bytes, beside a `reg_save_area` that is the save area
+(`sysv_named_stack_bytes`): gcc's `f7(long a, ..., long f, long g, ...)` passes
+`g` on the stack and prints `a0`-`a5` and `...` with the warning `A named
+argument is on the stack (overflow_arg_area is the entry stack pointer plus
+0x10), so the named parameters printed are not all of them` (fixture
+`varargsave_namedstack_x86_64`).
+
+The named list a variadic function files for its callers
+(`kuna_protoorder.rs (state_variadic)`) says what it proves: whether a named
+argument lies on the stack, and, for each register file, whether the list may
+lack a named register there (`kuna_varargsave.rs (unproven_files)`: the file's
+named registers are the ones below the first its save area stores, and the
+file is whole where the prototype takes each of them, or every register of the
+file; a file with no save area proves nothing). A call binds its first
+arguments to the list, and the rest follow as variadic ones, only where each
+one's place is proven (`kuna_passthrough.rs (close_variadic_tail)`). The named
+parameters print first, in storage order, and the variadic ones after them,
+and within one register file the named registers come first, so an argument
+past the list holds its place unless a named argument lies on the stack (every
+argument behind the list would take its place); or the call passes fewer
+registers of a file than the prologue proves named there (a named argument it
+does not pass goes in front of every variadic one); or it is, or may be, a
+named parameter the list lacks (one the prologue proves named, or any argument
+of a file the prologue proves nothing about) and it is ranked in front of the
+list's last parameter, or prints behind an argument of the other file, in front
+of which a named one belongs; or the call passes no argument in a lower
+register of its file, or a lower stack slot (`lost_below`: the call lost an
+argument there); or an argument in front of it was refused. For a file with no
+save area the list stands as a fixed list stands for its callee: an argument of
+that file holds its place where nothing in the call contradicts it, named or
+variadic (`v_sum(3, a, a + 1, a + 2)` on AArch64, whose body reads no float
+`va_arg`, binds).
+Where some argument's place is not proven, the ones in front of it that hold
+theirs whatever the list lacks are kept: with no `double` in the call and no
+vector register proven named, the general registers in their order and then,
+once all of them are passed, the stack slots. OpenSSH's `sshlog(file, func,
+line, showfunc, level, suffix, fmt, ...)` has `fmt` on the stack and prints
+`(...)`, and its calls keep every argument. Every one from the first in doubt on
+is refused and named at the call
+(`argument in XMM0_Qa not printed: sub_12b0's recovered named parameters are
+not all of them, so nothing places it`), and listed among the call's
+incomplete arguments. `f7(q, 2, 3, 4, 5, 6, 7, 2.5, 9L)` printed
+`f7(a0,2,3,4,5,6,dat_400120,7,9)`, the `2.5` in `g`'s place; it prints
+`f7(a0,2,3,4,5,6,7)`, the first stack slot being the named argument, and
+refuses the `2.5` and the `9`. jansson's `jsonp_error_set` prints
+`(...)`: a call that passes its six named integers in the general registers
+binds them, since they hold their places named or variadic. One that also passes
+a `double` prints it last (fixture `varargsave_gap_x86_64`'s `eset`): where the
+call passes every register the prologue proves named, none is named on the stack
+and it lost no argument, only the list lacks one, so the named registers go
+first, then the other general ones and the stack, then the variadic floats. `vfd(double d, int n, ...)`, whose body never reads `n`, prints
+`(double a0,...)`, and `vfd(1.0, 5, 2.5)` printed `2.5` in `n`'s place; it
+refuses the `5` and the `2.5`; clang does not even set the `5` its callee
+never reads, and the call refuses the `2.5`, since the prologue proves one
+general register named and the call passes none. `ninth`'s callers refuse every argument past
+`n`. Where the body reads the named stack argument, the prototype holds it,
+the named list is whole, and no warning is given (`judge_named_stack`, run
+once the prototype is recovered, each stack parameter taking its whole
+eight-byte slot, System V's eightbyte and AAPCS64's rounded stack argument):
+`f7` that reads `g` prints `a6` at `stack:8`, and a call binds `7` to it, and
+so does one whose `g` is an `int`. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
@@ -10263,7 +10700,16 @@ outside the areas, the `va_list` field it fills (an inline `va_arg` adds
 `__gr_offs` to `__gr_top` and loads through the sum). A pointer into the middle
 of a saved slot is refused wherever it is stored, because the reload of the
 slot it was spilled to is not followed. A load of such a field is a raw top:
-it may be stored again or returned, and a call that takes it needs the proof
+it may be stored again or returned, it is followed past a call's INDIRECT
+whatever the call's effect, since heritage gives a register the model says
+the call kills an INDIRECT creation that reads nothing, so an INDIRECT that
+reads the value is an effect nobody stated and the value may reach a later
+reader (jansson's `error_set` copies its `va_list` through `q0` and `q1` for
+`vsnprintf`, whose model kills `q0` but not `q1`, and the `q1` past the call
+reaches the next call's trial, so its fold is refused, fixture
+`varargsave_vacopy_aarch64`; `varargsave_vrtop_aarch64` hands that `q1` to a
+helper that loads the `q7` save slot below `__vr_top`, which a fold would
+have deleted), and a call that takes it needs the proof
 below, stored or not, so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
 passing `ap` to a call) is refused. A call that takes a `va_list` and another
 frame address may write that address (a `va_copy` done by a helper), so the

@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_namedstackread_x86_64.so",
+    "binary_sha256": "762bd5edbec389fe9c88e7bcf77097d1f165620a2dff2745ace9b681c5a01e30",
+    "binary_size": 2304,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_namedstackread_x86_64.so",
+    "selector": "call7i",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void sub_12b0\\(long a0,long a1,long a2,long a3,long a4,long a5,long a6,\\.\\.\\.\\)\n",
+      "  sub_12b0\\(a0,2,3,4,5,6,7,9\\);\n",
+      "  sub_12b0\\(a0,2,3,4,5,6,7\\); // warn: argument in XMM0_Qa not printed: sub_12b0's recovered named parameters are not all of them, so nothing places it, warn: argument in stack slot 0x10 not printed: sub_12b0's recovered named parameters are not all of them, so nothing places it"
+    ],
+    "stdout_absent": [
+      "named parameters printed are not all of them"
+    ]
+  },
+  "notes": "f7 reads its named stack argument g, so its prototype holds g at stack:8 and the named list is whole: it warned that it was not, and call7i refused the 9 past it. call7's 2.5 still cannot go in front of g, so it and the 9 behind it are refused.",
+  "probe_id": "p-80d94b231003"
+}

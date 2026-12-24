@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_storeonly_aarch64.so",
+    "binary_sha256": "24062029bf9b93d0f7f38feb1a26f7619a62b6b5e7e17f02c2b97cbbe2f9946b",
+    "binary_size": 2792,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_storeonly_aarch64.so",
+    "selector": "put_empty",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "return put\\(a0,a1,a2,a3,0,0,0,0\\);",
+      "long put\\(long a0,long a1,void \\*a2,long a3,unsigned short a4,long a5,long a6,long a7,long a8\\)"
+    ],
+    "stdout_absent": [
+      "return put\\(\\);"
+    ]
+  },
+  "notes": "The AAPCS64 twin of passthrough-keeps-an-argument-its-callee-only-stores: put uses x4 only by storing w4 into the record x2 points at.",
+  "probe_id": "p-ce4a85c67acd"
+}

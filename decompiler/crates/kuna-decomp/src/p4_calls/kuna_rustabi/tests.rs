@@ -757,3 +757,20 @@ fn memory_probe_distinguishes_return_fetches_observers_and_stack_pivots() {
     pivot.dump(&at,OpCode::CPUI_INT_ADD,Some(&sp),&[sp.clone(),value(8)]);
     assert!(pivot.changes_stack_outside_return(std::slice::from_ref(&sp)));
 }
+
+/// A slot near the top of its space is no range the callee summary measures:
+/// asked about it, the summary proves nothing, where `offset + size`
+/// overflowed (a debug build panicked, a release build measured a wrapped
+/// range). A write whose end would pass the top reaches every byte above its
+/// start, so it is not missed by a range below the top either.
+#[test]
+fn a_range_past_the_top_of_its_space_proves_nothing() {
+    let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 1, 1));
+    let at = |off: u64| Address::new(Rc::clone(&stack), off);
+    let nothing = CalleeReturnWrites { complete: true, ..CalleeReturnWrites::default() };
+    assert!(!nothing.proves_untouched(&at(u64::MAX - 3), 8), "offset + size passes the top");
+    assert!(nothing.proves_untouched(&at(u64::MAX - 15), 8), "a range below the top still answers");
+    let wraps = CalleeReturnWrites { complete: true, writes: vec![(5, u64::MAX - 5, 8)], ..CalleeReturnWrites::default() };
+    assert!(!wraps.proves_untouched(&at(u64::MAX - 9), 6), "a write past the top overlaps the bytes under it");
+    assert!(wraps.proves_untouched(&at(u64::MAX - 31), 8), "and leaves a range below its start alone");
+}

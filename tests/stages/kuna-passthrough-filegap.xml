@@ -28,9 +28,16 @@
     the rdi its body reads, so `sst_tail` printed `sst_tail(void)`.
 
     SysV allocates XMM and general argument registers independently, so a gap
-    in the XMM registers leaves rdi where it is: both wrappers now take rdi
-    and pass it on. On Windows x64, which groups xmm0 with rcx, the same gap
-    would move the pointer, and the extension still stops there.
+    in the XMM registers leaves rdi where it is, and both wrappers took rdi and
+    passed it on as `bits(a0)`. But an argument binds to the parameter at its
+    position in the call's list, in the C, a unit's declaration of the callee
+    and the facts' argument index alike, and `bits` lists xmm0 first: `bits(a0)`
+    bound the pointer to the double. A stated register the call neither passes
+    nor forwards ends the list, and a forwarded register past it is refused at
+    the call with a warning that names the register in front of it (#1, #2):
+    neither call passes rdi in xmm0's slot (#3), neither wrapper takes the rdi
+    it cannot pass (#4), and no call drops it without a word (#5). On Windows
+    x64, which groups xmm0 with rcx, the same gap would move the pointer too.
 
     Stage / sub-stage: P4 "active-input-trial-scoring" (passthrough's
     extend_pending and stated_width). A strict correctness fix with no
@@ -54,9 +61,9 @@ f2
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="filegap x86 #1: the bits wrapper takes the rdi it forwards" min="1" max="1">^[^(]* bits_tail\([^,()]* \*?a0\)$</stringmatch>
-<stringmatch name="filegap x86 #2: and passes it to bits" min="1" max="1">^  (return )?bits\(a0\); // tail-call$</stringmatch>
-<stringmatch name="filegap x86 #3: the sst wrapper takes the rdi it forwards" min="1" max="1">^[^(]* sst_tail\([^,()]* \*?a0\)$</stringmatch>
-<stringmatch name="filegap x86 #4: and passes it to sst" min="1" max="1">^  (return )?sst\(a0\); // tail-call$</stringmatch>
-<stringmatch name="filegap x86 #5: no tail call drops every argument" min="0" max="0">^  (return )?(bits|sst)\(\); // tail-call$</stringmatch>
+<stringmatch name="filegap x86 #1: bits_tail's call refuses the rdi it forwards and names the xmm0 in front of it" min="1" max="1">^  (return )?bits\(\); // tail-call, warn: argument in RDI not printed: bits's recovered parameters take XMM0_Qa in front of it, which this call does not pass$</stringmatch>
+<stringmatch name="filegap x86 #2: so does sst_tail's call" min="1" max="1">^  (return )?sst\(\); // tail-call, warn: argument in RDI not printed: sst's recovered parameters take XMM0_Qa in front of it, which this call does not pass$</stringmatch>
+<stringmatch name="filegap x86 #3: no call passes rdi in the slot of xmm0" min="0" max="0">(bits|sst)\(a0\)</stringmatch>
+<stringmatch name="filegap x86 #4: neither wrapper takes the rdi it cannot pass" min="2" max="2">^[^(]* (bits|sst)_tail\(void\)$</stringmatch>
+<stringmatch name="filegap x86 #5: no tail call drops an argument without a warning" min="0" max="0">^  (return )?(bits|sst)\(\); // tail-call$</stringmatch>
 </decompilertest>

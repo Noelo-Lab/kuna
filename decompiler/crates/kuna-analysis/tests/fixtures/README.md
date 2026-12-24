@@ -14,6 +14,7 @@ real ELF parser.
 
 | File | What | Exercises |
 |---|---|---|
+| `seededentry_le32` | synthetic stripped ARM32 ELF (468 bytes; generator `seededentry_le32.py`, regenerate with `python3 seededentry_le32.py`), SHA-256 `98a7b9e1c7f31b9ab608a6deff3764c396aca7b5298fe4bbc8b15629ede99d37`: A32 `_start` at `0x10100` (`bx lr`), followed by unreferenced Thumb caller/callee (`0x10110`/`0x10120`) and A32 caller/callee (`0x10130`/`0x10140`) | caller-seeded discovery roots, ARM/Thumb mode painting, and function removal (`ConsoleProgram::seed_function`, `ConsoleProgram::remove_function`); read by `kuna-console/tests/verify_seededentry.rs` |
 | `assert_storage_aarch64.so` | built from `assert_storage_aarch64.s` (`llvm-mc -triple=aarch64 -filetype=obj assert_storage_aarch64.s -o a.o`; `ld.lld -shared -Bsymbolic -z max-page-size=0x1000 a.o -o assert_storage_aarch64.so`, Ubuntu LLVM version 21.1.8), SHA-256 `d25feb0ad46b8fccfc6345281ba439811753ed819ae335a228ecea262f39bbdd` | linked AArch64 shared object, 1824 bytes; readelf -s: pick at 0x1264 (8 bytes, `str w1,[x0,#24]; ret`) and read_back at 0x126c (24 bytes), which calls pick directly at 0x1274 and loads through the returned pointer; read by `kuna-cli/tests/assert_storage_names.rs` |
 | `return_hint_noarg_aarch64.so` | built from `return_hint_noarg.c` with Ubuntu `aarch64-linux-gnu-gcc` 15.2.0 `-O2 -fPIC -fno-optimize-sibling-calls -shared -nostdlib -Wl,-z,max-page-size=0x1000,--build-id=none`, SHA-256 `362b86d3b84f5d07062d2c4a964e62d133e933b234312dd12392702c0cc84c43` | AArch64 shared object, 5992 bytes; h at 0x2c0 calls the imports g (0x2cc) and then f (0x2d4) through their PLT stubs, with g's result still in x0 at the second call; k at 0x2e8 copies its own argument to x19 and calls f (0x2f8) with that argument still in x0; read by `tests/stages/kuna-returnhintcaller.xml` as the controls for a stated return on a callee that takes no argument |
 | `wholeinputarg_a64.o` | 936-byte AArch64 **`.o`** (ET_REL, not linked) assembled from `wholeinputarg_a64.s` with GNU as 2.46 (`aarch64-linux-gnu-as -o wholeinputarg_a64.o wholeinputarg_a64.s`); SHA-256 `3861a1ae536083aab9cdd077f0fed531622433e795c81c5d009c4476de9f8a92`; declarations in `wholeinputarg_a64.h` | `g` (left undeclared, recovered as `int g(int a0)`) reads only `w0`; `f2(long n)` calls it with `x0` untouched, `fwd2(char *p, void *fp)` and `sfld(struct S s, void *fp)` tail-call `fp` with `x0` untouched, and all three state a 4-byte return. Under `decompile-all --types wholeinputarg_a64.h`, `fwd2` passes `p` whole while `f2` keeps `g((int)n)` and `sfld` keeps `s.a`. `tests/cli/wholeinputarg-passes-a-stated-pointer-whole.json` |
@@ -128,17 +129,33 @@ real ELF parser.
 | `pe_pdbinterior_x86_64.exe` + `pe_pdbinterior_x86_64.pdb` | hand-assembled PE32+/x86-64 (2.5 KB) and its matching sidecar PDB (8 KB, an MSF container with 512-byte blocks), both written by generator `pe_pdbinterior_x86_64.py` (regenerate with `python3 pe_pdbinterior_x86_64.py`; no toolchain). `_start` calls twenty `mov eax,imm ; mov edx,-1 ; cmp ; cmovnz ; ret` helpers `pick_00`..`pick_19`; `cascade_leaf`@`0x1400011c0` (56 bytes) is called by nothing, has no `.pdata`, and only the PDB names it (`S_PUB32` + an `S_GPROC32` with its code length). `static_leaf`@`0x140001340` is the same code with only an `S_LPROC32` (no public); the public `handler_leaf`@`0x140001380` has a helper-shaped block after its last `ret` (`0x1400013a0`), `caller_leaf`@`0x1400013c0` only calls its inner routine (`0x1400013d0`), `noreturn_leaf`@`0x140001400` calls the public `abort`@`0x1400013f0` before its block (`0x140001410`), `indirect_leaf`@`0x140001440` and `fastfail_leaf`@`0x140001480` put a gap-walk block after a targetless call (an indirect `call [rip]` and `int 0x29`), `_start` calls both `called_leaf`@`0x1400014c0` and its interior `0x1400014d0`, and `pubinside_leaf`@`0x140001500` carries a second `S_PUB32` (`pub_inside`@`0x140001510`) at its interior; three more `S_LPROC32` records carry extents no body can have: `absurd_length`@`0x140001540` (length `0xfffffff0`), `past_text`@`0x140001548` (runs past `.text`'s end at `0x140001550`) and `in_rdata`@`0x140002008`. The CodeView record and the PDB info stream share GUID `414E554B-4450-4942-4E54-4552494F5231`, age 1 | `pdbinterior` (GH-468, the reduction of `ab_o2.exe`'s `cascade_switch`): with `aif strict` (the `auto`/aggressive default) the gap walk accepts `0x1400011d0`, the fall-through `mov eax,10 ; mov edx,-1` inside the leaf that matches the helpers' fingerprint, and `funcboundflow` cuts the `0x1000` case. `--option pdbinterior off` (or `pdb off`) shows `sub_1400011d0` and the truncated render; the default rejects it from the PDB procedure extent. The same walk finds `0x140001350` inside `static_leaf`; the `pdb` pass names `static_leaf` from its module-stream `S_LPROC32`, so the extent applies and the entry is rejected (with `pdb off` it is the code's only function and stays). It also finds `0x1400013a0`, `0x1400013d0`, `0x140001410`, `0x140001450` and `0x140001490`, which the default keeps because no procedure's own flow decodes them (the last three sit past a call it cannot prove returns); `0x1400014d0` stays because `_start` calls it, and `pub_inside`@`0x140001510` stays because its interior public blocks `pubinside_leaf`'s extent. The three impossible extents are never used and name no function, and a copy whose CodeView age is changed commits the `pdb off` inventory. e2e `kuna-console/tests/verify_pdbinterior.rs`, probes `tests/cli/pdb-leaf-interior-entry.json` and `tests/cli/pdb-interior-keeps-unreached-entries.json` |
 | `cpp_noreturn_x86_64` | non-PIE x86-64 C++, not stripped (source `cpp_noreturn_x86_64.cpp`) | the **no-return × demangle cross-pass seam** (`s1_loader::noreturn` + `s1_demangle`): `.dynsym` carries the mangled no-return imports `_ZSt9terminatev` (demangled `std::terminate`) and `__cxa_throw`, both UND (`.dynsym` address 0) — their real FunctionSymbols are installed at the PLT stubs `_ZSt9terminatev@plt`=`0x401070`, `__cxa_throw@plt`=`0x4010a0`. The no-return scan emits those **stub addresses** under the raw names, so the commit resolves the *demangled* funcsym **by address** (`find_function_across_scopes`); a name lookup of the mangled string would miss. e2e: `fail()` (`_Z4failv`=`0x401196`, demangled `fail`) tail-calls `std::terminate()` → `void fail(void)` with the `Subroutine does not return` warning and no dead fall-through; `main`=`0x4011a3` |
 | `eh_lsda_x86_64` | non-PIE x86-64 C++ try/catch, **`.symtab` stripped** (source `eh_lsda_x86_64.cpp`) | `.eh_frame` LSDA landing-pad discovery (`s1_entry::EhFrameLsdaPass`, gated `--option eh_frame_full on`, the GccExceptionAnalyzer full `.gcc_except_table` markup): the `zPLR` CIE's `L` augmentation points each FDE at its LSDA in `.gcc_except_table` (`may_throw`@`0x40218c`, `guarded`@`0x402198`); the call-site tables decode to landing pads `0x4012bf` (may_throw cleanup), `0x4012e2` (guarded catch dispatch), `0x401352`/`0x401366` (guarded cleanup) — all `endbr64`, all **mid-function** (reached only by the unwinder, so NOT FDE pcBegins; the FDE-start oracle misses them). e2e (`verify_eh_frame_full`): with `--option eh_frame_full on`, `0x4012e2` registers as `sub_4012e2` and decompiles by name; default-off it is absent (discovery byte-identical to FDE-pcBegin only). FDE pcBegins (function starts): `may_throw`=`0x401256`, `guarded`=`0x4012d6`, `main`=`0x40137a` |
+| `noreturn_caughtloop_x86_64` | 10.8 KB static x86-64 ELF with symbols, built from `noreturn_caughtloop_x86_64.cpp`, compiled once with `-DLOOPS` and once without, and the C++ runtime stubs `noreturn_landingpad_rt.c` (recipe in the `.cpp`; Ubuntu clang 14.0.0 `--target=x86_64-linux-gnu -O2 -fno-pic -fexceptions`, GNU ld 2.38 `-static --eh-frame-hdr`), SHA-256 `01cc4e0baf8fe67ed2a280e2d23877c7db35d968fab82afed6f2b140deaaf24e` | an exception ends an endless loop and a caller goes on (`noreturn_propagate`): `run` (0x4010a0) and `run_drain` (0x4010c0) call the loops `pump` (0x401040) and `drain` (0x401060, with a cleanup pad) in a `try` block and return `seen + 7` and `seen + 8` after it; `idle` (0x4010e0) calls `spin` (0x401090) with nothing to catch. Read by `tests/stages/kuna-noreturnpads.xml` |
+| `noreturn_caughtwrap_x86_64`, `noreturn_caughtwrap_x64.exe`, `noreturn_caughtwrap_x86.exe`, `noreturn_caughtwrap_mipsel.so`, `noreturn_caughtwrap_aarch64.so` | 3.7 KB static x86-64 ELF, 6.0 KB PE x64, 5.5 KB PE x86, and 5.4 KB MIPS32 and 7.0 KB AArch64 shared libraries, all with symbols, built from `noreturn_caughtwrap.cpp` in three parts (`PART` 1 to 3), with stubs for the C++ and SEH runtime (recipe in the `.cpp`; Ubuntu clang and lld 21.1.8, `-O1`, `clang-cl /O1 /EHs`), SHA-256 `7bbf9e65da728b48be0a26a4adbb8f7fe7070fb7c544ea0ed5bfd90df7bb1e53`, `cf468555b54d33ee675ad5d3f9e95e69577f367f16d6db40ca416c75cb243a6e`, `ecb59b35a57bb3d533097531bbe10b6c05fcd130e204acb3a1d0d30e2902a8e6`, `bd5c1797f4f4af632d7c558dde9345def91d5016ce4be1d47adf8c1d8dde9d75`, `7da0f3535b95d0a49ff12e965e507b3e9aff0b4aaf59d635e0b798294c3e7c36` | a caller goes on after an exception from an endless loop behind two wrappers, the inner of which can also exit (`run`, and `run_seh` with `__except`), or called directly (`run_loop`, `run_seh_loop`; through the GOT in the two libraries), or through a pointer (`run_ptr`), or after a Linux static key's jump (`run_key`, x86-64 ELF) (`noreturn_propagate`). Read by `tests/stages/kuna-noreturnpads.xml` |
+| `noreturn_landingpad_x86_64` | 7.1 KB static x86-64 ELF with symbols, built from `noreturn_landingpad_x86_64.cpp` and the C++ runtime stubs `noreturn_landingpad_rt.c` (recipe in the `.cpp`; clang 22.1.2 `--target=x86_64-linux-gnu -O2 -fno-pic -fexceptions`, LLD 21.1.8 `-static --eh-frame-hdr`), SHA-256 `132cd7b1a9d04b0e45ccc7195a53d759188d2cd40ea60e24d36996e6a7858128` | exception resumption points (`noreturn_propagate/kuna_resume.rs`): each C++ function's FDE names its LSDA in `.gcc_except_table`. `caught` (0x4010b0) calls the throwing `raise_code` and its catch-all pad at 0x4010b6 returns 1; `caught_self` (0x4010d0) throws itself, so its pad (0x4010ee) follows `call __cxa_throw` and the listing decodes it as the call's fall-through; `caught_loop` (0x401040) calls `maybe_raise` in an endless loop and its pad (0x401059) follows the loop's jump, so no flow decodes it; `guarded` (0x401110) and `self_guarded` (0x401140) run `~Guard` in their pads and resume unwinding through `_Unwind_Resume`; `use_caught`, `use_caught_self` and `use_caught_loop` return 3, 4 and 5 after their calls. Read by `tests/stages/kuna-noreturnpads.xml` |
 | `cppproto_x86_64` | non-PIE x86-64 C++ built `-O0 -g`, not stripped (source `cppproto_x86_64.cpp`) | the DWARF **C++ prototype** arm (`s1_dwarf::kuna_cppproto`, `--option cppproto`, default-on; e2e `verify_cppproto`). Every interesting function is a subprogram DEFINITION whose name is NOT on the definition DIE: `db::inner::scaled_add`@`0x401156` (namespace, `DW_AT_specification`), `Account::deposit`@`0x4011b2` (out-of-line member + artificial `this` typed by a `DW_TAG_class_type`), `Account::available`@`0x40120c` (`const` member -> `const Account *const`, the four-DIE qualifier chain that blew the type-mapper depth cap), `Account::bump`@`0x401232` (`const` member with a `DW_TAG_reference_type` parameter), `Account::make_id`@`0x401264` (`static` member, no artificial `this`). `maxof<int>`@`0x4014aa` / `maxof<double>`@`0x4014ca` DO carry their own `DW_AT_name`, but kuna files the demangled name as `maxof`, so only the ADDRESS-keyed prototype park reaches them. `probe_virtual_call`@`0x40127e` takes a `Shape *` (`void *` before the class arm) |
 | `cppsig_x86_64.so` | x86-64 C++ **shared library**, `-O0 -fPIC -fno-inline`, then `strip --strip-all` (source `cppsig_x86_64.cpp`) | the DEMANGLED C++ **signature** arm (`s1_demangle::kuna_cppsig`, `--option cppsig off\|proven\|inferred`, default `proven`; e2e `verify_cppsig`). Fully stripped, so there is no DWARF and no `.symtab` — the exported `.dynsym` mangled names are the only signature source, which is the situation the feature exists for. One function per shape of the `this` decision: `sig::Account::Account` (ctor, `C1`/`C2`) and `sig::Account::~Account` (dtor, `D1`/`D2`) and `sig::Account::balance` (`_ZNK`, `const`) are PROVEN and recover `Account *this` at the default; `sig::Account::deposit` (plain member) and `sig::combine` (namespaced free function) are AMBIGUOUS and need `inferred`, which then gets both right (`this` on the member, none on the free function); `sig::Account::rate` (STATIC member) is the measured cost — refused by `proven`, given a spurious `this` by `inferred`. `sig_global` is an unqualified global (no `this` possible). `balance` also pins the return-type contract: `unsigned int` must survive the input-only prototype lock |
-| `selfplt_x86_64.so` | 14 KB x86-64 **shared library** that calls its own export through its PLT stub, `gcc -O2 -shared -fPIC` (gcc 11.4) then `strip --strip-all` (source `selfplt_x86_64.c`, SHA-256 `a82d31bfe4f52948d89a4b635a86b464d2064ef292053ebc109045293239e44d`): default semantic interposition makes `bump_twice`/`bump_and_read` reach `bump` (0x1120) only through `bump@plt` (0x1050, GOT slot 0x4018) | `kuna xrefs --to bump` answering for the export over its own stub and slot (`XrefIndex::export_alias_class`, issue #1031) while `--to 0x1120`/`--to 0x1050` keep their by-address answers; e2e `kuna-cli/tests/xrefs_own_export_plt.rs`. `pltlocal`: `decompile-all` builds `bump_and_read`'s call at `bump`'s body and passes `bump(a0)` (`kuna-cli/tests/pltlocal_cli.rs`) |
-| `pltstub_bindnow_x86_64.so` | 2.7 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0) then `llvm-objcopy --strip-debug` (source `pltstub_bindnow_x86_64.c`, SHA-256 `e486c1f21909fec8afcb680c8ff466513516b8ecd2f9abd085baf4af6b36e687`): `call_it` (0x1400) calls its own export `export_it` (0x13d0) through `export_it@plt` (0x1430), and `-z now` makes its GOT slot (0x2578) read-only with the export's address | `pltlocal` stub decompiled at its own address: the stub is a tail call to `export_it`, not a copy of the export's body (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `selfplt_x86_64.so` | 14 KB x86-64 **shared library** that calls its own export through its PLT stub, `gcc -O2 -shared -fPIC` (gcc 11.4) then `strip --strip-all` (source `selfplt_x86_64.c`, SHA-256 `a82d31bfe4f52948d89a4b635a86b464d2064ef292053ebc109045293239e44d`): default semantic interposition makes `bump_twice`/`bump_and_read` reach `bump` (0x1120) only through `bump@plt` (0x1050, GOT slot 0x4018) | `kuna xrefs --to bump` answering for the export over its own stub and slot (`XrefIndex::export_alias_class`, issue #1031) while `--to 0x1120`/`--to 0x1050` keep their by-address answers; e2e `kuna-cli/tests/xrefs_own_export_plt.rs`. `pltlocal`: `decompile-all` builds `bump_and_read`'s call at `bump`'s body and passes `bump(a0)`; `bump` is recovered `void`, which proves no return, so its own stub is unproven, in a project too (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_bindnow_x86_64.so` | 2.7 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0) then `llvm-objcopy --strip-debug` (source `pltstub_bindnow_x86_64.c`, SHA-256 `e486c1f21909fec8afcb680c8ff466513516b8ecd2f9abd085baf4af6b36e687`): `call_it` (0x1400) calls its own export `export_it` (0x13d0) through `export_it@plt` (0x1430), and `-z now` makes its GOT slot (0x2578) read-only with the export's address | `pltlocal` stub decompiled at its own address: the stub is a tail call to `export_it`, not a copy of the export's body; decompiled alone, its export is stated by a decompile of the export by itself, which types its `printf` argument, so the stub prints the same signature alone (`kuna-cli/tests/pltlocal_cli.rs`) |
 | `pltstub_bfd_x86_64.so` | 6 KB x86-64 **shared library** from `pltstub_bindnow_x86_64.c`, `gcc -O2 -fPIC -shared -fcf-protection=full -Wl,-z,now -Wl,-z,noseparate-code` (gcc 11.4, GNU ld 2.38) then `strip --strip-all` (SHA-256 `a753a48b6c24de334fcc668c617bbc4906c1b3e942496eeab1a8b2d63de92a8b`): GNU ld puts `.plt.sec` ahead of `.text`, so `export_it@plt` (0x580) comes before `export_it` (0x660) and a callee-first `decompile-all` plans the stub first | the stub waits for its export to be filed and is decompiled again, so its tail call passes the export's statement with no warning (`kuna-cli/tests/pltlocal_cli.rs`) |
 | `pltstub_sweep_x86_64.so` | 6 KB x86-64 **shared library**, `gcc -O2 -fPIC -shared -fno-inline -fno-optimize-sibling-calls -fcf-protection=full -Wl,-z,now -Wl,-z,noseparate-code` (gcc 11.4, GNU ld 2.38) then `strip --strip-all` (source `pltstub_sweep_x86_64.c`, SHA-256 `c0b26776b1611c3fcaf874f7777836938c4596b659d3fd813cba207233c0f303`): `get_ab` (0x5c0) mints a four-field structure that `big` (0x600) supersedes, and `use_ab` (0x5e0) calls `get_ab` through `get_ab@plt` (0x4f0, `.plt.sec`) | the `structsynth` sweep forgets `get_ab`'s statement and decompiles the stub again only after `get_ab`, so the stub keeps `return get_ab(a0); // tail-call` (`kuna-cli/tests/pltlocal_cli.rs`) |
-| `pltstub_pair_aarch64.so` | 6 KB AArch64 **shared library**, `aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wl,-z,now` (gcc 15.2 cross, GNU ld; source `pltstub_pair_aarch64.c`, command in its first comment, SHA-256 `d2c1eaf6c178105a019a197117a0b371420ab745be18f8f7dee255e36770ad60`): its export `mkpair` (0x660) returns a two-register struct in x0:x1, and `use_pair` (0x6a0) calls it through `mkpair@plt` (0x540) | the export's statement states no output for a return it hands back, so a stub recovered `void` keeps the unknown-arguments warning rather than silently dropping the return (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_pair_aarch64.so` | 6 KB AArch64 **shared library**, `aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wl,-z,now` (gcc 15.2 cross, GNU ld; source `pltstub_pair_aarch64.c`, command in its first comment, SHA-256 `d2c1eaf6c178105a019a197117a0b371420ab745be18f8f7dee255e36770ad60`): its export `mkpair` (0x660) returns a two-register struct in x0:x1, and `use_pair` (0x6a0) calls it through `mkpair@plt` (0x540) | nothing proves the export's recovered parameter list complete, so the stub is unproven (`gottailcall: unproven tail call: its export's recovered parameter list is not proven complete`) (`kuna-cli/tests/pltlocal_cli.rs`) |
 | `pltstub_bindnow_dwarf_x86_64.so` | 3.9 KB x86-64 **shared library** from `pltstub_bindnow_x86_64.c`, built by the zig command in its first comment with `-g -ffile-prefix-map=$PWD=.` added and without `-Wl,-S` or the strip (zig 0.16.0, run in this directory, SHA-256 `ab2170595ff1d0215dbac9a970bf6c0c20fa980eaf5a63ef9e190f7391222c5f`): the same code at the same addresses as `pltstub_bindnow_x86_64.so`, with DWARF that declares `int export_it(int x)` | a bound stub of an export whose prototype is declared passes its arguments and hands back its return, with no warning (`kuna-cli/tests/pltlocal_cli.rs`) |
-| `pltstub_ibt_x86_64.so`, `pltstub_bindnow_aarch64.so`, `pltstub_lazy_x86_64.so` | x86-64 CET (`-fcf-protection=full`, `.plt.sec`), AArch64 and x86-64 `-z lazy` **shared libraries** from one source (`pltstub_variants.c`, commands in its first comment; zig 0.16.0, SHA-256 `0618f1e613f73ff8174d1fde0b165cb3284942fd1b2e1d3c0c1d045af24d0fcd`, `f7abfbd474d1dcf9e7077a16c94c6315415286cbbb59eefe957084048991262c`, `dbcf284e4bf69fa924fc52e73e2258367b618182e10b9d43533e457d6a44114e`): `call_it` and `tail_it` reach `export_it` through its PLT stub (0x1550, 0x10490, 0x14c0) | the stub of an image bound at load is a tail call to its export, a lazily bound stub stays a jump through its slot, and a caller's tail call through the stub is kept (`kuna-cli/tests/pltlocal_cli.rs`) |
-| `pltstub_stack_x86_64.so` | 2.8 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0; source `pltstub_stack_x86_64.c`, run the command in its first comment in this directory, SHA-256 `80596bcd66cb9231d74a20df9a05c37da2460545fc33ed930aabce8fa494e191`): its export `export_stack` (0x13d0) takes seven integers, the seventh on the stack, and `call_stack` (0x1420) calls it through `export_stack@plt` (0x1470), which forwards the stack argument untouched | the stub names its export and says its arguments are unknown, with no argument list (`kuna-cli/tests/pltlocal_cli.rs`) |
-| `pltstub_void_x86_64.so` | 2.7 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0; source `pltstub_void_x86_64.c`, run the command in its first comment in this directory, SHA-256 `eb967ce4eaa2c77528a2f2430f55fb7d35cd871e800394400b83a50bd3de3741`): its export `tick` (0x13b0) takes and returns nothing, and `call_tick` (0x13d0) calls it through `tick@plt` (0x13f0) | `protoorder` states no `void(void)` recovery, so the stub names its export and says its arguments are unknown (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_ibt_x86_64.so`, `pltstub_bindnow_aarch64.so`, `pltstub_lazy_x86_64.so` | x86-64 CET (`-fcf-protection=full`, `.plt.sec`), AArch64 and x86-64 `-z lazy` **shared libraries** from one source (`pltstub_variants.c`, commands in its first comment; zig 0.16.0, SHA-256 `0618f1e613f73ff8174d1fde0b165cb3284942fd1b2e1d3c0c1d045af24d0fcd`, `f7abfbd474d1dcf9e7077a16c94c6315415286cbbb59eefe957084048991262c`, `dbcf284e4bf69fa924fc52e73e2258367b618182e10b9d43533e457d6a44114e`): `call_it` and `tail_it` reach `export_it` through its PLT stub (0x1550, 0x10490, 0x14c0) | the stub is a tail call to its export whether the image binds its slot at load or lazily (on AArch64 once `formatstring full` closes the export's `printf`), and a caller's tail call through the stub is kept; decompiled alone or in a project, the CET stub is declared `export_it_plt` (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_lazy_aarch64.so`, `pltstub_noplt_aarch64.so` | AArch64 `-z lazy` and AArch64 `-fno-plt` **shared libraries** from `pltstub_variants.c` (commands in its first comment; zig 0.16.0, SHA-256 `941749c746ca9aaec097eb6364520c70c6b362cbf9c287150d5c6006a87a736a`, `75bb175f7cf6a58da00c9f254c69fa0d4c2f306cd7cabe40e00f7cd4337818f6`): the lazy build reaches `export_it` (0x10454) through its stub (0x104d0), whose writable slot leads to the lazy resolver until the first call binds it; the `-fno-plt` build has no stub, and `export_it` (0x1041c) calls `printf` with `ldr x8,[x8,#slot]; blr x8`, leaving printf's own address in x8, the indirect-result register | the lazily bound stub is a tail call to its export, and printf, whose prototype returns in registers, takes no argument from x8 (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `hiddenret_import_aarch64.so` | 4 KB AArch64 **shared library**, `zig cc -target aarch64-linux-gnu -O2 -g -ffile-prefix-map=$PWD=. -fPIC -shared -nostdlib -fno-sanitize=undefined -o hiddenret_import_aarch64.so hiddenret_import_aarch64.c` in this directory (zig 0.16.0; the same command is the first comment of the source `hiddenret_import_aarch64.c`; `-ffile-prefix-map` keeps the build directory out of the DWARF, so any directory gives the same bytes; SHA-256 `bdb5aa348ee3f7b337a0d3fcd18deb5a01bc82d33318328920c1e7ed81b24892`): `use_big` (0x10314) points x8 at a stack buffer (`add x8, sp, #0x8`) and calls the import `make_big` through its PLT stub (`bl make_big@plt`), so no body in the image settles x8 | With `--assert 'prototype make_big struct big make_big(int n, ...)'` AAPCS64 returns the 24-byte struct through the buffer x8 points at, so the call keeps it, `make_big(&v1,2,x,x + 1);`; with `long make_big(int n, ...)` the callee returns in x0 and x8 is no argument, `make_big(2,x,x + 1);` (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_stack_x86_64.so` | 2.8 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0; source `pltstub_stack_x86_64.c`, run the command in its first comment in this directory, SHA-256 `80596bcd66cb9231d74a20df9a05c37da2460545fc33ed930aabce8fa494e191`): its export `export_stack` (0x13d0) takes seven integers, the seventh on the stack, and `call_stack` (0x1420) calls it through `export_stack@plt` (0x1470), which forwards the stack argument untouched | the seventh argument is on the stack, and `passthrough` proves only a list of registers complete, so the stub is unproven (`gottailcall: unproven tail call: its export's recovered parameter list is not proven complete`), and passes six of its seven arguments with that warning (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_void_x86_64.so` | 2.7 KB x86-64 **shared library**, `zig cc -O0 -fPIC -shared -Wl,-z,now` (zig 0.16.0; source `pltstub_void_x86_64.c`, run the command in its first comment in this directory, SHA-256 `eb967ce4eaa2c77528a2f2430f55fb7d35cd871e800394400b83a50bd3de3741`): its export `tick` (0x13b0) takes and returns nothing, and `call_tick` (0x13d0) calls it through `tick@plt` (0x13f0) | `protoorder` states no `void(void)` recovery, so nothing states the export's prototype and the stub is unproven (`gottailcall: unproven tail call: ...`) (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_leaf_x86_64.so` | 3.0 KB x86-64 **shared library**, built by the zig command in its first comment (zig 0.16.0; source `pltstub_leaf_x86_64.c`, run in this directory, SHA-256 `867625c6d6a2f494b59424ac159549b2fbf5d0284bdfa008808c5c0c6409b6fe`): `answer` (0x1500) returns 7 and calls nothing, `ask` (0x1510) takes nothing but calls `answer` through `answer@plt` (0x15d0), `half` (0x1520) reads only its `double` in `XMM0`, `first` (0x1530) only its stack argument, a 24-byte record, `shut` (0x1540) hands its argument register to `syscall` and reads it nowhere else, and `call_all` (0x1550) calls all five through their stubs (`ask@plt` 0x15e0, `half@plt` 0x15f0, `first@plt` 0x1600, `shut@plt` 0x1610) | only an export whose body proves it takes nothing gives its stub an empty list: `unsigned long answer_plt(void)` prints, as `answer` does, `ask`'s and `shut`'s stubs are unproven, and neither `half`'s nor `first`'s stub prints taking nothing (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_handed_x86_64.so` | 2.4 KB x86-64 **shared library**, built by the zig command in its first comment (zig 0.16.0; source `pltstub_handed_x86_64.c`, run in this directory, SHA-256 `b12b075fe0779aa5acd1d85fb84c59d39cd0d4179294d015d6e6ed08134aa892`): `mix` (0x1380) uses its `int` and hands its `double`, unread, in `XMM0` to the import `ext_scale` (`ext_scale@plt` 0x13e0), and `call_mix` (0x13a0) calls it through `mix@plt` (0x13d0) | a stub whose export's recovered list misses a register the export hands on is unproven: `mix` prints `int mix(int a0)` and `mix_plt`'s tail call says its list is unproven (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_ipra_x86_64.so` | 6.0 KB x86-64 **shared library**, built by the GCC command in its first comment (GCC 14.2.0, `x86_64-linux-musl-gcc`; source `pltstub_ipra_x86_64.c`, run in this directory, SHA-256 `0bf2e4b3594728ab1733367f79d1059da261d1af6e0ad40481b7a39b205b3ff1`): `fb` (0x4d0) reads its `double` in XMM0 after a call to the local `barrier`, which GCC knows leaves it alone (`-fipa-ra`), `fd` (0x4f0) reads `c` in RDX after it, and `fx` (0x520) and `fz` (0x540) call the local `helper` and read nothing past their lists after it; each is called through its stub (0x480, 0x470, 0x4a0, 0x490) | a stub whose export may read a register after a call that leaves it alone is unproven (`fb`, `fd`); `fz_plt` and `fx_plt` print (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_later_x86_64.so`, `pltstub_later_aarch64.so` | 5.9 KB x86-64 and 66 KB AArch64 **shared libraries**, built by the GCC commands in the first comment of their source (GCC 14.2.0, `x86_64-linux-musl-gcc` and `aarch64-linux-musl-gcc`; source `pltstub_later.c`, run in this directory, SHA-256 `566b58b6459ca75a4896a578fbc7e9269e712456dbf535294acdf6ff0dd16a41` and `72fa625796b9acf4f1758540ca2ae83d25ac9e7b5af8caae3d0644acfad9b650`): `l1` and `l3` keep `x` across a call to a local function that leaves it alone (`-fipa-ra`) and jump to `use@plt`, `l2` jumps to the local `suse`, `l4` calls `use@plt`, and `sy` hands `b` to the kernel after the call; each is called through its stub (x86-64 0x480, 0x460, 0x470, 0x450, 0x490; AArch64 0x450, 0x430, 0x440, 0x420, 0x460), and `use` through 0x440 and 0x410 | a stub whose export hands a register on, unread, after a call that returns is unproven; `use_plt` prints (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_sibstack_x86_64.so` | 5.7 KB x86-64 **shared library**, built by the GCC command in its first comment (GCC 14.2.0; source `pltstub_sibstack_x86_64.c`, run in this directory, SHA-256 `b78ffeeb35624f93cc0bea83f004ac05b3b9101d0baef5be4be5d7b13fe2e7b9`): `fs` (0x370) jumps to `g@plt` (0x350), handing on the stack argument `s` that `g` (0x360) reads; `call_fs` calls `fs` through `fs@plt` (0x340) | a stub whose export hands its stack on by a tail call to a callee not proven to read no stack argument is unproven (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_fmtloop_x86_64.so` | 3.5 KB x86-64 **shared library**, built by the zig command in its first comment (zig 0.16.0; source `pltstub_fmtloop_x86_64.c`, run in this directory, SHA-256 `f05616e4ea7acadedb799366557238fa72572ed5822cf48fe6ff88a6386e68f0`): `show` (0x1540) computes its `printf` format, a string's address plus 2, in its entry block and holds it across a branch, and `call_show` (0x1590) calls it through `show@plt` (0x15d0) | under `formatstring full` a stub decompiled alone takes what the format loop finds in its export: `show` and `show_plt` print `char *a0` alone, and with `call_show` in `decompile-all`; the load-time resolver alone finds no format here (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_alone_x86_64.so` | 2.4 KB x86-64 **shared library**, built by the zig command in its first comment (zig 0.16.0; source `pltstub_alone_x86_64.c`, run in this directory, SHA-256 `8a83bee2505761a192c6907e4b70580506d867a515b4189d02a0c641b7fd4846`): `length` (0x13b0) walks a list, `count` (0x13d0) jumps to it through `length@plt` (0x1400), and `call_count` (0x13e0) calls `count` through `count@plt` (0x1410) | decompiled alone, a stub prints what its export prints decompiled alone, on the text and `--json` paths: `count`'s argument and result come only from `length`'s contract, which `count`'s own decompile states first (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_dwarf_x86_64.so` | 15 KB x86-64 **shared library** with DWARF, built by the GCC command in its first comment (GCC 11.4.0; source `pltstub_dwarf_x86_64.c`, run in this directory, SHA-256 `995eef2743c98fc1a5b39be42ec970a0e7f36531c629b9aeac475ac6689e9df7`): the lazily bound stubs `put` (0x1010) and `scale` (0x1020), which the debug info gives their exports' prototypes | a stub that declares a prototype of its own is still a tail call to its export, `return scale(x,times); // tail-call`, and not a jump through its slot (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_early_riscv64.so` | 5 KB RISC-V 64 **shared library**, built by the GCC command in its first comment (GCC 12.2.0; source `pltstub_early_riscv64.c`, run in this directory, SHA-256 `61d3bc76137363812630f2d45941e1f1d56e8f219e2baae1405e93256c8e0cec`): `put` (0x320) stores the `double` that the export `number` (0x392) returns, and calls it through its PLT stub (0x310) in a case of a `switch`, a call the call graph does not have; `both` and `twice` lie in `.init`, below the stubs, so the callee-first plan decompiles `put`, then `number`, then the stub | `put`, which held the call's result as an integer, is decompiled again with the stub it reads, and stores the result's bits, `((union { double from; unsigned long long to; }){ .from = number(a0) }).to`, not the value converted to `unsigned long` (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_buf_riscv64.so` | 5 KB RISC-V 64 **shared library**, built by the GCC command in its first comment (GCC 12.2.0; source `pltstub_buf_riscv64.c`, run in this directory, SHA-256 `508fa0799427ee65ee1b7b25afc2bad959e7716e60c966eed3fd935aac5b2690`): the export `buf_init` (0x2a0, stub 0x290) returns a 16-byte structure in a0:a1 that only its callers show | the export keeps the return its callers read, which its stub's own reads of a0 and a1 withdrew, and the stub takes it (`kuna-cli/tests/pltlocal_cli.rs`) |
+| `pltstub_convert_x86_64.so` | 13 KB x86-64 **shared library**, built by the GCC command in its first comment (GCC 12.2.0; source `pltstub_convert_x86_64.c`, run in this directory, SHA-256 `90448b843d55502f5864193b7ca0f033931bd580c113ec404723883cf9beeb00`): `tv_age` (0x1090, stub 0x1010) returns what `tv_diff` returns, converted, and `tv_old` compares it | a stub whose export converts the value it returns takes the export's return: `long tv_age_plt(struct_0 *a0)` (`kuna-cli/tests/pltlocal_cli.rs`) |
 | `jumptable_one_x86_64` | 1.7 KB static x86-64 executable assembled from `jumptable_one_x86_64.s` (`zig cc -target x86_64-linux-gnu -nostdlib -static -no-pie`, zig 0.16.0, run in this directory, SHA-256 `2eaa8f6f0292230a4e3e728c99fd0aa8e415e10d263e26d09227073682ab2e25`): `one_entry` (0x100113b) holds a real jump table of one entry (a bounds check, a load from `.rodata`, `jmp *%rax`) and is no PLT stub | a one-entry jump table of a function that is no bound stub stays a `switch`, not a tail call (`kuna-cli/tests/pltlocal_cli.rs`) |
 | `pltlocal_aarch64.so` | 2.5 KB AArch64 **shared library** assembled from `pltlocal_aarch64.s` (GH-1342's reproducer verbatim; `clang --target=aarch64-linux-gnu -c` + `ld.lld -shared`, LLD 23.1.4, SHA-256 `cbd01bf6f90cd6cc36ffb651f6b898acdd6147f998486a24379d4c679a5fcbfb`, `pltlocal_aarch64.provenance`): `timer_wrapper` (0x10308) forwards its own x0/x1/w2/w3 to `timer_helper@plt` (0x10380) and tail-jumps to `send_helper@plt` (0x10390), whose `R_AARCH64_JUMP_SLOT` relocations name the defined `timer_helper` (0x10344) and `send_helper` (0x10354) | `pltlocal`: a call through a stub the image's own relocation binds to its own definition is built at the definition, so `decompile-all` renders `timer_helper(a0,a1,a2,a3)`; e2e `kuna-cli/tests/pltlocal_cli.rs`, stage test `tests/stages/kuna-pltlocal.xml` |
 | `itaniumctors_O0_x86_64.so`, `itaniumctors_O2_x86_64.so` | x86-64 C++ **shared libraries** from one source (`itaniumctors_x86_64.cpp`), `-O0` and `-O2`, `-fPIC -fvisibility=hidden -fvisibility-inlines-hidden`, then `strip --strip-all` (g++ 13.3.0) | `itaniumrtti` constructor/destructor recovery from vptr stores (`rtti::kuna_itaniumctors`, needs `--option listing on`; stage `kuna-itaniumctors.xml`, e2e `verify_itaniumctors`). `zoo::Animal` declares its virtual destructor after a virtual method (D1/D0 at slots 1/2) and has a copy constructor; `zoo::Dog` has a `clone` slot that constructs; `zoo::Counter` is polymorphic without a virtual destructor, so its constructor and destructor are indistinguishable and stay unnamed; `zoo::Cat` inherits `Animal` and `Named` (at +16). At `-O2` the constructors are inlined into `make_dog`/`make_cat`/`use_all`, which store the vptr through `operator new`'s result, never `this`, and must keep their own names |
@@ -318,6 +335,8 @@ real ELF parser.
 | `bitswitch_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELF built from `bitswitch.c` with gcc 11.4 (`gcc -O0`, SHA-256 `42efd2e57b4e9297ae439daa0117c01937eb876265328ad969f61242301bf191`): seven switches whose cases share bodies, which gcc lowers to a range check on `x - min` and a test of one bit of a constant mask per body: one mask (`one_mask`), two masks (`two_masks`), two masks over an `unsigned char` from `'a'` (`offset_char`), three masks from 100 (`three_masks`), two masks from 40 whose arms update a global (`counted`), and two loops over pointers whose null test `continue`s (`still_open`, openssh's `channel_still_open`) or `break`s (`first_open`) in front of a switch with `continue`, `return` and `abort()` arms | `loweredswitch auto` prints each as its switch, the loops' null tests in front of it; `loweredswitch on` prints the bit tests. `kuna-cli/tests/bitswitch_round_trip.rs` checks both forms and compiles the printed functions beside the source with gcc (and clang when installed) at -O0, checking every input from the lowest case value minus 2 to 66 above it, and the loops on arrays with null entries first, in the middle and last, `abort` turned into a `longjmp` |
 | `tailform_gcc_O2_x86_64`, `tailform_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `tailform.c` with gcc 11.4 (`gcc -O2`, SHA-256 `0dfccde1d7bb217f6c90c331008a9bfe00b5ebabab40e5c0e9bf7eb2189ab76c`; `gcc -O0`, `8f82b34192b106a6483d78be64044d6b076578961b88c7659dcf33c99d3fd9cf`): a one-statement void tail that becomes a tail jump, two calls before `return 0`, a compound condition whose arm repeats the final `return 0`, a condition before a sibling call, an argument returned on both paths, a six-statement void body behind a NULL check, a list walk with a long body and one behind a guard clause, and `return -1` against `return 0` | `tailform` prints the short tails wrapped (`if (!a0) note();`, `if ((int)a0) { record(a0); record(a1); } return 0;`), drops the repeated return and puts the long body behind `if (!a0) return;`; the list walks' guards stay `looptest`'s (`while (a0)`). `tests/stages/kuna-tailform.xml` holds the -O2 `.text`; `kuna-cli/tests/tailform_round_trip.rs` checks the form printed with the option off and on and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, checking each returns and stores what the source does |
 | `tailnoret_gcc_O2_x86_64`, `tailnoret_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `tailnoret.c` with gcc 11.4 (`gcc -O2 -fno-reorder-blocks-and-partition`, which keeps the fatal paths in their functions, SHA-256 `c876ee300614062bb52463761cf86fbc4f15a23eba86672f30d1d49097e926e9`; `gcc -O0`, `7922a044e4912ad1da1de3afedc8637c74c0e518e09b6fa96e7678aab011bb00`): `if (r < 0) abort(); return r;`, a two-statement `fprintf`/`exit` arm before a valued return, two `abort` tests in a row, the test of a found list node after its loop, and a void store behind an `abort` test | `tailform` prints the call that does not return as the `if` body and the return after it (`if (!v2) { __fprintf_chk(..); exit(2); } return v2 + 7;`). `tests/stages/kuna-tailform-noreturn.xml` loads the -O2 image; `kuna-cli/tests/tailform_noreturn_round_trip.rs` checks the form printed with the option off and on and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, `abort` and `exit` replaced by a `longjmp`, checking each returns, stores and stops where the source does |
+| `noreturn_loop_x86_64` | 5.5 KB static x86-64 ELF with symbols, built from `noreturn_loop_x86_64.s` (`llvm-mc -triple=x86_64 -filetype=obj noreturn_loop_x86_64.s -o n.o`; `ld.lld -static -z max-page-size=0x1000 -Ttext=0x401000 -e _start n.o -o noreturn_loop_x86_64`; LLVM 22.1.2, LLD 21.1.8), SHA-256 `e132b4655be57316ad10f5c723f096dcf245d7e4228647c4936a233ba334ad1b` | an endless loop does not return (`noreturn_propagate`): no name is on a no-return list. `spin_exit` (0x401030) is musl's `_Exit` (`exit_group`, then `exit` in a loop), `wrap_exit` (0x401050) is musl's `exit` (two returning helpers, then `spin_exit`), and `caller_a` (0x401090) and `caller_b` (0x4010b0) end in a call to `wrap_exit` followed by padding. The controls each have a caller with code after the call: `halt_wait` (`hlt; ret`), `loop_exit` (a loop with an exit to a return), `loop_tail` (a loop with a conditional tail call to a returning function), `loop_jump` (a loop through an unresolved `jmp *%rcx`) and `trap` (`ud2`). Read by `tests/stages/kuna-noreturnloop.xml` |
+| `retpoline_x86_64` | 6.0 KB static x86-64 ELF with symbols, built from `retpoline_x86_64.s` (`llvm-mc -triple=x86_64 -filetype=obj retpoline_x86_64.s -o r.o`; `ld.lld -static -z max-page-size=0x1000 -Ttext=0x401000 -e _start r.o -o retpoline_x86_64`; LLVM 22.1.2, LLD 21.1.8), SHA-256 `150d132de634aa822a6fd20f7499546de81eec75e71217197eff1f1604645ece` | the loop after a call proves nothing when the callee does not come back to it (`noreturn_propagate/kuna_returnsite.rs`). `thunk_store` (0x401030, `mov %r11,(%rsp); ret`), `thunk_drop` (0x401050, `lea 8(%rsp),%rsp; ret`) and `thunk_jump` (0x401070, `add $8,%rsp; jmp *%r11`) are the retpolines compilers emit, and `mixed` (0x4010e0) has one beside a path that never returns; each has a caller with code after the call. The controls loop after a call that does come back, so they and their callers do not return: `spin_after_helper` (an ordinary helper), `spin_after_pc` (a callee that reads its return address), `spin_after_rewrite` (one that writes the same value over it) and `spin_after_carry` (one that pops it and jumps back through the register on both ways of a branch). Read by `tests/stages/kuna-retpoline.xml` |
 | `fatalchain_gcc_O2_x86_64`, `fatalchain_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `fatalchain.c` with gcc 11.4 (`gcc -O2 -fno-reorder-blocks-and-partition`, SHA-256 `7c68b5b53dee72b8dd2eafeefd371ffbaea05156734df4ddd248bb37fa5ac301`; `gcc -O0`, `1d2ed5efba27de3541d5e3671ef321292b88e7bae5c1ef001d4c08974a4116e8`): chains of tests `(r = put(..)) != 0 || ..` that all branch to the no-return `fatal`, alone (`reply`), before the rest of the function (`compose`), two after a single test (`twice`), and one whose second test makes four calls first (`wide`) | `condfold noreturn` prints each chain as one `if` over the `||` chain with `fatal` as its body and the rest after it; `wide` keeps its ladder. `tests/stages/kuna-fatalchain.xml` loads both images; `kuna-cli/tests/fatalchain_round_trip.rs` checks the form printed with `condfold off` and the default and compiles the printed functions beside the source with gcc and clang at -O0 and -O2, `put` failing at each call in turn and `exit` replaced by a `longjmp`, checking each returns, stores and stops where the source does |
 | `chainfold_gcc_O2_x86_64`, `chainfold_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELFs built from `chainfold.c` with gcc 11.4 (`gcc -O2 -fno-reorder-blocks-and-partition`, SHA-256 `44066128b4c7bb15de7925e1b3cdf9df10a07ea90253fb5996715ae1fddbe39a`; `gcc -O0`, `f4a70e49d309bd748180ab917a2698b3d385acea9a4682360e6b8dbaf4824675`): chains of tests `(r = put(..)) != 0 || ..` that all branch to one error block `note(r); return -1;` (`send`) or `note(r); return;` (`store`, and `commit`, which stores `order = 1` between its two calls and is defined after `main` so the other functions keep their addresses), the helpers `noipa` so gcc keeps the call ABI | `condfold auto` prints the -O2 `store` chain as one condition and `commit`'s store as a comma operand of it and keeps the -O0 ladders, which the unoptimized detector flags. `tests/stages/kuna-chainfold.xml` loads both images; the second test of `kuna-cli/tests/fatalchain_round_trip.rs` compiles the printed functions beside the source with gcc and clang at -O0 and -O2, `put` failing at each call in turn, and compares results, stores and the call order |
 | `o0fold_gcc_O0_x86_64` | 16 KB dynamic x86-64 ELF built from `o0fold.c` with gcc 11.4 (`gcc -O0`, SHA-256 `aa623b64e8a22291612b0ed4f98821505fd78ff53a7d1380c8a1dc9c187360aa`): `show` tests `get_in(m) == 0 \|\| get_in(m) == get_out(m)` before an if/else, and `add` sends three tests to its `cleanup:` label with `goto cleanup;` | `condfold auto` folds `show`'s chain into one condition, which removes the goto the ladder needs to reach the shared arm, and leaves `add`'s tests and its gotos alone; `condfold noreturn` prints the ladder and the goto. `tests/stages/kuna-o0fold.xml` loads the image; the third test of `kuna-cli/tests/fatalchain_round_trip.rs` compiles the printed functions beside the source with gcc and clang at -O0 and -O2, `strdup` failing at each call in turn, and compares `col`, the list entry, the `strdup` calls and the frees |
@@ -3462,6 +3481,383 @@ Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/asserted-parameter-keeps-the-big-endian-tail-call-result.json`,
 `tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
 `tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
+
+### `passthrough_regfiles_x86_64.so`, `passthrough_regfiles_aarch64.so` — arguments bound across register files
+
+Both are `passthrough_regfiles.c` built by zig 0.16.0 (`zig cc -target <arch>-linux-gnu.2.38 -O2
+-fPIC -shared -fno-sanitize=undefined -Wl,-z,now -Wl,-S`): `passthrough_regfiles_x86_64.so`
+(3752 bytes, SHA-256 `e85ed3bc42a1dc50eff7df252f1f86a154cf31b1b254bd0be73e6f19e91aceff`) and
+`passthrough_regfiles_aarch64.so` (3584 bytes, SHA-256
+`d73b3fa9be5420e5386875d3f71aeed56ed0ca3e8de02e245d8c93bacf702f1e`). Each `call_*` export calls a hidden
+`noinline` callee: `call_scale` hands its own `double` on and loads an `int`, `call_halve` hands its
+`int` on and loads a `double`, `call_put` is `call_scale` as a tail jump, `call_mix` hands its `int`
+on and loads a `double` for a callee that passes its `double` unread to the undefined `ext_scale`;
+`call_lerp`, `call_both` and `call_fwd` are the controls. Used by
+`tests/cli/passthrough-binds-arguments-across-register-files.json` and its `-aarch64` twin.
+
+### `passthrough_slotwrite_x86_64.so` — a float argument slot inside a whole written `xmm0`
+
+`passthrough_slotwrite_x86_64.s` assembled and linked by zig 0.16.0 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -nostdlib -Wl,-S -Wl,-z,now`), 1816 bytes, SHA-256
+`064625dc50b315e921f94917745a1684c3f639c8e865545a01c9caf8b3de239c`: gcc -O2 shapes that write all of
+`xmm0` before a call reads its `XMM0_Qa` slot (`pxor` in front of `cvtss2sd` and `cvtsi2sdl`, `movq
+%rax,%xmm0`, `movapd %xmm1,%xmm0`), each calling a local `ly(double,int)`. Used by
+`tests/cli/passthrough-takes-a-float-slot-in-a-written-register.json`.
+
+### `passthrough_floattail_x86_64.so` — a `double` a callee hands to a variadic tail
+
+`passthrough_floattail.c` built as `passthrough_regfiles`, 2672 bytes, SHA-256
+`f32cc1df6b9ac1bc1182f6b864115ad70af839a12f75b8a7d7fa0ec99ba2b463`: the hidden `dtostr` hands its
+`double` to `snprintf`'s tail with `mov $1,%eax`, and `dump` hands its own `double` on untouched.
+Used by `tests/cli/passthrough-takes-a-double-a-callee-hands-to-a-variadic-tail.json`.
+
+### `passthrough_handedresult_x86_64.so`, `passthrough_handedresult_aarch64.so` — a call result handed straight on
+
+`passthrough_handedresult.c` built as `passthrough_regfiles`: `passthrough_handedresult_x86_64.so`
+(2808 bytes, SHA-256 `c7e9bc8b5bf77b651a4c2d93120582556919a5fa0bda0d4ee88105eeeb257cac`) and
+`passthrough_handedresult_aarch64.so` (2856 bytes, SHA-256
+`5e18d85297c5ddb6e5a32a5f1ea2a1e28b7882d60a70de36bcbb08a5e69a5de7`): `get_fixed` tail-calls the hidden
+`fixed(void *,double,const char *)` with `strtod`'s result still in `xmm0`/`d0`. Used by
+`tests/cli/passthrough-passes-a-call-result-handed-straight-on.json` and its `-aarch64` twin.
+
+### `passthrough_stackargs_x86_64.so`, `passthrough_stackargs_aarch64.so` — calls with stack arguments bound to their slots
+
+`passthrough_stackargs.c` built as `passthrough_regfiles`: `passthrough_stackargs_x86_64.so` (2968
+bytes, SHA-256 `92213d0128307ec5524c2ca6d35d4633e7ee9d41278cbd31f5b60c7be56aa963`) and
+`passthrough_stackargs_aarch64.so` (2896 bytes, SHA-256
+`a1df6152dce24119e5c616d3956c714ae1f319b59e6483a916332abe38f497c4`). Each hidden callee takes nine
+integers, so every call passes stack arguments behind its registers: `call_sc9` hands its own
+`double` on and loads the integers, `call_mix9` hands its first integer on and loads a `double` for
+a callee that passes it unread to the undefined `ext_scale`, and `call_mix9b` loads every argument
+itself. Used by `tests/cli/passthrough-binds-a-call-with-stack-arguments.json`, its `-aarch64`
+twin and `tests/cli/passthrough-off-leaves-a-call-with-stack-arguments-as-scored.json`.
+
+### `varargsave_leftover_x86_64.so`, `varargsave_vacopy_aarch64.so`, `varargsave_clangframe_x86_64.so` — register-save prologues
+
+`varargsave_leftover_x86_64.s` (gcc -O2's shape of libtiff `TIFFErrorExtR`: three named parameters,
+`rcx` left holding the save area at a handler call) assembled as `passthrough_slotwrite`, 2440
+bytes, SHA-256 `6ea1e8d939379d7927561adee1e28b5e77c7ef39915e2c3174561639440f44d9`.
+`varargsave_vacopy_aarch64.s` (gcc's shape of jansson's AArch64 `error_set`: the `va_list` copied
+through `q0` and `q1` for `vsnprintf`) assembled by zig 0.16.0 (`zig cc -target
+aarch64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2624 bytes, SHA-256
+`01f182bb5fe8d05b3809f6d14c3021f64a375ace5ecd3239fe69423c2b063d1e`. `varargsave_clangframe.c` built as
+`passthrough_regfiles` for x86-64, 2752 bytes, SHA-256
+`012d01f4bb76451eae44fc1d7e65965bbd9332bb2089ef147e445096b9e3a7a2`: clang's save area starts at the
+stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-named-parameters.json`,
+`tests/cli/varargsave-keeps-the-saves-of-a-va-list-copied-through-q-registers.json` and
+`tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
+
+### `varargsave_vrtop_aarch64.so` — a top a later call reads past `vsnprintf`
+
+`varargsave_vrtop_aarch64.s` assembled as `varargsave_vacopy_aarch64`, 2448 bytes, SHA-256
+`f9d393865c4bb318e600f50bf884aa6e7584af353039213019c325e2721a2498`: `err_peek` is `err_set` from
+`varargsave_vacopy_aarch64.s` with a call to the hidden `peek_vr` after `vsnprintf`, which takes the
+`q1` the model does not say `vsnprintf` kills, reads its low half (`__vr_top`) and loads the `q7`
+save slot below it. Used by
+`tests/cli/varargsave-keeps-the-saves-a-later-call-reads-through-q1-aarch64.json`.
+
+### `varargsave_namedstack_x86_64.so` — a System V variadic function with a named argument on the stack
+
+`varargsave_namedstack_x86_64.s` assembled as `varargsave_vacopy_aarch64` for x86-64 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2288 bytes, SHA-256
+`25ed47c77e39fbe2c8a76ae0d4c7fd49b3d2a9d8b8d86657beeb58ec59a74828`: gcc -O2's shape of the hidden
+`f7(long a, ..., long f, long g, ...)`, whose seventh named integer `g` is on the stack
+(`overflow_arg_area` is the entry stack pointer plus 16), and of `call7`, which calls it as `f7(q, 2,
+3, 4, 5, 6, 7, 2.5, 9L)`, and `call7i`, as `f7(q, 2, 3, 4, 5, 6, 7, 9L)`. Used by
+`tests/cli/varargsave-refuses-the-arguments-past-a-named-list-with-a-stack-argument.json`.
+
+`varargsave_namedstackread_x86_64.s` is the same with `f7` reading `g` (`addq 224(%rsp), %rdi`),
+assembled the same way, 2304 bytes, SHA-256 `762bd5edbec389fe9c88e7bcf77097d1f165620a2dff2745ace9b681c5a01e30`: the
+recovered prototype holds `g` at `stack:8`. Used by
+`tests/cli/varargsave-binds-a-named-stack-argument-the-body-reads.json`.
+`varargsave_namedstackint_x86_64.s` is that with `g` an `int`, read with `movslq` and stored by the
+calls as four bytes, assembled the same way, 2304 bytes, SHA-256
+`3aafb857d90f15dedcd74f11a99b37e5b4ce6d8c8a8bb92232667f06e6c29e85`: the four bytes at `stack:8` take the whole
+eight-byte slot. Used by `tests/cli/varargsave-binds-a-narrow-named-stack-argument-in-its-whole-slot.json`.
+
+### `varargsave_gap_x86_64.so` — variadic functions whose named list may lack named parameters
+
+`varargsave_gap.c` built as `passthrough_regfiles`, 3904 bytes, SHA-256
+`04b5ec7b469fbf790ed30c7b5875f1c4e17dfdf55b76090028e25ece81a85b08`: the hidden `eset(e, line, col, pos, code, msg, ...)` hands its six
+named integers on unread and prints `(...)`; `vfd(double d, int n, ...)` never reads `n` and prints
+`(double a0,...)`; `logw(lvl, fmt, ...)` hands both named registers on. `calle_d` calls
+`eset(e, 1, 2, 3, 4, "%f", 2.5)`, `calle_i` `eset(e, 1, 2, 3, 4, "%d", 7L)`, `callb` `vfd(1.0, 5,
+2.5)`, `callb_i` `vfd(1.0, 5, 9L)`, and `calla_d` and `calla_i` call `logw`. Used by
+`tests/cli/varargsave-refuses-a-variadic-tail-an-incomplete-named-list-cannot-place.json`.
+
+### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
+
+`passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target
+<arch>-linux-gnu -shared -nostdlib -s -Wl,--build-id=none`), 2136 and 2792 bytes, SHA-256
+`f095865b8adbafb3530474c9b4a31278c975eb3c063499e89b2624ae24543392` and
+`24062029bf9b93d0f7f38feb1a26f7619a62b6b5e7e17f02c2b97cbbe2f9946b`: libtiff
+`TIFFWriteDirectoryTagData`'s shape. `put` takes eight arguments (nine on AArch64), the last on the
+stack, uses `r8` (`x4`) only by storing its low half into the record `rdx` (`x2`) points at, and is
+longer than the bounded entry walk reads; `put_empty` hands its first three on untouched and passes
+constants after them. Used by `tests/cli/passthrough-keeps-an-argument-its-callee-only-stores.json`
+and its `-aarch64` twin.
+
+### `passthrough_userop_x86_64.so`, `passthrough_userop_aarch64.so` — callees read past a user op
+
+`passthrough_userop_<arch>.s` built as `passthrough_storeonly`, 2080 and 2296 bytes, SHA-256
+`e15a95fe2c83b98647c9fb1c5a5911e43024c6fb89f2fa62e1088d76f9783b71` and
+`f35d3f9933b7298362390c4083c713fbc584a2acda29a2692b8328ed54134352`: `lab16` stores through registers
+its wrapper `lab` hands on untouched, after a user op with an output (AArch64 `scvtf s1,s1,#8`,
+x86-64 `crc32l`), as libtiff `TIFFCIELab16ToXYZ` does; `fenced` (AArch64 `dmb ish`) and `trapped`
+(`svc #0`, `syscall`) read `x2` (`rdx`) only past a user op the entry walk still stops at. Used by
+`tests/cli/passthrough-reads-a-callee-past-a-user-op-that-computes-a-value.json` and its
+`-aarch64` twin.
+
+### `callargs_hiddenret_aarch64.so` — forwards to a callee that returns a struct through `x8`
+
+`callargs_hiddenret_aarch64.c`, 5152 bytes, SHA-256
+`683e9a53151ee5c0f29969109fe4c8bb8376db841366aaaf8d84031b7d41fa0c`:
+the recipe is its first comment. `fwd` leaves the `x8` its caller set to `mk`, whose recovered list starts with it. Used by
+`tests/cli/passthrough-keeps-arguments-behind-an-untouched-x8-aarch64.json`.
+
+### `callargs_badtail_armhf.so` — a body cut at a bad instruction
+
+`callargs_badtail_armhf.s`, 4632 bytes, SHA-256
+`e29beaf59dedf19ea452675f889ef7486e719064c5bb21d7ea268fbd4925a6c3`:
+the recipe is its first comment. `pack` copies `r0` only for its last call, past the bytes where its decompile stops. Used by
+`tests/cli/passthrough-keeps-an-argument-a-body-cut-short-does-not-use-arm.json`.
+
+### `callargs_varstub_aarch64.so` — a PLT stub of a variadic function
+
+`callargs_varstub_aarch64.c`, 5296 bytes, SHA-256
+`936204f9e0b401dd9831240a428a93672da1aa6f88b0760fa25dbec6fab1337a`:
+the recipe is its first comment. `get_field(t, tag, ...)` hands its `va_list` to a callee, so its save area stays and it states two parameters. Used by
+`tests/cli/passthrough-hands-every-register-through-a-variadic-stub-aarch64.json`.
+
+### `callargs_cutforward_x86_64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5104 bytes, SHA-256
+`9151214e50cb43ca5f268edeb7dac83026d6a36a1a70d86af5de3ce48abc96f7`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-x86-64.json`.
+
+### `callargs_cutforward_riscv64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5192 bytes, SHA-256
+`f3be29a11b6b08799b3320a30464e366db0699a641b4dcc070f9b759ede3eb41`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-riscv64.json`.
+
+### `callargs_xr_aarch64.so` — the indirect result register `x8`
+
+`callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256
+`5e7dabbb1c4854efb9f38d6e085e1dfda5e8b4bd8ae95ba5db1c650468a532ce`: `big_make` writes its result
+through `x8`, which `use_big` sets to its buffer before the call. Used by
+`tests/cli/passthrough-binds-x8-where-the-callee-writes-its-result-through-it-aarch64.json`.
+
+### `callargs_cmov_x86_64.so`, `callargs_predicated_arm.so`, `callargs_csel_aarch64.so` — callees that select their pointer in one instruction
+
+`callargs_cmov_x86_64.s`, `callargs_predicated_arm.s` and `callargs_csel_aarch64.s` built as
+`passthrough_storeonly` (the ARM one `-target arm-linux-gnueabihf -mcpu=cortex_a7`), 1832, 1488 and
+1856 bytes, SHA-256 `a0a94c17f384fa56cd59822dd05f166c21b5710b7d897e8b809bdf9be31140d9`,
+`e2e787bbab442c2706303432491bdd547da5f19a672bd488e1da3bd9f40e9e6d` and
+`dd5545497c633f049a5d9e548e15516f6c93166cb5872b2903fe57ef45e5b90d`: a use-after-free test's
+`free_one_of`, `if (c) p = q;` before reading `p` and handing it on. gcc's `cmovne %rsi,%rdi`
+(x86-64), A32 `movne r0, r1` and a Thumb `it ne; movne r0, r1` lift to `CBRANCH inst_next` and then
+the write, so on the path that takes the branch the register still holds the caller's value, which
+the callee then reads. Each caller passes the results of two earlier calls and its own `c`.
+AArch64's `csel` branches inside the instruction and is the guard: it already kept all three. Used by
+`tests/cli/calleedeadarg-keeps-a-register-a-conditional-move-leaves-unwritten.json` and its `-arm`
+and `-aarch64` twins.
+
+### `callargs_unreadfirst_aarch64.so` — a callee that never reads its first parameter
+
+`callargs_unreadfirst_aarch64.s` built as `passthrough_storeonly`, 1688 bytes, SHA-256
+`8883b17200763f852b7a427585c448f6445a767bf827eff986d5cfca0764a257`: libtiff's
+`_TIFFfreeExt(tif, p)`, `mov x0, x1; b release`, which never reads `tif`. `grow` passes NULL there
+and leaves it in the `x0` a failed `realloc_ext` returned. `free_ext`'s own recovered list names
+`x0`, so the call keeps it in front of `p`. Used by
+`tests/cli/calleedeadarg-keeps-a-register-its-callee-states-but-never-reads-aarch64.json`.
+
+### `callargs_x8leftover_aarch64.so` — a value left in `x8` at a call whose callee returns nothing through it
+
+`callargs_x8leftover_aarch64.s` built as `passthrough_storeonly`, 1704 bytes, SHA-256
+`3b353dc1325d3723e5d41d0ecb4cee2bcb4bcb1f51b7cee7b5b668d4b8246fc0`: musl's `static_init_tls`
+reaches `__copy_tls` with the mmap syscall number still in `x8`. `copy_out` (`__copy_tls`) hands that
+`x8` untouched to `cp` (`memcpy`), which writes `x8` before reading it, so `leftover`'s first call
+passes only the pointer. `hand_off` jumps through a pointer the entry walk cannot follow with `x8`
+untouched, so its call refuses `x8` with a warning. Used by
+`tests/cli/passthrough-drops-an-x8-its-callee-hands-only-to-calls-that-never-read-it-aarch64.json`.
+
+### `callargs_unprovenlist_aarch64.so` — a recovered list that is no sound claim of arity
+
+`callargs_unprovenlist_aarch64.c`, 2616 bytes, SHA-256
+`ebce1e2885fb42d098f0d34b527626d90ba402194953bdf6ce9709f14c7add0c`:
+the recipe is its first comment. `report(error, lex, code, fmt, ...)` passes its own variadic tail to
+`vsnprintf`'s stand-in, and its recovered list carries a double in front. `check`'s two calls pass none,
+and keep their integers. Used by
+`tests/cli/passthrough-keeps-the-arguments-an-unproven-list-names-aarch64.json`.
+
+### `callargs_slots_pe_x86_64.exe` — one Windows x64 slot, two registers
+
+`callargs_slots_pe_x86_64.c`, 3584 bytes, SHA-256
+`e664d670c41b72cb6184c26c07c4235013861d5af52e04ac3e511301f6338894`:
+the recipe is its first comment. `wrap(double x, int m, int n)` hands `x` on untouched and is recovered
+taking it in `rcx`, the integer register of `xmm0`'s slot. Used by
+`tests/cli/passthrough-binds-both-registers-of-a-windows-x64-slot.json`.
+
+### `callargs_words_i386` — one stack double where the callee reads two words
+
+`callargs_words_i386.c`, 8664 bytes, SHA-256
+`eb568648a5cac16c0c5b2218c5333cf71db99336e34626e93abb5d09f76fe1f3`:
+the recipe is its first comment. `take` reads its double as two 4-byte words, and three more arguments
+follow it. Used by
+`tests/cli/passthrough-binds-stack-arguments-by-their-bytes.json`.
+
+### `callargs_countedxmm_x86_64.so` — a double moved into a whole `xmm0` for a variadic call
+
+`callargs_countedxmm_x86_64.c`, 13368 bytes, SHA-256
+`c460daf13dcf3c31c266448269519204401723e72444bb7ca3ea2ff7cdd5ae69`:
+the recipe is its first comment. `caller` counts two vector registers in `al` and loads the first with
+`movq %rcx,%xmm0`, a 16-byte write. Used by
+`tests/cli/floatcalls-passes-the-double-a-variadic-call-counts-in-a-whole-xmm0.json`.
+
+### `callargs_unreadarg_x86_64.so` — an unread argument computed for the call, and one that is not
+
+`callargs_unreadarg_x86_64.c`, 13608 bytes, SHA-256
+`e1c69f507c84db11fdab6346b34697fd7453ba0211f28c6533c35ecf3a26a85a`:
+the recipe is its first comment. `drop` passes a `0` that `hash_remove` never reads; `rem` leaves the
+remainder of its `idiv` in `edx` at a call of the two-parameter `half`. Used by
+`tests/cli/passthrough-keeps-an-unread-argument-computed-for-the-call.json`. `callargs_unreadarg_plt_x86_64.so` (13904 bytes, SHA-256
+`bff715a1fe2290ce2364ca062502c2b67ce9edef3729963b95bacfdb24e7991e`) is the same source linked without
+`-Bsymbolic`: `rem` calls `half` through its PLT stub and keeps the remainder,
+`tests/cli/passthrough-keeps-a-leftover-register-where-another-object-can-interpose.json`.
+
+### `callargs_ite_arm.so` — two moves on opposite conditions
+
+`callargs_ite_arm.c`, 5340 bytes, SHA-256
+`2283ac94b9bc3fd265c5ecde8872b2e30bce3913c13fccc1446dfe3d74e5a69d`:
+the recipe is its first comment. `set` fills `r3` with `ite ne; movne r3, #1; moveq r3, #0`, so no run
+reads the caller's `r3`. Used by
+`tests/cli/calleedeadarg-follows-no-path-that-skips-both-moves-of-an-ite-arm.json`.
+
+### `callargs_mrs_arm` — a register an instruction clears before it branches
+
+`callargs_mrs_arm.s`, 4784 bytes, SHA-256
+`a29c14f4d5094ed3a42fe887e8661eacba86d7e347723708573a6293e08cabc1`:
+the recipe is its first comment. `ticks` opens with `mrs r0, IPSR`, which lifts to a write of `r0`, a
+branch on the mode, and an `or` into `r0`. Used by
+`tests/cli/calleedeadarg-credits-the-write-an-instruction-makes-before-it-branches-arm.json`.
+
+### `callargs_interpose_x86_64.so`, `callargs_interpose_aarch64.so` — an unread argument at calls another object can interpose
+
+`callargs_interpose_<arch>.s` built as `passthrough_storeonly`, 2416 and 2448 bytes, SHA-256
+`f7fc69956e091a4d7be2aab137f970e2359d148320587f73d5b6ccea489c5374` and
+`8bdc81f5cc6cf59237a6454f8fcece4dbdff0c2fb6aaa71129f405beb8918cc8`: `sum_pub` and `sum_prot` are one
+body that never reads the third argument register. `sum_pub` is a default-visibility export,
+`sum_prot` a protected one. `via_plt` reaches `sum_pub` through its PLT stub, `via_got` and
+`call_got` through its GOT slot (`jmp`/`call *sum_pub@GOTPCREL(%rip)`; AArch64 `adrp; ldr; br`/`blr
+x16`), where another object's `sum_pub` may read it. `direct` branches to `sum_prot`, and
+`via_alias` straight to `sum_pub` through the local alias gcc's `-fno-semantic-interposition` emits,
+so both run the body kuna reads. Each caller computes a `5` into that register for its call alone,
+and every call keeps it. Used by `tests/cli/passthrough-keeps-an-unread-argument-where-another-object-can-interpose.json` and its
+`-aarch64` twin.
+
+### `callargs_vecpiece_x86_64.so` — a `double` handed on as the low half of whole `xmm` registers
+
+`callargs_vecpiece_x86_64.s` built as `passthrough_storeonly`, 1560 bytes, SHA-256
+`5a70c5e83552536c96805f12b86fb3e737703ed3846d16b8e239765a95091e26`: libtiff `DoubleToRational`'s
+shape. `ratio` copies its incoming `double` aside with `movapd %xmm0,%xmm7`, compares it against
+`pxor %xmm0,%xmm0`, and hands it back with `movapd %xmm7,%xmm0` before calling `gcd(x, 0, 1)`.
+`pxor` reads all of `xmm0`, so the slot `gcd` states reaches the call as the low half of a `PIECE`
+of copies of the incoming register. Used by
+`tests/cli/passthrough-forwards-a-double-held-in-the-low-half-of-a-vector-register.json`.
+
+### `callargs_floatpast_x86_64.so` — a `double` written into `xmm0` for a callee that leaves `xmm0` alone
+
+`callargs_floatpast_x86_64.s` built as `passthrough_storeonly`, 1640 bytes, SHA-256
+`41bfd93ab614710f9da231d92c00ca39ad04ced50654070087200d3431badeb1`: jansson `pack`'s shape.
+`load_all` loads each `double`'s bits into `rbp`, calls `mk` with `xmm0` zeroed, then `movq
+%rbp,%xmm0` for `setv(obj, v)`. `setv` stores the `double` and never writes `xmm0`, so the value
+lives on past the call into the loop's merge, and the call is not its one use. `setv`'s statement
+names `xmm0` and its body reads it, so the call passes both. Used by
+`tests/cli/passthrough-takes-a-stated-float-slot-whose-value-outlives-the-call.json`.
+
+### `callargs_savedslot_aarch64` — the save slot of `x2` read as a `double`
+
+`callargs_savedslot_aarch64.c`, 1384 bytes, SHA-256
+`a8ad892c7f34ec16103ebcea232659cb9f979e8a33ea52fd7066ff194fac6e04`:
+the recipe is its first comment. `take` prints the slot as a `double` parameter, and `first` and the caller of both pass an `int` there. Used by
+`tests/cli/passthrough-types-no-general-argument-by-its-variadic-save-slot-aarch64.json`.
+
+### `callargs_unreadlead_aarch64` — a first parameter the callee never reads
+
+`callargs_unreadlead_aarch64.c`, 1112 bytes, SHA-256
+`a37ff0651adfbd0bd59b96acc5db1df2fb32a02abf01062a77b5b5055954a63e`:
+the recipe is its first comment. `show`'s call of `digits` has the result of `width` in `x0`, and `buf + 1` and `v` behind it. Used by
+`tests/cli/calleedeadarg-keeps-the-arguments-behind-a-parameter-the-callee-ignores-aarch64.json`.
+
+### `callargs_jumptable_ppc.so` — a parameter read only behind a jump table
+
+`callargs_jumptable_ppc.c`, 67108 bytes, SHA-256
+`e9def70478347db38d10ed7b96840cba9ec673397c5e752137d12efab9ec0c6c`:
+the recipe is its first comment. lua's `luaK_dischargevars` in small: `act`'s printed body never names the pointer in `r3` that its list has. Used by
+`tests/cli/passthrough-hands-on-a-register-read-behind-a-jump-table-ppc.json`.
+
+### `callargs_delayslot_sparc64` — a branch whose delay slot sets the flags again
+
+`callargs_delayslot_sparc64.s`, 688 bytes, SHA-256
+`f362fe0e6e8a21e46d8ab941b3978b3a88a98229079ffd33c992776198e266fe`:
+`llvm-mc -triple=sparcv9 -filetype=obj`, then `ld.lld -m elf64_sparc -e use -s`. `live`'s first branch
+tests a compare its delay slot replaces, and the callee walk judged it by the second one, so the path
+that loads through `p` was left out. Used by
+`tests/cli/calleedeadarg-judges-a-branch-by-the-flags-before-its-delay-slot-sparc64.json`.
+
+### `callargs_mixedvec_x86_64.so` — a vector parameter the recovered list lacks
+
+`callargs_mixedvec_x86_64.c`, 13496 bytes, SHA-256
+`947b1981792c9812e30474e994853b634a5068d7e0b96ea510fab72691465ca5`:
+the recipe is its first comment. `mix`'s list has the `double` of `xmm1` and not the vector of `xmm0`
+in front of it, so it is no sound claim of arity. Used by
+`tests/cli/passthrough-keeps-a-vector-an-unproven-list-lacks-x86_64.json`.
+
+### `callargs_phantomfloat_arm.so` — a first `double` no caller passes
+
+`callargs_phantomfloat_arm.c`, 5172 bytes, SHA-256
+`7eb8f929ed78e5ee4f0056153b63cb09229885627553cd898cd53edee29009b2`:
+the recipe is its first comment. `peek` recovers with a `double` in `d0` in front of its pointer. Used by
+`tests/cli/passthrough-keeps-the-arguments-behind-a-double-no-caller-passes-arm.json`.
+
+### `callargs_structfloats_aarch64.so` — a struct of four floats handed on, and variadic doubles
+
+`callargs_structfloats_aarch64.c`, 2912 bytes, SHA-256
+`2a6e4362e46c8461194feecea7bf5cb11f37ed26cd55186efe0137aed8bd1c53`:
+the recipe is its first comment. `create` passes the four registers `get` returned to `make`; `put`
+passes a `double` to a variadic function whose recovered list is its register-save area. Used by
+`tests/cli/passthrough-hands-on-a-returned-struct-of-floats-aarch64.json`.
+
+### `callargs_forwarddouble_x86_64.so` — a `double` the callee only hands on
+
+`callargs_forwarddouble_x86_64.c`, 13496 bytes, SHA-256
+`477575aebcbf00a2c7f82eb997cf6a5707a97bfd683adc0f7ac5357c5600e43d`:
+the recipe is its first comment. `forward` never touches the `xmm0` it hands to `leaf`, so its recovered list has two integers. Used by
+`tests/cli/passthrough-keeps-a-double-the-callee-only-hands-on-x86_64.json`.
+
+### `callargs_twodoubles_pe_x86_64.exe` — two kept doubles moved back into `xmm0` and `xmm1`
+
+`callargs_twodoubles_pe_x86_64.c`, 4096 bytes, SHA-256
+`aba08dce043071493553a5004b6b16772084e73f34c0b84689f95ecdac597fad`:
+the recipe is its first comment. cephes's `struve` in small: `why(v, x)` follows a call that wrote `xmm0`. Used by
+`tests/cli/passthrough-passes-two-kept-doubles-pe-x86_64.json`.
+
+### `callargs_savednarrow_pe_x86_64.exe` — an `int` passed in a register the caller also saves
+
+`callargs_savednarrow_pe_x86_64.c`, 3584 bytes, SHA-256
+`351ed4ae4f1cb45932e3eb9261ce8d8fa7802a7427a59326de9b5618e526d0c8`:
+the recipe is its first comment. cephes's `cabs` in small: `scale` states the four bytes of `rdx` it reads, of the eight the call holds. Used by
+`tests/cli/passthrough-keeps-an-int-the-caller-also-saves-pe-x86_64.json`.
+
+### `callargs_replacedreg_aarch64.so` — a register filled piece by piece
+
+`callargs_replacedreg_aarch64.s`, 4824 bytes, SHA-256
+`468bb84134dfbed59afc9d3b5a8b1ec830a3901f3645cb2be275058d1ef7f81a`:
+`aarch64-linux-gnu-gcc -Wl,-z,max-page-size=4096 -shared -nostdlib -s`. `sub` returns two floats through an `x0` that `bfxil` and `bfi` replace. Used by
+`tests/cli/calleedeadarg-reads-no-register-two-bit-inserts-replace-aarch64.json`.
 
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
