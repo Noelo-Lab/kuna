@@ -1,0 +1,50 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "absolute",
+    "--json",
+    "--option",
+    "regoffset",
+    "all"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_ppc32",
+    "binary_sha256": "7b1324da7f1dd4920bddbac6bb979c51699291986b91af2e8ec2880f7d30af55",
+    "binary_size": 8760,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_ppc32",
+    "selector": "absolute",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 1
+      },
+      {
+        "path": "xrefs[0].to_address_hex",
+        "op": "eq",
+        "value": "0x3268"
+      }
+    ]
+  },
+  "notes": "Control: under `--option regoffset all` a constant added to zero (`lhz r3,0x3268(0)`) is still the address 0x3268."
+}

@@ -46,13 +46,14 @@
 //! them at load (`bootstrap_from_object`) and commits the enabled subset into
 //! the engine's `Database`/tables at the `read symbols` boundary
 //! (`commit_pending_analysis`). Every pass is a phase-P1 settable option in
-//! `phases.toml` (`kuna catalog` lists them; `--option <id> on|off` gates the
+//! `kuna-decomp/phases.d/` (`kuna catalog` lists them; `--option <id> on|off` gates the
 //! commit, not the run).
 //!
 //! Lints are inherited from the workspace (`[lints] workspace = true`).
 
 pub mod pass;
 pub mod passes;
+pub mod kuna_namesource;
 pub mod loadimage_object;
 pub mod image_bytes;
 pub mod loadimage_te;

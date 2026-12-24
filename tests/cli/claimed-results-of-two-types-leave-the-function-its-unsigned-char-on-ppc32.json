@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "binary_sha256": "e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599",
+    "binary_size": 6700,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned char pick\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick2\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return uc\\(a0\\); // tail-call\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick_fw\\(void \\*a0,int a1\\)\\n\\{\\n  return pick\\(a0,a1\\); // tail-call\\n\\}",
+      "return 10 <= pick\\(a0,a1\\);"
+    ],
+    "stdout_absent": [
+      "\\(bool\\)",
+      "bool pick(2|_fw|_sc)?\\("
+    ]
+  },
+  "notes": "pick returns `uc(base)` on one path and `same(base)` on the other, around `unsigned char uc` and `_Bool same`; pick2 swaps the arms. The PPC32 build of the ARM probe: `bool` is handed on only where every producer of the claimed result states it, so pick stays `unsigned char` and nothing is cast to `bool`."
+}

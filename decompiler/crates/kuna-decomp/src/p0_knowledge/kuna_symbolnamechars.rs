@@ -268,7 +268,23 @@ pub fn sanitize_symbol_name_bytes(name: &[u8], mode: NameChars) -> Cow<'_, [u8]>
             let safe = sanitize_safe_bytes(name);
             // `safe` guarantees valid UTF-8, so this decode never loses a byte.
             let text = String::from_utf8_lossy(&safe);
-            let ident = sanitize_ident_chain(&text);
+            // A name that is already a chain of identifiers keeps its spelling:
+            // the reduction collapses `_` runs and trims the edges, which would
+            // fold libtiff's static `_TIFFVSetField` onto its export
+            // `TIFFVSetField`, two functions under one name and a C conflict.
+            if is_ident_chain(&text) {
+                return safe;
+            }
+            // The reduction trims the leading `_` run too, which is part of the
+            // name (`_TIFFVSetField.part.0` is not `TIFFVSetField.part.0`'s
+            // clone), so it is put back.
+            let lead = &text[..text.len() - text.trim_start_matches('_').len()];
+            let reduced = sanitize_ident_chain(&text);
+            let ident = if lead.is_empty() || reduced.is_empty() {
+                reduced
+            } else {
+                format!("{lead}{reduced}")
+            };
             // A name made only of non-identifier characters (`***`, `...`)
             // reduces to nothing, and `ident` must never DELETE a name — that
             // would put every such symbol under one empty name, which is the
@@ -298,6 +314,16 @@ pub fn sanitize_symbol_name(name: &str, mode: NameChars) -> Cow<'_, str> {
             String::from_utf8_lossy(e.as_bytes()).into_owned()
         })),
     }
+}
+
+/// Whether every `::` component of `name` is already a C identifier
+/// (`[A-Za-z_][A-Za-z0-9_]*`), which the `ident` mode leaves as it is.
+fn is_ident_chain(name: &str) -> bool {
+    name.split("::").all(|component| {
+        let mut chars = component.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// Reduce `name` to a chain of C identifiers joined by `::` — the `ident` mode's

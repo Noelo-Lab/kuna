@@ -218,13 +218,18 @@ fn two_escaped_addresses_stay_two_objects() {
 }
 
 /// A 16-byte piece reads through `unsigned __int128`, a plain 16-byte store or
-/// copy is `memset`/`memcpy`, and nothing prints an array-typed value.
+/// copy is the compiler's `__builtin_memset`/`__builtin_memcpy`, which need no
+/// declaration, and nothing prints an array-typed value.
 #[test]
 fn wide_pieces_print_as_c() {
     let vm = common::fixture("arraycoverwidth_x86_64");
     let (code, stderr, status) = common::run_kuna(&["decompile", &vm, "vm"]);
     assert_eq!(status, 0, "{stderr}");
-    for want in ["memset(&v2,0,0x10);", "memcpy(&v2,&v3[0],0x10);", "memcpy(&v1,&v2,0x10);"] {
+    for want in [
+        "  __builtin_memset(&v2,0,0x10);",
+        "  __builtin_memcpy(&v2,&v3[0],0x10);",
+        "  __builtin_memcpy(&v1,&v2,0x10);",
+    ] {
         assert!(code.contains(want), "missing `{want}`:\n{code}");
     }
     let pair = common::fixture("zerofillfwd_a64.o");

@@ -678,6 +678,10 @@ impl ConsoleProgram {
         let name = self.odd_entry_name(vma);
         let mut extent = self.declared_extent(vma);
         let odd = vma | 1;
+        let source = name
+            .as_deref()
+            .and_then(|name| self.known_name_origin(name, &Address::new(Rc::clone(&space), odd)))
+            .map_or(NameSource::Declared, |origin| origin.source);
         if self.isa_mask() == !1 && self.function_entries().any(|(_, at)| at.get_offset() == odd) {
             if extent == 0 {
                 extent = self.declared_extent(odd);
@@ -693,7 +697,7 @@ impl ConsoleProgram {
             self.symbols.retain(|s| s.addr != odd_addr);
             self.anonymous_symbols.take();
         }
-        self.declare_function(Address::new(space, vma), name.as_deref(), extent)
+        self.declare_function(Address::new(space, vma), name.as_deref(), extent, source)
     }
 
     /// List the function a seed's walk calls at `vma`, as the commit lists a
@@ -703,8 +707,12 @@ impl ConsoleProgram {
             return Ok(());
         };
         let addr = Address::new(space, vma);
-        let name = match self.function_symbol_name(&addr) {
-            Some(name) => name,
+        let placeholder = NameOrigin::new(NameSource::Placeholder);
+        let (name, origin) = match self.function_symbol_name(&addr) {
+            Some(name) => {
+                let origin = self.known_name_origin(&name, &addr).unwrap_or(placeholder);
+                (name, origin)
+            }
             None => {
                 let arch = self.arch_mut();
                 let name = arch.name_function(&addr);
@@ -713,10 +721,10 @@ impl ConsoleProgram {
                 if let Some(global) = arch.symboltab.get_global_scope() {
                     arch.symboltab.add_function(global, &addr, &name, min_size, type_code)?;
                 }
-                name
+                (name, placeholder)
             }
         };
-        self.register_symbol(&name, addr);
+        self.register_symbol(&name, addr, origin);
         Ok(())
     }
 

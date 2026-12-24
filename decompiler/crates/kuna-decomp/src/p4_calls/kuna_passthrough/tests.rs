@@ -326,7 +326,52 @@ fn a_call_without_an_output_is_left_alone() {
 }
 
 #[test]
-fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
+fn only_a_copy_back_to_the_same_storage_hands_on_its_producer() {
+    let producer = |opc, off, size| {
+        let (data, call, mid, _) = copied_result(opc, off, size, 0, |_| {});
+        (copied_producer(&data, mid), call)
+    };
+    let (found, call) = producer(OpCode::CPUI_COPY, RAX, 1);
+    assert_eq!(found, Some((call, 1)));
+    assert_eq!(producer(OpCode::CPUI_INT_NEGATE, RAX, 1).0, None, "the op is not a COPY");
+    assert_eq!(producer(OpCode::CPUI_COPY, RDI, 1).0, None, "the COPY moves the result elsewhere");
+    let (data, call, _, ret) = copied_result(OpCode::CPUI_COPY, RAX, 1, 0, |_| {});
+    assert_eq!(copied_producer(&data, call), None, "a call copies nothing");
+    assert_eq!(copied_producer(&data, ret), None, "nor does a RETURN");
+}
+
+#[test]
+fn a_destroyed_call_is_no_producer_though_its_call_spec_remains() {
+    use crate::context::TypeOp;
+
+    let mut data = empty_function();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let entry = data.get_address().clone();
+    let calls: Vec<OpId> = (0..3)
+        .map(|_| {
+            let call = data.new_op(1, entry.clone());
+            data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+            let target = data.new_constant(8, 0x2000);
+            data.op_set_input(call, target, 0).unwrap();
+            data.op_insert(call, block, None);
+            data.push_call_specs(FuncCallSpecs::new(call, entry.clone()));
+            call
+        })
+        .collect();
+    let owners: std::collections::HashSet<OpId> = calls[..2].iter().copied().collect();
+    fn live(data: &Funcdata, owners: &std::collections::HashSet<OpId>) -> Vec<OpId> {
+        live_producers(data, owners).map(|fc| fc.get_op()).collect()
+    }
+    assert_eq!(live(&data, &owners), calls[..2], "the claim's calls, and no other call of the function");
+
+    data.op_destroy(calls[1]);
+    assert_eq!(data.num_calls(), 3, "the destroyed call's spec is still there");
+    assert_eq!(live(&data, &owners), calls[..1], "a destroyed call has no say");
+}
+
+#[test]
+fn a_claimed_result_finds_its_trial_behind_the_rest_of_the_register() {
     use crate::fspec::ParamActive;
     let sp = reg_space();
     let at = |off: u64| Address::new(Rc::clone(&sp), off);
@@ -334,8 +379,7 @@ fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
     active.register_trial(&at(RAX), 7);
     active.register_trial(&at(RAX + 7), 1);
     assert_eq!(active.which_trial(&at(RAX + 7), 1), -1, "the upstream lookup stops at the first trial");
-    let mut c = claim(&sp, RAX + 7, 1, &[], &[5]);
-    c.whole = true;
+    let c = claim(&sp, RAX + 7, 1, &[], &[5]);
     let find = |c: &PassThroughClaim, call: u64, off: u64, size: int4| {
         let mut data = empty_function();
         data.kuna_set_passthrough_claims(vec![c.clone()]);
@@ -345,9 +389,12 @@ fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
     assert_eq!(find(&c, 6, RAX + 7, 1), -1, "another call's claim");
     assert_eq!(find(&c, 5, RAX, 7), -1, "the rest of the register is not the claimed range");
     assert_eq!(find(&c, 5, RAX + 7, 2), -1, "nor is a range of another width");
-    let mut narrow = c.clone();
-    narrow.whole = false;
-    assert_eq!(find(&narrow, 5, RAX + 7, 1), -1, "no whole-register read was planted for the claim");
+    let mut given = c.clone();
+    given.whole = true;
+    assert_eq!(find(&given, 5, RAX + 7, 1), 1, "whether or not the call was given a read of the whole register");
+    let mut arg = c.clone();
+    arg.arg_owners = std::mem::take(&mut arg.ret_owners);
+    assert_eq!(find(&arg, 5, RAX + 7, 1), -1, "a range claimed for the call's argument, not its result");
     let mut wide = c.clone();
     wide.addr = at(RAX + 6);
     wide.size = 2;
@@ -499,4 +546,125 @@ fn a_register_the_body_only_stores_in_a_pair_ends_its_run() {
     dead = dead.with_stored_byte(0x4000 + 56);
     assert_eq!(taken_run(&dead, None, &x, false), x[..1].to_vec());
     assert!(dead.reads_low_byte(&x[1].0, 8, false, true), "a pair is still a read to every other reader");
+}
+
+/// An input Varnode of `size` bytes at `RAX`, locked as `ActionPrototypeTypes`
+/// locks a parameter when `locked`.
+fn input_at_rax(data: &mut Funcdata, size: int4, locked: bool) -> VarnodeId {
+    let vn = data.new_varnode(size, &Address::new(reg_space(), RAX), None);
+    let vn = data.set_input_varnode(vn).unwrap();
+    if locked {
+        data.vbank_mut().get_mut(vn).unwrap().set_locked_input();
+    }
+    vn
+}
+
+/// `<opc> src` into `size` bytes at `off`, in a block of its own.
+fn unary(data: &mut Funcdata, opc: OpCode, src: VarnodeId, off: u64, size: int4) -> VarnodeId {
+    use crate::context::TypeOp;
+
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let pc = data.get_address().clone();
+    let op = data.new_op(1, pc);
+    data.op_set_opcode(op, TypeOp::new(opc, 0, "unary".to_string()));
+    data.op_set_input(op, src, 0).unwrap();
+    let out = data.new_varnode_out(size, &Address::new(reg_space(), off), op).unwrap();
+    data.op_insert(op, block, None);
+    out
+}
+
+/// [`touched_by_code`] at `RAX`, which [`touched_past_parameters`] must agree
+/// with where no injected no-op is involved.
+fn code_touches_rax(data: &Funcdata) -> bool {
+    let rax = Address::new(reg_space(), RAX);
+    let code = touched_by_code(data, &rax, 8);
+    assert!(touched(data, &rax, 8), "every case has a Varnode on the register");
+    assert_eq!(touched_past_parameters(data, &rax, 8), code);
+    code
+}
+
+#[test]
+fn a_locked_parameter_nothing_reads_is_not_the_functions_code() {
+    let mut data = empty_function();
+    input_at_rax(&mut data, 8, true);
+    assert!(!code_touches_rax(&data));
+
+    let mut data = empty_function();
+    input_at_rax(&mut data, 8, false);
+    assert!(code_touches_rax(&data), "an unread input nobody locked is still a touch");
+}
+
+#[test]
+fn the_extension_of_a_locked_parameter_is_not_the_functions_code() {
+    for opc in [OpCode::CPUI_INT_ZEXT, OpCode::CPUI_INT_SEXT] {
+        let mut data = empty_function();
+        let narrow = input_at_rax(&mut data, 4, true);
+        unary(&mut data, opc, narrow, RAX, 8);
+        assert!(!code_touches_rax(&data));
+    }
+}
+
+#[test]
+fn a_locked_parameter_the_body_reads_is_touched() {
+    let mut data = empty_function();
+    let whole = input_at_rax(&mut data, 8, true);
+    unary(&mut data, OpCode::CPUI_COPY, whole, RDI, 8);
+    assert!(code_touches_rax(&data), "the body copies the parameter");
+
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, true);
+    let wide = unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    unary(&mut data, OpCode::CPUI_COPY, wide, RDI, 8);
+    assert!(code_touches_rax(&data), "the body reads the extended register");
+
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, true);
+    unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    unary(&mut data, OpCode::CPUI_COPY, narrow, RDI, 4);
+    assert!(code_touches_rax(&data), "the body reads the parameter beside its extension");
+}
+
+#[test]
+fn an_extension_of_anything_but_a_locked_parameter_is_touched() {
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, false);
+    unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    assert!(code_touches_rax(&data), "the same op from an input nobody locked");
+
+    let mut data = empty_function();
+    let vn = data.new_varnode(8, &Address::new(reg_space(), RDI), None);
+    let other = data.set_input_varnode(vn).unwrap();
+    data.vbank_mut().get_mut(other).unwrap().set_locked_input();
+    unary(&mut data, OpCode::CPUI_COPY, other, RAX, 8);
+    assert!(code_touches_rax(&data), "a copy of a parameter locked elsewhere writes the register");
+}
+
+/// A prototype whose one parameter is `size` bytes at `RAX` of `reg`, type-locked or not.
+fn prototype_at_rax(reg: &Rc<AddrSpace>, size: int4, locked: bool) -> Funcdata {
+    use crate::dtype::{type_metatype, Datatype};
+    use crate::fspec::{parameter_pieces_flags, ParameterPieces, ProtoStore, ProtoStoreInternal};
+
+    let mut data = empty_function();
+    let flags = if locked { parameter_pieces_flags::TYPELOCK } else { 0 };
+    let ty = Rc::new(Datatype::new(size, type_metatype::TYPE_INT));
+    let mut store = ProtoStoreInternal::new(Rc::new(Datatype::new(0, type_metatype::TYPE_VOID)));
+    store.set_input(0, "a0", &ParameterPieces { addr: Address::new(Rc::clone(reg), RAX), type_: Some(ty), flags });
+    data.get_func_proto_mut().set_store(Box::new(store));
+    data
+}
+
+#[test]
+fn a_register_a_locked_parameter_lies_inside_carries_that_argument() {
+    let reg = reg_space();
+    let rax = Address::new(Rc::clone(&reg), RAX);
+    let data = prototype_at_rax(&reg, 1, true);
+    assert!(holds_locked_parameter(data.get_func_proto(), &rax, 8), "a read of the whole register");
+    assert!(holds_locked_parameter(data.get_func_proto(), &rax, 1), "a read of the parameter itself");
+    assert!(!holds_locked_parameter(data.get_func_proto(), &Address::new(Rc::clone(&reg), RDI), 8), "another register");
+    assert!(!holds_locked_parameter(data.get_func_proto(), &Address::new(Rc::clone(&reg), RAX + 1), 4), "bytes beside the parameter");
+
+    let data = prototype_at_rax(&reg, 1, false);
+    assert!(!holds_locked_parameter(data.get_func_proto(), &rax, 8), "a parameter nobody locked");
+    assert!(!holds_locked_parameter(empty_function().get_func_proto(), &rax, 8), "no parameters");
 }

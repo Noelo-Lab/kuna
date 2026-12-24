@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::common;
 
 use kuna_base::address::Address;
+use kuna_analysis::kuna_namesource::NameSource;
 use kuna_console::engine::{
     ArmIsa, Bootstrap, ConsoleProgram, EntrySeed, EntrySelector, LoadEntry, LoadMap, LoadRegion,
 };
@@ -386,7 +387,7 @@ fn seeded_discovery_respects_exact_boundaries_and_remove_works_after_apply() {
     let at = code(&prog, ARM_CALLER);
     prog.seed_function(at.clone()).unwrap();
     let mut prog = commit(prog);
-    prog.declare_function(at, None, (ARM_CALLEE + 8 - ARM_CALLER) as i32).unwrap();
+    prog.declare_function(at, None, (ARM_CALLEE + 8 - ARM_CALLER) as i32, NameSource::Declared).unwrap();
     let report = prog.apply_exact_boundaries();
     assert_eq!(report.ranges, 1);
     assert_eq!(report.inside, 1, "discovered ARM_CALLEE inside boundary range is dropped");
@@ -409,7 +410,7 @@ fn seeded_discovery_respects_exact_boundaries_and_remove_works_after_apply() {
     strict.seed_function(at).unwrap();
     let mut strict = commit(strict);
     let start_addr = code(&strict, START);
-    strict.declare_function(start_addr, None, 4).unwrap();
+    strict.declare_function(start_addr, None, 4, NameSource::Declared).unwrap();
     let report = strict.apply_exact_boundaries();
     assert!(report.strict);
     assert!(listed(&strict, START));
@@ -747,7 +748,7 @@ fn strict_boundaries_without_a_seed_keep_the_discovered_symbols() {
     prog.set_exact_boundaries(&[(0, 8)], true);
     let mut prog = commit(prog);
     let start = code(&prog, 0);
-    prog.declare_function(start, None, 8).unwrap();
+    prog.declare_function(start, None, 8, NameSource::Declared).unwrap();
     prog.apply_exact_boundaries();
     let callee = code(&prog, 0x10);
     assert!(!listed(&prog, 0x10));
@@ -1023,7 +1024,7 @@ fn seed_function_validates_context_variable_and_width_without_mutating_state() {
 fn reseeding_transitions_modes_and_preserves_declared_name_and_extent() {
     let mut prog = elf(&[]);
     let at = code(&prog, THUMB_CALLER);
-    prog.declare_function(at.clone(), Some("custom_thumb"), 0x10).unwrap();
+    prog.declare_function(at.clone(), Some("custom_thumb"), 0x10, NameSource::Declared).unwrap();
     assert_eq!(prog.declared_extent(THUMB_CALLER), 0x10);
 
     // Seed Thumb (using odd address bit 0), then Arm, then plain Address: name and extent survive.
@@ -1114,7 +1115,7 @@ fn raw_exact_boundaries_drop_discovered_callees_before_symboltab() {
     let at = code(&prog, 0x100);
     prog.seed_function(EntrySeed::new(at.clone()).context("TMode", 1)).unwrap();
     let mut prog = commit(prog);
-    prog.declare_function(at, None, 0x20).unwrap();
+    prog.declare_function(at, None, 0x20, NameSource::Declared).unwrap();
     let report = prog.apply_exact_boundaries();
     assert_eq!(report.inside, 1);
     assert!(listed(&prog, 0x100));
@@ -1372,7 +1373,7 @@ fn pre_commit_seed_keeps_explicit_load_entry_name_without_overriding_declared_na
         .memory_map("named.bin", &map)
         .unwrap();
     let helper_addr = code(&prog, 0x10);
-    prog.declare_function(helper_addr.clone(), Some("caller_name"), 0).unwrap();
+    prog.declare_function(helper_addr.clone(), Some("caller_name"), 0, NameSource::Declared).unwrap();
     prog.seed_function(EntrySeed::new(helper_addr).context("TMode", 0)).unwrap();
     let mut prog = commit(prog);
 
@@ -1430,7 +1431,7 @@ fn mips16_odd_address_declare_seed_remove_and_raw_dedup() {
         .memory_map("mips_odd.bin", &map)
         .unwrap();
     let odd = code(&prog, 0x21);
-    prog.declare_function(odd.clone(), Some("m16_sq"), 0x08).unwrap();
+    prog.declare_function(odd.clone(), Some("m16_sq"), 0x08, NameSource::Declared).unwrap();
     assert_eq!(prog.seed_function(EntrySeed::new(odd).context("ISA_MODE", 1)).unwrap(), "m16_sq");
     let mut prog = commit(prog);
 

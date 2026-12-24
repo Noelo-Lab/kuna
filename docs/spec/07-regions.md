@@ -382,6 +382,25 @@ wrong is asymmetric by design: a missed canary just leaves the check in the
 output (the upstream rendering), while a false match would delete live code —
 hence the both-operands-derive rule and the handler-call gate.
 
+**The `fold` value (`stackguard on|off|fold`).** `fold` is the IDA/Hex-Rays
+view: it performs the same structurally-proven epilogue cut as `on` —
+`ActionStripStackGuard` runs under `StackGuardMode::Fold` and
+`remove_branch` + `remove_unreachable_blocks` delete the compare and the
+`__stack_chk_fail` block — but it does **not** call `release_canary_slots`, so
+the prologue cookie init is left anchored. In a realistic frame (an
+address-tied/direct-write cookie slot) that init survives as the write-only
+line IDA shows, e.g. `v128 = *(unsigned long *)(tpidr_el0 + 0x28);` (AArch64)
+or `v = *(... *)(FS_OFFSET + 0x28)` (x86-64); the P9 fold
+(`p9_emit/kuna_tlsfold.rs`, §9) inlines the TLS base register into it. A tiny
+hand-built frame whose cookie was fully copy-propagated into the compare has
+no anchored slot, so after the cut its now-dead init is collected too and the
+body comes out clean — the same dead-store elimination `on` performs. The
+difference from `on` is that `fold` never releases the slot and keeps the
+cookie line whenever the frame anchors it; the difference from `off` is that
+the epilogue guard is elided. `fold` is opt-in and does not affect the 675
+datatests; `tests/stages/kuna-stackguard-fold-aarch64.xml` and
+`kuna-stackguard-fold-x86_64.xml` pin the off-vs-fold epilogue elision.
+
 ## 7.4 kuna passes at the region tier: securitycheck (angr)
 
 The folder's second scheduled, output-changing pass:
