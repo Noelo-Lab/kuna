@@ -347,3 +347,38 @@ fn action_strips_canary_edge_when_on() {
     // sanity: the action name is correct.
     assert_eq!(act.get_name(), "stripstackguard");
 }
+
+#[test]
+fn stack_guard_mode_parses_on_off_fold() {
+    use StackGuardMode::*;
+    assert_eq!(StackGuardMode::parse("").unwrap(), Strip);
+    assert_eq!(StackGuardMode::parse("on").unwrap(), Strip);
+    assert_eq!(StackGuardMode::parse("off").unwrap(), Keep);
+    assert_eq!(StackGuardMode::parse("fold").unwrap(), Fold);
+
+    assert!(Strip.strips() && !Strip.folds());
+    assert!(!Keep.strips() && !Keep.folds());
+    assert!(!Fold.strips() && Fold.folds());
+
+    assert!(StackGuardMode::parse("yes").is_err());
+    assert!(StackGuardMode::parse("FOLD").is_err());
+}
+
+#[test]
+fn stack_guard_base_table_covers_folded_abis() {
+    let a64 = stack_guard_base_register_names("AARCH64:LE:64:v8A:default");
+    assert!(a64.contains(&"tpidr_el0"));
+    assert!(a64.contains(&"tpidrro_el0"));
+    assert!(!a64.contains(&"tpidr_el1"));
+
+    let x64 = stack_guard_base_register_names("x86:LE:64:default:gcc");
+    assert!(x64.contains(&"FS_OFFSET"));
+    assert!(x64.contains(&"GS_OFFSET"));
+
+    // ARM/MIPS use specialized/generic userops and PPC/RV a plain GPR; none
+    // are folded by the register-name path yet.
+    assert!(stack_guard_base_register_names("ARM:LE:32:v7").is_empty());
+    assert!(stack_guard_base_register_names("MIPS:LE:32:default:default").is_empty());
+    assert!(stack_guard_base_register_names("PowerPC:BE:32:default").is_empty());
+    assert!(stack_guard_base_register_names("RISCV:LE:64:default").is_empty());
+}

@@ -3232,7 +3232,19 @@ classified:
   calls by the user op the language's `svc` lowers to, the one `syscallregs`
   names.
 
-  Where the body does not settle it, facts about the value do. First, a
+  Where the body does not settle it, a locked prototype can. A callee whose
+  stated return comes back in registers, or that returns nothing, has no
+  result buffer, so `x8` carries nothing it takes, and the trial is vetoed
+  (`kuna_hiddenretarg.rs (returns_without_buffer)`). That is the variadic
+  import an AArch64 `-fno-plt` build reaches through its GOT slot:
+  `ldr x8,[x8,#slot]; mov w1,w19; blr x8` leaves `printf`'s own address in
+  `x8`, and `printf`'s body is not in the image, so the variadic tail's trials
+  printed it as one more argument, `printf("exported %d\n",printf,a0)`. A
+  locked return too large for the output registers keeps the trial: the
+  prototype model returns it through the buffer (its output is indirect
+  storage), so that callee does take `x8`.
+
+  Where neither settles it, facts about the value do. First, a
   value already vetoed from another call is vetoed here too. clang -O0
   computes a comparison into `w8` ahead of two calls on different paths
   (`if (pg < 1) return corrupt(4321); if (pagecount(bt) == 0) ...`). The value
@@ -8285,14 +8297,29 @@ CALL the flow made from a tail jump (a CALL with an artificial `RETURN` at its
 own address), decompiles those callees in a nested drive
 (`decompile_drive.rs (bootstrap_tail_callees)`), and states each one's recovered
 prototype as a callee-first run parks it: the types, the arity where it is
-sound, the output and the forwarded inputs. At most four callees are tried, and
+sound, the output and the forwarded inputs. A nested drive installs the format
+sites the loader parked for its callee (`formatstring static`), withdraws those
+the console's audit finds contradicted, adds those the console's format loop
+finds in that drive (`formatstring full`) and drives the callee again, as the
+callee's own decompile does (`decompile_drive.rs (recover_isolated_callee)`,
+`Architecture::format_site_audit`, `Architecture::format_site_discovery`):
+without them a `printf("%d", x)` in the callee typed `x` `unsigned int` where
+its own decompile says `int`, and a format only the loop finds left the
+callee's argument `unsigned long` where its own decompile says `char *`. At most four callees are tried, and
 a callee of more than 512 instructions stops while its flow is followed and
 states nothing, which bounds the cost: over 40 tail-calling functions of gawk,
 decompiled one at a time, the bound costs 2.0% more user-mode instructions and
 keeps 261 of the 265 output lines the unbounded bootstrap changes, where no
 bound costs 11.0%. The nested drives do not recurse, and declared or
-already-stated callees are skipped. `protoorder off` decompiles the function
-from its own body alone.
+already-stated callees are skipped. The one exception is the export a PLT
+stub is bound to, whose statement is the stub's whole prototype (chapter
+[02](02-lift-and-flow.md)). It is decompiled the way its own decompile on the
+same surface is: the drive at depth 0, with its own callee-contract arming
+and tail-callee bootstrap and no instruction bound but the run's
+(`decompile_drive.rs (recover_own_export)`). Only its statement is kept, and
+that drive starts no other: a call through a stub in the export's body is a
+call to the stub's export, stated as any tail callee is. `protoorder off`
+decompiles the function from its own body alone.
 
 The bootstrap also states, after the tail callees and within the same four, the
 direct callee of the CALL just before each tail call whose callee it stated
@@ -8356,7 +8383,8 @@ forwarder `ldr x8,[x3]; cbz x8,L; b target` the selected function printed
 `target(); // tail-call` while `kuna decompile` printed
 `target(a0,a1,a2,a3,a4); // tail-call`. Such a batch now runs the same
 bootstrap for each of its functions (`Architecture::kuna_tail_callee_batch`,
-set around the loop by `decompile_entries`), under the same two bounds, and a
+set around the loop by `decompile_entries`, and around a selection's export by
+`decompile_project.rs (decompile_project)`), under the same two bounds, and a
 callee stated for one function of the batch is not decompiled again for the
 next. A whole-program run, callee-first or not, does not run it. Over the first
 3000 functions of git 2.54 (x86-64, `decompile-all --limit 3000`) the bootstrap

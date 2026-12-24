@@ -110,6 +110,7 @@ impl Architecture {
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
         self.kuna_callee_dead_cache.clear();
+        self.kuna_carried_walks.clear();
         self.kuna_callee_memory_cache.clear();
         self.kuna_swift_self_first_cache.clear();
         self.kuna_callee_forward_cache.clear();
