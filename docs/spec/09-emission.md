@@ -2854,7 +2854,14 @@ variable that takes a copy out of such bytes is copied the same way, since an
 array cannot be assigned. They are the compiler's builtins, as the printer's
 other copies are, because they need no declaration: a program that never calls
 `memset` or `memcpy` imports neither, and its export declared neither, so a
-unit holding such a copy did not compile. A read of 3,
+unit holding such a copy did not compile. `printc.rs
+(PrintC::emit_wide_store)` prints a `STORE` through a pointer to an array of the
+stored size by the same rule, since C assigns no array either:
+`__builtin_memset((char (*)[16])&a0[1],0,0x10);` for a zeroed vector register,
+and `__builtin_memcpy(a0,&v1,0x10);` for a variable. A store through a pointer
+to a volatile array, and one of a value that has no address (an intrinsic's
+result, `*a0 = aesenc(*a1,v1);`), keep the assignment, which no compiler
+accepts. A read of 3,
 5, 6 or 7 bytes out of a scalar prints as the `SUB<in><out>(v,k)` intrinsic
 the surrounding output already uses for a truncation, `k` counted from the
 value's low end (the memory offset on a little-endian space, the bytes after
