@@ -131,4 +131,5 @@ Use the guide for the part you are changing.
 - **JVM engine** · [Usage](jvm.md) · [Options](options-jvm.md) · [Benchmarks](jvm-benchmark.md)
 - **Front-ends and processors** · [CLI](cli.md) · [Ghidra](ghidra-integration.md) · [Browser](web-integration.md) · [SLEIGH specs](sleigh-specs.md)
 - **Development tools** · [Improvement pipeline](improvement-pipeline.md) · [RE pipeline](re-pipeline.md) · [DecBench](decbench-loop.md) · [Observatory](observatory.md) · [Pre-PR checks](prepr.md)
+- **IR against machine code** (developer check) · [kuna-semcheck](../decompiler/crates/kuna-semcheck/README.md)
 - **Build and release** · [Dev container](devcontainer.md) · [Nightly CI](nightly.md) · [Release process](release.md)

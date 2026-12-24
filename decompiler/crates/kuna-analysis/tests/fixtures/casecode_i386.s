@@ -1,15 +1,14 @@
-# The cases of an i386 switch are not functions, and functions near one are.
-# Rebuild, in this directory (zig 0.16.0, whose assembler is clang's):
+# What a case of an i386 switch branches to is not a function, and functions near
+# one are. Rebuild, in this directory (zig 0.16.0, whose assembler is clang's):
 #   zig cc -target x86-linux-musl -nostdlib -static -no-pie -s -o casecode_i386 casecode_i386.s
 # _start calls 24 functions that open with `mov; add` (8 bytes), the pair the
 # gap walk's fingerprint histogram then holds 24 times. Every label below that
-# nothing calls opens with that pair too, so the gap walk lists it:
-# - `case_slot` and `case_byte0` are cases, named by a slot of their table;
-# - `case_branch` is reached by a conditional jump of a case;
-# - `tail_only` is a function that a case jumps to;
-# - `cond_tail` is a function after padding that a case jumps to on a condition;
-# - `both` is a function named by a table and by a word of data;
-# - `h0` to `h2` are functions named only by the table `handlers` dispatches on.
+# nothing calls and that opens with that pair is an entry the gap walk lists:
+# - `case_branch` is reached only by a conditional jump of a case;
+# - `named` is reached in the same way, and a word of data holds its address;
+# - `tail_only` and `cond_tail` are functions that a case jumps to, with and
+#   without a condition, after it has torn down the frame;
+# - `after_exit` is a function behind the padding after a call that never returns.
     .macro pair a, b
     movl \a(%esp), %eax
     addl \b(%esp), %eax
@@ -21,8 +20,6 @@ _start:
     calll f\n
     .endr
     calll slots
-    calll bytes
-    calll handlers
     movl $1, %eax
     int $0x80
     hlt
@@ -39,20 +36,21 @@ slots:
     subl $0x20, %esp
     movl 0x28(%esp), %edx
     movl 0x24(%esp), %eax
-    decl %eax
-    cmpl $4, %eax
+    cmpl $3, %eax
     ja slots_done
     jmpl *slots_table(,%eax,4)
-case_slot:
-    pair 0x24, 0x28
-    jmp slots_done
 case_test:
     testb $0x40, %dl
     je case_branch
+    testb $0x10, %dl
+    je named
     movl %esi, %eax
     jmp slots_done
 case_branch:
     pair 0x28, 0x24
+    jmp slots_done
+named:
+    pair 0x24, 0x28
     jmp slots_done
 case_tail:
     addl $0x20, %esp
@@ -64,66 +62,31 @@ slots_done:
     retl
     .p2align 2, 0xcc
 slots_table:
-    .long case_slot, case_test, case_tail, slots_done, both
-
-    .p2align 4, 0xcc
-bytes:
-    subl $0x20, %esp
-    movl 0x24(%esp), %eax
-    cmpl $5, %eax
-    ja bytes_done
-    movzbl bytes_index(%eax), %eax
-    jmpl *bytes_table(,%eax,4)
-case_byte0:
-    pair 0x24, 0x28
-    jmp bytes_done
-case_byte1:
-    pair 0x28, 0x28
-bytes_done:
-    addl $0x20, %esp
-    retl
-    .p2align 2, 0xcc
-bytes_table:
-    .long case_byte0, case_byte1, bytes_done
-bytes_index:
-    .byte 0, 1, 2, 0, 1, 2
+    .long case_test, case_tail, slots_done, case_exit
 
     .p2align 4, 0xcc
 tail_only:
     pair 4, 8
     notl %eax
     retl
-    .p2align 4, 0xcc
 cond_tail:
     pair 4, 8
     negl %eax
     retl
-    .p2align 4, 0xcc
-both:
-    pair 0x24, 0x28
-    addl $0x20, %esp
-    retl
 
     .p2align 4, 0xcc
-handlers:
-    movl 0xc(%esp), %eax
-    cmpl $2, %eax
-    ja handlers_done
-    jmpl *handlers_table(,%eax,4)
-handlers_done:
+exit:
+    movl $1, %eax
+    int $0x80
     retl
-    .irp n, 0,1,2
-    .p2align 4, 0xcc
-h\n:
+case_exit:
+    calll exit
+    .p2align 4, 0x90
+after_exit:
     pair 4, 8
-    imull $\n, %eax, %eax
+    decl %eax
     retl
-    .endr
 
-    .section .rodata,"a"
-    .p2align 2
-handlers_table:
-    .long h0, h1, h2
     .data
     .p2align 2
-    .long both
+    .long named

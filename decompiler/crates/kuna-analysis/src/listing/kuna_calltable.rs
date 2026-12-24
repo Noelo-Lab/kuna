@@ -15,8 +15,14 @@
 //! [`scan`] reads the tables with [`super::kuna_switchtable::register_targets`]
 //! over the decoded Listing and returns both halves: the call-table targets as
 //! new entries, and the discovered (not symbol) entries that sit on a case of a
-//! switch and that no call reaches, which are not functions. On i386 it also
-//! returns the gap entries that are code of a switch ([`crate::aif::kuna_casecode`]).
+//! switch and that no call reaches, which are not functions.
+//!
+//! The gap walk's own entries are the case blocks of a switch as often as the
+//! handlers of a call table. Where [`super::kuna_dispatchframe`] proves a target
+//! is a block of the jumping function, the entries only the gap walk proposed do
+//! not vote and none of them on a case is a function; elsewhere they vote like
+//! any other, and one on a case is kept. On i386, where the walk does not decode
+//! the cases, what they run into is dropped too ([`crate::aif::kuna_casecode`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -28,7 +34,7 @@ use kuna_sleigh::translate::Translate;
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchtable::{preserved_registers, register_targets, Reach, TableRead, DEFAULT_MAX_ENTRIES};
 use super::xrefs::{decode, FullCapture};
-use super::{Listing, RefKind};
+use super::Listing;
 
 /// What the scan found.
 #[derive(Debug, Default)]
@@ -70,14 +76,15 @@ pub(super) fn call_table_run(mut cases: Vec<u64>, arm: bool, inside: impl Fn(u64
     cases
 }
 
-/// Read every computed jump and call's table in the Listing. `listed` holds the
-/// entries the passes before this one found, with or without the Listing.
+/// Read every computed jump and call's table in the Listing. `guessed` holds the
+/// functions only the gap walk proposed, which may be the case blocks of a switch
+/// it has not read yet.
 pub fn scan(
     file: &object::File,
     listing: &Listing,
     arch: &Architecture,
     translate: &dyn Translate,
-    listed: &[u64],
+    guessed: &BTreeSet<u64>,
 ) -> CallTables {
     let mut out = CallTables::default();
     let Some(pool) = PoolImage::new(file) else { return out };
@@ -110,6 +117,7 @@ pub fn scan(
         within: None,
     };
     let arm = object::Object::architecture(file) == object::Architecture::Arm;
+    let i386 = object::Object::architecture(file) == object::Architecture::I386;
     let mut calls: BTreeSet<u64> = BTreeSet::new();
     let mut cases: BTreeSet<u64> = BTreeSet::new();
     // An indexed call can only add an entry where a read-only word points at
@@ -120,7 +128,6 @@ pub fn scan(
     let read_calls = pool.words().any(undecoded);
     let mut cap = FullCapture::default();
     let mut reads = Vec::new();
-    let mut switches = Vec::new();
     for (&vma, insn) in listing.instructions() {
         if !insn.flow.is_computed || !insn.flows.is_empty() || (insn.flow.is_call && !read_calls) {
             continue;
@@ -138,25 +145,53 @@ pub fn scan(
         };
         let read = register_targets(translate, &code_space, data_space.as_ref(), &|a| decoded.contains(&a), vma, target, &pool, &exec, &reach);
         let owner = listing.function_containing(vma).map(|f| f.entry);
-        reads.push((insn.flow.is_call, owner, read));
+        reads.push((insn.flow.is_call, vma, owner, read));
     }
     let unchecked = |call: bool, read: &TableRead| read.unbounded || (call && read.stated.is_none());
-    let known = &entries;
-    let foreign = |owner: Option<u64>| move |t: u64| known.contains(&t) && Some(t) != owner;
-    for (call, owner, read) in &reads {
-        if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner)) {
+    let attested: BTreeSet<u64> = listing.attested_functions(guessed).into_iter().collect();
+    let (attested, all) = (&attested, &entries);
+    let foreign = |owner: Option<u64>, own: bool| {
+        let known = if own { attested } else { all };
+        move |t: u64| known.contains(&t) && Some(t) != owner
+    };
+    let returning = std::cell::OnceCell::new();
+    let continues = |at: u64| {
+        let returns = returning.get_or_init(|| super::kuna_poolextents::returning_entries_with(listing, true));
+        listing.instruction_at(at).is_some_and(|i| super::kuna_poolextents::falls_through_with(i, returns, true))
+    };
+    let mut frames =
+        super::kuna_dispatchframe::Frames::new(file, arch, translate, &code_space, &exec, &preserved, &continues);
+    let reads: Vec<_> = reads
+        .into_iter()
+        .map(|(call, vma, owner, read)| {
+            let guess = |t: &u64| entries.contains(t) && !attested.contains(t);
+            let unsure = !call && (i386 && !guessed.is_empty() || read.cases.iter().any(guess));
+            let own = unsure
+                && owner.zip(frames.as_mut()).is_some_and(|(owner, f)| f.shares_body(owner, vma, &read.cases));
+            (call, vma, owner, read, own)
+        })
+        .collect();
+    let mut own_cases: BTreeSet<u64> = BTreeSet::new();
+    let mut case_code: HashSet<u64> = HashSet::new();
+    for (call, vma, owner, read, own) in &reads {
+        if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner, *own)) {
             cases.extend(read.cases.iter().copied());
-            switches.push((read.table, read.cases.clone()));
+            if *own {
+                own_cases.extend(read.cases.iter().copied());
+                if let Some((owner, f)) = owner.zip(frames.as_mut()).filter(|_| i386) {
+                    case_code.extend(f.case_code(owner, *vma, &read.cases));
+                }
+            }
         }
     }
-    for (call, owner, read) in reads {
+    for (call, _, owner, read, own) in reads {
         if unchecked(call, &read) {
             let inside = |t: u64| cases.contains(&t) || (decoded.contains(&t) && !entries.contains(&t));
             let run = call_table_run(read.cases, arm, inside);
-            if call || is_call_table(&run, true, foreign(owner)) {
+            if call || is_call_table(&run, true, foreign(owner, own)) {
                 calls.extend(run);
             }
-        } else if call || is_call_table(&read.cases, false, foreign(owner)) {
+        } else if call || is_call_table(&read.cases, false, foreign(owner, own)) {
             calls.extend(read.cases);
         }
     }
@@ -164,15 +199,11 @@ pub fn scan(
     out.case_entries = listing
         .functions()
         .filter(|(e, f)| !f.from_symbol && cases.contains(e) && !calls.contains(e))
-        .filter(|(&e, _)| !listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call))
+        .filter(|(&e, _)| !listing.is_called(e) && (!guessed.contains(&e) || own_cases.contains(&e)))
         .map(|(&e, _)| e)
         .collect();
-    if object::Object::architecture(file) == object::Architecture::I386 && !switches.is_empty() {
-        let gaps: Vec<u64> =
-            listed.iter().copied().filter(|&e| listing.is_undefined(e) && !calls.contains(&e)).collect();
-        out.case_entries.extend(crate::aif::kuna_casecode::case_entries(
-            file, listing, translate, Rc::clone(&code_space), &switches, &gaps,
-        ));
-    }
+    let inside = guessed.iter().copied().filter(|e| case_code.contains(e) && !own_cases.contains(e)).collect();
+    let code_space = Rc::clone(&code_space);
+    out.case_entries.extend(crate::aif::kuna_casecode::unsupported(file, listing, translate, code_space, inside));
     out
 }

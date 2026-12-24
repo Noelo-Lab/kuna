@@ -975,6 +975,10 @@ Three tiers:
 | a rust panic call passes a bare address as its last argument | [`panicloc`](#panicloc----on--off-default-on) |
 | panic_bounds_check shows a hex constant instead of a source location | [`panicloc`](#panicloc----on--off-default-on) |
 | rust unwrap_failed or expect_failed location argument is an unnamed address | [`panicloc`](#panicloc----on--off-default-on) |
+| printk(0x401748,...) prints its format string as an integer in a kernel module | [`kernlog`](#kernlog----on--off-default-on) |
+| a kernel log message is missing from the decompiled C while kuna strings lists its text | [`kernlog`](#kernlog----on--off-default-on) |
+| a string literal starts with \x01 followed by a digit | [`kernlog`](#kernlog----on--off-default-on) |
+| kuna strings reports a kernel message one byte after the address the code loads | [`kernlog`](#kernlog----on--off-default-on) |
 | comparison constant off by one versus upstream ghidra (x <= 9 vs x < 10) | [`compareform`](#compareform----canonical--original-default-original) |
 | need the analysis-canonical compare form to diff against upstream ghidra output | [`compareform`](#compareform----canonical--original-default-original) |
 | &base[index] rendering unwanted; consumer expects raw pointer arithmetic | [`arraynotation`](#arraynotation----on--off-default-on) |
@@ -1203,6 +1207,10 @@ Three tiers:
 | runtime-sized buffer accesses below a fixed local array | [`stackalloc`](#stackalloc----on--off-default-off) |
 | dynamic stack memory is overwritten by a generated call | [`stackalloc`](#stackalloc----on--off-default-off) |
 | undeclared Stack location after variable stack subtraction | [`stackalloc`](#stackalloc----on--off-default-off) |
+| a byte loaded with ldrsb prints as plain char and the C recompiled for Android or ARM Linux zero-extends it | [`signedchar`](#signedchar----on--off-default-on) |
+| h = (h ^ *p) * 0x100000001b3 over char *p gives a different hash under -funsigned-char | [`signedchar`](#signedchar----on--off-default-on) |
+| '\0' <= (char)v1 is always true under the target ABI | [`signedchar`](#signedchar----on--off-default-on) |
+| the decompiled C of an AArch64 Linux binary only matches the binary with -fsigned-char | [`signedchar`](#signedchar----on--off-default-on) |
 
 ## Toggleable transforms
 
@@ -3100,6 +3108,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **Where / provenance:** P1/external-refinement · kuna · type-inference · kuna-panicloc
 - **Example:** `option panicloc off`
 
+### `kernlog` -- on | off, default `on`
+
+- **Symptoms:** printk(0x401748,...) prints its format string as an integer in a kernel module; a kernel log message is missing from the decompiled C while kuna strings lists its text; a string literal starts with \x01 followed by a digit; kuna strings reports a kernel message one byte after the address the code loads.
+- **What it does:** In a Linux kernel module (an image with a .modinfo section), read a message literal from its log-level prefix: the 0x01 KERN_SOH byte and the level character that open "\0014%s: up\n" belong to the literal, so a typelocked char[N] is planted at the 0x01 and the printer spells the prefix as its macro, printk(KERN_WARNING "%s: up\n",name). The 1-byte matcher rejects 0x01 and reports the run one byte late, at the level character, an address nothing refers to; the call's argument then covers no string and prints as an integer. A prefix is 0x01 that opens a literal (the first byte of its section or the byte after a NUL), a level character 0-7, c or d, and a NUL-terminated run of string characters. A prefix with fewer than four characters after it (KERN_ERR passed on its own) is also what the integer 0x3401 looks like, so it counts only in a string-literal section or behind another literal in read-only data, and never inside an object the symbol table declares; a longer one there has to be the whole object. Where the address is compared, as in p != table + N with the message right behind the table, or used in arithmetic, it prints as an address. An exported project defines the macros it uses in its header. Every other image is untouched.
+- **When to flip:** On by default, in Linux kernel modules only. Flip OFF to see the argument as the address it is, printk(0x401748,name), or when a module's data holds 0x01 bytes that are not message prefixes.
+- **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-kernlog
+- **Example:** `option kernlog off`
+
 ## Core rendering defaults
 
 Part of the decompiler; not the control surface. Flip only to reproduce upstream Ghidra output byte-for-byte or for unusual downstream consumers.
@@ -3551,6 +3567,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** Enable for ordinary runtime stack buffers printed below a fixed local array or as undeclared Stack locations. Handles conditional/repeated allocations, paired pointer/counter probes and proved saved-stack relationships. Proved shorter lifetimes become nested aligned VLAs; missing lifetime proofs decline recovery, not expired alloca storage. Uses the ABI stack pointer on x86, AMD64, ARM/Thumb, AArch64, RISC-V32/64, SPARC32/64, PPC32/64 and MIPS32/64, in both supported endians. Bounds both sides of each allocation and preserves the SPARC V9 stack bias. Unknown stack effects, unbounded outgoing-area cycles and exhausted proof budgets decline recovery; a declined function prints as with the option off, sometimes with a header note. GCC stack-clash probes (-fstack-clash-protection, the Ubuntu, Debian and Fedora default) are declined, so those builds mostly print as off. Saved-context switching is outside this model. No --mode turns it on; when on it costs roughly 3-10% more decompile CPU.
 - **Where / provenance:** P3/stack-pointer-flow · kuna · correctness-fix · kuna-stackalloc
 - **Example:** `option stackalloc on`
+
+### `signedchar` -- on | off, default `on`
+
+- **Symptoms:** a byte loaded with ldrsb prints as plain char and the C recompiled for Android or ARM Linux zero-extends it; h = (h ^ *p) * 0x100000001b3 over char *p gives a different hash under -funsigned-char; '\0' <= (char)v1 is always true under the target ABI; the decompiled C of an AArch64 Linux binary only matches the binary with -fsigned-char.
+- **What it does:** On a target whose C compiler makes plain `char` unsigned (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, and any compiler spec declaring `<char_type signed="false"/>`), print a read that depends on a `char` value's sign as a read of `signed char`. The core type `char` is a signed byte, as upstream's compiler specs declare it, so a byte loaded with `ldrsb`, widened with `sxtb` or compared signed is typed `char`, and the C names it plain `char`. Under the target's own ABI that type is unsigned: recompiled for AArch64 Android, `h = (h ^ *p) * 0x100000001b3` zero-extends the byte the binary sign-extends, and `'\0' <= (char)b` holds for every byte. When on, `kuna_signedchar` decides at print time, the IR unchanged, which reads depend on the sign: the input of a sign extension (printed as a cast or hidden by integer promotion), either operand of a signed comparison, division or remainder, the value an arithmetic right shift shifts, and the input of an integer-to-float conversion. Such a read of a value whose read-facing type is `char` (through typedefs) prints as a read of the core signed byte that is not `char` (`int1`, `signed char` under `ctypes`): a cast to `char` becomes `(signed char)`, a constant with the top bit set prints as its negative value, and anything else is wrapped in `(signed char)`. Declarations, equality tests, stores and byte arithmetic, which compute the same either way, keep plain `char`, so text keeps reading as text. C output with casts only (`nocasts` off; Rust and Go spell byte signedness themselves). Off target the output is byte-identical; 0/675 datatest assertions move.
+- **When to flip:** On by default where it applies: C printed from an Android, Linux ARM, PowerPC or RISC-V binary computes the binary's values when compiled for that platform (`(signed char)*p`, `(signed char)v1 <= -1`). Set it off to get upstream's spelling, plain `char` for every signed byte, which is right only under a signed-`char` compiler such as the macOS or x86 default or `-fsigned-char`.
+- **Where / provenance:** P9/cast-policy · kuna · correctness-fix · kuna-signedchar
+- **Example:** `option signedchar off`
 
 ## Programmatic use
 
