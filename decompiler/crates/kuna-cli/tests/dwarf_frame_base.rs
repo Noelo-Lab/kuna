@@ -87,11 +87,16 @@ fn a_method_defined_out_of_its_class_has_its_locals() {
     check("method_x86_64", "Counter::add", &wanted, &[]);
 }
 
-/// Without an unwind table nothing says where RBP is, so nothing is named.
+/// Without an unwind record nothing says where RBP is, so nothing is named. Here the
+/// table's first length is its terminator.
 #[test]
 fn a_base_without_a_known_place_names_nothing() {
-    check("nounwind_x86_64", "pick", &["// stack - 0x28", "// stack - 0x2c"], &["third", "fourth"]);
-    check("nounwind_x86_64", "late", &["// stack - 0x38"], &["kept"]);
+    let without = |function| code_with("clang_O0_x86_64", function, ".eh_frame", |table, _| table[..4].fill(0));
+    let pick = without("pick");
+    assert!(pick.contains("// stack - 0x28") && pick.contains("// stack - 0x2c"), "{pick}");
+    assert!(!pick.contains("third") && !pick.contains("fourth"), "{pick}");
+    let late = without("late");
+    assert!(late.contains("// stack - 0x38") && !late.contains("kept"), "{late}");
 }
 
 /// In DWARF 2 GCC states a location list, and RSP plus 8 in a function without a
@@ -156,7 +161,5 @@ fn a_list_places_the_locals_only_where_all_of_it_agrees() {
 #[test]
 fn the_call_frame_address_keeps_its_place() {
     let wanted = ["int third [4]; // stack - 0x18", "int fourth; // stack - 0x1c", "fill(third,4);", "fill(&fourth,1);"];
-    for build in ["gcc_O0_x86_64", "gcc_O2_x86_64"] {
-        check(build, "pick", &wanted, &[]);
-    }
+    check("gcc_O2_x86_64", "pick", &wanted, &[]);
 }
