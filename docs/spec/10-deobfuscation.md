@@ -1212,6 +1212,18 @@ C reads values the program has overwritten. With the guard, 519 more of the 999
 Tigress samples print C that computes what the source does. `tg_istore` in the
 Tigress-style fixture pins it.
 
+A STORE counts as one that may reach the stack only when it is marked as using a
+frame address, and the discovery follows a stack pointer through additions,
+copies and merges alone. In such a body `kuna_framestores.rs (mark)` marks every
+STORE whose address is computed from a stack pointer by any copy, merge,
+additive, bitwise, widening or splitting op, through stack slots the pass has
+not linked yet, but not through a LOAD. Themida computes one address on the two
+arms of an opaque branch as `(p ^ k1) + k2` and `p + k3` and decodes it after
+they join, so the address is no stack offset until the simplification has
+matched the two branches. By then the stack is in SSA form: the unguarded STORE
+became a write with no reader and was deleted, and SDL_themida lost the start of
+one list walk and the step of the other with no warning.
+
 On the stack's first pass a LOAD guard found through a spilled pointer forces
 the writes in its window only below the lowest slot above its base that a stack
 pointer was spilled to (`heritage.rs (Heritage::spill_guard_maximum)`). In a

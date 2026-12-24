@@ -5949,6 +5949,7 @@ impl Heritage {
             self.pointer_spills.truncate(found.1);
             self.direct_spills.truncate(found.2);
         }
+        super::kuna_framestores::mark(fd, spc);
         if unknown_stack_storage && check_free_stores {
             return self.protect_free_stores(fd, spc, free_stores);
         }
