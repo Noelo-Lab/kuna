@@ -12339,8 +12339,9 @@ it: heritage sizes its own trial by the range the function names, and gcc -O1's
 i386 `call zsum; or $0xff,%edx; ret`, whose callers read `edx:eax`, `eax` is
 planted and the `edx` the function writes keeps the trial heritage gives it.
 Where `passthrough` claimed the storage as an argument the function forwards to
-a tail call, nothing is planted, and the callers' read reaches the RETURN only
-through the tail callee's result: ARM u-boot's `bootm_run` is `ldr r1,=..; movw
+a tail call, and a call reaches every live RETURN, nothing is planted, and the
+callers' read reaches the RETURN only through the tail callee's result: ARM
+u-boot's `bootm_run` is `ldr r1,=..; movw
 r2,#0x80f; b boot_run`, which leaves `r0` as it found it. Each tail callee still
 recovered `void` that a live RETURN is reached from (`passthrough`'s
 `producing_call`) then gets a read of the storage filed for it
@@ -12349,6 +12350,13 @@ result does below. Forced in turn, `boot_run` (`str r1,[r0,#0x14]; ..; b
 bootm_run_states`) returns its own tail callee's result, and `bootm_run` is
 decompiled again as a function waiting on it, where `passthrough` hands that
 result on.
+A RETURN that no call reaches hands back the argument itself where the first
+argument and the result share a register (AArch64 `x0`, ARM `r0`): `if (!p)
+return 0; return key(p);` is `cbz x0,1f; b key; 1: ret`, and the path to `ret`
+sets nothing. The read is planted there, and such a RETURN counts as one that
+returns a value (`kuna_voidret.rs (leaves_argument)`) when another live RETURN
+sets the register. Where none does, the function stays `void`: a caller compiled
+with gcc's `-fipa-ra` may be reading its own value past the call.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused
