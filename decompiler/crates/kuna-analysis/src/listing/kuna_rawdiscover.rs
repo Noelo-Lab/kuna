@@ -67,60 +67,6 @@ pub struct RawDiscovery {
     pub listing: Option<Listing>,
 }
 
-/// Caller-seeded decode-context evidence passed to raw discovery alongside the
-/// ordinary seeds. Empty by default, leaving discovery unchanged.
-#[derive(Debug, Default, Clone)]
-#[non_exhaustive]
-pub struct RawSeedContext<'a> {
-    /// Whole-image context hints installed before any caller seed painted over
-    /// them (for example `("TMode", 0 | 1)` on 32-bit ARM).
-    pub(crate) input_contexts: Vec<(&'a str, u32)>,
-    /// Explicit `(var, vma, value)` context assertions stated by caller seeds.
-    pub(crate) seed_contexts: &'a [(&'a str, u64, u32)],
-    /// Bounded `(var, start, end, value)` paints produced by caller seeds'
-    /// context walks.
-    pub(crate) context_paints: &'a [(String, u64, u64, u32)],
-}
-
-impl<'a> RawSeedContext<'a> {
-    /// Start an empty raw seed context configuration.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Record a whole-image processor-context hint that was already installed on
-    /// the context database before any caller seed painted over it (so raw
-    /// discovery does not have to infer the image's default mode by probing
-    /// `seeds[0]`). Does not write to the context database itself. Setting the
-    /// same variable twice keeps the last value.
-    pub fn input_context(mut self, var: &'a str, value: u32) -> Self {
-        if let Some((_, existing)) = self.input_contexts.iter_mut().find(|(name, _)| *name == var) {
-            *existing = value;
-        } else {
-            self.input_contexts.push((var, value));
-        }
-        self
-    }
-
-    /// Supply explicit `(var, vma, value)` processor-context pairs stated by
-    /// caller seeds.
-    pub fn seed_contexts(mut self, contexts: &'a [(&'a str, u64, u32)]) -> Self {
-        self.seed_contexts = contexts;
-        self
-    }
-
-    /// Supply bounded `(var, start, end, value)` context paints produced by
-    /// caller seeds' context walks.
-    pub fn context_paints(mut self, paints: &'a [(String, u64, u64, u32)]) -> Self {
-        self.context_paints = paints;
-        self
-    }
-
-    pub(crate) fn input_context_value(&self, var: &str) -> Option<u32> {
-        self.input_contexts.iter().find_map(|&(name, value)| (name == var).then_some(value))
-    }
-}
-
 /// Every function entry a raw image yields: the seeds, the targets of every
 /// direct call in the executable bytes, and the direct-call closure of both,
 /// with the DOS exits and any flow ends the raw Listing can measure.
@@ -146,37 +92,9 @@ pub fn discover(
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
     seeds: &[u64],
-    assertion_roots: BTreeSet<u64>,
-    declared: &[u64],
-    mz: Option<&MzEvidence>,
-) -> RawDiscovery {
-    discover_with_context(
-        arch,
-        translate,
-        code_space,
-        exec_ranges,
-        seeds,
-        assertion_roots,
-        declared,
-        mz,
-        &RawSeedContext::default(),
-    )
-}
-
-/// Like [`discover`], also supplying caller-seeded entry context overrides and
-/// paints so raw discovery and partition measurements decode seeded entries in
-/// their asserted SLEIGH processor context.
-#[allow(clippy::too_many_arguments)]
-pub fn discover_with_context(
-    arch: &Architecture,
-    translate: &dyn Translate,
-    code_space: &Rc<AddrSpace>,
-    exec_ranges: &[(u64, u64)],
-    seeds: &[u64],
     mut assertion_roots: BTreeSet<u64>,
     declared: &[u64],
     mz: Option<&MzEvidence>,
-    seeded: &RawSeedContext<'_>,
 ) -> RawDiscovery {
     if seeds.is_empty() || exec_ranges.is_empty() {
         return RawDiscovery {
@@ -190,56 +108,16 @@ pub fn discover_with_context(
     }
     if mz.is_none() {
         let arm = super::kuna_rawarmdiscover::discover(
-            arch, translate, code_space, exec_ranges, seeds, &mut assertion_roots, declared, seeded,
+            arch, translate, code_space, exec_ranges, seeds, &mut assertion_roots, declared,
         );
         if let Some(arm) = arm {
             return arm;
         }
     }
     let arm32 = crate::loadimage_object::is_arm32_language(&arch.archid);
-    let thumb = arm32
-        && (seeded.input_context_value("TMode") == Some(1)
-            || (arch.input_arm_isa_override
-                && arch.with_context_db(|db| {
-                    db.get_variable_value(b"TMode", &Address::new(Rc::clone(code_space), seeds[0]))
-                        .ok()
-                }) == Some(1))
-            || seeded
-                .seed_contexts
-                .iter()
-                .any(|&(var, _, value)| var == "TMode" && value == 1)
-            || seeded
-                .context_paints
-                .iter()
-                .any(|(var, _, _, value)| var == "TMode" && *value == 1));
-    let _seed_scope = if !seeded.context_paints.is_empty() || !seeded.seed_contexts.is_empty() {
-        let scope = translate.context_scope();
-        let mut protected: BTreeSet<&str> = BTreeSet::new();
-        for &(var, vma, value) in seeded.seed_contexts {
-            let begin = Address::new(Rc::clone(code_space), vma);
-            let end_addr = Address::new(Rc::clone(code_space), vma.saturating_add(1));
-            let _ = arch.with_context_db_mut(|db| {
-                db.set_variable_region(var.as_bytes(), &begin, &end_addr, value)
-            });
-            protected.insert(var);
-        }
-        for (var, start, end, value) in seeded.context_paints {
-            let begin = Address::new(Rc::clone(code_space), *start);
-            let end_addr = Address::new(Rc::clone(code_space), *end);
-            let _ = arch.with_context_db_mut(|db| {
-                db.set_variable_region(var.as_bytes(), &begin, &end_addr, *value)
-            });
-            protected.insert(var.as_str());
-        }
-        if let Some(scope) = &scope {
-            for var in protected {
-                let _ = scope.protect_variable(var.as_bytes());
-            }
-        }
-        scope
-    } else {
-        None
-    };
+    let thumb = arm32 && arch.input_arm_isa_override && arch.with_context_db(|db| {
+        db.get_variable_value(b"TMode", &Address::new(Rc::clone(code_space), seeds[0])).ok()
+    }) == Some(1);
     let mut roots: Vec<u64> = seeds.to_vec();
     roots.extend(crate::loader::kuna_realmodecs::without_commits(arch, translate, || {
         let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, || {});

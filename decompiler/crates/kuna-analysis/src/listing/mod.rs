@@ -75,6 +75,7 @@ mod kuna_unreadtable;
 mod kuna_a32switch;
 mod kuna_x86listingswitch;
 pub(crate) mod kuna_decodememo;
+pub mod kuna_seedflow;
 mod kuna_unmappedentry;
 pub mod kuna_unflaggedcode;
 pub mod model;
@@ -83,7 +84,6 @@ pub mod walk;
 // the same decode this tier performs, not a pass; nothing commits its output.
 pub mod xrefs;
 
-pub use kuna_entrythumbflow::{EntryContextFlow, context_runs, entry_context_flow};
 pub use kuna_pdecode::WalkPlan;
 
 use std::collections::{BTreeMap, BTreeSet};

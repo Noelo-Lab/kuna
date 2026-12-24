@@ -138,18 +138,13 @@ impl ArmWalkMode {
         {
             return None;
         }
-        let seeded_thumb = |at: u64| {
-            arch.kuna_seeded_paints
-                .iter()
-                .any(|(var, lo, hi, val)| var == "TMode" && *val == 1 && *lo <= at && at < *hi)
-        };
         let roots: BTreeSet<u64> = file
             .symbols()
             .chain(file.dynamic_symbols())
             .filter(|sym| sym.kind() == SymbolKind::Text && sym.is_definition())
             .map(|sym| sym.address())
             .chain(std::iter::once(file.entry()))
-            .filter(|&at| at != 0 && at & 1 == 0 && !seeded_thumb(at))
+            .filter(|&at| at != 0 && at & 1 == 0)
             .collect();
         Some(ArmWalkMode { field: ModeField::from_arch(arch)?, roots })
     }

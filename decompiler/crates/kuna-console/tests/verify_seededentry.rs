@@ -19,6 +19,7 @@ use kuna_console::engine::{
 use kuna_console::project::{decompile_entry, DecompileOptions};
 use kuna_decomp::kuna_loadoptions::LoadOptions;
 use kuna_decomp::kuna_memoryspecs::SpecRoot;
+use kuna_sleigh::loadimage::section_flags;
 
 const START: u64 = 0x10100;
 const THUMB_CALLER: u64 = 0x10110;
@@ -118,13 +119,17 @@ fn thumb_at(prog: &ConsoleProgram, vma: u64) -> bool {
 }
 
 fn decompile(prog: &mut ConsoleProgram, vma: u64) -> String {
+    try_decompile(prog, vma).unwrap_or_else(|error| panic!("{vma:#x}: {error}"))
+}
+
+fn try_decompile(prog: &mut ConsoleProgram, vma: u64) -> Result<String, String> {
     let entry = prog
         .function_entries_canonical()
         .into_iter()
         .find(|e| e.addr.get_offset() == vma)
         .unwrap_or_else(|| panic!("no function at {vma:#x}"));
     let result = decompile_entry(prog, entry, &DecompileOptions::default());
-    result.code.unwrap_or_else(|| panic!("{vma:#x}: {:?}", result.error))
+    result.code.ok_or_else(|| result.error.unwrap_or_default())
 }
 
 fn decodes(c: &str) -> bool {
@@ -499,23 +504,8 @@ fn mips16_seed_with_isa_mode_context_decodes_and_restores_on_remove() {
 /// `jalx` commits.
 #[test]
 fn a_mips_seed_keeps_the_modes_the_images_calls_commit() {
-    // MIPS32 `jalx 0x20; nop; jr $ra; nop` at 0, MIPS16 `n * n + 3` at 0x20 and
-    // MIPS32 `jr $ra; nop` at 0x30.
-    let mut image = vec![0u8; 0x40];
-    image[0x00..0x04].copy_from_slice(&0x7400_0008u32.to_be_bytes());
-    image[0x08..0x0c].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
-    image[0x20..0x28].copy_from_slice(&[0xec, 0x98, 0xea, 0x12, 0xe8, 0x20, 0x4a, 0x03]);
-    image[0x30..0x34].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
-    let bytes: Arc<[u8]> = image.into();
     for (seed, vma) in [(None, 0x30), (Some(0), 0x30), (Some(0), 0)] {
-        let map = LoadMap::new()
-            .region(LoadRegion::bytes(0, Arc::clone(&bytes)).executable(true))
-            .entry(LoadEntry::new(0));
-        let mut prog = Bootstrap::new(&specs())
-            .target("MIPS:BE:32:default")
-            .options(&LoadOptions::default())
-            .memory_map("mips.bin", &map)
-            .unwrap();
+        let mut prog = mips_image_with_mips16();
         if let Some(mode) = seed {
             let at = code(&prog, vma);
             prog.seed_function(EntrySeed::new(at).context("ISA_MODE", mode)).unwrap();
@@ -582,6 +572,188 @@ fn a_seed_keeps_the_mode_of_code_it_does_not_reach() {
     }
 }
 
+/// Every function the image lists, with the mode it is read in.
+fn listed_modes(prog: &ConsoleProgram, var: &str) -> Vec<(u64, u32)> {
+    functions(prog).into_iter().map(|(at, _)| (at, context_at(prog, var, at))).collect()
+}
+
+/// Seed every listed function of what `load` builds, in the mode it is read in
+/// and in the other one, before and after the commit: every other function keeps
+/// its start, its mode and its code, and the right mode changes nothing at all.
+/// A caller's C follows the callee it reads, so a seed read in the other mode is
+/// not compared in the functions that name it.
+fn seeds_leave_the_other_functions_alone(
+    what: &str,
+    var: &str,
+    preset: Option<&str>,
+    load: &dyn Fn() -> ConsoleProgram,
+) {
+    let load = || {
+        let mut prog = load();
+        if let Some(preset) = preset {
+            prog.arch_mut().apply_mode(preset).unwrap();
+        }
+        prog
+    };
+    let context = |prog: &ConsoleProgram| -> Vec<u32> {
+        prog.sections()
+            .into_iter()
+            .filter(|&(_, _, flags)| flags & section_flags::CODE != 0)
+            .flat_map(|(at, size, _)| (at..at + size).step_by(2))
+            .map(|at| context_at(prog, var, at))
+            .collect()
+    };
+    let plain = commit(load());
+    let image = listed_modes(&plain, var);
+    assert!(image.len() > 1, "{what}: {image:x?}");
+    let codes: Vec<_> = {
+        let mut prog = commit(load());
+        image.iter().map(|&(at, _)| (at, try_decompile(&mut prog, at))).collect()
+    };
+    for &(seed, own) in &image {
+        for (mode, before) in [(own, true), (own, false), (1 - own, true), (1 - own, false)] {
+            let case = format!("{what}: seed {seed:#x} {var}={mode} before={before}");
+            let mut prog = load();
+            if !before {
+                prog = commit(prog);
+            }
+            let at = code(&prog, seed);
+            prog.seed_function(EntrySeed::new(at).context(var, mode)).unwrap();
+            let mut prog = commit(prog);
+            let now = listed_modes(&prog, var);
+            for entry in image.iter().filter(|&&(at, _)| at != seed) {
+                assert!(now.contains(entry), "{case}: {entry:x?} of {now:x?}");
+            }
+            if mode == own {
+                assert_eq!(now, image, "{case}");
+                assert_eq!(context(&prog), context(&plain), "{case}");
+            } else {
+                let name = &plain
+                    .function_entries_canonical()
+                    .into_iter()
+                    .find(|e| e.addr.get_offset() == seed)
+                    .unwrap()
+                    .name;
+                for (at, want) in &codes {
+                    if *at != seed && !want.as_ref().is_ok_and(|c| c.contains(name)) {
+                        assert_eq!(&try_decompile(&mut prog, *at), want, "{case}: {at:#x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn seeds_leave_a_fixture_alone(name: &str, preset: Option<&str>) {
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
+    seeds_leave_the_other_functions_alone(name, "TMode", preset, &|| {
+        Bootstrap::new(&specs())
+            .options(&LoadOptions::default())
+            .object(path.to_str().unwrap())
+            .unwrap()
+    });
+}
+
+/// The walk's `blx` fills reach past the callee, over code that is right without
+/// the seed.
+#[test]
+fn a_seed_leaves_every_other_function_of_an_elf_alone() {
+    for name in ["arm_funcmode_sizes_le32", "arm_walkmode_mapsyms_le32", "arm_interwork_le32"] {
+        seeds_leave_a_fixture_alone(name, None);
+    }
+}
+
+/// `aggressive` adds the entries and modes the pattern and gap scans find.
+#[test]
+fn a_seed_leaves_every_other_function_of_an_elf_alone_under_aggressive() {
+    for name in ["arm_exception_end_le32", "arm_frame_retain_le32"] {
+        seeds_leave_a_fixture_alone(name, Some("aggressive"));
+    }
+}
+
+#[test]
+fn a_seed_leaves_every_other_function_of_a_raw_image_alone() {
+    for (isa, image) in [
+        (ArmIsa::Arm, arm_image_with_thumb_blx()),
+        (ArmIsa::Thumb, thumb_image_with_arm_blx()),
+    ] {
+        seeds_leave_the_other_functions_alone("raw ARM", "TMode", None, &|| {
+            let map = LoadMap::new()
+                .region(LoadRegion::bytes(0, image.clone()).executable(true))
+                .entry(LoadEntry::new(0))
+                .entry(LoadEntry::new(0x120));
+            Bootstrap::new(&specs())
+                .target("ARM:LE:32:v8")
+                .arm_isa(Some(isa))
+                .options(&LoadOptions::default())
+                .memory_map("image.bin", &map)
+                .unwrap()
+        });
+    }
+    seeds_leave_the_other_functions_alone("raw MIPS", "ISA_MODE", None, &mips_image_with_mips16);
+}
+
+/// MIPS32 `jalx 0x20; nop; jr $ra; nop` at 0, MIPS16 `n * n + 3` at 0x20 and
+/// MIPS32 `jr $ra; nop` at 0x30, before the commit.
+fn mips_image_with_mips16() -> ConsoleProgram {
+    let mut image = vec![0u8; 0x40];
+    image[0x00..0x04].copy_from_slice(&0x7400_0008u32.to_be_bytes());
+    image[0x08..0x0c].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
+    image[0x20..0x28].copy_from_slice(&[0xec, 0x98, 0xea, 0x12, 0xe8, 0x20, 0x4a, 0x03]);
+    image[0x30..0x34].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0, image).executable(true))
+        .entry(LoadEntry::new(0));
+    Bootstrap::new(&specs())
+        .target("MIPS:BE:32:default")
+        .options(&LoadOptions::default())
+        .memory_map("mips.bin", &map)
+        .unwrap()
+}
+
+#[test]
+fn a_seed_whose_walk_decodes_nothing_changes_no_other_code() {
+    // 0x1000 lies outside the image and 0x32 off the MIPS32 alignment.
+    for vma in [0x1000, 0x32] {
+        let mut prog = mips_image_with_mips16();
+        let at = code(&prog, vma);
+        prog.seed_function(EntrySeed::new(at).context("ISA_MODE", 0)).unwrap();
+        let mut prog = commit(prog);
+        assert!(listed(&prog, vma) && listed(&prog, 0x20), "{:?}", functions(&prog));
+        assert_eq!(context_at(&prog, "ISA_MODE", 0x20), 1, "{vma:#x}");
+        assert!(decompile(&mut prog, 0x20).contains("+ 3"), "{vma:#x}");
+    }
+}
+
+/// With nothing seeded, a raw image's discovery keeps an entry a strict boundary
+/// leaves out until the sweep, so the flow of the function before it still stops
+/// there.
+#[test]
+fn strict_boundaries_without_a_seed_keep_the_discovered_symbols() {
+    // A32 `bl 0x10; bx lr` at 0 and `mov r0,#5; bx lr` at 0x10.
+    let mut image = vec![0u8; 0x20];
+    for (at, word) in [(0, 0xeb00_0002u32), (4, 0xe12f_ff1e), (0x10, 0xe3a0_0005), (0x14, 0xe12f_ff1e)] {
+        image[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0, image).executable(true))
+        .entry(LoadEntry::new(0));
+    let mut prog = Bootstrap::new(&specs())
+        .target("ARM:LE:32:v8")
+        .arm_isa(Some(ArmIsa::Arm))
+        .options(&LoadOptions::default())
+        .memory_map("image.bin", &map)
+        .unwrap();
+    prog.set_exact_boundaries(&[(0, 8)], true);
+    let mut prog = commit(prog);
+    let start = code(&prog, 0);
+    prog.declare_function(start, None, 8).unwrap();
+    prog.apply_exact_boundaries();
+    let callee = code(&prog, 0x10);
+    assert!(!listed(&prog, 0x10));
+    assert!(prog.arch().symboltab.find_function_across_scopes(&callee).is_some());
+}
+
 /// The bytes after a call to a function that never returns are not the seed's.
 #[test]
 fn a_seeds_mode_stops_at_a_call_that_never_returns() {
@@ -602,6 +774,25 @@ fn a_seeds_mode_stops_at_a_call_that_never_returns() {
         assert_eq!(thumb_at(&prog, 0x106), returns);
         assert_eq!(thumb_at(&prog, 0x108), returns);
     }
+}
+
+/// A callee the image reads in the wrong mode is no evidence that a call never
+/// returns.
+#[test]
+fn a_seeds_mode_passes_a_call_to_a_function_the_image_misreads() {
+    // A32 `bx lr` at 0; Thumb `bx lr` at 0x20, which the image reads as the A32
+    // `mov r4,#0x1c00000` falling into the A32 `b .` at 0x24; Thumb
+    // `push {lr}; bl 0x20; pop {pc}` at 0x40.
+    let mut image = vec![0u8; 0x50];
+    image[0x00..0x04].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+    image[0x20..0x24].copy_from_slice(&0xe3a0_4770u32.to_le_bytes());
+    image[0x24..0x28].copy_from_slice(&0xeaff_fffeu32.to_le_bytes());
+    image[0x40..0x48].copy_from_slice(&[0x00, 0xb5, 0xff, 0xf7, 0xed, 0xff, 0x00, 0xbd]);
+    let mut prog = raw(&image, ArmIsa::Arm, &[0, 0x20], &[]);
+    let at = code(&prog, 0x40);
+    prog.seed_function(EntrySeed::new(at).context("TMode", 1)).unwrap();
+    assert!(thumb_at(&prog, 0x42) && thumb_at(&prog, 0x46));
+    assert!(!thumb_at(&prog, 0x20));
 }
 
 /// A seed never costs a headerless image an entry it has without the seed.
@@ -801,29 +992,6 @@ fn sectionless_elf_mode_walk_falls_back_to_executable_segments() {
     assert!(thumb_at(&prog, THUMB_CALLER));
     assert!(thumb_at(&prog, THUMB_CALLEE));
     assert!(decompile(&mut prog, THUMB_CALLEE).contains("return 7;"));
-}
-
-#[test]
-fn raw_mode_scope_does_not_overwrite_seeded_thumb_entry_with_entry_stop() {
-    // Raw binary file (so `pending_raw_listing_for_fid` accepts it) with Thumb
-    // seed at 0x100 calling A32 0x110 via blx inside an Arm image.
-    let image = arm_image_with_thumb_blx();
-    let tmp = TempFile::write("kuna_seededentry_rawfid", &image);
-    let mut prog = Bootstrap::new(&specs())
-        .target("ARM:LE:32:v8")
-        .arm_isa(Some(ArmIsa::Arm))
-        .options(&LoadOptions::default())
-        .raw(tmp.as_str(), 0, &[0, 0x120])
-        .unwrap();
-    let at = code(&prog, 0x100);
-    prog.seed_function(EntrySeed::new(at).context("TMode", 1)).unwrap();
-    let (_listing, mode_paints) = prog.pending_raw_listing_for_fid().unwrap();
-    let _scope = prog.raw_mode_scope(&mode_paints);
-    assert!(
-        thumb_at(&prog, 0x100),
-        "raw_mode_scope entry stops must not overwrite seeded Thumb entry"
-    );
-    assert!(!thumb_at(&prog, 0x110));
 }
 
 #[test]

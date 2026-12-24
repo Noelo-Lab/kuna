@@ -1,17 +1,24 @@
-//! (kuna `seededentry`) Function entries a caller declares before the analysis
-//! commit, so discovery starts from them, and the removal of a function.
+//! (kuna `seededentry`) Function entries a caller adds to an image's discovery,
+//! and the removal of a function.
 //!
 //! A declaration alone ([`ConsoleProgram::declare_function`]) lists a function
 //! but starts no discovery: the object walk's roots are the load-time oracles,
 //! and a headerless image's call sweep seeds only from the load map's entries.
-//! A seeded entry is both, and may carry SLEIGH processor-context overrides
-//! (such as `"TMode"` on 32-bit ARM, `"ISA_MODE"` on MIPS16e/microMIPS, or
-//! `"vle"` on PowerPC VLE), since the decompiler reads processor context per
-//! address and nothing carries it along flow.
+//!
+//! A seed without a context is one more root of that discovery. A seed that
+//! states SLEIGH processor context (such as `"TMode"` on 32-bit ARM, `"ISA_MODE"`
+//! on MIPS16e/microMIPS, or `"vle"` on PowerPC VLE) must not change how the rest
+//! of the image decodes, so the commit runs without it and what the image's
+//! functions decode is final. The seed is then walked in its own context
+//! ([`kuna_analysis::listing::kuna_seedflow`]) over the code no function holds,
+//! plus the function at the seed itself when the image reads it in another
+//! context.
 
 use super::*;
 
-use kuna_analysis::listing::{context_runs, entry_context_flow};
+use kuna_analysis::listing::kuna_seedflow::{
+    CodeCover, SeedFlow, SeedImage, context_runs, merge_spans, seed_flow,
+};
 use kuna_analysis::pass::SymKind;
 
 /// A function entry handed to [`ConsoleProgram::seed_function`].
@@ -69,23 +76,42 @@ pub(super) struct SeededPaint {
     pub value: u32,
 }
 
-/// The modes a seeded Listing walk read code in ([`ConsoleProgram::walk_modes`]).
-#[derive(Debug, Default)]
-pub(super) struct WalkModes {
-    /// Over the instructions the walk decoded.
-    decoded: Vec<SeededPaint>,
-    /// At the entries only a gap scan found.
-    entries: Vec<SeededPaint>,
-}
-
 /// One entry [`ConsoleProgram::seed_function`] seeded.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct SeededFunction {
     vma: u64,
     /// Explicit SLEIGH processor-context overrides asserted by this seed.
     context: BTreeMap<String, u32>,
-    /// Bounded context paints produced by the seed's context walk.
+    /// Waits for the analysis commit.
+    pending: bool,
+    /// Bounded context paints produced by the seed's walk.
     paints: Vec<SeededPaint>,
+    /// The entries the seed added to the inventory.
+    added: BTreeSet<u64>,
+}
+
+/// Everything [`ConsoleProgram::seed_function`] keeps.
+#[derive(Default)]
+pub(super) struct Seeds {
+    /// In the order they were seeded.
+    list: Vec<SeededFunction>,
+    /// The image's own context under the seeds' paints, so seeds removed in any
+    /// order restore it.
+    base: SeededBaseContext,
+    /// The analysis commit has run.
+    committed: bool,
+    /// The instruction spans the commit's object walk decoded.
+    pub(super) walked: Vec<(u64, u64)>,
+    /// What the image's own functions decode, by their entries and the protected
+    /// variables, kept for the seeds that follow the commit.
+    cover: Option<(Vec<u64>, BTreeSet<String>, CodeCover)>,
+}
+
+impl Seeds {
+    /// Whether a seed that states a context waits for the commit.
+    pub(super) fn pending_context(&self) -> bool {
+        self.list.iter().any(|seed| seed.pending && !seed.context.is_empty())
+    }
 }
 
 /// Pre-seed runs for one SLEIGH context variable across the union of bytes
@@ -254,34 +280,36 @@ impl SeededBaseContext {
             None => false,
         });
     }
-
-    fn clear(&mut self) {
-        self.vars.clear();
-    }
 }
 
 impl ConsoleProgram {
-    /// Declare a function at `seed`'s address (in the default code space),
-    /// preserving any existing declared name or extent, and make it a starting
-    /// point of the discovery [`Self::commit_pending_analysis`] runs: a root of
-    /// the object walk, and a seed of a headerless image's call sweep.
+    /// Add the function at `seed`'s address (in the default code space) to the
+    /// inventory, keeping any name or extent it has, and to the discovery
+    /// [`Self::commit_pending_analysis`] runs. Answers its name so far.
     ///
-    /// Pass an [`Address`] directly (`prog.seed_function(addr)`) to use the
-    /// image's existing decode context, or an [`EntrySeed`] with
-    /// [`EntrySeed::context`] overrides (such as `"TMode"` on 32-bit ARM,
-    /// `"ISA_MODE"` on MIPS16e/microMIPS, or `"vle"` on PowerPC VLE). Every
-    /// requested context variable is validated against the active language's
-    /// SLEIGH context database before any state changes.
+    /// Pass an [`Address`] directly (`prog.seed_function(addr)`) to read the
+    /// entry as the image does: it becomes a root of the object walk or of a
+    /// headerless image's call sweep, so its calls can set the mode of other code
+    /// as any root's can. Attach [`EntrySeed::context`] overrides to
+    /// state its processor context. The commit then runs as if the seed were not
+    /// there, and what the image's functions decode stays as it is. The seed is
+    /// walked afterwards, along direct calls, branches and fall-through, and adds
+    /// only code no function decodes. When the image reads the seed's own address
+    /// in another context, the seed takes over that function up to the next
+    /// function start. A walk that decodes nothing only lists the entry.
     ///
-    /// When context overrides are attached, the code reachable from the entry
-    /// by fall-through, direct branches and context-preserving direct calls
-    /// (stopping at mode-switching calls such as ARM `blx` and MIPS `jalx`) is
-    /// staged before commit so point paints such as ELF `$t` markers apply
-    /// cleanly before seeded ranges split them, applied to object and raw
-    /// discovery, and replayed onto the persistent context database after
-    /// commit's pass and input-ISA paints. Seeded after the commit, the entry
-    /// is declared and painted immediately, but starts no discovery.
+    /// Seeds with a context make the commit take 1.1 to 1.7 times the instructions
+    /// it takes without them (measured on four ARM and MIPS images up to 10 MB),
+    /// plus the walk of the code they add. Seeds without one cost no second walk.
+    ///
+    /// Seeded before the commit, the entry is listed by the commit. Seeded after
+    /// it, the entry is listed and its context painted at once, but the
+    /// functions it calls are not listed.
+    ///
+    /// An unknown context variable, a value too wide for it, and an address
+    /// outside the code space are errors that change nothing.
     pub fn seed_function(&mut self, seed: impl Into<EntrySeed>) -> KunaResult<String> {
+        let _load = self.arch().load_scope();
         let seed = seed.into();
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return Err(KunaError::lowlevel("seed_function: program has no default code space"));
@@ -294,8 +322,12 @@ impl ConsoleProgram {
                 "seed_function: address is not in the default code space",
             ));
         }
-        // Validate all requested context variables and values before mutating
-        // any program state so an invalid override leaves the program unchanged.
+        let vma = self.isa_bit_cleared(seed.addr.get_offset());
+        if vma >= code_space.get_highest() {
+            return Err(KunaError::lowlevel(format!(
+                "seed_function: address {vma:#x} is past the end of the code space",
+            )));
+        }
         for (var, &value) in &seed.context {
             let bits = self
                 .arch()
@@ -313,89 +345,116 @@ impl ConsoleProgram {
                 )));
             }
         }
-        let mask = self.isa_mask();
-        let has_isa_bit = mask == !1;
-        let vma = seed.addr.get_offset() & mask;
-        let norm_addr = Address::new(Rc::clone(&code_space), vma);
-        let pre_commit = self.analysis_code_space.is_some();
-        // Compute the context walk before mutating any state so a failure
-        // leaves the program unchanged. When re-seeding after commit, isolate
-        // the walk from the prior seed's paints in a temporary ContextScope so
-        // dropping a previously painted variable does not leak into the walk.
-        let paints = if seed.context.is_empty() {
-            Vec::new()
-        } else if !pre_commit
-            && self.seeded_functions.iter().any(|s| s.vma == vma && !s.paints.is_empty())
-        {
-            let _scope = self.arch().translate().context_scope();
-            if _scope.is_some() {
-                if let Some(prior) = self.seeded_functions.iter().find(|s| s.vma == vma) {
-                    let restored = self.seeded_base_context.paints_for(&prior.paints);
-                    self.paint_seeded(&restored)?;
-                    for other in self.seeded_functions.iter().filter(|s| s.vma != vma) {
-                        self.paint_seeded(&other.paints)?;
-                    }
-                }
-            }
-            self.context_walk(vma, &seed.context)?
-        } else {
-            self.context_walk(vma, &seed.context)?
-        };
-        // On architectures with an LSB mode bit where `declare_function` kept
-        // an odd key (e.g. MIPS16), carry its name and extent over to the
-        // canonical even instruction address and drop the odd duplicate.
-        let mut carried_name: Option<String> = None;
-        let mut existing_extent = self.declared_extent(vma);
-        if has_isa_bit {
-            let odd = vma | 1;
-            let odd_extent = self.declared_extent(odd);
-            if existing_extent == 0 && odd_extent > 0 {
-                existing_extent = odd_extent;
-            }
-            let odd_addr = Address::new(Rc::clone(&code_space), odd);
-            if let Some(name) = self.declared_names.remove(&odd) {
-                carried_name = Some(name);
-            } else if let Some((sid, _)) =
-                self.arch().symboltab.find_function_across_scopes(&odd_addr)
-            {
-                let sym_name = self.arch().symboltab.symbol(sid).get_display_name().to_string();
-                if !is_generic_placeholder_name(&sym_name) {
-                    carried_name = Some(sym_name);
-                }
-            }
-            if self.declared_entries.remove(&odd)
-                | self.declared_extents.remove(&odd).is_some()
-                | self.declared_bytes.remove(&odd).is_some()
-            {
-                while let Some((sid, _)) =
-                    self.arch().symboltab.find_function_across_scopes(&odd_addr)
-                {
-                    self.arch_mut().symboltab.remove_symbol(sid);
-                }
-                let before = self.symbols.len();
-                self.symbols.retain(|s| {
-                    !(s.addr.get_space().is_some_and(|sp| Rc::ptr_eq(sp, &code_space))
-                        && s.addr.get_offset() == odd)
-                });
-                if self.symbols.len() != before {
-                    self.anonymous_symbols.take();
-                }
-                self.declared_revision = next_revision();
-            }
-        }
-        let size = if existing_extent > 0 { existing_extent } else { 0 };
-        let name = self.declare_function(norm_addr, carried_name.as_deref(), size)?;
-        self.unseed(vma)?;
-        if !pre_commit && !paints.is_empty() {
-            let arch = self.arch.base().expect("Architecture base present after bootstrap");
-            self.seeded_base_context.record_missing(&paints, |var, lo, hi| {
-                context_runs(arch, &code_space, var.as_bytes(), lo, hi).unwrap_or_default()
+        crate::jump_targets::require_declaration_keeps_cases(
+            self,
+            PendingFunction { entry: vma, size: None },
+        )
+        .map_err(|reason| {
+            KunaError::lowlevel(format!("seed_function: cannot seed {vma:#x}: {reason}"))
+        })?;
+        if !self.seeded.committed && self.analysis_code_space.is_some() {
+            self.unseed(vma)?;
+            self.seeded.list.push(SeededFunction {
+                vma,
+                context: seed.context,
+                pending: true,
+                ..SeededFunction::default()
             });
-            self.paint_seeded(&paints)?;
+            let addr = Address::new(code_space, vma);
+            return Ok(self
+                .odd_entry_name(vma)
+                .or_else(|| self.function_symbol_name(&addr))
+                .unwrap_or_else(|| self.arch().name_function(&addr)));
         }
-        self.seeded_functions.push(SeededFunction { vma, context: seed.context, paints });
-        self.sync_seeded_arch_state();
+        let flow = self.walk_seeds(&[(vma, &seed.context)])?.pop().unwrap_or_default();
+        let mut added = self.unseed(vma)?.map(|prior| prior.added).unwrap_or_default();
+        if !self.listed_entries().contains(&vma) {
+            added.insert(vma);
+        }
+        let name = self.list_seed(vma)?;
+        let paints = self.paint_seed(flow.paints)?;
+        self.seeded.list.push(SeededFunction {
+            vma,
+            context: seed.context,
+            pending: false,
+            paints,
+            added,
+        });
         Ok(name)
+    }
+
+    /// Make every waiting seed that states no context a root of the discovery
+    /// the commit is about to run.
+    pub(super) fn root_plain_seeds(&mut self) {
+        let roots: Vec<u64> = self
+            .seeded
+            .list
+            .iter()
+            .filter(|seed| seed.pending && seed.context.is_empty())
+            .map(|seed| seed.vma)
+            .collect();
+        if roots.is_empty() {
+            return;
+        }
+        if self.container == ProgramContainer::Raw {
+            let Some(code_space) = self.analysis_code_space.clone() else { return };
+            let mask = self.isa_mask();
+            for vma in roots {
+                if !self.pending_synthetic_entries.iter().any(|at| at.get_offset() & mask == vma) {
+                    self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
+                }
+            }
+        } else {
+            self.arch_mut().kuna_seeded_entries = roots;
+        }
+    }
+
+    /// List the seeds the commit left waiting, then walk each one that states a
+    /// context over the image as committed.
+    pub(super) fn apply_pending_seeds(&mut self) -> KunaResult<()> {
+        self.seeded.committed = true;
+        if !self.seeded.list.iter().any(|seed| seed.pending) {
+            return Ok(());
+        }
+        let _load = self.arch().load_scope();
+        self.arch_mut().kuna_seeded_entries.clear();
+        let mut seeds = std::mem::take(&mut self.seeded.list);
+        for seed in &mut seeds {
+            seed.pending = false;
+            if seed.context.is_empty() {
+                self.list_seed(seed.vma)?;
+            }
+        }
+        // Every walk reads the image without the seeds, so all of them run
+        // before the first one paints or lists anything.
+        let listed = self.listed_entries();
+        let stated: Vec<usize> = (0..seeds.len()).filter(|&at| !seeds[at].context.is_empty()).collect();
+        let walks: Vec<_> = stated.iter().map(|&at| (seeds[at].vma, &seeds[at].context)).collect();
+        let flows = self.walk_seeds(&walks)?;
+        self.seeded.cover = None;
+        let mut called = BTreeSet::new();
+        for (at, flow) in stated.into_iter().zip(flows) {
+            let seed = &mut seeds[at];
+            self.list_seed(seed.vma)?;
+            seed.paints = self.paint_seed(flow.paints)?;
+            let mut callees = flow.callees;
+            callees.retain(|vma| !listed.contains(vma));
+            self.drop_discovered_by_boundaries(&mut callees);
+            called.extend(callees.iter().copied());
+            seed.added = callees.into_iter().collect();
+            if !listed.contains(&seed.vma) {
+                seed.added.insert(seed.vma);
+            }
+        }
+        for vma in called {
+            if !seeds.iter().any(|seed| seed.vma == vma) {
+                self.list_callee(vma)?;
+            }
+        }
+        self.seeded.list = seeds;
+        self.declared_revision = next_revision();
+        self.callwide_changed();
+        Ok(())
     }
 
     /// Remove the function entered at engine VMA `vma`: its symbol, every
@@ -403,11 +462,11 @@ impl ConsoleProgram {
     /// entry at the address, its measured raw flow end and loader size records,
     /// and what [`Self::declare_function`] and [`Self::seed_function`] recorded
     /// for it, so the function before it reaches as far as if `vma` were no
-    /// entry. Any seeded processor-context paints are undone, restoring the
-    /// committed pre-seed context over bytes no other active seed covers.
-    /// Called before [`Self::commit_pending_analysis`], it drops any matching
-    /// pending or seeded entry, though discovery from other roots may still
-    /// rediscover a called target. Answers whether a function was there.
+    /// entry. A seed's context is undone where no other seed states one, and the
+    /// callees only that seed added go with it. Called before
+    /// [`Self::commit_pending_analysis`], it drops any matching pending or seeded
+    /// entry, though discovery from other roots may still rediscover a called
+    /// target. Answers whether a function was there.
     pub fn remove_function(&mut self, vma: u64) -> KunaResult<bool> {
         let _load = self.arch().load_scope();
         let mask = self.isa_mask();
@@ -525,7 +584,16 @@ impl ConsoleProgram {
             declared_changed |= self.declared_names.remove(&odd).is_some();
         }
         found |= declared_changed;
-        found |= self.unseed(vma)?;
+        if let Some(seed) = self.unseed(vma)? {
+            found = true;
+            for callee in seed.added.into_iter().filter(|&callee| callee != vma) {
+                let kept = self.declared_entries.contains(&callee)
+                    || self.seeded.list.iter().any(|other| other.added.contains(&callee));
+                if !kept {
+                    self.remove_function(callee)?;
+                }
+            }
+        }
         let arch = self.arch_mut();
         if arch.func_sizes.iter().any(|&(at, _)| at & mask == vma) {
             Rc::make_mut(&mut arch.func_sizes).retain(|&(at, _)| at & mask != vma);
@@ -550,334 +618,182 @@ impl ConsoleProgram {
         Ok(found)
     }
 
-    /// Keep `Architecture::kuna_seeded_entries` and `kuna_seeded_paints`
-    /// synchronized with `self.seeded_functions`.
-    fn sync_seeded_arch_state(&mut self) {
-        let mut entries: Vec<u64> = self.seeded_functions.iter().map(|s| s.vma).collect();
-        entries.sort_unstable();
-        entries.dedup();
-        let paints: Vec<(String, u64, u64, u32)> = self
-            .seeded_functions
-            .iter()
-            .flat_map(|s| s.paints.iter())
-            .map(|p| (p.var.clone(), p.addr, p.end, p.value))
-            .collect();
-        let arch = self.arch_mut();
-        arch.kuna_seeded_entries = entries;
-        arch.kuna_seeded_paints = paints;
+    /// The name the function symbol at `addr` carries.
+    fn function_symbol_name(&self, addr: &Address) -> Option<String> {
+        let (sym, _) = self.arch().symboltab.find_function_across_scopes(addr)?;
+        Some(self.arch().symboltab.symbol(sym).get_display_name().to_string())
     }
 
-    /// Whether any active seed carries context paints.
-    pub(super) fn has_seeded_paints(&self) -> bool {
-        self.seeded_functions.iter().any(|seed| !seed.paints.is_empty())
-    }
-
-    /// Raw discovery with no seed's context applied, the seeds still roots: it
-    /// finds the entries and leaves the context commits the image has without
-    /// them, both of which a painted sweep misses where a paint stops a commit
-    /// or the paints' scope drops it.
-    pub(super) fn unpainted_raw_discovery(
-        &mut self,
-        code_space: &Rc<AddrSpace>,
-        for_fid: bool,
-        declared: &[u64],
-    ) -> RawDiscovery {
-        let roots: Vec<SeededFunction> = self
-            .seeded_functions
-            .iter()
-            .map(|seed| SeededFunction { vma: seed.vma, context: BTreeMap::new(), paints: Vec::new() })
-            .collect();
-        self.without_seeds(|prog| {
-            prog.seeded_functions = roots;
-            prog.raw_discovery(code_space, for_fid, BTreeSet::new(), declared)
+    /// The name a function at `vma`'s odd address has, where bit 0 is a mode bit
+    /// ([`Self::declare_function`] keeps an odd MIPS address).
+    fn odd_entry_name(&self, vma: u64) -> Option<String> {
+        if self.isa_mask() != !1 {
+            return None;
+        }
+        let odd = Address::new(self.arch().manage().get_default_code_space().cloned()?, vma | 1);
+        self.declared_names.get(&(vma | 1)).cloned().or_else(|| {
+            self.function_symbol_name(&odd).filter(|name| !is_generic_placeholder_name(name))
         })
     }
 
-    /// Run `f` with no function seeded.
-    pub(super) fn without_seeds<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let seeded = std::mem::take(&mut self.seeded_functions);
-        self.sync_seeded_arch_state();
-        let out = f(self);
-        self.seeded_functions = seeded;
-        self.sync_seeded_arch_state();
-        out
+    /// Every entry of the inventory, without its mode bit.
+    fn listed_entries(&self) -> BTreeSet<u64> {
+        self.function_entries().map(|(_, at)| self.isa_bit_cleared(at.get_offset())).collect()
     }
 
-    /// The value each seeded context variable holds over the instructions the
-    /// seeded walk `decoded`, and at each of the `entries` it did not decode.
-    pub(super) fn walk_modes(
-        &self,
-        code_space: &Rc<AddrSpace>,
-        mut decoded: Vec<(u64, u64)>,
-        entries: Vec<u64>,
-    ) -> WalkModes {
-        decoded.sort_unstable();
-        let mut spans: Vec<(u64, u64)> = Vec::new();
-        for (lo, hi) in decoded {
-            match spans.last_mut() {
-                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
-                _ => spans.push((lo, hi)),
-            }
-        }
-        let covered = |vma: u64| {
-            let after = spans.partition_point(|&(lo, _)| lo <= vma);
-            after > 0 && vma < spans[after - 1].1
+    /// Declare the seed at `vma`, moving the name and extent of an entry at its
+    /// odd address onto it.
+    fn list_seed(&mut self, vma: u64) -> KunaResult<String> {
+        let Some(space) = self.arch().manage().get_default_code_space().cloned() else {
+            return Err(KunaError::lowlevel("seed_function: program has no default code space"));
         };
-        let mut modes = WalkModes::default();
-        let gaps: Vec<u64> = entries.into_iter().filter(|&vma| !covered(vma)).collect();
-        let arch = self.arch();
-        let vars: BTreeSet<&str> =
-            arch.kuna_seeded_paints.iter().map(|(var, ..)| var.as_str()).collect();
-        for var in vars {
-            let runs = |lo, hi| {
-                context_runs(arch, code_space, var.as_bytes(), lo, hi)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(addr, end, value)| SeededPaint { var: var.to_string(), addr, end, value })
-            };
-            modes.decoded.extend(spans.iter().flat_map(|&(lo, hi)| runs(lo, hi)));
-            modes.entries.extend(gaps.iter().flat_map(|&vma| runs(vma, vma.saturating_add(1))));
-        }
-        modes
-    }
-
-    /// The paints that give the bytes of `modes` the mode the seeded walk read
-    /// them in, where the image without the seeds holds another.
-    pub(super) fn changed_modes(
-        &self,
-        code_space: &Rc<AddrSpace>,
-        modes: WalkModes,
-    ) -> KunaResult<Vec<SeededPaint>> {
-        let differing = |paint: &SeededPaint| -> Vec<SeededPaint> {
-            context_runs(self.arch(), code_space, paint.var.as_bytes(), paint.addr, paint.end)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|&(_, _, value)| value != paint.value)
-                .map(|(addr, end, _)| SeededPaint { addr, end, ..paint.clone() })
-                .collect()
-        };
-        let mut changed = Vec::new();
-        for entry in &modes.entries {
-            if !differing(entry).is_empty() {
-                let context = BTreeMap::from([(entry.var.clone(), entry.value)]);
-                changed.extend(self.context_walk(entry.addr, &context)?);
+        let name = self.odd_entry_name(vma);
+        let mut extent = self.declared_extent(vma);
+        let odd = vma | 1;
+        if self.isa_mask() == !1 && self.function_entries().any(|(_, at)| at.get_offset() == odd) {
+            if extent == 0 {
+                extent = self.declared_extent(odd);
             }
-        }
-        changed.extend(modes.decoded.iter().flat_map(differing));
-        Ok(changed)
-    }
-
-    /// Whether a seed's context walk decoded the byte at `vma`.
-    pub(super) fn in_seeded_paint(&self, vma: u64) -> bool {
-        self.arch().kuna_seeded_paints.iter().any(|&(_, lo, hi, _)| (lo..hi).contains(&vma))
-    }
-
-    /// Add to `found` the entries only the unpainted discovery has, with their
-    /// flow ends. One inside code a seed's walk decoded is dropped, since that
-    /// walk reads those bytes in the mode the caller stated.
-    pub(super) fn add_unpainted_entries(&self, found: &mut RawDiscovery, unseeded: RawDiscovery) {
-        let ends = unseeded.flow_ends.unwrap_or_default();
-        let known: BTreeSet<u64> = found.entries.iter().copied().collect();
-        for vma in unseeded.entries {
-            if known.contains(&vma) || self.in_seeded_paint(vma) {
-                continue;
+            self.declared_entries.remove(&odd);
+            self.declared_extents.remove(&odd);
+            self.declared_bytes.remove(&odd);
+            self.declared_names.remove(&odd);
+            let odd_addr = Address::new(Rc::clone(&space), odd);
+            while let Some((sym, _)) = self.arch().symboltab.find_function_across_scopes(&odd_addr) {
+                self.arch_mut().symboltab.remove_symbol(sym);
             }
-            found.entries.push(vma);
-            if let Some(&end) = ends.get(&vma) {
-                found.flow_ends.get_or_insert_with(BTreeMap::new).entry(vma).or_insert(end);
-            }
+            self.symbols.retain(|s| s.addr != odd_addr);
+            self.anonymous_symbols.take();
         }
-        found.entries.sort_unstable();
+        self.declare_function(Address::new(space, vma), name.as_deref(), extent)
     }
 
-    /// Every seeded entry's context paints, for discovery and commit replay.
-    pub(super) fn seeded_paints(&self) -> Vec<SeededPaint> {
-        self.seeded_functions.iter().flat_map(|seed| seed.paints.iter().cloned()).collect()
-    }
-
-    /// Explicit `(var, vma, value)` context assertions stated by active seeds.
-    pub(super) fn seeded_contexts(&self) -> Vec<(&str, u64, u32)> {
-        self.seeded_functions
-            .iter()
-            .flat_map(|seed| {
-                seed.context.iter().map(move |(var, &value)| (var.as_str(), seed.vma, value))
-            })
-            .collect()
-    }
-
-    /// Snapshot the committed pre-seed context runs under active seeds.
-    pub(super) fn snapshot_seeded_base(&mut self, code_space: &Rc<AddrSpace>) {
-        let paints = self.seeded_paints();
-        if paints.is_empty() {
-            return;
-        }
-        self.seeded_base_context.clear();
-        let arch = self.arch.base().expect("Architecture base present after bootstrap");
-        self.seeded_base_context.record_missing(&paints, |var, lo, hi| {
-            context_runs(arch, code_space, var.as_bytes(), lo, hi).unwrap_or_default()
-        });
-    }
-
-    /// Paint every active seed's context spans onto the persistent context
-    /// database last.
-    pub(super) fn replay_seeded_paints(&mut self) -> KunaResult<()> {
-        let paints = self.seeded_paints();
-        if paints.is_empty() {
-            return Ok(());
-        }
-        self.paint_seeded(&paints)
-    }
-
-    /// Whether `vma` was seeded without an explicit caller-supplied name.
-    pub(super) fn is_unnamed_seeded(&self, vma: u64) -> bool {
-        let vma = self.isa_bit_cleared(vma);
-        self.seeded_functions.iter().any(|seed| seed.vma == vma)
-            && !self.declared_names.contains_key(&vma)
-    }
-
-    /// Replace an auto-generated placeholder symbol installed by a pre-commit
-    /// `seed_function` with `name`, keeping its `SymbolId` in the global scope
-    /// and removing the global placeholder when `name` lives in a namespace
-    /// scope so it does not shadow the namespaced symbol.
-    pub(super) fn replace_seeded_placeholder(
-        &mut self,
-        addr: &Address,
-        name: &str,
-    ) -> KunaResult<()> {
-        let Some(code_space) = addr.get_space() else {
+    /// List the function a seed's walk calls at `vma`, as the commit lists a
+    /// discovered one.
+    fn list_callee(&mut self, vma: u64) -> KunaResult<()> {
+        let Some(space) = self.arch().manage().get_default_code_space().cloned() else {
             return Ok(());
         };
-        let mask = self.isa_mask();
-        let vma = addr.get_offset() & mask;
-        if !self.is_unnamed_seeded(vma) {
-            return Ok(());
-        }
-        let norm = Address::new(Rc::clone(code_space), vma);
-        let num_spaces = self.arch().manage().num_spaces() as int4;
-        let replaced = {
-            let arch = self.arch_mut();
-            let Some(global) = arch.symboltab.get_global_scope() else {
-                return Ok(());
-            };
-            let Some(sym) = arch.symboltab.find_function(global, &norm) else {
-                return Ok(());
-            };
-            let existing = arch.symboltab.symbol(sym).name.clone();
-            if !is_generic_placeholder_name(&existing) {
-                return Ok(());
-            }
-            let (scope, base) = arch
-                .symboltab
-                .find_create_scope_from_symbol_name(name, "::", None, num_spaces)?;
-            if scope == global {
-                arch.symboltab.rename_symbol(sym, &base)?;
-            } else {
-                arch.symboltab.remove_symbol(sym);
-            }
-            Some(existing)
-        };
-        if let Some(old_name) = replaced {
-            let before = self.symbols.len();
-            self.symbols.retain(|s| {
-                !(s.name == old_name
-                    && s.addr.get_space().is_some_and(|sp| Rc::ptr_eq(sp, code_space))
-                    && (s.addr.get_offset() & mask) == vma)
-            });
-            if self.symbols.len() != before {
-                self.anonymous_symbols.take();
-            }
-            if let Some(decl) = self.declared_bytes.get_mut(&vma) {
-                if decl.name == old_name {
-                    decl.name = name.to_string();
+        let addr = Address::new(space, vma);
+        let name = match self.function_symbol_name(&addr) {
+            Some(name) => name,
+            None => {
+                let arch = self.arch_mut();
+                let name = arch.name_function(&addr);
+                let type_code = arch.types().get_type_code()?;
+                let min_size = arch.min_funcsymbol_size;
+                if let Some(global) = arch.symboltab.get_global_scope() {
+                    arch.symboltab.add_function(global, &addr, &name, min_size, type_code)?;
                 }
+                name
             }
-        }
+        };
+        self.register_symbol(&name, addr);
         Ok(())
     }
 
-    /// Forget the seed at `vma`, putting back the pre-seed context its paints
-    /// covered (when already committed), then the paints of every other active
-    /// seed.
-    fn unseed(&mut self, vma: u64) -> KunaResult<bool> {
-        let Some(at) = self.seeded_functions.iter().position(|seed| seed.vma == vma) else {
-            return Ok(false);
-        };
-        let seed = self.seeded_functions.remove(at);
-        self.sync_seeded_arch_state();
-        if seed.paints.is_empty() || self.analysis_code_space.is_some() {
-            return Ok(true);
-        }
-        let prior = self.seeded_base_context.paints_for(&seed.paints);
-        self.paint_seeded(&prior)?;
-        self.seeded_base_context.retain_covered(&self.seeded_functions);
-        self.paint_seeded(&self.seeded_paints())?;
-        Ok(true)
-    }
-
-    /// The context-preserving flow walk from `vma` under `context` over the
-    /// image's executable sections (falling back to executable segments on
-    /// sectionless images), excluding any declared vector-table spans.
-    fn context_walk(
-        &self,
-        vma: u64,
-        context: &BTreeMap<String, u32>,
-    ) -> KunaResult<Vec<SeededPaint>> {
+    /// What each `(entry, context)` seed adds to the image without any seed.
+    fn walk_seeds(&mut self, seeds: &[(u64, &BTreeMap<String, u32>)]) -> KunaResult<Vec<SeedFlow>> {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return Ok(Vec::new());
         };
-        let mut raw_code: Vec<(u64, u64)> = self
-            .sections()
-            .into_iter()
-            .filter(|(_, _, flags)| {
-                flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
-            })
-            .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
+        let mut vars: BTreeSet<String> =
+            seeds.iter().flat_map(|(_, context)| context.keys().cloned()).collect();
+        if vars.is_empty() {
+            return Ok(Vec::new());
+        }
+        vars.extend(self.seeded.list.iter().flat_map(|seed| seed.context.keys().cloned()));
+        let ranges = self.seed_code_ranges();
+        let mask = self.isa_mask();
+        let mut noreturn: Vec<u64> = self
+            .function_entries()
+            .filter(|(_, addr)| self.arch().symboltab.function_is_no_return_across_scopes(addr))
+            .map(|(_, addr)| addr.get_offset() & mask)
             .collect();
-        if raw_code.is_empty() {
-            raw_code = self
-                .segments()
+        noreturn.sort_unstable();
+        noreturn.dedup();
+        let added: BTreeSet<u64> =
+            self.seeded.list.iter().flat_map(|seed| seed.added.iter().copied()).collect();
+        let mut entries: Vec<u64> = self
+            .function_entries_executable()
+            .iter()
+            .map(|entry| entry.addr.get_offset() & mask)
+            .filter(|entry| !added.contains(entry))
+            .collect();
+        entries.sort_unstable();
+        entries.dedup();
+        let arch = self.arch.base().expect("Architecture base present after bootstrap");
+        let _image_context = arch.translate().context_scope();
+        for seed in &self.seeded.list {
+            self.paint_seeded(&self.seeded.base.paints_for(&seed.paints))?;
+        }
+        let image =
+            SeedImage { arch, code_space: &code_space, ranges: &ranges, noreturn: &noreturn };
+        if self.seeded.cover.as_ref().is_none_or(|(at, over, _)| *at != entries || !vars.is_subset(over)) {
+            let over: Vec<&str> = vars.iter().map(String::as_str).collect();
+            let cover = CodeCover::build(&image, &entries, &over, self.seeded.walked.clone())?;
+            self.seeded.cover = Some((entries, vars, cover));
+        }
+        let (_, _, cover) = self.seeded.cover.as_ref().expect("the cover was just built");
+        seeds.iter().map(|&(vma, context)| seed_flow(&image, cover, vma, context)).collect()
+    }
+
+    /// The executable sections (or segments, on a sectionless image), ascending
+    /// and disjoint, without any declared vector-table span.
+    fn seed_code_ranges(&self) -> Vec<(u64, u64)> {
+        let code = |parts: Vec<(u64, u64, u32)>| -> Vec<(u64, u64)> {
+            parts
                 .into_iter()
                 .filter(|(_, _, flags)| {
                     flags & section_flags::CODE != 0 && flags & section_flags::NOLOAD == 0
                 })
                 .map(|(addr, size, _)| (addr, addr.saturating_add(size)))
-                .collect();
+                .collect()
+        };
+        let mut ranges = code(self.sections());
+        if ranges.is_empty() {
+            ranges = code(self.segments());
         }
-        let exec = subtract_spans(raw_code, &self.raw_excluded_spans);
-        let ranges: Vec<(u64, u64)> =
-            exec.into_iter().filter_map(|(lo, hi)| hi.checked_sub(lo).map(|sz| (lo, sz))).collect();
-        let mask = self.isa_mask();
-        let mut noreturn: Vec<u64> = self
-            .pending_analysis
-            .iter()
-            .filter(|(id, _)| analysis_pass_enabled(self.arch(), id))
-            .flat_map(|(_, out)| {
-                out.noreturn.iter().filter(|fact| fact.addr != 0).map(|fact| fact.addr & mask)
-            })
+        let mut ranges = subtract_spans(ranges, &self.raw_excluded_spans);
+        merge_spans(&mut ranges);
+        ranges
+    }
+
+    /// Paint a seed's walk over the image, keeping what the image held there.
+    fn paint_seed(&mut self, paints: Vec<(String, u64, u64, u32)>) -> KunaResult<Vec<SeededPaint>> {
+        let paints: Vec<SeededPaint> = paints
+            .into_iter()
+            .map(|(var, addr, end, value)| SeededPaint { var, addr, end, value })
             .collect();
-        noreturn.extend(self.function_entries().filter_map(|(_, addr)| {
-            self.arch()
-                .symboltab
-                .function_is_no_return_across_scopes(addr)
-                .then_some(addr.get_offset() & mask)
-        }));
-        noreturn.sort_unstable();
-        noreturn.dedup();
-        let overrides: Vec<(&str, u32)> =
-            context.iter().map(|(var, &val)| (var.as_str(), val)).collect();
-        let flow =
-            entry_context_flow(self.arch(), &code_space, &ranges, vma, &overrides, &noreturn)?;
-        let mut paints = Vec::with_capacity(flow.spans.len() * context.len());
-        for (addr, end) in flow.spans {
-            for (var, &value) in context {
-                paints.push(SeededPaint { var: var.clone(), addr, end, value });
-            }
+        if let Some(code_space) = self.arch().manage().get_default_code_space().cloned() {
+            let arch = self.arch.base().expect("Architecture base present after bootstrap");
+            self.seeded.base.record_missing(&paints, |var, lo, hi| {
+                context_runs(arch, &code_space, var.as_bytes(), lo, hi).unwrap_or_default()
+            });
         }
+        self.paint_seeded(&paints)?;
         Ok(paints)
     }
 
+    /// Forget the seed at `vma`, putting back the image's context under its
+    /// paints and then the paints of every other seed.
+    fn unseed(&mut self, vma: u64) -> KunaResult<Option<SeededFunction>> {
+        let Some(at) = self.seeded.list.iter().position(|seed| seed.vma == vma) else {
+            return Ok(None);
+        };
+        let seed = self.seeded.list.remove(at);
+        if !seed.paints.is_empty() {
+            self.paint_seeded(&self.seeded.base.paints_for(&seed.paints))?;
+            self.seeded.base.retain_covered(&self.seeded.list);
+            for other in &self.seeded.list {
+                self.paint_seeded(&other.paints)?;
+            }
+        }
+        Ok(Some(seed))
+    }
+
     /// Write bounded `paints` to the context database.
-    pub(super) fn paint_seeded(&self, paints: &[SeededPaint]) -> KunaResult<()> {
+    fn paint_seeded(&self, paints: &[SeededPaint]) -> KunaResult<()> {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return Ok(());
         };
@@ -890,11 +806,6 @@ impl ConsoleProgram {
         }
         Ok(())
     }
-
-    /// The seeded entries a headerless image's call sweep also starts from.
-    pub(super) fn seeded_vmas(&self) -> impl Iterator<Item = u64> + '_ {
-        self.seeded_functions.iter().map(|seed| seed.vma)
-    }
 }
 
 #[cfg(test)]
@@ -906,7 +817,7 @@ mod tests {
     }
 
     fn seed(vma: u64, paints: Vec<SeededPaint>) -> SeededFunction {
-        SeededFunction { vma, context: BTreeMap::new(), paints }
+        SeededFunction { vma, paints, ..SeededFunction::default() }
     }
 
     #[test]

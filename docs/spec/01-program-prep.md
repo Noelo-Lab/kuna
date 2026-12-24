@@ -10291,62 +10291,52 @@ and remove a function from the inventory**
 `decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (ConsoleProgram::remove_function)`).
 A declaration (`declare_function`, `--define-function`) lists a function but
 starts no discovery: the object walk's roots are the load-time oracles, and the
-raw sweep seeds only from `--entry` or the load map's entries. An entry seeded
-before the analysis commit is declared (preserving any existing declared name or
-extent), joins the object walk's roots, and joins the raw sweep's seeds
-(starting raw discovery even when a load map has no remaining entries of its
-own), so the functions it calls are found. Under exact boundaries
-(`ConsoleProgram::set_exact_boundaries`), a seed outside the ranges stays a
-declared entry while discovered callees (on both object and raw images) and any
-entry strictly inside a boundary range obey the same interior and strict-mode
-filters as any other inventory entry. Callers pass an `Address` directly when
-the image's existing decode context applies, or an `EntrySeed` with
-SLEIGH processor-context overrides (`EntrySeed::context`, for example `"TMode"`
-on 32-bit ARM, `"ISA_MODE"` on MIPS16e/microMIPS, or `"vle"` on PowerPC VLE).
-Every requested context variable and value is validated against the active
-language's `ContextDatabase` before any state changes. The entry-reachable walk
-(`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_context_flow)`)
-runs over executable sections (or executable segments on sectionless images)
-and paints exactly the instructions it reaches through fall-through, direct
-branches and direct calls whose SLEIGH `globalset` commits do not switch any
-overridden context variable at the target (such as ARM `blx`, MIPS `jalx`, or
-x86-16 far calls/jumps), since the decompiler reads processor context per
-address and no flow carries it. The instruction after an unconditional direct
-call is held back until the walk shows the callee reaches a return (or an
-indirect jump, a branch into another mode, or a call of itself): the bytes after
-a call that never comes back are often another function in another mode. Before
-the commit those paints stay staged so point paints such as ELF `$t` mapping
-symbols apply without truncation, are handed to raw discovery (`RawSeedContext`) so raw sweeps, ARM32
-proof walks, entry stops and extent measurements decode seeded code in its
-asserted context, and are replayed onto the persistent context database after
-the commit's analysis-pass and `input_isa` paints.
+raw sweep seeds only from `--entry` or the load map's entries. A seed given as an
+`Address` is one more root of the object walk, or one more entry of the raw
+sweep, so the functions it calls are found and its calls set the modes of their
+targets as any root's do. The commit then declares it, keeping any name or extent
+it already has.
 
-Seeding with a context leaves the rest of the image as it is without the seed. A
-commit such as `blx` or `jalx` fills the context database up to the next change
-point, so a paint would stop a fill the image's other code depends on, and a
-seeded caller's own fill would cover its neighbours. Discovery therefore runs
-once without the seeds' contexts, keeping its entries (unless they lie inside
-code a seed's walk decoded) and its context, and then again with them. On an
-object image (`without_seeds`) the second run writes context in a scope that is
-dropped, and only the instructions it decoded are painted with the mode it read
-them in (`walk_modes`, `changed_modes`), as is the flow from an entry only a gap
-scan found. On a raw image
-(`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (unpainted_raw_discovery)`)
-the first run keeps the seeds as roots. The commit thus takes two walks when a
-seed states a context, and one otherwise.
-An explicit `LoadEntry`,
-debug-info (`SymKind::Function`) or `entry_names` name arriving at commit
-replaces an unnamed pre-commit seed's placeholder symbol without disturbing an
-explicitly declared or loader name. `remove_function` is the inverse: it
-removes the function's symbol (including odd loader symbols on architectures
-that encode mode in bit 0, such as ARM Thumb and MIPS16/microMIPS), every
-inventory name, lazy entry (`lazy_entry_starts`), pending synthetic or
-pre-commit analysis entry at its engine VMA, its measured raw flow end, call
-entry cache, and loader size/body records, the declaration's extent, name and
-byte records, and a seed with its context paints, restoring the committed
-pre-seed context per variable over bytes no other active seed covers (when
+A seed can state SLEIGH processor context instead (`EntrySeed::context`, for
+example `"TMode"` on 32-bit ARM, `"ISA_MODE"` on MIPS16e/microMIPS, or `"vle"` on
+PowerPC VLE). A variable the language does not define, or a value too wide for
+it, is refused before any state changes. Such a seed never changes how the rest of
+the image reads. The commit runs as if the seed were absent, and what the image's
+functions then decode is final
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (CodeCover)`):
+every listed function decoded from its entry in the committed context, plus the
+instructions of the commit's own object walk, which knows the jump tables. An
+entry whose bytes do not decode holds no code. The seed is walked afterwards in
+the context it states
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (seed_flow)`),
+through fall-through, direct branches and direct calls, over the executable
+sections (or segments, on a sectionless image) outside that code. When the image
+reads the seed's own address in another context, the walk also takes over that
+function, up to the next function start. A call or branch whose `globalset`
+switches the mode (ARM `blx`, MIPS `jalx`) is followed into the mode it switches
+to. The instruction after an unconditional direct call is held back until the walk
+shows that the callee reaches a return (or an indirect jump, or a call of itself),
+since the bytes after a call that never comes back are often another function in
+another mode. The instructions the walk decoded are painted and the functions they
+call are listed, unless an exact boundary (`ConsoleProgram::set_exact_boundaries`)
+leaves them out. A walk that decodes nothing only lists the seed. All walks read
+the image without any seed, so the order of the seeds does not matter to what they
+reach. The walk follows no jump table, and the commit's other facts about a
+function, such as signature names, do not cover the functions only a seed adds.
+Decoding the image's functions a second time makes a commit with such seeds take
+1.1 to 1.7 times the instructions of one without.
+Seeded after the commit, an entry is listed and painted at once, and the functions
+it calls are not listed.
+
+`remove_function` is the inverse: it removes the function's symbol (including odd
+loader symbols on architectures that encode mode in bit 0, such as ARM Thumb and
+MIPS16/microMIPS), every inventory name, lazy entry (`lazy_entry_starts`), pending
+synthetic or pre-commit analysis entry at its engine VMA, its measured raw flow
+end, call entry cache, and loader size/body records, the declaration's extent,
+name and byte records, and a seed with the callees only it added and its context,
+restoring what the image held per variable over bytes no other seed covers (when
 called before commit, discovery from other roots may still rediscover a called
-target). Without exact boundaries and with nothing seeded, no result changes.
+target). With nothing seeded, no result changes.
 
 (kuna) **On an MS-DOS executable the sweep keeps only the calls a DOS program
 can make** (`mzsweep`, always on;
