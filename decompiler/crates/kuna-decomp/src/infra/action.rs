@@ -1691,6 +1691,9 @@ pub struct ActionDatabase {
     actionmap: BTreeMap<String, Box<dyn Action>>,
     /// `true` if only the default groups are set (C++ `isDefaultGroups`).
     is_default_groups: bool,
+    /// (kuna) The sticky lowered-switch table [`crate::universalaction::install_universal`]
+    /// hands the installed schedule, kept here so a host can forget it.
+    pub kuna_lowered_switch: crate::kuna_loweredswitch::SharedLoweredSwitchStore,
 }
 
 impl ActionDatabase {

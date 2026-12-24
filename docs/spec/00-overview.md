@@ -4828,6 +4828,38 @@ engine-owned restart log
 (`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_restartlog.rs (RestartLog)`),
 because a function that silently decompiles twice is otherwise invisible.
 
+(kuna) Some edges cross decompiles. A callee's recovery states its prototype
+for the callers decompiled after it (`protoorder`, `passthrough`,
+`callrettype`, `narrowret`), a whole-binary run's rounds fill their ledgers,
+the per-image caches keep what a callee's body was found to do, the float scan
+keeps its answer, and `structsynth` mints its structures program-wide (§5). So
+one function decided twice in one process can be answered two ways. A host that
+answers one request at a time from one loaded program, and wants each answer to
+depend only on the binary and the request, puts the program back before each
+request: `decompiler/crates/kuna-decomp/src/infra/kuna_forgetdecompiles.rs
+(Architecture::kuna_forget_decompiles)` forgets what the decompiles since
+`Architecture::kuna_before_decompiles` left, and
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/shard.rs
+(forget_minted)` destroys the structures they minted. A host that decides
+several functions one after another, each as the first after the load, and keeps
+what each one minted, hides the earlier ones' structures instead
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs
+(hide_minted)`). The lowered-switch cascades a decompile found go too
+(`KunaLoweredSwitchStore::clear`, through the table the action database holds):
+the table lets a later decompile of the same function apply a cascade from its
+first pass, without the restart that found it. So does the decode context a
+decompile painted: an ARM decompile keeps the instruction-set mode it decoded an
+address in (`decompile_drive.rs (preserve_arm_decode_mode)`), which every later
+decode there reads, so `kuna_before_decompiles` copies the context database and
+the translator's cache of it
+(`decompiler/crates/kuna-sleigh/src/kuna_contextscope.rs (ContextSnapshot)`), and
+the forget puts the copy back. A MIPS image's unaligned load/store pairs, which
+the first flow after the load paints into the context once
+(`kuna_mipsunaligned (paint)`), go with it, and the forget lets the next flow
+paint them again. A table added to `Architecture` is cleared by the forget or
+named, with why it may stay, in the `KEPT` list of the module's tests: one of
+them reads the struct's fields and fails on a table in neither place.
+
 (kuna) A drive that replaces another inside one decompile starts from the
 structures the replaced one found: a re-flow after a restart
 (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_pipeline)`),
