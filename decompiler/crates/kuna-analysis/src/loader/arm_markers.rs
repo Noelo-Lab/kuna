@@ -151,6 +151,14 @@ pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
         }
     }
 
+    // (kuna) A PLT stub with a Thumb entry states both modes by its bytes,
+    // which is all a stripped image has: Thumb over the four-byte entry, A32
+    // over the stub behind it.
+    for (entry, stub) in super::elf_plt::arm_thumb_entries(file) {
+        out.context_paints.push(ContextPaint { addr: entry, end: Some(stub), var: TMODE, value: 1 });
+        out.context_paints.push(ContextPaint { addr: stub, end: Some(stub.wrapping_add(12)), var: TMODE, value: 0 });
+    }
+
     out
 }
 

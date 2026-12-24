@@ -1321,7 +1321,10 @@ fn seed_one(
             let at = code_addr(prog, *addr)?;
             let arch = prog.arch_mut();
             let ctype = arch.print().instruction_comment_flags();
-            arch.commentdb.add_comment(ctype, entry, &at, text);
+            // A program that decompiles the function again seeds its
+            // directives again, into a comment database that keeps what it
+            // was given: the comment is stored once, not once per decompile.
+            arch.commentdb.add_comment_no_duplicate(ctype, entry, &at, text);
             Ok(())
         }
         Body::Flow { addr, kind, .. } => {

@@ -99,7 +99,8 @@ fn named(arch: &Architecture, address: &kuna_base::address::Address, display: &s
 /// defines under the same `name`. The loader names such a
 /// stub after the definition, so a project would define the name twice; a
 /// definition printed under another name (an alias) is no clash, and its stub
-/// keeps the name its callers print.
+/// keeps the name its callers print. The Thumb entry in front of an ARM stub
+/// ([`thumb_entry_of`]) then clashes with the stub instead.
 fn plt_local_place(
     arch: &Architecture,
     address: &kuna_base::address::Address,
@@ -108,10 +109,21 @@ fn plt_local_place(
     let stub = address.get_offset();
     let target = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, stub)?;
     let space = address.get_space()?;
-    let definition = kuna_base::address::Address::new(Rc::clone(space), target);
-    (arch.symboltab.function_display_name_across_scopes(&definition)? == name)
+    let prints_name = |at: u64| {
+        let at = kuna_base::address::Address::new(Rc::clone(space), at);
+        arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|display| display == name)
+    };
+    (prints_name(target) || thumb_entry_of(&arch.plt_local, stub, target).is_some_and(prints_name))
         .then(|| with_stubs(arch, |stubs| stubs.places.get(&stub).copied()))
         .flatten()
+}
+
+/// The ARM stub that `entry`, bound to `target` in `table`, is the four-byte
+/// Thumb entry of: the stub right behind it with the same binding. No PLT stub
+/// is as short as four bytes, so no other pair is that close.
+fn thumb_entry_of(table: &[(u64, u64)], entry: u64, target: u64) -> Option<u64> {
+    let stub = entry.checked_add(4)?;
+    (kuna_decomp::kuna_pltlocal::target_of(table, stub) == Some(target)).then_some(stub)
 }
 
 /// The place of each stub of one image, computed in one pass over its table:
@@ -229,6 +241,15 @@ mod tests {
         let mut places: Vec<_> = stubs.places.into_iter().collect();
         places.sort_unstable();
         assert_eq!(places, [(0x1040, 0), (0x1050, 0), (0x1060, 1), (0x1070, 2)]);
+    }
+
+    #[test]
+    fn a_thumb_entry_is_four_bytes_in_front_of_its_stub() {
+        let table = [(0x1bc, 0x1e4), (0x1c0, 0x1e4), (0x1cc, 0x1f0), (0x1d0, 0x200), (0x1e0, 0x1e4)];
+        let stub = |entry, target| super::thumb_entry_of(&table, entry, target);
+        assert_eq!(stub(0x1bc, 0x1e4), Some(0x1c0));
+        assert_eq!(stub(0x1c0, 0x1e4), None);
+        assert_eq!(stub(0x1cc, 0x1f0), None);
     }
 
     #[test]

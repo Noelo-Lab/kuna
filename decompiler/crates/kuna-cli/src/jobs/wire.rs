@@ -629,6 +629,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             aggregate: bits & 4 != 0,
             elem: bits & 8 != 0,
             integer: bits & 16 != 0,
+            read_as: Vec::new(),
         });
     }
     let nf = r.u32()? as usize;

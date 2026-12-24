@@ -1385,23 +1385,6 @@ fn fold_enumerators(inner: &[String], known: &mut BTreeMap<String, i128>, out: &
     }
 }
 
-/// Spell an unsized array parameter (`char *argv[]`) as the pointer it is.
-fn pointer_parameters(decl: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(decl.len());
-    let mut toks = decl.into_iter().peekable();
-    while let Some(tok) = toks.next() {
-        let bare = tok == "[" && toks.peek().is_some_and(|t| t == "]");
-        if bare && out.last().is_some_and(|t| is_identifier(t)) {
-            toks.next();
-            let name = out.pop().unwrap_or_default();
-            out.extend(["*".to_string(), name]);
-        } else {
-            out.push(tok);
-        }
-    }
-    out
-}
-
 /// The directive body one declaration states, or `None` for a declaration that
 /// states nothing about a type or a signature (a variable).
 fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
@@ -1434,7 +1417,7 @@ fn classify(text: &str, known: &mut BTreeMap<String, i128>) -> Option<Body> {
                     return None;
                 }
                 let func = name.clone();
-                return Some(Body::Prototype { func, decl: join(&pointer_parameters(decl.to_vec())) });
+                return Some(Body::Prototype { func, decl: join(decl) });
             }
             _ => {}
         }

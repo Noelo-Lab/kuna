@@ -1537,6 +1537,11 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
+    /// unsigned, print a signed read of a `char` value (a sign extension, a
+    /// signed comparison, division, remainder or right shift, an integer-to-float
+    /// conversion) as a read of `signed char`.  See [`crate::kuna_signedchar`].
+    pub signed_char: bool,
     /// (kuna `castternary`) Leave out an integer widening on an arm of an
     /// `iteregion` conditional when the conditional converts the arm to that same
     /// type itself (its type under the usual arithmetic conversions is the cast's
@@ -2518,6 +2523,10 @@ pub struct Architecture {
     /// the frontend did not supply it (then a name-only `unknown` default is
     /// seeded, as before).
     cspec_xml: Option<Vec<u8>>,
+    /// (kuna `signedchar`) The compiler spec's `<char_type signed="false"/>`,
+    /// read with its `<data_organization>` (upstream's Java reads it into
+    /// `DataOrganization.isSignedChar`; the C++ core never sees it).
+    cspec_char_unsigned: std::cell::Cell<bool>,
     /// The resolved `.ldefs` compiler tag, including any catalog fallback.
     compiler_spec_id: Option<String>,
     /// Raw processor-spec (`.pspec`) XML content, set by the frontend before
@@ -3061,6 +3070,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
             call_ret_type: false, // (kuna) option callrettype; reset_defaults sets the shipped default
@@ -3122,7 +3132,7 @@ impl Architecture {
 
             // Analysis-pass gates: placeholder values -- `Architecture::new` calls
             // `reset_defaults_internal()` below, the SINGLE source of every
-            // effective default (phases.toml's `default` column mirrors it;
+            // effective default (the phases.d/ row's `default` mirrors it;
             // asserted equal by kuna_phases/tests.rs `live_value` parity).
             analysis_noreturn_known: false,
             analysis_libgccsigs: false,
@@ -3253,6 +3263,7 @@ impl Architecture {
             evalfp_current_spec: None,
             default_return_addr: None,
             cspec_xml: None,
+            cspec_char_unsigned: std::cell::Cell::new(false),
             compiler_spec_id: None,
             pspec_xml: None,
             aarch64_userop_lib: false,
@@ -3460,6 +3471,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
         self.call_ret_type = true; // (kuna) option callrettype default-on: a call's result takes the return type its callee stated earlier in a callee-first run; 0/675 datatest assertions and 0 stage assertions moved (single-function surfaces state nothing), one test-cli probe moved to the intended form, the 444-slice typesweep +6 perfect and 0 lost, casts 35,588 -> 34,808 on the census corpus (393 functions fewer, 25 more); docs/features/callrettype/default-on-evaluation.md
@@ -3484,8 +3496,8 @@ impl Architecture {
         self.float_globals = true; // (kuna) option floatglobals default-on
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
-        self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
-        self.frame_pointee = true; // (kuna) option framepointee default-on: see the phases.toml row
+        self.ptr_ptr = true; // (kuna) option ptrptr default-on: see its phases.d/ row
+        self.frame_pointee = true; // (kuna) option framepointee default-on: see its phases.d/ row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3498,9 +3510,9 @@ impl Architecture {
         self.pass_through = true; // (kuna) option passthrough default-on: over 574 slices in 25 projects (the 444-slice decbench corpus plus 130 slices of 17 disjoint projects) 4,107 of 4,346 gained parameters are DWARF-confirmed, NONE contradicted, 239 thunks DWARF does not describe, 0 parameters and 0 call arguments lost; the return arm is 5,458 of 5,615 confirmed, its 157 misses all the undecidable `void` tail-call wrapper; docs/features/passthrough/dwarf-confirmation.md
         self.pass_through_imports = false; // (kuna) option passthrough default `bodies`: `on` adds the declared import result
         self.cache_return = true; // (kuna) option cachereturn default-on: a lazy accessor's cache-cell return, Swift images only; 0/675 datatests
-        self.mixed_tail_ret = false; // (kuna) option mixedtailret default-off: a void guard that leaves the value it tested in the return register beside a tail call compiles to the same bytes; see the phases.toml row
+        self.mixed_tail_ret = false; // (kuna) option mixedtailret default-off: a void guard that leaves the value it tested in the return register beside a tail call compiles to the same bytes; see its phases.d/ row
         self.kuna_calleeargs = true;
-        self.kuna_retpop = false; // (kuna) option retpop default-off: the right pops it states move outgoing argument slots into a stored stack pointer's alias range (GCC SjLj) or into another call's 8-byte slots, which drops arguments the guessed pops keep; see the phases.toml row
+        self.kuna_retpop = false; // (kuna) option retpop default-off: the right pops it states move outgoing argument slots into a stored stack pointer's alias range (GCC SjLj) or into another call's 8-byte slots, which drops arguments the guessed pops keep; see its phases.d/ row
         self.arg_clobber = true; // (kuna) option argclobber default-on: the drop now needs the callee's own RECOVERED prototype to say the register is free (`protoorder` parks it), so it is inert wherever no callee was decompiled first; 0/675 datatest assertions, PARITY OK on stages, no scored type_match change, measured in docs/features/argclobber/record.json
         self.char_byte = true; // (kuna) option charbyte default-on: a byte read through a `char *` whose only unsigned vote is the zero-extension is seeded `char`; 0/675 datatests, PARITY OK on stages, measured in docs/features/charbyte/record.json
         self.cast_arith = true; // (kuna) option castarith default-on: a pointer plus whole elements prints as ((T *)p)[k] instead of *(T *)((long)p + K); 0/675 datatest assertions moved, 16 stage assertions moved to the new form, 444-slice typesweep identical, speed within budget; docs/features/castarith/record.json
@@ -6151,6 +6163,12 @@ impl Architecture {
                         self.types.decode_alignment_map(&pairs)?;
                     }
                 }
+                // (kuna `signedchar`) `<char_type signed="false"/>` marks a
+                // target whose plain `char` is unsigned.
+                "char_type" => {
+                    let unsigned = attr_str(child, "signed").is_some_and(|v| !decode_bool_attr(&v));
+                    self.cspec_char_unsigned.set(unsigned);
+                }
                 // (kuna) `<bitfield_packing><use_MS_convention value="true"/>`
                 // marks an MSVC target, whose bitfields kuna keeps on upstream's
                 // layout (`kuna_bitfieldlayout`).
@@ -6305,6 +6323,12 @@ impl Architecture {
     pub fn set_cspec_xml(&mut self, xml: Vec<u8>) {
         self.kuna_callwide.clear();
         self.cspec_xml = Some(xml);
+    }
+
+    /// (kuna `signedchar`) Did the compiler spec declare plain `char` unsigned
+    /// (`<data_organization><char_type signed="false"/>`)?
+    pub fn cspec_char_unsigned(&self) -> bool {
+        self.cspec_char_unsigned.get()
     }
 
     /// Record the compiler selected from the active language's `.ldefs`.

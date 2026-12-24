@@ -1976,6 +1976,9 @@ impl ConsoleProgram {
                 if let Some(entry) = self.lone_elf_definition(&candidates) {
                     return Ok(entry);
                 }
+                if self.drop_thumb_stub_entries(&mut candidates) {
+                    return self.one_candidate(selector, candidates);
+                }
                 let want = kuna_decomp::kuna_symbolnamebound::bound_scope_path(want, "::");
                 if self.keep_direct_candidates(&mut candidates, &want) {
                     return self.one_candidate(selector, candidates);
@@ -2046,6 +2049,18 @@ impl ConsoleProgram {
             }
         }
         definition.cloned()
+    }
+
+    /// Drop each candidate that is the Thumb entry of an ARM PLT stub which is
+    /// a candidate too: one import, selected at its stub. Says whether any was
+    /// dropped.
+    fn drop_thumb_stub_entries(&self, candidates: &mut Vec<FunctionEntry>) -> bool {
+        let present: BTreeSet<u64> = candidates.iter().map(|entry| entry.addr.get_offset()).collect();
+        let before = candidates.len();
+        candidates.retain(|entry| {
+            self.elf_functions.stub_entries.get(&entry.addr.get_offset()).is_none_or(|stub| !present.contains(stub))
+        });
+        candidates.len() != before
     }
 
     /// (kuna, RE-need `string-owner-function-name`) The address an ENGINE-MINTED
