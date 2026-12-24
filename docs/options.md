@@ -889,9 +889,6 @@ Three tiers:
 | kuna xrefs shows no caller for a function called through ops[i](x) | [`calltable`](#calltable----on--off-default-on) |
 | a switch case that opens with push rbp is listed as a function | [`calltable`](#calltable----on--off-default-on) |
 | a dispatcher's table of tail calls is printed as a switch | [`calltable`](#calltable----on--off-default-on) |
-| kuna xrefs lists lhz r3,0x3268(r3) as a reference to 0x3268 in an executable linked at fixed addresses | [`regoffset`](#regoffset----pic--all-default-pic) |
-| structure field offsets show up as data references to low addresses in a firmware image | [`regoffset`](#regoffset----pic--all-default-pic) |
-| xrefs --to a low address returns hundreds of unrelated loads and stores | [`regoffset`](#regoffset----pic--all-default-pic) |
 | a stripped Mach-O's stubs stay sub_ while its __got slots are named | [`stubbinds`](#stubbinds----on--off-default-on) |
 | anonymous sub_ calls into Swift stdlib or runtime from a SwiftPM framework | [`stubbinds`](#stubbinds----on--off-default-on) |
 | llvm-otool -I shows LOCAL ABSOLUTE for a __stubs entry whose slot has a chained bind | [`stubbinds`](#stubbinds----on--off-default-on) |
@@ -983,6 +980,9 @@ Three tiers:
 | a kernel log message is missing from the decompiled C while kuna strings lists its text | [`kernlog`](#kernlog----on--off-default-on) |
 | a string literal starts with \x01 followed by a digit | [`kernlog`](#kernlog----on--off-default-on) |
 | kuna strings reports a kernel message one byte after the address the code loads | [`kernlog`](#kernlog----on--off-default-on) |
+| kuna xrefs lists lhz r3,0x3268(r3) as a reference to 0x3268 in an executable linked at fixed addresses | [`regoffset`](#regoffset----pic--all-default-pic) |
+| structure field offsets show up as data references to low addresses in a firmware image | [`regoffset`](#regoffset----pic--all-default-pic) |
+| xrefs --to a low address returns hundreds of unrelated loads and stores | [`regoffset`](#regoffset----pic--all-default-pic) |
 | comparison constant off by one versus upstream ghidra (x <= 9 vs x < 10) | [`compareform`](#compareform----canonical--original-default-original) |
 | need the analysis-canonical compare form to diff against upstream ghidra output | [`compareform`](#compareform----canonical--original-default-original) |
 | &base[index] rendering unwanted; consumer expects raw pointer arithmetic | [`arraynotation`](#arraynotation----on--off-default-on) |
@@ -2912,14 +2912,6 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-analysis-calltable
 - **Example:** `--option calltable off`
 
-### `regoffset` -- pic | all, default `pic`
-
-- **Symptoms:** kuna xrefs lists lhz r3,0x3268(r3) as a reference to 0x3268 in an executable linked at fixed addresses; structure field offsets show up as data references to low addresses in a firmware image; xrefs --to a low address returns hundreds of unrelated loads and stores.
-- **What it does:** In an ELF image of ARM, AArch64, PowerPC, MIPS, RISC-V, SPARC or LoongArch, choose where the reference index reads a constant added to a register as a displacement and files no data reference for it. The index is the one behind `kuna xrefs` and the commands that consult it (`strings`, `crypto`, `blobs`, the call graph). An instruction of these machines cannot hold a whole address, so in a position-independent image (`ET_DYN` without text relocations) `lhz r3,0x3268(r3)` reads 0x3268 bytes into what r3 points at, and pic (the default) withholds the row there only. An image linked at fixed addresses can form a true address beside a register, so pic keeps every such row; all withholds them in every ELF image of those machines. All is an estimate and loses true references: `lis r9,0; lhz r3,sym@l(r9)`, how a linker spells a symbol in the low 32 KiB, a table in low memory indexed through a register, and an address formed by adding a shifted immediate to a register (`addis r3,r3,0xc000`). A constant moved whole or added to the zero register stays a reference under both values, and so does one in a position-independent MIPS image unless the register is proven to hold no page of the GOT, whose low half the constant could be. The two values answer alike unless a displacement or shifted immediate lands in a mapped section, which code linked at the usual addresses rarely does. Other containers and x86, m68k and the 16-bit machines are not affected.
-- **When to flip:** Pic (default). Use all on a kernel, boot or firmware ELF linked at or near address 0 on one of these machines when references to a low mapped address are crowded with structure-field accesses; expect to lose the references to low symbols that the compiler forms from a zero high half, and those of code that indexes a low table through a register.
-- **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-analysis-regoffset
-- **Example:** `--option regoffset all`
-
 ### `stubbinds` -- on | off, default `on`
 
 - **Symptoms:** a stripped Mach-O's stubs stay sub_ while its __got slots are named; anonymous sub_ calls into Swift stdlib or runtime from a SwiftPM framework; llvm-otool -I shows LOCAL ABSOLUTE for a __stubs entry whose slot has a chained bind; kuna names fewer imports than the chained-fixups import table lists.
@@ -3127,6 +3119,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default, in Linux kernel modules only. Flip OFF to see the argument as the address it is, printk(0x401748,name), or when a module's data holds 0x01 bytes that are not message prefixes.
 - **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-kernlog
 - **Example:** `option kernlog off`
+
+### `regoffset` -- pic | all, default `pic`
+
+- **Symptoms:** kuna xrefs lists lhz r3,0x3268(r3) as a reference to 0x3268 in an executable linked at fixed addresses; structure field offsets show up as data references to low addresses in a firmware image; xrefs --to a low address returns hundreds of unrelated loads and stores.
+- **What it does:** In an ELF image of ARM, AArch64, PowerPC, MIPS, RISC-V, SPARC or LoongArch, choose where the reference index reads a constant added to a register as a displacement and files no data reference for it. The index is the one behind `kuna xrefs` and the commands that consult it (`strings`, `crypto`, `blobs`, the call graph). An instruction of these machines cannot hold a whole address, so in a position-independent image (`ET_DYN` without text relocations) `lhz r3,0x3268(r3)` reads 0x3268 bytes into what r3 points at, and pic (the default) withholds the row there only. An image linked at fixed addresses can form a true address beside a register, so pic keeps every such row; all withholds them in every ELF image of those machines. All is an estimate and loses true references: `lis r9,0; lhz r3,sym@l(r9)`, how a linker spells a symbol in the low 32 KiB, a table in low memory indexed through a register, and an address formed by adding a shifted immediate to a register (`addis r3,r3,0xc000`). A constant moved whole or added to the zero register stays a reference under both values, and so does one in a position-independent MIPS image unless the register is proven to hold no page of the GOT, whose low half the constant could be. The two values answer alike unless a displacement or shifted immediate lands in a mapped section, which code linked at the usual addresses rarely does. Other containers and x86, m68k and the 16-bit machines are not affected.
+- **When to flip:** Pic (default). Use all on a kernel, boot or firmware ELF linked at or near address 0 on one of these machines when references to a low mapped address are crowded with structure-field accesses; expect to lose the references to low symbols that the compiler forms from a zero high half, and those of code that indexes a low table through a register.
+- **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-analysis-regoffset
+- **Example:** `--option regoffset all`
 
 ## Core rendering defaults
 
