@@ -3379,9 +3379,37 @@ return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`,
 `mix_s` adds its first parameter and cuts the sum to 16 bits.
 
 Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width.json`,
-`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
-`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json`,
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`,
+`tests/cli/asserted-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-the-forwarded-register-whole.json` and
+`tests/cli/asserted-parameter-keeps-the-tail-call-result-on-arm.json`.
+
+### `fwdlock_a64be.so` — wrappers that tail-call with their parameters still in place
+
+`fwdlock_a64be.so` (3256 bytes, SHA-256
+`c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f`) is `fwdlock.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro -mbig-endian fwdlock.c -o fwdlock_a64be.so
+```
+
+`enabled`, `keyed`, `mixed` and `stored` are `mov w2,w1; mov w1,#1; b <callee>` around the
+hidden `flag_of` (`unsigned int`), `key_of` (`unsigned long`), `mix` (`unsigned int`, its
+first parameter read as `w0`) and `put` (`void`). `stepped` computes its first argument in
+the return register before the jump (`mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of`).
+`scaled` leaves its `double` in `d0` for `scale`, which returns `double` there
+(`add w0,w0,#1; b scale`). The callees read their parameters themselves and import nothing.
+
+Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
+`tests/cli/asserted-parameter-keeps-the-big-endian-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
+`tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
 
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
@@ -3421,8 +3449,10 @@ states the callees' results at one and two bytes of the 8-byte `r3`.
 Used by `tests/stages/kuna-passthrough-byteret.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
 `tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
-`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
-`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`,
+`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json` and
+`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`.
 
 ### `fwdread_a64.so`, `fwdread_a64be.so`, `fwdread_arm.so`, `fwdread_thumb.so`, `fwdread_ppc.so`, `fwdread_x64.so` — an argument forwarded to a call that reads it and whose one-byte result is returned
 

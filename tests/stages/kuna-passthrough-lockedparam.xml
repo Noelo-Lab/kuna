@@ -1,0 +1,128 @@
+<decompilertest>
+<binaryimage arch="AARCH64:BE:64:v8A:default">
+<!--
+    A function whose parameters are locked into their registers still returns
+    the result of the call it tail-calls.
+    P4 `passthrough` (`p4_calls/kuna_passthrough.rs`, `touched_by_code`),
+    no option.
+
+    fwdlock_a64be.so is GCC 15.2 -O2 -mbig-endian output for (fixtures README):
+
+        unsigned flag_of(struct node *base, unsigned kind, unsigned id);
+        unsigned long key_of(struct node *base, unsigned kind, unsigned id);
+        unsigned mix(unsigned seed, unsigned kind, unsigned id);
+        void put(struct node *base, unsigned kind, unsigned id);
+
+        unsigned enabled(struct node *base, unsigned id) { return flag_of(base, 1, id); }
+        unsigned long keyed(struct node *base, unsigned id) { return key_of(base, 1, id); }
+        unsigned mixed(unsigned seed, unsigned id) { return mix(seed, 1, id); }
+        void stored(struct node *base, unsigned id) { put(base, 1, id); }
+        unsigned stepped(struct node *base, unsigned id) { return flag_of(base + 1, 1, id); }
+        double scaled(double v, unsigned k) { return scale(v, k + 1); }
+
+        enabled:  mov w2,w1; mov w1,#1; b flag_of
+        stepped:  mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of
+        scaled:   add w0,w0,#1; b scale
+
+    `passthrough` takes a tail call's result for the function's own when the
+    register it comes back in is one the function's code leaves alone. x0 is
+    also the first argument register. A parameter whose storage is locked
+    (`map param` here; a `type aN T` assertion of `kuna decompile` carries
+    every parameter into its replay the same way) is built by ActionPrototypeTypes
+    as an input Varnode on its register, and one narrower than the register
+    as an extension op filling the register from it, before any op of the body
+    is linked to either. The claim counted that Varnode as the function
+    touching x0, refused, and the function printed `void` with the call's
+    result dropped: naming or retyping a parameter changed the return type.
+    A locked parameter no op of the body reads yet is now the function's
+    input and not its code.
+
+    Assert #1 and #2: enabled returns flag_of's result with both parameters
+    locked.
+    Assert #3: so does keyed around an 8-byte result.
+    Assert #4: so does mixed, whose first parameter is 4 bytes of x0 and gets
+    an extension op.
+    Assert #5 (control): put states no result, and stored stays `void`.
+    Assert #6 (control): stepped computes its first argument in x0, which is
+    the function's own code touching the register; it stays `void`, as it is
+    without the locks.
+    Assert #7: the little-endian enabled of fwdwidth_a64.so returns its result
+    too.
+    Assert #8 (control): with `passthrough off` it is `void`.
+    Assert #9: d0 holds scaled's locked `double` and scale's result, and
+    scaled returns it. (The call still prints without the `double` it is
+    handed: forwarding serves the general-purpose registers.)
+
+    No upstream issue. On the unpatched tree #1 to #4, #7 and #9 fail, #8 matches
+    twice and the rest pass. #5 fails if a lock makes a claim out of a `void` callee, #6 if a
+    lock hides a write of the body.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">d65f03c0d503201f</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdlock_a64be.so</com>
+  <com>read symbols</com>
+  <com>map param enabled::0 %x0 int8 base</com>
+  <com>map param enabled::1 %w1 uint4 id</com>
+  <com>load function enabled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map param keyed::0 %x0 int8 base</com>
+  <com>map param keyed::1 %w1 uint4 id</com>
+  <com>load function keyed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map param mixed::0 %w0 uint4 seed</com>
+  <com>map param mixed::1 %w1 uint4 id</com>
+  <com>load function mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map param stored::0 %x0 int8 base</com>
+  <com>map param stored::1 %w1 uint4 id</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map param stepped::0 %x0 int8 base</com>
+  <com>map param stepped::1 %w1 uint4 id</com>
+  <com>load function stepped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map param scaled::0 %d0 float8 v</com>
+  <com>map param scaled::1 %w0 uint4 k</com>
+  <com>load function scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so</com>
+  <com>read symbols</com>
+  <com>map param enabled::0 %x0 int8 lbase</com>
+  <com>map param enabled::1 %w1 uint4 lid</com>
+  <com>load function enabled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>load function enabled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Locked parameter tail result #1: enabled returns a value with both parameters locked" min="1" max="1">^(unsigned int|int|uint4|int4) enabled\(int8 base,uint4 id\)</stringmatch>
+<stringmatch name="Locked parameter tail result #2: and it is the tail call's result" min="1" max="1">^  return flag_of\(base,1,id\); // tail-call</stringmatch>
+<stringmatch name="Locked parameter tail result #3: an 8-byte result is returned too" min="1" max="1">^(unsigned long|long|uint8|int8) keyed\(int8 base,uint4 id\)
+\{
+  return key_of\(base,1,id\); // tail-call</stringmatch>
+<stringmatch name="Locked parameter tail result #4: a parameter narrower than its register does not hide the result" min="1" max="1">^(unsigned int|int|uint4|int4) mixed\(uint4 seed,uint4 id\)
+\{
+  return mix\(seed,1,id\); // tail-call</stringmatch>
+<stringmatch name="Locked parameter tail result #5: a void callee leaves the function void" min="1" max="1">^void stored\(int8 base,uint4 id\)</stringmatch>
+<stringmatch name="Locked parameter tail result #6: a body that writes the register leaves the function void" min="1" max="1">^void stepped\(int8 base,uint4 id\)</stringmatch>
+<stringmatch name="Locked parameter tail result #7: the little-endian function returns its result" min="1" max="1">^(unsigned int|int|uint4|int4) enabled\(int8 lbase,uint4 lid\)
+\{
+  return flag_of\(lbase,1,lid\); // tail-call</stringmatch>
+<stringmatch name="Locked parameter tail result #8: with passthrough off it is void" min="1" max="1">^void enabled\(int8 lbase,uint4 lid\)</stringmatch>
+<stringmatch name="Locked parameter tail result #9: a result in a locked float register is returned" min="1" max="1">^(double|float8) scaled\(float8 v,uint4 k\)
+\{
+  return scale\(</stringmatch>
+</decompilertest>
