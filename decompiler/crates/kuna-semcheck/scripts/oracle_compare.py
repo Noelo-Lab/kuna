@@ -302,8 +302,7 @@ def main():
     except (AttributeError, KeyError, TypeError, ValueError, OSError) as error:
         parser.exit(2, f"oracle comparison: {error}\n")
     print(json.dumps(result, sort_keys=True))
-    if result["classification"] == "COUNTEREXAMPLE":
-        parser.exit(1)
+    parser.exit({"COUNTEREXAMPLE": 1, "INCONCLUSIVE": 3}.get(result["classification"], 0))
 
 
 if __name__ == "__main__":

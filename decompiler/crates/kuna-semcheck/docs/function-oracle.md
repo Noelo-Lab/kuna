@@ -4,7 +4,7 @@ An explicit function case records its original executable bytes, register
 state, launch address and mapped memory. Unicorn executes the case without
 loading SLEIGH or interpreting p-code. The raw p-code and final IR interpreters
 start from the same declared case. The three observations can be examined
-independently of the sampled Tier C verdicts.
+independently of the verdicts `check` gives.
 
 ## Reproduce
 
@@ -12,10 +12,10 @@ Use an installed Clang and LLD with the x86-64 ELF target, built SLEIGH specs,
 and Python 3.11 or later with `unicorn==2.1.2`. Newer Unicorn releases leave `CR4`
 at 0 after the CPU model is chosen, which traps every SSE instruction; the backend sets
 `CR4.OSFXSR` and `CR4.OSXMMEXCPT` itself, so a `trap` is the code's. `make
-test-diffverify-tools` runs these scripts' tests, as CI does with `z3` installed.
+test-semcheck` runs these scripts' tests, as CI does with `z3` installed.
 
 ```sh
-(cd decompiler && cargo build --release -p kuna-semcheck)
+make semcheck
 python3 decompiler/crates/kuna-semcheck/scripts/test_function_oracle.py
 python3 decompiler/crates/kuna-semcheck/scripts/test_function_oracle_integration.py
 ```
@@ -33,8 +33,7 @@ python3 decompiler/crates/kuna-semcheck/scripts/function_oracle.py case.json > u
 
 The JSON envelope holds the reusable `case`, the explicit decompiler options
 and the two Kuna `observations`. The Unicorn runner also accepts the case on
-its own. The fixtures were checked on macOS arm64 with Clang 22.1.8, LLD
-22.1.6 and Unicorn 2.1.2.
+its own. CI builds the fixtures with Clang and LLD 21 and runs Unicorn 2.1.2.
 
 | Fixture | Observations |
 |---|---|
@@ -43,14 +42,9 @@ its own. The fixtures were checked on macOS arm64 with Clang 22.1.8, LLD
 | `pointer_update` | All three write the expected bytes through a pointer passed in RDI into the synthetic heap. |
 | `call_inner` | The internal call returns with the expected result and memory. Kuna's observations disclose the raw callee effect that the IR can replay. |
 | `clobber_rbx` | Unicorn and raw p-code both register an RBX preservation violation. The final IR reports the return value. |
-| `caller_write` | Unicorn and raw p-code write a caller-owned stack slot. The final IR leaves its bytes unchanged. A separate Tier C run reports `AGREES(32)`. |
+| `caller_write` | Unicorn and raw p-code write a caller-owned stack slot. The final IR leaves its bytes unchanged. `check` does not compare the caller's stack and agrees. |
 | `system_boundary` | All three reach the system call and preserve the preceding store. The syscall's effects are outside this case model. |
 | `unmapped_read` | All three stop on an unmapped load. Unicorn reports a memory fault and Kuna reports a trap. |
-
-The Tier C control runs matched the pinned reference's 5,079 corpus verdicts
-and 1,654 real-image verdicts. The corpus file error also matched. At 32
-input runs per function, all 19,047 individual mutation records matched
-after removing timings.
 
 ## Compare observations
 
@@ -84,7 +78,7 @@ checks the image digests, regenerated case and archived Kuna observations.
   the observed memory prefix. For declared external calls it compares the
   target, declared integer inputs and observed memory prefix. Candidate
   causes are diagnostic hypotheses.
-- `INCONCLUSIVE` retains the evidence from available observations.
+- `INCONCLUSIVE` (exit status 3) retains the evidence from available observations.
   A matching trap, a shared ABI violation, an incomplete execution,
   replayed callee effects, or missing return coverage limits the result.
   The comparator also retains disagreements found only within the two
@@ -112,7 +106,7 @@ boundaries and the call's effects remain outside this projection.
   rejects interpreters, dynamic segments, allocated relocations and TLS.
   The runner can also execute a hand-authored map with pre-applied
   relocations. It has no process loader or OS environment.
-- The version 1 case records SysV AMD64 and the Unicorn `qemu64` CPU model.
+- The version 1 case records SysV AMD64 and the Unicorn `haswell` CPU model.
   Entry state includes general-purpose and XMM registers, arithmetic flags,
   segment bases and initial SSE/x87 environment. The exporter supplies
   seeded words, an aligned stack, a synthetic heap and an unmapped return
@@ -147,6 +141,3 @@ boundaries and the call's effects remain outside this projection.
   further validation. Unicorn shares QEMU's execution lineage. A recorded
   run provides evidence only for its particular map, entry state and
   observed effects.
-
-See the [verification roadmap](verification-roadmap.md) for the reference
-measurements, dependency audit and subsequent equivalence checks.

@@ -8,7 +8,7 @@
 //! kuna-semcheck oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
 //! kuna-semcheck abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 //! kuna-semcheck mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
-//! common: [--runs N] [--seed S] [--budget OPS] [--concolic QUERIES] [--json] [--sleighpath DIR]
+//! common: [--mode NAME] [--runs N] [--seed S] [--budget OPS] [--concolic QUERIES] [--json] [--sleighpath DIR]
 //! ```
 //!
 //! `corpus --jobs N` checks N files at a time, each in a worker process of
@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
+use kuna_decomp::modes;
 use kuna_semcheck::{baseline, check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
 use serde_json::{json, Value};
 
@@ -49,10 +50,11 @@ const USAGE: &str = "usage:
   kuna-semcheck rv64-terms <rv64-elf> <function|0xaddr> [--sleighpath DIR]
   kuna-semcheck abi-model <binary> <function>... [--decl \"C DECLARATION\"]... [--option NAME VALUE]... [--sleighpath DIR]
   kuna-semcheck mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
-options: --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
+options: --mode NAME (a preset of `kuna modes`; the catalog defaults)  --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
 struct Args {
     positional: Vec<String>,
+    mode: Option<String>,
     contract: Option<String>,
     decls: Vec<String>,
     options: Vec<(String, String)>,
@@ -87,6 +89,7 @@ struct Args {
 fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args {
         positional: Vec::new(),
+        mode: None,
         contract: None,
         decls: Vec::new(),
         options: Vec::new(),
@@ -126,6 +129,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--decl" => a.decls.push(it.next().ok_or("--decl needs a C declaration")?.clone()),
+            "--mode" => a.mode = Some(it.next().ok_or("--mode needs a name")?.clone()),
             "--contract" => a.contract = Some(it.next().ok_or("--contract needs a file")?.clone()),
             "--option" => {
                 let n = it.next().ok_or("--option needs NAME VALUE")?;
@@ -219,7 +223,30 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             _ => a.positional.push(arg.clone()),
         }
     }
+    if let Some(mode) = a.mode.take() {
+        apply_mode(&mut a, &mode)?;
+    }
     Ok(a)
+}
+
+/// Put the options `kuna decompile --mode MODE` applies to the binary ahead of
+/// the given ones, which win.
+fn apply_mode(a: &mut Args, mode: &str) -> Result<(), String> {
+    let binary = a.positional.first().ok_or("--mode needs a binary")?;
+    if binary.ends_with(".xml") || Path::new(binary).is_dir() {
+        return Err(format!("--mode applies to a binary; {binary} sets its own options"));
+    }
+    let size = std::fs::metadata(binary).map_err(|e| format!("{binary}: {e}"))?.len();
+    let (_, preset) = modes::resolve_overrides_for_size(Some(mode), size).ok_or_else(|| {
+        format!("unknown mode {mode}; one of: {}", modes::mode_names().collect::<Vec<_>>().join(", "))
+    })?;
+    let mut options: Vec<(String, String)> = modes::loaded_program_overrides(&preset)
+        .filter(|(name, _)| !a.options.iter().any(|(given, _)| given == name))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    options.append(&mut a.options);
+    a.options = options;
+    Ok(())
 }
 
 fn spec_roots(sleighpath: Option<&str>) -> Vec<String> {

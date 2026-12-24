@@ -79,7 +79,7 @@ pub(super) fn lower(opcode: OpCode, out: u32, operands: &[Term]) -> Result<Term,
     concolic::op(opcode, out, &inputs).ok_or_else(unsupported)
 }
 
-/// The p-code interpreter's division domain for the supported x86 model.
+/// Where a C division is defined: a nonzero divisor, and no signed overflow.
 pub(super) fn division_guard(opcode: OpCode, operands: &[Term]) -> Option<Term> {
     use OpCode::*;
     if !matches!(
@@ -99,18 +99,40 @@ pub(super) fn division_guard(opcode: OpCode, operands: &[Term]) -> Option<Term> 
         ))
     };
     let nonzero = not(b, 0);
-    if bits != 64 || !matches!(opcode, CPUI_INT_SDIV | CPUI_INT_SREM) {
+    if !matches!(opcode, CPUI_INT_SDIV | CPUI_INT_SREM) {
         return Some(nonzero);
     }
     let safe = Rc::new(Expr::Op(
         "bvor",
-        vec![not(a, 1 << 63), not(b, u64::MAX.into())],
+        vec![not(a, 1 << (bits - 1)), not(b, crate::value::mask(bits / 8))],
         8,
     ));
     Some(Rc::new(Expr::Op("bvand", vec![nonzero, safe], 8)))
 }
 
+/// Where an x86 `div` or `idiv` does not fault: a nonzero divisor, and a
+/// quotient that fits the half of the lifted operation the instruction keeps.
+pub(super) fn x86_division_guard(opcode: OpCode, operands: &[Term], value: &Term) -> Option<Term> {
+    use OpCode::*;
+    let bits = value.width();
+    let divisor = &operands.get(1)?;
+    let nonzero = || Rc::new(Expr::Test("distinct", Rc::clone(divisor), Rc::new(Expr::Const(0, bits))));
+    let half = bits / 2;
+    let low = || Rc::new(Expr::Extract(Rc::clone(value), half - 1, 0));
+    let kept = match opcode {
+        CPUI_INT_REM | CPUI_INT_SREM => return Some(nonzero()),
+        CPUI_INT_DIV | CPUI_INT_SDIV if bits < 16 => return Some(nonzero()),
+        CPUI_INT_DIV => Expr::ZeroExt(low(), bits - half),
+        CPUI_INT_SDIV => Expr::SignExt(low(), bits - half),
+        _ => return None,
+    };
+    let fits = Rc::new(Expr::Test("=", Rc::clone(value), Rc::new(kept)));
+    Some(Rc::new(Expr::Op("bvand", vec![nonzero(), fits], 8)))
+}
+
 pub(super) struct Observations {
+    /// The raw side does not fault: inputs it faults on are not compared.
+    pub precondition: String,
     pub mismatch: String,
     pub coverage_gap: Option<String>,
     pub completion_gap: Option<String>,
@@ -136,6 +158,7 @@ pub(super) fn observed_terms(
     ];
     differences.extend(memory_differences(emitter, &left.memory, &right.memory)?);
     let mismatch = format!("(or {})", differences.join(" "));
+    let precondition = format!("(distinct {la} #x00)");
     let coverage_gap = (left.memory.enabled()
         || right.memory.enabled()
         || left.memory.needs_coverage_check()
@@ -151,6 +174,7 @@ pub(super) fn observed_terms(
         format!("(or (= {raw} #x00) (= {ir} #x00))")
     });
     Ok(Observations {
+        precondition,
         mismatch,
         coverage_gap,
         completion_gap,
@@ -238,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_division_distinguishes_an_overflow_trap_from_a_result() {
+    fn a_signed_overflow_only_the_ir_side_has_is_a_difference() {
         use crate::symbolic::obligation::{Obligation, Verdict};
         use std::process::Command;
         use std::time::{Duration, Instant};
@@ -260,9 +284,9 @@ mod tests {
             completed: Rc::new(Expr::Const(1, 8)),
             boundary: None,
         };
-        let obs = observed_terms(&mut emitter, compare(signed), compare(unsigned), false).unwrap();
+        let obs = observed_terms(&mut emitter, compare(unsigned), compare(signed), false).unwrap();
         let proof = Obligation {
-            domain: format!("(set-logic QF_BV)\n{}", emitter.definitions()),
+            domain: format!("(set-logic QF_BV)\n{}\n(assert {})", emitter.definitions(), obs.precondition),
             mismatch: obs.mismatch,
             coverage_gap: obs.coverage_gap,
             completion_gap: obs.completion_gap,

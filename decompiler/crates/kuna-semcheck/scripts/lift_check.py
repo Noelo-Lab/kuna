@@ -17,6 +17,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -67,11 +68,17 @@ def in_it_block(form):
                         "itett", "itete", "iteet", "iteee") or any(p in ARM_CONDITIONS for p in parts[1:])
 
 
+# Registers an instruction writes that are not compared by name: the program counter
+# (the next address is), SLEIGH's own scratch registers, and an AArch64 Z register,
+# whose low half is the compared Q one.
+BOOKKEEPING = re.compile(r"[ER]?IP|pc|TB|ISAModeSwitch|tmp(NG|ZR|CY|OV)|shift_carry|mult_addr|mult_dat\d+|z\d+")
+
 # Privileged or system instructions whose effect is the kernel's.
 X86_SKIP = {"hlt", "syscall", "int", "int3", "cpuid", "rdtsc", "rdtscp", "xgetbv"}
 
 A64_REGS = {**{f"x{i}": getattr(A64, f"UC_ARM64_REG_X{i}") for i in range(29)},
-            "x29": A64.UC_ARM64_REG_X29, "x30": A64.UC_ARM64_REG_X30, "sp": A64.UC_ARM64_REG_SP}
+            "x29": A64.UC_ARM64_REG_X29, "x30": A64.UC_ARM64_REG_X30, "sp": A64.UC_ARM64_REG_SP,
+            **{f"q{i}": getattr(A64, f"UC_ARM64_REG_Q{i}") for i in range(32)}}
 A64_FLAGS = {"NG": 31, "ZR": 30, "CY": 29, "OV": 28}
 
 ARM_REGS = {**{f"r{i}": getattr(ARM, f"UC_ARM_REG_R{i}") for i in range(13)}, "sp": ARM.UC_ARM_REG_SP, "lr": ARM.UC_ARM_REG_LR,
@@ -96,6 +103,9 @@ def run_unicorn(arch, case):
     code = bytes.fromhex(case["bytes"])
     reads = {int(a, 16): b for a, b in case["reads"].items()}
     uc = unicorn.Uc(arch.uc_arch, arch.uc_mode)
+    if arch.name == "x86-64":
+        uc.ctl_set_cpu_model(X86.UC_CPU_X86_HASWELL)
+        uc.reg_write(X86.UC_X86_REG_CR4, uc.reg_read(X86.UC_X86_REG_CR4) | 0x600)  # SSE on
     mapped = set()
 
     def ensure(at, size=1):
@@ -158,6 +168,9 @@ def compare(arch, case):
         return "skip", "inside an IT block"
     if case.get("error") or case.get("unlisted"):
         return "skip", case.get("error") or "reads " + ",".join(case["unlisted"])
+    uncompared = [r for r in case.get("unlisted_writes", []) if not BOOKKEEPING.fullmatch(r)]
+    if uncompared:
+        return "skip", "writes " + ",".join(uncompared)
     try:
         out, writes, pc, extra = run_unicorn(arch, case)
     except unicorn.UcError as e:
@@ -224,6 +237,7 @@ def main():
           f"spec-gap only {counts['gap']}  skipped {counts['skip']}", file=sys.stderr)
     for why, n in skips.most_common(8):
         print(f"  skipped {n:5}  {why}", file=sys.stderr)
+    sys.exit(1 if counts["differs"] else 0)
 
 
 if __name__ == "__main__":

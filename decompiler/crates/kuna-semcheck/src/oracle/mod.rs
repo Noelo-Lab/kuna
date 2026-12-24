@@ -30,13 +30,12 @@ const FLAGS: [&str; 21] = [
     "CF", "F1", "PF", "F3", "AF", "F5", "ZF", "SF", "TF", "IF", "DF", "OF", "IOPL", "NT", "F15",
     "RF", "VM", "AC", "VIF", "VIP", "ID",
 ];
-pub(crate) const SYMBOLIC_FLAGS: [(&str, u8); 7] = [
+pub(crate) const SYMBOLIC_FLAGS: [(&str, u8); 6] = [
     ("CF", 0),
     ("PF", 2),
     ("AF", 4),
     ("ZF", 6),
     ("SF", 7),
-    ("DF", 10),
     ("OF", 11),
 ];
 
@@ -252,6 +251,7 @@ fn initial_state(
             .or(match name {
                 "F1" => Some(1),
                 "IF" => Some(9),
+                "DF" => Some(10),
                 _ => None,
             });
         let value = bit.map_or(0, |n| (packed_flags >> n) & 1);
@@ -390,7 +390,7 @@ fn observe(
             "sla_sha256": prog.arch().decode_recipe().map(|recipe| bytes_hex(Sha256::digest(recipe.sla.as_ref()).iter().copied())),
         },
         "pcode_budget": budget, "case": {
-            "version": 1, "architecture": "x86-64", "abi": "sysv-amd64", "cpu_model": "qemu64",
+            "version": 1, "architecture": "x86-64", "abi": "sysv-amd64", "cpu_model": "haswell",
             "entry": format!("{entry:#x}"), "return_address": format!("{RETURN:#x}"),
             "registers": registers, "memory": memory,
             "external_entries": external_calls.keys().collect::<Vec<_>>(), "external_calls": external_calls,

@@ -113,7 +113,7 @@ class SailIntegrationTests(unittest.TestCase):
             self.assertEqual(witness["replay"], "confirmed")
 
     def test_shared_sleigh_mutation_breaks_the_independent_obligation(self):
-        compiler = Path(os.environ.get("KUNA_SLACOMP_ORACLE", ROOT / "decompiler/target/release/slacomp"))
+        compiler = Path(os.environ.get("KUNA_SEMCHECK_SLACOMP", ROOT / "decompiler/target/release/slacomp"))
         if not compiler.is_file():
             self.skipTest("build slacomp to run the isolated reference mutation")
         language = Path("Ghidra/Processors/RISCV/data/languages")

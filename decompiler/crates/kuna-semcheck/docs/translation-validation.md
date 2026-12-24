@@ -40,12 +40,14 @@ jq -r '.obligation.difference_smt2' proof.json | z3 -in -smt2
 The first query checks that the input restrictions admit a state. The
 second looks for different modeled arithmetic outcomes or return bits.
 The arithmetic model preserves exact widths and signedness, and includes
-the p-code division-by-zero and 64-bit signed overflow conditions. The
+the conditions under which a division faults on each side. Inputs on which the
+machine code's own division faults are left out of the comparison. The
 first query must return `sat` and the second `unsat` for
 `MODEL_EQUIVALENCE`. Its scope is the selected interval and observation.
 The encoder handles forward branches within a machine instruction and
 selects final-IR SSA join inputs using each predecessor edge. Arithmetic
 flags are modeled as one-bit inputs and included in the replay witness.
+The direction flag is 0, as the ABI requires at entry.
 Memory effects, calls, branches across machine instructions, loops, floating point and
 unmodeled operations yield `INCONCLUSIVE`, as do unsatisfiable input
 restrictions and solver failures. The solver deadline is a wall-clock
@@ -53,8 +55,7 @@ limit shared by the queries. [SMT-LIB fixed-size bit-vectors](https://smt-lib.or
 
 ## Replay a model counterexample
 
-The optional opcode mutation uses the existing DiffVerify entry-block
-mutator. Mutation zero for the `add` fixture turns its IR addition into
+The optional opcode mutation plants a fault in the IR's entry block. Mutation zero for the `add` fixture turns its IR addition into
 subtraction while the raw p-code and ELF stay the same.
 
 ```sh
@@ -77,7 +78,3 @@ extension. Replaying the latter with `RDI=0x80000000` gives
 `0xffffffff80000000` in Unicorn and raw p-code and `0x80000000` in the
 mutated final IR.
 
-The 26-case Python integration suite completed in 6.90 s with an 86 MiB
-reported peak resident set on macOS arm64 using Clang 22.1.8, Unicorn 2.1.2
-and Z3 4.13.0. This run includes fixture compilation, subprocess startup
-and the concrete oracle tests.

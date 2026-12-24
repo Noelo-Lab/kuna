@@ -1,24 +1,23 @@
-# diffverify — calling-convention models against compiled code
+# Calling-convention models against compiled code
 
-Tier C runs kuna's IR and the machine code, but both sides take the calling
+`check` runs kuna's IR and the machine code, but both sides take the calling
 convention from the same `.cspec`: which registers and stack slots hold a call's
 arguments and its return value, which registers a call leaves alone, and how many
-bytes a callee pops. An error there is the same on both sides, so no Tier C run
-can see it. Two have been found that way by accident (`kuna-semcheck/AGENTS.md`):
+bytes a callee pops. An error there is the same on both sides, so no check can
+see it. Two have been found by accident:
 ARM's cspec lists `lr` and `pc` as preserved, and x86-64's names only RAX, RDX and
 XMM0 as killed.
 
-`decompiler/crates/kuna-semcheck/scripts/cspec_check.py` asks a compiler instead. clang does not read a
-cspec, so where its code puts things is independent evidence.
+`scripts/cspec_check.py` asks a compiler instead. clang does not read a cspec, so where its code puts things is independent evidence.
 
 ```sh
-(cd decompiler && cargo build --release -p kuna-semcheck)
+make semcheck
 python3 decompiler/crates/kuna-semcheck/scripts/cspec_check.py                 # every target
 python3 decompiler/crates/kuna-semcheck/scripts/cspec_check.py --arch arm-hf --all --keep /tmp/probes
 ```
 
 It needs clang, ld.lld and llvm-nm with the targets' backends, and Unicorn 2.1.2.
-`make test-diffverify-tools` runs it, through `test_cspec_check.py`, as CI does.
+`make test-semcheck` runs it, through `test_cspec_check.py`, as CI does.
 
 ## 1. What it compares
 
@@ -59,8 +58,8 @@ A finding is one of:
   the spots the code reads), or from the same spots in another order;
 - `control`: a link register or program counter kuna lists as preserved changed.
   A call writes the one and a return the other, so no caller keeps a value there.
-  kuna-semcheck leaves them out of what it puts back (README §2);
-- `known`: a finding listed in `decompiler/crates/kuna-semcheck/scripts/cspec_known.json` with its
+  kuna-semcheck leaves them out of what it puts back;
+- `known`: a finding listed in `scripts/cspec_known.json` with its
   reason, the same kind and the same text: kuna's storage and the spots the code
   reads. The text holds nothing a compiler's register allocation leaves behind,
   so an entry holds across compiler versions. It does not fail the run. A known entry whose finding is now

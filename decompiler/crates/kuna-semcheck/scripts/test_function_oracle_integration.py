@@ -84,6 +84,7 @@ class CrossBackendTests(unittest.TestCase):
 
     def prove(self, name, *options, inputs=("RDI", "RSI"), stop=None, whole=False):
         if not shutil.which("z3"):
+            self.assertNotIn("KUNA_SEMCHECK_REQUIRE_Z3", os.environ, "z3 is not on PATH")
             self.skipTest("install Z3 to run translation validation")
         if stop is None and not whole:
             start, size = self.symbols[name]
@@ -303,7 +304,7 @@ class CrossBackendTests(unittest.TestCase):
     def test_shared_lift_fault_is_detected_with_the_original_executable(self):
         options = ("--input-reg", "RDI", "0x5", "--input-reg", "RSI", "0x1")
         reference, _ = self.capture("store_loop", *options)
-        slacomp = Path(os.environ.get("KUNA_SLACOMP_ORACLE", ROOT / "decompiler/target/release/slacomp"))
+        slacomp = Path(os.environ.get("KUNA_SEMCHECK_SLACOMP", ROOT / "decompiler/target/release/slacomp"))
         if not slacomp.is_file():
             self.skipTest("build slacomp to run the isolated SLEIGH fault injection")
         languages = Path("Ghidra/Processors/x86/data/languages")
@@ -641,13 +642,33 @@ class CrossBackendTests(unittest.TestCase):
         findings = report["observation_report"]["findings"]
         self.assertEqual({finding["observable"] for finding in findings}, {"memory-byte"})
 
+    def test_a_repeated_scan_that_can_stop_early_is_not_certified(self):
+        code, proof = self.prove(
+            "repeat_scan", "--memory", "0x60000100:16", "--range", "RDI", "0x60000100", "0x60000101",
+            "--range", "RDX", "0", "3", "--loop-bound", "8", inputs=("RDI", "RSI", "RDX", "RAX"), whole=True,
+        )
+        self.assertEqual((code, proof["classification"]), (3, "INCONCLUSIVE"), proof.get("reason"))
+        self.assertIn("early exit from the repeated instruction", proof["reason"])
+
+    def test_string_instructions_move_forward_as_the_abi_requires_at_entry(self):
+        code, proof = self.prove(
+            "copy_byte", "--memory", "0x60000100:16", "--range", "RDI", "0x60000100", "0x60000101",
+            "--memory", "0x60000000:16", "--range", "RSI", "0x60000000", "0x60000001", whole=True,
+        )
+        self.assertEqual((code, proof["classification"]), (0, "MODEL_EQUIVALENCE"), proof.get("reason"))
+
+    def test_an_input_the_division_faults_on_is_not_a_counterexample(self):
+        code, proof = self.prove("signed_divide", "--bind", "RSI", "0xffffffffffffffff", whole=True)
+        self.assertEqual((code, proof["classification"]), (0, "MODEL_EQUIVALENCE"), proof.get("reason"))
+        self.assertIn("inputs-the-machine-code-faults-on-dividing-are-not-compared", proof["limitations"])
+
     def test_whole_function_switch_requires_coverage_of_declared_indirect_targets(self):
         text = subprocess.check_output([
             os.environ.get("LLVM_OBJDUMP", "llvm-objdump"), "--disassemble-symbols=dispatch", self.elf,
         ], text=True)
-        indirect = re.search(r"(?m)^\s+([0-9a-f]+):[^\n]*\bjmpq\s+\*(0x[0-9a-f]+)\(", text)
+        indirect = re.search(r"(?m)^\s+([0-9a-f]+):[^\n]*\bjmpq\s+\*((?:0x)?[0-9a-f]+)\(", text)
         self.assertIsNotNone(indirect, text)
-        jump, table = (int(v, 16) for v in indirect.groups())
+        jump, table = int(indirect[1], 16), int(indirect[2], 0)
         count = 6
         size = count * 8
         targets = struct.unpack(f"<{count}Q", elf_load_bytes(self.elf, table, size))

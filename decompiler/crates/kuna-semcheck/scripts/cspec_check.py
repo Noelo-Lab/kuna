@@ -50,7 +50,7 @@ STACK_SIZE = 0x100000
 EXIT = 0x7FE00000
 # The `lr`/`x30`/`pc` a cspec lists as unaffected: a call writes the link
 # register and a return the program counter, so no caller keeps a value there.
-# kuna-semcheck leaves them out of what it puts back (README §2).
+# kuna-semcheck leaves them out of what it puts back.
 CONTROL = {"lr", "pc", "x30", "ra"}
 
 
@@ -771,6 +771,9 @@ def check_probe(arch, m, symbols, model, probe, findings):
             (f"{probe} across a call", everything_but(keep_bytes), "which kuna does not list as unaffected"),
             (f"{probe} across a killing call", {r: b for r, b in killed_bytes.items() if r in clobberable},
              "which kuna lists as killed by a call")):
+        if not any(clobber.values()):
+            findings.append(("unexercised", label, f"no register {claim}"))
+            continue
         if call(clobber) == reference:
             findings.append(("match", label, f"keeps nothing across the call in registers {claim}"))
             continue

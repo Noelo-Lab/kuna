@@ -142,3 +142,5 @@ clean:
 	cd $(ENGINE) && cargo clean
 	find $(SPECS) -name '*.sla' -delete
 	find $(SPECS) -name '*.sla.lock' -delete
+
+-include $(ENGINE)/crates/kuna-semcheck/semcheck.mk

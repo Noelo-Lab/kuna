@@ -260,7 +260,7 @@ impl Function<'_, '_> {
             .inputs
             .iter()
             .map(|reg| oracle::register(self.env, reg))
-            .chain(std::iter::once(Ok(self.stack_pointer.clone())))
+            .chain([Ok(self.stack_pointer.clone()), oracle::register(self.env, "DF")])
             .map(|register| {
                 let register = register?;
                 match cut

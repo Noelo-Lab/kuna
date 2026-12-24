@@ -72,8 +72,8 @@ impl Execution {
     }
 }
 
-fn update_defined(defined: &mut Term, opcode: OpCode, args: &[Term]) {
-    if let Some(guard) = terms::division_guard(opcode, args) {
+fn update_defined(defined: &mut Term, guard: Option<Term>) {
+    if let Some(guard) = guard {
         *defined = Rc::new(Expr::Op("bvand", vec![Rc::clone(defined), guard], 8));
     }
 }
@@ -121,6 +121,10 @@ pub(super) struct Instruction<'a> {
     unique: Option<i32>,
     steps: &'a mut u64,
     limit: u64,
+    x86: bool,
+    /// The caller split the instruction's last branch off `ops`: an op that
+    /// leaves for the next instruction would run into it.
+    pub split_branch: bool,
 }
 
 impl Instruction<'_> {
@@ -142,6 +146,8 @@ impl Instruction<'_> {
             ram: &env.ram,
             register: env.register.get_index(),
             unique: env.unique.as_ref().map(|s| s.get_index()),
+            x86: env.prog.arch().archid.starts_with("x86"),
+            split_branch: false,
         }
     }
 
@@ -168,6 +174,12 @@ impl Instruction<'_> {
                         .ok_or("unsupported backward or out-of-range intra-instruction branch")?
                 } else if space.get_index() == self.code && destination.offset == self.next_address
                 {
+                    if self.split_branch {
+                        return Err(format!(
+                            "an early exit from the repeated instruction at {:#x} is outside the model",
+                            self.address,
+                        ));
+                    }
                     self.ops.len()
                 } else {
                     return Err(format!(
@@ -232,7 +244,12 @@ impl Instruction<'_> {
                     .map(|arg| self.read(arg, &mut state))
                     .collect::<Result<Vec<_>, _>>()?;
                 let value = terms::lower(op.opc, out.size, &args)?;
-                update_defined(&mut state.defined, op.opc, &args);
+                let guard = if self.x86 {
+                    terms::x86_division_guard(op.opc, &args, &value)
+                } else {
+                    terms::division_guard(op.opc, &args)
+                };
+                update_defined(&mut state.defined, guard);
                 value
             };
             let space = out
@@ -573,7 +590,7 @@ impl IrEncoder<'_> {
                         .map(|arg| self.read(arg, &mut state))
                         .collect::<Result<Vec<_>, _>>()?;
                     let value = terms::lower(*opcode, out.size, &args)?;
-                    update_defined(&mut state.defined, *opcode, &args);
+                    update_defined(&mut state.defined, terms::division_guard(*opcode, &args));
                     self.assign(&mut state, out, value)?;
                 }
                 Kind::Load(space) => {

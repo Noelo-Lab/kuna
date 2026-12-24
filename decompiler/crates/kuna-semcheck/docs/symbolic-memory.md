@@ -37,8 +37,9 @@ memory effects along each path using byte address equality. The initial
 bytes and symbolic register constraints are shared. Whole-function mode
 recognizes the one-byte x86 near return with its original stack slot and
 checks restoration of the entry stack pointer. Cycles use bounded
-unrolling or the inductive mode below. Calls, external effects and
-unsupported instructions are reported as incomplete.
+unrolling or the inductive mode below. Calls, external effects, a `rep`
+instruction that can stop early and unsupported instructions are reported as
+incomplete.
 
 Proof artifacts include the input satisfiability, coverage and mismatch
 queries. A satisfiable mismatch in the covered subset takes priority over

@@ -90,7 +90,7 @@ class Case:
         count(spec["version"], VERSION, VERSION, "version")
         if spec["architecture"] != "x86-64" or spec["abi"] != "sysv-amd64":
             raise ValueError("expected version 1, x86-64, sysv-amd64")
-        if spec.get("cpu_model", "qemu64") != "qemu64":
+        if spec.get("cpu_model", "haswell") != "haswell":
             raise ValueError("unsupported x86 CPU model")
         entry = unsigned(spec["entry"], 47, "entry")
         sentinel = unsigned(spec["return_address"], 47, "return_address")
@@ -173,7 +173,7 @@ class UnicornBackend:
 
     def run(self, case):
         machine = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_64)
-        machine.ctl_set_cpu_model(x86.UC_CPU_X86_QEMU64)
+        machine.ctl_set_cpu_model(x86.UC_CPU_X86_HASWELL)
         machine.reg_write(x86.UC_X86_REG_CR4, machine.reg_read(x86.UC_X86_REG_CR4) | CR4_SSE)
         for region in case.regions:
             mask = sum(PERMISSIONS[p] for p in region.permissions)
@@ -273,7 +273,7 @@ class UnicornBackend:
             "version": VERSION,
             "backend": "unicorn",
             "backend_version": uc.__version__,
-            "cpu_model": "qemu64",
+            "cpu_model": "haswell",
             "status": status,
             "reason": reason,
             "event": event,

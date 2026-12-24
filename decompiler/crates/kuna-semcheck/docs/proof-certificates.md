@@ -1,6 +1,6 @@
-# Checking DiffVerify proof certificates
+# Checking proof certificates
 
-DiffVerify archives each verification condition as SMT-LIB with its digest.
+`prove` archives each verification condition as SMT-LIB with its digest.
 The optional certificate tool asks cvc5 for a Cooperating Proof Calculus
 (CPC) proof of each required UNSAT query and checks the proof with Ethos.
 Ethos validates the proof against the original SMT-LIB assertions and must

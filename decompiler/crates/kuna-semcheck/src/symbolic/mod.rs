@@ -197,6 +197,7 @@ fn verify_block(
         },
         "limitations": [
             "raw-and-final-ir-share-sleigh-and-pcode-semantics",
+            "inputs-the-machine-code-faults-on-dividing-are-not-compared",
             if whole { "one-byte-near-returns-reference-a-fixed-unmodified-sentinel-slot" }
             else { "return-instruction-and-effects-outside-the-scope-are-not-proven" },
         ],
@@ -228,7 +229,9 @@ fn verify_block(
     );
     result["provenance"]["solver_version"] = json!(version.ok().map(|text| text.trim().to_owned()));
     let mut solver = Command::new(opts.solver);
+    // Limits of its own, for when this process is killed and cannot stop it.
     solver.args(["-in", "-smt2"]);
+    solver.args([format!("-T:{}", opts.timeout.as_secs() + 1), "-memory:4096".to_owned()]);
     let (obligation, memory_inputs) = match proof {
         Proof::Observations {
             obligation,
@@ -380,6 +383,9 @@ fn encode(
         )?;
         names.push(name);
     }
+    // The System V ABI: every function is entered with the direction flag clear.
+    let df = oracle::register(&env, "DF")?;
+    inputs.write(df.off, df.size, &Rc::new(Expr::Const(0, df.size * 8)))?;
     for (reg, value) in opts.bindings {
         let start = *offsets
             .get(reg.as_str())
@@ -494,6 +500,7 @@ fn encode(
     let mut emitter = Emitter::default();
     let observations = terms::observed_terms(&mut emitter, raw, ir, opts.loop_bound.is_some())?;
     declarations.push_str(emitter.definitions());
+    let _ = writeln!(declarations, "\n(assert {})", observations.precondition);
     Ok(Encoding {
         proof: Proof::Observations {
             obligation: Obligation {

@@ -1,77 +1,64 @@
-# diffverify — Tier L results (the lift against Unicorn)
+# The lift against Unicorn
 
-Before naming a cause for any difference here, follow `triage.md`: a difference against
-Unicorn can be the spec's, Unicorn's, kuna-semcheck's evaluator's, the driver's or the
-architecture's own.
-
-Tier L checks the machine side of Tier C: one instruction's SLEIGH p-code, run with the
-op semantics the check uses (`machine::lift`, `value::eval`), against Unicorn (QEMU's
-TCG as a library) from the same state (proposal, Tier L).
+Both sides of `check` use kuna's SLEIGH specs and p-code semantics, so an error there is
+invisible to it. `scripts/lift_check.py` tests them on their own: it runs one instruction's
+p-code and the same instruction under Unicorn (QEMU's TCG as a library) from the same
+state, and compares the results.
 
 ```sh
-python3 decompiler/crates/kuna-semcheck/scripts/tier_l.py x86-64|aarch64|thumb BINARY [--limit N] [--states N]
+make semcheck
+python3 decompiler/crates/kuna-semcheck/scripts/lift_check.py x86-64|aarch64|thumb BINARY [--limit N] [--states N]
 ```
 
-- **kuna side:** `kuna-semcheck step BINARY --regs R,R.. --flags F,F..` sweeps each
-  function and picks a few instructions of each form: the mnemonic, with every number in
-  the operands replaced. It runs each instruction from random values of the named
-  registers and prints one JSON line with the registers before and after, the memory
-  bytes it read and wrote, and the next address. `--canonical` keeps 8-byte registers
-  below 2^47, so a pointer among them is one the 48-bit address space can hold.
-- **Unicorn side:** the driver maps the instruction bytes and the bytes kuna read, sets
-  the same registers and flags, runs one instruction, and compares:
-  - the registers;
-  - the flags the architecture defines after that instruction (the Intel SDM's undefined
-    flags are left out by mnemonic);
-  - the bytes written;
-  - the next address;
-  - any byte Unicorn reads that kuna did not.
+It needs `unicorn==2.1.2` and exits 1 when an instruction form differs. Follow
+[triage.md](triage.md) before naming a cause: the spec, Unicorn, kuna-semcheck's evaluator,
+this driver and the architecture's own undefined results have each been the answer.
 
-Left out and counted:
-- instructions that read a register outside the named set (x87, MMX, NEON);
-- user ops the step does not run (`syscall`, `cpuid`, coprocessor access);
-- Thumb instructions inside an IT block, whose condition comes from ITSTATE, which one
+- **kuna side:** `kuna-semcheck step` sweeps each function and picks a few instructions of
+  each form: the mnemonic, with every number in the operands replaced. It runs each from
+  random values of the named registers and prints the registers before and after, the memory
+  bytes read and written, and the next address. `--canonical` keeps 8-byte registers below
+  2^47, so that a pointer among them is one the address space can hold.
+- **Unicorn side:** the driver sets the same registers, flags and memory, runs the
+  instruction, and compares the registers, the flags the architecture defines after it, the
+  bytes written, the next address, and any byte Unicorn reads that kuna did not.
+
+Skipped, and counted:
+
+- an instruction that reads or writes a register outside the compared set (x87, MMX, the
+  upper half of a YMM register, `FPSCR`, ARM's `D16` and up). SLEIGH's own scratch registers
+  do not count;
+- user operations `step` does not run (`syscall`, `cpuid`, coprocessor access);
+- a Thumb instruction inside an IT block, whose condition comes from state that one
   instruction run alone does not carry.
 
-## 1. Results
+## Results
 
-Four states per instruction, two instructions per form, from the decbench binaries
-(x86-64 and Cortex-M Thumb) and the C++ sample set's AArch64 builds.
-
-| binaries | forms | same | `AF` only | differ | left out |
+| binary | forms | same | `AF` only | differ | skipped |
 |---|---:|---:|---:|---:|---:|
-| x86-64: `ls`, `bash`, `certtool` (`O2`), `ssh-add` (`O0`) | 6,686 | 5,263 | 1,391 | 0 | 32 |
-| Thumb: `RTOSDemo`, `cf2.elf` (`O2`), `ch.elf` (`O0`) | 1,330 | 933 | — | 16 | 381 |
-| AArch64: `ninja`, `libsnappy` (`O2`), `libdouble-conversion` (`O0`) | 789 | 697 | — | 8 | 84 |
+| x86-64 `factor` | 1,153 | 858 | 293 | 0 | 2 |
+| x86-64 `bash` (first 2,000 instructions picked) | 1,259 | 988 | 269 | 0 | 2 |
+| Thumb `betaflight` STM32F405 (first 2,000) | 847 | 585 | — | 7 | 255 |
 
-x86's `AF`: Ghidra's x86 spec does not compute the auxiliary carry in `addflags`,
-`subflags` and most other arithmetic; it leaves it as it was. No decompiled C reads it,
-so these are counted apart, not as differences.
+Ghidra's x86 spec does not compute the auxiliary carry `AF` for most arithmetic. No
+decompiled C reads it, so those forms are counted on their own.
 
-## 2. What differs
+## Known differences
 
-| instructions | forms | kuna | Unicorn (the architecture) | where |
-|---|---:|---|---|---|
-| AArch64 `ldrsh`/`ldrsb` into a `W` register | 8 | sign-extends into all 64 bits of `X` | sign-extends to 32 bits, zeroes the top 32 | `AARCH64base.sinc`: the 32-bit forms write `Rt_GPR64 = sext(...)` |
-| Thumb `stmia Rn!` with `Rn` in the list | 7 | no writeback | `Rn += 4 × count`, always | `ARMTHUMBinstructions.sinc`: `Rn_exclaim_WB`, the LDM rule, is used for STM too |
-| Thumb-2 `ands`, `bics`, `mvns` with an expanded immediate or a shifted register | 4 | `C` unchanged | `C` = the shifter's carry-out | `thSBIT_ZN` sets `Z` and `N` only; `ThumbExpandImm12` computes `shift_carry` and nothing reads it |
-| VFP `vcvt.s32/u32.f32` out of range | 2 | x86's integer indefinite | saturates | p-code's `TRUNC` leaves it undefined |
-| VFP `vfma`, `vfnma` | 2 | one ulp off | fused | the spec multiplies and adds with a rounding between |
-| VFP `vsqrt` of a negative | 1 | `0xffc00000` | `0x7fc00000`, ARM's default NaN | the default NaN differs by architecture |
+| instructions | kuna | the architecture | where |
+|---|---|---|---|
+| AArch64 `ldrsh`/`ldrsb` into a `W` register | sign-extends into all 64 bits of `X` | sign-extends to 32 bits, zeroes the top 32 | `AARCH64base.sinc`: the 32-bit forms write `Rt_GPR64 = sext(...)` |
+| Thumb `stmia Rn!` with `Rn` in the list | no writeback | `Rn += 4 × count`, always | `ARMTHUMBinstructions.sinc`: `Rn_exclaim_WB`, the LDM rule, is used for STM too |
+| Thumb-2 `ands`, `bics`, `mvns` with an expanded immediate or a shifted register | `C` unchanged | `C` is the shifter's carry-out | `thSBIT_ZN` sets `Z` and `N` only |
+| VFP `vcvt.s32/u32.f32` out of range | x86's integer indefinite, or 0 | saturates | p-code's `TRUNC` leaves it undefined |
+| VFP `vfma`, `vfms`, `vfnma` | one unit in the last place off | fused | the spec multiplies and adds with a rounding between |
+| VFP `vsqrt` of a negative | `0xffc00000` | `0x7fc00000`, ARM's default NaN | the default NaN differs by architecture |
 
-The first three are errors in the vendored SLEIGH specs. Every decompile of those
-instructions has them, not only this check:
-- After `ldrsh w0, [x1]`, kuna's IR holds a 64-bit sign extension where the machine holds
-  a zero-extended 32-bit value, so a later use of `x0` (an address or a 64-bit compare)
-  is wrong.
-- After a Thumb `stmia`, kuna's base register is too low by the bytes stored.
-- After a flag-setting Thumb-2 logical op, a `bcs`/`bcc` reads a stale carry.
+The first three are errors in the vendored SLEIGH specs, and every decompile of those
+instructions has them. After `ldrsh w0, [x1]`, kuna's IR holds a 64-bit sign extension where
+the machine holds a zero-extended 32-bit value, so a later 64-bit use of `x0` is wrong. The
+VFP rows are operations p-code cannot say exactly. `check` runs the same semantics on both
+sides, so none of these becomes a `DIFFERS` there.
 
-The VFP rows are p-code under-specifying the operation. Tier C runs the same semantics on
-both sides, so they do not turn into `DIFFERS` there.
-
-One difference found on the way is fixed in the check:
-- **A NaN operand to `+ − × ÷`** now comes back quieted, as SSE and ARM (with default-NaN
-  mode off) return it, instead of the host's default NaN.
-
-`hlt`, whose spec branches to itself, is left out as a system instruction.
+A data word that a function sweep decodes as code can also differ: `betaflight`'s list has
+two such forms, which write `pc` with a register the architecture forbids there.

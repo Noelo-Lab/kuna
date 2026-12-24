@@ -1,4 +1,4 @@
-# diffverify — mutation testing of the check
+# Mutation testing of the check
 
 Tests that pass say the check does what its tests ask. They do not say how much of what
 can go wrong in a decompile it would see. `kuna-semcheck mutate` measures that: it plants
@@ -30,7 +30,7 @@ one operator after another, so each kind is tried where the function has one.
 | `drop-store` | a store does nothing |
 | `call-target` | a direct call goes to another function: the call site's target, which is what the printed C names a direct callee by |
 | `drop-arg` | a call loses its last argument. A recovered prototype loses the parameter too, as when kuna recovers one too few; a declared one (DWARF, libc types, a datatest's `parse line`) keeps it, as in #1922 |
-| `noreturn` | a call that returns is said not to. This is kuna's claim about the call, which both sides read, so it is the one mutant the machine side sees too: it has to find the claim false itself (README §2) |
+| `noreturn` | a call that returns is said not to. This is kuna's claim about the call, which both sides read, so it is the one mutant the machine side sees too: it has to find the claim false itself |
 
 A mutant whose op no run reaches cannot be seen by any check, so recall counts only the
 mutants a run reached. A mutant that ends `UNKNOWN` (a budget overrun, a trap) is counted
@@ -55,12 +55,9 @@ The first runs showed three places where a real fault would have passed. All are
   prototype, so the check above caught every one by construction. A recovered prototype
   now shrinks with the call.
 
-None of these changes the verdict of any function of the corpus, `ls` (`O2`, `O0`), `find`
-or the decbench sample set.
-
 ## 3. Recall
 
-With the machine side's call facts kept apart from kuna's:
+Measured when the tool was written, on the test corpus and two real binaries:
 
 | | corpus | `ls` (`O2`) | `find` (`O2`) |
 |---|---:|---:|---:|
@@ -104,5 +101,4 @@ What is left, by kind:
 
 Mutants change the final IR, and the check runs that IR. A fault in the C printer (a cast,
 an operator's precedence, a type's spelling) is not in the IR, so `AGREES` cannot rule it
-out and this recall does not cover it. That is Tier P's axis ([proposal](https://github.com/Noelo-Lab/kuna/blob/eb91b37fb200ed666ce0cc71c45a6368ba4173bb/docs/features/diffverify/proposal.md)), and it is
-measured separately when that tier exists.
+out and this recall does not cover it.

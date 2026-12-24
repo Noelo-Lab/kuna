@@ -70,18 +70,24 @@ struct Machine<'a> {
     reads: BTreeMap<u64, u8>,
     writes: BTreeMap<u64, u8>,
     unlisted: BTreeSet<String>,
+    unlisted_writes: BTreeSet<String>,
     seed: u64,
 }
 
 impl Machine<'_> {
+    fn register_name(&self, space: &Rc<AddrSpace>, off: u64) -> String {
+        let name = self.env.prog.arch().translate().as_sleigh().map(|s| s.base().get_register_name(space, off, 1));
+        name.map(|n| String::from_utf8_lossy(&n).into_owned()).unwrap_or_else(|| format!("{off:#x}"))
+    }
+
     fn byte(&mut self, space: &Rc<AddrSpace>, off: u64) -> u8 {
         let idx = space.get_index();
         if idx == self.register {
             if let Some(&b) = self.regs.get(&off) {
                 return b;
             }
-            let name = self.env.prog.arch().translate().as_sleigh().map(|s| s.base().get_register_name(space, off, 1));
-            self.unlisted.insert(name.map(|n| String::from_utf8_lossy(&n).into_owned()).unwrap_or_else(|| format!("{off:#x}")));
+            let name = self.register_name(space, off);
+            self.unlisted.insert(name);
             return 0;
         }
         if space.get_type() == spacetype::IPTR_INTERNAL {
@@ -100,7 +106,10 @@ impl Machine<'_> {
     fn put(&mut self, space: &Rc<AddrSpace>, off: u64, b: u8) {
         let idx = space.get_index();
         if idx == self.register {
-            self.regs.insert(off, b);
+            if self.regs.insert(off, b).is_none() {
+                let name = self.register_name(space, off);
+                self.unlisted_writes.insert(name);
+            }
         } else if space.get_type() == spacetype::IPTR_INTERNAL {
             self.unique.insert(off, b);
         } else {
@@ -289,6 +298,7 @@ fn one(env: &Env, register: i32, regs: &[Reg], addr: u64, bytes: &[u8], mnemonic
         reads: BTreeMap::new(),
         writes: BTreeMap::new(),
         unlisted: BTreeSet::new(),
+        unlisted_writes: BTreeSet::new(),
         seed,
     };
     let mut input = serde_json::Map::new();
@@ -328,5 +338,6 @@ fn one(env: &Env, register: i32, regs: &[Reg], addr: u64, bytes: &[u8], mnemonic
         "next": next.as_ref().map(|n| hex(u128::from(*n))).ok(),
         "error": next.err(),
         "unlisted": m.unlisted.into_iter().collect::<Vec<_>>(),
+        "unlisted_writes": m.unlisted_writes.into_iter().collect::<Vec<_>>(),
     })
 }

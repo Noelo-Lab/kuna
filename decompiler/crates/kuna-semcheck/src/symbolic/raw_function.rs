@@ -122,6 +122,7 @@ impl RawFunction<'_, '_> {
             let body = &decoded.ops[..decoded.ops.len() - usize::from(branch.is_some())];
             let mut instruction =
                 Instruction::with_ops(self.env, pc, next, body, steps, self.step_limit);
+            instruction.split_branch = branch.is_some();
             state = instruction.run(state, 0, RAW_BRANCH_DEPTH)?;
 
             if let Some(op) = branch {
