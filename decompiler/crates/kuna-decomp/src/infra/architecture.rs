@@ -1087,6 +1087,10 @@ pub struct Architecture {
     /// of its indices, `2` = also over contiguous write-only slots. See
     /// [`crate::p6_variables::kuna_arrayextent`] (option `arrayextent`).
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: an indexed stack base that starts a pointer
+    /// walk a counter ends gets room for every element the walk may touch
+    /// (`p6_variables/kuna_countedwalk.rs`).
+    pub counted_walk: bool,
     /// (kuna) End an escaped stack buffer at the byte count its calls state:
     /// `0` = upstream's gap, `1` = library call lengths, `2` = also constant
     /// call arguments. See [`crate::p6_variables::kuna_arraysize`] (option
@@ -2994,6 +2998,7 @@ impl Architecture {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0, // (kuna) option arrayextent; reset_defaults sets the shipped default
+            counted_walk: false, // (kuna) option countedwalk; reset_defaults sets the shipped default
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
@@ -3405,6 +3410,7 @@ impl Architecture {
         self.index_alias_guard = crate::p3_dataflow::kuna_indexaliasguard::LEVEL_GLOBAL; // (kuna) DIV-147 restored upstream Heritage::guardLoads (heritage.cc:1570), which kuna shipped behind a hard-coded highPtrPossible == false; default `global` adds guardStores' INDIRECT on a global at each STORE into its space and a LOAD guard COPY of a global at each LOAD that may read it (0/675 datatest); `load` drops both, `off` drops all, `full` adds upstream guardStores
         self.call_array_extent = false;
         self.stack_struct = false;
+        self.counted_walk = false; // (kuna) countedwalk default-off: a count clamped to more than the array holds can take in the locals after it
         self.array_extent = crate::p6_variables::kuna_arrayextent::LEVEL_ON; // (kuna) GH-867 default-on: an indexed stack array covers the slots its known-bits bound reaches and, unbounded, the contiguous write-only slots after it (0/675 datatest)
         self.array_size = crate::p6_variables::kuna_arraysize::LEVEL_ON; // (kuna) option arraysize default-on: an escaped stack buffer ends at the byte count a library call states for it when that count lies within the alignment padding below the gap (0/675 datatest)
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
@@ -4363,6 +4369,7 @@ impl Architecture {
         ctx.call_array_extent = self.call_array_extent;
         ctx.stack_struct = self.stack_struct;
         ctx.array_extent = self.array_extent; // arrayextent
+        ctx.counted_walk = self.counted_walk; // countedwalk
         ctx.array_size = self.array_size; // arraysize
         ctx.stack_alias_deadstore = self.stack_alias_deadstore; // stackalias
         ctx.stack_views = self.stack_views;

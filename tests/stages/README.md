@@ -2131,6 +2131,24 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
 
+`kuna-countedwalk.xml` checks option `countedwalk` (default `off`) on ChaCha20
+built for AArch64 Android, whose 64-byte keystream block at `sp + 0x40` an
+8-byte loop and a byte loop walk with post-indexed loads, each ended by a
+counter stepped to zero; the walks end at `sp + 0x40 + n` and below, with `n =
+max(min(len, 64), 1)`. Off, the block is upstream's four 8-byte elements, `int4
+[8]`, and its other half eight `int4` scalars (#1, #2). On, and with
+`arrayextent off` too, it is one `int4 [16]` (#3) whose second half the stores write
+as elements (#4, #5). A walk that starts below its block, with no bound on its
+count (glibc's `_dl_runtime_profile_avx` in `mcount_x86_64`), leaves the block
+at upstream's four elements (#6). Two walks over an `int [8]` with three more
+`int` locals after it, whose counts only a byte's width and a mask of 7 limit,
+leave the array at eight (#7).
+
+`kuna-countedwalk-near.xml` turns the option on for five ARM walks over an `int
+[8]` that must keep eight elements: a read behind the exit test (#1), a read under
+a condition (#2), a loop with a second way out (#3), and a count that only a byte's
+width bounds or that is clamped past everything the function stores (#4).
+
 `kuna-signedchar.xml` checks option `signedchar` (default `on`) on the same functions
 built for AArch64 Android, whose plain `char` is unsigned, and for Apple arm64, whose
 plain `char` is signed. Off, the Android build reads each byte the binary sign-extends,
