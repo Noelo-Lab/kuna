@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    An array the layout already sizes exactly keeps its size.
+
+    Stage: P6 stack-frame-layout (store reach).  P0 assertion: none, a
+    correctness fix of the pass kuna-storereach-constabsorb.xml covers.
+
+    gcc 12 -O2 zeroes elements 1 to 4 of int a[6] = {1} with one stp, then
+    stores a[0] and a[5].  The constant hint of the stp's second half, which
+    starts inside the first four elements, joins a[5] to the array.
+    kuna_storereach.rs (extend_over_zeros) ran the array on to the end of that
+    store and dropped the hint, which left int [5] and a scalar for a[5].  It
+    now acts only where the layout would end the array inside the zeroed run.
+
+    Source (gcc 12 -O2 -fno-stack-protector -ffreestanding):
+      int first(const unsigned char *s, int n)
+      {
+          int a[6] = {1};
+          for (int i = 0; i < n; i++) {
+              if (a[s[i]])
+                  seen(i);
+              a[s[i]] = i;
+          }
+          use(a);
+          return 0;
+      }
+-->
+<bytechunk space="ram" offset="0x400000" readonly="true">21008052010000b9c0035fd61f2003d5c0035fd6fd7bbaa922008052fd030091f55b02a9f60300aae0130091f35301a9f42301911ffc04a9e24b00b9ff5f00b93f000071ad020054130080d2f71b00f9377c40930500001473060091957a21b8ff0213eb80010054c16a7338f503132a827a61b822ffff34e00313aae5ffff97c16a733873060091957a21b8ff0213ebc1feff54f71b40f9e00314aad9ffff97f35341a900008052f55b42a9fd7bc6a8c0035fd6</bytechunk>
+<symbol space="ram" offset="0x400000" name="use"/>
+<symbol space="ram" offset="0x400010" name="seen"/>
+<symbol space="ram" offset="0x400014" name="first"/>
+</binaryimage>
+<script>
+<com>parse line extern int first(unsigned char *s,int n);</com>
+<com>parse line extern void use(int *p);</com>
+<com>parse line extern void seen(long i);</com>
+<com>load function first</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="STORE REACH CONSTANTS A64 #1: the array keeps its sixth element" min="1" max="1">int4 v[0-9]+ \[6\]; // stack - 0x18</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS A64 #2: the last element is not a scalar" min="0" max="0">// stack - 0x4$</stringmatch>
+</decompilertest>

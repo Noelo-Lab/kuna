@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A run over the zero stores after an array never costs the store guard.
+
+    Stage: P6 stack-frame-layout (store reach).  P0 assertion: none, a
+    correctness fix of the pass kuna-storereach-constabsorb.xml covers.
+
+    kuna_storereach.rs (extend_over_zeros) runs a zeroed array on over the zero
+    stores after it.  In this frame a layout with such a run spoiled the guard
+    (withdraw_spoiled_guard), and the analysis without the guard forwarded the
+    initial values past the stores to c and a: the return printed as
+    "return &v4[1]", without c[3] and a[0].  The drive now analyzes such a
+    function again without runs before it gives up the guard.
+
+    Source (gcc 11 -O0 -fno-stack-protector):
+      char *kept(char *s, int n)
+      {
+          char t[16] = {0};
+          short c[8] = {0};
+          char *last = 0;
+          int a[9] = {1};
+          for (int i = 0; i < n; i++) {
+              c[s[i] & 7]++;
+              if (s[i] == 2)
+                  last = s + i;
+              a[s[i] - '0'] += 1;
+              t[8] = 1;
+          }
+          return last + c[3] + t[15] + a[0];
+      }
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">f30f1efa554889e548897d9889759448c745e00000000048c745e80000000048c745d00000000048c745d80000000048c745f80000000048c745a00000000048c745a80000000048c745b00000000048c745b800000000c745c000000000c745a001000000c745f400000000e9910000008b45f44863d0488b45984801d00fb6000fbec083e0074863d00fb75455d083c201489866895445d08b45f44863d0488b45984801d00fb6003c0275118b45f44863d0488b45984801d0488945f88b45f44863d0488b45984801d00fb6000fbec083e83048988b4485a08b55f44863ca488b55984801ca0fb6120fbed28d4ad08d50014863c1895485a0c645e8018345f4018b45f43b45940f8c63ffffff0fb745d6480fbfd00fb645ef480fbec04801c28b45a048984801c2488b45f84801d05dc3</bytechunk>
+<symbol space="ram" offset="0x401000" name="kept"/>
+</binaryimage>
+<script>
+<com>parse line extern char *kept(char *s,int n);</com>
+<com>load function kept</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="STORE REACH ZERO RUN #1: the return reads c[3] and a[0] after the indexed stores" min="1" max="1">return .*v[0-9]+\[3\].*v[0-9]+\[0\]</stringmatch>
+<stringmatch name="STORE REACH ZERO RUN #2: the bounded index keeps its array at eight shorts" min="1" max="1">int2 v[0-9]+ \[8\]; // stack - 0x38</stringmatch>
+</decompilertest>

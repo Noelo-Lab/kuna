@@ -3092,15 +3092,27 @@ elements, and the same hints inside them are dropped when its guard keeps a
 slot there and the C prints it through the local at its base (`b[1] = i;
 b[j] = 3; return (short)b[1];` with `int b[8]` would otherwise split the array
 at `b[1]` and leave a scalar at its base). When a
-dropped hint is one a constant COPY wrote, the array runs on over the zero
+dropped hint is one a constant COPY wrote, the array can run on over the zero
 stores that follow it (`extend_over_zeros`): gcc -O0 zeroes `int seen[10] = {0}`
 with five qword stores, of which an index with no bound reaches only two, and
 dropping those two left `int v3 [4]` and three `unsigned long` scalars. The run
-takes a slot only when its zero store comes right after the store of the slot
-below, ends after one narrower store (`int a[7]`), and ends at a slot anything
-else reads or writes, except one element of a wide slot, so a scalar zeroed
-beside the array (`int a[7] = {0}; int i = 0;`) stays a variable of its own
-(`tests/stages/kuna-storereach-constabsorb.xml`).
+acts only where the layout would end the array inside it (`joined_end`), so an
+array the other hints already carry further keeps its size. It takes a slot only
+when its zero store comes right after the store of the slot below, and ends
+after one narrower store (`int a[7]`). A scalar, struct or second array zeroed
+beside the array gives the same stores, so a slot also needs to have no other
+write and no use by name in any layout pass (`Funcdata::note_touched`: constant
+propagation later removes the read of a scalar that is always zero). The run
+also needs no index bound that ends before it (`a[p[i] & 7]`) and no other
+address the code takes between the array's base and the run, whose zeros may be
+that object's. Otherwise the layout stays as it was. The run comes after the guard-only slots are taken
+into the array below them (`drop_guard_only_hints`), which reads the constant
+hints it drops as the end of that array: dropped earlier, a scalar past them
+(`int a[8] = {0}; int on = get();`) printed as `v1[10] = get()`
+(`tests/stages/kuna-storereach-constabsorb.xml`,
+`kuna-storereach-constabsorb-a64.xml`). A layout with a run that spoils the
+guard is made again without runs before the guard is narrowed or given up
+(`tests/stages/kuna-storereach-zerorun.xml`).
 
 The second is where an open range ends, which matters when the index is not
 bounded (`u.b[i]`, or a walk that starts at `&u.b[i]`). `RangeHint::attempt_join`
@@ -3258,7 +3270,9 @@ function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
 with the guard off for it, not by a restart in place (when the guard kept a
 slot only an unbounded store's whole window reaches, the first such copy keeps
 the guard with that window cut to four elements, chapter 03, and only a second
-spoil turns it off), so nothing the guarded
+spoil turns it off; a function whose layout ran an array on over the zero stores
+after it is tried again without such runs, `Funcdata::withdraw_zero_runs`,
+before each of those steps), so nothing the guarded
 analysis recovered (its pending comments, its Override entries) seeds the
 second. The second analysis therefore prints
 the unguarded analysis. Another example is a buffer written only by a walk through a

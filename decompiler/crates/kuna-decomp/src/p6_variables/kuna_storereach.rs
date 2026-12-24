@@ -53,7 +53,7 @@
 //! freshly built copy of the function without the guard
 //! (`withdraw_spoiled_guard`), which prints the unguarded analysis.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -134,8 +134,12 @@ pub(crate) fn prepare_hints(
     let Some(sb) = fd.find_spacebase_input(space) else {
         return checks;
     };
-    widen_open_hints(fd, state, space, sb);
+    note_touched_slots(fd, space);
+    let cut = widen_open_hints(fd, state, space, sb);
     drop_guard_only_hints(fd, state, space);
+    // Last, because `drop_guard_only_hints` reads the constant hints this drops
+    // as the end of the array below a slot.
+    extend_over_zeros(fd, state.hints_mut(), space, &cut);
     let byte_store = has_byte_store(fd);
     if !byte_store && fd.indexed_guard_stores().is_empty() {
         return checks;
@@ -264,6 +268,16 @@ fn locked_byte_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<OpId, (i
         .collect()
 }
 
+/// An array at `lo` of `width`-byte elements that lost the hints of constant
+/// stores, the last ending at `written`. Its guarded stores' index bounds end
+/// at `reach`, `intb::MAX` when one has no bound.
+struct Cut {
+    lo: intb,
+    width: int4,
+    written: intb,
+    reach: intb,
+}
+
 /// Raise the open hint at a guarded wider-than-byte store's base to every
 /// element its bounded window (`store_window`) reaches, when a guard INDIRECT
 /// of the store keeps a slot past the elements the hint has: the layout gives
@@ -271,12 +285,18 @@ fn locked_byte_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<OpId, (i
 /// guarded slot past them would be a separate local the store never writes.
 /// The unlocked integer hints of another width inside the widened array go,
 /// so a narrower read of an element (`(int)b[6]`) is a piece of the array, not
-/// a local of its own; hints of the element's width join the array. When a
-/// dropped hint is a constant store, the array runs on over the zero
-/// stores after it (`extend_over_zeros`).
-fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, sb: VarnodeId) {
+/// a local of its own; hints of the element's width join the array. Returns
+/// each array that lost a constant store's hint (`Cut`): upstream would have
+/// joined the constant slots after it through them (`extend_over_zeros`).
+fn widen_open_hints(
+    fd: &Funcdata,
+    state: &mut MapState,
+    space: &Rc<AddrSpace>,
+    sb: VarnodeId,
+) -> Vec<Cut> {
     let bits = space.get_addr_size() as int4 * 8 - 1;
-    let zeros = OnceCell::new();
+    let mut cut: Vec<Cut> = Vec::new();
+    let mut reaches: BTreeMap<intb, intb> = BTreeMap::new();
     for store in fd.indexed_guard_stores() {
         let Some(op) = fd
             .obank()
@@ -292,7 +312,7 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
         let Some(kept_end) = kept_slots(fd, store, bl, space).into_iter().map(|(_, hi)| hi).max() else {
             continue;
         };
-        let (lo, end) = match store_window(fd, store, space) {
+        let (lo, end, reach) = match store_window(fd, store, space) {
             Some((lo, last)) => {
                 let (lo, last) = (sign_extend(lo as intb, bits), sign_extend(last as intb, bits));
                 let elems = ((last - lo + 1) / width as intb) as int4;
@@ -307,7 +327,8 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
                         h.highind = elems - 1;
                     }
                 }
-                (lo, lo + elems as intb * width as intb)
+                let end = lo + elems as intb * width as intb;
+                (lo, end, end)
             }
             None => {
                 let Some(lo) = plain_index_base(fd, ptr, sb, space) else {
@@ -320,9 +341,10 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
                 else {
                     continue;
                 };
-                (lo, hint_end(h))
+                (lo, hint_end(h), intb::MAX)
             }
         };
+        reaches.entry(lo).and_modify(|r| *r = reach.max(*r)).or_insert(reach);
         if kept_end <= lo {
             continue;
         }
@@ -344,17 +366,50 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
             .map(hint_end)
             .max();
         state.hints_mut().retain(keep);
-        if let Some(written) = written {
-            let zeros = zeros.get_or_init(|| zero_slots(fd, space));
-            extend_over_zeros(state.hints_mut(), zeros, lo, width, written);
-        }
+        cut.extend(written.map(|written| Cut { lo, width, written, reach }));
     }
+    for c in &mut cut {
+        c.reach = reaches[&c.lo];
+    }
+    cut
+}
+
+/// Record the stack ranges the code uses by name (`Funcdata::note_touched`):
+/// any Varnode there with a use other than an INDIRECT or MULTIEQUAL, and any
+/// written by something other than those or a constant COPY. Constant
+/// propagation removes the read of a scalar that is only ever zero, so every
+/// layout pass adds what it still sees.
+fn note_touched_slots(fd: &Funcdata, space: &Rc<AddrSpace>) {
+    if fd.indexed_guard_stores().is_empty() {
+        return;
+    }
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let marker = |code: OpCode| matches!(code, OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL);
+    let touched: Vec<(intb, intb)> = fd
+        .vbank()
+        .loc_space_ids(space)
+        .into_iter()
+        .filter_map(|vn| fd.vbank().get(vn))
+        .filter(|v| {
+            let written = v.get_def().and_then(|d| fd.obank().get(d)).is_some_and(|op| {
+                let constant = op.code() == OpCode::CPUI_COPY
+                    && op.get_in(0).and_then(|i| fd.vbank().get(i)).is_some_and(|i| i.is_constant());
+                !marker(op.code()) && !constant
+            });
+            written || v.descend_iter().any(|u| fd.obank().get(u).is_some_and(|op| !marker(op.code())))
+        })
+        .map(|v| {
+            let lo = sign_extend(v.get_addr().get_offset() as intb, bits);
+            (lo, lo + v.get_size() as intb)
+        })
+        .collect();
+    fd.note_touched(touched);
 }
 
 /// The frame slots a zero store fills right after the store that fills the slot
 /// below, by offset, as `(size, tail)`: gcc zeroes an array with one run of wide
-/// stores and at most one narrower `tail`. No other frame store comes between
-/// the two, as one does for a scalar initialized elsewhere.
+/// stores and at most one narrower `tail`. A slot written by a second constant
+/// store is left out, as a flag set in a loop is.
 fn zero_slots(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<intb, (intb, bool)> {
     let bits = space.get_addr_size() as int4 * 8 - 1;
     let mut writes: Vec<(BlockId, u32, intb, intb, Option<uintb>)> = fd
@@ -381,23 +436,31 @@ fn zero_slots(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<intb, (intb, boo
             let (below, slot) = (w[0], w[1]);
             below.0 == slot.0 && below.4.is_some() && slot.4 == Some(0) && slot.2 == below.2 + below.3
         })
+        .filter(|w| {
+            let (lo, hi) = (w[1].2, w[1].2 + w[1].3);
+            writes.iter().filter(|o| o.2 < hi && lo < o.2 + o.3).count() == 1
+        })
         .map(|w| (w[1].2, (w[1].3, w[1].3 < w[0].3)))
         .collect()
 }
 
-/// Run the open hint at `lo` on over the zero stores (`zero_slots`) that follow
-/// `written`, the end of the constant stores dropped inside it: an index with
-/// no bound reaches only the first four elements of a zeroed array. The run
-/// ends at a slot anything else reads or writes, except an element of a wide
-/// slot, because a scalar beside the array can be zeroed the same way
-/// (`int a[4] = {0}; long n = 0;`).
-fn extend_over_zeros(
-    hints: &mut Vec<RangeHint>,
-    zeros: &BTreeMap<intb, (intb, bool)>,
-    lo: intb,
-    width: int4,
-    written: intb,
-) {
+/// Run each array of `cut` (`widen_open_hints`) on over the zero stores
+/// (`zero_slots`) that follow the constant stores dropped inside it, where the
+/// layout would end it at one of them: an index with no bound reaches only the
+/// first four elements of a zeroed array. A scalar, struct or second array
+/// zeroed beside the array gives the same stores, so the run takes only slots
+/// nothing but its one zero store names (`Funcdata::note_touched`). An array
+/// whose index bounds end before the run does, or with another address the code
+/// takes between its base and the run, whose zeros may be that object's, keeps
+/// the layout it has without this pass. A run is a guess about the size, which
+/// must not weaken the guard: when the layout of a function with one spoils it,
+/// the drive analyzes the function again without runs at the same window first.
+fn extend_over_zeros(fd: &Funcdata, hints: &mut Vec<RangeHint>, space: &Rc<AddrSpace>, cut: &[Cut]) {
+    if cut.is_empty() || fd.zero_runs_off() || fd.is_jumptable_recovery_on() {
+        return;
+    }
+    let zeros = zero_slots(fd, space);
+    let touched = fd.note_touched(Vec::new());
     let constant = |h: &RangeHint| {
         h.range_type == RangeType::Fixed
             && h.flags & COPY_CONSTANT != 0
@@ -407,39 +470,59 @@ fn extend_over_zeros(
                 type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
             )
     };
-    let mut end = written;
-    while let Some(&(size, tail)) = zeros.get(&end) {
-        let next = end + size;
-        if size % width as intb != 0 {
-            break;
+    for &Cut { lo, width, written, reach } in cut {
+        if hints.iter().any(|h| h.range_type == RangeType::Open && lo < h.sstart && h.sstart < written) {
+            continue;
         }
-        let one_object = hints
-            .iter()
-            .filter(|h| h.sstart < next && h.sstart + h.size.max(1) as intb > end)
-            .all(|h| {
-                h.sstart >= end
-                    && hint_end(h) <= next
-                    && (constant(h)
-                        || (h.range_type == RangeType::Fixed && !h.is_type_lock() && h.size == width && size > width as intb))
-            });
-        if !one_object {
-            break;
+        let mut end = written;
+        while let Some(&(size, tail)) = zeros.get(&end) {
+            let next = end + size;
+            let unnamed = !touched.iter().any(|&(a, b)| a < next && end < b)
+                && hints
+                    .iter()
+                    .filter(|h| h.sstart < next && h.sstart + h.size.max(1) as intb > end)
+                    .all(|h| h.sstart >= end && hint_end(h) <= next && constant(h));
+            if size % width as intb != 0 || !unnamed {
+                break;
+            }
+            end = next;
+            if tail {
+                break;
+            }
         }
-        end = next;
-        if tail {
-            break;
+        if end > reach {
+            continue;
+        }
+        let Some(open) = hints.iter().position(|h| {
+            h.range_type == RangeType::Open && h.sstart == lo && h.size == width && h.highind >= 0 && hint_end(h) < end
+        }) else {
+            continue;
+        };
+        if joined_end(hints, open) >= end {
+            continue;
+        }
+        fd.note_zero_run();
+        hints[open].highind = ((end - lo) / width as intb - 1) as int4;
+        // Absorbing a constant raises the index one past it, onto the next slot.
+        hints.retain(|h| h.sstart < written || hint_end(h) > end || !constant(h));
+    }
+}
+
+/// Where the layout ends the open hint `hints[open]` as the hints stand: the
+/// start of the first one above its base element that `ScopeLocal::restructure`
+/// would not join to it.
+fn joined_end(hints: &[RangeHint], open: usize) -> intb {
+    let mut range = hints[open].clone();
+    let mut above: Vec<&RangeHint> = Vec::new();
+    for h in hints {
+        if h.sstart >= range.sstart + range.size as intb {
+            above.push(h);
+        } else if h.sstart == range.sstart && h.size == range.size && range.type_.get_metatype() == type_metatype::TYPE_UNKNOWN {
+            range.type_ = Rc::clone(&h.type_);
         }
     }
-    let Some(open) = hints
-        .iter_mut()
-        .find(|h| h.range_type == RangeType::Open && h.sstart == lo && h.size == width && h.highind >= 0)
-        .filter(|h| hint_end(h) < end)
-    else {
-        return;
-    };
-    open.highind = ((end - lo) / width as intb - 1) as int4;
-    // Absorbing a constant raises the index one past it, onto the next slot.
-    hints.retain(|h| h.sstart < written || hint_end(h) > end || !constant(h));
+    above.sort_by(|a, b| RangeHint::compare_ranges(a, b));
+    above.into_iter().find(|h| !range.attempt_join(h)).map_or(intb::MAX, |h| h.sstart)
 }
 
 /// The stack ranges `[lo, hi)` the written-slot guard alone keeps. A slot is
