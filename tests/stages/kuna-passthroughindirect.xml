@@ -435,7 +435,7 @@ a815400000000000b815400000000000
 ^\s*$
 ^void hook_forward\(unsigned long a0\)$
 ^\{$
-^  if \(dat_403050\) \{$
+^  if \(dat_403050\)$
 ^    \(\*dat_403050\)\(a0\);$</stringmatch>
 <stringmatch name="passthroughindirect hook_read passthrough on: the call gets its argument" min="1" max="1">^@@hook_read on@@$
 ^\s*$
@@ -455,7 +455,7 @@ a815400000000000b815400000000000
 ^\s*$
 ^void no_target\(void\)$
 ^\{$
-^  if \(dat_403040\) \{$
+^  if \(dat_403040\)$
 ^    \(\*dat_403040\)\(\);$</stringmatch>
 <stringmatch name="passthroughindirect mixed2_release passthrough on: the call keeps no argument" min="1" max="1">^@@mixed2_release on@@$
 ^\s*$
@@ -537,7 +537,7 @@ a815400000000000b815400000000000
 ^\s*$
 ^void hook_forward\(void\)$
 ^\{$
-^  if \(dat_403050\) \{$
+^  if \(dat_403050\)$
 ^    \(\*dat_403050\)\(\);$</stringmatch>
 <stringmatch name="passthroughindirect hook_read passthrough off: the call keeps no argument" min="1" max="1">^@@hook_read off@@$
 ^\s*$
@@ -557,7 +557,7 @@ a815400000000000b815400000000000
 ^\s*$
 ^void no_target\(void\)$
 ^\{$
-^  if \(dat_403040\) \{$
+^  if \(dat_403040\)$
 ^    \(\*dat_403040\)\(\);$</stringmatch>
 <stringmatch name="passthroughindirect mixed2_release passthrough off: the call keeps no argument" min="1" max="1">^@@mixed2_release off@@$
 ^\s*$
