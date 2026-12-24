@@ -10,17 +10,38 @@
 //! register is. A base no row proves has no place, and the variables it locates
 //! are left out.
 
-use std::cell::LazyCell;
+use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
 
-use gimli::{UnwindOffset, UnwindSection};
+use gimli::{Reader as _, UnwindOffset, UnwindSection};
 use object::{Object, ObjectSection};
 
 use super::{dwarf_section_data, Reader};
 
-/// The most bytes read of one unwind record; a longer one gives no place. Each
-/// subprogram at an address reads its record again.
+/// The most bytes read of one unwind record; a longer one gives no place.
 const MAX_RECORD: usize = 1 << 14;
+
+/// How many times its own size a table may be read in all. A linker's output needs
+/// about one: only subprograms that share an address read a record again, and only
+/// units that share a line table read that again.
+const MAX_READS: usize = 8;
+
+/// How many bytes of a table may still be read.
+pub(super) struct Budget(Cell<usize>);
+
+impl Budget {
+    /// For a table of `size` bytes.
+    pub(super) fn new(size: usize) -> Budget {
+        Budget(Cell::new(size.saturating_mul(MAX_READS)))
+    }
+
+    /// Whether `bytes` more may be read. After one refusal every read is refused, so
+    /// a register that needs the table has its one place or none.
+    fn allows(&self, bytes: usize) -> bool {
+        self.0.set(self.0.get().saturating_sub(bytes));
+        self.0.get() > 0
+    }
+}
 
 /// A frame base as its function states it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +77,9 @@ impl FrameBase {
         let list = dwarf.attr_locations_offset(unit, stated).ok()??;
         let first = dwarf.raw_locations(unit, list).ok()?.next().ok()??;
         let gimli::RawLocListEntry::AddressOrOffsetPair { begin, data, .. } = first else { return None };
-        if unit.low_pc.wrapping_add(begin) != entry {
+        // In strict DWARF 2 GCC writes addresses, not offsets from the unit's start,
+        // where the unit has code in more than one section.
+        if unit.low_pc.wrapping_add(begin) != entry && begin != entry {
             return None;
         }
         match Self::read(data, unit.encoding())? {
@@ -103,7 +126,7 @@ impl FrameBase {
             FrameBase::Register(register, constant) => (register, constant),
         };
         let stack = tables.stack?;
-        let rows = tables.eh.rows(entry).or_else(|| tables.debug.rows(entry))?;
+        let rows = tables.eh.rows(entry, &tables.left).or_else(|| tables.debug.rows(entry, &tables.left))?;
         let (_, at_entry) = rows.first()?.cfa.filter(|&(by, _)| by == stack)?;
         let in_body = if register == stack {
             stack_pointer_distance(&rows, stack, bodies)?
@@ -114,10 +137,14 @@ impl FrameBase {
     }
 }
 
-/// The addresses at which the line table of `unit` says a prologue has ended.
-pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>) -> Vec<u64> {
+/// The addresses at which the line table of `unit` says a prologue has ended. None
+/// when `left`, the budget of all line tables, does not allow the read.
+pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>, left: &Budget) -> Vec<u64> {
     let mut starts = Vec::new();
-    let Some(program) = unit.line_program.clone() else { return starts };
+    let program = unit.line_program.clone();
+    let Some(program) = program.filter(|program| left.allows(program.header().raw_program_buf().len())) else {
+        return starts;
+    };
     let mut rows = program.rows();
     while let Ok(Some((_, row))) = rows.next_row() {
         if row.prologue_end() && !row.end_sequence() {
@@ -147,11 +174,10 @@ fn stack_pointer_distance(rows: &[Row], stack: gimli::Register, bodies: &[u64]) 
     if let Some(only) = agreed(rows.iter().map(|row| row.cfa)) {
         return only.filter(|&(by, _)| by == stack).map(|(_, at)| at);
     }
-    let (first, last) = (rows.first()?, rows.last()?);
-    let inside = &bodies[bodies.partition_point(|&at| at < first.start)..];
-    let marks = inside.iter().take_while(|&&at| at < last.end);
-    let cfa = agreed(marks.map(|&at| rows[..rows.partition_point(|row| row.start <= at)].last()?.cfa))??;
-    (cfa.0 == stack && Some(cfa) != first.cfa).then_some(cfa.1)
+    let before = |end: u64| bodies.partition_point(|&at| at < end);
+    let marked = rows.iter().filter(|row| before(row.start) < before(row.end));
+    let cfa = agreed(marked.map(|row| row.cfa))??;
+    (cfa.0 == stack && Some(cfa) != rows.first()?.cfa).then_some(cfa.1)
 }
 
 /// The one value every item has.
@@ -210,8 +236,9 @@ impl Sections {
         debug.set_address_size(self.address_size);
         debug.set_vendor(vendor);
         Tables {
-            eh: Table::new(eh, &self.bases),
-            debug: Table::new(debug, &self.bases),
+            eh: Table::new(eh, Reader::new(&self.eh, self.endian), &self.bases),
+            debug: Table::new(debug, Reader::new(&self.debug, self.endian), &self.bases),
+            left: Budget::new(self.eh.len() + self.debug.len()),
             stack: stack_register(self.architecture),
         }
     }
@@ -221,6 +248,8 @@ impl Sections {
 pub(super) struct Tables<'a> {
     eh: Table<'a, gimli::EhFrame<Reader<'a>>>,
     debug: Table<'a, gimli::DebugFrame<Reader<'a>>>,
+    /// The budget of both, so that a record refused in one is not sought in the other.
+    left: Budget,
     stack: Option<gimli::Register>,
 }
 
@@ -235,12 +264,16 @@ struct Table<'a, S: UnwindSection<Reader<'a>>> {
 }
 
 impl<'a, S: UnwindSection<Reader<'a>>> Table<'a, S> {
-    fn new(section: S, bases: &'a gimli::BaseAddresses) -> Self {
+    /// Reads `bytes`, those of `section`, from length to length: gimli's own iterator
+    /// ends at the first shared entry it cannot read, such as that of AArch64 code
+    /// signed with the B key. Here only the records of such an entry are left out.
+    fn new(section: S, bytes: Reader<'a>, bases: &'a gimli::BaseAddresses) -> Self {
         let (mut shared, mut records) = (BTreeMap::new(), BTreeMap::new());
-        let mut entries = section.entries(bases);
-        while let Ok(Some(entry)) = entries.next() {
-            let gimli::CieOrFde::Fde(partial) = entry else { continue };
-            let parsed = partial.parse(|section, bases, at| {
+        let mut rest = bytes;
+        loop {
+            let at = S::Offset::from(bytes.len() - rest.len());
+            let Ok(()) = rest.read_initial_length().and_then(|(length, _)| rest.skip(length)) else { break };
+            let parsed = section.fde_from_offset(bases, at, |section, bases, at| {
                 let read = || section.cie_from_offset(bases, at);
                 shared.entry(UnwindOffset::into(at)).or_insert_with(read).clone()
             });
@@ -254,11 +287,15 @@ impl<'a, S: UnwindSection<Reader<'a>>> Table<'a, S> {
         Table { section, bases, shared, records }
     }
 
-    /// The rows of the function that starts at `entry`.
-    fn rows(&self, entry: u64) -> Option<Vec<Row>> {
+    /// The rows of the function that starts at `entry`. `None` without a record that
+    /// can be read, and when `left` does not allow the read.
+    fn rows(&self, entry: u64, left: &Budget) -> Option<Vec<Row>> {
         let offset = (*self.records.get(&entry)?)?;
         let shared = |_: &S, _: &_, at: S::Offset| self.shared[&UnwindOffset::into(at)].clone();
         let record = self.section.fde_from_offset(self.bases, offset, shared).ok()?;
+        if !left.allows(record.entry_len() + record.cie().entry_len()) {
+            return None;
+        }
         let mut context = gimli::UnwindContext::new();
         let mut table = record.rows(&self.section, self.bases, &mut context).ok()?;
         let mut rows = Vec::new();
@@ -324,11 +361,12 @@ mod tests {
     }
 
     /// A `.debug_frame` whose functions start 8 bytes under the call frame address,
-    /// as x86-64's do.
+    /// as x86-64's do. A shared entry gimli cannot read is in front of them.
     fn debug_frame(functions: &[(u64, &[u8])]) -> Vec<u8> {
         let record = |body: &[u8]| [&(body.len() as u32).to_le_bytes()[..], body].concat();
         // Version 1, factors 1 and -8, then `DW_CFA_def_cfa r7, 8`.
         let mut table = record(&[0xff, 0xff, 0xff, 0xff, 1, 0, 1, 0x78, 16, 0x0c, 7, 8]);
+        table.extend(record(b"\xff\xff\xff\xff\x01zRB\0\x01\x78\x10\x01\x1b"));
         for &(entry, instructions) in functions {
             let range = [entry, 0x40].map(u64::to_le_bytes).concat();
             table.extend(record(&[&[0; 4], &range[..], instructions].concat()));
@@ -375,6 +413,30 @@ mod tests {
         ] {
             assert_eq!(base.offset(8, entry, &tables, &bodies), expected, "{base:?} at {entry:#x}");
         }
+        // Subprograms that share an address stop reading its record.
+        let again = std::iter::repeat_with(|| FrameBase::Register(FP, 0).offset(8, 0x1000, &tables, &bodies));
+        let places: Vec<_> = again.take(1 << 12).collect();
+        let read = places.iter().take_while(|&&place| place == Some(-8)).count();
+        assert!(read > 0 && read < places.len());
+        assert!(places[read..].iter().all(Option::is_none));
+    }
+
+    /// Units can share a line table, and each reads it again.
+    #[test]
+    fn a_line_table_is_read_eight_times_at_most() {
+        let image = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dwarfframebase_clang_O2_x86_64.so");
+        let image = std::fs::read(image).unwrap();
+        let file = object::File::parse(&*image).unwrap();
+        let load = |id| Ok::<_, gimli::Error>(dwarf_section_data(&file, id).unwrap_or_default());
+        let sections = gimli::DwarfSections::load(load).unwrap();
+        let dwarf = sections.borrow(|bytes| Reader::new(bytes, gimli::RunTimeEndian::Little));
+        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        let program = unit.line_program.as_ref().unwrap().header().raw_program_buf().len();
+        let left = Budget::new(program + 1);
+        for _ in 0..MAX_READS {
+            assert!(!body_starts(&unit, &left).is_empty());
+        }
+        assert!(body_starts(&unit, &left).is_empty());
     }
 
     #[test]

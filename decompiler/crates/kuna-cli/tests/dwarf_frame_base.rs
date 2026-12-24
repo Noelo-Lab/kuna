@@ -104,6 +104,28 @@ fn a_dwarf_2_image_of_gcc_keeps_its_places() {
     assert_eq!(stack_variables("gcc_O2_dwarf2_x86_64", "leaf"), leaf.map(|(name, at)| (name.to_string(), at)));
 }
 
+/// A list starts at the function's entry, given as an offset from the unit's start or,
+/// as GCC does in strict DWARF 2, as an address. Anywhere else the stack pointer may
+/// have moved, so a list that starts there names nothing.
+#[test]
+fn a_list_places_the_locals_only_from_the_entry() {
+    use object::{Object, ObjectSection, ObjectSymbol};
+    let mut image = std::fs::read(common::fixture("dwarfframebase_gcc_O2_dwarf2_x86_64.so")).unwrap();
+    let file = object::File::parse(&*image).unwrap();
+    let late = file.symbols().find(|symbol| symbol.name() == Ok("late")).unwrap().address();
+    // `late`'s list is the first of the section, and its start is the first field.
+    let start = file.section_by_name(".debug_loc").unwrap().file_range().unwrap().0 as usize;
+    for (address, named) in [(late, true), (late + 1, false)] {
+        image[start..start + 8].copy_from_slice(&address.to_le_bytes());
+        let changed = common::scratch_file("dwarf-frame-base", "so");
+        std::fs::write(&changed, &image).unwrap();
+        let (out, err, status) = common::run_kuna(&["decompile", changed.to_str().unwrap(), "late"]);
+        std::fs::remove_file(&changed).unwrap();
+        assert_eq!(status, 0, "{err}");
+        assert_eq!(out.contains("kept"), named, "a list from {address:#x}:\n{out}");
+    }
+}
+
 /// GCC states the call frame address: this held before.
 #[test]
 fn the_call_frame_address_keeps_its_place() {

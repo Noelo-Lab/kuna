@@ -5165,7 +5165,9 @@ moves.
   in DWARF 2 it gives that address as a location list instead, a register plus an
   offset for each stretch of code. A variable has one `fbreg` in all of them, so
   the base is the same in each, and the first, which must start at the function's
-  entry and use the stack pointer there, gives it;
+  entry and use the stack pointer there, gives it (GCC states that start as an
+  address, not an offset from the unit's, in strict DWARF 2 where a unit has code
+  in more than one section);
   clang adds a constant to it where a call's arguments are pushed. Otherwise clang
   and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
   record places. The record gives the call frame address as a register plus an
@@ -5173,7 +5175,10 @@ moves.
   A stack pointer that never moves is where it was at entry. One that does has the
   offset it has where the line table says the prologue ends, and it is refused
   where a frame appears only after that mark (a shrink-wrapped function). A record
-  of more than 16 KiB is not read. Any other list or expression, an absent base
+  of more than 16 KiB is not read, and neither is one whose format is unknown.
+  Subprograms can share an address and units a line table, so the records and the
+  line tables are each read for at most eight times their size in all, and a
+  register that needs more has no place. Any other list or expression, an absent base
   and a register the record does not place install no variable. A frame
   location may include `DW_OP_plus_uconst` displacements, as emitted for interior
   equivalence views. Each unsigned LEB128 operand is decoded and added without

@@ -1281,6 +1281,7 @@ impl DwarfPass {
         // Any other frame base is placed by the unwind table.
         let unwind_sections = kuna_dwarfframebase::Sections::load(ctx.file, endian);
         let unwind = std::cell::LazyCell::new(|| unwind_sections.tables());
+        let line_bytes = kuna_dwarfframebase::Budget::new(gimli::Section::reader(&dwarf.debug_line).len());
         let complex_max =
             kuna_dwarfcomplex::max_size(ctx.file.format(), ctx.file.architecture(), &ctx.arch.archid);
 
@@ -1313,7 +1314,7 @@ impl DwarfPass {
 
             let signatures = kuna_goformals::generic_prototype_allowed(&unit)
                 && kuna_dwarfsignatures::has_signature_information(&dies);
-            let bodies = std::cell::LazyCell::new(|| kuna_dwarfframebase::body_starts(&unit));
+            let bodies = std::cell::LazyCell::new(|| kuna_dwarfframebase::body_starts(&unit, &line_bytes));
             let witnessed = kuna_mipsimportdecl::witnessed(&dwarf, &unit, &linked_calls);
             for (offset, snap) in &dies {
                 match snap.tag {
