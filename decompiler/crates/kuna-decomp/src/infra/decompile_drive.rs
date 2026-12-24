@@ -213,6 +213,10 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_definition(&self, entry: &Address) -> Option<Address> {
         crate::p4_calls::kuna_pltlocal::definition(self.arch(), entry)
     }
+    fn query_stub_definition(&self, entry: &Address) -> Option<Address> {
+        let arch = self.arch();
+        (!arch.kuna_gottailcall.rounds).then(|| crate::p4_calls::kuna_pltlocal::bound_definition(arch, entry)).flatten()
+    }
     fn query_call_register_model(&self, entry: &Address) -> Option<Rc<crate::fspec::ProtoModel>> {
         crate::p4_calls::kuna_calleereginputs::callee_register_model(self.arch(), entry)
     }
@@ -1835,6 +1839,12 @@ thread_local! {
     /// 0 on the function the caller asked for; 1 while its direct callees'
     /// contracts are being recovered, so their own decompiles do not recurse.
     static CONTRACT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// (kuna `gottailcall`) Set while a bound PLT stub's export is decompiled as
+    /// its own decompile ([`recover_own_export`]). That drive starts no other: a
+    /// call through a stub in the export's body is already a call to the stub's
+    /// export (`kuna_pltlocal`), stated as any tail callee is, and an export that
+    /// is itself a bound stub states its own export the same way.
+    static OWN_EXPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type StatedMap = HashMap<(int4, kuna_base::types::uintb), Rc<crate::kuna_protoorder::RecoveredTypes>>;
@@ -1969,7 +1979,14 @@ const MAX_TAIL_CALLEE_INSTRUCTIONS: u32 = 512;
 /// ([`with_caller_return_types`]).  At most [`MAX_TAIL_CONTRACTS`] callees of
 /// at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried, tail
 /// callees first.  Inert under `protoorder off`.
-fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
+///
+/// (kuna `gottailcall`) The one exception is the export a bound PLT stub jumps
+/// to, whose statement is the stub's whole prototype: it is decompiled the way
+/// its own decompile on the same surface (`purpose`) is
+/// ([`recover_own_export`]), so a stub decompiled alone prints what its export
+/// prints decompiled alone, and is refused where that decompile fails or
+/// states nothing.
+fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata, purpose: DrivePurpose) {
     if !arch.protoorder.is_on() || root.num_calls() == 0 {
         return;
     }
@@ -1987,7 +2004,14 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     let entry_of = |op: OpId| root.get_call_specs_index(op).map(|i| root.get_call_specs(i).get_entry_address().clone());
     let tails = eligible_callees(arch, tail_calls.iter().filter_map(|&op| entry_of(op)).collect(), root.get_address());
     let mut tried = tails.clone();
-    let used = state_contracts(arch, tails, MAX_TAIL_CONTRACTS);
+    let export = crate::kuna_gottailcall::bound_export(arch, root).filter(|_| !OWN_EXPORT.with(|own| own.get()));
+    let (own, tails): (Vec<Address>, Vec<Address>) = tails.into_iter().partition(|e| export.as_ref() == Some(e));
+    for entry in &own {
+        if let Some((key, types)) = recover_own_export(arch, entry, purpose) {
+            arch.kuna_protoorder_types.insert(key, types);
+        }
+    }
+    let used = own.len() + state_contracts(arch, tails, MAX_TAIL_CONTRACTS.saturating_sub(own.len()));
     let fed = |arch: &Architecture, op: OpId| {
         entry_of(op)
             .and_then(|e| crate::p4_calls::kuna_protoorder::stated_key(&e))
@@ -2099,18 +2123,25 @@ pub fn with_caller_return_types(
                 continue;
             }
             let Some(size) = callee_bound(key.1, call.get_name()) else { continue };
-            let stated = recover_isolated_callee(arch, entry, size, Some(MAX_TAIL_CALLEE_INSTRUCTIONS), |_, callee| {
-                if !kuna_callerreads::has_complete_value(callee)
-                    || (0..callee.num_calls()).any(|i| {
-                        let target = callee.get_call_specs(i).get_entry_address();
-                        target == root.get_address() || target == entry
-                    })
-                {
-                    return None;
-                }
-                let stated = kuna_callrettype::recovered_return(callee, true)?;
-                (stated.addr == storage.0 && stated.size == storage.1).then(|| Rc::new(stated))
-            });
+            let stated = recover_isolated_callee(
+                arch,
+                entry,
+                size,
+                Some(MAX_TAIL_CALLEE_INSTRUCTIONS),
+                Nesting::Contract,
+                |_, callee| {
+                    if !kuna_callerreads::has_complete_value(callee)
+                        || (0..callee.num_calls()).any(|i| {
+                            let target = callee.get_call_specs(i).get_entry_address();
+                            target == root.get_address() || target == entry
+                        })
+                    {
+                        return None;
+                    }
+                    let stated = kuna_callrettype::recovered_return(callee, true)?;
+                    (stated.addr == storage.0 && stated.size == storage.1).then(|| Rc::new(stated))
+                },
+            );
             if let Some(stated) = stated {
                 statements.push((key, stated));
             }
@@ -2157,7 +2188,7 @@ fn recover_one_contract(
     instruction_limit: Option<u32>,
 ) -> Option<(Option<Rc<crate::kuna_protoorder::RecoveredTypes>>, Vec<Address>)> {
     arch.kuna_protoorder_types = prior.clone();
-    recover_isolated_callee(arch, entry, 0, instruction_limit, |arch, callee| {
+    recover_isolated_callee(arch, entry, 0, instruction_limit, Nesting::Contract, |arch, callee| {
         let calls = (0..callee.num_calls())
             .filter_map(|i| {
                 let entry = callee.get_call_specs(i).get_entry_address();
@@ -2179,13 +2210,67 @@ fn recover_one_contract(
     })
 }
 
+/// (kuna `gottailcall`) Decompile `entry`, the export a bound PLT stub being
+/// decompiled alone or in a selection jumps to, as the export's own decompile
+/// on that surface does: `purpose`'s drive at depth 0, which arms its own
+/// callees' contracts and states its own tail callees first, with no
+/// instruction bound but the run's, and with the format sites the loader parked
+/// for it. Its statement is the stub's whole prototype, so the stub prints what
+/// the export decompiled alone does, and is unproven where that decompile fails
+/// or states nothing. The drive sees only the statements made before it, and
+/// only the export's own statement and the outputs it returned are kept.
+fn recover_own_export(
+    arch: &mut Architecture,
+    entry: &Address,
+    purpose: DrivePurpose,
+) -> Option<(StatedKey, Rc<crate::kuna_protoorder::RecoveredTypes>)> {
+    let key = crate::p4_calls::kuna_protoorder::stated_key(entry)?;
+    let prior = std::mem::take(&mut arch.kuna_protoorder_types);
+    arch.kuna_protoorder_types = prior.clone();
+    let returned = arch.kuna_returned_outputs.clone();
+    OWN_EXPORT.with(|own| own.set(true));
+    let stated = recover_isolated_callee(arch, entry, 0, None, Nesting::Own(purpose), |arch, export| {
+        let name = format!("sub_{:x}", entry.get_offset());
+        let _ = crate::p4_calls::kuna_protoorder::park_recovered(
+            arch,
+            entry,
+            &name,
+            export,
+            export.get_func_proto(),
+            crate::p4_calls::kuna_protoorder::ProtoOrderMode::Types,
+        );
+        arch.kuna_protoorder_types.get(&key).cloned()
+    });
+    OWN_EXPORT.with(|own| own.set(false));
+    arch.kuna_protoorder_types = prior;
+    arch.kuna_returned_outputs = returned;
+    stated.map(|types| (key, types))
+}
+
+/// How a nested drive stands to the function the caller asked for.
+#[derive(Clone, Copy)]
+enum Nesting {
+    /// A callee whose contract the caller recovers: a batch drive one level
+    /// down ([`CONTRACT_DEPTH`] 1), which recovers nothing of its own callees.
+    Contract,
+    /// (kuna `gottailcall`) A bound PLT stub's export, decompiled as its own
+    /// decompile on the stub's surface is: `purpose`'s drive at depth 0
+    /// ([`recover_own_export`]).
+    Own(DrivePurpose),
+}
+
 fn recover_isolated_callee<T>(
     arch: &mut Architecture,
     entry: &Address,
     size: int4,
     instruction_limit: Option<u32>,
+    nesting: Nesting,
     extract: impl FnOnce(&mut Architecture, &Funcdata) -> Option<T>,
 ) -> Option<T> {
+    let (depth, purpose) = match nesting {
+        Nesting::Contract => (1, DrivePurpose::Batch),
+        Nesting::Own(purpose) => (0, purpose),
+    };
     let saved_deadline = arch.kuna_fn_deadline;
     let saved_action = arch.allacts.get_current_name().to_string();
     let saved_max_instructions = arch.max_instructions;
@@ -2195,6 +2280,16 @@ fn recover_isolated_callee<T>(
     let staged_model = arch.kuna_pending_proto_model.take();
     let saved_record_names = arch.kuna_record_names;
     let saved_prior_names = std::mem::take(&mut arch.kuna_prior_names);
+    // (kuna `formatstring static`) The callee's own decompile, the console's
+    // decompile step, installs the per-call-site overrides the load-time resolver
+    // parked for it, withdraws those its first drive contradicts, adds those the
+    // format loop finds in that drive (`formatstring full`) and drives it again.
+    // This drive does the same, with the console's own audit and loop: without
+    // the overrides its statement typed a `printf("%d", x)` argument `unsigned
+    // int` where the callee's own decompile says `int`, and a bound PLT stub,
+    // whose export this drive decompiles ([`recover_own_export`]), printed
+    // another prototype than its export.
+    let mut sites = parked_format_sites(arch, entry);
     let saved_format_sites = std::mem::take(&mut arch.format_override_callpoints);
     let saved_readonly = arch.readonlypropagate;
     let name = format!("sub_{:x}", entry.get_offset());
@@ -2206,12 +2301,29 @@ fn recover_isolated_callee<T>(
         arch.flowoptions &= !crate::flow::flow_flags::ignore_outofbounds;
         arch.flowoptions |= crate::flow::flow_flags::error_outofbounds;
     }
-    CONTRACT_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    CONTRACT_DEPTH.with(|d| d.set(d.get() + depth));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let callee = decompile_func(arch, &name, entry.clone(), size).ok()?;
+        let mut callee = drive_with_format_sites(arch, &name, entry, size, &sites, &[], purpose).ok()?;
+        let withdrawn = match arch.format_site_audit {
+            Some(audit) if !sites.is_empty() => audit(arch, &callee, &sites),
+            _ => Vec::new(),
+        };
+        let mut discovered: Vec<(Address, crate::fspec::PrototypePieces)> = Vec::new();
+        if let Some(discover) = arch.format_site_discovery {
+            for (callpoint, pieces) in discover(arch, &callee) {
+                let at = callpoint.get_offset();
+                if !sites.iter().any(|site| site.callpoint == at) && !discovered.iter().any(|(a, _)| a.get_offset() == at) {
+                    discovered.push((callpoint, pieces));
+                }
+            }
+        }
+        if !withdrawn.is_empty() || !discovered.is_empty() {
+            sites.retain(|site| !withdrawn.contains(&site.callpoint));
+            callee = drive_with_format_sites(arch, &name, entry, size, &sites, &discovered, purpose).ok()?;
+        }
         extract(arch, &callee)
     }));
-    CONTRACT_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    CONTRACT_DEPTH.with(|d| d.set(d.get() - depth));
     arch.kuna_fn_deadline = saved_deadline;
     let _ = arch.allacts.set_current(&saved_action);
     arch.max_instructions = saved_max_instructions;
@@ -2224,6 +2336,54 @@ fn recover_isolated_callee<T>(
     arch.format_override_callpoints = saved_format_sites;
     arch.readonlypropagate = saved_readonly;
     result.ok().flatten()
+}
+
+/// The call-site overrides the load-time format resolver parked for the
+/// function at `entry` (`formatstring static`), which the console's decompile
+/// step installs on that function's own decompile; none where the console's
+/// audit of them ([`Architecture::format_site_audit`]) is not there to run.
+fn parked_format_sites(arch: &Architecture, entry: &Address) -> Vec<crate::kuna_formatstring::ParkedFormatSite> {
+    if !arch.analysis_formatstring.statik() || arch.format_site_audit.is_none() || entry.get_space().is_none() {
+        return Vec::new();
+    }
+    arch.format_call_overrides.get(&entry.get_offset()).cloned().unwrap_or_default()
+}
+
+/// One nested drive of the function at `entry` for `purpose`, with the parked
+/// format `sites` and the `discovered` overrides of the format loop installed as
+/// prototype overrides at their call points.
+fn drive_with_format_sites(
+    arch: &mut Architecture,
+    name: &str,
+    entry: &Address,
+    size: int4,
+    sites: &[crate::kuna_formatstring::ParkedFormatSite],
+    discovered: &[(Address, crate::fspec::PrototypePieces)],
+    purpose: DrivePurpose,
+) -> KunaResult<Funcdata> {
+    let mut overrides: Vec<(Address, crate::fspec::PrototypePieces)> = entry.get_space().map_or_else(Vec::new, |space| {
+        sites.iter().map(|site| (Address::new(Rc::clone(space), site.callpoint), site.pieces.clone())).collect()
+    });
+    overrides.extend(discovered.iter().cloned());
+    arch.format_override_callpoints = sites
+        .iter()
+        .map(|site| site.callpoint)
+        .chain(discovered.iter().map(|(at, _)| at.get_offset()))
+        .collect();
+    decompile_func_full_with_override_dyn(
+        arch,
+        name,
+        entry.clone(),
+        size,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        &overrides,
+        &[],
+        purpose,
+    )
 }
 
 /// The direct-callee statements whose callee lies on a call cycle with the root
@@ -2753,7 +2913,7 @@ fn decompile_func_full_with_objects_inner(
         if (purpose == DrivePurpose::SingleFunction || arch.kuna_tail_callee_batch)
             && CONTRACT_DEPTH.with(|d| d.get()) == 0
         {
-            bootstrap_tail_callees(arch, &fd);
+            bootstrap_tail_callees(arch, &fd, purpose);
         }
         // (kuna `protoorder types`) The parameter types callees decompiled earlier stated.
         crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, &mut fd);

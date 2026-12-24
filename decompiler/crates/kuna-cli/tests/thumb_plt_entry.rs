@@ -72,7 +72,11 @@ fn both_entries_decode_without_mapping_symbols() {
     assert!(all.contains("// Function: ext @ 0x1ac"), "{all}");
     assert!(all.contains("ext(); // tail-call"), "{all}");
     assert!(all.contains("return chk(a0,a1,a2); // tail-call"), "{all}");
-    assert!(!all.contains("gottailcall:"), "{all}");
+    assert!(!all.contains("arguments of this tail call are unknown"), "{all}");
+    // Nothing proves the list of `chk` complete, so its stub says so, and so does the entry
+    // in front of the stub, which takes the same prototype. `ext`'s entry has nothing to say.
+    assert_eq!(all.matches("gottailcall:").count(), 2, "{all}");
+    assert_eq!(all.matches("chk(a0,a1,a2); // tail-call, warn: gottailcall: unproven tail call:").count(), 2, "{all}");
     // The export's entry reaches its definition through the stub on its own too.
     let one = kuna(&["decompile", &common::fixture("thumbplt_arm_gcc_stripped.so"), "--addr", "0x1bc"]);
     assert!(one.contains("return chk(a0,a1,a2); // tail-call"), "{one}");
@@ -103,7 +107,7 @@ fn a_project_defines_the_imports_name_once() {
     kuna(&["decompile-project", &common::fixture("thumbplt_arm_gcc.so"), "-o", dir.to_str().unwrap()]);
     let header = std::fs::read_to_string(dir.join("thumbplt_arm_gcc.so.h")).unwrap();
     assert!(!header.contains("C name conflicts"), "{header}");
-    for line in ["void ext_plt(void);", "unsigned int ext(KUNA_ANY_ARGS);", "int chk_plt(int a0,int a1,int a2);", "unsigned int chk_plt_1(void);"] {
+    for line in ["unsigned int ext_plt(void);", "unsigned int ext(KUNA_ANY_ARGS);", "int chk_plt(int a0,int a1,int a2);", "int chk_plt_1(int a0,int a1,int a2);"] {
         assert!(header.contains(line), "{line}\n{header}");
     }
 }
@@ -125,7 +129,7 @@ fn a_project_tells_the_entry_from_the_stub_of_an_aliased_export() {
     let name = format!("{}.h", image.file_name().unwrap().to_str().unwrap());
     let header = std::fs::read_to_string(dir.join(name)).unwrap();
     assert!(!header.contains("C name conflicts"), "{header}");
-    for line in ["int chk_plt(int a0,int a1,int a2);", "unsigned int chk(void);", "int aha(int a0,int a1,int a2);"] {
+    for line in ["int chk_plt(int a0,int a1,int a2);", "int chk(int a0,int a1,int a2);", "int aha(int a0,int a1,int a2);"] {
         assert!(header.contains(line), "{line}\n{header}");
     }
 }
