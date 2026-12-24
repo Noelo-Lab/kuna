@@ -1989,9 +1989,10 @@ impl ObjectLoadImage {
             elf_stub_slots.extend(crate::loader::kuna_elfgotimports::resolve(&file));
             elf_stub_slots.extend(crate::loader::elf_plt::mips_import_slots(&file));
         }
-        let in_data = |addr: u64| {
-            sections.iter().any(|s| s.flags & section_flags::CODE == 0 && addr.wrapping_sub(s.vma) < s.size)
-        };
+        let data_spans = Spans::new(
+            sections.iter().filter(|s| s.flags & section_flags::CODE == 0).map(|s| (s.vma, s.size)).collect(),
+        );
+        let in_data = |addr: u64| data_spans.contains(addr);
         let (mut import_stubs, mut import_slot_names) = import_bindings(
             named_imports,
             elf_stub_slots,
@@ -2007,11 +2008,12 @@ impl ObjectLoadImage {
         // it jumps through state the bind's import together, with the binding
         // the chained import states.
         if is_macho {
+            let mut named_slots: HashSet<u64> = import_slot_names.iter().map(|slot| slot.addr).collect();
             for bind in crate::loader::kuna_stubbinds::stub_binds(&file, bytes) {
                 let spelling = bind.spelling.into_bytes();
                 let import = spelling.strip_prefix(b"_").unwrap_or(&spelling).to_vec();
                 import_stubs.push((bind.stub, import.clone()));
-                if import_slot_names.iter().all(|slot| slot.addr != bind.slot) {
+                if named_slots.insert(bind.slot) {
                     import_slot_names.push(NamedSlot {
                         addr: bind.slot,
                         width: 8,
@@ -2674,7 +2676,7 @@ impl ObjectLoadImage {
             ImportSlotRecord { addr, size, import, binding }
         };
         let mut out: Vec<ImportSlotRecord> =
-            self.import_slots.iter().map(|&(lo, hi)| record(lo, hi - lo)).collect();
+            self.import_slots.iter().map(|&(lo, hi)| record(lo, hi.wrapping_sub(lo))).collect();
         out.sort_by_key(|s| s.addr);
         let covered = |addr: u64| {
             let below = out.partition_point(|s| s.addr <= addr);
@@ -4530,6 +4532,22 @@ mod tests {
         assert_eq!(at(&macho, 0x1_0000_0000).1, access(true, false, true), "__TEXT");
         assert_eq!(at(&macho, 0x1_0000_3000).1, access(true, true, false), "__DATA");
         assert_eq!(at(&macho, 0x1_0000_4000).1, access(true, false, false), "__LINKEDIT");
+    }
+
+    /// (kuna) An image base that ends an import slot at the top of the address
+    /// space gives that slot its own size, not a wrapped one: the header states
+    /// the base, and any 8 bytes are one.
+    #[test]
+    fn a_slot_at_the_top_of_the_address_space_keeps_its_size() {
+        let path = format!("{}/tests/fixtures/crtnames_pe_x64.exe", env!("CARGO_MANIFEST_DIR"));
+        let mut bytes = std::fs::read(&path).expect("fixture");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let base_at = word(&bytes, 0x3c) + 24 + 24;
+        let base = u64::from_le_bytes(bytes[base_at..base_at + 8].try_into().unwrap());
+        let slot = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").import_slot_records()[0].addr;
+        bytes[base_at..base_at + 8].copy_from_slice(&(slot - base + 8).wrapping_neg().to_le_bytes());
+        let records = ObjectLoadImage::from_bytes_silent(&path, &bytes).expect("load the image").import_slot_records();
+        assert!(records.iter().any(|slot| (slot.addr, slot.size) == (u64::MAX - 7, 8)), "{records:?}");
     }
 
     /// (kuna) The loader composes an IFUNC stub's `ifunc_<resolver>`; no symbol

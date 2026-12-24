@@ -19,10 +19,16 @@
 //! - LLVM's `ld64.lld` does the same (`lld/MachO/Driver.cpp` at
 //!   `llvmorg-21.1.8`, `link()`: `if (config->outputType == MH_EXECUTE)
 //!   config->entry = symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"),
-//!   ...)`).
+//!   ...)`);
+//! - Zig's own linker does too (`src/link/MachO.zig`): the `macho_cfstring` and
+//!   `macho_gotdata` fixtures it linked name their `LC_MAIN` entry `_main`.
 //!
-//! So the pass names `main` only in an image whose `LC_BUILD_VERSION` lists one
-//! of those two linkers (tool `LD`, 3, or `LLD`, 4: `mach-o/loader.h`). Go's
+//! So the pass names `main` in an image whose `LC_BUILD_VERSION` lists one of
+//! those linkers (tool `LD`, 3, `LLD`, 4, or Zig's 5). An image built for macOS
+//! 10.13 or earlier has no `LC_BUILD_VERSION`: Apple's `ld` and `ld64.lld`
+//! (`lld/MachO/Writer.cpp`, `LCMinVersion`) write the older `LC_VERSION_MIN_*`
+//! command there, which names no tool, and the pass takes that command for
+//! theirs. Go's
 //! linker writes `LC_BUILD_VERSION` with no tools and points `LC_MAIN` at the
 //! runtime's `_rt0_arm64_darwin`, not at `main`, so a Go image is refused on
 //! that and, should another linker have linked it, on its Go sections. The
@@ -44,7 +50,9 @@
 //!   `argc`, `argv` or `envp`,
 //!   with its type, only where the inputs the body reads are exactly the first
 //!   runtime arguments ([`kuna_decomp::kuna_elfmaindecl`]). The `-e _other`
-//!   image's entry, `other(int argc)`, is declared `int main(int argc)`.
+//!   image's entry, `other(int argc)`, is declared `int main(int argc)`. Where
+//!   the inputs read are not the first ones (`argv` without `argc`), the drive
+//!   locks the declaration through the last argument read instead.
 //!
 //! The declaration is the Mach-O analog of what [`super::kuna_entrymainproto`]
 //! states on a PE, applied differently on purpose. A PE's `main` is a function
@@ -78,10 +86,9 @@
 //!   `find_function_across_scopes` probe arranges;
 //! - an image that already defines a symbol spelled `main`, so two functions
 //!   are never named alike;
-//! - an image whose `LC_BUILD_VERSION` lists neither `LD` nor `LLD`, or lists
-//!   no tool at all (Go's linker), and an image with no `LC_BUILD_VERSION`
-//!   (one built for macOS 10.13 or earlier records `LC_VERSION_MIN_MACOSX`,
-//!   which names no tool);
+//! - an image whose `LC_BUILD_VERSION` lists none of the three linkers, or
+//!   lists no tool at all (Go's linker), and an image with neither an
+//!   `LC_BUILD_VERSION` nor an `LC_VERSION_MIN_*`;
 //! - an image with a Go marker: a `__gopclntab` or `__go_buildinfo` section.
 
 use kuna_decomp::dtype::type_metatype;
@@ -101,6 +108,18 @@ const MAIN: &str = "main";
 /// LLVM's linker in `LC_BUILD_VERSION` (`mach-o/loader.h`:
 /// `#define TOOL_LLD 4`), which `object` does not name.
 const TOOL_LLD: u32 = 4;
+
+/// Zig's linker there, which numbers itself after LLVM's.
+const TOOL_ZIG: u32 = 5;
+
+/// The commands an image built for an older system states its version in,
+/// where a later one has `LC_BUILD_VERSION`.
+const VERSION_MIN: [u32; 4] = [
+    object::macho::LC_VERSION_MIN_MACOSX,
+    object::macho::LC_VERSION_MIN_IPHONEOS,
+    object::macho::LC_VERSION_MIN_TVOS,
+    object::macho::LC_VERSION_MIN_WATCHOS,
+];
 
 /// The sections only Go's toolchain writes: the runtime's function table and
 /// its build information.
@@ -157,39 +176,55 @@ fn entry_main_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
         return None;
     }
     // The entry is `main` only by the linker's default entry symbol, which the
-    // image states only by naming the linker, in a scan that finished.
-    let linkers = build_versions(file)?;
-    let named_linker = linkers
-        .iter()
-        .any(|tools| tools.iter().any(|&tool| tool == object::macho::TOOL_LD || tool == TOOL_LLD));
-    if !named_linker || go_marker(file, &linkers) {
+    // image states only by its linker's own command, in a scan that finished.
+    let linker = linker_commands(file)?;
+    if !linker.defaults_to_main() || go_marker(file, &linker) {
         return None;
     }
     Some(vma)
 }
 
-/// The tools each `LC_BUILD_VERSION` of a thin Mach-O lists, one entry per
-/// command, read as `object`'s [`object::macho::BuildToolVersion`] records.
-/// `None` when the scan does not finish: a load command that does not read,
-/// or an `LC_BUILD_VERSION` whose tool list runs past it. Empty off Mach-O and
-/// for an image with no such command.
-fn build_versions(file: &object::File) -> Option<Vec<Vec<u32>>> {
-    match file {
-        object::File::MachO32(macho) => build_versions_of(macho),
-        object::File::MachO64(macho) => build_versions_of(macho),
-        _ => Some(Vec::new()),
+/// What a thin Mach-O's version commands say of the linker that wrote it.
+#[derive(Default)]
+struct LinkerCommands {
+    /// The tools each `LC_BUILD_VERSION` lists, one entry per command.
+    build_tools: Vec<Vec<u32>>,
+    /// Whether an `LC_VERSION_MIN_*` is there.
+    version_min: bool,
+}
+
+impl LinkerCommands {
+    /// Whether the linker is one whose default entry symbol is `_main`.
+    fn defaults_to_main(&self) -> bool {
+        if self.build_tools.is_empty() {
+            return self.version_min;
+        }
+        self.build_tools.iter().flatten().any(|tool| [object::macho::TOOL_LD, TOOL_LLD, TOOL_ZIG].contains(tool))
     }
 }
 
-fn build_versions_of<'data, Mach, R>(macho: &object::read::macho::MachOFile<'data, Mach, R>) -> Option<Vec<Vec<u32>>>
+/// `file`'s [`LinkerCommands`], the tools read as `object`'s
+/// [`object::macho::BuildToolVersion`] records. `None` when the scan does not
+/// finish: a load command that does not read, or an `LC_BUILD_VERSION` whose
+/// tool list runs past it. Empty off Mach-O.
+fn linker_commands(file: &object::File) -> Option<LinkerCommands> {
+    match file {
+        object::File::MachO32(macho) => linker_commands_of(macho),
+        object::File::MachO64(macho) => linker_commands_of(macho),
+        _ => Some(LinkerCommands::default()),
+    }
+}
+
+fn linker_commands_of<'data, Mach, R>(macho: &object::read::macho::MachOFile<'data, Mach, R>) -> Option<LinkerCommands>
 where
     Mach: object::read::macho::MachHeader,
     R: object::ReadRef<'data>,
 {
     let endian = macho.endian();
     let mut commands = macho.macho_load_commands().ok()?;
-    let mut out = Vec::new();
+    let mut out = LinkerCommands::default();
     while let Some(command) = commands.next().ok()? {
+        out.version_min |= VERSION_MIN.contains(&command.cmd());
         if command.cmd() != object::macho::LC_BUILD_VERSION {
             continue;
         }
@@ -201,16 +236,16 @@ where
             version.ntools.get(endian) as usize,
         )
         .ok()?;
-        out.push(tools.iter().map(|tool| tool.tool.get(endian)).collect());
+        out.build_tools.push(tools.iter().map(|tool| tool.tool.get(endian)).collect());
     }
     Some(out)
 }
 
 /// Whether the image carries a Go marker: an `LC_BUILD_VERSION` that lists no
 /// tool (Go's linker writes it so), or a section only Go writes.
-fn go_marker(file: &object::File, linkers: &[Vec<u32>]) -> bool {
+fn go_marker(file: &object::File, linker: &LinkerCommands) -> bool {
     use object::read::ObjectSection;
-    linkers.iter().any(Vec::is_empty)
+    linker.build_tools.iter().any(Vec::is_empty)
         || file.sections().any(|section| section.name().is_ok_and(|name| GO_SECTIONS.contains(&name)))
 }
 
@@ -329,6 +364,40 @@ mod tests {
         let mut bytes = lc_main_fixture("c-x86_64-stripped");
         bytes[tool - 4..tool].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(claim_bytes("no tools", &bytes), None);
+    }
+
+    /// Zig's linker (tool 5) takes `_main` for the default entry as well.
+    #[test]
+    fn claims_the_entry_zig_linked() {
+        let zig = fixture("macho_cfstring");
+        let tool = first_tool_offset(&zig);
+        assert_eq!(zig[tool..tool + 4], TOOL_ZIG.to_le_bytes());
+        let mut bytes = lc_main_fixture("c-x86_64-stripped");
+        let tool = first_tool_offset(&bytes);
+        bytes[tool..tool + 4].copy_from_slice(&TOOL_ZIG.to_le_bytes());
+        assert_eq!(claim_bytes("tool ZIG", &bytes), Some(0x100000350));
+    }
+
+    /// An image built for macOS 10.13 or earlier states `LC_VERSION_MIN_MACOSX`
+    /// and no `LC_BUILD_VERSION`, and its entry is claimed; one with neither
+    /// command is refused, and so is one with a Go section.
+    #[test]
+    fn claims_the_entry_of_an_older_system_image() {
+        let bytes = lc_main_fixture("c-x86_64-stripped");
+        let command = first_tool_offset(&bytes) - 24;
+        let restated = |cmd: u32| {
+            let mut patched = bytes.clone();
+            patched[command..command + 4].copy_from_slice(&cmd.to_le_bytes());
+            patched
+        };
+        for cmd in VERSION_MIN {
+            let mut patched = restated(cmd);
+            assert_eq!(claim_bytes("version min", &patched), Some(0x100000350), "{cmd:#x}");
+            let at = patched.windows(16).position(|w| w == b"__unwind_info\0\0\0").expect("the section name");
+            patched[at..at + 16].copy_from_slice(b"__gopclntab\0\0\0\0\0");
+            assert_eq!(claim_bytes("version min, Go", &patched), None, "{cmd:#x}");
+        }
+        assert_eq!(claim_bytes("neither command", &restated(object::macho::LC_SOURCE_VERSION)), None);
     }
 
     /// Only a scan that finishes licenses the name: the Apple-linked image is

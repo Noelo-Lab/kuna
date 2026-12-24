@@ -154,14 +154,14 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         Box::new(crate::entry::kuna_entrymainproto::EntryMainProtoPass),
         // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype:
         // `LC_MAIN`'s `entryoff` is the linker's entry symbol, which Apple's `ld`
-        // and LLVM's `ld64.lld` default to `_main`. Where `LC_BUILD_VERSION` lists
-        // one of them (tool `LD` or `LLD`) and no Go marker is present, the pass
+        // LLVM's `ld64.lld` and Zig's default to `_main`. Where the image's version
+        // command is one of theirs and no Go marker is present, the pass
         // names that routine `main` and declares it `int main(int, char **)`, so a
         // stripped Mach-O stops reporting its program entry as one more `sub_<addr>`
         // in an inventory of them. The image does not record `-e`, so an entry
         // linked with it is named `main` all the same (the module doc's limit).
         // Registered always (the pass self-gates on a Mach-O `MH_EXECUTE` carrying
-        // `LC_MAIN` whose entry is unnamed and whose linker is one of the two, so it
+        // `LC_MAIN` whose entry is unnamed and whose linker is one of those, so it
         // emits nothing anywhere else). After EntryDiscoveryPass, whose commit
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.

@@ -2490,6 +2490,7 @@ fn decompile_func_full_with_objects_inner(
     // (kuna `elfmain`, `machomain`) The C runtime's declaration for this function
     // when it is an executable's own `main` (symbol-named, or the Mach-O
     // `LC_MAIN` convention's) that no other stream declares.
+    let image_apple = arch.image_apple;
     let elfmain_rt = match &arch.elfmain_main_decl {
         Some((at, pieces))
             if pending_proto.is_none()
@@ -2622,8 +2623,10 @@ fn decompile_func_full_with_objects_inner(
             // unlocked and take the runtime's names and types only as far as
             // their own recovery goes (`kuna_elfmaindecl`).
             fd.apply_locked_prototype_with_model(&rt.output, None)?;
-            fd.get_func_proto_mut().set_input_lock(false);
-            fd.kuna_set_elfmain(Some(rt.fresh()));
+            if !rt.is_locked() {
+                fd.get_func_proto_mut().set_input_lock(false);
+                fd.kuna_set_elfmain(Some(rt.fresh()));
+            }
         } else if let Some(model) =
             fd.get_arch().bound_proto_model(&entry_addr)
         {
@@ -2791,8 +2794,10 @@ fn decompile_func_full_with_objects_inner(
     let mut wide_spoiled = false;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
-        // runtime seed typed and named is decompiled again without the seed.
-        let mut elfmain = elfmain_rt.as_ref();
+        // runtime seed typed and named is decompiled again without the seed. (kuna
+        // `machomain`) A Mach-O's is decompiled again with the declaration stated
+        // through the last argument it reads.
+        let mut elfmain = elfmain_rt.clone();
         let result = loop {
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
@@ -2820,7 +2825,7 @@ fn decompile_func_full_with_objects_inner(
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain, latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2850,7 +2855,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, narrow, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
+                    match attempt(None, unguarded, narrow, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }
@@ -2883,9 +2888,12 @@ fn decompile_func_full_with_objects_inner(
                     }
                 }
             };
-            if elfmain.is_some() && !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
-                elfmain = None;
-                continue;
+            if let Some(rt) = elfmain.take() {
+                if !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
+                    let finished = result.as_ref().ok().filter(|_| image_apple && !rt.is_locked());
+                    elfmain = finished.and_then(|fd| rt.stated(fd));
+                    continue;
+                }
             }
             break result;
         };

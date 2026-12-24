@@ -23,6 +23,11 @@
 //! is left as the analysis finds it. [`settled`] checks the finished function:
 //! the parameters it declares must be exactly what was typed and named, or the
 //! drive decompiles it again without the seed.
+//!
+//! The entry of a Mach-O `LC_MAIN` image (`machomain`) is the exception to that
+//! last step: nothing but the convention names it, so a `main` that reads
+//! `argv` but not `argc`, or only `envp`, is decompiled again with the runtime's
+//! declaration stated through the last argument it reads ([`Runtime::stated`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -56,6 +61,8 @@ pub struct Runtime {
     pub output: PrototypePieces,
     /// Set once [`input_type`] has typed an input.
     typed: Cell<bool>,
+    /// `output` holds parameters too, and all of it is locked ([`Self::stated`]).
+    locked: bool,
 }
 
 impl Runtime {
@@ -92,17 +99,53 @@ impl Runtime {
         output.intypes.clear();
         output.innames.clear();
         output.input_storage.clear();
-        Some(Runtime { slots, entries, output, typed: Cell::new(false) })
+        Some(Runtime { slots, entries, output, typed: Cell::new(false), locked: false })
     }
 
     /// A copy for one drive, with nothing typed yet.
     pub fn fresh(&self) -> Rc<Runtime> {
         Rc::new(Runtime { typed: Cell::new(false), ..self.clone() })
     }
+
+    /// Whether the declaration is stated outright, its parameters locked.
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The declaration through the last runtime argument the finished `fd`
+    /// reads, for a drive that locks it. `None` when `fd` reads no runtime
+    /// argument, or reads parameter storage none of the three arrives in.
+    pub fn stated(&self, fd: &Funcdata) -> Option<Runtime> {
+        let mut through = 0;
+        for (addr, size) in read_storage(fd, self) {
+            let slot = self.slots.iter().position(|s| overlaps(&addr, size, &s.addr, s.size))?;
+            through = through.max(slot + 1);
+        }
+        let read = self.slots.get(..through).filter(|read| !read.is_empty())?;
+        let mut output = self.output.clone();
+        output.intypes = read.iter().map(|s| Rc::clone(&s.ct)).collect();
+        output.innames = read.iter().map(|s| s.name.clone()).collect();
+        Some(Runtime { output, typed: Cell::new(false), locked: true, ..self.clone() })
+    }
 }
 
 fn overlaps(a: &Address, asize: int4, b: &Address, bsize: int4) -> bool {
     a.overlap(0, b, bsize) >= 0 || b.overlap(0, a, asize) >= 0
+}
+
+/// The function inputs the body reads in storage the convention passes a
+/// parameter in.
+fn read_storage(data: &Funcdata, rt: &Runtime) -> Vec<(Address, int4)> {
+    data.vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter_map(|id| data.vbank().get(id))
+        .filter(|v| {
+            v.is_input()
+                && !v.has_no_descend()
+                && rt.entries.iter().any(|(ea, es)| overlaps(v.get_addr(), v.get_size(), ea, *es))
+        })
+        .map(|v| (v.get_addr().clone(), v.get_size()))
+        .collect()
 }
 
 /// How many runtime arguments the body reads, when the inputs it reads in
@@ -111,16 +154,7 @@ fn overlaps(a: &Address, asize: int4, b: &Address, bsize: int4) -> bool {
 /// than the slot, a read past the third).
 pub fn read_slots(data: &Funcdata) -> Option<usize> {
     let rt = data.kuna_elfmain()?;
-    let mut read: Vec<(Address, int4)> = Vec::new();
-    for id in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
-        let Some(v) = data.vbank().get(id) else { continue };
-        if v.is_input()
-            && !v.has_no_descend()
-            && rt.entries.iter().any(|(ea, es)| overlaps(v.get_addr(), v.get_size(), ea, *es))
-        {
-            read.push((v.get_addr().clone(), v.get_size()));
-        }
-    }
+    let read = read_storage(data, rt);
     if read.len() > rt.slots.len() {
         return None;
     }

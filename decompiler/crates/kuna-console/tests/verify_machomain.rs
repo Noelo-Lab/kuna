@@ -16,8 +16,8 @@
 //! symbol table, and the pass leaves it alone.
 //!
 //! `tests/fixtures/macho-lc-main` holds the linker rule's images: `main` is a
-//! fact only where Apple's or LLVM's linker took its default entry `_main`.
-//! Its C images, Apple-linked and stripped, are named `main` by the
+//! fact only where Apple's, LLVM's or Zig's linker took its default entry `_main`.
+//! Its C images, linked by the first two and stripped, are named `main` by the
 //! `LC_MAIN` convention, including the one linked with `-e _other` (the
 //! limit). Its Go images keep the runtime's own entry name. Last, a name a
 //! source states outranks a made-up one at the same entry.
@@ -193,6 +193,29 @@ fn a_main_that_reads_envp_declares_it() {
         for anonymous in ["a0", "a1", "a2"] {
             assert!(!proto.contains(anonymous), "{fixture}: {anonymous} in {proto}");
         }
+    }
+}
+
+/// A `main` whose reads are not the first runtime arguments keeps their names:
+/// one that reads `argv` alone, in an image built for macOS 10.11 (so with
+/// `LC_VERSION_MIN_MACOSX` and no `LC_BUILD_VERSION`), and one that reads
+/// `argc` and `envp`. The unlocked seed names nothing there, and left at that
+/// they printed `unsigned long main(unsigned long a0,void *a1)`.
+#[test]
+fn a_main_that_skips_an_argument_is_declared_through_the_last_it_reads() {
+    for (fixture, names, unread, call) in [
+        ("c-x86_64-argv-stripped", &["argc", "argv"][..], "envp", "argv[1]"),
+        ("c-arm64-argc-envp-stripped", &["argc", "argv", "envp"][..], "a0", "= *envp"),
+    ] {
+        let prog = bootstrap_lc_main(fixture);
+        let addr = prog.lookup_symbol("main").unwrap_or_else(|| panic!("{fixture}: main is named"));
+        assert_eq!(named(&entry_at(&prog, addr.get_offset())).1, Some(NameSource::LcMainConvention), "{fixture}");
+        let body = decompile(prog, "main");
+        for name in names {
+            assert!(body.contains(name), "{fixture}: {name} in:\n{body}");
+        }
+        assert!(!body.contains(unread), "{fixture}: {unread} in:\n{body}");
+        assert!(body.contains(call), "{fixture}: {call} in:\n{body}");
     }
 }
 

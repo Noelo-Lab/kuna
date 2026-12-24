@@ -9067,12 +9067,14 @@ takes `_main` when no `-e` names another (`apple-oss-distributions/ld64`,
 `if ( fEntryName == NULL ) fEntryName = "_main";`), and so does LLVM's `ld64.lld`
 (`lld/MachO/Driver.cpp` at `llvmorg-21.1.8`, `link()`:
 `if (config->outputType == MH_EXECUTE) config->entry =
-symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"), ...)`). The pass
-therefore names the entry only in an image whose `LC_BUILD_VERSION` lists one of
-those two linkers (tool `LD`, 3, or `LLD`, 4, in `mach-o/loader.h`). It refuses an
-image that lists any other tool, lists none (Go's linker writes `LC_BUILD_VERSION`
-with no tools), or has no `LC_BUILD_VERSION` (one built for macOS 10.13 or earlier
-records `LC_VERSION_MIN_MACOSX`, which names no tool). It also refuses one that carries a Go
+symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"), ...)`). Zig's own linker
+has the same default. The pass therefore names the entry in an image whose
+`LC_BUILD_VERSION` lists one of those linkers (tool `LD`, 3, or `LLD`, 4, in
+`mach-o/loader.h`, or Zig's 5), and in one with no `LC_BUILD_VERSION` that has an
+`LC_VERSION_MIN_*` command: Apple's `ld` and `ld64.lld` write that command, which
+names no tool, for macOS 10.13 and earlier. It refuses an image whose
+`LC_BUILD_VERSION` lists any other tool or none (Go's linker writes it with no
+tools), and one with neither command. It also refuses one that carries a Go
 section (`__gopclntab`, `__go_buildinfo`) whatever linked it, and one whose load
 commands do not all read, or whose `LC_BUILD_VERSION` counts more tool records
 than it holds: only a scan that finishes can license the name. The name's source
@@ -9090,7 +9092,8 @@ The declaration rides the same fact, but as a convention, not a fact about the
 function: with the `-e` limit above the entry may be any function. So the pass
 hands `int main(int argc, char **argv, char **envp)` over by the entry's address through
 `AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a symbol-named
-`main` (§1.5 below), and locks no input, where `entrymainproto` applies a PE
+`main` (§1.5 below), and locks no input (but for the case below of a `main` that
+skips an argument), where `entrymainproto` applies a PE
 `main`'s declaration locked because a source names that function. The drive
 locks only the `int` return, and a parameter the function's own analysis
 recovers takes `argc`, `argv` or `envp`, with its type, only where the inputs
@@ -9105,7 +9108,14 @@ linker's default made it the C `main` (with the `-e` limit), so the runtime's
 lets a string literal render through `argv[i]`. `envp` is declared as `elfmain`
 declares it: `dyld` passes it and a fourth `apple` pointer, and a `main` that
 ignores `envp` declares no third parameter, while one that reads it keeps the
-names of all three.
+names of all three. A `main` whose reads are not the first arguments, such as one
+that reads `argv` and never `argc`, takes no name that way. The drive decompiles it
+again with the declaration locked through the last argument it reads
+(`Runtime::stated`), so it prints `int main(int argc,char **argv)` and
+`puts(argv[1])`; one that also reads storage none of the three arrives in stays as
+its own analysis finds it
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads)`).
 
 The refusals are what keep the claim honest. The pass refuses anything that is
 not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only
@@ -9119,16 +9129,10 @@ name, and every image the linker rule above refuses
 (entry_main_vma)`, the linker rule last). A sweep of the 23 Mach-O images of the
 RE corpus predates the linker rule. Then the pass fired on 8 and declined 15: 12
 already carried a `_main` symbol at that address and 3 were `LC_UNIXTHREAD`-only
-pre-10.8 images. The rule only adds a refusal, so those 15 are still declined. It
-is not known how many of the 8 still fire: since the rule, an image whose
-`LC_BUILD_VERSION` names neither `LD` nor `LLD`, or that has no
-`LC_BUILD_VERSION` (one built for macOS 10.13 or earlier), no longer fires, and
-the sweep has not been rerun with it, so this section states no current count,
-nor whether the corpus's acceptance image `bin/crackme0x04` is still named
-`main`. Of the 8 that fired then, 6 changed only the declaration line; 2 also
-gained one spurious argument at an unprototyped callee
-(`___chkstk_darwin(CONCAT44(v7,argc))`): a live argument register at a callee with
-no prototype, under a declaration that is not marked as `entrymainproto`'s are. Structurally inert on every ELF, PE and
+pre-10.8 images. The rule only adds a refusal, so those 15 are still declined. On
+the 29 Mach-O images of the crackme corpus the rule refuses none that the pass
+named before it: `crackme0x04` lists tool `LD`, and the three built for macOS
+10.11 or earlier have `LC_VERSION_MIN_MACOSX`. Structurally inert on every ELF, PE and
 COFF target, which is also why neither parity corpus can observe it in either
 direction: both are symbol-less ELF bytechunks.
 

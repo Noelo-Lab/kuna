@@ -3,7 +3,7 @@
 These fixtures test `machomain`
 (`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs`), which names the
 `LC_MAIN` entry `main` under the Mach-O `LC_MAIN` convention (`NameSource::LcMainConvention`).
-It does so only when Apple's or LLVM's linker built the image, no Go marker is present, and nothing
+It does so only when Apple's, LLVM's or Zig's linker built the image, no Go marker is present, and nothing
 else names the entry.
 
 | File | Size | SHA-256 |
@@ -15,6 +15,8 @@ else names the entry.
 | `c-x86_64-entry-other-stripped` | 4208 | `9f704e9946e886246bb3998afd02e1767bcc352f0c1621185bbcfbc2a2ebc005` |
 | `c-x86_64-envp-stripped` | 12536 | `0feb78a2a92ff794d0aa3a9c51292720616a1f389459fc96161808a4e7635ac1` |
 | `c-arm64-envp-stripped` | 49960 | `1dcf301bad3cfe965b06f332917b34f602003669c37205603c6969ea42ee7588` |
+| `c-x86_64-argv-stripped` | 12452 | `79ad4674bee6b79c07768e522d68b7497f2db76bdacd768eb73d1aefbe4c7860` |
+| `c-arm64-argc-envp-stripped` | 49888 | `17e1624a454516e7b85e9cb3934b483ea5f359cf53b760eee55961ec4d093575` |
 
 ## Go: `tiny.go`, go1.26.0, internal linking
 
@@ -67,5 +69,25 @@ convention's declaration names all three. `LC_BUILD_VERSION` lists tool `LD` (3)
 
 - **`c-x86_64-envp-stripped`:** `LC_MAIN` is `main`, at `0x100000560`.
 - **`c-arm64-envp-stripped`:** `LC_MAIN` is `main`, at `0x100000568`.
+
+## C: `argv.c`, Ubuntu clang 21.1.8 and LLVM's `ld64.lld` 21.1.8
+
+```
+clang-21 -target x86_64-apple-macos10.11 -O1 -c -o argv.o argv.c
+ld64.lld-21 -arch x86_64 -platform_version macos 10.11 10.11 -no_exported_symbols \
+  -undefined dynamic_lookup -o c-x86_64-argv-stripped argv.o
+clang-21 -target arm64-apple-macos11 -O1 -DENVP -c -o envponly.o argv.c
+ld64.lld-21 -arch arm64 -platform_version macos 11.0 11.0 -no_exported_symbols \
+  -undefined dynamic_lookup -o c-arm64-argc-envp-stripped envponly.o
+llvm-strip-21 --strip-all c-x86_64-argv-stripped c-arm64-argc-envp-stripped
+```
+
+The arguments `main` reads are not the first ones, so the declaration is stated through the last
+one it reads.
+
+- **`c-x86_64-argv-stripped`:** reads `argv` and not `argc`. Built for macOS 10.11, it has
+  `LC_VERSION_MIN_MACOSX` and no `LC_BUILD_VERSION`, which would name the linker.
+- **`c-arm64-argc-envp-stripped`:** reads `argc` and `envp` and not `argv`. `LC_BUILD_VERSION`
+  lists tool `LLD` (4).
 
 Every build above is reproducible: a second build gives the same SHA-256.
