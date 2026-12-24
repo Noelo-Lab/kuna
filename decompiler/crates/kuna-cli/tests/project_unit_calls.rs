@@ -611,7 +611,7 @@ fn check_bytes_export(dir: &std::path::Path) -> Result<(), String> {
     };
     for (name, line) in [
         ("doubled", "return (*(float *)&level) + (*(float *)&level);"),
-        ("bits", "return (unsigned long)(*(unsigned int *)&level) / 3;"),
+        ("bits", "return (*(unsigned int *)&level) / 3;"),
         ("set_bits", "(*(unsigned int *)&level) = a0;"),
         ("set_handler", "(*(unsigned long *)&handler) = a0;"),
         ("fire", "v1 = (*(*(int (*(*))(int))&handler))(a0 + 1);"),
