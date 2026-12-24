@@ -1683,8 +1683,9 @@ read of it prints as `p->data[i]`; GNU's zero-length array (`char data[0];`) as
 the last member is read the same way. Not read, and reported as rejected: `sizeof` in a
 constant expression, a flexible or zero-length array member that is not a
 struct's last member or sits in a union, a `#pragma pack` inside a record's
-braces, an anonymous struct or union member,
-and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
+braces, and an anonymous struct or union member. An empty parameter list
+(`int f()`) states no parameters and prints as `(...)`; write `int f(void)` for a
+function that takes none. Accepted wherever `--assert` is, with its limits: not with
 `--jobs` above 1 on a whole-binary run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in

@@ -313,6 +313,17 @@ fn proto_simple_two_int_params() {
     assert_eq!(p.first_var_arg_slot, -1);
 }
 
+/// `f()` states no list, and `f(void)` an empty one.
+#[test]
+fn an_empty_parameter_list_is_not_a_void_one() {
+    let f = factory();
+    for (list, slot) in [("()", 0), ("(void)", -1)] {
+        let p = parse_protopieces(&format!("int4 func{list};"), &f, org()).unwrap();
+        assert!(p.intypes.is_empty(), "{list}");
+        assert_eq!(p.first_var_arg_slot, slot, "{list}");
+    }
+}
+
 #[test]
 fn proto_mixed_param_types() {
     // testfuncproto funcproto_smallregister.

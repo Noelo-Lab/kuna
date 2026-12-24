@@ -2445,7 +2445,14 @@ impl<'a> CParse<'a> {
     /// `parameter_type_list: parameter_list | parameter_list ',' DOTDOTDOT`
     /// (`grammar.y:184-187`).  Returns the parameter declarators with a trailing
     /// `None` for the `...` (the varargs marker `newFunc` pops).
+    ///
+    /// (kuna) An empty list, `f()`, states no parameters, unlike `f(void)`, which
+    /// states that there are none. It reads as the varargs marker alone, the shape
+    /// debug information gives the same declaration.
     fn parameter_type_list(&mut self) -> KunaResult<Vec<Option<TypeDeclarator>>> {
+        if matches!(self.peek()?, PToken::Punct(b')')) {
+            return Ok(vec![None]);
+        }
         let saved = self.declaration_layout;
         let v = self.parameter_list();
         self.declaration_layout = saved;

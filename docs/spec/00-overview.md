@@ -3309,6 +3309,12 @@ rejected by name rather than as a bare syntax error, and a keyword whose width
 the compiler spec never declared names nothing on that target and is rejected
 too, rather than resolving to a zero-sized type.
 
+An empty parameter list is C's too: `f()` states no parameters, and `f(void)`
+states that there are none (`CParse::parameter_type_list`). The first is stored
+as a list open from its first parameter (`first_var_arg_slot` 0), as debug
+information's unspecified parameters are, so a call keeps the arguments recovered
+for it.
+
 The Ghidra vocabulary is untouched and still wins: a run of exactly one keyword
 is resolved by `findByName` first, so `void`, `char` and any host-supplied type
 that happens to be spelled with a keyword resolve to exactly the interned type
