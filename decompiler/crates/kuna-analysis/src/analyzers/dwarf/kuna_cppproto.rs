@@ -91,6 +91,10 @@ pub(super) struct ResolvedSub {
     /// definition's own `DW_AT_name` (i.e. the definition would otherwise have
     /// been dropped entirely).
     pub chased: bool,
+    /// (kuna) How the image spells the name: the spelling of the DIE that
+    /// supplied it (its linkage name, else its `DW_AT_name`), so a chased
+    /// definition, which states neither, takes its declaration's.
+    pub spelling: String,
     /// The return-type DIE offset (`None` => `void`).
     pub type_ref: Option<usize>,
     /// The `DW_TAG_formal_parameter` DIE offsets, in declaration order.
@@ -137,6 +141,7 @@ pub(super) fn resolve_subprogram(
     Some(ResolvedSub {
         name: qualified_name(named, dies),
         chased,
+        spelling: named.spelling().to_string(),
         type_ref: sub.type_ref.or_else(|| decl.and_then(|d| d.type_ref)),
         params,
         first_var_arg_slot,
@@ -361,5 +366,38 @@ pub(super) fn collect_fbreg_locals(
             type_: ty,
             stack_offset: cfa.wrapping_add(fbreg),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subprogram(name: &str, linkage: &str) -> DieSnap {
+        let mut die = DieSnap::new(gimli::DW_TAG_subprogram, 1);
+        die.name = name.to_string();
+        die.source_name = name.to_string();
+        die.linkage_name = linkage.to_string();
+        die.has_linkage_name = !linkage.is_empty();
+        die
+    }
+
+    /// A definition that states only `DW_AT_specification` takes its name and
+    /// its spelling from the declaration it links to, as `cppproto_x86_64`'s
+    /// out-of-line `Account::deposit` at 0x4011b2 does
+    /// (`_ZN7Account7depositEi`); a definition that names itself keeps its own.
+    #[test]
+    fn a_chased_definition_takes_its_declarations_spelling() {
+        let mut definition = subprogram("", "");
+        definition.origin_is_spec = true;
+        definition.origin_ref = Some(1);
+        let own = subprogram("helper", "");
+        let dies = BTreeMap::from([(1, subprogram("deposit", "_ZN7Account7depositEi")), (2, definition.clone())]);
+        let chased = resolve_subprogram(&definition, &dies).expect("a name from the declaration");
+        assert!(chased.chased);
+        assert_eq!(chased.spelling, "_ZN7Account7depositEi");
+        let named = resolve_subprogram(&own, &dies).expect("its own name");
+        assert!(!named.chased);
+        assert_eq!(named.spelling, "helper");
     }
 }

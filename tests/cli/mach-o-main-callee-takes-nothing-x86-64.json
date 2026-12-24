@@ -1,0 +1,36 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "tests/fixtures/macho-lc-main/c-x86_64-takes-nothing-stripped",
+    "binary_sha256": "9a78ff185ffd1f647a95d041c8f25e12cfe7e962aca3ffa140ac2ec160f0f2cc",
+    "binary_size": 16596,
+    "binary_source": "in-repo",
+    "in_repo_path": "tests/fixtures/macho-lc-main/c-x86_64-takes-nothing-stripped"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int main\\(int argc,char \\*\\*argv\\)",
+      "sub_1000005a0\\(\\);",
+      "puts\\(argv\\[1\\]\\);"
+    ],
+    "stdout_absent": [
+      "CONCAT44"
+    ]
+  }
+}

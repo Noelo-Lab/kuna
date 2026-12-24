@@ -240,6 +240,6 @@ pub(super) fn collect(
     }
     by_vma
         .into_iter()
-        .map(|(addr, name)| SymFact { addr, name, kind: SymKind::Data })
+        .map(|(addr, name)| SymFact { addr, name, kind: SymKind::Data, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata) })
         .collect()
 }

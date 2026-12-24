@@ -1,7 +1,8 @@
 /* plt_shaped has the four instructions of an AArch64 PLT entry (adrp x16; ldr x17, [x16, #off];
  * add x16, x16, #off; br x17), but it jumps through `slot`, a pointer in .data, and no import is
- * bound to it: a static program with no dynamic section. The project export must not give it
- * the open parameter list of an import's stub.
+ * bound to it: a static program with no dynamic section. kuna cannot read where `slot` points,
+ * so the jump forwards what its caller passed, and every C render states it as taking any
+ * arguments, as an import's stub.
  * Build (zig 0.16.0, clang/LLD 21.1), in this directory:
  *        zig cc -target aarch64-linux-musl -O0 -g0 -ffreestanding -fno-sanitize=undefined -nostdlib -static -no-pie -Wl,-z,max-page-size=4096 -o plt_shaped_aarch64 plt_shaped_aarch64.c */
 long target(long x) { return x + 1; }

@@ -895,16 +895,7 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
 }
 
 fn symbol_binding<'data, S: ObjectSymbol<'data>>(sym: &S) -> String {
-    if sym.is_weak() {
-        "weak"
-    } else if sym.is_local() {
-        "local"
-    } else if sym.is_global() {
-        "global"
-    } else {
-        "unknown"
-    }
-    .to_string()
+    crate::kuna_namesource::symbol_binding(sym).to_string()
 }
 
 /// Resolve a relocation's target symbol to a load address.  A defined symbol maps

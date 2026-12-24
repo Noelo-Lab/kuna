@@ -310,7 +310,7 @@ fn pe_declared_entry_outranks_the_import_slot_test() {
         .get_default_code_space()
         .cloned()
         .expect("a default code space");
-    prog.declare_function(Address::new(space, IATINCODE_SLOTS[0]), Some("declared"), 4)
+    prog.declare_function(Address::new(space, IATINCODE_SLOTS[0]), Some("declared"), 4, kuna_console::engine::NameSource::Declared)
         .expect("the declaration is accepted");
     let executable: Vec<u64> =
         prog.function_entries_executable().iter().map(|e| e.addr.get_offset()).collect();

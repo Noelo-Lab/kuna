@@ -327,6 +327,35 @@ fn comment_reaches_the_emitted_c() {
     );
 }
 
+/// A program that decompiles a function again seeds its directives again; the
+/// comment is printed once, and the second C is the first.
+#[test]
+fn comment_is_printed_once_however_often_its_function_is_decompiled() {
+    let mut prog = load();
+    prog.set_assertions(vec![directive(
+        "comment 0x400699 open the credentials file",
+        Body::Comment {
+            func: None,
+            addr: 0x400699,
+            text: "open the credentials file".into(),
+        },
+    )]);
+    assertions::apply_program_scoped(&mut prog);
+    let entry = prog
+        .resolve_entry(&EntrySelector::Name(TARGET.to_string()))
+        .expect("fauxware has an `authenticate`");
+    let first = decompile_targets(&mut prog, vec![entry.clone()], false, false, false);
+    let second = decompile_targets(&mut prog, vec![entry], false, false, false);
+    all_applied(&prog.assertion_outcomes());
+    let code = second[0].code.clone().unwrap_or_default();
+    assert_eq!(
+        code.matches("/* open the credentials file */").count(),
+        1,
+        "the comment is printed once per seed:\n{code}"
+    );
+    assert_eq!(first[0].code, second[0].code);
+}
+
 /// `function` — the `--define-function` spelling, carried by the same plane.
 #[test]
 fn function_declares_a_bounded_entry() {

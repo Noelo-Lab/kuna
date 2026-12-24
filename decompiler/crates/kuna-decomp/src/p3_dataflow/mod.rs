@@ -11,6 +11,7 @@ pub(crate) mod kuna_globalcallranges;
 pub(crate) mod kuna_loadguardreads;
 pub(crate) mod kuna_persistcalls;
 pub(crate) mod kuna_deadcascade;
+pub(crate) mod kuna_rulecache;
 pub(crate) mod kuna_prunedssa;
 mod kuna_bytestorewidth;
 pub mod kuna_boolbranch;

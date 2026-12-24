@@ -2667,6 +2667,67 @@ about the source type, and no callee or import name is used
 (`kuna_callarrayextent.rs (coalesce_delay_slot_init)`). Other targets, and
 SPARC32 pairs whose second store is outside the delay slot, keep the split.
 
+**A counted pointer walk's extent (kuna `countedwalk`, opt-in, default `off`).** An
+indexed base that starts a pointer walk has no index for `arrayextent` to
+bound: its one use is the entry input of a loop `MULTIEQUAL`, which the alias
+checker treats as an escape, so the base keeps the [0,3] floor and the slots
+the walk reads past it split into scalars. ChaCha20 built for AArch64 walks
+its 64-byte keystream block with `ldrb w13, [x11], #1` from `sp + 0x40` plus a
+masked start, counted down from `min(len, 64)` by `subs x8, x8, #1; b.ne`:
+upstream declares `int4 [8]` for the block, eight `int4` scalars for its other
+half, and a byte loop that subscripts past the array.
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_countedwalk.rs
+(walk_items)`, called from `funcdata_spacebase.rs (Funcdata::gather_open)`
+where `bounded_items` finds no bound, proves the walk's reach:
+
+- The pointer is a `MULTIEQUAL` in a loop header; the base arrives on an entry
+  edge and every back edge carries the pointer plus one positive constant
+  `step`. The entry pointer adds no value to the base's constant offset with a
+  negative sign, so the walk cannot start below it. Every use of the pointer
+  is a dereference at a constant offset at or above it, an additive step
+  towards one, the phi or a comparison (`kuna_countedwalk.rs (deref_extent)`).
+  Only a dereference whose block dominates the back edges counts: one under a
+  condition need not be made.
+- A counter in the same header adds one constant `delta` on every back edge,
+  `delta` divides `step`, and a loop block that dominates every back edge
+  leaves the loop exactly when the counter, or the value its back edges carry,
+  equals a loop-invariant value (`kuna_countedwalk.rs (counter)`), and no other
+  block leaves the loop. The walk
+  then takes `(end - count) / delta` steps, assuming it ends by its count
+  rather than wrapping.
+- The walk's last byte is the entry pointer plus `step` times the steps plus
+  the widest dereference (one step less when the exit tests the stepped
+  counter, and one step less for a dereference behind the exit test). The entry pointer, the counter's entry value on the same edge and
+  the end value are linear forms over leaf values
+  (`kuna_countedwalk.rs (linear)`), so a leaf added to both the pointer and the
+  count cancels: `(sp + 0x40 + i) + (n - i)` is `sp + 0x40 + n`.
+- Each remaining leaf is bounded from above by a constant or by the maximum of
+  the value-set analysis upstream runs for load guards (`rangeutil.rs
+  (ValueSetSolver)`), whose branch constraints give `n = max(min(len, 64), 1)`
+  the range `[1, 64]`, when the function compares the value, or one it is chosen
+  or copied from, against that maximum (`kuna_countedwalk.rs (compared)`); `x & m`
+  is at most `m` and at most `x` when `x` has such a bound, and a leaf subtracted
+  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`). A
+  width, a mask, a shift (`(bits + 7) >> 3`) or a test for zero is no bound: a
+  count held in a byte says 255 of an `int a[8]`.
+
+The base's open hint then reaches the bound, no further than the next pointer
+base above it, when the function itself stores every byte up to there
+(`kuna_countedwalk.rs (filled)`): ChaCha20 writes all sixteen words of its block,
+while `if (n > 64) n = 64` over an `a[8]` limits the input and runs past everything
+the function stores. A count clamped to more than the array holds, but within the
+locals after it that the function fills too, passes that test and takes those locals
+in, so the option is off by default. The bound may stop short of the array, so a
+base `bounded_items` cannot bound stays one `arrayextent on` extends, and the room
+only adds to that; a bound past 64 KiB is none, before that stop applies (glibc's `_dl_runtime_profile_avx`
+copies `framesize` bytes to below its register block with such a walk). The reach is
+index evidence only: `RangeHint::attempt_join` joins the following hints of
+the array's element width, so the ChaCha20 block becomes `int4 [16]` and the
+stores to its second half print as elements, but a hint of another width (a
+16-byte vector store split into 8-byte halves past a byte array) still ends
+the array. A base with any other use, a walk with no such counter, or a leaf
+with no bound keeps upstream's floor.
+
 **Terminator absorption** (`option nulterminator`, **opt-in, default off**). An
 open hint that `attempt_join` cannot extend ends where the next hint starts, so
 `strncpy(buf, s, sizeof(buf) - 1); buf[sizeof(buf) - 1] = 0;` splits into `char
@@ -3091,7 +3152,33 @@ before `b[6]`. A store whose index has no bound keeps the open hint's four
 elements, and the same hints inside them are dropped when its guard keeps a
 slot there and the C prints it through the local at its base (`b[1] = i;
 b[j] = 3; return (short)b[1];` with `int b[8]` would otherwise split the array
-at `b[1]` and leave a scalar at its base).
+at `b[1]` and leave a scalar at its base). With
+`stackguard off` the printed canary check reads a slot past the array, and the
+constants dropped here are what upstream would have joined the later constant
+slots through: gcc -O0 zeroes `int seen[10] = {0}` with five qword stores, of
+which an index with no bound reaches only two, so the array printed as
+`int v3 [4]` and three `unsigned long` scalars. With that setting only
+(`strip_stack_guard` false), the array can run on over the zero stores that
+follow a dropped constant (`extend_over_zeros`); by default the pass and the
+retry below never act. The run acts only where the layout would end the array
+inside it (`joined_end`), and each slot's zero store must come right after the
+store of the slot below. A scalar, struct or second array zeroed beside the
+array gives the same stores, so the run is taken whole or not at all: no other
+constant store may touch its end (`int a[4] = {0}; int b[8] = {0};` with only
+`b[6]` used), none of its slots may have another write or a use by name in any
+layout pass (`Funcdata::note_touched`: constant propagation later removes the
+read of a scalar that is always zero), no index bound may end before it
+(`a[p[i] & 7]`), and the code may take no other address between the array's base
+and the run. Otherwise the layout stays as it was. A second object that nothing
+names and that is zeroed last still cannot be told from the array's own tail.
+The run comes after the guard-only slots are taken into the array below them
+(`drop_guard_only_hints`), which reads the constant hints it drops as the end of
+that array: dropped earlier, a scalar past them (`int a[8] = {0};
+int on = get();`) printed as `v1[10] = get()`
+(`tests/stages/kuna-storereach-constabsorb.xml`,
+`kuna-storereach-constabsorb-a64.xml`). A layout with a run that spoils the
+guard is made again without runs before the guard is narrowed or given up
+(`tests/stages/kuna-storereach-zerorun.xml`).
 
 The second is where an open range ends, which matters when the index is not
 bounded (`u.b[i]`, or a walk that starts at `&u.b[i]`). `RangeHint::attempt_join`
@@ -3249,7 +3336,9 @@ function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
 with the guard off for it, not by a restart in place (when the guard kept a
 slot only an unbounded store's whole window reaches, the first such copy keeps
 the guard with that window cut to four elements, chapter 03, and only a second
-spoil turns it off), so nothing the guarded
+spoil turns it off; a function whose layout ran an array on over the zero stores
+after it is tried again without such runs, `Funcdata::withdraw_zero_runs`,
+before each of those steps), so nothing the guarded
 analysis recovered (its pending comments, its Override entries) seeds the
 second. The second analysis therefore prints
 the unguarded analysis. Another example is a buffer written only by a walk through a
@@ -3418,6 +3507,13 @@ address is renamed whatever its size, and the per-high arm then defers to it.
 Ghidra records its 8-byte `local_res18` for a home slot the restructure maps
 as a 16-byte array; renaming only the 8-byte store's high split the store and
 the call's argument into two variables.
+A record inside a Symbol that starts below it names nothing, as upstream's
+`findOverlap` entry must start at the recorded address. Ghidra's analysis
+records a local for each slot the code touches, such as a buffer's `short` field
+(`local_56` in `struct faillog`) or each 8-byte store that zeroes an `int[10]`.
+Naming that slot's high printed the field as a variable of its own beside the
+buffer that `fread` fills, or declared unused `undefined8` locals over the
+array.
 A variable whose storage is a HASH rather than an address needs the parallel
 list: C++ keeps `dynRecommend` and re-applies it through
 `DynamicHash::findVarnode` (varmap.cc:1557-1573).  kuna ports that too
