@@ -2144,7 +2144,8 @@ const GUARD_EVALUATION_OPS: usize = 32;
 /// `vn` itself is, as C++ has it, or (kuna) a value computed from such words and
 /// constants. The second is a table of offsets while flow has found one index
 /// only, as before the back edges of a loop around the switch are decoded. A
-/// computed value past the reach of a table's one address counts for nothing:
+/// computed value past the reach of a table's one address, as the table would
+/// hold it ([`JumpBasicModel::destination`]), counts for nothing:
 /// [`JumpTable::sanity_check`] would call it a thunk, whose jump prints with no
 /// warning, though it can be the first case of a function over 64 KiB.
 fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Option<uintb>> {
@@ -2155,11 +2156,11 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Opt
     }
     let mut emul = EmulateFunction::new(fd);
     emul.set_readonly_image_required(true);
-    let jump = fd.obank().get(jump).unwrap().get_addr();
-    let unit = jump.get_space().map_or(1, |space| space.get_word_size());
-    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&dest| {
-        let dest = AddrSpace::address_to_byte(dest, unit);
-        crate::kuna_constselectjump::kuna_destination_is_local(jump.get_offset(), dest)
+    let (space, mask) = JumpBasicModel::destination_space(fd, jump);
+    let jump = fd.obank().get(jump).unwrap().get_addr().get_offset();
+    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| {
+        let dest = JumpBasicModel::destination(&space, mask, raw).get_offset();
+        crate::kuna_constselectjump::kuna_destination_is_local(jump, dest)
     }))
 }
 

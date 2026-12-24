@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    The switch of kuna-switchfirstslot.xml on 64-bit ARM, with its first case
+    0x10000 bytes before the dispatch and bit 0 set in that row of the table. A
+    destination drops the bits below a function pointer's alignment, so the row
+    computes an address 0xffff bytes from the jump and means one 0x10000 bytes
+    from it, too far for a table's one address. The jump keeps its warning, as
+    in kuna-switchfirstfar.xml.
+-->
+<bytechunk space="ram" offset="0x110020" readonly="true">2100030b00088052f83f0014</bytechunk>
+<bytechunk space="ram" offset="0x120000" readonly="true">01008052e007805200fc00511f0c007188010054620700104058a0b84000008b00001fd6217c041be003052af7ffff172124005120088052f4ffff172100044ae003012ac0035fd6</bytechunk>
+<bytechunk space="ram" offset="0x120100" readonly="true">21fffeff24ffffff30ffffff3cffffff</bytechunk>
+<symbol space="ram" offset="0x120000" name="state"/>
+</binaryimage>
+<script>
+  <com>load function state</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHFIRSTTAG #1: the unresolved jump keeps its warning" min="1" max="1">jump-as-call|Treating indirect jump as call</stringmatch>
+</decompilertest>

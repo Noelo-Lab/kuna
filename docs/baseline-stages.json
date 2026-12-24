@@ -4231,6 +4231,7 @@
     "data:SWITCHFIRSTSLOT #2: the dispatch is not a call",
     "data:SWITCHFIRSTSLOT #3: each of the four states is a case",
     "data:SWITCHFIRSTSLOT #4: the last case's body is there",
+    "data:SWITCHFIRSTTAG #1: the unresolved jump keeps its warning",
     "data:SWITCHGUARDRELOAD #1: the five legal rows of the reloaded-byte switch are recovered once each",
     "data:SWITCHGUARDRELOAD #2: the switch closes after row 4, the last row the guard allows",
     "data:SWITCHGUARDRELOAD #3: no row past the guard sends flow into an instruction interior",
