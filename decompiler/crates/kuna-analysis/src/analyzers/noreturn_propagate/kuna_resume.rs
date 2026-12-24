@@ -14,8 +14,10 @@
 //! sees `call __cxa_throw` (no-return) and nothing after it, and states that
 //! `caught` never returns; its callers then lose their own code after the call.
 //! So every rule that concludes no-return from a function's code walks these
-//! resumption points as extra roots, or proves the function has none, or refuses
-//! (the call keeps its default: it returns) and says why.
+//! resumption points as extra roots, or proves the function has none. Where the
+//! tables do not say, an endless loop is refused (the call keeps its default: it
+//! returns) and its C says why; a function whose paths end at a call that does not
+//! come back stands (see `closed` in the parent module).
 //!
 //! This module reads the points from the tables the image's own unwinder reads:
 //!
@@ -62,6 +64,7 @@ mod x86seh;
 mod tests;
 
 use mem::Mem;
+pub(crate) use pdata::TRY_BLOCKS;
 
 /// A code range whose throws resume the function at `at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +276,23 @@ impl Resumption {
             self.everywhere,
             self.seh.as_ref().map_or(0, x86seh::Frames::helper_count),
         )
+    }
+
+    /// Where the table entry that starts at `entry` ends: a function's extent, as
+    /// the unwinder sees it. 0 without one.
+    pub(crate) fn extent_from(&self, entry: u64) -> u64 {
+        let items = &self.regions.items;
+        let first = items.partition_point(|&(start, _, _)| start < entry);
+        items[first..].iter().take_while(|&&(start, _, _)| start == entry).map(|&(_, end, _)| end).max().unwrap_or(0)
+    }
+
+    /// Does the function holding the byte before `addr` end at `addr`, as the
+    /// unwinder sees it?
+    pub(crate) fn ends_at(&self, addr: u64) -> bool {
+        let regions = &self.regions;
+        let Some(segment) = regions.bounds.partition_point(|&b| b < addr).checked_sub(1) else { return false };
+        let (Some(&lo), Some(&hi)) = (regions.offsets.get(segment), regions.offsets.get(segment + 1)) else { return false };
+        regions.held[lo..hi].iter().any(|&i| regions.items[i as usize].1 == addr)
     }
 
     /// Does any address of `[start, end)` carry a resumption point or a refusal?

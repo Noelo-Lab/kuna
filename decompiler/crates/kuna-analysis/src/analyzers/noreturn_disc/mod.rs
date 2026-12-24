@@ -82,7 +82,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::listing::{Listing, RefKind};
-use crate::noreturn_propagate::{proven_no_return, tracing, Resumption, ReturnSites, Verdict};
+use crate::noreturn_propagate::{goes_on, proven_no_return, tracing, Resumption, ReturnSites, Verdict};
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, NoReturnRefusal, Phase};
 
 pub mod kuna_discstrict;
@@ -239,6 +239,7 @@ fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<
 ///    it inside its body ([`Resumption::any_in`]). The rule reads only the
 ///    callers, so for a body an exception can resume, the reach walk
 ///    ([`proven_no_return`], landing pads as roots) must prove it, or it is refused.
+///    Tables that do not say where it resumes leave the evidence as it is.
 /// 2. **Last-act promotion** (the fixpoint feedback): a function whose terminal
 ///    instruction is a call to an already-discovered-no-return function is itself
 ///    no-return — so a wrapper-of-a-wrapper converges — when the reach walk proves
@@ -294,10 +295,12 @@ fn discover_noreturn(
             let (verdict, rule) = if no_fallthrough_evidence(listing, entry) >= EVIDENCE_THRESHOLD {
                 match resume.any_in(listing, entry, next) {
                     None => (Verdict::NoReturn, "evidence"),
-                    // The walk may still prove what the evidence alone cannot.
+                    // The walk may still prove what the evidence alone cannot, and
+                    // tables that do not say leave the evidence as it is.
                     Some(reason) => match proven_no_return(listing, entry, &terminal, resume, returns) {
-                        Verdict::NoReturn => (Verdict::NoReturn, "evidence+walk"),
-                        _ => (Verdict::Refused(reason), "evidence"),
+                        Verdict::NoReturn | Verdict::Endless => (Verdict::NoReturn, "evidence+walk"),
+                        _ if goes_on(reason) => (Verdict::Refused(reason), "evidence"),
+                        _ => (Verdict::NoReturn, "evidence"),
                     },
                 }
             } else if last_act_is_terminal_call(listing, entry, &terminal) {
@@ -323,7 +326,8 @@ fn discover_noreturn(
                 Verdict::Refused(reason) => {
                     refused.insert(entry, reason);
                 }
-                Verdict::MayReturn => {
+                // `noreturn_propagate` judges a loop, with its callers.
+                Verdict::MayReturn | Verdict::Endless => {
                     refused.remove(&entry);
                 }
             }

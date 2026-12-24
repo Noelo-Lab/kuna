@@ -13803,7 +13803,8 @@ below, from the entry and the landing pads, checks each conclusion: a promotion
 stands only when no path returns, which also rejects a branch that leaves the body
 for code that may return; and the evidence alone concludes a callee only when no
 exception can resume it inside its body (*Exception resumption points* below), else
-the walk must prove it or the callee is refused. Neither rule concludes the Go
+the walk must prove it or the callee is refused; tables that do not say where the
+exception resumes it leave the evidence as it is. Neither rule concludes the Go
 scheduler's `runtime.mcall`, which resumes its caller (as the propagation skips
 it). The threshold buys robustness to
 disassembly noise at the price of blindness to rarely-called functions; and the
@@ -13944,24 +13945,37 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   function ending in `call exit` — used to run past the call into alignment
   padding and the next function with a funcboundflow warning. The walk proves the
   loop closed: no edge or conditional tail call leaves it, no unresolved indirect
-  jump sits in it, and no landing pad of it may return. A branch to itself with no
-  fall-through, SLEIGH's spelling of x86 `HLT` (`goto inst_start`), waits for an
-  interrupt, which ends the wait, so the walk goes on at the next instruction: a
-  kernel's `hlt; ret` idle returns, and a `jmp .` reads as returning too. The
-  Listing stops at the wait, so where the next instruction is not decoded the
-  function is refused ("the code after its branch to itself (a hlt wait or a
-  jmp . loop) is not decoded"): musl's `abort`, a `for (;;) hlt;` stub and a
-  `for (;;);` loop keep the default, with the reason in their C. An x86 `UD2`
-  stays an unresolved transfer, so it answers
-  "returns". (kuna) A computed jump's cases are what the Listing read from its
-  table, and nothing tells the walk the table is complete: a table without a range
-  check is read until a word that is not code, so a case that returns can be
-  missing, and a path that ends at a no-return transfer elsewhere (a cleanup pad
-  that resumes unwinding, a case that jumps to an inferred endless loop) proves
-  nothing about it. So a walk that passes a computed jump never concludes: it goes
-  on, so a reachable RETURN still answers "returns", and is refused otherwise ("a
-  computed jump's recovered cases may not be all its targets"). A switch whose
-  every recovered arm is no-return (openssh `sshpkt_vfatal`) is refused with it.
+  jump sits in it, and no landing pad of it may return. The verdict is then
+  `Endless`, and it spreads to a caller whose paths end only at such loops.
+
+  An exception is still a way out of a loop, and `try { pump(); } catch (Done&) {}
+  rest();` runs `rest()`, which the compiler often places right after the call. So
+  an endless function keeps the default while a call to it is covered by a landing
+  pad from which a walk of the caller finds a way on
+  (`Rules::unless_caught`; "a caller can go on after an exception from its endless
+  loop"). A pad that only cleans up and resumes the unwind does not count.
+
+  A branch to itself with no fall-through is SLEIGH's spelling of a wait for an
+  interrupt (x86 `HLT` is `goto inst_start`), which ends the wait, so the walk goes
+  on at the next instruction and a kernel's `hlt; ret` idle returns. The mnemonic
+  tells a wait from a jump: `for (;;);` (`jmp .`, `b .`) is an endless loop. An x86
+  `UD2` stays an unresolved transfer, so it answers "returns".
+
+  Code the Listing has not decoded is read from the image for the walk
+  (`kuna_unread.rs`): a landing pad, the code after a wait, a case of a jump table.
+  Not on 32-bit ARM, where an address no flow reaches has no decode mode. A jump
+  that leaves the body for an address no function starts at is followed too, since
+  GCC puts the ends of landing pads in the function's `.cold` part.
+
+  (kuna) A computed jump with no recovered case is unresolved, except where the
+  x86-64 switch proof (`BoundedSwitches`) shows the check that bounds its table and
+  no branch enters between the check and the jump: every case is then walked, so
+  openssh's `sshpkt_vfatal`, a switch whose every case ends in `fatal`, is
+  concluded. Cases the Listing recovered by itself are not known to be all of them,
+  since a table without a range check is read until a word that is not code. So a
+  walk that passes such a jump goes on, so a reachable RETURN still answers
+  "returns", and is refused otherwise ("a computed jump's recovered cases may not be
+  all its targets").
   Only a plain
   call (no branch, no predicate) to terminal callees ends a path; a jump follows
   each static target, any of which may end at a terminal entry, and an instruction
@@ -14016,8 +14030,13 @@ so a walk from the entry alone states that `int caught(int x) { try { throw x; }
 catch (int v) { return v + 1; } }` never returns, and every caller then loses its
 code after the call. So no rule above states that a function does not return unless
 it has walked, as further roots, every point the image's exception tables say an
-exception resumes the function at, or has proven the function has none. Otherwise
-the function keeps the default (its calls return), the refusal and its reason are
+exception resumes the function at. A point it cannot walk refuses the function.
+Tables that do not say where the points are refuse an endless loop only: a function
+whose paths end at `abort` or a throw helper stands without them, as before this
+rule (`HOLDS`, `closed`). Over 120 Windows programs every such function with an
+undecoded handler was one that does not return (`terminate`, `_inconsistency`,
+Delphi's `_Halt0`, libstdc++'s `__throw_*` in stripped MinGW programs). A refused
+function keeps the default (its calls return), the refusal and its reason are
 recorded (`AnalysisOutput::noreturn_refusals`, dropped at the commit for a function
 another rule concluded), and its C opens with `noreturn: assumed to return because
 <reason>`. The tail rule cannot walk a pad past the instruction it checks last, so
@@ -14033,6 +14052,9 @@ come from the tables the image's own unwinder reads:
   opcodes, and compact descriptors are refused.
 - Mach-O `__unwind_info`: an entry whose encoding has `UNWIND_HAS_LSDA` finds its
   LSDA through the section's LSDA index, and a DWARF-mode entry names its FDE.
+- PE `.pdata` with a MinGW personality carries an LSDA as its handler data. A
+  handler the image does not name counts as one when its data reads as an LSDA of
+  the function whose landing-pad base is omitted (first byte 0xff).
 - PE `.pdata` (x64, ARM64, ARMNT): unwind data with no exception handler has none.
   A `__C_specific_handler` scope with a jump target is an `__except` block that
   resumes at that target. A `__CxxFrameHandler3`/`4` or `__GSHandlerCheck_EH*`
@@ -14049,12 +14071,12 @@ come from the tables the image's own unwinder reads:
 What does not decode refuses the functions it covers: an LSDA or unwind record that
 does not parse, a handler kuna does not know, an image that unwinds with
 setjmp/longjmp frames (`_Unwind_SjLj_Register`), and a relocatable object whose
-tables are not relocated. A landing pad the Listing has not decoded — the unwinder
-alone enters it, so it is code only where a call's fall-through runs into it —
-refuses too: a pad after a call, `__cxa_throw` included, is decoded as the call's
-fall-through, so such a pad follows a jump or a return, like the catch block after
-an endless loop, and `eh_frame_full` (§1.5) is the option that decodes pads, as
-functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
+tables are not relocated. A landing pad neither the Listing nor the image reader
+above decodes refuses every kind of function. A pad's last call, with nothing of the
+function after it, ends its path: libstdc++'s `__terminate` and
+`__cxa_call_unexpected` end in calls to each other. The function's extent is its
+table entry's, not the next entry's, since discovery can take a pad for a function.
+The undecoded tables include an ELF image whose `.eh_frame` kuna cannot find: without a
 section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
 one. An `.eh_frame` the image names but kuna cannot read refuses the same way (a
 section whose bytes lie outside the file, a `PT_GNU_EH_FRAME` whose header or table

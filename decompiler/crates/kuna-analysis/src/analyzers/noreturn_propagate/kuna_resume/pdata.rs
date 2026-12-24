@@ -19,7 +19,9 @@
 //!   refused: its continuation is the address the catch funclet returns.
 //! - A GNU personality (`__gxx_personality_seh0` and kin, MinGW) carries the GCC
 //!   LSDA as its handler data.
-//! - Any other handler, and one the image does not name, is refused.
+//! - A handler the image does not name (a stripped static MinGW program's) is
+//!   that personality when its data reads as an LSDA of its function.
+//! - Any other handler is refused.
 //!
 //! A 32-bit x86 image registers handlers in its frames instead
 //! ([`super::x86seh`]). The other PE machines' tables are not decoded: such an
@@ -41,7 +43,7 @@ pub(super) const UNDECODED: &str =
     "the image names an exception handler, and kuna does not decode this machine's exception directory";
 const MALFORMED: &str = "its unwind data does not parse";
 const UNKNOWN_HANDLER: &str = "its exception handler is not one kuna decodes";
-const TRY_BLOCKS: &str = "it has a C++ try block, whose continuation its catch funclet computes";
+pub(crate) const TRY_BLOCKS: &str = "it has a C++ try block, whose continuation its catch funclet computes";
 
 const UNW_FLAG_EHANDLER: u8 = 1;
 const UNW_FLAG_CHAININFO: u8 = 4;
@@ -231,7 +233,15 @@ fn handler_cover(
     names: &Names,
 ) -> Cover {
     let kinds: Vec<Handler> = names.at(handler).iter().filter_map(|name| handler_kind(name)).collect();
-    let Some(&kind) = kinds.first() else { return Cover::Unknown(UNKNOWN_HANDLER) };
+    let Some(&kind) = kinds.first() else {
+        // `DW_EH_PE_omit` for the landing pads' base: no scope table's count and
+        // no RVA of an aligned record starts with it.
+        let unnamed = names.at(handler).is_empty() && mem.word(data, 1, true) == Some(0xff);
+        return match unnamed.then(|| lsda_cover(mem, data, (start, end - start), ptr, true)) {
+            Some(cover @ (Cover::Never | Cover::Sites(_))) => cover,
+            _ => Cover::Unknown(UNKNOWN_HANDLER),
+        };
+    };
     if kinds.iter().any(|&other| other != kind) {
         return Cover::Unknown(UNKNOWN_HANDLER);
     }

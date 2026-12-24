@@ -5,8 +5,8 @@
     can resume it at a landing pad the rule has not walked
     (noreturn_propagate/kuna_resume.rs). A strict fix with no option. Each
     function's pads come from its FDE's LSDA call-site table in
-    .gcc_except_table and are walked as more roots of the function; a pad
-    kuna has not decoded leaves the function returning, and its C says why.
+    .gcc_except_table and are walked as more roots of the function. A pad no
+    flow decodes is read from the image for the walk (kuna_unread.rs).
 
     The image is decompiler/crates/kuna-analysis/tests/fixtures/
     noreturn_landingpad_x86_64 (recipe in its .cpp; the C++ runtime is a stub
@@ -17,11 +17,17 @@
     listing decodes it as the call's fall-through, the walk takes it, and
     caught_self is kept returning (#4). caught_loop loops forever around a
     call that may throw, and its pad follows the loop's jump, so no flow
-    decodes it: the loop alone would be no-return, but kuna keeps it
-    returning and its C says why (#3, #6).
+    decodes it: the loop alone would be no-return, but the pad returns, so
+    use_caught_loop keeps its code after the call (#6).
     guarded's pad runs ~Guard and resumes unwinding through _Unwind_Resume,
     so guarded still does not return: _start's call to it is the last thing
     in its branch (#5).
+
+    noreturn_caughtloop_x86_64 (recipe in its .cpp) is the other side: an
+    exception is the way out of the endless loops pump and drain, and the
+    callers that catch it, run and run_drain, go on with code the compiler
+    also placed after the call (#7, #8). Both loops stay returning, and their C
+    says why (#3). spin has no such caller, so idle ends at its call (#9).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -49,12 +55,32 @@
   <com>lo fu use_caught_loop</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_caughtloop_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu run_drain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pump</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu idle</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="noreturn pads #1: use_caught returns after caught" min="1" max="1">^  return 3;$</stringmatch>
 <stringmatch name="noreturn pads #2: _start goes on after use_caught" min="1" max="1">use_caught_self\(2\)</stringmatch>
-<stringmatch name="noreturn pads #3: caught_loop says why it is kept returning" min="1" max="1">noreturn: assumed to return because an exception resumes it at a landing pad kuna has not decoded</stringmatch>
+<stringmatch name="noreturn pads #3: pump says why it is kept returning" min="1" max="1">noreturn: assumed to return because a caller can go on after an exception from its endless loop</stringmatch>
 <stringmatch name="noreturn pads #4: use_caught_self returns after caught_self" min="1" max="1">^  return 4;$</stringmatch>
 <stringmatch name="noreturn pads #5: guarded still does not return, at its call in _start" min="1" max="1">^ +guarded\(.*\); // no-return$</stringmatch>
 <stringmatch name="noreturn pads #6: use_caught_loop returns after caught_loop" min="1" max="1">^  return 5;$</stringmatch>
+<stringmatch name="noreturn pads #7: run goes on after the loop its catch block ends" min="1" max="1">^  return seen \+ 7;$</stringmatch>
+<stringmatch name="noreturn pads #8: so does run_drain, whose loop has a cleanup pad" min="1" max="1">^  return seen \+ 8;$</stringmatch>
+<stringmatch name="noreturn pads #9: idle ends at a loop nothing catches" min="1" max="1">^  spin\(.*\); // no-return$
+^\}$</stringmatch>
 </decompilertest>

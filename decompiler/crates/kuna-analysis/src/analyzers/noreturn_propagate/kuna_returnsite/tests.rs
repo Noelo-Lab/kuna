@@ -292,7 +292,7 @@ fn each_call_site_has_its_own_verdict() {
         let Source::Listed(insns) = &mut engine.source else { unreachable!() };
         insns.extend([m.site(indirect, m.call_through(m.eax()))]);
         insns.insert(linked, (5, vec![m.call()]));
-        ReturnSites { engine: Some(engine), verdicts: RefCell::default() }
+        ReturnSites { engine: Some(engine), verdicts: RefCell::default(), unread: Unread::none() }
     };
     let thunk = || vec![vec![m.store(m.esp(), m.ecx())], m.ret()];
     let sites = [(SITE, direct(SITE), true), (indirect, through(indirect), true), (linked, direct(linked), false)];
@@ -309,7 +309,7 @@ fn each_call_site_has_its_own_verdict() {
         let mut engine_code = returns.engine.unwrap();
         let Source::Listed(insns) = &mut engine_code.source else { unreachable!() };
         insns.insert(AFTER, (1, m.ret()));
-        let returns = ReturnSites { engine: Some(engine_code), verdicts: RefCell::default() };
+        let returns = ReturnSites { engine: Some(engine_code), verdicts: RefCell::default(), unread: Unread::none() };
         for site in order {
             assert_eq!(returns.leaves(site, &direct(site)), site == indirect, "{site:#x} in order {order:x?}");
         }

@@ -63,6 +63,7 @@ use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::Translate;
 
+use super::kuna_unread::Unread;
 use crate::listing::kuna_pcode::{self, Op};
 use crate::listing::model::Insn;
 use crate::pass::AnalysisCtx;
@@ -77,6 +78,7 @@ pub(crate) struct ReturnSites<'a> {
     engine: Option<Engine<'a>>,
     /// The verdict per call site and callee entry.
     verdicts: RefCell<BTreeMap<(u64, u64), bool>>,
+    unread: Unread<'a>,
 }
 
 struct Engine<'a> {
@@ -95,7 +97,7 @@ enum Source<'a> {
 impl<'a> ReturnSites<'a> {
     /// Every callee is assumed to come back.
     pub(crate) fn none() -> Self {
-        ReturnSites { engine: None, verdicts: RefCell::default() }
+        ReturnSites { engine: None, verdicts: RefCell::default(), unread: Unread::none() }
     }
 
     pub(crate) fn of_image(ctx: &AnalysisCtx<'a>) -> Self {
@@ -111,13 +113,18 @@ impl<'a> ReturnSites<'a> {
                 sp: VarnodeData { space: sp.space, offset: sp.offset, size: sp.size },
             })
         };
-        ReturnSites { engine: engine(), verdicts: RefCell::default() }
+        ReturnSites { engine: engine(), verdicts: RefCell::default(), unread: Unread::of_image(ctx) }
+    }
+
+    /// The code the Listing has not read.
+    pub(super) fn unread(&self) -> &Unread<'a> {
+        &self.unread
     }
 
     /// Only the `(call site, callee)` pairs in `calls` leave.
     #[cfg(test)]
     pub(crate) fn leaving(calls: &[(u64, u64)]) -> Self {
-        ReturnSites { engine: None, verdicts: RefCell::new(calls.iter().map(|&call| (call, true)).collect()) }
+        ReturnSites { engine: None, verdicts: RefCell::new(calls.iter().map(|&call| (call, true)).collect()), unread: Unread::none() }
     }
 
     /// Is a callee of the call `insn` at `site` seen to transfer control without
