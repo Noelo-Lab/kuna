@@ -10037,6 +10037,23 @@ both hand-written assembly rather than compiler output: a pushed return address
 table in `.text` whose first byte is `0xc3` reads as an empty function. Off restores
 the previous discovery set exactly.
 
+(kuna) **Pointer tables a call is given both ends of**
+(`decompiler/crates/kuna-analysis/src/listing/kuna_ptrrange.rs (PointerRanges)`,
+always on) are what names such functions on i386. A C runtime keeps the routines it
+runs at start and exit in tables, and MSVC's startup passes the ends of each one:
+`push offset __xi_z ; push offset __xi_a ; call _initterm_e`. A word of the table is
+a function when the two instructions before a decoded direct call push its end and
+then its start, both aligned and in one read-only section; every word between them
+is null or an executable address; and the routine called, behind any jump thunk,
+calls through a pointer or is an import. The last condition is what separates the
+table from a pair of addresses handed to a routine that copies or counts. The
+entries re-seed the walk the way `addrtakenentry`'s do, for at most four rounds,
+since the UCRT's own initializers pass further tables. It applies wherever the
+walk's own set is committed. Without it the initializers and all that only they call
+are holes the gap walk starts functions in the middle of. Over 49 MSVC x86 programs
+scored against their linker maps, 1,513 of the 1,641 table words are functions of the
+map and the other 128 incremental-link thunks.
+
 (kuna) The caller-return filing
 (`decompiler/crates/kuna-analysis/src/listing/kuna_callerreads.rs (call_returns)`,
 always on) reads the completed walk for the decompiler rather than for the inventory: every
@@ -10699,6 +10716,42 @@ without losing or gaining a true function start; most of the mid-body entries th
 remain never touch decoded code — the tail of a function that ends in its own return
 — and are outside what a flow-join proof can see.
 
+(kuna) On i386 the code in front of a candidate in the same hole can refuse it too
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifrunin.rs (run_in)`, always
+on with `aif`). A function the walk has no edge to makes a hole whose first instruction
+is that function's start. When too few functions share its prologue the cursor slides
+on, and the next 4-byte boundary that opens with a common pair (`push eax ; call`)
+passes both acceptance tests in the middle of it. So the routine that starts where the
+hole does, past any filler, is validated the same way. When it is a valid subroutine and
+one of its instructions falls through into the candidate, the entry goes to the
+routine's start instead. That instruction must not be a call, which may not return, a
+user operation or filler. The routine is itself a block of another function when a
+computed jump opens its hole, when it uses a frame it never built (`foreign_frame`, as
+for `tailcallentry`), or when the bracket rule above refuses it; then nothing is planted
+and its body is consumed, as for the undecoded exception filters and handlers between
+the blocks of an MSVC function. The block is real code all the same, so the resumed walk
+(above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
+
+Compilers also keep data in `.text` in front of a function, and most of it decodes as
+code that runs into the function: switch tables, strings, the floating-point factors
+Delphi reads and COM's interface identifiers. The candidate is then a real entry, so it
+stays unless every byte in front of it is shown to be code. Three things have to hold.
+Nothing says that data lies there (`BracketEvidence::holds_data`): no address in the
+hole, other than the routine's own start, is the value of a word anywhere in the code,
+aligned or not, or of an aligned word of the data; none belongs to a constant that an
+instruction a little in front reads, to a string, to an identifier COM itself defines
+(`...-C000-000000000046`) or to the text `VC20XC00` in front of MSVC's
+`_except_handler3`; and no two neighbouring words are code addresses. The instructions
+cover the bytes from the routine's start to the candidate without a break, and each is
+one a compiler writes, since other data soon decodes to a `sti`, an `outsb` or an `add
+byte ptr [eax],al`. And the candidate builds no frame itself (`push ebp ; mov ebp,esp`),
+unless all that is in front of it is the `mov edi,edi` of a hot-patchable function. The
+filler skipped in front of the routine includes MASM's five-byte `add eax,0`. Nor does
+the gap walk probe a word of the switch table behind a function
+(`BracketEvidence::in_switch_table`): it and a neighbour hold addresses inside that
+function. The other architectures are left to the ordinary walk: an ARM literal pool
+decodes as code that runs into the next function.
+
 (kuna, GH-299) No gap entry starts on filler
 (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifnoppad.rs`, always on
 with `aif`; formerly the `aifnoppad` option). The holes
@@ -11073,7 +11126,7 @@ start, and over 320 generated multi-file non-PIE gcc, clang and i386 programs
 1,944 and none. A table reached only through an unchecked jump is no longer
 found by running into it from the table before.
 
-**Tail-call entries** (`tailcallentry`, on by default, ARM-only; kuna;
+**Tail-call entries** (`tailcallentry`, on by default, 32-bit ARM and i386; kuna;
 `decompiler/crates/kuna-analysis/src/listing/kuna_tailcallentry.rs (tail_call_entries)`)
 closes the walk's other structural blind spot. The recursive-descent walk
 (`decompiler/crates/kuna-analysis/src/listing/walk.rs`) makes a new function entry
@@ -11097,8 +11150,8 @@ conditional-branch predecessor means the caller's straight-line code runs into i
 which is ordinary intra-function flow); the branch must **leave the caller's
 entry-ordered function region**, so at least one other discovered entry lies
 between the branch and its target (one only the gap walk proposed and no call
-names is often a block of the very loop the branch closes, so it counts only when
-the target pushes registers in its first four instructions or the branch follows a
+names is often a block of the very loop the branch closes, so on ARM it counts only
+when the target pushes registers in its first four instructions or the branch follows a
 pop that restores `lr`, as a tail call does); the target's flow region must reach a `RETURN`
 or a computed jump, the same terminating-routine validity `ptrentry` uses and with
 the same absence of a length floor; and the target must not open with a stack
@@ -11118,9 +11171,29 @@ the full model rejects. So the pass checks for both models up front and yields
 nothing without them. In production the gate that enables the pass is the same
 one that enables the models, so the check is invisible there; it is what keeps a
 later change to either gate from quietly reducing the four guards to the rule
-they replaced. Output-changing (more functions), hence default-off; ARM-only and Listing-tier, so
-it is a strict no-op on every other architecture, with `listing off`, and on the
-XML datatest path.
+they replaced. Output-changing (more functions), hence default-off; Listing-tier, so
+it is a strict no-op with `listing off` and on the XML datatest path, as it is on
+every architecture but the two.
+
+On i386 the plain case is MSVC's entry point, `call __security_init_cookie ; jmp
+__scrt_common_main_seh`: nothing else names that function. The same four guards hold,
+read more strictly, because MSVC keeps blocks of one function (a `__finally` body, an
+exception handler, the code behind either) apart from its straight line and jumps
+between them. An entry bounds a region only where a symbol, another oracle or a direct
+call vouches for it, not where the walk was merely seeded by a prologue pattern, and
+never where only the gap walk proposed it, even if another of its guesses calls it; a
+`__finally` body its own function calls and then jumps over (`call L ; jmp end ; L: ...
+; ret ; end:`) bounds none. And the target must not use a stack frame it never built
+(`decompiler/crates/kuna-analysis/src/listing/kuna_foreignframe.rs (foreign_frame)`): on
+some path, up to its first call, it reads memory through `ebp` or executes `leave` or
+`mov esp,ebp` before it has set `ebp`, or returns with the stack above where it started.
+Nor may the target be the code up to one instruction's length behind a call of the very
+routine that jumps there: a protector writes `call L ; db 0x39 ; target:`, and `L` drops
+its return address and jumps to `target`, which is the middle of the calling function.
+Nor may its code go on, past its calls and short of any other function's start, to the
+middle of the function that jumps to it: that is a block a profile-guided build moved
+behind other functions, and as a function of its own it would take its registers and
+locals from nowhere.
 
 **Literal-pool inference** (`poolentry`, on by default, ARM-only; kuna;
 `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_poolentry.rs`) is aimed at

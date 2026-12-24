@@ -1051,10 +1051,30 @@ pub fn run_listing_consumers_replaying_observed(
             );
         }
     }
-    // (kuna `thunkentry`, `addrtakenentry`) Where the walk's own function set is
-    // committed (`funcdisc_recursive`, `fast_funcdisc`).
+    // (kuna `thunkentry`, `ptrrange`, `addrtakenentry`) Where the walk's own
+    // function set is committed (`funcdisc_recursive`, `fast_funcdisc`).
     let walk_committed = (arch.analysis_listing && arch.analysis_funcstart_patterns)
         || arch.analysis_fast_funcdisc;
+    // (kuna `ptrrange`) The functions of a pointer table a call is given both
+    // ends of, such as a C runtime's initializers, re-seed the walk.
+    // See `listing/kuna_ptrrange.rs`.
+    if walk_committed {
+        if let Some(ranges) = crate::listing::kuna_ptrrange::PointerRanges::new(&file) {
+            for _ in 0..crate::listing::kuna_ptrrange::MAX_ROUNDS {
+                let found = ranges.entries(&listing);
+                if found.is_empty() {
+                    break;
+                }
+                vouched.extend(found.iter().copied());
+                seeds.extend(found);
+                seeds.sort_unstable();
+                seeds.dedup();
+                listing = listing.resume(
+                    &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
+                );
+            }
+        }
+    }
     // (kuna `addrtakenentry`) Code whose address the program takes and no flow
     // reaches re-seeds the walk, which resumes from the Listing it already has.
     // See `aif/kuna_addrtakenentry.rs`.
@@ -1386,7 +1406,15 @@ pub fn run_listing_consumers_replaying_observed(
                 seeds.extend(guessed.iter().copied());
                 seeds.sort_unstable();
                 seeds.dedup();
-                if seeds.len() != before {
+                // The code the gap walk found to be a block of another function is
+                // walked for what it calls, and is no function itself.
+                let mut blocks: std::collections::BTreeSet<u64> = checked.blocks.iter().copied()
+                    .filter(|at| seeds.binary_search(at).is_err() && listing.function_at(*at).is_none())
+                    .collect();
+                if seeds.len() != before || !blocks.is_empty() {
+                    let mut roots = seeds.clone();
+                    roots.extend(blocks.iter().copied());
+                    roots.sort_unstable();
                     use crate::listing::kuna_armwalkmode::{misread_callees, misread_entries};
                     let misread = if crate::loadimage_object::is_arm32_language(&arch.archid) {
                         misread_entries(&listing, arch, code_space, guessed.iter().copied())
@@ -1394,8 +1422,10 @@ pub fn run_listing_consumers_replaying_observed(
                         Vec::new()
                     };
                     listing = listing.resume(
-                        &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
+                        &file, arch, translate, &roots, &funcsym_seeds, &seed_names, detail, plan,
                     );
+                    blocks.retain(|&at| !listing.is_called(at));
+                    listing.forget_functions(&blocks);
                     if !misread.is_empty() {
                         listing.forget_functions(&misread_callees(&listing, arch, code_space, misread, &seeds));
                     }
@@ -1462,7 +1492,7 @@ pub fn run_listing_consumers_replaying_observed(
     if arch.analysis_listing && arch.analysis_tailcallentry {
         let mut tce_out = AnalysisOutput::default();
         tce_out.entries =
-            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed);
+            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed, &vouched);
         out.push(("tailcallentry", tce_out));
     }
 
