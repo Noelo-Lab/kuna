@@ -119,7 +119,6 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     let mut excluded = vec![];
     for kind in [
         type_metatype::TYPE_FLOAT,
-        type_metatype::TYPE_PTR,
         type_metatype::TYPE_BOOL,
         type_metatype::TYPE_UNKNOWN,
     ] {
@@ -146,6 +145,20 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     let (fd, op) = slice(false, &whole, target, 8);
     for offset in [-1, 5, i64::MAX] {
         assert!(plan(&fd, op, &whole, 1, offset).is_none());
+    }
+}
+
+/// The low half of a pointer member is cast; its high half and the whole pointer are not.
+#[test]
+fn only_the_low_bytes_of_a_pointer_are_cast() {
+    let whole = structure(Rc::new(Datatype::new(8, type_metatype::TYPE_PTR)));
+    for (big, low) in [(false, 0), (true, 4)] {
+        for (size, offset, cast) in [(4, low, true), (4, 4 - low, false), (8, 0, false)] {
+            let target = Rc::new(Datatype::new(size, type_metatype::TYPE_INT));
+            let (fd, op) = slice(big, &whole, target, 8 + offset);
+            let shift = plan(&fd, op, &whole, 1, offset).map(|extraction| extraction.shift);
+            assert_eq!(shift, cast.then_some(0), "big={big} size={size} offset={offset}");
+        }
     }
 }
 

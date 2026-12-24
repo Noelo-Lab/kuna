@@ -46,8 +46,10 @@ the diagnostic `nocastprinting` setting still suppresses those conversions.
 An interior slice shifts the field first; its shift follows the input storage's
 byte order, so offset zero within a big-endian field denotes its high bytes.
 The field expression is evaluated once. Complete integer fields of the same
-type retain their existing spelling. Enum, float, pointer, boolean, volatile,
-incomplete and bitfield cases retain their existing paths. An ordinary integer
+type retain their existing spelling. The low bytes of a pointer field are cast to
+the operation's integer type too, `s - (int)v1.data`: C subtracts no pointer from an
+integer. Enum, float, boolean, volatile, incomplete and bitfield cases, and the other
+bytes of a pointer, retain their existing paths. An ordinary integer
 member still narrows when another member of the record contains bitfields.
 Accesses through an explicit symbol use their existing path. This corrects
 field extraction; it does not supply missing Rust signedness conversions in

@@ -1,4 +1,5 @@
 //! Preserve integer SUBPIECE width and bit position when projecting an implied struct field.
+//! Of a pointer field only the low bytes are taken: C cannot shift a pointer.
 
 use crate::context::OpId;
 use crate::dtype::{type_metatype, Datatype};
@@ -36,7 +37,7 @@ pub(crate) fn plan(
         || crate::kuna_typequal::is_volatile(field)
         || !matches!(
             field.get_metatype(),
-            type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+            type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_PTR
         )
         || !matches!(
             target.get_metatype(),
@@ -59,6 +60,9 @@ pub(crate) fn plan(
         offset
     };
     let shift = u64::try_from(low_byte).ok()?.checked_mul(8)?;
+    if field.get_metatype() == type_metatype::TYPE_PTR && (shift != 0 || size == field.get_size()) {
+        return None;
+    }
     if shift == 0 && matches!(target.compare(field, 10), Ok(0)) {
         return None;
     }

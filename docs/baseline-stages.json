@@ -7604,6 +7604,7 @@
     "data:the length word is the string length",
     "data:the loaded pair is never dropped at the first call",
     "data:the loaded pair reaches the first call as two slots",
+    "data:the low bytes of a pointer field are cast to an integer",
     "data:the masked byte broadcast displays its register source",
     "data:the masked byte broadcast reads its second parameter",
     "data:the masked byte store does not write the whole vector",
