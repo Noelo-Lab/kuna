@@ -1007,6 +1007,49 @@ fn ghidra_sim_faillog_rename_persistence() {
 }
 
 
+/// Ghidra's analysis records an untyped local for each stack slot the code
+/// touches, among them a field of a buffer: `local_56` for the `short` that
+/// sub_3320 reads and sets inside the 32-byte `struct faillog` that `fread`
+/// fills and `fwrite` writes back. Served as Java does (namelocked, not
+/// typelocked), that name must not split the field out of the buffer: the
+/// buffer's entry starts below it, so upstream's `findOverlap` arm skips it.
+#[test]
+fn ghidra_sim_faillog_host_local_inside_buffer() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    let run1 = run_session(&binary, &["sub_3320"]);
+    let entry_off = run1.addrs[0].get_offset();
+    let (spc, base) = run1.docs[0]
+        .localdb
+        .as_deref()
+        .expect("<localdb> present")
+        .iter()
+        .find(|s| s.cat < 0 && sim_symbol_size(s) == Some(32))
+        .and_then(|s| s.entry_storage.clone())
+        .expect("the 32-byte struct faillog buffer");
+    assert!(run1.docs[0].c_text.contains("[2]"), "the field reads through the buffer:\n{}", run1.docs[0].c_text);
+    let run2 = run_session_with(&binary, &["sub_3320"], move |o| {
+        o.local_var_overrides.insert(
+            entry_off,
+            vec![ghidra_sim::oracle::HostLocalVar {
+                name: "local_56".to_string(),
+                space: spc,
+                offset: base.wrapping_add(2),
+                size: 2,
+                first_use: None,
+                typelock: false,
+                hash: 0,
+            }],
+        );
+    });
+    let c = &run2.docs[0].c_text;
+    assert!(!c.contains("local_56"), "the field split out of the buffer:\n{c}");
+    assert_eq!(
+        c.matches("[2]").count(),
+        run1.docs[0].c_text.matches("[2]").count(),
+        "the field no longer reads through the buffer:\n{c}"
+    );
+}
+
 /// C2 (review round): a host-committed local whose only SymbolEntry is a
 /// DYNAMIC `<hash>` — the storage class Java writes for every
 /// `requiresDynamicStorage` variable (unique-space representatives,

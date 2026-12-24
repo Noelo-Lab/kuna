@@ -176,7 +176,7 @@ answer: it runs as before, without a warning.
 kuna test --all --baseline docs/baseline.json          # expect: PARITY OK
 kuna test --datatests --json                           # machine-readable
 kuna test --datatests --datatests-dir tests/stages \
-    --baseline docs/baseline-stages.json               # the stage-issue corpus (= make test-stages)
+    --baseline docs/baseline-stages.json --exact-baseline  # the stage-issue corpus (= make test-stages)
 kuna test --jvm                                        # the JVM engine's corpus (= make test-jvm)
 ```
 
@@ -184,7 +184,7 @@ kuna test --jvm                                        # the JVM engine's corpus
 in process: each case decompiles its class files with its pinned options and must print
 its pinned text, by a digest of kuna's text or by an expected file of kuna's reviewed text.
 It has no baseline: every case must match, and
-`--baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
+`--baseline`/`--exact-baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
 keys, and it needs neither the SLEIGH specs nor a JDK. `--name N` keeps the cases whose id
 contains `N`, `--jobs N|auto` sets how many run at once (default: the core count, at most
 16), `--manifest FILE` runs another manifest, `--out DIR` (new or empty) writes each run's compared text as
@@ -199,6 +199,9 @@ stays unit tests plus datatests.
 
 `kuna test` parses the harness's two streams separately (unit results on **stderr**,
 datatest results on **stdout**) and exits nonzero on any failure or baseline regression.
+A passing test the baseline does not list is reported as `newly passing`; with `--exact-baseline`
+(what `make test` and `make test-stages` use) it fails parity too, so a stage test added
+without re-recording the baseline, or a key lost in a merge, does not go unnoticed.
 `--save-baseline PATH` re-records a baseline. Routine use: `docs/baseline-stages.json`
 when adding stage tests. `docs/baseline.json` is re-pinned only for sanctioned intentional
 changes (an upstream sync per `docs/history.md`, or a deliberate default flip the commit
@@ -219,7 +222,7 @@ named unit test the harness did not run is an error.
 | Exit | Meaning |
 |---|---|
 | `0` | every selected test ran and passed, and parity held when `--baseline` was given |
-| `1` | `--baseline` reports a regression or any failure, or (without `--baseline`) a datatest file errored |
+| `1` | `--baseline` reports a regression, any failure or (with `--exact-baseline`) an unlisted passing test, or (without `--baseline`) a datatest file errored |
 | `N` | without `--baseline`, `N` tests failed (the harness's own count, at most 255) |
 | `2` | a selection error, with the report still printed; or the run could not start or record (harness missing, unreadable or malformed baseline, a `--save-baseline` write failure, usage error), with no report |
 | `128+N` | without `--baseline`, the harness was killed by signal `N` |
@@ -250,8 +253,9 @@ status), `failures` (`unit`, `data`, `data_errors`), `parity` (with `--baseline`
 `data.matched` lists the corpus files the harness ran: the whole corpus when no `--name`
 was given, so an empty corpus is `matched: []`. `unit.matched` lists the unit tests
 the harness reported running. `data` is `null` under `--unittests` and `unit` is `null`
-under `--datatests`. A saved baseline keeps its four fields only (`unit_footer`,
-`data_footer`, `passing`, `returncode`), so recording one never depends on `selection`.
+under `--datatests`. A saved baseline (`--save-baseline`) is only the sorted `passing`
+array, one key per line, so recording one never depends on `selection` and two branches
+that add different tests change different lines.
 
 A baseline must be a JSON object with one `passing` array containing only strings.
 Other metadata is optional. Malformed JSON, trailing non-whitespace content, a

@@ -1131,8 +1131,6 @@ fn descend(
     let mut gotbase = kuna_ppcgotbase::GotBase::default();
     // (kuna) `ppc64toc`: the rows of the bodies read so far, filed after the walk.
     let mut toc_rows = kuna_ppc64toc::Pending::default();
-    // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
-    let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -2181,7 +2179,7 @@ fn descend(
         for &(vma, to, kind) in &verdict.refs {
             let text = assembly(translate, vma, &code_space);
             if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-                thumb_refs.push((vma, to, kind, text));
+                st.thumb_refs.push((vma, to, kind, text));
             } else {
                 st.file(vma, to, kind, &text);
             }
@@ -2230,7 +2228,7 @@ fn descend(
             .or_insert_with(|| assembly(translate, vma, &code_space))
             .clone();
         if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-            thumb_refs.push((vma, to, kind, text));
+            st.thumb_refs.push((vma, to, kind, text));
         } else {
             st.file(vma, to, kind, &text);
         }
@@ -2257,6 +2255,7 @@ fn descend(
     }
     // (kuna) `picpool`: a Thumb pointer is its entry with bit 0 set. See
     // [`thumb_target`].
+    let thumb_refs = std::mem::take(&mut st.thumb_refs);
     if !thumb_refs.is_empty() {
         let markers = view.object().map(mapping_markers).unwrap_or_default();
         for (vma, to, kind, text) in thumb_refs {
@@ -2596,6 +2595,10 @@ struct State {
     /// files a `Jump` only when `to` is then another function's entry, and only
     /// then is `from` rendered, in the `mode` the walk decoded it in.
     skips: Vec<(u64, u64, u64, Option<u32>)>,
+    /// (kuna `picpool`) Odd composed addresses `(from, to, kind, text)` held
+    /// until the walk ends, when [`thumb_target`] can say which are Thumb
+    /// pointers. Held here so a restarted or partly discarded walk drops them.
+    thumb_refs: Vec<(u64, u64, XrefKind, String)>,
     /// (kuna `switchflow`) The decoded branches and switch cases into each
     /// address, for the table reads that step back across a block boundary.
     entries: kuna_switchflow::Entries,
@@ -2661,6 +2664,7 @@ impl State {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -2733,6 +2737,7 @@ impl State {
         self.indirect_call_sites.retain(|at| !removed.contains(at));
         self.carry.discard(removed);
         self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.thumb_refs.retain(|(from, _, _, _)| !removed.contains(from));
         self.switches.retain(|table| !removed.contains(&table.dispatch));
         self.interior.retain(|at, _| !removed.contains(at));
         if let Some(flow) = &mut self.flow {
@@ -3819,6 +3824,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3884,6 +3890,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3927,6 +3934,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
