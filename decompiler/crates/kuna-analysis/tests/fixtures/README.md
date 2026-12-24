@@ -3381,9 +3381,37 @@ return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`,
 `mix_s` adds its first parameter and cuts the sum to 16 bits.
 
 Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width.json`,
-`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
-`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json`,
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`,
+`tests/cli/asserted-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-the-forwarded-register-whole.json` and
+`tests/cli/asserted-parameter-keeps-the-tail-call-result-on-arm.json`.
+
+### `fwdlock_a64be.so` — wrappers that tail-call with their parameters still in place
+
+`fwdlock_a64be.so` (3256 bytes, SHA-256
+`c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f`) is `fwdlock.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro -mbig-endian fwdlock.c -o fwdlock_a64be.so
+```
+
+`enabled`, `keyed`, `mixed` and `stored` are `mov w2,w1; mov w1,#1; b <callee>` around the
+hidden `flag_of` (`unsigned int`), `key_of` (`unsigned long`), `mix` (`unsigned int`, its
+first parameter read as `w0`) and `put` (`void`). `stepped` computes its first argument in
+the return register before the jump (`mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of`).
+`scaled` leaves its `double` in `d0` for `scale`, which returns `double` there
+(`add w0,w0,#1; b scale`). The callees read their parameters themselves and import nothing.
+
+Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
+`tests/cli/asserted-parameter-keeps-the-big-endian-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
+`tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
 
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
@@ -3423,8 +3451,100 @@ states the callees' results at one and two bytes of the 8-byte `r3`.
 Used by `tests/stages/kuna-passthrough-byteret.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
 `tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
-`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
-`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`,
+`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json`,
+`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result-on-ppc32.json` and
+`tests/stages/kuna-passthrough-lockedparam.xml` (`fwdbyte_ppc.so`).
+
+### `fwdread_a64.so`, `fwdread_a64be.so`, `fwdread_arm.so`, `fwdread_thumb.so`, `fwdread_ppc.so`, `fwdread_x64.so` — an argument forwarded to a call that reads it and whose one-byte result is returned
+
+All six are `fwdread.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdread.c -o fwdread_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdread.c -o fwdread_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdread.c -o fwdread_arm.so
+arm-linux-gnueabihf-gcc $F -Os -mthumb fwdread.c -o fwdread_thumb.so
+powerpc-linux-gnu-gcc $F fwdread.c -o fwdread_ppc.so
+x86_64-linux-gnu-gcc $F fwdread.c -o fwdread_x64.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdread_a64.so` | 7112 | `b1bc96ee8f4be024af0eba15226a7b6358b19f22ffbdf2a34b4d4131f1b06d0e` |
+| `fwdread_a64be.so` | 7112 | `05977c0130ac9ff7349a5be6bffc8518a64f2cd1546bda8f45ba013132f9f5be` |
+| `fwdread_arm.so` | 4468 | `25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82` |
+| `fwdread_thumb.so` | 4148 | `499e7c6f3626db4c77e1252ec7ea44f047b122e11bbbb20b8cf159d65327784c` |
+| `fwdread_ppc.so` | 6700 | `e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599` |
+| `fwdread_x64.so` | 12688 | `3950387bd9672180c5a225daada1f0ff691bbbe33a329387c31c26e88ebf7b24` |
+
+The source is `fwdbyte.c` with callees that read their first parameter instead of handing it
+on. `chk_one`, `kind_one`, `skind_one`, `flag_one` and `sflag_one` each load two arguments
+and jump to their callee (`mov w2,w1; mov w1,#1; b chk` on AArch64, `mov r2,r1; mov r1,#1;
+b chk` on ARM, `mr r5,r4; li r4,1; b chk` on PPC32, `mov edx,esi; mov esi,1; jmp chk` on
+x86-64), leaving the first argument in its register and returning the callee's result.
+`chk` returns `_Bool`, `kind_b` `unsigned char`, `skind_b` `signed char`, `flag_h`
+`unsigned short` and `sflag_h` `short`, and each loads a field through its first parameter.
+`below_seven`, `digit_seven` and `wdigit_seven` load 7 and jump to `_Bool` callees whose
+first parameter is an `int`, an `unsigned char` and an `unsigned short`; the x86-64 build
+extends the two narrow ones first (`movzx edi,dil`, `movzx edi,di`). `chk_after` calls
+`chk`, stores 1 to the undefined `touched` and returns the saved result, and `flagged_set`
+stores first and then jumps to `_Bool flagged(struct node *)`; `kind_set` does the same
+around `kind_b`. `is_idle` jumps to `_Bool idle(void)`, which takes no parameter.
+`same_step` passes the result of the undefined `step` to `_Bool same(struct node *)` (`blx
+step; pop; b same` in the Thumb build), so the return register reaches `same` as an earlier
+call's result. `cond_same` stores to `touched` on one path and jumps to `same` on both,
+`same_sw` is a switch that jumps to `same` on two arms, one of them after a store, and to
+`idle` on the other two, and `two_calls` calls the undefined `note` and jumps to `idle` on
+one path and jumps to `same` on the other. `pick` jumps to `unsigned char uc(struct node *)`
+on one path and to `same` on the other and `pick2` swaps the two, so one result has
+producers of two types; `pick_fw` jumps to `pick`, `pick_big` compares its result with 9,
+`pick_sc` does the same around `signed char sc(struct node *)`, `pick_wide` around
+`unsigned int wide(struct node *)`, `pick3` is a switch over `same`, `uc` and `flagged`,
+and `pick_ext` jumps to the undefined `ext_b`, which states nothing. The callees are hidden so
+that the ARM, Thumb and PPC32 wrappers reach them with a plain branch. An x86-64 result is
+in `eax`, part of no argument register.
+
+Used by `tests/stages/kuna-passthrough-readret.xml`,
+`tests/cli/forwarded-parameter-a-callee-reads-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-from-a-four-byte-register.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-ppc32.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-thumb.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool-on-thumb.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-leaves-another-result-register-alone.json`,
+`tests/cli/claimed-result-of-a-callee-without-parameters-stays-bool.json`,
+`tests/cli/claimed-result-after-an-earlier-call-keeps-its-return-statement.json`,
+`tests/cli/claimed-result-after-a-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-result-after-a-conditional-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-results-on-several-paths-keep-their-return-statements.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-ppc32.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-thumb.json` and
+`tests/cli/claimed-results-of-two-types-keep-the-big-endian-results.json`.
+
+### `fwddead_a64.so` — a claimed tail call on a path removed as unreachable
+
+`fwddead_a64.so` (3032 bytes, SHA-256
+`d73dfd8ffd7a22cd4636319b030eb72665f26bd61af4db5482d8dac737487c5c`) is `fwddead.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwddead.c -o fwddead_a64.so
+```
+
+The callees are `fwddead.c`'s own hidden `_Bool same(struct node *)`, `_Bool idle(void)` and
+`unsigned char uc(struct node *)`, named as in `fwdread.c` with bodies of their own. The four
+wrappers are assembled in a file-scope `__asm__`.
+`dead_arm` is `mov w9,#0; cbnz w9,1f; b same; 1: b idle` and `dead_uc` the same with `b uc`, so
+each has a second tail call on a branch never taken. `live_both` (`cbnz w1,1f; b same; 1: b
+idle`) and `live_uc` (`cbnz w1,1f; b same; 1: b uc`) take either branch.
+
+Used by `tests/cli/claimed-bool-result-beside-an-unreachable-tail-call-stays-bool.json`.
 
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
