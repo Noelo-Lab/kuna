@@ -6602,6 +6602,71 @@ exist only when the same option has set the `ShowMemTag` context (chapter
 02). `off` restores the SLEIGH names and the tag-free lift. Pinned by
 `tests/stages/kuna-acleintrinsics.xml`.
 
+### TLS base-read folding (`stackguard fold`)
+
+**(kuna) `option stackguard on|off|fold`, default `on`; the `fold` value is
+C-only and its register folding is verified on AArch64 and x86-64 (the
+64-bit `base + 0x28` layouts), with the base folding in
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (target_for_vn)` and
+the `PrintC` hooks in `printc.rs`, plus the §7.3 structural epilogue cut.**
+`on` strips the whole canary (§7.3) and `off` prints the raw lifted
+instructions; `fold` is the IDA/Hex-Rays view: the epilogue compare and
+`__stack_chk_fail` are removed structurally (the same proven cut as `on`,
+without releasing the cookie slot) and the surviving TLS base is folded into
+the prologue cookie read. Two base lowerings are recognised against
+`kuna_stackguard::stack_guard_base_register_names`:
+
+- AArch64 `mrs xN, tpidr_el0` is a `BUILTIN_VOLATILE_READ` of the register
+  (its pspec register range is volatile). Peeling `COPY`/`CAST` to that
+  CALLOTHER's register annotation and matching the resolved name renders the
+  annotation through the ordinary printer, giving `tpidr_el0`.
+- x86-64 `mov rax, fs:0x28` addresses the slot off the segment-base register
+  `FS_OFFSET` (SLEIGH `ia.sinc` defines `FS_OFFSET`/`GS_OFFSET` at offset
+  `0x110`) used directly in the `INT_ADD`, with no CALLOTHER. The root
+  register varnode is matched by `translate().get_register_name` and the
+  canonical table name `FS_OFFSET` is pushed as a leaf atom.
+
+In both cases `base = <reg>; *(base + 0x28)` becomes
+`*(T *)(<reg> + 0x28)` — e.g. `*(long *)(tpidr_el0 + 0x28)` on AArch64 and
+`*(int8 *)(FS_OFFSET + 0x28)` on the minimal x86-64 fixture. This is
+expression folding, not an IDA emulation: it keeps the SLEIGH register name
+and kuna's C types (not `_ReadStatusReg`/`__readfsqword` or `_QWORD`). The
+base's assignment and declaration are left out.
+
+What folds is a variable, chosen once per function by
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (plan)`. Every
+instance must be the value of the same table register and sit in storage the
+program cannot name: `glob = tpidr_el0`, `v = tpidr_el0; f(&v)`, a value
+assigned on one arm of a branch and one half of a 16-byte return are the
+program's own assignments and print. The
+value must still be the register's where it is used: the function writes no
+thread pointer, and every statement an `mrs` value prints in, under whatever
+operators, is in the read's own block before the next call. With no such statement the
+assignment is the value's only trace and prints, as when a function returns the register
+in a half of a wide value kuna does not see. A read only the removed check used
+(`Funcdata::kuna_guard_reads`) is the exception and prints nothing. So
+`old = tpidr_el0; set_tp(new); return new - old;` keeps `old`. The prologue's
+cookie read has that shape once the epilogue is cut; a function that also reaches
+its own thread-locals from the same base after a call keeps the variable. The names are exact registers
+(`kuna_stackguard::stack_guard_base_register_names`), and leave out `tpidr_el1`, a
+kernel's per-CPU base. The base fold is print-time and the epilogue cut is the opt-in
+P7 action; `fold` is never the default, so the default `on` and `off` outputs
+are unchanged, and the 675 datatests stay byte-identical.
+`tests/stages/kuna-stackguard-fold-aarch64.xml` and
+`kuna-stackguard-fold-x86_64.xml` pin the off-vs-fold epilogue elision,
+including `min=0` assertions that no `_ReadStatusReg`/`_QWORD` token appears.
+The register fold is gated to AArch64 and x86-64 (`x86:LE:64`); on every
+other architecture `fold` renders like `off` for the base spelling. The
+structural cut itself stays architecture-neutral but is pinned to the
+`<base> + 0x28` shape, so it simply does not fire where the ABI differs:
+x86-32 reads `%gs:0x14` (verified on an NDK i686 `-fstack-protector-all`
+binary), while ARM32 Bionic and RISC-V64 resolve a global
+`__stack_chk_guard` GOT slot and MIPS/PPC use their own TP/GPR layouts.
+Those checks are therefore retained (correct, conservative — no false cut),
+and supporting them is a separate per-architecture follow-up, not part of
+this fold. ARM32/MIPS specialized/generic `coproc_*`/`getHWRegister` userops
+and PPC32 `r13` plain-GPR high variables are likewise not folded.
+
 ### Rust formatting macros
 
 The option `rustfmt` (`off|on|all`, default `on`) decides which verified Rust

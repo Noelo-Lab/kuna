@@ -267,6 +267,17 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna `formatstring static`) The console's audit of a drive that installed a
+/// function's parked format sites: the call points whose override the drive
+/// contradicts ([`Architecture::format_site_audit`]).
+pub type FormatSiteAudit = fn(&Architecture, &Funcdata, &[crate::kuna_formatstring::ParkedFormatSite]) -> Vec<u64>;
+
+/// (kuna `formatstring full`) The console's format loop over a finished drive:
+/// the call-site overrides the drive's own constants give, which the console's
+/// decompile step installs before it drives the function again
+/// ([`Architecture::format_site_discovery`]).
+pub type FormatSiteDiscovery = fn(&Architecture, &Funcdata) -> Vec<(Address, crate::fspec::PrototypePieces)>;
+
 /// \brief Manager for all the major decompiler subsystems (C++ `class
 /// Architecture : public AddrSpaceManager`, `architecture.hh:165`).
 ///
@@ -1405,6 +1416,11 @@ pub struct Architecture {
     /// (kuna) Strip the glibc -fstack-protector canary epilogue
     /// (C++ `strip_stack_guard`).
     pub strip_stack_guard: bool,
+    /// (kuna) `option stackguard fold`: keep the canary check but fold the
+    /// AArch64 TLS-base local into its `+0x28` slot accesses using kuna's own
+    /// register spelling. Mutually exclusive with
+    /// [`Self::strip_stack_guard`]; only the C printer reads it.
+    pub stack_guard_fold: bool,
     /// (kuna) Strip the MSVC `/GS` frame-cookie boilerplate -- the entry-side
     /// `cookie ^ SP` scramble and the epilogue `__security_check_cookie((cookie
     /// ^ SP) ^ SP)` call (option `msvcstackguard`, default-off).  The sibling of
@@ -1674,6 +1690,14 @@ pub struct Architecture {
     pub kuna_callee_dead_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>,
+    >,
+    /// (kuna `gottailcall`) Per-image cache of the walks carried past every call
+    /// that returns ([`crate::kuna_calleedeadarg::probe_through_calls`]), keyed
+    /// as [`Self::kuna_callee_dead_cache`]. Filled only for the definitions a PLT
+    /// stub is bound to and the callees they hand a register on to.
+    pub kuna_carried_walks: std::collections::HashMap<
+        (int4, uintb),
+        Option<std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>>,
     >,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
@@ -2120,6 +2144,21 @@ pub struct Architecture {
     /// installs those overrides with an open tail
     /// ([`crate::p4_calls::kuna_formattail`]).
     pub format_override_callpoints: std::collections::BTreeSet<u64>,
+    /// (kuna `formatstring static`) The console's audit of a drive that installed
+    /// a function's [`Self::format_call_overrides`]: the call points whose
+    /// override the drive contradicts, which the console's decompile step
+    /// withdraws before it drives the function again. Set by that step around
+    /// each drive, as [`Self::format_override_callpoints`] is; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) installs a callee's
+    /// sites only when it can audit them the same way.
+    pub format_site_audit: Option<FormatSiteAudit>,
+    /// (kuna `formatstring full`) The console's format loop: the overrides a
+    /// finished drive's own constants give at its format calls, which the
+    /// console's decompile step installs before it drives the function again.
+    /// Set by that step around each drive when the loop runs; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) runs it the same
+    /// way, so the callee's statement holds what its own decompile prints.
+    pub format_site_discovery: Option<FormatSiteDiscovery>,
     /// (kuna `--assert callee`) Caller-stated destinations of indirect calls:
     /// function entry -> call site -> callee entry
     /// ([`crate::p2_lift::kuna_calleeoverride`]).
@@ -3071,6 +3110,7 @@ impl Architecture {
             mark_indirect_only: false,
             type_merge: crate::kuna_typemerge::TypeMerge::Evident,
             strip_stack_guard: false,
+            stack_guard_fold: false,
             strip_msvc_stack_guard: true, // (kuna) option msvcstackguard; shape-gated on the MSVC /GS cookie
             go_bounds: true,
             rust_fmt: crate::kuna_rustfmt::RustFmtMode::On,
@@ -3129,6 +3169,7 @@ impl Architecture {
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
+            kuna_carried_walks: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
@@ -3215,6 +3256,8 @@ impl Architecture {
             elfmain_main_decl: None,
             stated_entries: Rc::default(),
             format_override_callpoints: std::collections::BTreeSet::new(),
+            format_site_audit: None,
+            format_site_discovery: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
             stated_jump_targets: Default::default(),
             runtime_code_relocation: true,
@@ -3485,6 +3528,7 @@ impl Architecture {
         self.rust_fmt = crate::kuna_rustfmt::RustFmtMode::On;
         self.strip_security_check = true; // (kuna) DIV-82 default-on: REMOVES CODE (strips rustc's bounds/slice/divide-by-zero panic branches, the SEFCOM Oxidizer SecurityCheckRemover port). Name-triggered on seven Rust-only `core::panicking`/`core::slice::index`/`core::str` helpers, so it is structurally inert on a C binary: 0/675 datatests and 0 changed lines over the C fixtures
         self.strip_stack_guard = true; // (kuna) DIV-14 default-on: REMOVES CODE (strips the -fstack-protector canary epilogue). Per-test opt-out (`option stackguard off`) on the 2 Partial-splitting datatests keeps the corpus byte-identical
+        self.stack_guard_fold = false; // (kuna) `option stackguard fold`: native TLS-base folding; off unless selected
         self.branch_flip = true; // (kuna) DIV-13 default-on (angr negated-guard branch flipping; per-test opt-out on the datatests it changes)
         self.name_style_angr = true; // (kuna) default-on: angr-style default naming
         self.dedup_var_decls = true; // (kuna) DIV-7 default-on: collapse duplicate local decls (angr)
@@ -4514,6 +4558,7 @@ impl Architecture {
         ctx.mark_indirect_only = self.mark_indirect_only; // indirectonly
         ctx.type_merge = self.type_merge; // typemerge
         ctx.strip_stack_guard = self.strip_stack_guard; // stackguard
+        ctx.stack_guard_fold = self.stack_guard_fold; // stackguard fold
         ctx.strip_msvc_stack_guard = self.strip_msvc_stack_guard; // msvcstackguard
         ctx.go_bounds = self.go_bounds;
         ctx.go_keep_divide_checks = self.archid.starts_with("AARCH64:");

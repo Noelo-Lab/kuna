@@ -168,7 +168,7 @@ fn computed_untyped_returns_use_the_parameter_recovery_snapshot() {
     retarget(&mut fd, op, &entry);
     let storage = Address::new(ram(&fd), 0x400);
     let mut recovered = crate::kuna_protoorder::RecoveredTypes {
-        inputs: Vec::new(), arity_sound: false, output: None,
+        inputs: Vec::new(), arity_sound: false, takes_nothing: false, takes_nothing_else: false, no_stack_argument: false, output: None,
         result: Some((storage.clone(), 8)), vararg_tail: Vec::new(),
         reads: Vec::new(), passes: Vec::new(), priors: Vec::new(), made: Vec::new(),
     };
