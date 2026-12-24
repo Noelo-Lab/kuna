@@ -1,0 +1,18 @@
+[[settable]]
+option = "varhomes"
+values = "primary|all"
+default = "primary"
+destructive = false
+phase = "P9"
+subphase = "naming-policy"
+strength = "HARD"
+rewind = "P9"
+issue = "storage-comments"
+summary = "What the storage comment of a local declaration lists. PRIMARY names the one location the variable lives in: the frame slot of its Symbol (an array or record once, at its start), else the register or frame slot the machine code reads the value from most often, a slot read back after a call before a register that call clobbers, and when the counts are equal a register calls preserve, then the first one written. `void *v1; // stack - 0x1278` is a value a call returns in `rax`, the function keeps at `stack - 0x1278` and reloads into `rcx` for each use. A register pair stays a pair (`rdx:rax`), and a value with no machine location stays `tmp`. ALL lists every location the value passed through, sorted: also the argument registers and pushed slots that carry it to a call, a temporary register, and the scratch slots of a devirtualized function (`// rax | rcx | stack - 0x1278`). Only these comments differ; every declaration and statement is the same under both values."
+use_when = "Leave PRIMARY on to read where a variable lives. Use ALL when mapping the C back to the machine code by hand needs each register the value was in, or to see which values a merged variable joins."
+example = "option varhomes all"
+source_decompiler = "kuna"
+inspiration = "a local of an unoptimized function listed the slot it lives in beside every register it was reloaded into, and one of a devirtualized function listed the machine's scratch slots, up to 33 locations for one variable"
+change_kind = "presentation-default"
+tier = "core"
+symptoms = "a storage comment names one register or stack slot but the disassembly also holds the value in another (set all)|every register and stack slot a local passed through is wanted in its declaration comment (set all)|a long list of registers and stack slots after a local declaration (primary prints one)"
