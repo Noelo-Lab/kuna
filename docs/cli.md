@@ -3023,7 +3023,9 @@ Behaviors specific to `decompile-all`:
   entry `decompile-all` would decompile (stripped betaflight STM32F405 under
   `--mode reliable`: 1 entry listed before, 5,798 after, against the 5,797
   `decompile-all` decompiles). That costs a whole-program decode there — 0.08 s to
-  5.27 s on that firmware — which is the price of a correct answer. On x86-64
+  5.27 s on that firmware — which is the price of a correct answer. The functions
+  the gap walk accepts are walked like the other roots, so a function only they
+  call directly is listed too, as `kuna xrefs` already reports it. On x86-64
   `kuna functions` injects nothing and is unchanged: the Listing is measured
   entry-neutral on that architecture, so it stays the decompiling surfaces'
   default. The interactive console keeps the engine default off; an auto-selected
