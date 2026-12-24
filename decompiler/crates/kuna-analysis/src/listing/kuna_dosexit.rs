@@ -26,9 +26,10 @@ use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
-use kuna_sleigh::translate::{PcodeEmit, Translate};
+use kuna_sleigh::translate::Translate;
 
-use crate::listing::Listing;
+pub(super) use crate::listing::kuna_pcode::Op;
+use crate::listing::{kuna_pcode, Listing};
 use crate::pass::NoReturnFact;
 
 /// The instructions the walk back from an `INT 21h` reads before it gives up.
@@ -346,37 +347,11 @@ fn overlaps(a: &VarnodeData, b: &VarnodeData) -> bool {
         && b.offset < a.offset + u64::from(a.size)
 }
 
-/// One p-code op with its output, which the Listing's capture does not keep.
-pub(super) struct Op {
-    pub(super) opcode: OpCode,
-    pub(super) out: Option<VarnodeData>,
-    pub(super) ins: Vec<VarnodeData>,
-}
-
-#[derive(Default)]
-struct Capture {
-    ops: Vec<Op>,
-}
-
-impl PcodeEmit for Capture {
-    fn dump(&mut self, _addr: &Address, opc: OpCode, outvar: Option<&VarnodeData>, vars: &[VarnodeData]) {
-        self.ops.push(Op { opcode: opc, out: outvar.cloned(), ins: vars.to_vec() });
-    }
-}
-
 pub(super) fn decode(translate: &dyn Translate, code_space: &Rc<AddrSpace>, vma: u64) -> Option<Vec<Op>> {
     decode_sized(translate, code_space, vma).map(|(_, ops)| ops)
 }
 
 /// [`decode`] with the instruction's byte length.
 pub(super) fn decode_sized(translate: &dyn Translate, code_space: &Rc<AddrSpace>, vma: u64) -> Option<(u32, Vec<Op>)> {
-    let addr = Address::new(Rc::clone(code_space), vma);
-    let mut cap = Capture::default();
-    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        translate.one_instruction(&mut cap, &addr)
-    }));
-    match decoded {
-        Ok(Ok(len)) if len > 0 => Some((u32::try_from(len).ok()?, cap.ops)),
-        _ => None,
-    }
+    kuna_pcode::decode(translate, code_space, vma).ok()
 }

@@ -2225,6 +2225,13 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `noreturn_propagate`) The functions a no-return rule would have
+    /// concluded but for a point an exception resumes them at that the image's
+    /// tables do not state, by entry, with the reason. Populated at the analysis
+    /// commit from `AnalysisOutput::noreturn_refusals` less the functions another
+    /// rule concluded (empty without the Listing); each one's render says why it
+    /// is assumed to return.
+    pub noreturn_refusals: std::collections::BTreeMap<u64, &'static str>,
     /// (kuna `crtnames`) Entries of the x86 stack probes the fingerprint table
     /// named, which take their size in EAX. See [`crate::kuna_stackprobecall`].
     pub kuna_stack_probes: std::collections::BTreeSet<u64>,
@@ -3270,6 +3277,7 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            noreturn_refusals: std::collections::BTreeMap::new(),
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
