@@ -3,6 +3,7 @@
 use crate::context::OpId;
 use crate::funcdata::Funcdata;
 use kuna_base::address::Address;
+use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 use kuna_sleigh::loadimage::FixupCoverage;
 
@@ -72,42 +73,63 @@ pub(crate) fn can_bind_import(data: &Funcdata, op: OpId, slot: &Address) -> bool
     }
 }
 
-/// Does `bytes` start with x86-64 `mov r32, imm32`? Its other forms can hold an
-/// address in a position-independent image: `lea` computes one from the
-/// instruction's own, and a 64-bit immediate can take a load-time relocation.
-fn moves_imm32(bytes: &[u8]) -> bool {
-    matches!(bytes, [0xb8..=0xbf, ..] | [0x40..=0x47, 0xb8..=0xbf, ..])
+/// Does the x86-64 instruction `bytes` spell `value` in a 32-bit immediate or
+/// displacement? A RIP-relative operand spells the distance to its address, not the
+/// address, and a 64-bit field can take a load-time relocation.
+fn spells_imm32(bytes: &[u8], value: u64) -> bool {
+    let (wide, opcode) = match bytes {
+        [rex @ 0x40..=0x4f, rest @ ..] => (rex & 8 != 0, rest),
+        rest => (false, rest),
+    };
+    let field64 = matches!(opcode, [0xa0..=0xa3, ..]) || (wide && matches!(opcode, [0xb8..=0xbf, ..]));
+    !field64
+        && opcode.windows(4).skip(1).any(|field| {
+            let field = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+            value == u64::from(field) || value == field as i32 as i64 as u64
+        })
 }
 
-/// Mark the constant of an x86-64 `mov r32, imm32` as a plain number, so nothing
-/// names it after the function or data that happens to lie there. `ops` is the
-/// p-code just lifted at `at`: SLEIGH folds `lea`'s address into the same
-/// constant COPY, and only the instruction tells the two apart.
+/// Mark each constant an x86-64 instruction spells in 32 bits as a plain number, so
+/// nothing names it after the function or data that happens to lie there. `ops` is
+/// the p-code just lifted at `at`, `length` bytes long: SLEIGH folds `lea`'s address
+/// into the same constants, and only the instruction tells the two apart.
 ///
-/// Only in a 64-bit position-independent ELF whose load-time fixups are all known
-/// and leave the instruction alone: the immediate then never moves with the image.
-/// An i386 image can relocate the same field, so its constants stay unmarked.
-pub(crate) fn mark_plain_immediate(data: &mut Funcdata, at: &Address, ops: &[OpId]) {
-    if !data.get_arch().x86_dynamic_elf || at.get_addr_size() != 8 {
+/// Only in a 64-bit position-independent ELF whose load-time fixups are all known,
+/// with none listed in the instruction: the number then never moves with the image.
+/// The list leaves out a relative fixup whose target is known, which fills eight
+/// bytes there and so no 32-bit field. An i386 image can relocate the same field, so
+/// its constants stay unmarked.
+pub(crate) fn mark_plain_immediate(data: &mut Funcdata, at: &Address, length: usize, ops: &[OpId]) {
+    let mut bytes = [0; 15];
+    if !data.get_arch().x86_dynamic_elf || at.get_addr_size() != 8 || !(5..=bytes.len()).contains(&length) {
         return;
     }
-    let constant = ops.iter().find_map(|&op| {
-        let op = data.obank().get(op).filter(|op| op.code() == OpCode::CPUI_COPY)?;
-        op.get_in(0).filter(|&vn| data.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() != 0))
-    });
-    let Some((constant, loader)) = constant.zip(data.get_arch().loader.clone()) else {
+    let constants: Vec<_> = ops
+        .iter()
+        .filter_map(|&op| data.obank().get(op))
+        .flat_map(|op| {
+            // A load's or store's first input is its address space.
+            let first = int4::from(matches!(op.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE));
+            (first..op.num_input()).filter_map(|slot| op.get_in(slot))
+        })
+        .filter_map(|vn| data.vbank().get(vn).filter(|v| v.is_constant() && v.get_offset() > 0xff).map(|v| (vn, v.get_offset())))
+        .collect();
+    let Some(loader) = data.get_arch().loader.clone().filter(|_| !constants.is_empty()) else {
         return;
     };
-    let mut bytes = [0; 6];
-    if loader.borrow_mut().load_fill(&mut bytes, at).is_err() || !moves_imm32(&bytes) {
+    let bytes = &mut bytes[..length];
+    if loader.borrow_mut().load_fill(bytes, at).is_err() || !constants.iter().any(|&(_, value)| spells_imm32(bytes, value)) {
         return;
     }
     let FixupCoverage::Complete(fixups) = loader.borrow().fixup_coverage() else {
         return;
     };
     let start = at.get_offset();
-    if fixups.range(start..start.saturating_add(bytes.len() as u64)).next().is_none() {
-        data.vbank_mut().get_mut(constant).expect("a constant just read").set_synthetic_literal(true);
+    if fixups.range(start..start.saturating_add(length as u64)).next().is_some() {
+        return;
+    }
+    for (vn, _) in constants.into_iter().filter(|&(_, value)| spells_imm32(bytes, value)) {
+        data.vbank_mut().get_mut(vn).expect("a constant just read").set_synthetic_literal(true);
     }
 }
 
@@ -115,11 +137,16 @@ pub(crate) fn mark_plain_immediate(data: &mut Funcdata, at: &Address, ops: &[OpI
 mod tests {
     use super::*;
     #[test]
-    fn only_a_32_bit_immediate_move_is_a_plain_number() {
-        assert!(moves_imm32(&[0xbe, 0, 0, 1, 0])); // mov $0x10000,%esi
-        assert!(moves_imm32(&[0x41, 0xb8, 0, 0, 1, 0])); // mov $0x10000,%r8d
-        assert!(!moves_imm32(&[0x48, 0xbe, 0, 0, 1, 0])); // movabs $0x10000,%rsi
-        assert!(!moves_imm32(&[0x48, 0x8d, 0x35, 0, 0, 1])); // lea 0x10000(%rip),%rsi
+    fn a_number_an_instruction_spells_in_32_bits_is_no_address() {
+        assert!(spells_imm32(&[0xbe, 0, 0, 1, 0], 0x10000)); // mov $0x10000,%esi
+        assert!(spells_imm32(&[0x41, 0xb8, 0, 0, 1, 0], 0x10000)); // mov $0x10000,%r8d
+        assert!(spells_imm32(&[0x48, 0xc7, 0x47, 8, 0, 0, 1, 0], 0x10000)); // movq $0x10000,8(%rdi)
+        assert!(spells_imm32(&[0x48, 0x81, 0xc7, 0, 0x10, 0, 0], 0x1000)); // add $0x1000,%rdi
+        assert!(spells_imm32(&[0x48, 0x8d, 0xb8, 0, 0x10, 0, 0], 0x1000)); // lea 0x1000(%rax),%rdi
+        assert!(spells_imm32(&[0x68, 0, 0, 1, 0], 0x10000)); // push $0x10000
+        assert!(!spells_imm32(&[0x48, 0xbe, 0, 0, 1, 0, 0, 0, 0, 0], 0x10000)); // movabs $0x10000,%rsi
+        assert!(!spells_imm32(&[0x48, 0x8d, 0x35, 0x79, 0xfe, 0xff, 0xff], 0x10000)); // lea -0x187(%rip),%rsi
+        assert!(!spells_imm32(&[0xe8, 0x4d, 0xfe, 0xff, 0xff], 0x101d3)); // call, its return address
     }
 
     #[test]

@@ -2156,11 +2156,13 @@ Three (kuna) escapes hook exactly here; the first two are always on:
   (`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs`).
 
   In a position-independent x86-64 ELF the instruction settles it, for this
-  escape and for every other constant: the immediate of a `mov r32, imm32` does
-  not move with the image, so it is a number even where a function starts at that
-  value (libtiff passes the tag `0x10000`, where `TIFFReadDirEntryDataAndRealloc`
-  starts). SLEIGH folds `lea rsi,[rip+d]` into the same constant, so
-  `decompiler/crates/kuna-decomp/src/p2_lift/kuna_x86gotslot.rs
+  escape and for every other constant: a number the instruction spells in a 32-bit
+  immediate or displacement does not move with the image, so it is a number even
+  where a function starts at that value (libtiff passes the tag `0x10000`, where
+  `TIFFReadDirEntryDataAndRealloc` starts, and a page size of `0x1000` is where GNU
+  ld often puts `_init`). A RIP-relative operand spells the distance to its address
+  and never the address, and SLEIGH folds `lea rsi,[rip+d]` into the same constant,
+  so `decompiler/crates/kuna-decomp/src/p2_lift/kuna_x86gotslot.rs
   (mark_plain_immediate)` reads the instruction as flow lifts it and sets the
   per-varnode literal marker of chapter 01, which `ActionConstantPtr` and the
   printer honour and a copy of the constant keeps. It marks nothing when the
