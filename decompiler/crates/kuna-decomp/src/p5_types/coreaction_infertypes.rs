@@ -64,6 +64,9 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         .and_then(|v| data.vbank().get(v))
         .map(|v| v.get_size())
         .unwrap_or(1);
+    if let Some(ty) = crate::p4_calls::kuna_passthrough::copied_result_type(data, op) {
+        return ty;
+    }
     // C++ `TypeOpCallother::getOutputLocal` -> `userOp->getOutputLocal(op)`.  For
     // the internal-string builtin (`InternalStringOp::getOutputLocal`,
     // userop.cc:362) this is the op's own (locked) output type — so a

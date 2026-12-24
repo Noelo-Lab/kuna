@@ -792,6 +792,8 @@ mod xrefs_got_call;
 
 #[path = "xrefs_got_slots.rs"]
 mod xrefs_got_slots;
+#[path = "xrefs_ppc64_toc.rs"]
+mod xrefs_ppc64_toc;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -1197,3 +1199,5 @@ mod memstated_round_trip;
 mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
+#[path = "thumb_plt_entry.rs"]
+mod thumb_plt_entry;
