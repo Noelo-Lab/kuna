@@ -907,7 +907,7 @@ fn a_refused_target_is_off_whatever_was_asked() {
 #[test]
 fn lp64_uapi_subset_is_width_and_name_gated() {
     use super::super::LibcNaming;
-    let bytes = fixture_bytes("et_rel_status_aarch64.o");
+    let bytes = fixture_bytes("floatbits_a64.o");
     let file = object::File::parse(bytes.as_slice()).expect("parse the aarch64 witness");
     let lp64 = LibcNaming::resolve(kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc, &file, 8, 8);
     assert_eq!(lp64, LibcNaming::Lp64Portable);
@@ -926,10 +926,9 @@ fn lp64_uapi_subset_is_width_and_name_gated() {
 
 /// Every promoted LP64-portable aggregate mints its published rows under
 /// `Lp64Portable` with the verified width and offsets. This is the durable CI
-/// witness for the cross-target compile-time check (`clang --target=
-/// x86_64-linux-gnu` / `aarch64-linux-gnu` static asserts, plus the bionic
-/// `android-14` header check): the values below are identical on every LP64
-/// architecture and across glibc/musl/bionic.
+/// witness for the check against each target's own headers
+/// (`docs/features/libctypes/abi-profiles.md`): the values below hold on every
+/// architecture the policy admits and across glibc/musl/bionic.
 #[test]
 fn lp64_uapi_mints_verified_layouts() {
     use super::super::LibcNaming;
@@ -1017,7 +1016,7 @@ fn lp64_uapi_mints_verified_layouts() {
 fn lp64_opaque_keeps_names_and_widths_but_drops_fields() {
     use super::super::LibcNaming;
     use kuna_decomp::kuna_libctypes::LibcTypesLayout;
-    let bytes = fixture_bytes("et_rel_status_aarch64.o");
+    let bytes = fixture_bytes("floatbits_a64.o");
     let file = object::File::parse(bytes.as_slice()).expect("parse the aarch64 witness");
 
     let opaque = LibcNaming::resolve(LibcTypesLayout::Opaque, &file, 8, 8);
@@ -1046,7 +1045,7 @@ fn lp64_opaque_keeps_names_and_widths_but_drops_fields() {
 }
 
 /// The minimal NDK-built AArch64 Android shared object carries both bionic
-/// markers (`.note.android.ident` and `NEEDED libc.so`), so the family
+/// markers (`.note.android.ident` and the `LIBC` symbol version), so the family
 /// detector names Bionic and the default policy resolves to the bionic overlay
 /// rather than the generic portable set. Explicit `opaque` stays fieldless.
 #[test]
@@ -1056,7 +1055,6 @@ fn bionic_aarch64_family_and_resolution() {
     use kuna_decomp::kuna_libctypes::LibcTypesLayout;
     let bytes = fixture_bytes("libctypes_bionic_arm64.so");
     let file = object::File::parse(bytes.as_slice()).expect("parse the bionic fixture");
-    assert!(glibc::is_aarch64(&file));
     assert_eq!(glibc::libc_family(&file), LibcFamily::Bionic);
     assert_eq!(
         LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8),
@@ -1066,11 +1064,66 @@ fn bionic_aarch64_family_and_resolution() {
         LibcNaming::resolve(LibcTypesLayout::Opaque, &file, 8, 8),
         LibcNaming::Lp64Opaque
     );
-    // A relocatable AArch64 object with no bionic marker is Unknown and keeps
-    // the portable tier — the detector must not infer bionic from the arch.
-    let rel = fixture_bytes("et_rel_status_aarch64.o");
-    let rel = object::File::parse(rel.as_slice()).expect("parse the relocatable witness");
-    assert_eq!(glibc::libc_family(&rel), LibcFamily::Unknown);
+}
+
+/// The portable set is offered only where a Linux libc shows on a measured
+/// architecture. An object with neither a libc nor a `.note.GNU-stack` may be
+/// bare metal, and SPARC64's `tv_usec` is 4 bytes wide.
+#[test]
+fn the_portable_set_needs_a_linux_libc_and_a_measured_architecture() {
+    use super::super::{LibcFamily, LibcNaming};
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    for (name, family, naming) in [
+        ("entrymain_aarch64", LibcFamily::Glibc, LibcNaming::Lp64Portable),
+        ("entrymain_riscv64", LibcFamily::Glibc, LibcNaming::Lp64Portable),
+        ("plt_ppc64le", LibcFamily::Glibc, LibcNaming::Lp64Portable),
+        ("plt_sparc64", LibcFamily::Glibc, LibcNaming::Off),
+        ("floatbits_a64.o", LibcFamily::Linux, LibcNaming::Lp64Portable),
+        ("et_rel_status_aarch64.o", LibcFamily::Unknown, LibcNaming::Off),
+        ("switchnext_aarch64", LibcFamily::Unknown, LibcNaming::Off),
+        ("gotimports_a64.so", LibcFamily::Unknown, LibcNaming::Off),
+    ] {
+        let bytes = fixture_bytes(name);
+        let file = object::File::parse(bytes.as_slice()).unwrap_or_else(|e| panic!("parse {name}: {e}"));
+        assert_eq!(glibc::libc_family(&file), family, "{name}");
+        assert_eq!(LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8), naming, "{name}");
+    }
+}
+
+/// `libc.so` alone is musl's soname as much as bionic's, and the two order
+/// `addrinfo`'s pointers differently: only bionic's own marks select its
+/// overlay. FreeBSD's `libc.so.7`, whose `passwd` and `dirent` differ, and an
+/// object carrying FreeBSD's OS/ABI byte get nothing.
+#[test]
+fn another_libc_is_not_taken_for_bionic_or_linux() {
+    use super::super::{LibcFamily, LibcNaming};
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    let replace = |bytes: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+        assert_eq!(from.len(), to.len());
+        let mut hits = 0;
+        for at in 0..=bytes.len() - from.len() {
+            if &bytes[at..at + from.len()] == from {
+                bytes[at..at + to.len()].copy_from_slice(to);
+                hits += 1;
+            }
+        }
+        assert!(hits > 0, "{}", String::from_utf8_lossy(from));
+    };
+    let family_and_naming = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).expect("parse");
+        (glibc::libc_family(&file), LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8))
+    };
+    let mut image = fixture_bytes("libctypes_bionic_arm64.so");
+    replace(&mut image, b".note.android.ident\0", b".note.nobody.idents\0");
+    assert_eq!(family_and_naming(&image), (LibcFamily::Bionic, LibcNaming::BionicAArch64), "the LIBC version");
+    replace(&mut image, b"libc.so\0LIBC\0", b"libc.so\0NONE\0");
+    assert_eq!(family_and_naming(&image), (LibcFamily::Musl, LibcNaming::Lp64Portable), "musl's soname");
+    replace(&mut image, b"libc.so\0NONE\0", b"libc.so.7\0NO\0");
+    assert_eq!(family_and_naming(&image), (LibcFamily::Unknown, LibcNaming::Off), "FreeBSD's soname");
+
+    let mut object = fixture_bytes("floatbits_a64.o");
+    object[7] = object::elf::ELFOSABI_FREEBSD;
+    assert_eq!(family_and_naming(&object), (LibcFamily::Unknown, LibcNaming::Off), "FreeBSD's object");
 }
 
 /// The bionic `addrinfo` overlay keeps the 48-byte width but installs the

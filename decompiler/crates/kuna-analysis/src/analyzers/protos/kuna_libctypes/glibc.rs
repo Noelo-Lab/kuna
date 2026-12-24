@@ -533,38 +533,41 @@ pub(crate) fn is_x86_64(file: &object::File) -> bool {
         && file.architecture() == object::Architecture::X86_64
 }
 
-pub(crate) fn is_aarch64(file: &object::File) -> bool {
-    use object::Object;
-    file.format() == object::BinaryFormat::Elf
-        && file.architecture() == object::Architecture::Aarch64
-}
-
 /// Which C library an ELF image targets, from structural evidence only.
 ///
 /// The layout tables are keyed by `(architecture, libc family)` because the
 /// same architecture ships different records under different libcs (AArch64
 /// `pthread_mutex_t` is 48 bytes on glibc but 40 on bionic; `sigaction` is
-/// 152 vs 32). An unrecognised family is [`super::super::LibcFamily::Unknown`]
-/// and the caller must stay on the portable set rather than guess.
+/// 152 vs 32). A dynamic image says so in `.dynstr`; a BSD's `libc.so.7` or a
+/// Fuchsia or bare-metal image names none of these and is
+/// [`super::super::LibcFamily::Unknown`]. Without a `.dynstr`, an object file
+/// shows Linux by the `.note.GNU-stack` a hosted compiler leaves (FreeBSD's sets
+/// its own OS/ABI byte), and a static link by glibc's `.note.ABI-tag`.
 pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
+    use super::super::LibcFamily;
     use object::Object;
     if file.format() != object::BinaryFormat::Elf {
-        return super::super::LibcFamily::Unknown;
+        return LibcFamily::Unknown;
     }
-    if file.section_by_name(".note.android.ident").is_some() {
-        return super::super::LibcFamily::Bionic;
+    let has = |section: &str| file.section_by_name(section).is_some();
+    if has(".note.android.ident") {
+        return LibcFamily::Bionic;
     }
-    let Some(data) = dynstr(file) else {
-        return super::super::LibcFamily::Unknown;
-    };
-    if names_glibc(data) {
-        super::super::LibcFamily::Glibc
-    } else if names_bionic(data) {
-        super::super::LibcFamily::Bionic
-    } else if names_musl(data) {
-        super::super::LibcFamily::Musl
-    } else {
-        super::super::LibcFamily::Unknown
+    match dynstr(file) {
+        Some(data) if names_glibc(data) => LibcFamily::Glibc,
+        Some(data) if names_bionic(data) => LibcFamily::Bionic,
+        Some(data) if names_musl(data) => LibcFamily::Musl,
+        Some(_) => LibcFamily::Unknown,
+        None if file.kind() == object::ObjectKind::Relocatable => {
+            let os_abi = match file.flags() {
+                object::FileFlags::Elf { os_abi, .. } => os_abi,
+                _ => return LibcFamily::Unknown,
+            };
+            let linux = matches!(os_abi, object::elf::ELFOSABI_NONE | object::elf::ELFOSABI_GNU);
+            if linux && has(".note.GNU-stack") { LibcFamily::Linux } else { LibcFamily::Unknown }
+        }
+        None if has(".note.ABI-tag") => LibcFamily::Linux,
+        None => LibcFamily::Unknown,
     }
 }
 
@@ -578,20 +581,17 @@ fn names_glibc(data: &[u8]) -> bool {
         .any(|s| s == b"libc.so.6" || s.starts_with(b"GLIBC_"))
 }
 
-/// Bionic's soname is `libc.so` (never `libc.so.6`); the split Android library
-/// names (`libdl.so`, `liblog.so`, `libandroid.so`) are likewise bionic-only.
-/// `libm.so` is deliberately NOT a marker: the unversioned math soname is a
-/// generic development name other libcs/toolchains may carry.
+/// Bionic versions its symbols `LIBC` (and `LIBC_N`, `LIBC_O`, ...), and Android
+/// alone ships `liblog.so` and `libandroid.so`. The soname `libc.so` is no
+/// marker: it is also musl's own.
 fn names_bionic(data: &[u8]) -> bool {
     data.split(|b| *b == 0).any(|s| {
-        matches!(
-            s,
-            b"libc.so" | b"libdl.so" | b"liblog.so" | b"libandroid.so"
-        )
+        s.starts_with(b"LIBC_") || matches!(s, b"LIBC" | b"liblog.so" | b"libandroid.so")
     })
 }
 
+/// musl's soname is `libc.so`, renamed `libc.musl-ARCH.so.1` by Alpine.
 fn names_musl(data: &[u8]) -> bool {
     data.split(|b| *b == 0)
-        .any(|s| s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
+        .any(|s| s == b"libc.so" || s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
 }

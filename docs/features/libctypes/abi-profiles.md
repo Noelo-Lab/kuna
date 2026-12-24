@@ -25,17 +25,24 @@ pointers, 4-byte `long`) is excluded by the `long` check.
 | Target | Profile | Names / fields |
 | --- | --- | --- |
 | x86-64 ELF + glibc | `Glibc` | full published x86-64 table (unchanged) |
-| x86-64 static / relocatable / unknown libc | `Opaque` | x86-64-width fieldless shells (unchanged) |
-| non-x86-64 Linux/Android, true LP64 | `Lp64Portable` | verified UAPI + POSIX set, with LP64 rows |
+| x86-64 static / relocatable | `Opaque` | x86-64-width fieldless shells (unchanged) |
+| Linux ELF for AArch64, RISC-V 64, PPC64, S390X, MIPS64, true LP64 | `Lp64Portable` | verified UAPI + POSIX set, with LP64 rows |
 | same, explicit `libctypes opaque` | `Lp64Opaque` | same names/widths, no field rows |
 | AArch64 + positively identified bionic | `BionicAArch64` | portable set + measured bionic overlay |
-| ILP32 / LLP64 / PE / Mach-O | `Off` | `void *` tables |
+| x86-64 with another libc, SPARC64, big-endian musl, no Linux libc, ILP32, LLP64, PE, Mach-O | `Off` | `void *` tables |
 
 Family detection (`glibc::libc_family`) uses structural evidence only:
-`.note.android.ident` names bionic; otherwise `.dynstr` sonames — `libc.so.6` /
-`GLIBC_*` for glibc, `libc.so` / `libdl.so` / `liblog.so` / `libandroid.so` for
-bionic, `libc.musl-*` / `ld-musl-*` for musl. An unrecognised family is
-`Unknown` and stays on the portable set; it never guesses a glibc layout.
+
+| Evidence | Family |
+| --- | --- |
+| `.note.android.ident`; or `.dynstr` holds `LIBC`, `LIBC_*`, `liblog.so`, `libandroid.so` | bionic |
+| `.dynstr` holds `libc.so.6` or `GLIBC_*` | glibc |
+| `.dynstr` holds `libc.so`, `libc.musl-*` or `ld-musl-*` | musl |
+| no `.dynstr`: an object with `.note.GNU-stack` and a System V or GNU OS/ABI byte, or a linked image with `.note.ABI-tag` | Linux, libc not known |
+| anything else (`libc.so.7`, a bare-metal object) | `Unknown`: `Off` |
+
+`libc.so` is the soname of musl and of bionic, and the two order `addrinfo`'s
+pointers differently, so it does not count as bionic evidence.
 
 ## What the portable set contains
 
@@ -49,10 +56,19 @@ Two closed lists in `abi.rs`:
 - `LP64_POSIX_AGGREGATES`: `tm` (56), `passwd` (48), `group` (32), `option`
   (32), `hostent` (32), `servent` (32), and the width-only `lconv` (96).
 
-Each was checked by compiling one canonical UAPI/POSIX definition with Apple
-clang for both `x86_64-linux-gnu` and `aarch64-linux-gnu` and statically
-asserting the recorded `sizeof`/`offsetof`; the POSIX rows were additionally
-checked against the bionic `android-14` headers. The Rust witness
+Every `sizeof` and `offsetof` the table states was compiled against each
+target's own headers and compared with glibc x86-64:
+
+| Headers | Result |
+| --- | --- |
+| glibc 2.36: AArch64, RISC-V 64, S390X, PPC64 (both endians), MIPS64 n64 | identical |
+| bionic (AOSP): AArch64, RISC-V 64 | identical except the order of `addrinfo`'s pointers |
+| musl 1.2: AArch64, RISC-V 64, PPC64LE, S390X | `msg_iovlen` and `msg_controllen` are 4 bytes wide (at 28 and 44 big-endian); `rusage` reserves 128 more bytes |
+| glibc 2.36: SPARC64 | `tv_usec` is 4 bytes: refused |
+| FreeBSD 14 AArch64 | `passwd`, `dirent`, `msghdr`, `utsname` and more differ: refused |
+| MIPS N32, x32 | different throughout: refused |
+
+The Rust witness
 `lp64_uapi_mints_verified_layouts` re-asserts every width and witness offset.
 
 ## The bionic overlay: `addrinfo`
@@ -74,7 +90,7 @@ adds only diverging records; portable records are not duplicated.
 
 ## Before / after on a real AArch64 bionic image
 
-On `/private/tmp/libshpssdk.so` (AArch64 Android, `.note.android.ident`),
+On an AArch64 Android library (`.note.android.ident`),
 `recvmsg`'s `msghdr` goes from an anonymous word to a named record:
 
 ```c

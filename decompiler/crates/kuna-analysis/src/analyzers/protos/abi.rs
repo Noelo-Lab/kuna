@@ -8,11 +8,12 @@
 //!
 //! A small, closed set is different: its width and field offsets are fixed by
 //! the Linux UAPI and the LP64 C ABI (or by a POSIX record whose LP64 layout
-//! every major libc shares), so they are byte-identical on every 64-bit LP64
-//! architecture (x86-64, AArch64, RISC-V 64, PPC64, S390X, MIPS64, ...) and
-//! across glibc/musl/bionic. The list itself is architecture-independent, but
-//! [`LibcNaming::resolve`] admits it only on a Linux/Android **ELF** target with
-//! 8-byte pointers *and* 8-byte `long`; PE/Mach-O and LLP64 stay refused.
+//! every Linux libc shares), so they are the same on AArch64, RISC-V 64, PPC64,
+//! S390X and MIPS64 and across glibc/musl/bionic. They are NOT the same on every
+//! LP64 target: SPARC64's `tv_usec` is 4 bytes, and FreeBSD's `passwd`, `dirent`
+//! and `utsname` place other members at the same offsets. So
+//! [`LibcNaming::resolve`] admits the list only on a measured architecture, with
+//! 8-byte pointers *and* 8-byte `long`, in an ELF image that shows a Linux libc.
 //! The rest of the table stays gated to x86-64 glibc regardless.
 //!
 //! [`LibcNaming`] is the single resolved decision the aggregate choke point
@@ -21,16 +22,19 @@
 //! width, architecture, libc), so no caller re-derives ABI applicability.
 
 use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+use object::Object;
 
 /// The C library an image targets, detected from structural ELF evidence.
 ///
 /// Layouts are keyed by `(architecture, family)`: the same AArch64 record can
-/// differ between glibc and bionic. Detection is conservative — anything
-/// unrecognised is [`Self::Unknown`] and stays on the portable set.
+/// differ between glibc and bionic.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibcFamily {
+    /// Nothing says Linux: another system's libc, or none (bare metal).
     #[default]
     Unknown,
+    /// A Linux image that does not say which libc: an object file or a static link.
+    Linux,
     Glibc,
     Bionic,
     Musl,
@@ -97,34 +101,27 @@ impl LibcNaming {
         if super::kuna_libctypes::glibc::target_takes_the_widths(file) {
             return Self::Opaque;
         }
-        // A non-x86-64 Linux/Android ELF in the true LP64 model: admit only
-        // the portable set. x86-64 non-glibc keeps its historical refusal
-        // above rather than changing baseline output here. PE/Mach-O and
-        // LLP64 (4-byte `long`) fall through to `Off`. The explicit `opaque`
-        // intent survives: restricted names and widths, but no fields.
-        let is_linux_elf = file.format() == object::BinaryFormat::Elf;
-        if is_linux_elf
-            && pointer_bytes >= 8
-            && long_bytes >= 8
-            && !super::kuna_libctypes::glibc::is_x86_64(file)
-        {
-            // A measured per-(arch,libc) overlay beats the global portable set
-            // only when BOTH the architecture and family are positively known.
-            // An unrecognised family stays on the safe portable set.
-            if super::kuna_libctypes::glibc::is_aarch64(file)
-                && super::kuna_libctypes::glibc::libc_family(file) == LibcFamily::Bionic
-            {
-                return match option {
-                    LibcTypesLayout::Opaque => Self::Lp64Opaque,
-                    LibcTypesLayout::Glibc | LibcTypesLayout::Off => Self::BionicAArch64,
-                };
-            }
-            return match option {
-                LibcTypesLayout::Opaque => Self::Lp64Opaque,
-                LibcTypesLayout::Glibc | LibcTypesLayout::Off => Self::Lp64Portable,
-            };
+        // A Linux/Android ELF on another measured architecture, in the true
+        // LP64 model: only the portable set. x86-64 with another libc keeps its
+        // refusal, and PE/Mach-O and LLP64 (4-byte `long`) are refused too. The
+        // explicit `opaque` survives: the same names and widths, no fields.
+        if pointer_bytes < 8 || long_bytes < 8 || !measured_lp64(file) {
+            return Self::Off;
         }
-        Self::Off
+        let family = super::kuna_libctypes::glibc::libc_family(file);
+        // musl declares `msghdr`'s two lengths 4 bytes wide, which on a
+        // big-endian target puts them at 28 and 44.
+        let big_endian_musl = family == LibcFamily::Musl && !file.is_little_endian();
+        if family == LibcFamily::Unknown || big_endian_musl {
+            return Self::Off;
+        }
+        if option == LibcTypesLayout::Opaque {
+            Self::Lp64Opaque
+        } else if family == LibcFamily::Bionic && file.architecture() == object::Architecture::Aarch64 {
+            Self::BionicAArch64
+        } else {
+            Self::Lp64Portable
+        }
     }
 
     /// Whether `name` may be minted under this policy.
@@ -149,6 +146,14 @@ impl LibcNaming {
     }
 }
 
+/// Is this ELF for an architecture whose headers the portable set was measured
+/// against, besides x86-64?
+fn measured_lp64(file: &object::File) -> bool {
+    use object::Architecture as A;
+    file.format() == object::BinaryFormat::Elf
+        && matches!(file.architecture(), A::Aarch64 | A::Riscv64 | A::PowerPc64 | A::S390x | A::Mips64)
+}
+
 /// The process option maps 1:1 to the policy modes that do not depend on the
 /// target ABI. Passes that only carry the resolved option layout keep working
 /// through this; the image-specific LP64 decision is produced by
@@ -164,16 +169,16 @@ impl From<LibcTypesLayout> for LibcNaming {
 }
 
 /// Aggregates fixed by the Linux kernel UAPI / syscall ABI. Their published
-/// glibc x86-64 rows are byte-identical on every LP64 target because the kernel
-/// fixes width and member order. Each entry was checked by compiling one
-/// canonical definition with Apple clang for both `x86_64-linux-gnu` and
-/// `aarch64-linux-gnu` and statically asserting the recorded
-/// `sizeof`/`offsetof`; `lp64_uapi_mints_verified_layouts` re-asserts the
-/// widths and witness offsets in the workspace suite.
+/// glibc x86-64 rows hold on every architecture [`measured_lp64`] lists: each
+/// `sizeof`/`offsetof` was compared with that target's own libc headers
+/// (`docs/features/libctypes/abi-profiles.md`), and
+/// `lp64_uapi_mints_verified_layouts` re-asserts the widths and witness offsets
+/// in the workspace suite.
 pub(crate) const LP64_UAPI_AGGREGATES: &[&str] = &[
     // `struct iovec { void *iov_base; size_t iov_len; }` — 16.
     "iovec",
-    // `struct msghdr` — 56, fixed member order/offsets on LP64.
+    // `struct msghdr` — 56, fixed member order/offsets on LP64. musl reads only
+    // the low 4 bytes of the two lengths.
     "msghdr",
     // `struct timeval { time_t; suseconds_t }` — 16 (both 8 bytes on LP64).
     "timeval",
@@ -189,7 +194,7 @@ pub(crate) const LP64_UAPI_AGGREGATES: &[&str] = &[
     "itimerval",
     // `struct utimbuf { time_t; time_t }` — 16.
     "utimbuf",
-    // `struct rusage { timeval x2; long x16 }` — 144.
+    // `struct rusage { timeval x2; long x14 }` — 144 (musl reserves 128 more).
     "rusage",
     // `struct utsname` = six `char[65]` (`struct new_utsname`) — 390.
     "utsname",
