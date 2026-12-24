@@ -1923,3 +1923,6 @@ prints on the binary's side of that loop or call. Main merged the register
 into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
+
+`kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
+an OR of three bit fields moves onto the one field that needs it.

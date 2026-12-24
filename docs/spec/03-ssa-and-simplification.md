@@ -2501,7 +2501,10 @@ return; `ppc32_computed_lr` compiles the emitted C with
 `-Werror=return-type`. A distribution that only regrouped a frame rounding
 (`(x | 0x40) & 0xfffffffffffffe40` to `(x & mask) | 0x40`, equal because
 `0x40` is a subset of the mask) keeps the value and the frame reference; the
-`kuna-stackalignbuf` `part_test` pin records that distributed form.
+`kuna-stackalignbuf` `part_test` pin records that distributed form. Where a
+compiler keeps one mask over an OR of bit fields, the mask is dropped from the
+fields it does not change and joins the mask of the one it does
+(`tests/stages/kuna-anddistribute.xml`).
 
 `RuleAndMask` and `RuleHighOrderAnd` drop an `INT_AND` whose mask clears
 only bits its input already has clear, and fold `(V + c) & mask` into
