@@ -14307,10 +14307,11 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   code call through the GOT, others through a table or a pointer. So kuna does not
   look for the callers. An `Endless` function stands only when nothing in the file
   catches (`Resumption::catches`), as in a C library. A landing pad with action 0 in
-  its LSDA only cleans up and does not count; any other pad, a PE scope with an
-  `__except` or `__finally` block, a Go recovery point, a table kuna cannot read
-  and, on 32-bit x86 PE, any function that registers a frame do. In a file that
-  catches, every `Endless` function is withdrawn once the call-graph fixpoint is
+  its LSDA only cleans up and does not count, unless a walk from it can return, as
+  an Objective-C `@finally { return x; }` does. Any other pad, a PE scope with an
+  `__except` or `__finally` block, an x64 unwind handler that is not a C++ one, a Go
+  recovery point, a table kuna cannot read and, on 32-bit x86 PE, any function that
+  registers a frame do. In a file that catches, every `Endless` function is withdrawn once the call-graph fixpoint is
   reached and it has been judged again with every callee known (`Rules::caught`;
   "an exception can leave its endless loop, and the file catches exceptions").
 
@@ -14319,8 +14320,12 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   the jump buffer holds (`setjmp` and `sigsetjmp` return a second time at their call
   and are followed); hand-written assembly that pops its own return address inside
   the loop; the fallback address of a TSX transaction (`xbegin`); the restart jump of
-  the old i386 vdso `sysenter` sequence; and a loop whose exit is written into its
-  own code at run time.
+  the old i386 vdso `sysenter` sequence; a loop whose exit is written into its own
+  code at run time; a GNU C nested function's `goto` to a label of its parent; a
+  Linux kernel `__ex_table` fixup; and a signal handler that throws out of a loop
+  that calls nothing (`-fnon-call-exceptions`). A static ELF without
+  `PT_GNU_EH_FRAME` whose `.eh_frame` section has another name reads as an image
+  that catches nothing.
 
   A branch to itself with no fall-through is SLEIGH's spelling of a wait for an
   interrupt (x86 `HLT` is `goto inst_start`), which ends the wait, so the walk goes
@@ -14414,7 +14419,8 @@ come from the tables the image's own unwinder reads:
 - `.eh_frame` (ELF, Mach-O `__eh_frame`, MinGW PE): each FDE's LSDA call-site
   table in `.gcc_except_table` names a landing pad per call-site range, and a
   call-site record with pad 0 resumes nowhere. A function no FDE covers cannot be
-  unwound into, so it has none. On 32-bit ARM ELF the EHABI `.ARM.exidx` entry
+  unwound into, so it has none. A stripped PE names the section `.eh_fram`, since its
+  header holds 8 bytes. On 32-bit ARM ELF the EHABI `.ARM.exidx` entry
   answers instead: `EXIDX_CANTUNWIND` and a compact entry with no exception
   descriptors have none, a generic entry carries an LSDA after its unwind
   opcodes, and compact descriptors are refused.
@@ -14424,6 +14430,8 @@ come from the tables the image's own unwinder reads:
   handler the image does not name counts as one when its data reads as an LSDA of
   the function whose landing-pad base is omitted (first byte 0xff).
 - PE `.pdata` (x64, ARM64, ARMNT): unwind data with no exception handler has none.
+  An x64 entry with an unwind handler alone has none either, but it can hold a
+  `__finally` block, so the file catches.
   A `__C_specific_handler` scope with a jump target is an `__except` block that
   resumes at that target. A `__CxxFrameHandler3`/`4` or `__GSHandlerCheck_EH*`
   function whose `FuncInfo` holds no try block (FH3 `nTryBlocks` 0, an FH4 header
@@ -14439,8 +14447,9 @@ come from the tables the image's own unwinder reads:
   relocatable object with such a section (a kernel module) is refused: its words are
   relocations.
 - Go: a function whose `_func.deferreturn` is nonzero resumes at that offset when
-  a deferred call recovers a panic; the point adds to the unwind tables'. An
-  unreadable `pclntab` refuses every function.
+  a deferred call recovers a panic; the point adds to the unwind tables'. An image
+  without build info is Go when it holds its own `pclntab`. An unreadable `pclntab`
+  refuses every function.
 
 What does not decode refuses the functions it covers: an LSDA or unwind record that
 does not parse, a handler kuna does not know, an image that unwinds with

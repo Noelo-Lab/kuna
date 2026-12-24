@@ -440,6 +440,46 @@ fn decode_functions(img: &ImageBytes, h: &PcHeader) -> Vec<GoFunc> {
 ///    table ([`kuna_gomoduledata::locate`]): the magic was overwritten, and the
 ///    record alone describes the table.
 pub(crate) fn locate_header(file: &object::File, img: &ImageBytes) -> Option<u64> {
+    if let Some(vma) = named_header(file, img) {
+        return Some(vma);
+    }
+
+    // (3) Scan the read-only data sections for the header magic + valid prefix
+    // (the kuna analog of `findPcHeaderAddress` for stripped binaries). Restrict
+    // to the sections Go places the pclntab in to keep the scan bounded — ELF
+    // `.rodata`/`.data.rel.ro`/`.noptrdata`/`.data`, PE `.rdata` (the Windows
+    // linker has no pclntab section: the table rides inside the one read-only
+    // section with every other rodata symbol), Mach-O `__rodata`/`__const`/
+    // `__noptrdata`/`__data`. A magic-shaped prefix is only a candidate: the
+    // header must also describe a table that resolves, so a coincidental
+    // 8-byte match ahead of the real table does not end the scan.
+    let mut first = None;
+    for name in [
+        ".rodata",
+        ".rdata",
+        ".data.rel.ro",
+        ".noptrdata",
+        ".data",
+        "__rodata",
+        "__const",
+        "__noptrdata",
+        "__data",
+    ] {
+        if let Some(sec) = file.section_by_name(name) {
+            let anchored = scan_section(img, &sec, |vma| {
+                first.get_or_insert(vma);
+                moduledata_anchored(file, img, vma)
+            });
+            if anchored.is_some() {
+                return anchored;
+            }
+        }
+    }
+    kuna_gomoduledata::locate(file, img).map(|(vma, _)| vma).or(first)
+}
+
+/// The header a section or symbol names: steps 1 and 2 of [`locate_header`].
+fn named_header(file: &object::File, img: &ImageBytes) -> Option<u64> {
     // (1) The named section. Go's ELF uses `.gopclntab` (`.data.rel.ro.gopclntab`
     // in a relro build); some toolchains/PE use `gopclntab` (no dot); Mach-O names
     // it `__gopclntab` (in `__DATA_CONST`).
@@ -475,39 +515,13 @@ pub(crate) fn locate_header(file: &object::File, img: &ImageBytes) -> Option<u64
             }
         }
     }
+    None
+}
 
-    // (3) Scan the read-only data sections for the header magic + valid prefix
-    // (the kuna analog of `findPcHeaderAddress` for stripped binaries). Restrict
-    // to the sections Go places the pclntab in to keep the scan bounded — ELF
-    // `.rodata`/`.data.rel.ro`/`.noptrdata`/`.data`, PE `.rdata` (the Windows
-    // linker has no pclntab section: the table rides inside the one read-only
-    // section with every other rodata symbol), Mach-O `__rodata`/`__const`/
-    // `__noptrdata`/`__data`. A magic-shaped prefix is only a candidate: the
-    // header must also describe a table that resolves, so a coincidental
-    // 8-byte match ahead of the real table does not end the scan.
-    let mut first = None;
-    for name in [
-        ".rodata",
-        ".rdata",
-        ".data.rel.ro",
-        ".noptrdata",
-        ".data",
-        "__rodata",
-        "__const",
-        "__noptrdata",
-        "__data",
-    ] {
-        if let Some(sec) = file.section_by_name(name) {
-            let anchored = scan_section(img, &sec, |vma| {
-                first.get_or_insert(vma);
-                moduledata_anchored(file, img, vma)
-            });
-            if anchored.is_some() {
-                return anchored;
-            }
-        }
-    }
-    kuna_gomoduledata::locate(file, img).map(|(vma, _)| vma).or(first)
+/// Does the image hold its own Go function table, whatever its sections are
+/// called and whether or not it still has its build info?
+pub(crate) fn table_present(file: &object::File) -> bool {
+    named_header(file, &ImageBytes::new(file)).is_some() || readonly_table_present(file)
 }
 
 /// The newest Go release that wrote the pclntab format of the image's named

@@ -27,6 +27,13 @@ const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
 
+/// The `.eh_frame` section. A PE section header holds 8 bytes of a name, and the
+/// string table with the rest goes when the image is stripped.
+fn section<'a, 'f>(file: &'f object::File<'a>) -> Option<object::Section<'a, 'f>> {
+    let cut = || file.section_by_name(".eh_fram").filter(|_| file.format() == object::BinaryFormat::Pe);
+    file.section_by_name(".eh_frame").or_else(cut)
+}
+
 /// A located `.eh_frame`.
 pub(super) struct EhFrame<'a> {
     data: &'a [u8],
@@ -39,7 +46,7 @@ impl<'a> EhFrame<'a> {
     pub(super) fn find(file: &'a object::File<'a>, mem: &Mem<'a>) -> Option<EhFrame<'a>> {
         let endian = if file.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
         let address_size = if file.is_64() { 8 } else { 4 };
-        let (vma, data) = match file.section_by_name(".eh_frame") {
+        let (vma, data) = match section(file) {
             Some(section) if section.address() != 0 => (section.address(), section.data().ok()?),
             _ => {
                 let vma = header_frame(file, mem)?;
@@ -164,7 +171,7 @@ pub(super) fn unlocated(file: &object::File) -> bool {
 /// the table through `PT_GNU_EH_FRAME` or its registration, not the section
 /// header, so the FDEs may be there.
 pub(super) fn unreadable(file: &object::File) -> bool {
-    let section = file.section_by_name(".eh_frame").is_some_and(|section| section.address() != 0 && section.data().is_err());
+    let section = section(file).is_some_and(|section| section.address() != 0 && section.data().is_err());
     let header = match file {
         object::File::Elf32(elf) => segment(elf, PT_GNU_EH_FRAME).is_some(),
         object::File::Elf64(elf) => segment(elf, PT_GNU_EH_FRAME).is_some(),

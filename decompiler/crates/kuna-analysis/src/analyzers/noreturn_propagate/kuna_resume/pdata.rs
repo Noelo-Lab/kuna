@@ -4,7 +4,8 @@
 //!
 //! - x64 `UNWIND_INFO` without `UNW_FLAG_EHANDLER` has no resumption point: the
 //!   dispatcher (`RtlDispatchException`) only asks a frame with that flag to take
-//!   an exception, and only such a frame becomes an unwind's target. Chained
+//!   an exception, and only such a frame becomes an unwind's target. With
+//!   `UNW_FLAG_UHANDLER` alone it can still hold a `__finally`. Chained
 //!   entries (`UNW_FLAG_CHAININFO`) take the handler of the entry they chain to.
 //!   On ARM64 and ARMNT, an `.xdata` record without its `X` bit, and packed
 //!   unwind data, have none.
@@ -46,6 +47,7 @@ const UNKNOWN_HANDLER: &str = "its exception handler is not one kuna decodes";
 pub(crate) const TRY_BLOCKS: &str = "it has a C++ try block, whose continuation its catch funclet computes";
 
 const UNW_FLAG_EHANDLER: u8 = 1;
+const UNW_FLAG_UHANDLER: u8 = 2;
 const UNW_FLAG_CHAININFO: u8 = 4;
 
 /// What reading the exception directory found.
@@ -140,11 +142,20 @@ fn x64_cover(base: u64, mut info: u32, range: (u64, u64), mem: &Mem, names: &Nam
             info = u32_at(entry, 8);
             continue;
         }
-        if flags & UNW_FLAG_EHANDLER == 0 {
+        if flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) == 0 {
             return Cover::Never;
         }
         let Some(handler) = mem.word(after, 4, true) else { return Cover::Unknown(MALFORMED) };
-        return handler_cover(base + handler, after + 4, base, range, 8, false, mem, names);
+        let cover = handler_cover(base + handler, after + 4, base, range, 8, false, mem, names);
+        if flags & UNW_FLAG_EHANDLER != 0 {
+            return cover;
+        }
+        // Asked to unwind only, the handler takes no exception. A C++ one runs
+        // destructors, any other may run a `__finally` block that returns.
+        return match cover {
+            Cover::Never | Cover::Unknown(TRY_BLOCKS) => Cover::Never,
+            _ => Cover::Sites(vec![finally(range.0)]),
+        };
     }
     Cover::Unknown(MALFORMED)
 }
@@ -274,6 +285,12 @@ fn handler_cover(
     }
 }
 
+/// A `__finally` block at `at`, whose `return` ends the unwind in its function. No
+/// table says where, so the site covers no address.
+fn finally(at: u64) -> Site {
+    Site { start: at, end: at, at, cleanup: false }
+}
+
 /// A `C_SCOPE_TABLE` at `data`: `Count`, then `{Begin, End, Handler, JumpTarget}`.
 fn scopes(data: u64, base: u64, thumb: bool, mem: &Mem) -> Cover {
     if mem.exhausted() {
@@ -294,9 +311,7 @@ fn scopes(data: u64, base: u64, thumb: bool, mem: &Mem) -> Cover {
     for scope in table.chunks_exact(16) {
         let (begin, end, target) = (u32_at(scope, 0), u32_at(scope, 4), u32_at(scope, 12));
         if target == 0 {
-            // A `__finally` block, whose `return` ends the unwind in its function.
-            // No table says where, so the site covers no address.
-            sites.push(Site { start: clear(begin), end: clear(begin), at: clear(begin), cleanup: false });
+            sites.push(finally(clear(begin)));
             continue;
         }
         if end <= begin {
@@ -363,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_function_without_an_exception_handler_resumes_nothing() {
-        let regions = run(&image(2, &[]), &[], "__C_specific_handler");
+        let regions = run(&image(0, &[]), &[], "__C_specific_handler");
         assert_eq!(regions[0].cover, Cover::Never);
     }
 
@@ -412,6 +427,26 @@ mod tests {
         let fh4 = [0x18u8];
         let regions = run(&image(3, &data), &[(0x1_4000_4000, &fh4[..])], "__CxxFrameHandler4");
         assert_eq!(regions[0].cover, Cover::Unknown(TRY_BLOCKS));
+    }
+
+    /// MSVC gives a function whose only handler is a `__finally` the unwind flag
+    /// alone. No exception resumes it there, but its `return` ends the unwind.
+    #[test]
+    fn an_unwind_handler_counts_as_a_catch_unless_it_is_a_cxx_one() {
+        let catches = |info: &[u8], extra: &[(u64, &[u8])], handler| {
+            let resume = super::super::Resumption::from_regions(run(info, extra, handler), vec![], None);
+            assert_eq!(resume.points_at(0x1_4000_1010, &mut Vec::new()), Ok(()));
+            resume.catches()
+        };
+        let mut scope = 1u32.to_le_bytes().to_vec();
+        for v in [0x1010u32, 0x1020, 0x1050, 0] {
+            scope.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(catches(&image(2, &scope), &[], "__C_specific_handler"));
+        assert!(catches(&image(2, &scope), &[], "sub_140002000"));
+        assert!(!catches(&image(2, &[0; 4]), &[], "__GSHandlerCheck"));
+        let info: Vec<u8> = [0x1993_0522u32, 2, 0x5000, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert!(!catches(&image(2, &0x4000u32.to_le_bytes()), &[(0x1_4000_4000, &info[..])], "__CxxFrameHandler3"));
     }
 
     #[test]

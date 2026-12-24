@@ -182,6 +182,8 @@ pub(crate) struct Resumption {
     /// 32-bit x86 PE: the functions that register a frame for their caller.
     seh: Option<x86seh::Frames>,
     catches: bool,
+    /// The landing pads the unwind tables say only clean up.
+    cleanups: BTreeSet<u64>,
     faults: bool,
 }
 
@@ -197,19 +199,21 @@ impl Resumption {
     /// tables states (Go's `deferreturn`), which only add points.
     pub(crate) fn from_regions(regions: Vec<Region>, extra: Vec<Site>, uncovered: Option<&'static str>) -> Self {
         let mut covers = Vec::with_capacity(regions.len());
+        let mut cleanups = BTreeSet::new();
         let mut catches = uncovered.is_some() || extra.iter().any(|s| !s.cleanup);
         let mut sites: Vec<(u64, u64, u64)> = extra.iter().map(|s| (s.start, s.end, s.at)).collect();
         for region in regions {
             catches |= matches!(region.cover, Cover::Unknown(_));
             if let Cover::Sites(list) = &region.cover {
                 catches |= list.iter().any(|s| !s.cleanup);
+                cleanups.extend(list.iter().filter(|s| s.cleanup).map(|s| s.at));
                 sites.extend(list.iter().map(|s| (s.start, s.end, s.at)));
             }
             covers.push((region.start, region.end, region.cover));
         }
         let (regions, sites) = (Spans::new(covers), Spans::new(sites));
         let everywhere = (regions.deep || sites.deep).then_some(TOO_DEEP);
-        Resumption { regions, sites, uncovered, everywhere, seh: None, catches: catches || everywhere.is_some(), faults: false }
+        Resumption { regions, sites, uncovered, everywhere, seh: None, catches: catches || everywhere.is_some(), cleanups, faults: false }
     }
 
     /// Read the image's tables (see the module doc).
@@ -268,6 +272,12 @@ impl Resumption {
     /// not say?
     pub(crate) fn catches(&self) -> bool {
         self.catches || self.seh.as_ref().is_some_and(x86seh::Frames::any)
+    }
+
+    /// The landing pads that catch only if their code goes on (an Objective-C
+    /// `@finally` that returns).
+    pub(crate) fn cleanups(&self) -> &BTreeSet<u64> {
+        &self.cleanups
     }
 
     /// Does a fault in plain code raise an exception, as well as a call?
@@ -429,6 +439,11 @@ const PE_HANDLERS: [&str; 10] = [
     "gxx_personality_seh0",
 ];
 
+/// Is it a Go image? Its function table says so when the build info is gone.
+fn is_go(file: &object::File, bytes: &[u8]) -> bool {
+    crate::sourcelang::detect_compiler(file, bytes) == crate::sourcelang::Compiler::Go || crate::pclntab::table_present(file)
+}
+
 fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     let file = ctx.file;
     let mem = Mem::new(file);
@@ -452,7 +467,7 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
 
     // Go's recovery points come from its own table and add to whatever the unwind
     // tables say: Go code has no FDE, so its coverage is the unwind tables' too.
-    let go = crate::sourcelang::detect_compiler(file, ctx.bytes) == crate::sourcelang::Compiler::Go;
+    let go = is_go(file, ctx.bytes);
     if go {
         match crate::pclntab::recovery_points(file) {
             Some(rows) => {

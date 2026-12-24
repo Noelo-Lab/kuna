@@ -253,6 +253,50 @@ fn an_eh_frame_section_whose_bytes_cannot_be_read_is_refused() {
     assert_eq!(points(&resumption, 0x4010b1, 5), Err(ehframe::UNREADABLE));
 }
 
+/// Stripping a PE takes the string table that holds `.eh_frame`'s whole name and
+/// leaves `.eh_fram` in the section header: the FDEs are the same.
+#[test]
+fn a_stripped_pe_keeps_its_eh_frame_under_a_cut_name() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dwarfpop_settle_pe_i386.exe");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let read = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).unwrap();
+        let mut regions = Vec::new();
+        eh_frame(&file, &mem::Mem::new(&file), 4, true, &mut regions);
+        regions
+    };
+    let whole = read(&bytes);
+    assert!(!whole.is_empty());
+    let index = object::File::parse(&bytes[..]).unwrap().section_by_name(".eh_frame").unwrap().index().0;
+    // The section headers follow the PE signature, the COFF header and the optional header.
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    let optional = u16::from_le_bytes(bytes[pe + 20..pe + 22].try_into().unwrap()) as usize;
+    let at = pe + 24 + optional + 40 * (index - 1);
+    assert_eq!(bytes[at], b'/');
+    bytes[at..at + 8].copy_from_slice(b".eh_fram");
+    assert_eq!(read(&bytes), whole);
+}
+
+/// A Go image stripped of its build info, and one whose function table's section
+/// has another name as well, are still read as Go.
+#[test]
+fn a_go_image_is_known_by_its_function_table() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go116_stackabi_x86_64");
+    let mut bytes = std::fs::read(&path).unwrap();
+    for name in ["\0.go.buildinfo\0", "\0.gopclntab\0"] {
+        let at = bytes.windows(name.len()).rposition(|window| window == name.as_bytes()).unwrap();
+        bytes[at + 2] = b'x';
+        let file = object::File::parse(&bytes[..]).unwrap();
+        assert!(is_go(&file, &bytes), "{name}");
+    }
+    let file = object::File::parse(&bytes[..]).unwrap();
+    assert_ne!(crate::sourcelang::detect_compiler(&file, &bytes), crate::sourcelang::Compiler::Go);
+    assert!(crate::pclntab::recovery_points(&file).is_some());
+    let other = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/noreturn_landingpad_x86_64");
+    let other = std::fs::read(&other).unwrap();
+    assert!(!is_go(&object::File::parse(&other[..]).unwrap(), &other));
+}
+
 /// Once the tables have spent the record budget the whole image is refused: a
 /// table read whole before the limit stands beside tables that were not read,
 /// so its sites are not trusted either.

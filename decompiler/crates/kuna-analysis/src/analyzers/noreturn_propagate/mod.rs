@@ -962,8 +962,9 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     let mut entered: Vec<u64> = Vec::new();
     let mut paths = Paths::default();
     // Did a path stop before any pad? A cleanup pad's `_Unwind_Resume` does not
-    // tell: it hands the exception to the caller.
-    let mut before_pads = None;
+    // tell: it hands the exception to the caller. A walk of a cleanup pad alone
+    // has none of that code.
+    let mut before_pads = resume.cleanups().contains(&start).then_some(true);
     let mut landing_pads: BTreeSet<u64> = BTreeSet::new();
     // The instructions after a wait for an interrupt (see below).
     let mut after_waits: BTreeSet<u64> = BTreeSet::new();
@@ -1272,7 +1273,16 @@ impl Rules<'_> {
     /// pointer. So an endless function stands only when nothing in the file catches
     /// an exception. The others leave `terminal`.
     fn caught(&self, listing: &Listing, terminal: &mut BTreeSet<u64>, mut endless: BTreeSet<u64>) -> BTreeSet<u64> {
-        if !self.resume.catches() {
+        let goes_on = |&pad: &u64| {
+            let Some(from) = listing.function_containing(pad).map(|f| f.entry) else { return true };
+            let next = listing.next_function_after(from).map(|f| f.entry);
+            let (body, ends) = (ListingInstructionBody::new(listing, from, next), Ends { all: terminal, endless: &endless });
+            let walk = reaches_only_noreturn_walk(
+                &body, pad, (from, next), ends, self.slot_sites, self.error_recog, self.resume, self.returns,
+            );
+            !matches!(walk, Verdict::NoReturn | Verdict::Endless)
+        };
+        if endless.is_empty() || !self.resume.catches() && !self.resume.cleanups().iter().any(goes_on) {
             return BTreeSet::new();
         }
         // A sweep can take code that ends at a callee it has not concluded yet for
@@ -2206,8 +2216,8 @@ mod tests {
     /// `for (;;) step();`, and `if (..) abort(); loop();` that calls it: an exception
     /// comes out of both, and a caller the Listing does not know may catch it, so
     /// neither is concluded in a file that catches, nor is `loop(); abort();`.
-    /// A pad that only cleans up catches nothing, and a loop that calls nothing raises
-    /// nothing. The reason stays with the functions that reach no return of their own.
+    /// A pad that only cleans up catches nothing unless its code goes on, and a loop
+    /// that calls nothing raises nothing. The reason stays with the functions that reach no return of their own.
     #[test]
     fn a_loop_an_exception_can_leave_returns_in_a_file_that_catches() {
         use crate::listing::model::DiscoveredFunction;
@@ -2228,13 +2238,14 @@ mod tests {
             ret(0x180),
             test(0x190), call(0x191, ABORT), call(0x192, 0x160), ret(0x193),
             call(0x1a0, 0x100), call(0x1a1, ABORT), ret(0x1a2),
+            straight(0x300), call(0x310, ABORT), ret(0x320), call(0x33f, 0x180),
         ];
-        let funcs = [ABORT, 0x100, 0x120, 0x140, 0x160, 0x170, 0x180, 0x190, 0x1a0].map(|entry| DiscoveredFunction {
+        let funcs = [ABORT, 0x100, 0x120, 0x140, 0x160, 0x170, 0x180, 0x190, 0x1a0, 0x300].map(|entry| DiscoveredFunction {
             entry, name: None, from_symbol: true, has_no_return: entry == ABORT, call_fixup: None,
         });
         let listing = Listing::from_model_for_test(insns, funcs.to_vec(), Vec::new(), vec![(0, 0x400)]);
-        let concluded = |cleanup| {
-            let cover = Cover::Sites(vec![Site { start: 0x300, end: 0x301, at: 0x310, cleanup }]);
+        let concluded = |at, cleanup| {
+            let cover = Cover::Sites(vec![Site { start: 0x300, end: 0x301, at, cleanup }]);
             let resume = Resumption::from_regions(vec![Region { start: 0x300, end: 0x340, cover }], vec![], None);
             let (none, recog, returns) = (BTreeSet::new(), ErrorRecognizer::disabled(), ReturnSites::none());
             let rules = Rules {
@@ -2243,8 +2254,11 @@ mod tests {
             let got = propagate_noreturn(&listing, &rules);
             (got.facts.iter().map(|f| f.addr).collect::<Vec<_>>(), got.refusals.iter().map(|r| (r.addr, r.reason)).collect::<Vec<_>>())
         };
-        assert_eq!(concluded(false), (vec![0x160, 0x170, 0x190], vec![(0x100, CAUGHT), (0x1a0, CAUGHT)]));
-        assert_eq!(concluded(true), (vec![0x100, 0x120, 0x140, 0x160, 0x170, 0x190, 0x1a0], vec![]));
+        let caught = (vec![0x160, 0x170, 0x190], vec![(0x100, CAUGHT), (0x1a0, CAUGHT)]);
+        assert_eq!(concluded(0x310, false), caught);
+        assert_eq!(concluded(0x320, true), caught);
+        assert_eq!(concluded(0x33f, true), concluded(0x310, true));
+        assert_eq!(concluded(0x310, true), (vec![0x100, 0x120, 0x140, 0x160, 0x170, 0x190, 0x1a0], vec![]));
     }
 
     #[test]
