@@ -5,6 +5,11 @@ that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
 and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
 
+`kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
+`MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
+and a negative addend, and of a Thumb function with its state bit in the low
+half only. The assembly recipe is in the same fixtures directory.
+
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
@@ -134,6 +139,10 @@ shares the epilogue's `return 3` prints one return, a void `if (c) return;`
 keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
+
+`kuna-exitjoin-three.xml` checks a loop three conditional returns leave, on an
+ARM object: all three bare epilogues join into one and the exit that stored
+`state + 7` before returning keeps its store.
 
 `kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
 x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
@@ -1133,6 +1142,12 @@ variable nothing assigns.
 trailing flexible array member the C grammar once refused, and a prototype taking
 a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
 `p->data[0]` under the declared signature.
+
+`kuna-arrayparam.xml` states three prototypes whose parameters are arrays of
+unknown size, which the C grammar once refused: `char *const v[]` through
+`map prototype`, `int4 m[][4]` and an unnamed `char *[]` through `parse line
+extern`. Each is the pointer C adjusts it to, so gcc -O2 x86-64 code reading
+`v[1]`, `m[i][2]` and the third pointer prints under the declared signatures.
 
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a

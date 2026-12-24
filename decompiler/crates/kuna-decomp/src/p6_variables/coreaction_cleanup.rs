@@ -2589,11 +2589,14 @@ fn recommended_name_for(
         }
         let hit = if rec.useaddr.is_invalid() {
             // A named Symbol starting here already carries the recommendation
-            // (`recover_addrtied_name_recommendations`); the container bind uses it.
+            // (`recover_addrtied_name_recommendations`); the container bind uses
+            // it. A Symbol starting below holds the slot as one of its own
+            // (upstream's `findOverlap` entry must start at the address), so a
+            // host local inside a buffer does not name a variable of its own.
             v_addrtied
                 && !lm
                     .query_container_for_link(v_addr, &kuna_base::address::Address::new_invalid())
-                    .is_some_and(|i| i.entry_addr == rec.addr && !i.is_name_undefined)
+                    .is_some_and(|i| i.entry_addr != rec.addr || !i.is_name_undefined)
         } else if rec.useaddr == param_usepoint {
             v_input
         } else {

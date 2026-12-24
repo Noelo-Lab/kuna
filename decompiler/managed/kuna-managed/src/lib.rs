@@ -72,7 +72,7 @@ pub struct Catalog {
     pub tail: &'static str,
 }
 
-/// The fields of a `[[settable]]` row of `phases.toml`, and the other names the option answers to.
+/// The fields of a `[[settable]]` row of `kuna-decomp/phases.d/`, and the other names the option answers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OptionRow {
     pub option: &'static str,
