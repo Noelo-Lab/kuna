@@ -2290,6 +2290,24 @@ on the record's (`lays_on`: gnulib's `mktime_z` hands its `tm` to
 `save_abbr`, which the callee's decompile types as a struct of its own), and
 claims nothing, though it is a hand-off for the rule above.
 
+Two things the rules above read are not the program's. Where two calls that fill
+the record join (`h ? FindNextFileA(h, &fd) : FindFirstFileA(dir, &fd)`) and the
+function reads members after the join, the merge copies a member's value out to a
+temporary and back into the slot (`u = s0x120; ... s0x120 = u`), and may give a
+call's effect the copied-out value as what the slot held. The copy back is no
+write of the function's own (`gather_varnodes` skips a COPY that
+`libc_copied_back` traces to the same bytes, as `libc_flow` already did), and a
+call's effect whose input is the slot's value copied out holds that value
+(`Def::Call` names the frame values it came from, through a join when there are
+several). And a call that takes the record by its name takes it whole, so another
+of its parameters that points inside the record is handed the record, not an
+object the function built for it (`VirtualQuery(&mbi, &mbi, sizeof mbi)` after the
+members are cleared). Before, the find loop printed `char FindFileData [320]` read
+through casts (`FindFileData[0x2c] == '.'`) and `(WIN32_FIND_DATAA *)FindFileData`
+at each call, and the cleared region printed as eight scalars; both are now one
+record read by member. Both corrections hold for every table's records; the ELF
+programs swept print the same. `tests/stages/kuna-sdkrecord.xml`.
+
 A hint sits on the members when it starts where a member starts: a pointer on a pointer member of its own width, a float on a float, a
 struct on a struct member of its width whatever the two spellings
 (`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An integer
@@ -2804,11 +2822,44 @@ a later read, directly or through other INDIRECTs and MULTIEQUALs
 range at that start absorb the hints below the end of the last such range
 (`kuna_arraysize.rs (stated_end)`), so the slot is an element and the read
 goes through the buffer (`return *(unsigned int *)&v1[0x14];`); hints of
-another width make the array one of bytes. A slot no read after the call
-takes keeps its own local (`memset(&req, 0, sizeof req); req.n = 6;` still
-prints `v6 = 6`), as does one past the count (`memset(a, 0, 16)` leaves
-`a[5]`) (`tests/stages/kuna-statedwrite.xml`). A call that states no count
-(`memset(a, 0, n)`, `strcpy` without `_FORTIFY_SOURCE`) extends nothing.
+another width make the array one of bytes. The end is asked again after each
+hint at the range's own start merges into it, since a byte read at the start
+can make the range a fixed hint that only the escaped address beside it opens
+(`char name[64]; memset(name, 0, 64); fetch(name); return name[1] == '.';`
+printed `name[1]` as a local nothing wrote). One past the count keeps its own
+local (`memset(a, 0, 16)` leaves `a[5]`) (`tests/stages/kuna-statedwrite.xml`).
+A call that states no count (`memset(a, 0, n)`, `strcpy` without
+`_FORTIFY_SOURCE`) extends nothing.
+
+With the option on, the whole length a library function writes or reads
+exactly at the start (`memset`, `bzero`, either side of `memcpy` or `memmove`,
+`memcmp`, `write`, `send`, `fwrite`) or a `__*_chk` object size ends the range
+the same way (`kuna_arraysize.rs (exact_end)`): the call takes that many
+bytes of one object, so a slot below its end is part of it even when no read
+after the call takes the value. The address must be the start on every path
+(`kuna_arraysize.rs (only_start)`); a string's `p = small ? buf : heap` passed
+to `memcmp` says nothing about the frame. `char root[260]; memset(root, 0, 260); saved =
+root[0]; strcpy(root + 1, ":\\");` printed `char v1; char dest[259];` with
+`memset(&v1,0,0x104)`, and a record cleared before its fields are set
+(`memset(&h, 0, sizeof h); h.ver = 10; put(&h, sizeof h);`) printed each field
+as a local assigned once and never read; they print `char v1 [260];` with
+`strcpy(&v1[1],..)` and `*(unsigned short *)&v1[4] = 10;`. A range that took
+a hint only the count joins, one that `RangeHint::attempt_join` refuses so
+upstream ends the range there, takes no join with a hint at or past the count,
+which is another object the constant stores before it only border
+(`ScopeLocal::past_count`). An index such a hint carries, or one merged into
+the range after it, still reaches past the count: a hint that index joins
+(`RangeHint::attempt_join`) joins the buffer as well, since
+`RangeHint::absorb` drops an index of another element size (`int t[64];
+memset(t, 0, 8); t[3] = 9;` and a loop over `t[i + 1]` print one array). A
+hint at which a call states an exact length of its own starts another object
+and stays apart (a hash context and the digest behind it, each cleared with
+`explicit_bzero`, an index into the context's block reaching one element past
+it). A range whose hints all join without the
+count keeps upstream's joins past it, since a count is only a lower bound:
+`unsigned char pkt[128]; memset(pkt, 0, 8); memcpy(pkt + 8, body, 32);` and a
+loop over the first 40 bytes still print one `[128]` array. `off` keeps one
+local per slot there, as before (`tests/stages/kuna-arraysize-fill.xml`).
 
 A string initializer of several steps does not split its buffer. `char s[260] =
 "text";` compiles to a copy of the literal and a zero fill of the bytes behind
@@ -3367,6 +3418,13 @@ address is renamed whatever its size, and the per-high arm then defers to it.
 Ghidra records its 8-byte `local_res18` for a home slot the restructure maps
 as a 16-byte array; renaming only the 8-byte store's high split the store and
 the call's argument into two variables.
+A record inside a Symbol that starts below it names nothing, as upstream's
+`findOverlap` entry must start at the recorded address. Ghidra's analysis
+records a local for each slot the code touches, such as a buffer's `short` field
+(`local_56` in `struct faillog`) or each 8-byte store that zeroes an `int[10]`.
+Naming that slot's high printed the field as a variable of its own beside the
+buffer that `fread` fills, or declared unused `undefined8` locals over the
+array.
 A variable whose storage is a HASH rather than an address needs the parallel
 list: C++ keeps `dynRecommend` and re-applies it through
 `DynamicHash::findVarnode` (varmap.cc:1557-1573).  kuna ports that too

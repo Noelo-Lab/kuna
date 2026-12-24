@@ -5,6 +5,11 @@ that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
 and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
 
+`kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
+`MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
+and a negative addend, and of a Thumb function with its state bit in the low
+half only. The assembly recipe is in the same fixtures directory.
+
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
@@ -134,6 +139,10 @@ shares the epilogue's `return 3` prints one return, a void `if (c) return;`
 keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
+
+`kuna-exitjoin-three.xml` checks a loop three conditional returns leave, on an
+ARM object: all three bare epilogues join into one and the exit that stored
+`state + 7` before returning keeps its store.
 
 `kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
 x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
@@ -1134,6 +1143,12 @@ trailing flexible array member the C grammar once refused, and a prototype takin
 a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
 `p->data[0]` under the declared signature.
 
+`kuna-arrayparam.xml` states three prototypes whose parameters are arrays of
+unknown size, which the C grammar once refused: `char *const v[]` through
+`map prototype`, `int4 m[][4]` and an unnamed `char *[]` through `parse line
+extern`. Each is the pointer C adjusts it to, so gcc -O2 x86-64 code reading
+`v[1]`, `m[i][2]` and the third pointer prints under the declared signatures.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
@@ -1414,6 +1429,8 @@ writeup, not here.
 | `kuna-call-array-extent.xml` | Synthetic call-escaped frame storage | P6 stack-frame-layout | `option callarrayextent on\|off` |
 | `kuna-arrayextent-long.xml` | gcc -m32 -O0 table of 270 string pointers a loop walks to its null entry | P6 stack-frame-layout (an indexed array grows over every following write-only slot, not 256 at most) | `option arrayextent off\|on` |
 | `kuna-arraysize.xml` | decbench type_match census: stack buffers declared with the alignment padding below the next object | P6 stack-frame-layout (an escaped buffer ends at the byte count its library call states) | `option arraysize off\|on\|calls` |
+| `kuna-arraysize-fill.xml` | A `memset` or `memcpy` longer than the local at its start: `char root[260]` cleared whole printed as `char v1; char v2 [259];` with `memset(&v1,0,0x104)`, a record cleared before its fields are set printed each field as a local assigned once and never read, a byte read at a buffer's start hid it from the bytes a call writes there, and a clear of a packet's first 8 bytes, or of a table a loop reads from its second element, must not end the buffer the loop reads (authored C, gcc 11 -m32 -O0 and -O1) | P6 stack-frame-layout (`ScopeLocal::restructure`, `kuna_arraysize.rs` `exact_end`) | `option arraysize on\|off` |
+| `kuna-arraysize-fill-x64.xml` | A loop over a hash context's block that indexes one element past it, with the digest behind the context: the context and digest must stay two objects, each with its own clear, and a clear of a context's first 0x50 bytes must not end the context a loop indexes (authored C, clang 14 -O2) | P6 stack-frame-layout (an index the count joined reaches past the count, a hint with an exact count of its own starts another object) | `option arraysize` (on) |
 | `kuna-splitinit.xml`, `kuna-splitinit-regs.xml`, `kuna-splitinit-apart.xml` | gcc string initializers (-m32, and x86-64 with two buffers passed in registers) and hand-written `rep stosd` forms; gcc -Os char arrays packed at odd addresses and an -O0 array read in place | P6 stack-frame-layout (a string buffer its initializer writes as text, a zero fill and a tail is one array; a second array behind a text stays apart) | `option arraysize off\|on` |
 | `kuna-narrowret.xml`, `kuna-narrowret-x86.xml` | decbench type_match census: a local holding a call result declared `unsigned int`/`unsigned long` beside a callee the listing declares `unsigned char`/`bool`/`unsigned int` (authored C, clang Thumb-2 and gcc x86-64 -O2) | P4 output-prototype (a call reads the narrow value its callee states, `decompile-all` only) | `option narrowret on\|off`; negative controls, both passes alike; positive witnesses in `tests/cli/narrowret-*.json` and `kuna-cli/tests/narrow_ret.rs` |
 | `kuna-stackstruct.xml` | A local record read through `read(fd,&h,8)` printed its byte and short fields as `v1._4_2_`, which is not C, and no record type was declared (authored C, gcc/clang -O0/-O2) | P6 stack-frame-layout + P9 pointer-notation | `option stackstruct on\|off`, `option partialaccess on\|off` |
@@ -2022,6 +2039,33 @@ default the first fills an `OSVERSIONINFOA` whose members `is_nt` tests, and
 `report` fills an `EXCEPTION_RECORD` and a `CONTEXT` whose addresses an
 `EXCEPTION_POINTERS` carries to the call.
 
+`kuna-fileptr.xml` checks option `libctypes` on PEs that take their streams
+from `msvcrt.dll`, built from `fileptr.c` for i386 and x86-64. Under `off`
+`fprintf` writes to `(void *)(__iob_func() + 0x40)` and a flush-style helper
+takes an `int4 *` and reads words at offsets (#1 to #3). Under `opaque` the
+streams are elements of the runtime's table, `&__iob_func()[2]`, and the helper
+takes a `FILE *` with no members (#4 to #7). By default it reads `_flag`, `_ptr`
+and `_base` by name, and the x86-64 build's four-byte reads of the two pointers
+stay reads of those members (#8 to #11). `next` uses one pointer as a stream on
+one path and a string on the other. The string path reads it a byte at a time, so
+`fgetc`'s vote declines and the pointer stays a `char *` with a cast at the call,
+never a byte of the `_ptr` member (#12 to #14, #19 under `opaque`). An image built
+against the Universal CRT prints as under `off` (#16 to #18). A control call whose
+one `void *` is a stream, the address to write the stream to, or a file name
+(`fileptr_ctrl.c`) hands it to `_fileno` and `fopen`, which disagree, so both calls
+cast it and the stream written back is a store through the pointer, never `_ptr`
+(#20 to #24).
+
+`kuna-sdkrecord.xml` checks two Windows records on the stack. In an i386 directory
+walk (assembly), `FindFirstFileA` or `FindNextFileA` fills one `WIN32_FIND_DATAA`
+on each turn of a loop, the function reads `cFileName` and `dwFileAttributes` and
+hands the record to a helper: it prints as one record read by member (#1 to #8),
+though the merge copies the members it reads where the two calls join. On x86-64
+a `MEMORY_BASIC_INFORMATION` cleared member by member goes to
+`VirtualQuery(&r,&r,sizeof r)` and prints as one record with no cast (#9 to #12).
+Main printed `char FindFileData [320]` read through casts and eight scalars, and fails
+all but #2.
+
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
 (#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed
@@ -2033,3 +2077,11 @@ frame calling `localeconv` through a register loaded from its slot (#1 to #3),
 and ESP frames calling `msvcr90.dll`'s decorated `___fls_getvalue@4` and a
 `__thiscall` member `msvcp60.dll` exports by ordinal, which pop their argument
 (#4 to #7).
+
+`kuna-varhomes-copy.xml` checks the storage comment of a variable that copies
+another one. In `drives` (gcc -O0 i386) the copy of a buffer's first byte is
+kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
+`stack - 0x115`, the copy is made from and fails #1 and #2. In `pushed`
+(hand-written i386) the copy's only own location is the argument pushed for a
+call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
+`option varhomes all` lists every location for both (#4, #7).

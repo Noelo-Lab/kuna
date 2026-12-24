@@ -1619,8 +1619,10 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   read what the printed bodies state.
   `kuna_gottailcall.rs (note_unproven)` warns,
   `gottailcall: arguments of this tail call are unknown`, only at a bound tail
-  call that reaches the C unlocked, which a prototype override at the call
-  site alone leaves.
+  call that reaches the C unlocked: one with a prototype override at the call
+  site, or the jump of an ARM stub's Thumb entry, which goes to the stub and
+  not through a slot, so this rule neither locks nor refuses it
+  (`kuna_pltlocal.rs (is_thumb_entry)`).
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A

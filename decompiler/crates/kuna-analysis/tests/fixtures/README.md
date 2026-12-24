@@ -17,6 +17,7 @@ real ELF parser.
 | `assert_storage_aarch64.so` | built from `assert_storage_aarch64.s` (`llvm-mc -triple=aarch64 -filetype=obj assert_storage_aarch64.s -o a.o`; `ld.lld -shared -Bsymbolic -z max-page-size=0x1000 a.o -o assert_storage_aarch64.so`, Ubuntu LLVM version 21.1.8), SHA-256 `d25feb0ad46b8fccfc6345281ba439811753ed819ae335a228ecea262f39bbdd` | linked AArch64 shared object, 1824 bytes; readelf -s: pick at 0x1264 (8 bytes, `str w1,[x0,#24]; ret`) and read_back at 0x126c (24 bytes), which calls pick directly at 0x1274 and loads through the returned pointer; read by `kuna-cli/tests/assert_storage_names.rs` |
 | `return_hint_noarg_aarch64.so` | built from `return_hint_noarg.c` with Ubuntu `aarch64-linux-gnu-gcc` 15.2.0 `-O2 -fPIC -fno-optimize-sibling-calls -shared -nostdlib -Wl,-z,max-page-size=0x1000,--build-id=none`, SHA-256 `362b86d3b84f5d07062d2c4a964e62d133e933b234312dd12392702c0cc84c43` | AArch64 shared object, 5992 bytes; h at 0x2c0 calls the imports g (0x2cc) and then f (0x2d4) through their PLT stubs, with g's result still in x0 at the second call; k at 0x2e8 copies its own argument to x19 and calls f (0x2f8) with that argument still in x0; read by `tests/stages/kuna-returnhintcaller.xml` as the controls for a stated return on a callee that takes no argument |
 | `wholeinputarg_a64.o` | 936-byte AArch64 **`.o`** (ET_REL, not linked) assembled from `wholeinputarg_a64.s` with GNU as 2.46 (`aarch64-linux-gnu-as -o wholeinputarg_a64.o wholeinputarg_a64.s`); SHA-256 `3861a1ae536083aab9cdd077f0fed531622433e795c81c5d009c4476de9f8a92`; declarations in `wholeinputarg_a64.h` | `g` (left undeclared, recovered as `int g(int a0)`) reads only `w0`; `f2(long n)` calls it with `x0` untouched, `fwd2(char *p, void *fp)` and `sfld(struct S s, void *fp)` tail-call `fp` with `x0` untouched, and all three state a 4-byte return. Under `decompile-all --types wholeinputarg_a64.h`, `fwd2` passes `p` whole while `f2` keeps `g((int)n)` and `sfld` keeps `s.a`. `tests/cli/wholeinputarg-passes-a-stated-pointer-whole.json` |
+| `thumbplt_arm_gcc.so`, `thumbplt_arm_gcc_stripped.so` | 5,392- and 4,776-byte ARM shared objects built from `thumbplt.c` with Ubuntu GCC 15.2.0 and GNU ld 2.46 (`arm-linux-gnueabihf-gcc -O2 -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`, Thumb-2 by default; the second is `arm-linux-gnueabihf-strip` of the first; SHA-256 `16e0ccc12b8ed71caa2c95e7966ce0673724cf8fcfeb48faf45e98ab9f42f153`, `5b86cf00d4d09c1186f47de4ab9d684ae0225bf5b0becd1b9b029ce683f190b2`) | **The Thumb entry of an ARM PLT stub** (`loader/elf_plt.rs (arm_thumb_entry)`). `ext_one` and `chk_one` tail-call an import and an export of the image with `b.w`, which goes to the four-byte `bx pc; b .` in front of each ARM stub (0x1ac, 0x1bc); `ext_two` calls the stub itself with `blx` (0x1b0). Both entries carry the name, the tail calls print it, and `xrefs --to ext` lists the jump and the call |
 | `return_hint_caller_aarch64.so`, `return_hint_caller_arm.so`, `return_hint_caller_ppc32.so`, `return_hint_caller_x86_64.so` | built from `return_hint_caller.c` with Ubuntu GCC 15.2.0 (`aarch64-linux-gnu-gcc`, `arm-linux-gnueabihf-gcc`, `powerpc-linux-gnu-gcc`, `x86_64-linux-gnu-gcc`), each `-O2 -fPIC -fno-optimize-sibling-calls -shared -nostdlib -Wl,-z,max-page-size=0x1000,--build-id=none`; SHA-256 `1cc6b67c639e4a767070c32a7a666331a5542350e34dd832cd4ef3205278e3cf` (AArch64), `2532fa6e13503b56fd105b1f4a8d3c84a9fc8a3d70ce062fc38dda8345d778ee` (ARM), `ed463cfa4247f92058facf4c798573eb94ecf626135d352148f051f9a10748cb` (PowerPC32), `84dce53eb8eb7077e7d175c110409da82df7975160429bc172ca34cd3b3e13dd` (x86-64) | shared objects of 5-14 KB; nm -D: alloc_node at 0x3e0, 0x258, 0x250, 0x10b0 and alloc_sub at 0x420, 0x26c, 0x2c0, 0x10e0 respectively (PowerPC32 calls them through the PIC stubs at 0x560 and 0x5a0, and the stage test states only the first); add_node, add_sub and add_default keep an incoming argument in a callee-saved register across `lookup` and copy it into the first argument register just before the call, and add_default's first call passes a literal 0; read by `tests/stages/kuna-returnhintcaller.xml` |
 | `boundschecked_aarch64_le.so`, `boundschecked_aarch64_be.so` | built from `boundschecked_aarch64.s` (`llvm-mc -triple=aarch64 -filetype=obj boundschecked_aarch64.s -o b.o`; `ld.lld -shared -z max-page-size=0x1000 b.o -o boundschecked_aarch64_le.so`, and `-triple=aarch64_be` with `ld.lld -shared -EB` for `_be.so`, Ubuntu LLVM version 21.1.8), SHA-256 `710f0f88b868be2a267ba71b1adb0cb8a44cba46cc288b875b8c2fedf91285a9` (LE) and `c4b658cb6a7c995aa737e7c3861a1c79aea2ada9eec247381ab9722a6a76e178` (BE) | linked AArch64 shared objects, 4264 bytes each; readelf -s: clear_obj at 0x15e0 (60 bytes), dup_obj at 0x161c, shift_obj at 0x1664, dup_name at 0x16ac (72 bytes each), add_name at 0x16f4 (52), join at 0x1728 (84), format_pair at 0x177c (56), all GLOBAL; the .dynsym imports are alloc, memcpy_s, memmove_s, memset_s, sprintf_s, strcat_s, strcpy_s, strncat_s and strncpy_s; each caller is the GCC 15 -O2 -fPIC code for the C in the source's header, and the four-argument calls load the shared size into x3 and copy it into x1; read by `kuna-cli/tests/bounds_checked_prototypes.rs` (which also rebuilds both from the source when `llvm-mc` and `ld.lld` are installed) and `tests/stages/kuna-boundschecked.xml` |
 | `boundschecked_own_aarch64.so` | built from `boundschecked_own_aarch64.s` (`llvm-mc -triple=aarch64 -filetype=obj boundschecked_own_aarch64.s -o b.o`; `ld.lld -shared -z max-page-size=0x1000 b.o -o boundschecked_own_aarch64.so`, Ubuntu LLVM version 21.1.8; the source is clang 21.1.8 `-O2 -fPIC -fno-optimize-sibling-calls` output for the C in its header), SHA-256 `6f96c23e7b5f8ff7fa75022ef80a25475b4ca5fb277dd0a5da8652c69e442df0` | linked AArch64 shared object, 2792 bytes; readelf -s: memset_s at 0x13a8 (24 bytes), strcpy_s at 0x13c0 (28), clear_obj at 0x13dc (52), copy_name at 0x1410 (24), all GLOBAL and DEFINED; clear_obj and copy_name call memset_s(void *, int) and strcpy_s(char *, const char *) through their PLT stubs at 0x1450 and 0x1470; the .dynsym imports are alloc and sink; read by `kuna-cli/tests/bounds_checked_prototypes.rs` |
@@ -77,6 +78,7 @@ real ELF parser.
 | `msvc_rtti_x64.exe` / `msvc_rtti_x86.exe` | linked Windows PE (PE32+/x86-64 and PE32/x86), polymorphic C++ (`Shape` base + `Box` derived, virtual method), source `msvc_rtti.cpp` | MSVC RTTI / vftable class-name recovery (`s1_rtti`, `--option rtti on`): the `CompleteObjectLocator` → RTTI3/2/1 → RTTI0 graph in `.rdata`/`.data` recovers `Box`/`Shape` + labels `Box::vftable` / `<Class>::RTTI_Type_Descriptor` / `Box::RTTI_Complete_Object_Locator`. Exercises BOTH the x64 IBO32 image-base-relative ref path (name offset 16) and the x86 raw-VA path (name offset 8). VMAs pinned below |
 | `userentry_pe_x86_64.exe`, `userentry_pe_i386.exe` | 6 KB PE32+/x86-64 and PE32/i386 console programs, not stripped, assembled from the `.s` file beside each, whose head gives the two commands (mingw-w64 gcc 15, GNU ld 2.45; SHA-256 `c5394fa006cb54cc43b2edc354657b2bc25d62fbfadee19ac5b2b1556f8a7600` and `bb19086056f21c6b3be23fc43088c32c6368ce42f9e565e3cdc1aca17dcf9e4a`). The COFF symbol table names `main`, `wmain` and `WinMain` (`_main` and `_WinMain@16` on i386) and a startup that calls them. x86-64 `main` calls `probe`, which reads no argument but may jump through a pointer, with its own arguments still in their registers, and then `bump` with a pointer in rcx; `wmain` hands argc and argv to `count` the same way; `WinMain` stores hInstance in a zeroed record on its frame and passes the record on | The declarations a PE names its entry functions by (`entrymainproto`): `tests/stages/kuna-entrymainproto.xml`, `kuna-console/tests/verify_entrymainproto.rs` |
 | `entrycalls_pe_x86_64.exe`, `entrycalls_pe_i386.exe` | 6 KB PE32+/x86-64 and PE32/i386 console programs, not stripped, assembled from the `.s` file beside each, whose head gives the two commands (mingw-w64 gcc 15, GNU ld 2.45; SHA-256 `7ba531fb26fa5d4796e256f174a35e8f564257007d739d457ab5a523f4dc6344` and `9f495b60f6bc0b353cce0e0541fa5f00790e2a07705f5cde45291dec1af3b928`). Each calls its own `main` again, with no argument, right after a call that has some; the startup passes it three (on i386 the last is pushed ahead of the call that fetches the one before). x86-64 `restart` ends in a jump to `main`, and `wmain` passes the register argc came in on whole. i386 `_thunks` calls a `__stdcall` and a `__fastcall` function, named by their decorated symbols, through jump thunks | The calls of a declared entry function (`entrymainproto`) and a thunk's convention (`thunknames`): `tests/stages/kuna-entrymainproto.xml` |
+| `guimain_pe_i386.exe`, `guimain_dll_i386.dll` | 2 KB PE32/i386 GUI program and DLL, stripped, hand-assembled from the `.asm` beside each (nasm 2.15: `nasm -f bin -I . -o guimain_pe_i386.exe guimain_pe_i386.asm`, and the same for the DLL; SHA-256 `a89a0e16cc28e8da314ca60dcbc06cb989fd26aed07a782c28bd8754cab929a2` and `0745dfaa5eae621277dcff627f39ab3459ffb22a82aa2494ace1876b7d1c8d8c`). The program's startup builds its frame with a `_SEH_prolog`-style helper, calls `Sleep` on one path only, and calls `exit(WinMain(GetModuleHandleA(NULL), NULL, line, si.dwFlags & 1 ? si.wShowWindow : 10))` (`WinMain`@`0x401140`, `ret 0x10`) after `init_app(GetModuleHandleA(NULL), 0)`; the DLL's entry point hands its arguments to a hook through a data word, to `crt_init`@`0x4010c0` and to `DllMain`@`0x4010e0` (`ret 0xc`) and returns what `DllMain` returns | `WinMain` and `DllMain` named from the arguments the startup passes (`pemain`, `kuna_guimain.rs`): `tests/stages/kuna-guimain.xml`, `kuna-console/tests/verify_guimain.rs`, which patches out one fact at a time |
 | `pe_cookiecheck_x86_64.exe` | hand-assembled PE32+/x86-64 (1.5 KB; generator `pe_cookiecheck_x86_64.py`, regenerate with `python3 pe_cookiecheck_x86_64.py`) whose `main` carries the MSVC `/GS` prologue and epilogue: it stores `__security_cookie ^ rsp` in its frame, sets `EAX` to zero, and calls `__security_check_cookie` (`cmp rcx,[cookie]; rol rcx,0x10; test cx,0xffff; ret`, whose failure path tail-jumps into a `mov ecx,2; int 0x29` `__fastfail` stub). The CRT startup is `crtmain_x86_64.py`'s, so `entrymainproto` gives `main` its argc/argv/envp prototype and its `RET` has a return value to lose | The return-register narrowing (`kuna_calleeretpreserves`, DIV-133): `sub_140001080(...); return 0;` instead of `return sub_140001080(v1);`. `tests/cli/main-returns-invented-cookie.json` is the CLI probe; the seam itself is pinned by `tests/stages/kuna-calleeretpreserves.xml` |
 | `pe_double_score_return_x86_64.exe` | hand-assembled PE32+/x86-64 (3.5 KB; generator `pe_double_score_return_x86_64.py`) whose internal score function uses the authoritative `0x140003150`/`log@0x14000904f`/`cookie@0x140008140` VMAs, accumulates `log` in XMM6 through a loop and post-log volatile calls, divides it, copies it to XMM0, then calls a locked-void `/GS` checker. The cookie slot crosses the loop and the failure tail contains a nested call before `int 0x29` | Locked-void ABI-output preservation, including the loop-carried exact-cookie proof; the generator also carries both an ordinary callee and an exact cookie-shaped callee that really clobber XMM0 as negative controls. `tests/cli/declaring-double-score-return.json` promotes the unchanged two-assert `a-cc4fdb4b53b3` acceptance onto this in-repo twin, and `tests/stages/kuna-declaring-double-score-return.xml` pins the stage seam |
 | `pe_void_cookie_multi_exit_x86_64.exe` | faithful 16 KB PE32+/x86-64 witness from RE challenge `68b94ba38fac2855fe6fbada` (`crackme1.exe`, SHA-256 `16512154b0c419b2e4b064dbabd4932251ec5e0e11e14302d86821dca1ade1f0`). `sub_1400012f0` has three constant-result exits converging through a shared `/GS` cookie call; the saved cookie crosses a nested multi-phi loop SCC before the epilogue cancel | the exact locked-void `/GS` call-site proof across a nested phi SCC and preservation of the caller's EAX constants. `tests/cli/void-cookie-check-prototype.json` pins the faithful acceptance |
@@ -193,6 +195,8 @@ real ELF parser.
 | `entrymain_aarch64` | stripped DYNAMIC PIE AArch64 (`int main(int,char**){return c;}`), no unwind tables, `-fvisibility=hidden` (source `entrymain.c`) | cross-arch `_start`→`main` idiom (`s1_entry` oracle 4, Increment 23): `main` is in **no** symbol table — recovered only via `_start`@`0x600`'s `adrp x0,0x10000; ldr x0,[x0,#4080]` → GOT slot `0x10ff0` whose `R_AARCH64_RELATIVE` addend is `main`@`0x714`. The `.eh_frame` FDEs (still present from crt1) do NOT cover `0x714` — oracle 4 is the sole source. e2e: `sub_714` decompiles to `unsigned int sub_714(unsigned int a0){return a0;}` |
 | `entrymain_arm` | stripped DYNAMIC PIE ARM/Thumb (same source), no unwind tables, `-fvisibility=hidden` | cross-arch `_start`→`main` idiom + Thumb decode-mode paint (`s1_entry` oracle 4): `.eh_frame` is empty (just the terminator), `main` in no symbol table. `_start`@`0x3dd` (Thumb) loads `r0` GOT-relatively (`.got`@`0x10fd0` + `0x28` = slot `0x10ff8`, `R_ARM_RELATIVE` in-place value `0x4d9` = `main`@`0x4d8` with the Thumb LSB). The discovery pass masks the LSB for the entry AND emits a `TMode=1` `ContextPaint` at `0x4d8` (no `$t` survives stripping), so the body decodes as Thumb. e2e: `sub_4d8` → `unsigned int sub_4d8(unsigned int a0){return a0;}` (a `void {return;}` stub means the Thumb paint regressed) |
 | `entrymain_riscv64` | stripped DYNAMIC PIE RISC-V RV64GC (same source), no unwind tables, `-fvisibility=hidden` | cross-arch `_start`→`main` idiom (`s1_entry` oracle 4): `main` in no symbol table (hidden visibility — a plain build leaves `main` a `.dynsym` GLOBAL FUNC that strip cannot remove). `_start`@`0x550` loads `a0` via `auipc a0,0x2; ld a0,-1318(a0)` → GOT slot `0x2030` whose `R_RISCV_RELATIVE` addend is `main`@`0x608`. e2e: `sub_608` → `int8 sub_608(int4 a0){return (int8)a0;}` |
+| `initarray_aarch64_lld` | 2 KB stripped AArch64 PIE built from `initarray.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=aarch64-linux-gnu -O1 -fPIE -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, `ld.lld-21 -pie --build-id=none`, `llvm-strip-21 --strip-all`; SHA-256 `f716f59a2b00a68a7d67bd55d5de4f58d6bfe16182a07505c007879b762b1c22`) | **Array elements stated only by their relocations** (`analyzers/entry/kuna_arrayrelocs.rs`). The `.init_array` and `.fini_array` words are zero in the file; their `R_AARCH64_RELATIVE` addends are the constructor at 0x10278 and the destructor at 0x1028c, which nothing else names |
+| `initarray_ppc_gcc` | 5 KB stripped PPC32 PIE built from `initarray.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O1 -fPIE -pie -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`, `powerpc-linux-gnu-strip --strip-all`; SHA-256 `bf49114149c560cae8a6d43e7714bc7c886c6e99a04f472c5edb1d9c98765b3a`) | The same for four-byte elements: GNU ld leaves the PPC32 array words zero, with `R_PPC_RELATIVE` addends 0x190 and 0x1d4 |
 | `plt_aarch64` | linked, dynamic AArch64 ET_EXEC (`-no-pie`), not stripped (source `plt_aarch64.c`) | AArch64 PLT/import-name resolution end-to-end (`s1_loader::elf_plt::decode_aarch64`): the standard GNU `ld` 16-byte veneer (`adrp x16, GOT_page; ldr x17,[x16,#lo12]; add x16,x16,#lo12; br x17`). `main`@`0x400604` calls `puts("hello")` (`puts@plt`@`0x4004d0`, GOT slot `0x411018`) and `printf("%d\n", argc)` (`printf@plt`@`0x4004e0`, GOT slot `0x411020`); both `R_AARCH64_JUMP_SLOT` in `.rela.plt`. The console e2e (`kuna-console/tests/verify_aarch64_plt.rs`) asserts the call sites render `puts(`/`printf(` not `sub_4004d0`/`sub_4004e0` — the first **linked** AArch64 PLT proof (the decoder was previously synthetic-byte-unit-only). **Linked ET_EXEC with PT_LOAD** (unlike the ARM `.o`): the decode e2e works in-env (this container has the AArch64 toolchain + linker) |
 | `plt_sparc64` | linked, dynamic SPARC v9 / ELF64 **big-endian** ET_EXEC, not stripped (source `plt_sparc64.c`) | SPARC PLT/import-name resolution end-to-end (`s1_loader::elf_plt::decode_sparc`): the standard 32-byte SPARC veneer (`sethi %hi(...),%g1; b,a %xcc,<resolver>; nop*6`), preceded by a 4-slot (`0x80`-byte) reserved PLT0 header. SPARC's `R_SPARC_JMP_SLOT` `r_offset` **is** the PLT entry address (the linker rewrites the in-place stub at resolution time), so the decoder strides the `.plt` in 32-byte steps and records any `sethi %g1`-headed entry whose address is a known relocation — stub == name-map key. `main`@`0x100750` calls `puts("hello")` (`puts@plt`@`0x2021c0`) and `printf("%d\n", argc)` (`printf@plt`@`0x2021a0`); both `R_SPARC_JMP_SLOT` in `.rela.plt` naming `puts`/`printf`. The console e2e (`kuna-console/tests/verify_sparc_plt.rs`) asserts the call sites render `puts(`/`printf(` not `sub_2021c0`/`sub_2021a0` — the first **linked** SPARC PLT proof. **Linked ET_EXEC with PT_LOAD**: the decode e2e works in-env (this container has the SPARC toolchain + linker) |
 | `plt_mips32` | linked, dynamic MIPS32 **big-endian** ET_EXEC (`-O0`), not stripped (source `plt_mips32.c`) | MIPS o32 import-name resolution end-to-end (`s1_loader::elf_plt::resolve_mips_imports`, Increment 27): **no `.plt` / no `R_MIPS_JUMP_SLOT`** — the o32 ABI calls libc imports indirectly through a `$gp`-relative GOT slot (`lw $t9, off($gp); jalr $t9`). The stub→name correspondence is the dynamic-symbol GOT layout (`DT_MIPS_LOCAL_GOTNO`=6, `DT_MIPS_GOTSYM`=5, `DT_PLTGOT`=`0x411020`): `got_index(i)=6+(i-5)`. `main`@`0x400700` calls `puts` (dynidx 7 → GOT slot `0x411040` → stub `0x400800`) and `printf` (dynidx 8 → GOT slot `0x411044` → stub `0x4007f0`). `resolve_mips_imports` names each `.MIPS.stubs` stub (= the GOT slot's static contents = the dynsym `st_value`) and marks the GOT external slots constant; `bootstrap_from_object` turns on `readonlypropagate` for MIPS so the GOT load folds and the call resolves. The console e2e (`kuna-console/tests/verify_mips_plt.rs`) asserts the call sites render `puts(`/`printf(` not `(*(code *)(dat_411040 & ...))(...)`. **Linked ET_EXEC with PT_LOAD**: the decode e2e works in-env (the container has the MIPS toolchain) |
@@ -237,6 +241,9 @@ real ELF parser.
 | `picodd_thumb_le32` | 67 KB static Thumb-2 ARM ELF built from `picodd_thumb_le32.c` and `picodd_thumb_le32.ld` (GCC 10.3.1 `arm-none-eabi-gcc -Os -mcpu=cortex-m4 -mthumb -fPIC -nostdlib`, command in the source; SHA-256 `57b53ac8260b2286f2f5de5d4986f97a35c59c42bbd35a6ed647054af8048fb4`), `.rodata` linked into `.text` at 0x10000 | **The Thumb bit of a PC-composed address** in `picpool` (e2e `kuna-console/tests/verify_gotxref_thumb.rs`). The strings `"ab"`@`0x100a9` and `"ij"`@`0x100af` sit at odd addresses inside the executable section under a `$d` mapping symbol and must be filed at those addresses, not one byte low; `local_cb`'s PC-composed pointer and `f3`'s GOT slot word carry bit 0 and must name the even entries |
 | `gotslot_arm_clang.so`, `gotslot_thumb_clang.so` | 3 KB ARM32 shared objects, A32 and Thumb-2, built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=armv7-linux-gnueabihf` [`-mthumb`] `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55fbda645e35a63df355b9832a81c060b39783c8f499e8f4a3a2f0d695edd519`, `928b6d3583d97132d674beafce145fa179f4c0e7cd83bd9d22b8982110511abd`) | **A GOT slot read through an address computed from the PC with no base register** (`listing/kuna_picpool.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). `read_shared`, `write_shared` and `twice` load the slot of the undefined `shared_count`, `read_own` and `twice` that of `own_count`, `through_handler` that of `handler`. A32 reads with `ldr r0,[pc,#a]; ldr r0,[pc,r0]`, Thumb with `add r0,pc; ldr r0,[r0]` |
 | `gotslot_ppc_clang.so` | 3 KB PPC32 shared object built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=powerpc-linux-gnu` `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55e41042c46a65fbb5321dd0b5dce5bfd72a161c77edfe96b974732733b94230`) | **A GOT slot read through the pointer a PPC32 function derives from its own address** (`listing/kuna_ppcgotbase.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). The same accesses as `gotslot_arm_clang.so`, through r30 after `bcl 20,31,$+4; mflr r30; lwz r3,-24(r30); add r30,r3,r30`; `twice` uses the base again after a call |
+| `gotslot_riscv64_gcc.so` | 7 KB RV64 shared object built from `gotslot.c` with GCC 15.2.0 and binutils 2.46 (`riscv64-linux-gnu-gcc-15 -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`; SHA-256 `cd58914373a6afb1f90d47847f60113517e120acdbca7ab60bc78d49926d3f83`) | **An import's slot found by name** (`loader/kuna_importdataslots.rs`; CLI probe `xrefs-riscv-got-import-data-by-name.json`). `shared_count`'s GOT entry is an `R_RISCV_64` word at 0x1fd8, the machine having no `GLOB_DAT`; `shared_step` is called through a `JUMP_SLOT` and is no data import |
+| `importkinds_riscv64_gcc.so`, `importkinds_riscv64_gcc_untyped.so` | 7 KB RV64 shared objects built from `importkinds.c` with GCC 15.2.0 and binutils 2.46. The first is linked against a library that defines its imports with types and versions: `riscv64-linux-gnu-gcc-15` with the flags of `gotslot_riscv64_gcc.so`, `-Wl,--version-script=importkinds_provider.map -Wl,-soname,libprovider.so -o libprovider.so importkinds_provider.c`, then the same flags with `-DVERSIONED -o importkinds_riscv64_gcc.so importkinds.c -L. -lprovider`. The second is `importkinds.c` alone with those flags (SHA-256 `0f9085ff06f77e74561f422472dd019a9010b4aca382d3446700df344c68d1e6`, `4936c7c23a5514a02b84c8dffaa4b06274428d5537b381c6494f99e3fb60fb08`) | **What an import's name may select** (`loader/kuna_importdataslots.rs`; CLI probes `xrefs-import-name-of-two-versions-is-refused.json`, `xrefs-function-import-with-got-word-is-no-data-name.json`). `counted` is a data import with one GOT word. `stepped` has a `JUMP_SLOT` and a GOT word for its address, typed `FUNC` in the first build and untyped in the second: not a data import in either. `value@V1` and `value@V2` are two imports under one name, selected by neither |
+| `gotslot_ppc_gcc_twoslots.so` | 6 KB PPC32 shared object built from `gotslot.c` and `gotslot_second.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O2 -fPIC` and the flags of `gotslot_ppc_gcc_bigpic.so`; SHA-256 `7a97a18c1ff56c3fa6b5b523fbd9b3d83c2e48d18745a2471129f43764c18a39`) | **An import kept in two slots** (CLI probe `xrefs-import-data-in-two-slots-answers-for-both.json`). Each unit has its own `.got2` word for `shared_count` (0x1f4c, 0x1f58), and the name answers for both |
 | `gotslot_ppc_gcc_bigpic.so`, `gotslot_ppc_gcc_smallpic.so`, `gotslot_ppc_gcc_bssplt.so` | 6 KB PPC32 shared objects built from `gotslot.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O2 -fPIC`, `-fpic` or `-fpic -mbss-plt`, `-fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`; SHA-256 `179fc53c1f431d4365adbc139a62cffc26c2e7bb0d7e81594dc6ca0474b886f5`, `1c2b2e84b7cdcb9b1015f87764e312a2ce58059697010426f2a9143d3c06a8a0`, `aff786d654a63d23b1b889f934dbf2a69048dd27403cf4e709e4e2c439f99fd8`) | The GCC forms of the same accesses. The first two take r30 from `bcl 20,31,$+4; mflr r30; addis; addi`, pointing 0x8000 past `.got2` under `-fPIC` (`lwz r9,-0x8000(r30)`) and at `.got` under `-fpic` (`lwz r9,-0xc(r30)`); the third calls the `blrl` in the word before the GOT (`bl _GLOBAL_OFFSET_TABLE_@local-4; mflr r30; lwz r9,-16(r30)`) |
 | `gotslot_ppc_gcc_bigpic_stripped.so` | `gotslot_ppc_gcc_bigpic.so` after `powerpc-linux-gnu-strip` (binutils 2.46; SHA-256 `22ee807071931dca119ad08eba1cf4f10877fe20c6570974f4f2729cf43b8c1c`) | **A function sized only by a dynamic symbol**. With no `.symtab`, `.dynsym` alone states the extent of `twice`, whose read of `own_count`'s slot follows a call |
 | `gotslot_ppc_rules.so` | 5 KB PPC32 shared object assembled from `gotslot_ppc_rules.s` (GCC 15.2.0 and binutils 2.46, commands in the source; SHA-256 `63eccccfb72e2eea569e2dfcfea4aeef19ce602a1b0217f52b23970d42153d1b`) | **Where a PPC32 base is believed** (`listing/kuna_ppcgotbase.rs`). Each case reads or writes its own word of `slots`. Filed: a read before the register is rewritten, a store, a read behind an early exit that precedes the prologue, one on each of two return paths that restore r30, one after an idiom reached by a jump, both loads of a pair whose second overwrites the base, and one through a copy of the base made with `mr`. Not filed: a read with no idiom, at a join one path reaches without it, after the rewrite, through a base in r9, in a cold part under its own symbol and in the parent's tail it jumps back into, in code with no symbol past the end of a function whose last call does not return, past a `trap` or a conditional branch in a function no symbol sizes, and at a join in a called function that follows a call that does not return, where the value left by the function before agrees with the one its own path derives |
@@ -439,6 +446,7 @@ real ELF parser.
 | `jump_stubs_x86_64` | built from `jump_stubs_x86_64.c` (`zig cc -target x86_64-linux-musl -O0 -g0 -fno-sanitize=undefined -nostdlib -static -o jump_stubs_x86_64 jump_stubs_x86_64.c`, then `llvm-objcopy --strip-debug jump_stubs_x86_64`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `0a490277c94fea00c16c70ddd350edaf37a152bbc5c9183f3fb6bc8a035e5f3c` | static x86-64 ELF, 1736 bytes, no imports; readelf -s: ibt_stub at 0x1001240 (`endbr64; jmp *slot`), bnd_stub at 0x100124a (`endbr64; bnd jmp *slot`, GNU ld's `.plt.sec` form), plain_stub at 0x1001255 (`jmp *slot`), main at 0x1001280, which passes each stub two arguments, _start at 0x10012e0; `slot` is initialised statically, so only the stubs read it; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 | `got_import_x86_64` | built from `got_import_x86_64.c`, linked against a stub library built from `got_import_x86_64_stub.c` (`zig cc -target x86_64-linux-musl -O0 -g0 -nostdlib -shared -fPIC -o libgot_import_stub.so got_import_x86_64_stub.c`, then `zig cc -target x86_64-linux-musl -O0 -g0 -fno-plt -fno-sanitize=undefined -nostdlib -o got_import_x86_64 got_import_x86_64.c -L. -lgot_import_stub` and `llvm-objcopy --strip-debug got_import_x86_64`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build; only the program is committed), SHA-256 `2fd2b33307be0d4449daec566216901c63023bd223d5c410935711e135147ec5` | dynamic x86-64 ELF, 2752 bytes, two imports; readelf -s: main at 0x10013d0, _start at 0x10013f0 (its own: it spins after the call); `_start` passes `main` to `__libc_start_main` with `call *0x10ef(%rip)`, through the slot at 0x10024f0 (`R_X86_64_GLOB_DAT __libc_start_main`), as glibc's crt1.o does, and `main` returns 1 more than `got_value` returns, called with `call *0x1103(%rip)`, through the slot at 0x10024e8 (`R_X86_64_GLOB_DAT got_value`); no prototype table lists either import; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 | `twotype_global_x86_64` | built from `twotype_global_x86_64.c` (`zig cc -target x86_64-linux-musl -O2 -g0 -nostdlib -fno-sanitize=undefined -o twotype_global_x86_64 twotype_global_x86_64.c`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `85b47780e327a5c51de2a99cd1161bd6518ee854031e9c703873596de4755057` | static x86-64 ELF, 1744 bytes; readelf -s: `quarter` at 0x1001290, `scaled` at 0x10012b0, `set_mode` at 0x10012c0, `main` at 0x10012d0, `_start` at 0x10012f0 (its own: it spins after the call), and the two-byte global `mode` at 0x1002302; `quarter` divides `mode` as a signed `short` (it tests the sign before it shifts), while `scaled` shifts it as an `unsigned short` and `set_mode` stores one, so the functions read one global at two types; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
+| `twotype_bytes_x86_64` | built from `twotype_bytes_x86_64.c` (`zig cc -target x86_64-linux-musl -O2 -g0 -nostdlib -fno-sanitize=undefined -o twotype_bytes_x86_64 twotype_bytes_x86_64.c`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `c007de002f3ebbc753152ecd679bfd5af484174b7f2b2bc7830dd3c58123b382` | static x86-64 ELF, 2448 bytes; readelf -s: `doubled` at 0x1001360, `bits` at 0x1001380, `set_bits` at 0x10013a0, `set_handler` at 0x10013b0, `fire` at 0x10013c0, `armed` at 0x10013e0, `tag` at 0x1001400, `twice` at 0x1001420, `main` at 0x1001430, `_start` at 0x1001490 (its own: it spins after the call), the four-byte global `level` at 0x10024c4 and the eight-byte global `handler` at 0x10024c8; `doubled` adds `level` as a `float`, while `bits` divides the `unsigned int` of its bits and `set_bits` stores one; `fire` calls through `handler`, while `set_handler` stores it as an integer, `armed` compares it with zero and `tag` shifts it, so the functions read each global at two types C does not let alias; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 
 Provenance: `fauxware`, `cet_pie_x86_64`, `stripped_dynamic_x86_64` copied
 verbatim from `bs-artifacts/binaries/` (`fauxware`, `debug_symbol`,
@@ -3387,9 +3395,37 @@ return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`,
 `mix_s` adds its first parameter and cuts the sum to 16 bits.
 
 Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width.json`,
-`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
-`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json`,
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`,
+`tests/cli/asserted-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-the-forwarded-register-whole.json` and
+`tests/cli/asserted-parameter-keeps-the-tail-call-result-on-arm.json`.
+
+### `fwdlock_a64be.so` — wrappers that tail-call with their parameters still in place
+
+`fwdlock_a64be.so` (3256 bytes, SHA-256
+`c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f`) is `fwdlock.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro -mbig-endian fwdlock.c -o fwdlock_a64be.so
+```
+
+`enabled`, `keyed`, `mixed` and `stored` are `mov w2,w1; mov w1,#1; b <callee>` around the
+hidden `flag_of` (`unsigned int`), `key_of` (`unsigned long`), `mix` (`unsigned int`, its
+first parameter read as `w0`) and `put` (`void`). `stepped` computes its first argument in
+the return register before the jump (`mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of`).
+`scaled` leaves its `double` in `d0` for `scale`, which returns `double` there
+(`add w0,w0,#1; b scale`). The callees read their parameters themselves and import nothing.
+
+Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
+`tests/cli/asserted-parameter-keeps-the-big-endian-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
+`tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
 
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
@@ -3429,8 +3465,100 @@ states the callees' results at one and two bytes of the 8-byte `r3`.
 Used by `tests/stages/kuna-passthrough-byteret.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
 `tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
-`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
-`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`,
+`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json`,
+`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result-on-ppc32.json` and
+`tests/stages/kuna-passthrough-lockedparam.xml` (`fwdbyte_ppc.so`).
+
+### `fwdread_a64.so`, `fwdread_a64be.so`, `fwdread_arm.so`, `fwdread_thumb.so`, `fwdread_ppc.so`, `fwdread_x64.so` — an argument forwarded to a call that reads it and whose one-byte result is returned
+
+All six are `fwdread.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdread.c -o fwdread_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdread.c -o fwdread_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdread.c -o fwdread_arm.so
+arm-linux-gnueabihf-gcc $F -Os -mthumb fwdread.c -o fwdread_thumb.so
+powerpc-linux-gnu-gcc $F fwdread.c -o fwdread_ppc.so
+x86_64-linux-gnu-gcc $F fwdread.c -o fwdread_x64.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdread_a64.so` | 7112 | `b1bc96ee8f4be024af0eba15226a7b6358b19f22ffbdf2a34b4d4131f1b06d0e` |
+| `fwdread_a64be.so` | 7112 | `05977c0130ac9ff7349a5be6bffc8518a64f2cd1546bda8f45ba013132f9f5be` |
+| `fwdread_arm.so` | 4468 | `25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82` |
+| `fwdread_thumb.so` | 4148 | `499e7c6f3626db4c77e1252ec7ea44f047b122e11bbbb20b8cf159d65327784c` |
+| `fwdread_ppc.so` | 6700 | `e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599` |
+| `fwdread_x64.so` | 12688 | `3950387bd9672180c5a225daada1f0ff691bbbe33a329387c31c26e88ebf7b24` |
+
+The source is `fwdbyte.c` with callees that read their first parameter instead of handing it
+on. `chk_one`, `kind_one`, `skind_one`, `flag_one` and `sflag_one` each load two arguments
+and jump to their callee (`mov w2,w1; mov w1,#1; b chk` on AArch64, `mov r2,r1; mov r1,#1;
+b chk` on ARM, `mr r5,r4; li r4,1; b chk` on PPC32, `mov edx,esi; mov esi,1; jmp chk` on
+x86-64), leaving the first argument in its register and returning the callee's result.
+`chk` returns `_Bool`, `kind_b` `unsigned char`, `skind_b` `signed char`, `flag_h`
+`unsigned short` and `sflag_h` `short`, and each loads a field through its first parameter.
+`below_seven`, `digit_seven` and `wdigit_seven` load 7 and jump to `_Bool` callees whose
+first parameter is an `int`, an `unsigned char` and an `unsigned short`; the x86-64 build
+extends the two narrow ones first (`movzx edi,dil`, `movzx edi,di`). `chk_after` calls
+`chk`, stores 1 to the undefined `touched` and returns the saved result, and `flagged_set`
+stores first and then jumps to `_Bool flagged(struct node *)`; `kind_set` does the same
+around `kind_b`. `is_idle` jumps to `_Bool idle(void)`, which takes no parameter.
+`same_step` passes the result of the undefined `step` to `_Bool same(struct node *)` (`blx
+step; pop; b same` in the Thumb build), so the return register reaches `same` as an earlier
+call's result. `cond_same` stores to `touched` on one path and jumps to `same` on both,
+`same_sw` is a switch that jumps to `same` on two arms, one of them after a store, and to
+`idle` on the other two, and `two_calls` calls the undefined `note` and jumps to `idle` on
+one path and jumps to `same` on the other. `pick` jumps to `unsigned char uc(struct node *)`
+on one path and to `same` on the other and `pick2` swaps the two, so one result has
+producers of two types; `pick_fw` jumps to `pick`, `pick_big` compares its result with 9,
+`pick_sc` does the same around `signed char sc(struct node *)`, `pick_wide` around
+`unsigned int wide(struct node *)`, `pick3` is a switch over `same`, `uc` and `flagged`,
+and `pick_ext` jumps to the undefined `ext_b`, which states nothing. The callees are hidden so
+that the ARM, Thumb and PPC32 wrappers reach them with a plain branch. An x86-64 result is
+in `eax`, part of no argument register.
+
+Used by `tests/stages/kuna-passthrough-readret.xml`,
+`tests/cli/forwarded-parameter-a-callee-reads-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-from-a-four-byte-register.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-ppc32.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-thumb.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool-on-thumb.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-leaves-another-result-register-alone.json`,
+`tests/cli/claimed-result-of-a-callee-without-parameters-stays-bool.json`,
+`tests/cli/claimed-result-after-an-earlier-call-keeps-its-return-statement.json`,
+`tests/cli/claimed-result-after-a-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-result-after-a-conditional-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-results-on-several-paths-keep-their-return-statements.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-ppc32.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-thumb.json` and
+`tests/cli/claimed-results-of-two-types-keep-the-big-endian-results.json`.
+
+### `fwddead_a64.so` — a claimed tail call on a path removed as unreachable
+
+`fwddead_a64.so` (3032 bytes, SHA-256
+`d73dfd8ffd7a22cd4636319b030eb72665f26bd61af4db5482d8dac737487c5c`) is `fwddead.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwddead.c -o fwddead_a64.so
+```
+
+The callees are `fwddead.c`'s own hidden `_Bool same(struct node *)`, `_Bool idle(void)` and
+`unsigned char uc(struct node *)`, named as in `fwdread.c` with bodies of their own. The four
+wrappers are assembled in a file-scope `__asm__`.
+`dead_arm` is `mov w9,#0; cbnz w9,1f; b same; 1: b idle` and `dead_uc` the same with `b uc`, so
+each has a second tail call on a branch never taken. `live_both` (`cbnz w1,1f; b same; 1: b
+idle`) and `live_uc` (`cbnz w1,1f; b same; 1: b uc`) take either branch.
+
+Used by `tests/cli/claimed-bool-result-beside-an-unreachable-tail-call-stays-bool.json`.
 
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
@@ -3672,6 +3800,18 @@ symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_ty
 way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
 `tests/stages/kuna-wintypes.xml`.
 
+## sdkrecord_find_i386, sdkrecord_mbi_x86_64
+
+`sdkrecord_find_i386.exe` (3584 bytes, SHA-256
+`944c0abbb8375919f24404216f6ba6fa74edb18cc724a0512850061c0b7614b8`) is assembled from
+`sdkrecord_find_i386.s`, a directory walk laid out as an unoptimizing compiler lays it out, around one
+`WIN32_FIND_DATAA` that `FindFirstFileA` or `FindNextFileA` fills on each turn of the loop.
+`sdkrecord_mbi_x86_64.exe` (2560 bytes, SHA-256
+`9bc1853a2e84c98c13faa520eb6d60485bfd34b9ec9ffa0b9ef38da263bfc673`) is built from `sdkrecord_mbi.c` at
+`-O0`: a `MEMORY_BASIC_INFORMATION` cleared member by member and handed to `VirtualQuery` as the address
+and as the record. Each header comment gives the commands (Ubuntu clang 14.0.0, `llvm-dlltool` 14, the
+Rust toolchain's LLD); no SDK header is needed. No symbols. Used by `tests/stages/kuna-sdkrecord.xml`.
+
 ### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
 
 `crtbehave_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
@@ -3727,3 +3867,27 @@ name, and calls through them; in the second source, results whose pointer is not
 declaration (a writable name the program rewrites, a library path with spaces, an address past the API's
 start, one function returning two names' results, two names' results in a table read at a computed index).
 No symbols. Used by `tests/stages/kuna-procaddress.xml`.
+
+## fileptr_i386, fileptr_x86_64, fileptr_ucrt_x86_64
+
+`fileptr_i386.exe` (2560 bytes, SHA-256
+`67bbe46b0851eed260a5d26bdcc8012d85e97ed37dafb0649397881e4948ef9b`), `fileptr_x86_64.exe` (3072 bytes, SHA-256
+`28de54c2574d26e3c6f2b5fd56c133d44252f3868cf8db93d8201c211e3e6477`) and `fileptr_ucrt_x86_64.exe` (3072 bytes,
+SHA-256 `dcbb9252af282aadd7513ab851eebb3e56ca4fbea7c945213f85ee3753a83cda`) are built from `fileptr.c` with clang
+14, llvm-dlltool 14 and lld-link (the header comment gives the commands), the first two against import
+libraries made from `msvcrt_streams.def` (`msvcrt.dll`), the third with `-DUCRT` against one made from
+`ucrt_streams.def` (`api-ms-win-crt-stdio-l1-1-0.dll`). The source declares the stream record and functions
+itself, so no SDK or runtime header is used. A file's byte count through `fopen`, `fgetc` and `fclose`;
+`fprintf` and `fputs` to `stderr` and `stdout` taken from `__iob_func()` (`__acrt_iob_func` in the third);
+a helper that reads `_flag`, `_ptr` and `_base` as the runtime's flush does; and a reader whose one pointer
+is a stream or a string. No symbols. Used by `tests/stages/kuna-fileptr.xml` and the `msvcrt` unit tests of
+`libctypes`.
+
+## fileptr_ctrl_i386, fileptr_ctrl_x86_64
+
+`fileptr_ctrl_i386.exe` (2560 bytes, SHA-256
+`eb67200a97bc397960a375013d7be2785117f0af81ebd02e2d5b9dc7f360ed11`) and `fileptr_ctrl_x86_64.exe` (2560 bytes,
+SHA-256 `8ffcd18e2b9919d9a9b6dd8f4715a8ee241d5654e2f91c06109673e3638a22e9`) are built from `fileptr_ctrl.c`
+with the tools and `msvcrt.dll` import libraries of `fileptr.c` (the header comment gives the commands). A
+stream object's control call takes one `void *` that is a stream (`_fileno`), the address the caller wants the
+stream written to, or a file name (`fopen`), by command. No symbols. Used by `tests/stages/kuna-fileptr.xml`.

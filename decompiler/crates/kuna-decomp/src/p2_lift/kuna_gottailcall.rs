@@ -130,19 +130,24 @@ pub struct Ledger {
 /// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
 /// the image's relocations bind to `dest` (`kuna_pltlocal`): the dynamic linker
 /// fills the stub's slot with `dest`, at load or on the first call, and
-/// following that table would print `dest`'s body at the stub's address. That
-/// match is evidence of the
-/// destination only; what the call passes and returns is the export's whole
-/// prototype or nothing ([`bound_tail_pieces`]). Elsewhere the tail call loses nothing, which depends
+/// following that table would print `dest`'s body at the stub's address. An ARM
+/// stub's Thumb entry is bound as its stub is, and reaches the definition
+/// through that stub. That match is evidence of the destination only; what a
+/// stub's call passes and returns is the export's whole prototype or nothing
+/// ([`bound_tail_pieces`]), and a Thumb entry's is checked by [`record`] and
+/// [`note_unproven`]. Elsewhere the tail call loses nothing, which depends
 /// on what this run recorded. A callee that returns a value hands it back only
 /// where every return of the caller is a tail call: passthrough takes no tail
 /// call's result beside a return of the caller's own.
 pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
-    if bound_target(arch, data) == Some(dest.get_offset()) {
+    let bound = bound_target(arch, data);
+    let through = |stub| crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, stub);
+    if bound.is_some_and(|b| b == dest.get_offset() || Some(b) == through(dest.get_offset())) {
         let ledger = &arch.kuna_gottailcall;
-        if let (true, Some(k), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
-            ledger.bound.borrow_mut().insert((own, k));
-            ledger.note_read(own, k);
+        if let (true, Some((space, _)), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
+            let export = (space, bound.unwrap_or_default());
+            ledger.bound.borrow_mut().insert((own, export));
+            ledger.note_read(own, export);
         }
         return true;
     }
@@ -186,13 +191,18 @@ fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
 }
 
 /// The export the image binds the PLT stub `data` to ([`bound_target`]), in the
-/// stub's own space; `None` for every other function. A drive with no
+/// stub's own space; `None` for every other function, an ARM stub's Thumb entry
+/// among them, whose jump goes to the stub. A drive with no
 /// callee-first run behind it decompiles that export as the export's own
 /// decompile is before the stub's pipeline runs
 /// (`decompile_drive.rs (recover_own_export)`).
 pub(crate) fn bound_export(arch: &Architecture, data: &Funcdata) -> Option<Address> {
+    let entry = data.get_address();
     let dest = bound_target(arch, data)?;
-    let space = data.get_address().get_space()?;
+    if crate::p4_calls::kuna_pltlocal::is_thumb_entry(&arch.plt_local, entry.get_offset()) {
+        return None;
+    }
+    let space = entry.get_space()?;
     Some(Address::new(Rc::clone(space), dest))
 }
 
@@ -209,6 +219,11 @@ pub(crate) fn bound_export(arch: &Architecture, data: &Funcdata) -> Option<Addre
 pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     let Some(dest) = bound_target(arch, data) else { return };
     let entry = data.get_address().clone();
+    // The Thumb entry of an import's stub is bound to the stub. An import
+    // that declares nothing has no statement to wait for: its call is proven
+    // where it forwards every input the entry itself takes.
+    let import = entry.get_space().is_some_and(|s| arch.loader_call_imports.contains(&Address::new(Rc::clone(s), dest)));
+    let own_inputs = data.get_func_proto().num_params();
     arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.ends_with(UNPROVEN));
     let own_returns =
         data.get_func_proto().get_output_type().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
@@ -238,7 +253,8 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
                     let returns = key(callee)
                         .and_then(|k| crate::kuna_voidret::returns(arch, k))
                         .is_some_and(|r| r != crate::kuna_voidret::Returns::Void);
-                    arch.pass_through
+                    (import && op.num_input() - 1 >= own_inputs)
+                        || arch.pass_through
                         && data.kuna_protoorder_types(callee).is_some_and(|s| {
                             op.num_input() - 1 >= s.inputs.len() as int4
                                 && ((s.output.is_none() && !returns) || own_returns)
@@ -706,8 +722,7 @@ pub(crate) fn take_export_prototype(data: &mut Funcdata, i: int4, pieces: &Proto
 /// [`bound_tail_pieces`]. Runs after flow, before the pipeline, on every
 /// decompile and redo (`seed_protoorder_types`).
 pub(crate) fn mark_bound_tail(arch: &Architecture, data: &mut Funcdata) {
-    let Some(dest) = bound_target(arch, data) else { return };
-    let bound = key(data.get_address()).map(|(space, _)| (space, dest));
+    let bound = bound_export(arch, data).and_then(|export| key(&export));
     for i in 0..data.num_calls() {
         if bound.is_some() && key(data.get_call_specs(i).get_entry_address()) == bound {
             data.get_call_specs_mut(i).set_bound_tail();

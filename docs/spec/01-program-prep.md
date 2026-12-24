@@ -795,7 +795,12 @@ splitter reads it. `ident` additionally reduces each `::` component to
 `[A-Za-z0-9_]` through the same routine the Itanium RTTI recovery uses for a
 class name (`kuna_symbolnamechars (sanitize_ident_chain)`, called unconditionally
 by `kuna_itaniumrtti (sanitize_class_name)`), which is what a reader who intends
-to *compile* the export wants; it is not the default because the most common
+to *compile* the export wants. A symbol name that is already a `::` chain of
+identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
+reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
+each component's edges, which put libtiff's static `_TIFFVSetField` under its
+export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
+definitions with one name. It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the
@@ -1191,7 +1196,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
   and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
   `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
-  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  respectively, as `MOVW_ABS_NC` and `MOVT_ABS` do in the `imm4:imm12` field of
+  an A32 `MOVW`/`MOVT`. The low half and `ADR.W` carry the state bit of a typed Thumb
   function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
   a signed halfword-scaled displacement and cannot jump to an ARM-state
   function without a veneer. Unrepresentable offsets and invalid encodings
@@ -2262,6 +2268,38 @@ funcsym stream:
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
   32 for ELF64, whatever the word's offset from the start of the scanned window.
+  (kuna) An ARM stub can have a second entry: a Thumb caller's tail call is a
+  `b.w`, which cannot change mode, so GNU ld puts a four-byte Thumb entry in
+  front of the stub (`bx pc`, then the `b .` or `nop` it skips) and sends the
+  branch there. A named stub with those four bytes before it is named at both
+  addresses
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_entry)`),
+  and the entry is bound to the stub, or to the definition the stub is bound
+  to, as a stub is to a function the image defines
+  (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs (bind_thumb_entries)`):
+  a call through it takes the callee's prototype, and a project prints the
+  entry as `<name>_plt`, before the stub in address order. The bytes state both
+  instruction sets, Thumb over the entry and A32 over the stub, which a
+  stripped image says nowhere else
+  (`decompiler/crates/kuna-analysis/src/loader/arm_markers.rs (scan_arm_markers)`).
+  A name selector that matches a stub and its Thumb entry takes the stub
+  (`decompiler/crates/kuna-console/src/engine.rs (drop_thumb_stub_entries)`),
+  and the reference index answers for both whichever is asked for
+  (`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (stub_peer)`); a
+  row the entry itself files is no reference to its callee. The entries are
+  paired from the named stubs, so one is bound, painted and joined exactly
+  where it is named, in an image without a section table too
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_pairs)`).
+  The halfword the entry skips and the word in front of it decode into the
+  entry, so a data word that reads as a pointer to either is not taken as a
+  function start
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (beside_arm_thumb_entry)`).
+  The entry's jump to its stub is a tail call of the stub's callee; an import
+  that declares nothing has no statement to prove it by, and the call is
+  taken as proven where it forwards every input the entry takes
+  (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_gottailcall.rs (note_unproven)`).
+  LLD reaches the stub from Thumb through a thunk in `.text`
+  instead, which is not read.
   `option ifuncfpret` (on by default, x86-64) adds a second pass that DOES name those
   IRELATIVE IFUNC stubs — `ifunc_<resolver>`, keyed off the `R_X86_64_IRELATIVE`
   resolver-address map — so a tail `jmp` to a glibc math/mem/str dispatcher's stub
@@ -4131,7 +4169,8 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc only, inert on every other target,
+  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
+  takes its stdio from `msvcrt.dll`, inert on every other target,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4264,11 +4303,41 @@ moves.
   (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
   `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
   and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives. `formatstring static` reads the same decision
+  gives — save the one PE record described next. `formatstring static` reads the same decision
   (`effective_libctypes_layout`), and the declared-name path below is handed it as
   a fact about the image. Scaling the table per architecture would need a
   measured width for every row on every ABI, and is not attempted.
   `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+
+  *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
+  width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
+  2013 (`msvcrNN.dll`) export their stream table as an array of
+  `struct _iobuf` — `_ptr`, `_cnt`, `_base`, `_flag`, `_file`, `_charbuf`,
+  `_bufsiz`, `_tmpfname`, 32 bytes on x86 and 48 on x64 (the mingw-w64
+  `stdio.h`, public domain) — and `__iob_func()` returns its first element, so a
+  program steps the table by that width (`&__iob_func()[2]` is `stderr`) and
+  mingw's own flush and seek helpers read the members. A PE that imports a
+  stream function from such a runtime and nothing from the Universal CRT has its
+  stream slots named `FILE *`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
+  the slots of the signature the shipped tables already give each import, whose
+  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
+  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
+  the named table applies there. Under `glibc` the record carries the eight
+  members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
+  `struct _iobuf`, that the image's debug info already holds at that width is
+  used as it is; a different type under either name declines. `formatstring
+  static` builds its call-site overrides from the same prototypes
+  (`pe_stream_prototype`). Two cases are left out. The Universal CRT
+  (`ucrtbase.dll`, `api-ms-win-crt-*`) declares `FILE` as one pointer,
+  `struct _iobuf { void *_Placeholder; }`, and a record as wide as a pointer is
+  typed onto plain words a program moves (a C++ string's two words printed as
+  `FILE n_7 [2]`), so an image that imports from it gets nothing. A statically
+  linked runtime imports no stream function and gets nothing either.
+  `tests/stages/kuna-fileptr.xml` pins both runtimes: on the legacy one,
+  `fprintf((void *)(__iob_func() + 0x40),...)` becomes
+  `fprintf(&__iob_func()[2],...)` and a helper's `a0[3] & 3` becomes
+  `a0->_flag & 3U`; the Universal CRT build prints as before.
 
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose
@@ -8904,6 +8973,55 @@ The runtime is not the only caller: a program that starts over calls `main()` it
 and passes it nothing. §4.4 (`kuna_statedcall.rs`) decides which calls take the
 declared arguments. A jump thunk to a marked function is marked too.
 
+(kuna) **`WinMain` and `DllMain` from the arguments the startup passes** (`pemain`,
+decoded half, always on;
+`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_guimain.rs (gui_main)`).
+The MSVC runtimes from before `__ImageBase`, and the compilers that copy their
+startup, leave nothing in the image for the byte shapes of `pemain` (below) to
+match: the GUI startup is
+`exit(WinMain(GetModuleHandleA(NULL), NULL, line, si.dwFlags & STARTF_USESHOWWINDOW ? si.wShowWindow : SW_SHOWDEFAULT))`,
+and a DLL's entry point hands its three arguments to the runtime's `_pRawDllMain`
+hook, to its initializer and to `DllMain`, and returns what `DllMain` returns. The
+pass runs at the commit, where the decoder is available, on i386 PE images (the
+x86-64 runtimes pass `&__ImageBase` instead). From the entry point it carries what
+each register and frame slot may hold
+(a constant, a frame address, a call's result, what `GetModuleHandleA`/`W` returned
+for a null name, the `wShowWindow` field `GetStartupInfoA`/`W` filled, the entry's
+own arguments, a word read from data) to a fixed point, joining at every merge, and
+claims:
+
+- `WinMain`, in a GUI-subsystem program that imports `GetModuleHandleA`/`W` and
+  `GetStartupInfoA`/`W`: the image function that every call whose first argument is
+  only that module handle, whose second is only null and whose fourth is
+  `wShowWindow` or `SW_SHOWDEFAULT` reaches directly; a second function, or an
+  indirect call, given those arguments refuses. Its result must be the first
+  argument of a later call to an image function or to an import spelled `exit`
+  (with any leading underscores) or `ExitProcess`.
+  It is `wWinMain` where the image imports only the wide command-line routines
+  (`_wcmdln`, `GetCommandLineW`) and `WinMain` where it imports only the narrow
+  ones; both kinds or neither refuses.
+- `DllMain`, in a DLL: in the entry point's code, or in the one image function the
+  entry hands its three arguments to, an indirect call through a data word with
+  those arguments, at least two image functions called with exactly them, and
+  exactly one of those whose result the code may return.
+
+Every return of the callee must release the 16 (`WinMain`) or 12 (`DllMain`)
+bytes of its `__stdcall` arguments. The walk assumes what compiled code
+does: a callee keeps the callee-saved registers and writes its caller's frame only
+through an address it is passed and in its own argument slots, and two paths meet at
+one stack depth. A short image routine that calls nothing (`_SEH_prolog`,
+`_chkstk`) runs in place, since it sets the caller's frame pointer or moves its
+stack pointer; another image function releases what its returns state; after any
+other call the stack pointer is counted from that call, and the next merge lines
+the two counts up. A routine run in place runs nothing else in place. An
+instruction that branches inside itself (a `rep` prefix, `cmpxchg`) falls through
+to the next instruction in the walk, in the test for a routine that calls nothing
+and in the reading of a callee's returns alike. A comparison of constants decides
+its branch (`_chkstk`'s one-page test). Anything else is unknown, and an unknown
+argument refuses the claim. `WinMain(&__ImageBase, ...)` is not read here. The
+refusals of `pemain` apply, and a name the user gives the function replaces this
+one.
+
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
 `AddressOfEntryPoint` is the C runtime's startup, not the program, so on a stripped
@@ -9273,7 +9391,14 @@ pointer that does not validate stays as it is and the executable-section check d
 it. On PowerPC64 an array element is the value its dynamic relocation leaves, an
 `R_PPC64_RELATIVE` addend at kuna's zero load bias, and not the word stored in the
 file, which a linker may leave zero or stale; an element that any other relocation
-writes is left out.
+writes is left out. (kuna) On x86-64, AArch64, RISC-V and PowerPC32 an element with one
+relative relocation that states its addend is that addend
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_arrayrelocs.rs (relocated)`):
+LLD leaves the stored word zero, as GNU ld does on PowerPC32 and RISC-V, and the
+element used to be dropped as a null pointer, so the constructors and destructors
+of such an image were neither seeded nor named. Every other element keeps its
+stored word: one with no relocation, one a symbolic relocation fills, and one on
+ARM or i386, whose relocations leave the addend in the word.
 
 **Address tables** (`addrtable`,
 `decompiler/crates/kuna-analysis/src/analyzers/addrtable/mod.rs (AddrTablePass)`)
@@ -11191,6 +11316,35 @@ several veneers through one slot. Candidates that do not all share a class are
 distinct functions and keep the refusal, with every candidate still named. The fold
 therefore still rests on the decoded jump and never on the shared name; the name only
 selects which addresses to check.
+
+(kuna) A **data import's name** selects the slot the loader fills with its
+address, since the object itself has no address in the image
+(`decompiler/crates/kuna-analysis/src/loader/kuna_importdataslots.rs (slots)`). Where
+`importdata` paints the slot the name was already found there; the lookup now
+reads the same identity from the undefined dynamic symbol and what refers to
+it, so `--to stdout` answers the same with `importdata off` and on machines
+nothing paints. It covers x86, ARM, AArch64, PowerPC32 and RISC-V: a `GLOB_DAT`
+word, or, where relocations state their addend (PowerPC32, RISC-V, x86-64,
+AArch64), an absolute-address word with no addend in a `.got*` section
+(PowerPC `-fPIC` keeps `R_PPC_ADDR32` words in `.got2`; a RISC-V GOT entry is
+an `R_RISCV_64`). The name must select one import: a symbol typed as a
+function, one the image calls through a `JUMP_SLOT` and a thread-local one are
+not data imports, and a name two undefined symbols carry, one per symbol
+version, selects neither. A symbol with neither a type nor a `JUMP_SLOT`, as in
+a library linked without its dependencies, is taken for data, so there a
+function whose address is only ever taken is answered by the reads of its GOT
+word. The lookup runs after every lookup that names something the image
+defines, so a defined global still resolves to itself, and an import with no
+slot keeps the `no symbol named` answer. An import held in several slots (one
+`.got2` word per object file) resolves to the lowest; `--to` answers for all of
+them, its header and `target.aliases` naming the others, and `--from`, which
+asks what one address holds, for that one alone. A reference to the slot is a
+read of the pointer, not of the object. The name is found by `kuna xrefs`
+alone: no symbol is added, so other commands and the rows of other queries do
+not name the slot unless `importdata` paints it. MIPS, whose global GOT entries
+carry no relocation and whose reads through `gp` the walk does not file, and
+PowerPC64, whose reads through the TOC pointer it does not file either, keep
+the refusal.
 
 (kuna) Because the query runs that descent **itself**, it takes its own analysis
 bundle rather than a decompiling surface's. `kuna functions` and `kuna decompile-all`

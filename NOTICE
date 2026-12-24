@@ -271,3 +271,9 @@ mingw-w64 DISCLAIMER file) are under the Zope Public License (ZPL) Version 2.1:
     LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
     EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The member names and offsets of the msvcrt.dll stream record that libctypes
+gives a PE (decompiler/crates/kuna-analysis/src/analyzers/protos/
+kuna_libctypes/msvcrt.rs: struct _iobuf, _ptr through _tmpfname) are those of
+the non-UCRT struct _iobuf in the stdio.h of mingw-w64 13.0.0, a header placed
+in the public domain. Nothing else is taken from it.

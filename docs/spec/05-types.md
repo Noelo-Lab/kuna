@@ -959,6 +959,38 @@ no option, and it applies only to the
 names `libctypes` can mint, so a laid-out record and a structure kuna
 synthesizes still name the field at an offset that falls in a gap.
 
+(kuna) **A byte path through a libc record pointer names no member.** A pointer
+can be a libc record on one path and a byte buffer on another. mingw's
+`__pformat` keeps one `void *dest` that is a `FILE *` or a `char` buffer, and its
+scanf helper one that is a `FILE *` or a string; once a stream call typed it
+`FILE *`, the byte path descended into the record's first member.
+`AddTreeState::calc_subtype` turned an unknown byte index into a `PTRSUB` to
+`_ptr`, `((char *)&a1->field_0x0->_ptr)[a1->field_0x24]`, `RuleStructOffset0`
+turned a one-byte load into `*(unsigned char *)&stream->_ptr`, and a step of one
+byte printed `(long long)&stream->_ptr + 1`. For a record the table laid out, or
+one under a name it gained (`_iobuf`, an image's own Microsoft `FILE`), three
+rules in `decompiler/crates/kuna-decomp/src/p5_types/kuna_libcfit.rs` keep the
+byte path on the pointer. An unknown index into a record that holds no array
+leaves the addition alone (`indexes_no_member`); a record with an array keeps
+the upstream snap to it, so `&entry->d_name[len - 5]` is unchanged. Neither an
+address inside a pointer member nor a load or store of fewer than four of its
+bytes at its start is moved onto it (`splits_a_pointer`); a narrow read of an
+integer member (the `_flags` test of an inlined `ferror_unlocked`) and a
+four-byte read of a pointer member (`(int)(f->_ptr - f->_base)` compiled to two
+`int` loads) are unchanged. And where the value a call reads is itself read that
+way, the call's vote declines to `void *` like any other overrun
+(`reads_bytes_of`, from `overruns`), so the scanf helper keeps
+`unsigned char *stream` and casts only the stream call, and `__pformat` keeps its
+`void *` destination. For a record that holds no array, the vote, and type
+propagation onto the pointer (`refuses`), also decline where the same value goes
+through copies to another call's declared string parameter (`named_elsewhere`).
+A file BIO's control call takes one `void *` that is a stream for one command,
+the address to write the stream to for another and a file name for a third
+(`_fileno(ptr)`, `*(FILE **)ptr = fp`, `fopen(ptr, mode)`); the `FILE *` vote
+printed the second as `ptr->_ptr = (char *)fp`, and now each call casts the
+pointer. A Windows API record and a record of an older libc name
+that the image's DWARF defines keep the upstream rules.
+
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to
 offer for its arguments, and a value with no other evidence kept an integer
@@ -4553,7 +4585,9 @@ unrolled or SIMD `memset`/`bzero` otherwise renders as dozens of
 `buf[i] = '\0';` stores. It reuses the string driver's collection
 (`constseq.rs (StringSequence)` `build_for_fill`) and applies the fill test
 `kuna_memsetsequence.rs (detect_fill_run)`: sorted by offset, the COPYs must
-tile a contiguous region with one repeated fill byte, with **at least 2 COPYs
+tile a contiguous region with one repeated fill byte (a stack offset is a
+two's-complement `u64`, so the tiling arithmetic wraps: a run of stores at
+-0x18, -0x10 and -0x8 ends at offset 0), with **at least 2 COPYs
 and a 16-byte minimum footprint** — the guard that keeps a lone string NUL
 terminator from being claimed as a memset (the Stack-string ablation in
 DIV-2). Rewrite: one `builtin_memset(dest, value, count)` CALLOTHER; teardown

@@ -8921,6 +8921,48 @@ This is the claim a declared callee already gets whenever the caller names the
 return register; its cost is a void wrapper that tail-calls a value-returning
 function, which is handed that value.
 
+A parameter whose storage is locked is not an op of the function touching the
+register (`kuna_passthrough.rs (touched_by_code)`). `ActionPrototypeTypes`
+builds each one as an input Varnode on its storage before the body is linked to
+it and, where the model assumes an extension, an `INT_ZEXT` or `INT_SEXT` at the
+entry that fills the register from it (`extendInput`). On AArch64, ARM and
+PowerPC the first argument register is also the return register, so both sat on
+the register the claim tests and the claim refused: with `map param` locks, or
+in the replay a `type aN T` or `name aN` assertion runs with every parameter
+carried as locked storage, `unsigned enabled(struct node *base, unsigned id) {
+return flag_of(base, 1, id); }` (`mov w2,w1; mov w1,#1; b flag_of`) printed
+`void enabled(node *a0,unsigned int a1)` with the call's result dropped, so
+retyping or renaming a parameter changed the return type. A locked input no op
+reads but its extension, and an extension output no op reads, now count as the
+function's input (`locked_parameter`). The same Varnodes do not make the range
+one the body touches when the claim asks whether it is made for the result
+alone (`touched_past_parameters`, `result_alone`): otherwise the producing call
+got no read of the whole register, so an 8-byte `x0` forwarded around a 4-byte
+result printed `flag_of((unsigned int)a0,1,id)`, and a big-endian one-byte
+result lost its trial and the function returned an unset local. A body that
+writes the register still refuses the claim: `return flag_of(base + 1, 1, id)`
+(`add x0,x0,#0x18`) stays `void` with and without the locks, though its source
+returns a value. Stage test `tests/stages/kuna-passthrough-lockedparam.xml`.
+On x86-64 `rax` is no argument register and never refused; `xmm0`, like
+AArch64 `d0`, carries the first `double` argument and the `double` result, and
+refused as `x0` did.
+
+A register a locked parameter lies inside carries that argument
+(`kuna_passthrough.rs (holds_locked_parameter)`). The pass asks which registers
+hold a return value and no argument (`return_only`): a read of one at the
+function's entry is a variadic prologue's test of the vector-register count
+(`test %al,%al`) and holds the function variadic, with nothing claimed; the
+same question relaxes the claim above for a register the body writes before
+the call, and decides whether a caller set a call up as variadic. A locked
+prototype answers "no argument" for any range that is not exactly inside one
+of its parameters, and PPC32 `r4` is the second register of a returned pair.
+So `unsigned char mixed_b(unsigned char seed, unsigned id) { return
+mix_b(seed, 1, id); }` (`mr r5,r4; li r4,1; b mix_b`), whose second parameter
+an assertion replay locks as a `char` in the low byte of `r4`, was held
+variadic for reading all of `r4`, and printed `void mixed_b(char a0,char a1)`.
+A range that contains a locked parameter's storage is now never return-only.
+Assert #10 of the stage test above.
+
 Under `narrowret` the callees' statements may differ in width at the same
 register on a little-endian image: a callee whose own calls now read a narrow
 result can be recovered returning `eax` where its sibling still returns `rax`
@@ -8995,7 +9037,7 @@ trial for each in address order. Upstream's `whichTrial` returns from inside
 its loop for a one-byte range, after comparing it with the first trial alone,
 so on big-endian AArch64, where the seven-byte rest of `x0` stands before the
 result byte, the result matched no trial and the call lost it (`has(a0,1,a1);
-return v1;`). For a call that was given the whole register, a range that
+return v1;`). For a call whose result the pass claimed, a range that
 lookup misses is matched to the output trial standing on exactly that range
 (`claimed_result_trial`); the upstream lookup itself is unchanged, because
 `kuna_callretpair` builds on what it misses. One byte of a four-byte register
@@ -9003,11 +9045,12 @@ is the split heritage does not make:
 the call kills the whole of `r0`, the RETURN reads its low byte through a
 SUBPIECE, and once `ActionActiveReturn` has given the call its one-byte output
 `RulePullsubIndirect` has left a COPY of it in the same storage for the RETURN
-to read. Copy propagation never enters a RETURN, and `bool` does not propagate
-across a COPY, so the function would print `char has_one` around a `bool`
-callee. Where such a COPY is the only reader of the result of a call that was
-given the whole register, its readers read the result itself and the COPY goes
-(`return_result_directly`).
+to read. Copy propagation never enters a RETURN, so the COPY would stay. Where
+such a COPY is the only reader of the result of a call that was given the
+whole register, its readers read the result itself and the COPY goes
+(`return_result_directly`). That changes only how the statement is laid out:
+the type the function returns comes from the hand-off described below, with
+the COPY or without it.
 The register then reaches every producer as the function's own input,
 heritage visits it whole in the pass that first sees it, the trial is the one
 the call gets around an 8-byte callee, left inactive as above, and the
@@ -9031,6 +9074,39 @@ at the result's width (`setk(a0 + a0,a1)` with `unsigned int a1`). A callee
 that states a parameter of that same narrow width (`unsigned mix(unsigned
 seed, ...)`, whose body adds `w0`) owns an argument trial for the range, and
 the forwarded parameter stays four bytes.
+The call need not have been given the register. A callee that reads the
+forwarded argument (`_Bool chk(struct node *b, ...) { return b->kind == ...;
+}` behind `mov w2,w1; mov w1,#1; b chk`) owns an argument trial for it, the
+pass plants no read, and the call reads the register as the argument it is:
+the split, the trial order and the COPY are the same. `chk_one` lost its
+result on big-endian AArch64 and, decompiled alone, printed `char` on ARM,
+Thumb and PPC32, and so did a wrapper that hands on a narrow first argument
+(`return below(x, 7)`), on AArch64 too. The lookup therefore serves any result
+the pass claimed for the call, since it only finds a trial the upstream one
+misses. The COPY is not taken away for these calls. It is what lets a call
+print inside the return statement after a store to a global or beside a read
+of one (`touched = 1; return flagged(base);`, `return same(step(base, pool +
+11))`), and taking it away wherever the register reaches the call as the
+function's own input printed a temporary and a second statement for each such
+tail call on ARM, Thumb and PPC32, whatever the callee returns. A COPY of a
+claimed tail call's result into the same storage instead has the callee's
+return type as its local type (`copied_result_type`), as the CALL's output
+has, so the function returns `bool` where the register was not split, where
+another call can precede the producer (`same_step`), and on x86-64, where the
+result lies in no argument register.
+Both hand-offs give `bool` only where every producer of the claim states it.
+A producer on a path removed as unreachable has no call left and no say
+(`dead_arm` in `fwddead.c`, pinned by
+`tests/cli/claimed-bool-result-beside-an-unreachable-tail-call-stays-bool.json`).
+It is the one type that says more than the result's width and it outranks the
+others where the paths meet, so a function that tail-calls `_Bool same()` on
+one path and `unsigned char uc()` on the other (`pick`) was declared `bool`
+and printed `return (bool)uc(a0);`. There the `bool` call's result is left
+untyped, the other producers hand on their types as before, and `pick` prints
+both calls in their `return` statements: as `unsigned char pick` on ARM, Thumb
+and PPC32, as it did, and as `char pick` on AArch64 and x86-64, where the
+`bool` reached the RETURN through the CALL's own output before this rule and
+on big-endian AArch64 both results were lost.
 The float registers are left as they were: a `double` handed on in `d0` beside
 a claimed `float` result still prints at the result's width (`float
 fthird(unsigned int a0,double a1)`). The rule has no target gate: it applies
@@ -9041,17 +9117,19 @@ and PPC32 (`unsigned short flag_s(...)` behind `mov r2,r1; mov r1,#1; b
 flag_s` gave `enabled_s(unsigned short a0,unsigned int a1)` and now gives
 `unsigned int a0`). An AArch64 callee that extends an `unsigned char` or
 `short` result states it at four bytes. The x86-64 and i386 stack conventions
-return in a register that carries no argument, and RISC-V callees state their
-return at the whole register. Pinned by
+return in a register that carries no argument. A RISC-V callee states a
+`bool` or `unsigned char` result at one byte of `a0`, which is also the first
+argument register, so the rule's conditions are met there too; no test pins
+that target. Pinned by
 `tests/stages/kuna-passthrough-narrowret.xml` on AArch64 and ARM for a result
 of half the register, by `tests/stages/kuna-passthrough-byteret.xml` on
-AArch64 in both byte orders, ARM and PPC32 for one byte, and by
+AArch64 in both byte orders, ARM and PPC32 for one byte, by
+`tests/stages/kuna-passthrough-readret.xml` on the same targets, Thumb and
+x86-64 for a callee that reads the forwarded argument, and by
 `tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`
-on PowerPC64 for one and two bytes of eight. Once a type is asserted for the
-widened parameter, its locked
-input counts as a touch of the return register and the tail-call result is no
-longer claimed, so the function prints `void` and the bare call, as it already
-did around an 8-byte callee.
+on PowerPC64 for one and two bytes of eight. A type asserted for the widened
+parameter locks it into the register, and the result is claimed there as
+before (*The tail call's result*, a locked parameter).
 
 A callee with **no parameters** states its return the same way: `protoorder`
 records the return value of a function whose list is empty, where it used to

@@ -185,6 +185,9 @@ pub struct XrefIndex {
     /// The reverse of [`XrefIndex::veneers`]: a slot mapped to every veneer that
     /// forwards through it (normally one, but a program may emit several).
     veneers_of_slot: BTreeMap<u64, Vec<u64>>,
+    /// (kuna) The two entries of one ARM PLT stub, each to the other: the stub
+    /// and the Thumb entry in front of it.
+    stub_peers: BTreeMap<u64, u64>,
     /// How many distinct instructions the walk decoded (a coverage signal for a
     /// caller that wants to say "nothing decoded" rather than "no references").
     insns: usize,
@@ -397,14 +400,17 @@ impl XrefIndex {
         let stubs: Vec<_> = class.iter().filter_map(|m| self.export_plt.get(m)).flatten()
             .filter(|s| class.contains(&s.entry) && class.contains(&s.slot))
             .collect();
+        let thumb_entry = |m: &u64| self.stub_peers.get(m).copied().filter(|stub| stub > m);
         let bodies: Vec<(u64, u64)> = class
             .iter()
             .filter_map(|m| self.veneers.get(m).map(|v| (*m, v.end)))
             .chain(stubs.iter().map(|s| (s.entry, s.end)))
+            .chain(class.iter().filter_map(|m| Some((*m, thumb_entry(m)?))))
             .collect();
         let mut rows: Vec<&Xref> = Vec::new();
         for &member in class {
-            let stub_member = stubs.iter().any(|s| s.entry == member || s.slot == member);
+            let entry_of = thumb_entry(&member);
+            let stub_member = stubs.iter().any(|s| s.entry == member || s.slot == member || Some(s.entry) == entry_of);
             for r in self.refs_to(member) {
                 if bodies.iter().any(|&(lo, hi)| r.from >= lo && r.from < hi)
                     || (stub_member && r.kind == XrefKind::Data)
@@ -434,7 +440,8 @@ impl XrefIndex {
         while let Some(at) = queue.pop() {
             let slot = self.veneers.get(&at).map(|v| v.slot).into_iter();
             let veneers = self.veneers_of_slot.get(&at).into_iter().flatten().copied();
-            for next in slot.chain(veneers) {
+            let peer = self.stub_peers.get(&at).copied();
+            for next in slot.chain(veneers).chain(peer) {
                 if class.insert(next) {
                     queue.push(next);
                 }
@@ -452,7 +459,7 @@ impl XrefIndex {
     pub fn export_alias_class(&self, file: &object::File, entry: u64) -> BTreeSet<u64> {
         let mut class = self.alias_class(entry);
         for stub in self.export_plt.get(&entry).into_iter().flatten() {
-            class.insert(stub.entry);
+            class.extend(self.alias_class(stub.entry));
             class.extend(self.alias_class(stub.slot));
         }
         let (Some(relocs), Some(symbols)) = (file.dynamic_relocations(), file.dynamic_symbol_table())
@@ -477,6 +484,19 @@ impl XrefIndex {
     /// Whether a name query for this definition includes this ELF PLT entry.
     pub fn is_export_stub(&self, definition: u64, address: u64) -> bool {
         self.export_plt.get(&definition).is_some_and(|stubs| stubs.iter().any(|s| s.entry == address))
+    }
+
+    /// (kuna) The other entry of the ARM PLT stub `entry` is one of: the stub
+    /// for its Thumb entry, the Thumb entry for the stub.
+    pub fn stub_peer(&self, entry: u64) -> Option<u64> {
+        self.stub_peers.get(&entry).copied()
+    }
+
+    /// (kuna) Whether `entry` is either entry of a PLT stub the image binds
+    /// to a function it defines.
+    pub fn enters_export_stub(&self, entry: u64) -> bool {
+        let peer = self.stub_peers.get(&entry).copied();
+        self.export_plt.values().flatten().any(|s| s.entry == entry || Some(s.entry) == peer)
     }
 
     /// The fixed pointer slot the forwarding veneer at `entry` jumps through, or
@@ -1122,8 +1142,6 @@ fn descend(
         kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
     });
     let mut gotbase = kuna_ppcgotbase::GotBase::default();
-    // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
-    let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -2146,7 +2164,7 @@ fn descend(
         for &(vma, to, kind) in &verdict.refs {
             let text = assembly(translate, vma, &code_space);
             if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-                thumb_refs.push((vma, to, kind, text));
+                st.thumb_refs.push((vma, to, kind, text));
             } else {
                 st.file(vma, to, kind, &text);
             }
@@ -2187,7 +2205,7 @@ fn descend(
             .or_insert_with(|| assembly(translate, vma, &code_space))
             .clone();
         if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-            thumb_refs.push((vma, to, kind, text));
+            st.thumb_refs.push((vma, to, kind, text));
         } else {
             st.file(vma, to, kind, &text);
         }
@@ -2208,6 +2226,7 @@ fn descend(
     }
     // (kuna) `picpool`: a Thumb pointer is its entry with bit 0 set. See
     // [`thumb_target`].
+    let thumb_refs = std::mem::take(&mut st.thumb_refs);
     if !thumb_refs.is_empty() {
         let markers = view.object().map(mapping_markers).unwrap_or_default();
         for (vma, to, kind, text) in thumb_refs {
@@ -2246,6 +2265,10 @@ fn descend(
     }
 
     let mut index = st.finish(veneers, preserve_bodies);
+    for (thumb, stub) in view.object().map(crate::loader::elf_plt::arm_thumb_entries).unwrap_or_default() {
+        index.stub_peers.insert(thumb, stub);
+        index.stub_peers.insert(stub, thumb);
+    }
     for stub in view.object().map(crate::loader::elf_plt::defined::stubs).unwrap_or_default() {
         index.export_plt.entry(stub.definition).or_default().push(stub);
     }
@@ -2547,6 +2570,10 @@ struct State {
     /// files a `Jump` only when `to` is then another function's entry, and only
     /// then is `from` rendered, in the `mode` the walk decoded it in.
     skips: Vec<(u64, u64, u64, Option<u32>)>,
+    /// (kuna `picpool`) Odd composed addresses `(from, to, kind, text)` held
+    /// until the walk ends, when [`thumb_target`] can say which are Thumb
+    /// pointers. Held here so a restarted or partly discarded walk drops them.
+    thumb_refs: Vec<(u64, u64, XrefKind, String)>,
     /// (kuna `switchflow`) The decoded branches and switch cases into each
     /// address, for the table reads that step back across a block boundary.
     entries: kuna_switchflow::Entries,
@@ -2612,6 +2639,7 @@ impl State {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -2684,6 +2712,7 @@ impl State {
         self.indirect_call_sites.retain(|at| !removed.contains(at));
         self.carry.discard(removed);
         self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.thumb_refs.retain(|(from, _, _, _)| !removed.contains(from));
         self.switches.retain(|table| !removed.contains(&table.dispatch));
         self.interior.retain(|at, _| !removed.contains(at));
         if let Some(flow) = &mut self.flow {
@@ -2777,6 +2806,7 @@ impl State {
             veneers,
             export_plt: BTreeMap::new(),
             veneers_of_slot,
+            stub_peers: BTreeMap::new(),
             insns,
             flow: self.flow,
             switches: self.switches,
@@ -2841,6 +2871,7 @@ fn empty() -> XrefIndex {
         veneers: BTreeMap::new(),
         export_plt: BTreeMap::new(),
         veneers_of_slot: BTreeMap::new(),
+        stub_peers: BTreeMap::new(),
         insns: 0,
         flow: None,
         switches: Vec::new(),
@@ -3770,6 +3801,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3835,6 +3867,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3878,6 +3911,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -4001,6 +4035,30 @@ mod tests {
         let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
         assert_eq!(from, [0x1100, 0x1104]);
         assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+    }
+
+    /// A Thumb entry is part of its stub: what its own `bx pc` files is no
+    /// reference to the import, and an export's entry address in data is
+    /// dropped as its stub's is.
+    #[test]
+    fn a_thumb_entry_is_no_caller_of_its_stub() {
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        st.file(0x1ac, 0x1ac, XrefKind::Data, "bx pc");
+        st.file(0x1000, 0x1ac, XrefKind::Jump, "b.w 0x1ac");
+        st.file(0x1004, 0x1b0, XrefKind::Call, "blx 0x1b0");
+        st.file(0x1008, 0x1bc, XrefKind::Data, "");
+        st.file(0x100c, 0x1bc, XrefKind::Jump, "b.w 0x1bc");
+        let mut index = st.finish(BTreeMap::new(), false);
+        for (entry, stub) in [(0x1ac, 0x1b0), (0x1bc, 0x1c0)] {
+            index.stub_peers.insert(entry, stub);
+            index.stub_peers.insert(stub, entry);
+        }
+        let stub = crate::loader::elf_plt::defined::Stub { definition: 0x1e4, entry: 0x1c0, slot: 0x2010, end: 0x1cc };
+        index.export_plt.insert(0x1e4, vec![stub]);
+        let from = |class: BTreeSet<u64>| index.refs_to_class(&class).iter().map(|r| r.from).collect::<Vec<_>>();
+        assert_eq!(from(index.alias_class(0x1b0)), [0x1000, 0x1004]);
+        assert_eq!(from(BTreeSet::from([0x1e4, 0x1bc, 0x1c0, 0x2010])), [0x100c]);
+        assert!(index.enters_export_stub(0x1bc) && index.enters_export_stub(0x1c0) && !index.enters_export_stub(0x1ac));
     }
 
     /// `$d` covers `[0x1008, 0x1010)`: an instruction at or into it reaches data.

@@ -350,6 +350,18 @@ pub(crate) fn effective_libctypes_layout(
     }
 }
 
+/// (kuna `libctypes`) The prototype a PE's stream import `name` was given with
+/// its runtime's `FILE *` (`kuna_libctypes::msvcrt`), or `None`.
+pub(crate) fn pe_stream_prototype(
+    file: &object::File,
+    bytes: &[u8],
+    name: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+) -> Option<PrototypePieces> {
+    kuna_libctypes::msvcrt::interned_stream_prototype(file, bytes, name, types, word_size)
+}
+
 /// (kuna `formatstring static`) The table names whose last fixed parameter is a
 /// `char *` and whose varargs are nevertheless NOT governed by it. `execlp`'s is
 /// `argv[0]`, not a format — every other variadic in the tables is excluded

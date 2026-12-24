@@ -43,4 +43,20 @@ mod tests {
         assert_eq!(partition, vec![(0x2004, 4)]);
         assert_eq!(state.skips, vec![(0x2004, 0x2008, 0x2000, Some(0))]);
     }
+
+    /// So does an odd composed address held for the Thumb-bit decision.
+    #[test]
+    fn a_discarded_body_drops_its_held_thumb_reference() {
+        let mut modes = FrameModes::new(&[0x1000, 0x2000]);
+        modes.record(0x1000, 0x1000, 4, Some(0));
+        modes.record(0x1000, 0x1004, 4, Some(0));
+        let mut state = State::new(&BTreeSet::from([0x1000, 0x2000]), false);
+        state.thumb_refs.push((0x1004, 0x3001, XrefKind::Data, String::new()));
+        state.thumb_refs.push((0x2004, 0x3001, XrefKind::Data, String::new()));
+        let mut partition = vec![(0x1000, 4), (0x1004, 4), (0x2004, 4)];
+        let replacements = BTreeMap::from([(0x1000, 0xff0)]);
+        discard_bodies(&mut state, &mut partition, &mut BTreeMap::new(), &mut None, &modes, &replacements);
+        let held: Vec<_> = state.thumb_refs.iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(held, vec![(0x2004, 0x3001)]);
+    }
 }
