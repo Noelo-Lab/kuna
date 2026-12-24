@@ -146,6 +146,8 @@ make test-stages # the kuna-owned issue testcases (tests/stages/ vs docs/baselin
 make test-jvm    # the JVM engine's Vineflower-derived corpus (decompiler/managed/kuna-jvm/corpus/: every case matches)
 make rust-test   # the full cargo workspace suite (ported unit tests, golden differential
                  # vectors, SLEIGH-compiler .sla content-parity, docs/options.md freshness, ...)
+                 # The JVM tests in both run only for a change to the Java section
+                 # (scripts/jvm_scope.py); JVM=1 runs them anyway.
 make check-spec  # docs/spec/ honesty: anchors and inline code paths resolve, and each
                  # phase folder is owned by exactly one spec chapter
 ```
