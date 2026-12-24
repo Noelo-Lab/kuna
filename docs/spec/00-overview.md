@@ -4654,6 +4654,17 @@ The wave expands long reader lists once. Removals cannot add a reader, and
 each input replacement explicitly records the new reader. A different rewrite
 discards the wave and its record of expanded lists. Rule order stays unchanged.
 
+`RuleSelectCse` enumerates a shared value's readers and groups them by CSE
+hash with the upstream stable sort by hash; stability keeps equal-hash readers
+in descend-list order, so the adjacent equal-hash candidate pairs — and thus
+the elimination order — match the ported C++. The `heritagePass(addr)` test
+for each candidate output is memoized on the rule for the current heritage pass
+counter and cleared on rule reset, since the disjoint location map is read-only
+inside a rule wave; this removes repeated BTree range queries for the same
+stack/context address across the pool's restarts. The repeated full group scan
+across sibling offers is separately skipped via a per-varnode dirty generation,
+once a scan finds nothing to eliminate (see the SSA/simplification chapter).
+
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy
 `error_toomanyinstructions` and a 100000-instruction ceiling by default
