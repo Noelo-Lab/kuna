@@ -10659,6 +10659,51 @@ also *recovers* entries rather than only removing them, because an accept advanc
 the cursor past the accepted body — a phantom accepted one halfword inside a literal
 pool consumes the real function behind it. `aif on` uses the ordinary byte-granular cursor unless the processor specifies a slot width.
 
+(kuna) Neither cursor states a function inside an instruction of the linear decode
+from the hole's last known boundary
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aiflinear.rs`, always on
+with `aif`). When the real function at a hole's code start fails the fingerprint
+test, the slide walks on into its body, and an aligned address inside one of its
+instructions reads the tail of one encoding and the head of the next. A stripped
+static musl x86-64 `pthread_create` that nothing calls opens with the rare pair
+`push r15; pxor xmm0,xmm0`; its `push r14` (`41 56`) at +0xb puts `56` at the
+aligned +0xc, where `56 41 55` reads as `push rsi; push r13`, a pair five
+discovered functions open with, and the accept stated a function there whose body
+ran to the end of `pthread_create`. So the walk decodes each hole the way the
+processor would from its last known boundary — the last instruction of a body the
+walk accepted or consumed, the end of a run of literal-pool words, or padding that
+aligns code (an `int3`, or a `nop` of more than one byte) — and refuses a candidate
+whose entry (the code after a padding run or a pool, else the candidate itself)
+lies strictly inside one of those instructions. The processor goes on to the next
+instruction only where the one before falls through, so at a hole's first byte,
+which follows a return or a jump, and after every instruction that does not fall
+through, the decode refuses nothing until it has passed such padding: the bytes
+there may be data. MSVC puts an i386 switch's jump table right after the
+function, and the table's last word, `0x0040xxxx`, ends in `00`, which decodes as
+`add r/m8, r8` and takes the next function's `55 8b` as its operand. A one-byte
+`nop` and the `lea` and `mov` self-moves (MSVC's `npad`, which also aligns jump
+tables) are skipped without counting; any other instruction stops the decode. The
+padding ends where GCC, Clang and MSVC align an x86 function, on a 16-byte
+boundary, or it was a pattern in data: a case address whose low byte is `cc` reads
+as `int3`, and `0x00401f0f` as `nop dword [eax+0]`. The boundary is 16 on every
+target, so where functions are aligned less (GCC aligns ARM and Thumb functions to
+4 bytes) the decode stops after padding unless the next function starts
+16-aligned. And the decode stops at any byte decoded code
+reads or forms as a value (the reference walk's `Read` and `Data` rows), so the
+words of a jump table the Listing read, whose base the dispatch names, are never
+taken for padding or code. The refusal claims no body. The decode refuses only while it has
+evidence: it stops until the next boundary at an undecodable byte, at zero fill
+(whose end need not be an instruction boundary: x86 decodes `00 00` pairs, so an
+odd run swallows the next function's first byte), at an instruction that straddles
+decoded code or a literal word, and at the edge of the decoder's windows. An
+instruction spans its own encoding: `one_instruction` folds a delay slot into its
+branch's length, but the slot is the decode's next instruction, so a SPARC `save`
+in the delay slot of a `call` that only the gap's bytes suggest keeps its
+candidate. A declared instruction-slot width has no interior slots to split, and
+the frame-root walk starts only at prologues, so neither uses the decode. The rule
+finds no entry in place of the refused one: `pthread_create` has no reference and a
+rare pair, so nothing places it.
+
 A processor spec can declare a positive byte width with
 `kuna.aif.sectionInstructionStride`. When the object provides section headers,
 the gap walk probes slots counted from each executable section's start, including
