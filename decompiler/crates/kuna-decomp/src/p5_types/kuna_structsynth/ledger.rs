@@ -674,6 +674,9 @@ pub(crate) fn slot_name(n: u64) -> String {
 fn record(types: &dyn TypeFactory, held: &mut Held, n: u64, ct: Rc<Datatype>) -> Rc<Datatype> {
     advance(types, &mut held.index, n);
     held.generation = types.kuna_struct_generation();
+    if let Some(log) = types.kuna_mint_log() {
+        log.borrow_mut().push(slot_name(n));
+    }
     ct
 }
 

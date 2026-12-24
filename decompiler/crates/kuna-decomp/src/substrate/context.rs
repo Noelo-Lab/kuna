@@ -1247,6 +1247,9 @@ pub struct ArchContext {
     /// indexed stack base reaches past upstream's four elements. Levels in
     /// [`crate::p6_variables::kuna_arrayextent`]; read by `gather_open`.
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: a stack pointer walk a counter ends gets
+    /// room for what it may touch ([`crate::p6_variables::kuna_countedwalk`]).
+    pub counted_walk: bool,
     /// (kuna) `option arraysize off|on|calls`: end an escaped stack buffer at
     /// the byte count its calls state. Levels in
     /// [`crate::p6_variables::kuna_arraysize`]; read by `restructure`.
@@ -2062,6 +2065,7 @@ impl ArchContext {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0,             // arrayextent (Architecture::reset_defaults sets the shipped default)
+            counted_walk: false,         // countedwalk (Architecture::reset_defaults sets the shipped default)
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
             stack_views: false, // stackviews (opt-in)
