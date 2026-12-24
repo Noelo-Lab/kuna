@@ -706,21 +706,45 @@ const WINDOWS: &[(&str, Sig)] = &[
     ("strtoul", Sig { ret: Ty::UInt, params: &[Ty::CharPtr, Ty::CharPtrPtr, Ty::Int], vararg: -1 }),
 ];
 
-/// The [`LIBC_EXT`] rows as `file`'s platform declares them. On Windows a `long`
-/// result, and the count `read` or `recv` returns, is 4 bytes. `strerror_r`
-/// returns `char *` in glibc and `int` elsewhere, so it is left out of a file
-/// that names neither glibc nor macOS.
-fn ext_rows(file: &object::File) -> Vec<(&'static str, Sig)> {
-    use object::BinaryFormat::{Coff, MachO, Pe};
-    let windows = matches!(file.format(), Pe | Coff) && !loads_cygwin(file);
-    let macos = file.format() == MachO;
-    let own = if macos { DARWIN } else if windows { WINDOWS } else { &[] };
-    let gnu = super::kuna_libctypes::glibc::links_glibc(file);
-    LIBC_EXT.iter()
-        .filter(|(name, _)| *name != "strerror_r" || macos || gnu)
-        .map(|row| *own.iter().find(|(name, _)| *name == row.0).unwrap_or(row))
-        .map(|(name, sig)| (name, if windows { windows_result(sig) } else { sig }))
-        .collect()
+/// Whose declarations of the [`LIBC_EXT`] names a file's calls follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibcPlatform {
+    Glibc,
+    MacOs,
+    Windows,
+    /// Neither the format nor the file names one.
+    #[default]
+    Unnamed,
+}
+
+impl LibcPlatform {
+    /// By the format, and in an ELF by the libraries it names.
+    pub fn of(file: &object::File) -> Self {
+        use object::BinaryFormat::{Coff, MachO, Pe};
+        match file.format() {
+            MachO => Self::MacOs,
+            Pe | Coff if !loads_cygwin(file) => Self::Windows,
+            _ if super::kuna_libctypes::glibc::links_glibc(file) => Self::Glibc,
+            _ => Self::Unnamed,
+        }
+    }
+
+    /// The [`LIBC_EXT`] rows as this platform declares them. On Windows a `long`
+    /// result, and the count `read` or `recv` returns, is 4 bytes. `strerror_r`
+    /// returns `char *` in glibc and `int` elsewhere, so it is left out where no
+    /// platform is named.
+    pub(super) fn rows(self) -> impl Iterator<Item = (&'static str, Sig)> {
+        let windows = self == Self::Windows;
+        let own = match self {
+            Self::MacOs => DARWIN,
+            Self::Windows => WINDOWS,
+            Self::Glibc | Self::Unnamed => &[],
+        };
+        LIBC_EXT.iter()
+            .filter(move |(name, _)| *name != "strerror_r" || matches!(self, Self::MacOs | Self::Glibc))
+            .map(move |row| *own.iter().find(|(name, _)| *name == row.0).unwrap_or(row))
+            .map(move |(name, sig)| (name, if windows { windows_result(sig) } else { sig }))
+    }
 }
 
 /// `sig` with a `long` result, which has 4 bytes on Windows, declared as one.
@@ -866,7 +890,7 @@ impl AnalysisPass for LibcSigsPass {
         let imported = super::loaded_function_names(ctx.file, ctx.bytes, &reloc_imports, true);
         let types = ctx.arch.types();
         let (_addr_size, word_size) = ctx.arch.data_org();
-        let table = ext_rows(ctx.file);
+        let table: Vec<_> = LibcPlatform::of(ctx.file).rows().collect();
         seed_named_prototypes(&mut out, &imported, &table, types, word_size, super::L);
         let defined = super::defined_function_names(ctx.file, ctx.bytes);
         let stubs: Vec<_> = resolved
@@ -961,12 +985,12 @@ mod tests {
         }
     }
 
-    /// The row `ext_rows` gives the fixture `file` for `name`.
+    /// The row the platform of the fixture `file` has for `name`.
     fn ext_row(file: &str, name: &str) -> Option<Sig> {
         let path = format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
         let bytes = std::fs::read(path).unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
-        ext_rows(&file).into_iter().find(|(row, _)| *row == name).map(|(_, sig)| sig)
+        LibcPlatform::of(&file).rows().find(|(row, _)| *row == name).map(|(_, sig)| sig)
     }
 
     #[test]

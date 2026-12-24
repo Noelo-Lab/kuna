@@ -4055,7 +4055,7 @@ moves.
   vocabulary (4- and 8-byte IEEE on every target the tables apply to) the same
   rule admits `strtod`, `strtof`, `sqrt`, `pow`, `ceil`, `log2` and `modf`, and
   still rejects `strtold` (`long double` has no fixed width). The rows are
-  glibc's, and `ext_rows` gives a file the ones its platform declares: macOS's
+  glibc's, and `LibcPlatform` gives a file the ones its platform declares: macOS's
   `getxattr` family takes a position, options or both, and its `strerror_r`
   returns `int`; on Windows a `long` result and the count `read` or `recv`
   returns are 4 bytes, and `socket` returns a pointer-wide `SOCKET`; and
@@ -4951,9 +4951,12 @@ moves.
   table carries is deliberately lifted here: it exists so a *coincidental* spelling
   cannot retype a function the image defines itself, which is a judgement about
   evidence, and the evidence is different once a human or an agent has identified
-  the entry outright. The lookup runs after the declaration is registered and before
-  any assertion is applied, so an explicit `--assert prototype` on the same function
-  still wins. The base table carries `ptrace` for this reason: glibc *declares* it
+  the entry outright. The measured table's rows are the ones the image's platform
+  declares (`LibcPlatform`, read off the image at load), so a Mach-O function declared
+  `removexattr` takes macOS's three parameters, as an import does. The lookup runs after
+  the declaration is registered and before any assertion is applied, so an explicit
+  `--assert prototype` on the same function still wins. The base table carries `ptrace`
+  for this reason: glibc *declares* it
   `long ptrace(enum __ptrace_request, …)` and fetches the rest with `va_arg`, so the
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
   come from a table. An entry whose prototype a `prototype` directive or debug

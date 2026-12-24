@@ -692,6 +692,8 @@ pub struct ConsoleProgram {
     /// (`AnalysisOutput::libctypes_bionic_aarch64`): the portable set plus the
     /// measured bionic overlay rows.
     libctypes_bionic_aarch64: bool,
+    /// (kuna) Whose C library a declared name follows, read off the image at load.
+    libc_platform: kuna_analysis::protos::kuna_libcsigs::LibcPlatform,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -3589,7 +3591,7 @@ impl ConsoleProgram {
         };
         let pieces = {
             let types = self.arch().types();
-            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming)
+            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming, self.libc_platform)
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
@@ -5456,6 +5458,7 @@ fn empty_program(
         libctypes_lp64_portable: false,
         libctypes_lp64_opaque: false,
         libctypes_bionic_aarch64: false,
+        libc_platform: Default::default(),
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -6747,6 +6750,9 @@ pub(crate) fn bootstrap_object(
         }
     }
     prog.load_notes = load_notes;
+    prog.libc_platform = kuna_analysis::loadimage_object::parse_object(&*bytes)
+        .map(|file| kuna_analysis::protos::kuna_libcsigs::LibcPlatform::of(&file))
+        .unwrap_or_default();
     prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
