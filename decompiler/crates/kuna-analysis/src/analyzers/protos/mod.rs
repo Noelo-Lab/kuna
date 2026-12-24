@@ -40,11 +40,14 @@ use kuna_decomp::fspec::PrototypePieces;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
+mod kuna_crtcdecl;
+mod kuna_crtsigs;
 pub mod kuna_libgcc;
 mod kuna_libcnames;
 pub mod kuna_libcsigs;
 pub mod kuna_libctypes;
 pub mod kuna_win32sigs;
+pub mod kuna_wintypes;
 pub mod kuna_x87intrinsics;
 
 /// Port of `ApplyDataArchiveAnalyzer`: seed built-in libc prototypes onto matching
@@ -347,6 +350,18 @@ pub(crate) fn effective_libctypes_layout(
     }
 }
 
+/// (kuna `libctypes`) The prototype a PE's stream import `name` was given with
+/// its runtime's `FILE *` (`kuna_libctypes::msvcrt`), or `None`.
+pub(crate) fn pe_stream_prototype(
+    file: &object::File,
+    bytes: &[u8],
+    name: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+) -> Option<PrototypePieces> {
+    kuna_libctypes::msvcrt::interned_stream_prototype(file, bytes, name, types, word_size)
+}
+
 /// (kuna `formatstring static`) The table names whose last fixed parameter is a
 /// `char *` and whose varargs are nevertheless NOT governed by it. `execlp`'s is
 /// `argv[0]`, not a format — every other variadic in the tables is excluded
@@ -388,6 +403,7 @@ pub(crate) fn variadic_format_prototype(
         None => LIBC
             .iter()
             .chain(kuna_libcsigs::LIBC_EXT.iter())
+            .chain(kuna_crtsigs::CRT.iter())
             .find(|(n, _)| *n == name)
             .map(|(_, sig)| sig)?,
     };
@@ -500,6 +516,7 @@ pub fn declared_libc_prototype(
     let sig = LIBC
         .iter()
         .chain(kuna_libcsigs::LIBC_EXT.iter())
+        .chain(kuna_crtsigs::CRT.iter())
         .find(|(n, _)| *n == name)
         .map(|(_, sig)| sig)?;
     build_pieces(name, sig, types, word_size, layout).ok()
@@ -709,6 +726,7 @@ impl AnalysisPass for LibProtoPass {
         seed_named_prototypes(&mut out, &present, LIBC, types, word_size, L);
         seed_resolved_prototypes(&mut out, &imports, LIBC, types, word_size, L);
         out.c_runtime_imports = crate::loader::pe_iat::c_runtime_import_names(ctx.bytes);
+        kuna_crtcdecl::bind(ctx, &imports, &mut out);
         out.c_runtime_imports.extend(
             LIBC.iter()
                 .map(|(name, _)| *name)

@@ -88,6 +88,7 @@ export function normalizeInspect(result) {
     instructions: (fn.instructions || []).map((insn) => normalizeInsn(insn, address_hex)),
     instructions_truncated: !!fn.instructions_truncated,
     frame,
+    stack_homes: Array.isArray(fn.stack_homes) ? fn.stack_homes : null,
     assertions: result.assertions || [],
   };
 }

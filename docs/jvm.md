@@ -434,6 +434,11 @@ out.
 | `make test-jvm` (= `kuna test --jvm`) | the gate: every case of the regression corpus prints the text pinned for it (`decompiler/managed/kuna-jvm/corpus/README.md`). Needs no SLEIGH specs, no JDK and no Kotlin compiler. |
 | `cd decompiler && cargo test -p kuna-jvm --test integration` | the engine's suite (part of `make rust-test`): the driver, deadlines, determinism, failures, spans, inventory, input classification, options, the class-file and archive readers and the runtime kernel against a real JDK |
 
+The make targets run the JVM tests only when a change touches the Java section, which
+`scripts/jvm_scope.py` lists (`docs/agents.md`): `make test-jvm` does nothing otherwise, and
+`make rust-test` leaves out `kuna-jvm`, `kuna-dex`, `kuna-managed` and `kuna-cli`'s `jvm_cli`
+module. `JVM=1` runs them on any tree.
+
 `kuna test --jvm --name SUBSTR --out DIR` writes the text of the matching cases; `--save-digests`
 re-records their digests once a change of text is reviewed. `decompiler/managed/kuna-jvm/corpus/README.md` has the
 commands for adding a case and for investigating a red one. `kuna decompile <class|jar|dir>

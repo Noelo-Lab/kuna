@@ -193,6 +193,9 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna `arraysize`) The frame offsets whose address a call held where an
+    /// argument goes and its recovered list dropped (`p6_variables/kuna_splitinit.rs`).
+    pub(crate) kuna_dropped_frame_args: Vec<i64>,
     /// (kuna) The undeclared argument registers the first heritage saw written
     /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
     pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
@@ -437,6 +440,8 @@ pub struct Funcdata {
     kuna_call_transport_projections: crate::kuna_fasthash::FxHashMap<VarnodeId, int4>,
     kuna_denied_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
     kuna_meaningful_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
+    /// Machine reads counted per storage write ([`crate::kuna_varhomes`]).
+    pub(crate) kuna_home_reads: crate::kuna_varhomes::HomeReads,
     /// Container of PcodeOp objects for \b this function (C++ `obank`)
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
@@ -846,6 +851,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `entrymainproto`) This function's locked prototype states what the
+    /// platform passes it, not what its body reads.
+    pub(crate) kuna_stated_entry: bool,
     pub(crate) kuna_go_receiver: Option<crate::kuna_gopointermethod::Receiver>,
     go_string_input: Option<Box<crate::kuna_gostringinput::GoStringInput>>,
     /// (kuna `swiftcall`) Names and types for the inputs this function's
@@ -989,6 +997,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
@@ -1065,6 +1074,7 @@ impl Funcdata {
             kuna_call_transport_projections: Default::default(),
             kuna_denied_storage_writes: Default::default(),
             kuna_meaningful_storage_writes: Default::default(),
+            kuna_home_reads: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
             store_paths: Default::default(),
@@ -1167,6 +1177,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
             kuna_input_hints: None,
@@ -5223,6 +5234,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
@@ -5310,6 +5322,7 @@ impl Funcdata {
         self.kuna_call_transport_projections.clear();
         self.kuna_denied_storage_writes.clear();
         self.kuna_meaningful_storage_writes.clear();
+        self.kuna_home_reads.clear();
         self.kuna_call_target_types.clear();
         // clearCallSpecs() (funcdata.cc:104): drop the call-spec list so a restart
         // (which re-follows flow and rebuilds qlst) does not keep stale ops.

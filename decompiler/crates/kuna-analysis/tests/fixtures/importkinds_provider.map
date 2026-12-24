@@ -1,0 +1,2 @@
+V1 { global: value; };
+V2 { global: value; } V1;

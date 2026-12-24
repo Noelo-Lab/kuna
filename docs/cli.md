@@ -176,7 +176,7 @@ answer: it runs as before, without a warning.
 kuna test --all --baseline docs/baseline.json          # expect: PARITY OK
 kuna test --datatests --json                           # machine-readable
 kuna test --datatests --datatests-dir tests/stages \
-    --baseline docs/baseline-stages.json               # the stage-issue corpus (= make test-stages)
+    --baseline docs/baseline-stages.json --exact-baseline  # the stage-issue corpus (= make test-stages)
 kuna test --jvm                                        # the JVM engine's corpus (= make test-jvm)
 ```
 
@@ -184,7 +184,7 @@ kuna test --jvm                                        # the JVM engine's corpus
 in process: each case decompiles its class files with its pinned options and must print
 its pinned text, by a digest of kuna's text or by an expected file of kuna's reviewed text.
 It has no baseline: every case must match, and
-`--baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
+`--baseline`/`--exact-baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
 keys, and it needs neither the SLEIGH specs nor a JDK. `--name N` keeps the cases whose id
 contains `N`, `--jobs N|auto` sets how many run at once (default: the core count, at most
 16), `--manifest FILE` runs another manifest, `--out DIR` (new or empty) writes each run's compared text as
@@ -199,6 +199,9 @@ stays unit tests plus datatests.
 
 `kuna test` parses the harness's two streams separately (unit results on **stderr**,
 datatest results on **stdout**) and exits nonzero on any failure or baseline regression.
+A passing test the baseline does not list is reported as `newly passing`; with `--exact-baseline`
+(what `make test` and `make test-stages` use) it fails parity too, so a stage test added
+without re-recording the baseline, or a key lost in a merge, does not go unnoticed.
 `--save-baseline PATH` re-records a baseline. Routine use: `docs/baseline-stages.json`
 when adding stage tests. `docs/baseline.json` is re-pinned only for sanctioned intentional
 changes (an upstream sync per `docs/history.md`, or a deliberate default flip the commit
@@ -219,7 +222,7 @@ named unit test the harness did not run is an error.
 | Exit | Meaning |
 |---|---|
 | `0` | every selected test ran and passed, and parity held when `--baseline` was given |
-| `1` | `--baseline` reports a regression or any failure, or (without `--baseline`) a datatest file errored |
+| `1` | `--baseline` reports a regression, any failure or (with `--exact-baseline`) an unlisted passing test, or (without `--baseline`) a datatest file errored |
 | `N` | without `--baseline`, `N` tests failed (the harness's own count, at most 255) |
 | `2` | a selection error, with the report still printed; or the run could not start or record (harness missing, unreadable or malformed baseline, a `--save-baseline` write failure, usage error), with no report |
 | `128+N` | without `--baseline`, the harness was killed by signal `N` |
@@ -250,8 +253,9 @@ status), `failures` (`unit`, `data`, `data_errors`), `parity` (with `--baseline`
 `data.matched` lists the corpus files the harness ran: the whole corpus when no `--name`
 was given, so an empty corpus is `matched: []`. `unit.matched` lists the unit tests
 the harness reported running. `data` is `null` under `--unittests` and `unit` is `null`
-under `--datatests`. A saved baseline keeps its four fields only (`unit_footer`,
-`data_footer`, `passing`, `returncode`), so recording one never depends on `selection`.
+under `--datatests`. A saved baseline (`--save-baseline`) is only the sorted `passing`
+array, one key per line, so recording one never depends on `selection` and two branches
+that add different tests change different lines.
 
 A baseline must be a JSON object with one `passing` array containing only strings.
 Other metadata is optional. Malformed JSON, trailing non-whitespace content, a
@@ -2224,7 +2228,11 @@ a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
-ECX and EDX as well) ride the same whole-binary run: each is refused alongside
+ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
+Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
+Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
+can print fewer arguments than `decompile-all` does until `usercall` is named.
+Only a named value is refused or warned about: each is refused alongside
 `--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
 has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
@@ -2772,12 +2780,18 @@ leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
 
 `--omit` trims the document around `code`; `--option compactc comments` trims
 `code` itself for a reader that pays per token. It leaves out each local's
-storage comment (`int v2; // eax | r12d`) and the notes structuring leaves
+storage comment (`int v2; // r12d`) and the notes structuring leaves
 (`// branch-flip`, `// early-return x2`), keeping the engine's warnings
 (`// no-return`, `// jump-as-call`); `compactc on` also prints a float's bits as
 `KUNA_BITCAST(float, unsigned int, x)`, which a `decompile-project` header
 defines. Over 7,495 decbench O2 functions the C shrinks by 9.7% (`comments`)
 and 10.0% (`on`) in cl100k tokens (`kuna catalog --option compactc`).
+
+A storage comment names the one register or frame slot the variable lives in.
+`--option varhomes all` lists every location the value passed through instead,
+argument registers and pushed slots included:
+`void *v1; // rax | rcx | stack - 0x28` where the default prints
+`void *v1; // stack - 0x28`.
 
 **`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
 adds two keys to every record, for a front-end that highlights, links or edits
@@ -3125,10 +3139,13 @@ Behaviors specific to `decompile-all`:
     decides which globals and tables are arrays (`elemptr`): a global is
     declared an element pointer only where every function that uses it agrees,
     which no worker sees, so a pool of more than one function types no global
-    or table, and neither does a serial run that is not callee-first. Under
+    or table, and neither does a serial run that is not callee-first. The
+    register arguments a serial run recovers by default on a 32-bit MSVC image
+    (`calleereginputs usercall`) need every caller and callee too, so a pool
+    does not print them. Under
     `--jobs N` with the default, the parent prints a note and call-argument
-    types and array globals can differ from the serial run; add `--option
-    protoorder off` to both to compare them byte for byte.
+    types, those arguments and array globals can differ from the serial run; add
+    `--option protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*
@@ -3372,8 +3389,12 @@ The two directions and the per-row `kind` mirror the DecLib CLI's
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
 silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
-`strings` pass installs, and named data globals all resolve — which is what makes
-the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. A function
+`strings` pass installs, named data globals and imported data symbols all resolve — which is what makes
+the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
+data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
+are reads of that pointer, and `--to` answers for every slot one is kept in
+(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
+such a slot are not listed yet, so there the name is refused). A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
@@ -3441,6 +3462,15 @@ it. `target.aliases` lists the other members (empty for everything that is not a
 import, which is nearly everything), and every row still carries the real
 `to_address` it landed on, so an agent can see whether a call site went through
 the veneer or straight through the slot.
+
+A data import kept in several slots is the one other class: `--to stdout`
+answers for every slot holding `stdout`'s address, `target.aliases` lists the
+other slots under the import's name, and the text header says so.
+
+```
+# 4 references to shared_count @ 0x1f4c
+# same import at 0x1f58 - another slot holding its address
+```
 
 Because the name is on both addresses, `--to VirtualProtect` is a selector that
 matches two entries. It is still answered: the candidates are settled against the
@@ -5986,6 +6016,11 @@ does not verify reference identity.
 
 ## `kuna fid` — function identification by fingerprint
 
+The Visual C++ runtime a Windows program links statically needs no database:
+kuna names those functions from a built-in table, and its string and memory
+routines also by what they do (`docs/options.md`, option `crtnames`, on by
+default). For any other library:
+
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
 `.fid` database of FID fingerprints; `--option listing on --option fid on` with the
 `kuna_fid_db` environment variable naming it renames matching stripped functions
@@ -6077,7 +6112,7 @@ its fingerprint had no unique match; beside any other status, nothing was looked
 Build and lookup walk reachable instructions, bounded by the next function
 entry. They include direct branches and proven switch cases, and decline to
 fingerprint functions with unresolved indirect jumps. ARM32 Thumb symbols
-decode in Thumb mode at their even address. Rebuild version-1 Kuna `.fid`
+decode in Thumb mode at their even address. Rebuild version 1 and 2 Kuna `.fid`
 databases from the original inputs; their fingerprints are incompatible.
 
 ### `kuna fid query` — candidates for an address, without renaming
