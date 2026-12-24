@@ -4596,7 +4596,9 @@ unrolled or SIMD `memset`/`bzero` otherwise renders as dozens of
 `buf[i] = '\0';` stores. It reuses the string driver's collection
 (`constseq.rs (StringSequence)` `build_for_fill`) and applies the fill test
 `kuna_memsetsequence.rs (detect_fill_run)`: sorted by offset, the COPYs must
-tile a contiguous region with one repeated fill byte, with **at least 2 COPYs
+tile a contiguous region with one repeated fill byte (a stack offset is a
+two's-complement `u64`, so the tiling arithmetic wraps: a run of stores at
+-0x18, -0x10 and -0x8 ends at offset 0), with **at least 2 COPYs
 and a 16-byte minimum footprint** — the guard that keeps a lone string NUL
 terminator from being claimed as a memset (the Stack-string ablation in
 DIV-2). Rewrite: one `builtin_memset(dest, value, count)` CALLOTHER; teardown

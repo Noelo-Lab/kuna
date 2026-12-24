@@ -1293,9 +1293,15 @@ impl ActionPool {
             if entry.state.is_disabled() || (far_only && !entry.rule.walks_far()) {
                 continue;
             }
+            #[cfg(feature = "semcheck-hooks")]
+            if !crate::kuna_semcheck_hooks::allows(&entry.state.name, op, data) {
+                continue;
+            }
             entry.state.count_tests += 1;
             let res = entry.rule.apply_op(op, data);
             if res > 0 {
+                #[cfg(feature = "semcheck-hooks")]
+                crate::kuna_semcheck_hooks::applied(&entry.state.name);
                 far_only = false;
                 if entry.rule.removes_dead_ops()
                     && data.obank().get(op).is_none_or(|o| o.is_dead())

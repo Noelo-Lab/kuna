@@ -2527,7 +2527,7 @@ pub(crate) fn write_selected_json(
         .and_then(kuna_decomp::kuna_lang::OutLang::from_print_name)
         .map(|lang| lang.print_name()).unwrap_or("c-language");
     let (mut head, tail) =
-        document_fields(binary, funcs.len(), language, error, total, assertions, declared, omit);
+        document_fields(binary, funcs, language, error, total, assertions, declared, omit);
     if let Some(coverage) = coverage {
         let after = head.iter().position(|(key, _)| key == "count").map_or(head.len(), |at| at + 1);
         head.insert(after, ("coverage".to_string(), coverage_json(coverage)));
@@ -2639,7 +2639,7 @@ fn result_json(
 ) -> Json {
     let declared = crate::funcdecl::Declared::default();
     let (mut fields, tail) =
-        document_fields(binary, funcs.len(), language, error, total, assertions, &declared, omit);
+        document_fields(binary, funcs, language, error, total, assertions, &declared, omit);
     let functions = funcs.iter().map(|f| function_json(f, interior, &declared, omit)).collect();
     fields.push(("functions".to_string(), Json::Array(functions)));
     fields.extend(tail);
@@ -2652,11 +2652,12 @@ type Fields = Vec<(String, Json)>;
 /// The `decompile-all --json` document's fields before its `functions` array,
 /// and after it. A collection `omit` names is left out of every record and
 /// listed in the top-level `omitted`; `notes` is present only when a
-/// declaration is not wholly mapped.
+/// declaration is not wholly mapped, and `bad_instruction_functions` only when
+/// some record ran into bytes that do not decode.
 #[allow(clippy::too_many_arguments)]
 fn document_fields(
     binary: &str,
-    count: usize,
+    funcs: &[FuncResult],
     language: &str,
     error: Option<&str>,
     total: Option<usize>,
@@ -2674,9 +2675,13 @@ fn document_fields(
     if let Some(omitted) = omit.json() {
         fields.push(("omitted".to_string(), omitted));
     }
-    fields.push(("count".to_string(), Json::Number(count.to_string())));
+    fields.push(("count".to_string(), Json::Number(funcs.len().to_string())));
     if let Some(total) = total {
         fields.push(("total".to_string(), Json::Number(total.to_string())));
+    }
+    let bad = funcs.iter().filter(|f| f.hit_bad_instruction()).count();
+    if bad > 0 {
+        fields.push(("bad_instruction_functions".to_string(), Json::Number(bad.to_string())));
     }
     fields.extend([(
         // The RUN-level error channel, set exactly when the command exits

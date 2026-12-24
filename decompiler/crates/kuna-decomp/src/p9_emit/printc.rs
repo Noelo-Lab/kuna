@@ -1706,6 +1706,15 @@ pub struct PrintC {
     /// emitted, which decide the casts C's own conversions make redundant.  See
     /// [`crate::kuna_castimplied`].
     cast_implied: crate::kuna_castimplied::ImpliedCasts,
+    /// (kuna `signedchar`) Whether the function being emitted prints a signed
+    /// read of a plain `char` as a read of `signed char`: the option is on, the
+    /// output is C with casts, and the target's plain `char` is unsigned.  See
+    /// [`crate::kuna_signedchar`].
+    signed_char: bool,
+    /// (kuna `signedchar`) The truncation to `char` whose signed read is being
+    /// printed: the cast to `signed char` around it already truncates, so its own
+    /// `(char)` is left out.
+    signed_piece: Option<OpId>,
     /// (kuna `castimplied`) The op being printed as the statement `lhs = <op>;`.
     stmt_op: Option<OpId>,
     /// The narrow product whose result conversion the enclosing cast already prints.
@@ -1821,6 +1830,8 @@ impl PrintC {
             pointer_candidate: None,
             sign_plan: crate::kuna_typeround::SignPlan::default(),
             cast_implied: crate::kuna_castimplied::ImpliedCasts::default(),
+            signed_char: false,
+            signed_piece: None,
             stmt_op: None,
             narrow_product_cast: None,
             globalref: crate::kuna_globalref::Plan::default(),
@@ -2984,6 +2995,11 @@ impl PrintC {
             },
             arch.cast_narrow && promotes && arch.types().get_size_of_int() == 4,
         );
+        self.signed_char = arch.signed_char
+            && promotes
+            && self.out_lang == crate::kuna_lang::OutLang::C
+            && crate::kuna_signedchar::plain_char_unsigned(&arch.archid, arch.image_apple, arch.cspec_char_unsigned());
+        self.signed_piece = None;
         self.stmt_op = None;
         // (kuna) Publish the fd for the fd-free RPN leaf emitters (emit_atom /
         // emit_op) to resolve op/varnode arena keys to the <ast> ids while markup
@@ -6316,6 +6332,13 @@ impl PrintC {
         raw.into_iter().map(|val| (val & mask, sz, signed)).collect()
     }
 
+    /// Whether the text byte the output declares (C's `char`, Rust's `u8`) holds a
+    /// signed value: C's does not where plain `char` is unsigned (kuna
+    /// `signedchar`), so a `switch` over one needs `case 0xff:`, never `case -1:`.
+    fn text_byte_signed(&self) -> bool {
+        self.lang().caps.signed_text_byte && !self.signed_char
+    }
+
     /// The byte size, value mask and signedness every label of switch `blk`
     /// prints with.
     fn switch_label_form(&self, fd: &Funcdata, arch: &Architecture, blk: BlockId) -> (int4, uintb, bool) {
@@ -6325,7 +6348,7 @@ impl PrintC {
         };
         let jt = fd.get_jump_table(j as int4);
         let mask = if jt.kuna_lowered_var().is_none() { calc_mask(sz) } else { uintb::MAX };
-        let text_signed = self.lang().caps.signed_text_byte;
+        let text_signed = self.text_byte_signed();
         let lowered = jt.get_indirect_op().and_then(|op| lowered_switch_label_form(fd, arch, op, text_signed));
         let signed = match lowered {
             Some((signed, _)) => signed,
@@ -7554,7 +7577,7 @@ impl PrintC {
                     self.emit.open_group()
                 };
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
-                    let cast = lowered_switch_label_form(fd, arch, op, self.lang().caps.signed_text_byte)
+                    let cast = lowered_switch_label_form(fd, arch, op, self.text_byte_signed())
                         .and_then(|(_, cast)| cast)
                         .or_else(|| self.narrow_selector_cast(fd, arch, op, vn));
                     if let Some(ct) = &cast {
@@ -9493,7 +9516,8 @@ impl PrintC {
             }
             Some(TruncationForm::CastThroughByte) => self.op_bool_truncation_ir(fd, arch, op),
             Some(_) => {
-                let implied = self.implied_cast_drops(fd, arch, op, read_op);
+                let implied = self.signed_piece.take_if(|piece| *piece == op).is_some()
+                    || self.implied_cast_drops(fd, arch, op, read_op);
                 self.op_type_cast_ir_with(fd, arch, op, implied)
             }
             None => self.op_func_ir(fd, arch, op),
@@ -10431,7 +10455,52 @@ impl PrintC {
             self.op_bit_transfer_ir(fd, arch, op, transfer);
             return;
         }
+        if self.signed_char {
+            if let Some(spelling) = crate::kuna_signedchar::plan(fd, vn, op) {
+                if self.push_signed_char_read(fd, arch, vn, op, spelling) {
+                    return;
+                }
+            }
+        }
         self.push_vn_ir_body(fd, arch, vn, op);
+    }
+
+    /// (kuna `signedchar`) `op`'s signed read of the plain `char` value `vn`,
+    /// spelled as a read of `signed char`: a cast to `char` cast to `signed char`
+    /// instead, a constant with the top bit set as its negative value, anything
+    /// else wrapped in `(signed char)`, which stands for a truncation's own
+    /// `(char)` too.  False when the core types have no signed
+    /// byte apart from `char`, and nothing was pushed.
+    fn push_signed_char_read(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        spelling: crate::kuna_signedchar::Spelling,
+    ) -> bool {
+        use crate::kuna_signedchar::Spelling;
+        let Some(byte) = crate::kuna_signedchar::signed_byte(arch) else { return false };
+        match spelling {
+            Spelling::Cast(cast) => {
+                let Some(input) = fd.obank().get(cast).and_then(|o| o.get_in(0)) else { return false };
+                self.push_cast_open(&byte, cast);
+                self.push_vn_ir(fd, arch, input, cast);
+                self.push_cast_close(&byte);
+            }
+            Spelling::Negative => {
+                let Some(v) = fd.vbank().get(vn) else { return false };
+                self.push_constant_ir_fmt_sign(v.get_offset(), 1, op, display_format::NONE, true);
+            }
+            Spelling::Wrap => {
+                self.push_cast_open(&byte, op);
+                self.signed_piece = crate::kuna_signedchar::char_piece(fd, vn);
+                self.push_vn_ir_body(fd, arch, vn, op);
+                self.signed_piece = None;
+                self.push_cast_close(&byte);
+            }
+        }
+        true
     }
 
     pub(crate) fn push_vn_ir_body(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) {
@@ -12732,6 +12801,7 @@ impl PrintC {
                                 None
                             };
                             if self.push_ptr_char_constant_ir(
+                                fd,
                                 arch,
                                 off,
                                 ct.get_size(),
@@ -12820,7 +12890,7 @@ impl PrintC {
             if !v.is_synthetic_literal() && self.out_lang == crate::kuna_lang::OutLang::C {
                 if let Some(sub) = crate::kuna_cstringconst::call_literal_char(arch, fd, op, vn, off, sz) {
                     let point = fd.obank().get(op).map(|o| o.get_addr().clone()).unwrap_or_default();
-                    if self.push_ptr_char_constant_ir(arch, off, sz, &sub, &point, op, vn, None) {
+                    if self.push_ptr_char_constant_ir(fd, arch, off, sz, &sub, &point, op, vn, None) {
                         return;
                     }
                 }
@@ -13382,7 +13452,8 @@ impl PrintC {
 
     /// The registers the last function printed names as variables.
     /// (kuna `wintypes constants`) The `#define` of each SDK name the last
-    /// function printed for a constant (`#define FALSE 0`).
+    /// function printed for a constant (`#define FALSE 0`), and (kuna `kernlog`)
+    /// of each log-level macro it printed.
     pub fn unit_constants(&self) -> impl Iterator<Item = String> + '_ {
         self.unit_constants.iter().map(|(name, value)| format!("#define {name} {value}"))
     }
@@ -13731,6 +13802,7 @@ impl PrintC {
                                     .map(|o| o.get_addr().clone())
                                     .unwrap_or_default();
                                 if self.push_ptr_char_constant_ir(
+                                    fd,
                                     arch,
                                     in1const,
                                     ptr_size,
@@ -14384,6 +14456,7 @@ impl PrintC {
     /// through to the integer print otherwise).
     fn push_ptr_char_constant_ir(
         &mut self,
+        fd: &Funcdata,
         arch: &Architecture,
         val: uintb,
         ptr_size: int4,
@@ -14394,6 +14467,7 @@ impl PrintC {
         indexed: Option<Option<uintb>>,
     ) -> bool {
         if self.out_lang == crate::kuna_lang::OutLang::Go && subct.get_size() != 1 { return false; }
+        if crate::kuna_kernlog::is_address_only(arch, fd, op, vn, val) { return false; }
         let spc = match arch.manage().get_default_data_space() {
             Some(s) => std::rc::Rc::clone(s),
             None => return false,
@@ -14457,6 +14531,9 @@ impl PrintC {
         {
             s = crate::kuna_cfstr::wrap(&s, stringaddr.get_offset(), arch.cfstrings_annotate);
         }
+        if let Some((name, value)) = crate::kuna_kernlog::definition(&s) {
+            self.unit_constants.insert(name, value);
+        }
         self.push_atom(&Atom::with_op_vn(
             s,
             TagType::VarToken,
@@ -14503,11 +14580,25 @@ impl PrintC {
         if self.out_lang != crate::kuna_lang::OutLang::Go && char_type.get_size() > 1 && !char_type.is_opaque_string() {
             s.push('L');
         }
+        // (kuna kernlog) a kernel message's `\x01` + level prefix is its macro.
+        let level = if self.out_lang == crate::kuna_lang::OutLang::C {
+            crate::kuna_kernlog::level_macro(arch, addr, &buffer)
+        } else {
+            None
+        };
+        if let Some(level) = level {
+            s.push_str(level);
+            *chars_emitted += 2;
+            if buffer.get(2).map_or(true, |&b| b == 0) {
+                return true;
+            }
+            s.push(' ');
+        }
         s.push('"');
         // escapeCharacterData(s, buffer, len, 1, glb->translate->isBigEndian()):
         // the buffer is already UTF-8 (charsize 1); walk codepoints and re-escape.
         let bigend = arch.translate().is_big_endian();
-        let mut i: int4 = 0;
+        let mut i: int4 = if level.is_some() { 2 } else { 0 };
         let count = buffer.len() as int4;
         while i < count {
             let mut skip: int4 = 1;
