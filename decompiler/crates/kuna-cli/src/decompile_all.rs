@@ -981,7 +981,7 @@ pub(crate) fn decompile_targets_pooled(
     load_seconds: f64,
     synth_base: Option<shard::Replay>,
     serial_callee_first: bool,
-    arm_frames: Option<String>,
+    discovery: jobs::WorkerDiscovery,
     watch: Option<&dyn jobs::PoolWatch>,
 ) -> Result<jobs::PoolOutput, String> {
     let specs = flatten_targets(targets);
@@ -996,7 +996,7 @@ pub(crate) fn decompile_targets_pooled(
     );
     cfg.synth_base = synth_base;
     cfg.serial_callee_first = serial_callee_first;
-    cfg.arm_frames = arm_frames;
+    cfg.discovery = discovery;
     cfg.watch = watch;
     cfg.elem_objects = targets.len() <= 1;
     cfg.want_pointer_arguments = true;
@@ -1010,17 +1010,25 @@ pub(crate) fn decompile_targets_pooled(
     Ok(pooled)
 }
 
-/// (kuna `armframes`) The parent's frame-recovery record, encoded for the pool.
-pub(crate) fn worker_arm_frames(prog: &ConsoleProgram) -> Option<String> {
-    prog.arm_frames().map(|record| record.encode())
+pub(crate) fn worker_discovery(prog: &ConsoleProgram) -> jobs::WorkerDiscovery {
+    jobs::WorkerDiscovery {
+        arm_frames: prog.arm_frames().map(|record| record.encode()),
+        cold_entries: prog.cold_entries().map(<[u64]>::to_vec),
+    }
 }
 
-/// (kuna `armframes`) Replay the parent's frame recovery in a worker that skips
-/// discovery, so its Listing is the parent's without the search.
-fn replay_worker_arm_frames(prog: &mut ConsoleProgram, args: &Args) -> Result<(), String> {
+/// Install the parent's discoveries before the worker builds its Listing.
+fn replay_worker_discovery(prog: &mut ConsoleProgram, args: &Args) -> Result<(), String> {
     let Some(scratch) = args.jobs_worker.as_deref().filter(|_| !args.jobs_full_load) else {
         return Ok(());
     };
+    let path = std::path::Path::new(scratch).join(jobs::COLD_ENTRIES_FILE);
+    if path.is_file() {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("cannot read cold entries {}: {e}", path.display()))?;
+        let entries = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        prog.replay_cold_entries(entries);
+    }
     let path = std::path::Path::new(scratch).join(jobs::ARM_FRAMES_FILE);
     if !path.is_file() {
         return Ok(());
@@ -1098,7 +1106,7 @@ pub(crate) fn pool_config<'a>(
         synth_base: None,
         serial_callee_first: false,
         elem_objects: false,
-        arm_frames: None,
+        discovery: jobs::WorkerDiscovery::default(),
         watch: None,
     }
 }
@@ -1446,7 +1454,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         let mut outcomes = assertions.iter();
         args.assertions.retain(|_| outcomes.next().is_some_and(|o| o.status == "applied"));
         let synth = synth_base(&prog);
-        let arm_frames = worker_arm_frames(&prog);
+        let discovery = worker_discovery(&prog);
         drop(prog);
         let pooled = decompile_targets_pooled(
             args,
@@ -1458,7 +1466,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
             load_seconds,
             synth,
             callee_first,
-            arm_frames,
+            discovery,
             None,
         )?;
         return Ok(AllRun { funcs: pooled.results, discovered, assertions, interior, declared, code });
@@ -1471,7 +1479,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         );
     }
     let funcs = if callee_first {
-        decompile_entries_callee_first(&mut prog, args, targets, explicit)
+        decompile_entries_callee_first(&mut prog, args, targets, explicit, whole)
     } else {
         decompile_selected(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
@@ -1646,7 +1654,8 @@ pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionE
 /// `decompile` and, where the value applies, decide the selected functions and
 /// their direct callees from the call graph after that first pass
 /// ([`custom_reg_callers::decide_selection`]); the selection is decompiled
-/// again (`decompile`'s flag `false`) when anything was decided. A whole-binary
+/// again (`decompile`'s flag `false`) when anything was decided, and once more
+/// without each decision that cost one of its calls an argument. A whole-binary
 /// run outside the callee-first order, or one with no call graph, says it
 /// decides nothing.
 pub(crate) fn decide_selected(
@@ -1677,10 +1686,25 @@ pub(crate) fn decide_selected(
         }
     };
     let first = decompile(prog, targets.clone(), true);
-    if plan.is_empty() || !custom_reg_callers::decide_selection(prog, plan, &targets) {
+    if plan.is_empty() {
         return first;
     }
-    decompile(prog, targets, false)
+    let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
+    let before = custom_reg_callers::printed_calls(prog, &selected);
+    let mut keys = custom_reg_callers::decide_selection(prog, plan, &targets);
+    while !keys.is_empty() {
+        let result = decompile(prog, targets.clone(), false);
+        // A decision that costs a call an argument is taken back.
+        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys, &keys);
+        let decided = keys.len();
+        let printed = &prog.arch().kuna_custom_reg_args;
+        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
+        if keys.len() == decided {
+            return result;
+        }
+        custom_reg_callers::install(prog, &keys);
+    }
+    first
 }
 
 /// Enumerate the program's full callable-symbol inventory, one
@@ -2016,7 +2040,7 @@ fn finish_program_load(
         prog.set_assertions(args.assertions.clone());
         kuna_console::assertions::apply_image_scoped(&mut prog);
     }
-    replay_worker_arm_frames(&mut prog, args)?;
+    replay_worker_discovery(&mut prog, args)?;
     if let Some(request) = request {
         if args.apply_rust_signatures.is_some() {
             prog.request_rust_signature_names(request);
@@ -3759,7 +3783,8 @@ fn usage_decompile_all() {
          structures have the serial ones' members, and is decompiled a second\n\
          time with the serial names otherwise. A worker cannot see another\n\
          worker's callees, so the pool does not type call arguments\n\
-         callee-first, and no global or table is an array without the whole\n\
+         callee-first or recover a 32-bit MSVC image's register arguments\n\
+         (option calleereginputs), and no global or table is an array without the whole\n\
          batch (option elemptr): on this surface it matches --jobs 1 with\n\
          --option protoorder off on both. Progress goes to stderr. Every worker loads\n\
          the binary itself, so peak memory is roughly N times one worker's RSS.\n\

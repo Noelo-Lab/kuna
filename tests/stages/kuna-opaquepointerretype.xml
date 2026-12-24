@@ -42,9 +42,9 @@
 <stringmatch name="Opaque pointer retype #1" min="1" max="1">Opaque \*v1; // r4</stringmatch>
 <stringmatch name="Opaque pointer retype #2" min="1" max="1">v1 = \(Opaque \*\)&amp;v2\[1\];</stringmatch>
 <stringmatch name="Opaque pointer retype #3" min="8" max="8">consume\(v1\);</stringmatch>
-<stringmatch name="Opaque pointer retype #4" min="2" max="2">int4 v2 \[6\]; // r0 \| r3 \| stack - 0x28</stringmatch>
+<stringmatch name="Opaque pointer retype #4" min="2" max="2">int4 v2 \[6\]; // stack - 0x28$</stringmatch>
 <stringmatch name="Opaque pointer retype #5" min="1" max="1">Opaque \*v2; // r29</stringmatch>
 <stringmatch name="Opaque pointer retype #6" min="1" max="1">v2 = \(Opaque \*\)&amp;v1\[1\];</stringmatch>
 <stringmatch name="Opaque pointer retype #7" min="8" max="8">sub_210\(v2\);</stringmatch>
-<stringmatch name="Opaque pointer retype #8" min="2" max="2">int4 v1 \[11\]; // r3 \| r9 \| stack - 0x38</stringmatch>
+<stringmatch name="Opaque pointer retype #8" min="2" max="2">int4 v1 \[11\]; // stack - 0x38$</stringmatch>
 </decompilertest>

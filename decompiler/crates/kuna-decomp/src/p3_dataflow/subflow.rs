@@ -174,6 +174,64 @@ struct PatchRecord {
     slot: int4,
 }
 
+/// A downward trace can touch just one slot of a wide MULTIEQUAL before
+/// failing. Keep that slot inline until a second, distinct input arrives.
+#[derive(Debug, Clone, Default)]
+enum ReplaceInputs {
+    #[default]
+    Empty,
+    One(usize, RvId),
+    // At least two slots. RvId indexes a Vec, so each id plus one
+    // fits in a word and leaves zero for a missing input.
+    Many(Vec<Option<std::num::NonZeroUsize>>),
+}
+
+impl ReplaceInputs {
+    fn set(&mut self, slot: usize, id: RvId) {
+        use std::num::NonZeroUsize;
+        match self {
+            Self::Empty => *self = Self::One(slot, id),
+            Self::One(index, value) if *index == slot => *value = id,
+            Self::One(index, value) => {
+                let mut inputs = vec![None; slot.max(*index) + 1];
+                inputs[*index] = NonZeroUsize::new(*value + 1);
+                inputs[slot] = NonZeroUsize::new(id + 1);
+                *self = Self::Many(inputs);
+            }
+            Self::Many(inputs) => {
+                if slot >= inputs.len() {
+                    inputs.resize(slot + 1, None);
+                }
+                inputs[slot] = NonZeroUsize::new(id + 1);
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(slot, _) => slot + 1,
+            Self::Many(inputs) => inputs.len(),
+        }
+    }
+
+    fn get(&self, slot: usize) -> Option<RvId> {
+        match self {
+            Self::Empty => None,
+            Self::One(index, value) => (*index == slot).then_some(*value),
+            Self::Many(inputs) => inputs.get(slot)?.map(|id| id.get() - 1),
+        }
+    }
+
+    fn filled(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::One(slot, _) => *slot == 0,
+            Self::Many(inputs) => inputs.iter().all(Option::is_some),
+        }
+    }
+}
+
 /// Placeholder node for a PcodeOp operating on smaller logical values
 /// (C++ `SubvariableFlow::ReplaceOp`).
 ///
@@ -194,7 +252,7 @@ struct ReplaceOp {
     /// Varnode output.
     output: Option<RvId>,
     /// Varnode inputs (`None` entries are the C++ null slots while building).
-    input: Vec<Option<RvId>>,
+    input: ReplaceInputs,
 }
 
 // =============================================================================
@@ -485,7 +543,7 @@ impl SubvariableFlow {
             opc,
             numparams: numparam,
             output: Some(outrvn),
-            input: Vec::new(),
+            input: ReplaceInputs::Empty,
         });
         let rop = self.oplist.len() - 1;
         self.rv_mut(outrvn).def = Some(rop);
@@ -508,14 +566,9 @@ impl SubvariableFlow {
             opc,
             numparams: numparam,
             output: None,
-            input: Vec::new(),
+            input: ReplaceInputs::One(usize::try_from(slot).expect("negative input slot"), inrvn),
         });
-        let rop = self.oplist.len() - 1;
-        while (self.oplist[rop].input.len() as int4) <= slot {
-            self.oplist[rop].input.push(None);
-        }
-        self.oplist[rop].input[slot as usize] = Some(inrvn);
-        rop
+        self.oplist.len() - 1
     }
 
     // -------------------------------------------------------------------------
@@ -2019,10 +2072,7 @@ impl SubvariableFlow {
             self.oplist[rop].output = Some(rep);
             self.rv_mut(rep).def = Some(rop);
         } else {
-            while (self.oplist[rop].input.len() as int4) <= slot {
-                self.oplist[rop].input.push(None);
-            }
-            self.oplist[rop].input[slot as usize] = Some(rep);
+            self.oplist[rop].input.set(slot as usize, rep);
         }
 
         if inworklist {
@@ -2101,10 +2151,7 @@ impl SubvariableFlow {
             def: None,
         });
         if let Some(rop) = rop {
-            while (self.oplist[rop].input.len() as uint4) <= slot {
-                self.oplist[rop].input.push(None);
-            }
-            self.oplist[rop].input[slot as usize] = Some(res);
+            self.oplist[rop].input.set(slot as usize, res);
         }
         res
     }
@@ -2119,10 +2166,7 @@ impl SubvariableFlow {
             val,
             def: None,
         });
-        while (self.oplist[rop].input.len() as uint4) <= slot {
-            self.oplist[rop].input.push(None);
-        }
-        self.oplist[rop].input[slot as usize] = Some(res);
+        self.oplist[rop].input.set(slot as usize, res);
         res
     }
 
@@ -2540,7 +2584,7 @@ impl SubvariableFlow {
             rop.output.is_some()
                 && rop.op.is_some()
                 && rop.input.len() as int4 == rop.numparams
-                && rop.input.iter().all(|i| i.is_some())
+                && rop.input.filled()
         })
     }
 
@@ -2623,7 +2667,7 @@ impl SubvariableFlow {
             let newop = self.oplist[idx].replacement.expect("do_replacement: op not materialized");
             let inlen = self.oplist[idx].input.len();
             for i in 0..inlen {
-                let rin = self.oplist[idx].input[i].expect("do_replacement: input slot is null");
+                let rin = self.oplist[idx].input.get(i).expect("do_replacement: input slot is null");
                 let invn = self.get_replace_varnode(data, rin)?;
                 data.op_set_input(newop, invn, i as int4)?;
             }
@@ -6883,6 +6927,27 @@ mod tests {
         let vn = fd.vbank_mut().set_def(vn, info, &mut no_replace()).unwrap();
         fd.obank_mut().get_mut(defop).unwrap().set_output(Some(vn));
         vn
+    }
+
+    #[test]
+    fn replacement_slots_match_dense_inputs_at_each_step() {
+        for first in [0, 1, 15, 4095] {
+            let mut inputs = ReplaceInputs::default();
+            let mut expected = Vec::new();
+            assert_eq!(inputs.len(), 0);
+            assert!(inputs.filled());
+            for (id, slot) in [first, first, 0, 1, 7].into_iter().chain(0..16).enumerate() {
+                inputs.set(slot, id);
+                if id < 2 {
+                    assert!(matches!(inputs, ReplaceInputs::One(_, _)));
+                }
+                expected.resize(expected.len().max(slot + 1), None);
+                expected[slot] = Some(id);
+                assert_eq!(inputs.len(), expected.len());
+                assert_eq!(inputs.filled(), expected.iter().all(Option::is_some));
+                assert!((0..inputs.len()).map(|i| inputs.get(i)).eq(expected.iter().copied()));
+            }
+        }
     }
 
     // ---- constructor / flowsize (subflow.cc:1372-1404) ---------------------

@@ -91,6 +91,20 @@ impl LoopMasks {
         self.settled = heads & !retry;
     }
 
+    /// A large loop already has its live members marked for this round.
+    /// For small loops keep using the address index to avoid a sparse scan.
+    pub(super) fn body(
+        &self,
+        head: BlockId,
+        addresses: usize,
+    ) -> Option<impl Iterator<Item = BlockId> + '_> {
+        let bit = self.live.get(head)?.head;
+        if bit == 0 || self.live.capacity() > addresses.saturating_mul(8) {
+            return None;
+        }
+        Some(self.live.iter().filter_map(move |(id, m)| (m.body & bit != 0).then_some(id)))
+    }
+
     pub(super) fn settled(&self, head: BlockId) -> bool {
         self.live.get(head).is_some_and(|m| self.settled & m.head != 0)
     }
@@ -127,6 +141,11 @@ mod tests {
             masks.refresh(graph, nodes.iter().enumerate().map(|(i, &id)| (id, Some(i as uintb))));
             for i in 0..64 {
                 let inside = |b| nodes[i..70].contains(&b);
+                if let Some(body) = masks.body(nodes[i], 70 - i) {
+                    let mut ids: Vec<_> = body.collect();
+                    ids.sort_unstable();
+                    assert_eq!(ids, nodes[i..70]);
+                }
                 let mut exits = 0;
                 let mut entries = 0;
                 let mut mid = 0;
@@ -154,6 +173,7 @@ mod tests {
                 assert_eq!(masks.settled(nodes[i]), exits <= 1 && entries <= 1 && mid == 0 && latches <= 1);
             }
             assert!(!masks.settled(nodes[64]));
+            assert!(masks.body(nodes[64], 70).is_none());
         };
         check(&mut masks, &graph);
         for (src, dst, back) in [(8, 21, false), (33, 70, false), (62, 11, true), (71, 9, false)] {
@@ -169,5 +189,13 @@ mod tests {
         masks.refresh(&graph, nodes.iter().enumerate().map(|(i, &id)| (id, Some((i % 70) as uintb))));
         assert!(!masks.settled(nodes[0]));
         assert!(!masks.settled(nodes[70]));
+        for head in [nodes[0], nodes[70]] {
+            let mut ids: Vec<_> = masks.body(head, 70).unwrap().collect();
+            ids.sort_unstable();
+            assert_eq!(ids, nodes);
+        }
+        masks.refresh(&graph, [(nodes[0], Some(0)), (nodes[70], None)].into_iter());
+        let ids: Vec<_> = masks.body(nodes[0], 70).unwrap().collect();
+        assert_eq!(ids, [nodes[0]]);
     }
 }

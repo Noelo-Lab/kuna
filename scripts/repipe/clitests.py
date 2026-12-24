@@ -17,6 +17,7 @@ import os
 import sys
 
 from . import config, probe, verify
+from .. import jvm_scope
 
 
 def cases(directory=None):
@@ -24,6 +25,16 @@ def cases(directory=None):
     if not os.path.isdir(str(d)):
         return []
     return [os.path.join(str(d), f) for f in sorted(os.listdir(str(d))) if f.endswith(".json")]
+
+
+def is_jvm_case(path):
+    """A case whose target is in the Java section runs only with the JVM tests."""
+    try:
+        with open(path) as fh:
+            rel = (json.load(fh).get("target") or {}).get("in_repo_path")
+    except (OSError, ValueError):
+        return False
+    return bool(rel) and jvm_scope.in_java_section(rel)
 
 
 def run_one(path, reps=None):
@@ -62,11 +73,18 @@ def main(argv=None):
     ap.add_argument("--reps", type=int, default=None)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--name", action="append", default=[])
+    ap.add_argument("--skip-jvm", action="store_true",
+                    help="leave out the cases whose target is in the Java section")
     args = ap.parse_args(argv)
 
     paths = cases(args.dir)
     if args.name:
         paths = [p for p in paths if os.path.basename(p)[:-5] in args.name]
+    if args.skip_jvm:
+        kept = [p for p in paths if not is_jvm_case(p)]
+        if len(kept) < len(paths) and not args.json:
+            print("tests/cli: skipped %d JVM cases" % (len(paths) - len(kept)))
+        paths = kept
     if not paths:
         # An empty corpus is a legitimate state (nothing promoted yet) and must not fail.
         print("tests/cli: no cases")

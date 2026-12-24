@@ -198,6 +198,7 @@ impl Action for ActionCrossJumpReverter {
         // counting switch-case and multigoto carriers, not just BlockGoto/BlockIf
         // (`kuna_gotolabel`), so a target a switch arm still jumps to keeps its label.
         crate::p8_structure::kuna_gotolabel::release_converted_labels(data, &converted_targets);
+        crate::p8_structure::kuna_gotolabel::drop_unreached_targets(data, &converted_targets);
 
         self.base_mut().count += count;
         0

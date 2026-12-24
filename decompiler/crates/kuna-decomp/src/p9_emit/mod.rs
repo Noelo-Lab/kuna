@@ -38,6 +38,7 @@ pub mod kuna_unsignedread; // (kuna) an unsigned read of an expression C evaluat
 pub mod kuna_narrowselector; // (kuna) a switch on a narrow expression casts it to its own width
 pub mod stringmanage;
 pub mod kuna_naming;
+pub mod kuna_varhomes; // (kuna) the one storage location a declaration's comment names
 pub mod kuna_varsources;
 mod kuna_calltransport;
 mod kuna_lanetrace;
@@ -68,6 +69,7 @@ pub mod kuna_chainassoc; // (kuna) a same-operator right operand of && / || prin
 pub mod kuna_braceelide;
 pub mod kuna_labelstmt; // (kuna) every printed C label labels a statement
 pub mod kuna_warnstyle;
+pub mod kuna_compactc; // (kuna) C text without storage comments and structuring notes
 pub mod kuna_infloopstyle;
 pub mod kuna_arraycoverwidth;
 pub mod kuna_bytearrayc;
@@ -98,6 +100,7 @@ pub mod kuna_namedglobals;
 pub mod kuna_globalref; // (kuna) a constant address used as a pointer prints as its global
 pub mod kuna_unitcalls; // (kuna) the helpers and user-defined operations a function's C calls
 pub mod kuna_unitregisters; // (kuna) the registers a function's C names as variables
+pub mod kuna_winconstants; // (kuna) the SDK's names for constants in a Windows API call's slots
 pub mod kuna_namespaces; // (kuna) which namespaces print in front of a name
 pub mod kuna_funcptrnames;
 pub(crate) mod kuna_rustfuncptr;

@@ -1,0 +1,49 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna p3_dataflow/kuna_unoptimized.rs, option framelesshome (default on).
+    Code built without optimization and with -fomit-frame-pointer, as ARM
+    firmware is, has no frame pointer, and gcc reloads a parameter into the
+    register it arrived in, which is no spill; so the detector called it
+    optimized. With the option, a value homed in the frame (a slot loaded
+    back while the register it was stored from still holds it) calls it
+    unoptimized. Hand-written Thumb-2, assembled with clang for thumbv7m:
+
+      wake   gcc -O0 -fomit-frame-pointer for
+               void wake(void *dev)
+               { int n[2]; if (probe(dev, n) != 0) return;
+                 while (n[0]++ <= 0) kick(dev); }
+             push {lr}; sub sp,#20; str r0,[sp,#4]; add r3,sp,#12;
+             mov r1,r3; ldr r0,[sp,#4]; bl probe; mov r3,r0; cmp r3,#0;
+             bne 3f; ... 3: nop; 4: add sp,#20; pop {pc}
+             The early return is a nop and a jump into the epilogue.
+             Unoptimized, returndup auto records it and it prints as the
+             source's guard; with the option off it printed wrapped.
+-->
+<bytechunk space="ram" offset="0x10000">
+02680a600020704700bf00bf00bf00bf016801310160704700bf00bf00bf00bf
+00b585b0019003ab19460198fff7e8ff0346002b09d102e00198fff7e9ff039b
+5a1c0392002bf7dd00e000bf05b000bd
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="probe"/>
+<symbol space="ram" offset="0x10010" name="kick"/>
+<symbol space="ram" offset="0x10020" name="wake"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x1004f]</com>
+  <com>lo fu wake</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option framelesshome off</com>
+  <com>lo fu wake</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="kuna-framelesshome #1: by default wake keeps its early return" min="1" max="1">^  if \(probe\(a0,v\d+\)\)
+^    return;
+^  while \(v\d+\[0\] &lt;= 0\) \{</stringmatch>
+<stringmatch name="kuna-framelesshome #2: with framelesshome off wake nests its loop under the negated test" min="1" max="1">^  if \(!probe\(a0,v\d+\)\) \{
+^    while \(v\d+\[0\] &lt;= 0\) \{</stringmatch>
+<stringmatch name="kuna-framelesshome #3: the loop and its call print in both runs" min="2" max="2">kick\(a0\);</stringmatch>
+</decompilertest>

@@ -213,7 +213,7 @@ fn pe_data_iat_slot_is_not_a_body_target() {
     assert_eq!(by_name.addr.get_offset(), GETLASTERROR_THUNK_VMA);
     let out = decompile_func(prog, "load function GetLastError");
     assert!(
-        out.contains("uint4 GetLastError(void)") && out.contains("return GetLastError()"),
+        out.contains("DWORD GetLastError(void)") && out.contains("return GetLastError()"),
         "the thunk must keep the imported prototype and identity:\n{out}"
     );
 }

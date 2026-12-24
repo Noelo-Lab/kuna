@@ -2224,7 +2224,11 @@ a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
-ECX and EDX as well) ride the same whole-binary run: each is refused alongside
+ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
+Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
+Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
+can print fewer arguments than `decompile-all` does until `usercall` is named.
+Only a named value is refused or warned about: each is refused alongside
 `--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
 has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
@@ -2770,6 +2774,21 @@ default size, and a whole-binary run of `cmp` or `ln` takes 3-6% less time. For 
 two-instruction function exported under 600 names of 177 bytes each, those three
 leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
 
+`--omit` trims the document around `code`; `--option compactc comments` trims
+`code` itself for a reader that pays per token. It leaves out each local's
+storage comment (`int v2; // r12d`) and the notes structuring leaves
+(`// branch-flip`, `// early-return x2`), keeping the engine's warnings
+(`// no-return`, `// jump-as-call`); `compactc on` also prints a float's bits as
+`KUNA_BITCAST(float, unsigned int, x)`, which a `decompile-project` header
+defines. Over 7,495 decbench O2 functions the C shrinks by 9.7% (`comments`)
+and 10.0% (`on`) in cl100k tokens (`kuna catalog --option compactc`).
+
+A storage comment names the one register or frame slot the variable lives in.
+`--option varhomes all` lists every location the value passed through instead,
+argument registers and pushed slots included:
+`void *v1; // rax | rcx | stack - 0x28` where the default prints
+`void *v1; // stack - 0x28`.
+
 **`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
 adds two keys to every record, for a front-end that highlights, links or edits
 the C without parsing it. `tokens` is the record's `code` as a list of
@@ -3116,10 +3135,13 @@ Behaviors specific to `decompile-all`:
     decides which globals and tables are arrays (`elemptr`): a global is
     declared an element pointer only where every function that uses it agrees,
     which no worker sees, so a pool of more than one function types no global
-    or table, and neither does a serial run that is not callee-first. Under
+    or table, and neither does a serial run that is not callee-first. The
+    register arguments a serial run recovers by default on a 32-bit MSVC image
+    (`calleereginputs usercall`) need every caller and callee too, so a pool
+    does not print them. Under
     `--jobs N` with the default, the parent prints a note and call-argument
-    types and array globals can differ from the serial run; add `--option
-    protoorder off` to both to compare them byte for byte.
+    types, those arguments and array globals can differ from the serial run; add
+    `--option protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*
@@ -3759,6 +3781,22 @@ function's code names, such as another table's address, lies inside them. The
 same holds for any check such a dispatch finds once the function's walk is done,
 and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
 at all, nothing is read.
+A check may also compare the index's value in another register: clang checks
+`lea -0x49(%r9),%eax` with `cmp $7,%al`, reuses eax, tests other values, and
+recomputes the index with `add $-0x49,%r9d`. Where the check nearest the jump
+compares another value, or none is read, the walk follows the values of the
+straight run above the jump through copies, extensions and constants added, and
+the checks up that run of the same value, together, bound the table: a byte
+check only when the index came from a byte or halfword it provably keeps in
+range (`cmp $7,%al` on a `movzbl` less 0x49 is eight cases, and so is `cmp
+$0x49,%al; jb` above `cmp $0x50,%al; ja`). Where the checks leave the index 2
+to 8, the table has nine entries, the first two unused. The walk reads such a
+count once the function's walk is done, so that a branch into the run below a
+check is known. The count stands only for a table of code in the dispatching
+function with nothing else inside it. Checks of that value that provably do not
+bound the index read no table, rather than one as long as the nearer check of
+another value admits; where that check admits more than a table holds, the
+table is read as far as its entries are code, as before.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the
@@ -5961,6 +5999,11 @@ does not verify reference identity.
 
 ## `kuna fid` — function identification by fingerprint
 
+The Visual C++ runtime a Windows program links statically needs no database:
+kuna names those functions from a built-in table, and its string and memory
+routines also by what they do (`docs/options.md`, option `crtnames`, on by
+default). For any other library:
+
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
 `.fid` database of FID fingerprints; `--option listing on --option fid on` with the
 `kuna_fid_db` environment variable naming it renames matching stripped functions
@@ -6052,7 +6095,7 @@ its fingerprint had no unique match; beside any other status, nothing was looked
 Build and lookup walk reachable instructions, bounded by the next function
 entry. They include direct branches and proven switch cases, and decline to
 fingerprint functions with unresolved indirect jumps. ARM32 Thumb symbols
-decode in Thumb mode at their even address. Rebuild version-1 Kuna `.fid`
+decode in Thumb mode at their even address. Rebuild version 1 and 2 Kuna `.fid`
 databases from the original inputs; their fingerprints are incompatible.
 
 ### `kuna fid query` — candidates for an address, without renaming

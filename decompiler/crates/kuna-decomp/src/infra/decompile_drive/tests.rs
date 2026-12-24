@@ -323,9 +323,12 @@ fn a_budget_probe_stays_spent_for_its_drive_and_names_no_site() {
         assert!((0..1000).all(|_| !super::budget_probe()));
     }
     let _drive = super::DeadlineScope::enter(Some(std::time::Instant::now()));
+    let before = super::FN_PROBES.with(std::cell::Cell::get);
     let stride = (0..1000).take_while(|_| !super::budget_probe()).count() + 1;
-    assert!(stride <= 256, "first probe to ask the clock: {stride}");
+    assert_eq!(stride as u32, super::PROBE_STRIDE - before % super::PROBE_STRIDE);
+    let spent = before.wrapping_add(stride as u32);
     assert!((0..10).all(|_| super::budget_probe()), "every probe after it answers spent");
+    assert_eq!(super::FN_PROBES.with(std::cell::Cell::get), spent);
     assert_eq!(budget_site(), None);
     {
         let _inner = super::DeadlineScope::enter(None);
