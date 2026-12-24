@@ -549,11 +549,11 @@ its registered models for evaluating a function's own unlocked prototype:
 (eval_current_model_name)`). The nominated model is looked up at
 `<default_proto>` time and handed to each function through the arch handle, where
 `ActionPrototypeTypes` installs it on any prototype that is not model-locked —
-the C++ `evalfp_current` slot. Six vendored specs nominate one, always a merged
-model: `x86win` (`__fastcall/__thiscall/__stdcall`), `x86borland`, `x86gcc`
-(`__cdecl/__regparm`), `CR16`, `HCS12` and `HCS12X`; every other language leaves
-the slot empty and evaluates with `<default_proto>` as before. Nominating a model
-outranks `option defaultprototype` for an unlocked prototype (that option sets
+the C++ `evalfp_current` slot. Seven vendored specs nominate one, always a merged
+model: `x86win` (`__fastcall/__thiscall/__stdcall`), `x86borland`, `x86delphi`
+(`__stdcall/__register`), `x86gcc` (`__cdecl/__regparm`), `CR16`, `HCS12` and
+`HCS12X`; every other language leaves the slot empty and evaluates with
+`<default_proto>` as before. Nominating a model outranks `option defaultprototype` for an unlocked prototype (that option sets
 the *default* model, which the nomination replaces); an explicit
 `option protoeval` outranks the nomination in turn, since both write the same
 slot.
@@ -1947,8 +1947,9 @@ that machinery.
   as `___chkstk_ms` and `_alloca` do) takes only what `custom` gives it
   (`custom_reg_callers.rs (frame_helper)`); and a Borland or Delphi image (a
   `CODE` or `.itext` section, the `DVCLAL` string or the vendor's name, and no
-  MSVC Rich header), whose `register` convention passes EAX, EDX and ECX to every
-  function, takes `custom` alone (`custom_reg_callers.rs (borland_image)`). A
+  MSVC Rich header) that is read under `x86win.cspec`, whose `register`
+  convention passes EAX, EDX and ECX to every function, takes `custom` alone
+  (`custom_reg_callers.rs (borland_image)`). A
   callee every site of which writes every register it reads takes them all;
   otherwise it falls back to the callee-saved registers `custom` would give it
   (none when its finished body uses ECX or EDX, or hands either on in front of
@@ -1997,9 +1998,12 @@ that machinery.
   limits remain. A caller whose earlier call the model says clobbers ECX, but
   which the compiler knew keeps it (`_chkstk`, a leaf in MSVC whole-program
   code), passes the clobbered value, printed as an uninitialized `// ecx`
-  variable. A Delphi image, also read under `x86win.cspec`, passes EAX, EDX and
-  ECX; a callee that reads EAX on its opening line keeps the default, and one
-  that does not shows only the ECX (and EDX) it reads, in `__fastcall` order.
+  variable. A Delphi program the loader does not recognize passes EAX, EDX and
+  ECX but is read under `x86win.cspec`; a callee that reads EAX on its opening
+  line keeps the default, and one that does not shows only the ECX (and EDX) it
+  reads, in `__fastcall` order. In one the loader recognizes the option does
+  nothing (`kuna_calleereginputs.rs (custom_target)`): the default of
+  `x86delphi.cspec` already passes the three registers.
 
   An indirect call takes `__thiscall` too when it is MSVC's
   virtual dispatch (`kuna_calleereginputs.rs (virtual_call)`, chosen in
@@ -2030,8 +2034,8 @@ that machinery.
   `kuna_calleepurge.rs (own_cleanup)` scan, read at flow time:
   `add esp,4`, a C table of `__cdecl` function pointers reached through ECX)
   keeps the default too, and so does one that also holds the object in EAX
-  (Delphi's `register` convention, also read under `x86win.cspec`, passes
-  it there). Past a later call, that scan counts only a run of pops that
+  (Delphi's `register` convention passes it there). Past a later call, that scan
+  counts only a run of pops that
   starts below where the virtual call returns, one that removes the later
   call's pushes and the virtual call's together (`push 6; call f; add esp,8`,
   MSVC deferring both cleanups). The `calleeargs` scan credits more, which is

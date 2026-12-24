@@ -38,7 +38,7 @@ use kuna_base::types::uint4;
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeFactory};
 use kuna_decomp::fspec::PrototypePieces;
 
-use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
+use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ModelFact, Phase};
 
 mod kuna_crtcdecl;
 mod kuna_crtsigs;
@@ -734,8 +734,29 @@ impl AnalysisPass for LibProtoPass {
                 .filter(|name| present.contains(*name) || imports.iter().any(|(n, _)| n == name))
                 .map(String::from),
         );
+        if ctx.arch.archid.ends_with(":borlanddelphi") {
+            out.models = delphi_import_models(&imports, &out.c_runtime_imports);
+        }
         out
     }
+}
+
+/// The convention of each import of a Delphi program, whose compiler spec's default passes
+/// arguments in registers: a DLL's function takes them on the stack, `__cdecl` in the C
+/// runtime and `__stdcall` elsewhere. A function of a Delphi package keeps the default;
+/// Delphi's linker starts such a name with `@`.
+fn delphi_import_models(imports: &[(String, u64)], c_runtime: &[String]) -> Vec<ModelFact> {
+    let c_runtime: HashSet<&str> = c_runtime.iter().map(String::as_str).collect();
+    imports
+        .iter()
+        .filter(|(name, _)| !name.starts_with('@'))
+        .map(|(name, addr)| ModelFact {
+            func_addr: *addr,
+            model: if c_runtime.contains(name.as_str()) { "__cdecl" } else { "__stdcall" },
+            leaf_stack_inputs: None,
+            maybe_self: false,
+        })
+        .collect()
 }
 
 /// Whether a table name is an Itanium `operator new`/`new[]`/`delete`/`delete[]`.
@@ -747,6 +768,14 @@ fn is_cxx_allocation_operator(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delphi_imports_take_their_arguments_on_the_stack() {
+        let imports = [("Sleep", 1), ("@System@Halt$qqrv", 2), ("memset", 3)].map(|(n, a)| (n.to_string(), a));
+        let models = delphi_import_models(&imports, &["memset".to_string()]);
+        let models: Vec<_> = models.iter().map(|fact| (fact.func_addr, fact.model)).collect();
+        assert_eq!(models, [(1, "__stdcall"), (3, "__cdecl")]);
+    }
 
     #[test]
     fn a_got_slot_is_an_import_address_beside_its_plt_got_stub() {

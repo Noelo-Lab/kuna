@@ -2193,6 +2193,10 @@ impl LoadImage for ObjectLoadImage {
     }
 }
 
+/// The compiler id of `x86delphi.cspec`: Delphi's own functions pass their first
+/// arguments in EAX, EDX and ECX.
+const DELPHI: &str = "borlanddelphi";
+
 /// Resolve the SLEIGH **language id** for an object (the `getArchType` payload).
 /// This is the kuna substitution for the Ghidra Java-side BFD-name -> language
 /// map: it reads the machine + endianness + class directly and returns the id
@@ -2253,7 +2257,11 @@ fn language_id_for(
     // The format's default-ABI compiler model for this arch.  For ELF this is
     // `gcc` (x86/RISCV) / `default` (everything else), reproducing the old
     // hard-coded id strings exactly.
-    let model = fmt.compiler_model(arch);
+    let model = if arch == Architecture::I386 && crate::loader::kuna_delphiprogram::is_delphi_program(file) {
+        Some(DELPHI)
+    } else {
+        fmt.compiler_model(arch)
+    };
     // (kuna `goabi`) A Go image takes the vendored golang compiler spec on the
     // three architectures that ship one: Go's register ABI is not the platform
     // C ABI (RAX/RBX/… carry arguments and multiple returns on x86-64), so
@@ -2631,7 +2639,7 @@ pub fn format_language_ids(
 /// kuna ships a `.sla` for): x86 (LE only), ARM/AArch64 (LE only on Windows).
 pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
     use crate::loader::format::pe::PeFormat;
-    format_language_ids(
+    let mut ids = format_language_ids(
         &PeFormat,
         &[
             (Architecture::X86_64, &["LE"]),
@@ -2639,7 +2647,11 @@ pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
             (Architecture::Aarch64, &["LE"]),
             (Architecture::Arm, &["LE"]),
         ],
-    )
+    );
+    // (kuna) The id of a Delphi program, with the same fallback.
+    let delphi = compose_language_id(Architecture::I386, "LE", Some(DELPHI));
+    ids.extend(delphi.map(|id| (id, compose_language_id(Architecture::I386, "LE", None))));
+    ids
 }
 
 /// The arch/endian set a **Mach-O** image realistically carries: x86-64 (LE) and

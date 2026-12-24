@@ -2037,6 +2037,13 @@ after its loop.
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
 
+`kuna-delphiregister.xml` checks that a 32-bit Delphi program is read under
+`x86delphi.cspec`, on i386 PE assembly in the fast mode. A `register` function shows
+its parameters in EAX, EDX and ECX and those on the stack, an Int64 result in EDX:EAX
+and a Double in ST0; its callers pass them. A `stdcall` function and an import take
+the stack alone. Before, the registers read as unset variables and
+the calls passed none.
+
 `kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
 and x64, whose runtime helpers have no symbols. With the option off the i386
 function calls the stack probe and the cookie check by address and its call to
