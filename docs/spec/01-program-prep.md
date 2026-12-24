@@ -4827,7 +4827,25 @@ moves.
   still wins. The base table carries `ptrace` for this reason: glibc *declares* it
   `long ptrace(enum __ptrace_request, …)` and fetches the rest with `va_arg`, so the
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
-  come from a table.
+  come from a table. An entry whose prototype a `prototype` directive or debug
+  information states keeps it; a table's signature gives way to the new name's.
+- **(kuna) What states a prototype** (`PrototypeSource`,
+  `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (state_prototype_source)`):
+  the analysis commit and a `prototype` directive name the source of the prototype
+  they park at an entry, and `Database::stated_prototype` reads the two back.
+  - `DebugInfo`: an address-keyed DWARF prototype, unless functions folded onto the
+    entry disagree on its input count, variadic slot or printed return type; a Go one
+    only with an input per declared formal.
+  - `LibraryTable`: a built-in signature parked by address. Three are left out:
+    `ptrace`'s, which glibc declares variadic and the table does not; one at a PLT
+    stub bound to a function the image defines (`Architecture::plt_local`); and one
+    of an ELF import that requires no symbol version where another import does
+    (`ConsoleProgram::is_unversioned_import`), since nothing ties it to a library.
+  - `Declared`: a `prototype` directive that resolves to an entry.
+
+  Every park clears the source, so a prototype that was recovered, copied to a thunk
+  or bound by name alone has none
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as

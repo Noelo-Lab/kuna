@@ -1026,6 +1026,37 @@ where
     glibc
 }
 
+/// The names of the ELF image's undefined dynamic symbols that require no version
+/// although another one does, so the file ties them to no library. Empty where no
+/// import has a version, and where the image has no section table to read them by.
+pub(crate) fn unversioned_import_names(file: &object::File) -> HashSet<String> {
+    match file {
+        object::File::Elf32(elf) => requiring_no_version(elf),
+        object::File::Elf64(elf) => requiring_no_version(elf),
+        _ => HashSet::new(),
+    }
+}
+
+/// [`unversioned_import_names`] for one ELF class.
+fn requiring_no_version<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> HashSet<String>
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    let endian = elf.endian();
+    let Ok(Some(versions)) = elf.elf_section_table().versions(endian, elf.data()) else {
+        return HashSet::new();
+    };
+    let (versioned, bare): (Vec<_>, Vec<_>) = elf
+        .dynamic_symbols()
+        .filter(|sym| sym.is_undefined())
+        .partition(|sym| matches!(versions.version(versions.version_index(endian, sym.index())), Ok(Some(_))));
+    if versioned.is_empty() {
+        return HashSet::new();
+    }
+    bare.iter().filter_map(|sym| String::from_utf8(strip_version(sym.name_bytes().ok()?)).ok()).collect()
+}
+
 /// The MIPS GOT external slots' `[start, stop]` (inclusive) byte ranges, to be
 /// marked **constant** so the engine folds the `lw $t9, off($gp)` indirect-call
 /// load to the stub address (the analog of `setConstant` on the GOT pointer
@@ -1205,6 +1236,17 @@ mod tests {
     //! address.  The x86 paths are covered end-to-end by the real-binary fixtures
     //! in `loadimage_object`'s tests.
     use super::*;
+
+    #[test]
+    fn an_import_is_unversioned_only_beside_versioned_ones() {
+        let unversioned = |image: &str| {
+            let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let bytes = std::fs::read(fixtures.join(image)).expect("fixture");
+            unversioned_import_names(&object::File::parse(bytes.as_slice()).expect("ELF"))
+        };
+        assert_eq!(unversioned("fauxware"), HashSet::from(["__gmon_start__".to_string()]));
+        assert!(unversioned("plt_import_x86_64").is_empty(), "no import has a version");
+    }
 
     #[test]
     fn only_public_glibc_versioned_mips_imports_are_bound_to_glibc() {

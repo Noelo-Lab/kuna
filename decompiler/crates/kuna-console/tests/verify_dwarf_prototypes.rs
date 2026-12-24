@@ -20,11 +20,14 @@
 //! Fixtures: `dwarf_globals_x86_64` (a small purpose-built `-g` binary) and
 //! `regglobal_fmt_x86_64` (GNU coreutils `fmt`, the IDA-parity reference).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use kuna_console::engine::bootstrap_from_object;
+use kuna_base::address::Address;
+use kuna_console::assertions::{self, Body, Directive};
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
 use kuna_console::ifacedecomp::{execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE};
 use kuna_console::ifaceterm::ConsoleCommands;
+use kuna_decomp::database::PrototypeSource;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -34,18 +37,18 @@ fn fixture(name: &str) -> PathBuf {
     repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name)
 }
 
-/// Bootstrap `bin`, commit the (default-on) DWARF facts, decompile `func`, and return the
-/// captured C.
-fn decompile(bin: &str, func: &str) -> String {
-    let root = repo_root();
-    let specs = root.join("specs");
-    let spec_roots = vec![specs.to_str().unwrap().to_string()];
-
-    let path = fixture(bin).to_str().expect("UTF-8 fixture path").to_string();
-    let mut prog = bootstrap_from_object(&path, "", &spec_roots)
+/// Bootstrap the image at `path` and commit the (default-on) DWARF facts.
+fn load(path: &Path) -> ConsoleProgram {
+    let spec_roots = vec![repo_root().join("specs").to_str().unwrap().to_string()];
+    let mut prog = bootstrap_from_object(path.to_str().expect("UTF-8 fixture path"), "", &spec_roots)
         .expect("bootstrap fixture with built processor specs");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
+    prog
+}
 
+/// Load `bin`, decompile `func`, and return the captured C.
+fn decompile(bin: &str, func: &str) -> String {
+    let prog = load(&fixture(bin));
     let cmds: Vec<String> =
         [format!("load function {func}"), "decompile".into(), "print C".into()].to_vec();
     let count = cmds.len();
@@ -147,4 +150,90 @@ fn minimal_rust_names_cannot_borrow_a_libc_signature() {
     for expression in ["+ 1", "+ 2", "+ 3", "+ 4"] {
         assert!(code.contains(expression), "all four computed arguments must survive: {code}");
     }
+}
+
+/// [`load`] the fixture `bin` after `edit` has changed its bytes.
+fn load_edited(bin: &str, edit: impl FnOnce(&mut Vec<u8>)) -> ConsoleProgram {
+    let mut bytes = std::fs::read(fixture(bin)).expect("read the fixture");
+    edit(&mut bytes);
+    let path = std::env::temp_dir().join(format!("kuna_prototype_sources_{}_{bin}", std::process::id()));
+    std::fs::write(&path, bytes).expect("write the edited image");
+    let prog = load(&path);
+    let _ = std::fs::remove_file(&path);
+    prog
+}
+
+/// The parameter count and source of the prototype stated for `name`'s entry.
+fn stated(prog: &ConsoleProgram, name: &str) -> Option<(usize, PrototypeSource)> {
+    let entry = prog.lookup_symbol(name).unwrap_or_else(|| panic!("no {name}"));
+    prog.arch().symboltab.stated_prototype(&entry).map(|(pieces, source)| (pieces.intypes.len(), source))
+}
+
+/// The engine names what states a prototype: a C function's DWARF, the caller's
+/// directive over it, and the library table for an import's stub. A `main` no
+/// debug information describes has the C runtime's, which nothing states.
+#[test]
+fn a_prototype_names_what_states_it() {
+    let mut prog = load(&fixture("dwarf_enums_x86_64"));
+    assert_eq!(stated(&prog, "apply"), Some((3, PrototypeSource::DebugInfo)));
+    declare_apply(&mut prog);
+    assert_eq!(stated(&prog, "apply"), Some((1, PrototypeSource::Declared)));
+
+    let prog = load(&fixture("fauxware"));
+    assert_eq!(stated(&prog, "puts"), Some((1, PrototypeSource::LibraryTable)));
+    assert_eq!(stated(&prog, "main"), None);
+}
+
+/// State a one-parameter prototype for `apply` of `dwarf_enums_x86_64`.
+fn declare_apply(prog: &mut ConsoleProgram) {
+    let raw = "prototype 0x1180 int apply(int only)".to_string();
+    let body = Body::Prototype { func: "0x1180".into(), decl: "int apply(int only)".into() };
+    prog.set_assertions(vec![Directive { raw, body }]);
+    assertions::apply_program_scoped(prog);
+}
+
+/// Naming a function `read` parks the table's three parameters only over another
+/// table signature: debug information and a declaration stay, with their source.
+#[test]
+fn a_library_name_replaces_only_a_library_tables_prototype() {
+    for (declared, expected) in [(false, (3, PrototypeSource::DebugInfo)), (true, (1, PrototypeSource::Declared))] {
+        let mut prog = load(&fixture("dwarf_enums_x86_64"));
+        if declared {
+            declare_apply(&mut prog);
+        }
+        let entry = prog.lookup_symbol("apply").expect("apply");
+        prog.declare_function(entry, Some("read"), 0).expect("the name lands");
+        assert_eq!(stated(&prog, "read"), Some(expected));
+    }
+
+    let mut prog = load(&fixture("fauxware"));
+    let puts = prog.lookup_symbol("puts").expect("puts' stub");
+    prog.declare_function(puts.clone(), Some("read"), 0).expect("the name lands");
+    let pieces = prog.arch().symboltab.function_proto_pieces_across_scopes(&puts).expect("read's signature");
+    assert_eq!((pieces.name.as_str(), pieces.intypes.len()), ("read", 3));
+}
+
+/// An import without a symbol version, where the image's others have one, is tied
+/// to no library, so the table does not state its prototype.
+#[test]
+fn an_import_without_its_siblings_version_states_nothing() {
+    // `exit` is the last `.gnu.version` entry; 1 is the global version.
+    let prog = load_edited("fauxware", |elf| elf[0x3fa] = 1);
+    assert_eq!(stated(&prog, "exit"), None);
+    assert_eq!(stated(&prog, "puts"), Some((1, PrototypeSource::LibraryTable)));
+}
+
+/// A stub the image binds to its own function reaches no import, so the table's
+/// signature of the name they share is not stated there.
+#[test]
+fn a_stub_of_the_images_own_function_states_no_library_prototype() {
+    let prog = load_edited("pltlocal_aarch64.so", |elf| {
+        let (own, table) = (b"send_helper", b"removexattr");
+        while let Some(at) = elf.windows(own.len()).position(|bytes| bytes == own) {
+            elf[at..at + own.len()].copy_from_slice(table);
+        }
+    });
+    let space = prog.arch().manage().get_default_code_space().expect("code space").clone();
+    let stub = Address::new(space, 0x10390);
+    assert!(prog.arch().symboltab.stated_prototype(&stub).is_none());
 }
