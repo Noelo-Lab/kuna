@@ -908,7 +908,7 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    if matches!(cmd.as_str(), "--help" | "-h" | "help") {
+    if cmd == "help" || argv.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
