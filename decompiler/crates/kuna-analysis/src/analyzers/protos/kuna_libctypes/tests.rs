@@ -1136,6 +1136,7 @@ fn the_fit_rule_knows_every_aggregate_this_table_names() {
     let mut ours: Vec<&str> = NAMED_AGGREGATES
         .iter()
         .flat_map(|a| std::iter::once(a.name).chain(a.dwarf_alias))
+        .chain(msvcrt::ADOPTED.iter().copied())
         .collect();
     let mut theirs = kuna_decomp::kuna_libctypes::AGGREGATE_NAMES.to_vec();
     ours.sort_unstable();

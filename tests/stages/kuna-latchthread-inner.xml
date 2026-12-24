@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option dedupitetail` (default `thread`), P8 structuring: a loop whose
+    first statement is an inner loop sharing the outer loop's head keeps the
+    inner loop; the test of the outer loop is not put back on the inner loop's
+    back edge (p8_structure/kuna_latchthread.rs, inner_cycle).
+
+    Source (the shape a newer gcc -O2 emits, assembled by hand; gcc 11 gives
+    the inner loop a head of its own):
+        int isblank_w(int c) { return c == ' '; }
+        int *prev_word(int *p, int *low, int n, int (*wtest)(int))
+        { int test; p -= 1;
+          while (n != 0) {
+            n -= 1;
+            while (p > low && isblank_w(*p)) p -= 1;
+            test = wtest(*p);
+            while (p >= low && wtest(*p) == test) p -= 1;
+          }
+          p++; return p < low ? low : p; }
+
+    The outer latch `n != 0` and the inner step `p -= 1` both jump to the inner
+    test `p > low`, so that block heads both loops.  The step leaves `n`
+    alone, which proves the outer test there by the loop invariant, but every
+    path from the head to the step stays inside the outer loop: the step closes
+    a loop of its own.
+
+    Pass 1 (default thread): the inner loop prints as a `while` loop at the top
+    of the outer `do` loop (#1).  Pass 2 (option dedupitetail threadall): the
+    test is put back and the step becomes the else arm of one loop (#2).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+415641554189d541544989cc554889f553488d5ffc85d27511eb408b3be84e00000085c074094883eb044839dd72ec8b3b41ffd44189c64839dd760beb134883eb044839dd770a8b3b41ffd44439f074
+ed4183ed0175d3488d7b044839ef4889e85b5d480f43c7415c415d415ec3669031c083ff200f94c0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="prev_word"/>
+<symbol space="ram" offset="0x100070" name="isblank_w"/>
+</binaryimage>
+<script>
+  <com>lo fu prev_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option dedupitetail threadall</com>
+  <com>lo fu prev_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LATCHTHREAD-INNER #1: the blank-skipping loop prints as an inner while loop (pass 1)" min="1" max="1">^    do \{
+^      while \(\(a1 &lt; v3 &amp;&amp; \(v1 = \*v3, isblank_w\(v1\)\)\)\) \{
+^        v3 = &amp;v3\[-1\];
+^      \}</stringmatch>
+<stringmatch name="LATCHTHREAD-INNER #2: dedupitetail threadall folds it into an else arm of the outer loop (pass 2)" min="1" max="1">^      else \{
+^        v3 = &amp;v3\[-1\];
+^      \}
+^    \} while \(a2\);</stringmatch>
+</decompilertest>

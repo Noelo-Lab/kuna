@@ -923,7 +923,7 @@ fn an_interior_block_does_not_replace_an_incoming_indirect_target_with_itself() 
     assert!(result[0].error.is_none(), "{:?}", result[0].error);
     let code = result[0].code.as_ref().unwrap();
     assert!(!code.contains("= sub_400f04;"), "{code}");
-    assert!(code.contains("// pc | t9"), "{code}");
+    assert!(code.contains("// t9"), "{code}");
     let entry = Address::new(
         prog.arch()
             .manage()

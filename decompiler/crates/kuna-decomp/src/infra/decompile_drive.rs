@@ -253,6 +253,13 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_return_pop(&self, entry: &Address) -> Option<u32> {
         crate::p4_calls::kuna_calleestackargs::callee_return_pop(self.arch(), entry)
     }
+    fn query_call_stack_probe_size(&self, entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        let arch = self.arch();
+        if !arch.kuna_stack_probes.contains(&entry.get_offset()) {
+            return None;
+        }
+        arch.translate().probe_register("EAX").map(|eax| kuna_sleigh::translate::varnode_data_from_storage(&eax))
+    }
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }
@@ -1338,6 +1345,7 @@ fn generate_flow_once(
     let target_snapshot = flow.target_index_snapshot();
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
+    crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
@@ -2509,6 +2517,7 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       narrow: bool,
                        withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
@@ -2535,6 +2544,9 @@ fn decompile_func_full_with_objects_inner(
         fd.set_kuna_record_names(record_names);
         if unguarded {
             fd.withdraw_stack_store_guard();
+        }
+        if narrow {
+            fd.narrow_stack_store_guard();
         }
         if withdrawn.is_some() {
             fd.withdraw_stack_alloc();
@@ -2603,6 +2615,7 @@ fn decompile_func_full_with_objects_inner(
                 .or_else(|| crate::kuna_armfloatreturn::declared_helper_model(fd.get_arch(), &pieces.name))
                 .or_else(|| crate::kuna_typedcallabi::undeclared_model(fd.get_arch(), pieces));
             fd.apply_locked_prototype_with_model(pieces, declared_model)?;
+            fd.kuna_stated_entry = pending_proto.is_none() && arch.is_stated_entry(&entry_addr);
         } else if let Some(rt) = elfmain {
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
@@ -2772,6 +2785,9 @@ fn decompile_func_full_with_objects_inner(
     // with fewer gotos wins, the second on a tie.
     let mut chain_any = true;
     let mut relaxed: Option<(KunaResult<Funcdata>, int4)> = None;
+    // (kuna `stackstoreguard`) Once the whole-window analysis spoiled, the
+    // function's later reanalyses start from the four-element one.
+    let mut wide_spoiled = false;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed.
@@ -2789,7 +2805,9 @@ fn decompile_func_full_with_objects_inner(
                 let latch_join = joined.is_none();
                 let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
-                // guard needs is analyzed again from scratch without it. (kuna
+                // guard needs is analyzed again from scratch with an unbounded store's
+                // window cut to four elements, when the whole window reached past them,
+                // and otherwise (or when that spoils too) without the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
                 // but declined, keeping only the reason. (kuna `condstmts`) A function
                 // whose final structure folded a block over the cap is analyzed again
@@ -2797,10 +2815,11 @@ fn decompile_func_full_with_objects_inner(
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
+                let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain, latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2809,7 +2828,12 @@ fn decompile_func_full_with_objects_inner(
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
-                            unguarded = true;
+                            if !narrow && fd.stack_store_guard_widened() {
+                                narrow = true;
+                                wide_spoiled = true;
+                            } else {
+                                unguarded = true;
+                            }
                             true
                         } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
                             withdrawn = fd.stack_alloc_spoiled().map(|note| note.map(str::to_owned));
@@ -2825,7 +2849,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
+                    match attempt(None, unguarded, narrow, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }
@@ -3261,6 +3285,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// header already did: `<stddef.h>` itself would clash with a recovered
 /// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
 /// may be the names of recovered functions.
+/// An image with the Windows API table's types (`wintypes`) also gets the
+/// 2-byte `wchar_t` its wide-string typedefs name.
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
@@ -3335,6 +3361,11 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     lines.dedup();
     for l in &lines {
         out.push_str(l);
+    }
+    // (kuna `wintypes`) The table's wide strings (`LPCWSTR`, `BSTR`) are
+    // `wchar_t *`, which no header included here defines: Windows's 2 bytes.
+    if arch.image_sdk_types {
+        out.push_str("#ifndef __cplusplus\ntypedef unsigned short wchar_t;\n#endif\n");
     }
 
     // The fixed Ghidra/kuna `undefined` family (the anonymous-unknown

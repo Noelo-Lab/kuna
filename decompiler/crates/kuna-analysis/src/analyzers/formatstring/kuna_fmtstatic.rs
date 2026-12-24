@@ -143,7 +143,8 @@ impl AnalysisPass for FormatStringStaticPass {
             types.get_size_of_pointer() as u32,
             types.get_size_of_long() as u32,
         );
-        let imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
+        let mut imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
+        imports.extend(listing.library_names().iter().map(|(addr, name)| (name.clone(), *addr)));
         let dbg = trace_enabled();
 
         // One lift per instruction address, shared by every call site whose
@@ -179,6 +180,10 @@ impl AnalysisPass for FormatStringStaticPass {
             else {
                 continue;
             };
+            // A PE's stream slot is its runtime's `FILE *`, as parked.
+            let callee = crate::protos::pe_stream_prototype(ctx.file, ctx.bytes, name, types, word_size)
+                .filter(|p| p.intypes.len() == callee.intypes.len())
+                .unwrap_or(callee);
             if dbg {
                 eprintln!("fmtstatic: callee {name} @ {addr:#x}, format at parameter {slot}");
             }

@@ -3911,7 +3911,7 @@ mod tests {
             exits: std::collections::BTreeSet::new(),
         });
         let mut members = LoopMembers::default();
-        let step = st.refine_loop_edges(b[2], None, &mut members).unwrap();
+        let step = st.refine_loop_edges(b[2], None, None, &mut members).unwrap();
         assert_eq!(step, LoopRefineOutcome::Progressed);
         let marked = |g: &BlockGraph| (0..8).filter(|&i| g.block(b[1]).is_goto_out(i)).collect::<Vec<_>>();
         assert_eq!(marked(st.graph), [1, 3, 7]);
@@ -3920,7 +3920,7 @@ mod tests {
 
         // Remove one preheader edge so the next round reaches the middle entries.
         st.graph.remove_edge(b[0], b[2]);
-        let step = st.refine_loop_edges(b[2], None, &mut members).unwrap();
+        let step = st.refine_loop_edges(b[2], None, None, &mut members).unwrap();
         assert_eq!(step, LoopRefineOutcome::Progressed);
         assert_eq!(marked(st.graph), [1, 2, 3, 4, 5, 7]);
     }

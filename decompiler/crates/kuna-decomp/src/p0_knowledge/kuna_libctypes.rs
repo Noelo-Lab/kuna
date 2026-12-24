@@ -90,11 +90,12 @@ pub fn libctypes_enabled() -> bool {
 }
 
 /// Every aggregate the table may name, under the spelling it is interned and
-/// printed with, plus `_IO_FILE`: glibc's own tag for `FILE`, which an image's
-/// debug info defines and the table adopts. Kept in step with the widths in
+/// printed with, plus `_IO_FILE` and `_iobuf`: glibc's and the Microsoft
+/// runtimes' own tags for `FILE`, which an image's debug info defines and the
+/// table adopts. Kept in step with the widths in
 /// `kuna_analysis`'s `NAMED_AGGREGATES` by a test there.
 pub const AGGREGATE_NAMES: &[&str] = &[
-    "DIR", "FILE", "_IO_FILE", "addrinfo", "dirent", "fd_set", "group", "hostent", "iovec",
+    "DIR", "FILE", "_IO_FILE", "_iobuf", "addrinfo", "dirent", "fd_set", "group", "hostent", "iovec",
     "itimerval", "lconv", "mbstate_t", "msghdr", "obstack", "option", "passwd", "pollfd",
     "pthread_mutex_t", "re_pattern_buffer", "rlimit", "rusage", "servent", "sigaction",
     "sigset_t", "sockaddr", "spwd", "stat", "stat64", "statfs", "statvfs", "statvfs64",
