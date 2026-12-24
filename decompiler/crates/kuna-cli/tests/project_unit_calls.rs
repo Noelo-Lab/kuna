@@ -577,6 +577,162 @@ fn a_pooled_export_without_the_global_pass_fails_the_two_type_check() {
     assert!(failure.contains("does not declare mode"), "{failure}");
 }
 
+/// What the export of `twotype_bytes_x86_64` in `dir` must show: `level`, a
+/// `float` to `doubled` and an `unsigned int` to `bits` and `set_bits`, and
+/// `handler`, a function pointer to `fire` and an integer to `set_handler` and
+/// `tag`, each declared once by its bytes with a comment naming the types it is
+/// read at, and each access that reads another type cast to it, stores
+/// included; the unit compiles with incompatible pointer types an error; and
+/// linked with a driver that declares the functions exactly as the unit defines
+/// them, built with `-fno-strict-aliasing` as the comments ask, it computes at
+/// `-O0` and `-O2` what the fixture source computes, written here and not taken
+/// from the export.
+fn check_bytes_export(dir: &std::path::Path) -> Result<(), String> {
+    let fixture = "twotype_bytes_x86_64";
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    for declaration in [
+        "extern undefined4 level; /* level is read at two types (float, unsigned int): declared by its 4 bytes, \
+         each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */",
+        "extern undefined8 handler; /* handler is read at two types (int (*)(int), unsigned long): declared by its 8 \
+         bytes, each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */",
+    ] {
+        ensure(header.lines().any(|line| line == declaration), || {
+            format!("{fixture}'s header lacks {declaration}:\n{header}")
+        })?;
+    }
+    ensure(!header.contains("read at two types, so it is not declared"), || format!("{fixture}'s header:\n{header}"))?;
+    let function = |name: &str| {
+        body.split("// Function: ").find(|f| f.starts_with(&format!("{name} @"))).unwrap_or_default().to_string()
+    };
+    for (name, line) in [
+        ("doubled", "return (*(float *)&level) + (*(float *)&level);"),
+        ("bits", "return (*(unsigned int *)&level) / 3;"),
+        ("set_bits", "(*(unsigned int *)&level) = a0;"),
+        ("set_handler", "(*(unsigned long *)&handler) = a0;"),
+        ("fire", "v1 = (*(*(int (*(*))(int))&handler))(a0 + 1);"),
+        ("tag", "return (*(unsigned long *)&handler) >> 4;"),
+    ] {
+        let text = function(name);
+        ensure(text.lines().any(|l| l.trim() == line), || format!("{name} does not read `{line}`:\n{body}"))?;
+    }
+    let defined = |name: &str| -> Result<String, String> {
+        let line = header
+            .lines()
+            .find(|line| line.contains(&format!(" {name}(")) && line.ends_with(';') && !line.starts_with("extern"))
+            .ok_or_else(|| format!("{fixture}'s header has no prototype of {name}:\n{header}"))?;
+        let definition = line.trim_end_matches(';');
+        ensure(body.lines().any(|l| l == definition), || format!("{fixture} does not define {definition}:\n{body}"))?;
+        Ok(line.to_string())
+    };
+    let prototypes = ["doubled", "bits", "set_bits", "set_handler", "fire", "armed", "tag", "twice"]
+        .into_iter()
+        .map(defined)
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args([
+                "-Werror=incompatible-pointer-types",
+                "-Werror=implicit-function-declaration",
+                "-Werror=undef",
+                "-DKUNA_DECLARE_HELPERS",
+            ])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        ensure(out.status.success(), || {
+            format!("{fixture}'s export failed cc {standard}:\n{}", String::from_utf8_lossy(&out.stderr))
+        })?;
+    }
+    let driver = dir.join("bytes_driver.c");
+    std::fs::write(
+        &driver,
+        format!(
+            r#"
+#include <stdbool.h>
+#include <stdio.h>
+unsigned int level;
+unsigned long long handler;
+{prototypes}
+int main(void) {{
+  int bad = 0;
+  if (armed()) {{ printf("armed before set_handler\n"); bad++; }}
+  set_bits(0x40400000u);
+  if (level != 0x40400000u) {{ printf("set_bits left level %#x\n", level); bad++; }}
+  if (doubled() != 6.0f) {{ printf("doubled: %f, want 6\n", (double)doubled()); bad++; }}
+  if (bits() != 0x40400000u / 3) {{ printf("bits: %lu, want %u\n", (unsigned long)bits(), 0x40400000u / 3); bad++; }}
+  set_handler((unsigned long)&twice);
+  if (handler != (unsigned long long)(unsigned long)&twice) {{
+    printf("set_handler left handler %#llx\n", handler);
+    return 1;
+  }}
+  if (!armed()) {{ printf("not armed after set_handler\n"); bad++; }}
+  if (fire(3) != 24) {{ printf("fire(3): %d, want 24\n", fire(3)); bad++; }}
+  if (tag() != (unsigned long)&twice >> 4) {{ printf("tag: %#lx\n", (unsigned long)tag()); bad++; }}
+  return bad != 0;
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let executable = dir.join("bytes_run.exe");
+    for opt in ["-O0", "-O2"] {
+        let object = dir.join("bytes_export.o");
+        process::required_output(
+            Command::new("cc")
+                .args([opt, "-std=gnu11", "-fno-strict-aliasing", "-c", "-Dmain=exported_main", "-D_start=exported_start"])
+                .arg("-DKUNA_DECLARE_HELPERS")
+                .args(common::CC_GCC15_DEMOTE)
+                .arg("-I")
+                .arg(dir)
+                .arg(&c)
+                .arg("-o")
+                .arg(&object),
+        );
+        process::required_output(Command::new("cc").args([opt, "-std=gnu11"]).arg(&driver).arg(&object).arg("-o").arg(&executable));
+        let run = process::output_with_timeout(
+            &mut Command::new(&executable),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(10),
+        )
+        .expect("run the export");
+        ensure(run.status.success(), || format!("{fixture} at {opt}:\n{}", String::from_utf8_lossy(&run.stdout)))?;
+    }
+    Ok(())
+}
+
+/// A global read at two types C does not let alias is declared by its bytes,
+/// and each access reads them at the type it printed. `twotype_bytes_x86_64`'s
+/// `level` is a `float` and the `unsigned int` of its bits, and its `handler`
+/// a function pointer and an integer: without this the header declared
+/// neither, and no function that uses them compiled.
+#[test]
+fn a_global_read_at_two_types_c_does_not_alias_is_declared_by_its_bytes() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_global_read_at_two_types_c_does_not_alias_is_declared_by_its_bytes: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_bytes_x86_64", &[], &[]);
+    check_bytes_export(&dir).unwrap();
+}
+
+/// The same check on an export whose functions several workers decompile: the
+/// types each global is read at reach the header from the pool's own pass,
+/// since the workers' results do not carry them.
+#[test]
+fn a_pooled_export_declares_a_global_read_at_two_types_by_its_bytes() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_pooled_export_declares_a_global_read_at_two_types_by_its_bytes: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_bytes_x86_64", &["--jobs", "2"], &[]);
+    check_bytes_export(&dir).unwrap();
+}
+
 /// A body prints a null pointer as `NULL`, so an export's prelude declares it.
 /// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the limit it
 /// computes to a null pointer when the frame it is asked for is larger than the
@@ -626,4 +782,36 @@ fn a_plain_number_equal_to_a_function_address_prints_as_a_number() {
     passes("keep_tag", &["0x10000", "65536"]);
     passes("keep_number", &["0x10010", "65552"]);
     passes("keep_callback", &["callback"]);
+}
+
+/// (`kernlog`) An exported kernel module defines each log-level macro its code
+/// prints, so a `printk` format compiles, and a worker prints the same macros.
+#[test]
+fn a_kernel_module_export_defines_its_log_levels() {
+    let fixture = "kernlog_module.o";
+    let all = |jobs: &str| {
+        let (text, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--jobs", jobs, "--option", "protoorder", "off"]);
+        assert_eq!(code, 0, "{stderr}");
+        text
+    };
+    let serial = all("1");
+    assert!(serial.contains("printk(KERN_ERR \"walked\\n\");"), "{serial}");
+    assert_eq!(serial, all("4"), "a worker prints the same macros");
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    for (name, level) in [("KERN_ERR", '3'), ("KERN_WARNING", '4'), ("KERN_INFO", '6'), ("KERN_CONT", 'c')] {
+        let define = format!("#ifndef {name}\n#define {name} \"\\001\" \"{level}\"\n#endif");
+        assert!(header.contains(&define), "{define}: {header}");
+    }
+    assert!(!header.contains("KERN_NOTICE"), "{header}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-fsyntax-only", "-w"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg(dir.join(format!("{fixture}.c")))
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

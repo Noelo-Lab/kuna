@@ -120,9 +120,11 @@ SLEIGH tree, found in this order when nothing pins it:
   directory — `%LOCALAPPDATA%\kuna`, `~/Library/Caches/kuna`, or
   `$XDG_CACHE_HOME/kuna` (default `~/.cache/kuna`) — falling back to the system
   temp directory;
-- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`;
+- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`,
+  also when `kuna` is started through a symlink to that build;
 - **beside the binary**: a `specs/` directory inside or next to the one holding
-  `kuna`, then one in the current directory.
+  `kuna` (the binary a symlink resolves to first, then the link's own directory),
+  then one in the current directory.
 
 A probe that finds nothing names the directories it looked in, and why a built-in
 tree could not be unpacked.
@@ -814,7 +816,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction |
+| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
 | `callee [<func>::]<callsite> <name\|address>` | the indirect call at this instruction goes to this function |
@@ -888,6 +890,38 @@ Saved copies, joins and later reuse of that register remain distinct. JOIN
 values, temporaries and ambiguous definition addresses use a validated
 dataflow anchor. A missing or ambiguous anchor rejects the directive rather
 than applying it to another value.
+
+**A key names a local by where it is kept and where it is first written, not by
+its printed name.** A printed name follows the output: `v2` in one run can be
+another local in the next. In place of the name, `name` and `type` take a key:
+`%<register>@<definition>` for a local in exactly that register, or
+`stack<+|->0x<offset>@<definition>` for one whose first byte is at that offset
+from the stack pointer's value at the function's entry. A parameter has a key
+too: `%edi@none` is the one that arrives in `edi`. The definition is
+`0x<address>`, the lowest address of an instruction that writes the local in
+that register, or in its stack bytes, or `none` when no instruction of the
+function does; a phi node and a call's possible write are not instructions that
+write it, and neither is a write to a copy of the local that kuna keeps in
+other storage. A register is spelled as the language spells it, or in another
+case when only one register answers to that spelling, so the lower-case name the
+C prints is one (`%ebx` is x86's `EBX`, `%xmm0_qa` its `XMM0_Qa`).
+The key is looked up in the decompile the directives are applied to, and binds
+only when exactly one local matches: none, or several, is `rejected`, never the
+nearest match. A key does not name a wider or narrower register (`%rbx` is not
+the local in `ebx`), a part of a stack object, or a value printed inside an
+expression, and it is `rejected` in a function whose code is addressed in words
+rather than bytes. A key after a directive that can split or merge variables (a
+`type` that changes a local's width or kind, or an `isolate` of a printed
+local) is `rejected`: which variable it names is known only in the next
+decompile.
+
+```bash
+kuna decompile ./localnamebatch_x86_64 two_locals \
+  --assert 'name two_locals::%ebx@0x401007 iteration' \
+  --assert 'type two_locals::%r12d@0x401009 unsigned int accumulator'
+#   unsigned int accumulator; // r12d
+#   int iteration; // ebx
+```
 
 **`format` and `isolate` change how one constant or one local is shown.**
 `format <addr> oct` prints the constant the instruction at `<addr>` reads in
@@ -1192,6 +1226,11 @@ each argument lives, so declaring one on a callee changes what the caller's
 arguments resolve to. A spelling the spec does not declare is **rejected**
 rather than ignored, so a misremembered convention name cannot silently leave
 the default in place.
+
+A parameter declared as an array of unknown size is the pointer C makes of it:
+`char *const argv[]` is `char *const *argv`, `int m[][4]` is `int (*m)[4]`, and an
+unnamed `char *[]` is `char **`. A sized array parameter (`char *v[2]`) keeps its
+array type.
 
 Widths come from the target's own compiler spec, so `long` is eight bytes on LP64
 and four on LLP64. Ghidra's sized spellings (`int4`, `uint8`, `float8`,
@@ -1632,7 +1671,7 @@ enumerator value or an array bound that is an integer constant expression
 gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
-declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
+declaration is reported as rejected; and
 `__builtin_va_list` is `void *`. Variable declarations are skipped, but a
 `struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
@@ -2620,6 +2659,12 @@ count; the producer tag of a kuna warning (`calltrampoline`, `overlapbranch`,
 `tailcallframe`, ...); and `other` for the rest. Like `unstructured_gotos`, a
 warning does not change the verdict: `error` stays reserved for a function that
 failed to decompile, and the exit status is the same with or without warnings.
+A document in which some function ran into bytes that do not decode also
+carries a top-level `bad_instruction_functions`: how many records list a
+`bad-instruction` warning. Such a function still counts as decompiled, so a run
+decoded in the wrong mode can report no failure while every body is noise; this
+number is how a caller notices without reading the records. The key is absent
+when the count is 0, so a clean document is unchanged.
 A variable's `kind` is `arg` for a parameter, `stack` for a local with a frame
 offset, and `register` for a local the C declares outside the stack frame (a register,
 a temporary, or a value with no storage of its own). A `register` row carries the
@@ -3393,8 +3438,11 @@ silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
 the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
 data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
 are reads of that pointer, and `--to` answers for every slot one is kept in
-(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
-such a slot are not listed yet, so there the name is refused). A function
+(ELF on x86, ARM, AArch64, PowerPC and RISC-V; reads of such a slot are not
+listed yet on MIPS or in a PowerPC64 image with several TOC bases, so there the
+name is refused). The rows are the reads the walk can attribute: a function
+whose base register it does not follow, such as PowerPC64 large-model code,
+contributes none. A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
@@ -3500,11 +3548,15 @@ relocation's symbol is defined in the image at the body's address). The callers
 through the stub are then the export's callers, and `target.aliases` lists the
 stub and its GOT slot. The join is the relocation, never the shared name. On ARM,
 AArch64, PowerPC32 (absolute stubs and the executable BSS PLT) and PowerPC64 ELFv1
-the stub is recognized by its instruction shape and the slot it loads. Thumb
-interworking prefixes, `--long-plt` and PAC (`autia1716`) entries and PowerPC32
-secure-PLT PIC stubs are not joined; query the stub's address for those. An
-**address** still answers for that address alone: `--to <body>` stays at the direct
-references, and `--to <stub>` lists only its slot as an alias.
+the stub is recognized by its instruction shape and the slot it loads. On ARM
+the four-byte Thumb entry GNU ld puts in front of a stub (`bx pc; b .`, the
+target of a Thumb caller's tail call) belongs to the stub: it is listed as
+`the other entry of its PLT stub`, for an import and for an export, and a query
+for either entry's address answers for both. `--long-plt` and PAC
+(`autia1716`) entries and PowerPC32 secure-PLT PIC stubs are not joined; query
+the stub's address for those. An **address** otherwise answers for that address
+alone: `--to <body>` stays at the direct references, and `--to <stub>` lists its
+slot as an alias, or on ARM its Thumb entry if it has one.
 
 ```
 # 3 references to bump @ 0x1120
@@ -4984,6 +5036,11 @@ measures it, with the NUL bytes no function lifted left out of the total:
 (fauxware above).
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
+When some function ran into bytes that do not decode, the completion line of any
+export also says how many, counted as `decompile-all --json` counts
+`bad_instruction_functions`: `functions: 6 ok, 0 failed; 6 ran into bad
+instructions; code: ...`. These functions are among the `ok` ones. Without any,
+the line is as above.
 
 `--layout per-function` writes one C file per function instead of `<name>.c`, so a
 consumer of a large export reads one function without slicing a whole-program file

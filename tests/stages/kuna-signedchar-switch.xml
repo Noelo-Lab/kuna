@@ -1,0 +1,63 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    kuna testcase: where plain `char` is unsigned, a `switch` over one numbers
+    its labels as unsigned bytes, and the signed read of a truncated word takes
+    one cast (option signedchar, default on).
+
+    Stage:      P9 cast-policy
+                (`kuna-decomp/src/p9_emit/kuna_signedchar.rs`,
+                 `printc.rs (text_byte_signed)`).
+
+    arm-linux-gnueabihf-gcc 12 -O0 -marm -fno-tree-switch-conversion:
+
+        int sw(const signed char *p) {
+          switch (*p) {
+          case -4: return 11; case -3: return 25; case -2: return 38;
+          case -1: return 7; case 0: return 91; case 1: return 64;
+          case 2: return 5; case 3: return p[1]; default: return *p * 2; }
+        }
+        int lt(const unsigned *a, const unsigned *b) {
+          return (signed char)*a < (signed char)*b; }
+
+    sw switches on the plain `char` it loads. Under ARM's own ABI that value is
+    never negative, so `case -4:` (#1, off, where the same text is right with a
+    signed `char`) would never match; by default the label is 0xfc (#2). lt
+    sign-extends the low byte of each word it loads: off `(char)*a0` (#3), by
+    default one cast to the signed byte, not `(int1)(char)*a0` (#4, #5).
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+04b02de500b08de20cd04de208000be508301be5d030d3e1043083e2070053e3
+03f18f90190000ea060000ea070000ea080000ea090000ea0a0000ea0b0000ea
+0c0000ea0d0000ea0b30a0e3120000ea1930a0e3100000ea2630a0e30e0000ea
+0730a0e30c0000ea5b30a0e30a0000ea4030a0e3080000ea0530a0e3060000ea
+08301be5013083e2d030d3e1020000ea08301be5d030d3e18330a0e10300a0e1
+00d08be204b09de41eff2fe104b02de500b08de20cd04de208000be50c100be5
+08301be5003093e57320afe60c301be5003093e57330afe6030052e10130a0b3
+0030a0a37330efe60300a0e100d08be204b09de41eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="sw"/>
+<symbol space="ram" offset="0x100ac" name="lt"/>
+</binaryimage>
+<script>
+  <com>option signedchar off</com>
+  <com>load function sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option signedchar on</com>
+  <com>load function sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lt</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SIGNEDCHAR-SWITCH #1: off: labels of a signed char" min="1" max="1">    case -4:</stringmatch>
+<stringmatch name="SIGNEDCHAR-SWITCH #2: on: labels of an unsigned char" min="1" max="1">    case 0xfc:</stringmatch>
+<stringmatch name="SIGNEDCHAR-SWITCH #3: off: the low byte as plain char" min="1" max="1">  return \(char\)\*a0 &lt; \(char\)\*a1;</stringmatch>
+<stringmatch name="SIGNEDCHAR-SWITCH #4: on: one cast to the signed byte" min="1" max="1">  return \(int1\)\*a0 &lt; \(int1\)\*a1;</stringmatch>
+<stringmatch name="SIGNEDCHAR-SWITCH #5: no read casts twice" min="0" max="0">\(int1\)\(char\)</stringmatch>
+</decompilertest>

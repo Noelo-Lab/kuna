@@ -1196,7 +1196,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
   and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
   `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
-  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  respectively, as `MOVW_ABS_NC` and `MOVT_ABS` do in the `imm4:imm12` field of
+  an A32 `MOVW`/`MOVT`. The low half and `ADR.W` carry the state bit of a typed Thumb
   function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
   a signed halfword-scaled displacement and cannot jump to an ARM-state
   function without a veneer. Unrepresentable offsets and invalid encodings
@@ -2267,6 +2268,38 @@ funcsym stream:
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
   32 for ELF64, whatever the word's offset from the start of the scanned window.
+  (kuna) An ARM stub can have a second entry: a Thumb caller's tail call is a
+  `b.w`, which cannot change mode, so GNU ld puts a four-byte Thumb entry in
+  front of the stub (`bx pc`, then the `b .` or `nop` it skips) and sends the
+  branch there. A named stub with those four bytes before it is named at both
+  addresses
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_entry)`),
+  and the entry is bound to the stub, or to the definition the stub is bound
+  to, as a stub is to a function the image defines
+  (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs (bind_thumb_entries)`):
+  a call through it takes the callee's prototype, and a project prints the
+  entry as `<name>_plt`, before the stub in address order. The bytes state both
+  instruction sets, Thumb over the entry and A32 over the stub, which a
+  stripped image says nowhere else
+  (`decompiler/crates/kuna-analysis/src/loader/arm_markers.rs (scan_arm_markers)`).
+  A name selector that matches a stub and its Thumb entry takes the stub
+  (`decompiler/crates/kuna-console/src/engine.rs (drop_thumb_stub_entries)`),
+  and the reference index answers for both whichever is asked for
+  (`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (stub_peer)`); a
+  row the entry itself files is no reference to its callee. The entries are
+  paired from the named stubs, so one is bound, painted and joined exactly
+  where it is named, in an image without a section table too
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_pairs)`).
+  The halfword the entry skips and the word in front of it decode into the
+  entry, so a data word that reads as a pointer to either is not taken as a
+  function start
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (beside_arm_thumb_entry)`).
+  The entry's jump to its stub is a tail call of the stub's callee; an import
+  that declares nothing has no statement to prove it by, and the call is
+  taken as proven where it forwards every input the entry takes
+  (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_gottailcall.rs (note_unproven)`).
+  LLD reaches the stub from Thumb through a thunk in `.text`
+  instead, which is not read.
   `option ifuncfpret` (on by default, x86-64) adds a second pass that DOES name those
   IRELATIVE IFUNC stubs — `ifunc_<resolver>`, keyed off the `R_X86_64_IRELATIVE`
   resolver-address map — so a tail `jmp` to a glibc math/mem/str dispatcher's stub
@@ -3702,6 +3735,31 @@ The always-on core, in pass order (`passes.rs (passes_for)`):
   so the call prints `&panic_loc_tiny_rs_15_9`. The file name is also a
   bounded string fact of exact length. Pinned by
   `tests/stages/kuna-panicloc.xml`.
+- **Kernel message literals** (`kernlog`, default on, Linux kernel modules
+  only; `decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_kernlog.rs
+  (kernlog_strings)`): `printk(KERN_WARNING "%s: up\n", ...)` compiles to one
+  literal that opens with `KERN_SOH` (0x01) and a level character. The 1-byte
+  recognizer rejects 0x01, so the run is reported one byte late, at the level
+  character, an address nothing refers to; the call's argument covers no string
+  and printed as an integer, `printk(0x401748,name)`. In an image with a
+  `.modinfo` section, 0x01 that opens a literal (the first byte of its section or
+  the byte after a NUL), followed by a level character (`0`-`7`, `c`, `d`) and a
+  NUL-terminated run of string characters, is one literal starting at the 0x01.
+  A prefix with fewer than four characters after it (`KERN_ERR` passed on its
+  own) is three to six bytes a table holds too, the integer 0x3401 for one. It
+  counts only in an `SHF_STRINGS` section, or in read-only data within eight NULs
+  of the literal before it (a module linked with its string sections merged into
+  `.rodata`), and never inside a sized data object of the symbol table, which
+  keeps its name. A longer literal in such an object has to start it and fill it
+  up to trailing NULs, as a message array does; bytes in the middle of a table
+  are the table's. Executable sections are not scanned.
+  The facts travel beside the 1-byte ones (`AnalysisOutput::kernlog_strings`)
+  and the commit plants them first under the option's gate, so the 1-byte run
+  inside each finds its address occupied; their addresses are parked on the
+  `Architecture` (`kernlog_literals`) for `ActionConstantPtr` and the
+  printer (chapter 09, `kernlog`).
+  Off, and on every image without `.modinfo`, the markup is the 1-byte pass's.
+  Exercised by `tests/stages/kuna-kernlog.xml`.
 - **Wide strings** (`widestrings`, the `StringsAnalyzer` `allCharWidths` arm,
   `decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_widestrings.rs
   (scan_wide_strings)`): the same matcher over 2-byte little-endian code units —
@@ -9358,7 +9416,14 @@ pointer that does not validate stays as it is and the executable-section check d
 it. On PowerPC64 an array element is the value its dynamic relocation leaves, an
 `R_PPC64_RELATIVE` addend at kuna's zero load bias, and not the word stored in the
 file, which a linker may leave zero or stale; an element that any other relocation
-writes is left out.
+writes is left out. (kuna) On x86-64, AArch64, RISC-V and PowerPC32 an element with one
+relative relocation that states its addend is that addend
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_arrayrelocs.rs (relocated)`):
+LLD leaves the stored word zero, as GNU ld does on PowerPC32 and RISC-V, and the
+element used to be dropped as a null pointer, so the constructors and destructors
+of such an image were neither seeded nor named. Every other element keeps its
+stored word: one with no relocation, one a symbolic relocation fills, and one on
+ARM or i386, whose relocations leave the addend in the word.
 
 **Address tables** (`addrtable`,
 `decompiler/crates/kuna-analysis/src/analyzers/addrtable/mod.rs (AddrTablePass)`)
@@ -11283,27 +11348,28 @@ address, since the object itself has no address in the image
 `importdata` paints the slot the name was already found there; the lookup now
 reads the same identity from the undefined dynamic symbol and what refers to
 it, so `--to stdout` answers the same with `importdata off` and on machines
-nothing paints. It covers x86, ARM, AArch64, PowerPC32 and RISC-V: a `GLOB_DAT`
-word, or, where relocations state their addend (PowerPC32, RISC-V, x86-64,
+nothing paints. It covers x86, ARM, AArch64, PowerPC and RISC-V: a `GLOB_DAT`
+word, or, where relocations state their addend (PowerPC, RISC-V, x86-64,
 AArch64), an absolute-address word with no addend in a `.got*` section
 (PowerPC `-fPIC` keeps `R_PPC_ADDR32` words in `.got2`; a RISC-V GOT entry is
-an `R_RISCV_64`). The name must select one import: a symbol typed as a
-function, one the image calls through a `JUMP_SLOT` and a thread-local one are
-not data imports, and a name two undefined symbols carry, one per symbol
-version, selects neither. A symbol with neither a type nor a `JUMP_SLOT`, as in
-a library linked without its dependencies, is taken for data, so there a
-function whose address is only ever taken is answered by the reads of its GOT
-word. The lookup runs after every lookup that names something the image
-defines, so a defined global still resolves to itself, and an import with no
-slot keeps the `no symbol named` answer. An import held in several slots (one
-`.got2` word per object file) resolves to the lowest; `--to` answers for all of
-them, its header and `target.aliases` naming the others, and `--from`, which
-asks what one address holds, for that one alone. A reference to the slot is a
-read of the pointer, not of the object. The name is found by `kuna xrefs`
+an `R_RISCV_64`; a PowerPC64 TOC entry is an `R_PPC64_ADDR64` word in `.got`,
+or in `.toc` where the linker keeps that section apart, read only in an image
+with one TOC base, where the loads of it are filed). The name must select one
+import: a symbol typed as a function, one the image calls through a `JUMP_SLOT`
+and a thread-local one are not data imports, and a name two undefined symbols
+carry, one per symbol version, selects neither. A symbol with neither a type nor
+a `JUMP_SLOT`, as in a library linked without its dependencies, is taken for
+data, so there a function whose address is only ever taken is answered by the
+reads of its GOT word. The lookup runs after every lookup that names something
+the image defines, so a defined global still resolves to itself, and an import
+with no slot keeps the `no symbol named` answer. An import held in several slots
+(one `.got2` word per object file) resolves to the lowest; `--to` answers for
+all of them, its header and `target.aliases` naming the others, and `--from`,
+which asks what one address holds, for that one alone. A reference to the slot
+is a read of the pointer, not of the object. The name is found by `kuna xrefs`
 alone: no symbol is added, so other commands and the rows of other queries do
 not name the slot unless `importdata` paints it. MIPS, whose global GOT entries
-carry no relocation and whose reads through `gp` the walk does not file, and
-PowerPC64, whose reads through the TOC pointer it does not file either, keep
+carry no relocation and whose reads through `gp` the walk does not file, keeps
 the refusal.
 
 (kuna) Because the query runs that descent **itself**, it takes its own analysis
@@ -12021,6 +12087,103 @@ through the composed address itself; that address plus an immediate is, like a
 base plus one, arithmetic that names nothing. Before this, a slot reached either
 way was referenced by no load, and `kuna xrefs --to` it answered with nothing or
 with the address-taken row alone.
+
+(kuna) **PowerPC64 TOC pointers** (PowerPC64 ELF only, always on,
+`decompiler/crates/kuna-analysis/src/listing/kuna_ppc64toc.rs`,
+`decompiler/crates/kuna-analysis/src/listing/kuna_tocreach.rs`). 64-bit PowerPC
+code reaches every global through r2, which the ABI keeps at the module's TOC
+base, so the address is in no instruction: `ld r9,-32760(r2)` reads a TOC word,
+and the medium code model splits the offset over two instructions (`addis
+r9,r2,1; ld r9,-28672(r9)` for a word, `addis r9,r2,-2; addi r9,r9,1234` for the
+address of a local datum). Before this the word a function read, the datum whose
+address it took and the slot of every import were referenced by nothing. The
+rule needs an image with one TOC base, `.got` plus 0x8000 as GNU ld and LLD both
+place it. An image the linker marked multi-TOC, an ELFv1 image one of whose
+function descriptors states another base (GNU ld marks only ELFv2), a static
+executable (which has no dynamic section to say so) and a relocatable object
+have none, and the rule does nothing there. While the walk decodes, each
+instruction is reduced to its accesses at a register plus a constant, the
+registers it writes and what it does to r2; no p-code is kept. A function's body
+is read when it is complete, and its accesses through r2 become reads, writes
+and addresses taken of the mapped addresses they name, where r2 holds the TOC
+base; they are filed when the whole walk ends. The address is formed from the
+base, not read from an immediate, so the 4096 floor of a scalar operand does not
+apply: LLD maps read-only data in the first page. Two writes leave r2 at the
+base. One is the ELFv2 global entry, `addis r2,r12,ha; addi r2,r2,lo` when the
+pair's address plus the two constants is the TOC base, or the `lis r2,hi; addi
+r2,r2,lo` the linker makes of it in a position-dependent executable when the two
+constants are; a pair is believed wherever the body has it, since a walk runs
+past a call that does not return into the next function. The other is the reload
+after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
+and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
+word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,
+write nothing. Code compiled for Power10's pc-relative mode has no TOC pointer,
+and its compiler allocates r2 like any other register, often with a prefixed
+load the walk does not decode; a unit of it need not hold one pc-relative
+instruction, and one image can hold both kinds. So in an ELFv2 image an access
+through r2 is filed only where the code states the base. An entry pair states it
+for all the code its function goes on to. A linker stub states it for itself:
+`std r2,24(r1)`, a load of r12 through r2 from the image's own `.plt`, `.iplt`,
+`.got` or `.branch_lt`, `mtctr r12` and `bctr` (or `bctrl` in GNU ld's stub for
+`__tls_get_addr`). The save alone does not, since any function that calls
+through a register may make it, also in a second static program an image carries
+in its `.text` (FreeBSD's `/sbin/init`). The function is followed as raw words,
+past the instructions the walk could not decode: along its jumps, which reach
+its own cold part, along the switch cases the walk read, and over the whole of
+an `.eh_frame` range it is in, but not into calls or a refused body, nor past an
+undecoded write of r2. It is not followed on into the next function's entry,
+past an unconditional trap, nor past a call, relative or through a register, to
+an address another body or undecoded code jumps to, since the call may not
+return and another function's cold part may follow it. That leaves out
+hand-written code that reads through its caller's r2 with no entry pair of its
+own. In a stripped image with neither `.eh_frame` ranges nor traceback tables, a
+foreign cold part that follows a call that does not return and is reached only
+through a jump table is still taken for the caller's. One other use of r2 is
+followed: another value written to it, the callee's TOC pointer, for the call or
+jump through a register that the straight run reaches (a call through an ELFv1
+function descriptor, a linker stub), and the reload after such a call, whether
+or not r2 was written before it; from the write or the call to the reload
+nothing through r2 is filed. Everything else is r2 used in a way the rule does
+not model, and the body that does it is refused and files nothing: a write of r2
+whose run branches, returns, is joined or makes a direct call before its
+indirect one, or does so after the call and before the reload; a store, or a
+write of r1, while r2 is away, since the save slot may no longer hold the base;
+a store into the save slot of anything but r2; an entry pair whose second half
+something else lands on; and so the large code model's entry (`ld r2,-8(r12);
+add r2,r2,r12`). A call through a register that r2 was not written for and no
+reload follows (glibc calls the vDSO so) refuses nothing: the rest of its run
+files nothing. A conditional jump through a register does not end a stretch, so
+the thread-safe ELFv1 linker stub (`ld r2,..; cmpldi r2,0; bnectr; b`) is
+refused. A high half (`addis rX,r2,ha`) names a page nothing uses and files
+nothing; it is carried in rX along the straight run that follows, to the
+accesses and the `addi` through rX, until rX is written, the run calls or stops
+falling through, or a branch of the function joins it. A conditional branch or
+return leaves it on the fall-through; a loop head is a join, so a half hoisted
+out of a loop is not followed into it. A copy of r2 (`mr rX,r2`, or the `addis
+rX,r2,0` a linker left in place) is carried the same way. A second `addis`
+through a half is a half again, an `addi` of zero through one is the complete
+address whichever register it leaves it in, and a copy of a half is not an
+address. A register written after a branch inside one instruction (`isel`) holds
+no one value. Each instruction is decoded once, by whichever function's walk
+reaches it first, so what another body does to this one is known only when the
+walk ends, and the rows wait for it. A row through a carried value is dropped
+when any branch, call or switch case of the walk, or any function entry, lands
+between the instruction that formed the value and the access, and a body is
+refused when one lands inside a stretch r2 was away on. Where a refused body
+goes next r2 is not known, so a body it branches or runs into is refused too,
+and so on from there. The refusal is the whole body and is not carried through
+calls: the ABI has a callee return with the caller's r2, or the linker put the
+reload after the call, so a hand-written callee that returns with another r2 is
+not seen, and neither is a store to the save slot through anything but r1 plus
+its offset while r2 is at the base. In practice the refused bodies are
+hand-written: the `setjmp`, `longjmp` and start-up code of the C library and the
+loader. An update-form access (`lwzu`) is one reference, not also the address it
+leaves. Only the access is filed: a load of a TOC word is a read of the word,
+and nothing is said of what the loaded pointer points at. The walk that orders a
+whole-program decompilation does not run the rule, so decompiled text and its
+call graph are what they were without it. A function reached only through an
+ELFv1 descriptor whose words the file leaves to its relocations (an LLD-linked
+ELFv1 library) is not found by name, as before.
 
 (kuna) **PPC32 GOT pointers** (PPC32 only, always on,
 `decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).

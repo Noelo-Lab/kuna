@@ -1528,33 +1528,59 @@ export's batch, the one whose header declares the globals, reconciles a named
 global its functions print at two scalar types just before it reconciles
 calls (`project.rs (reconcile_export)`); `decompile-all` and
 `decompile-graph`, which print no header, keep each function's own spelling.
-Each such function reads the global at one type (libtiff's `tiffcp`
-reads `compression` as `short` in one function and `unsigned short` in another).
-No one declaration is right for both, so the header used to declare none, and
-every access failed to compile. The global is declared at the type the most
-functions use, and every access of a function that used another type `T` is
-rewritten `(*(T *)&name)`: the same bytes, read or written at the type that
-function printed, so a signed compare or a division computes what it did. That
-function's `globals` then name the chosen declaration, so
-`global_declarations` declares the global once.
+libtiff's `tiffcp` reads `compression` as `short` in one function and
+`unsigned short` in another; libtiff reads `Fltsize` as a `float` in one
+function and as the `unsigned int` of its bits in another, and
+`_TIFFerrorHandler` as a function pointer it calls through and as the integer
+it stores and compares. No one declaration is right for every reader, so the
+header used to declare none, and every access failed to compile. The global is
+declared once, and every access printed at another type `T` is rewritten
+`(*(T *)&name)`: the same bytes, read or written at the type that access
+printed, so a signed compare, a division, a `float` add or a call through the
+slot computes what it did. The functions' `globals` then name the one
+declaration, so `global_declarations` declares the global once.
 
-The rewrite is an lvalue of another type over the declared object. The pairs
-reconciled are the exporter's allowlist, a subset of what C11 6.5p7 permits (a
-qualified version of a compatible type is also permitted, and stays rejected):
-a signed or unsigned variant of one integer type, and the character types, which
-may access any object. They are `short` with
-`unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
-`long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
-char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
-and a `long long`, distinct types even where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
-integer) leaves the global undeclared with the header's comment naming both
-types. Equal width is not enough, and this rewrite does not rely on
-`-fno-strict-aliasing`: every pair it makes is one C defines (and one on the
-allowlist). Two other
-rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
-bits a `float` reader sees, and a `memcpy` through a local would need every
-store, compound assignment and address-of rewritten as statements. The refusal
-keeps what the header did before.
+The declaration comes from one of two rules. When each function reads the
+global at one type, and those types are a pair on the exporter's allowlist, the
+global is declared at the type the most functions use. The allowlist is a
+subset of what C11 6.5p7 permits (a qualified version of a compatible type is
+also permitted, and stays rejected): a signed or unsigned variant of one
+integer type, and the character types, which may access any object. They are
+`short` with `unsigned short`, `int` with `unsigned int`, `long` with `unsigned
+long`, `long long` with `unsigned long long`, and `char`, `signed char` and
+`unsigned char`. Every cast this rule makes is an access C defines, so it does
+not rely on `-fno-strict-aliasing`.
+
+Any other global read at two types (a pair of one width off the allowlist: a
+`float` and an `unsigned int`, a `long` and a `long long`, distinct types even
+where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
+integer; or a function that reads the global at two types) is declared by its
+bytes: `undefinedN name` for a width N of 1, 2, 4 or 8, the prelude's unsigned
+integer of that width, and `undefined1 name[N]` for any other width. That
+states the global's extent, the extent the header states for a global read at
+one type (for a `dat_<addr>`, the width its accesses read), and no type: every
+access that reads another type is cast to it, and the header's comment on the
+line names the types and the width (`extern undefined4 Fltsize; /* Fltsize is
+read at two types (float, unsigned int): declared by its 4 bytes, each access
+cast to the type it reads; rebuilding needs -fno-strict-aliasing */`). The
+last clause is the global's own. It is there when some access's type is one
+C11 6.5p7 does not let access the declared bytes (neither a character type nor
+a signed or unsigned variant of the declared integer; for an array, anything
+but a character type), and absent otherwise, as for a function that reads
+`mode` as `short` and as `unsigned short` through `undefined2`. The bodies'
+own pointer casts (`*(float *)&a0[0x14]`) need the same option. Every cast is
+the type the render recorded at its own token, never the function's summary,
+so a function that reads the global at two types is cast at each access, as
+two functions' would be; only the allowlist rule counts functions, and so only
+it needs each function to read the global at one type. Two other rewrites were
+weighed and not taken: a value conversion (`(T)name`) changes the bits a
+`float` reader sees, and a `memcpy` through a local would need every store,
+compound assignment and address-of rewritten as statements.
+
+A type the program states for the symbol never reaches this pass: a `data`
+directive locks the symbol's type, the render then prints every access at it,
+with a value conversion where a use wants another type, and the functions
+agree.
 
 The accesses are found from the same records: in a render for an export the
 printer records every variable token it emits, with where it begins and, for a
@@ -1568,14 +1594,17 @@ token is an access of the global only when that address is the global's own, and
 each validated site must still spell the name as a whole identifier. Its cast
 type is the declaration emitted at that site, never the function's summary: a
 site with no emitted type declines the global, unless its function's only facts
-are an agnostic placeholder. Every function that uses the global, whether or not
+are an agnostic placeholder and the declaration is an integer, which such a
+read takes at any type of its width (an array of bytes is no integer, so a
+placeholder read declines it). Every function that uses the global, whether or not
 it needs casts, must have such a record; that checks the recorded tokens and
-does not prove the render recorded every access. A function that uses the
-global at two types, functions that use it at two widths (a wide store gcc
-merged from adjacent fields, which the layout below must still see), a
-function whose render recorded none of its accesses, a token that spells the
-name but was not resolved to its address, a site with no emitted type or one off
-the allowlist, a site that no longer spells the name, an aggregate, an array, a
+does not prove the render recorded every access. Functions that use the
+global at two widths (a wide store gcc merged from adjacent fields, which the
+layout below must still see), a function whose render recorded none of its
+accesses, a token that spells the name but was not resolved to its address, a
+site with no emitted type it may take, a site off the allowlist where that rule
+declares the global or at a type no function's facts hold where the bytes do, a
+site that no longer spells the name, an aggregate, an array, a
 name two addresses share, or a global the header will omit (another global's
 extent covers it, or a second name shares its address) leaves the global and
 every function's text as before, undeclared with its comment. What the header
@@ -1671,6 +1700,43 @@ output language without implicit integer conversions (Rust). The ported
 (`kuna-cli/tests/decompile_all_cli.rs`, `an_implied_cast_round_trips_through_the_printed_c`)
 whose functions print the same values with the option off and on, under gcc and
 clang.
+
+**Signed bytes where plain `char` is unsigned (kuna `signedchar`).** The core
+type `char` is a signed one-byte integer, as upstream's compiler specs declare
+it, so a byte the binary loads with `ldrsb`, widens with `sxtb` or compares
+signed is typed `char` and prints as plain `char`. Plain `char` is unsigned under
+the C ABI of AArch64 and 32-bit ARM (AAPCS), PowerPC (System V and EABI) and
+RISC-V, so the C rebuilt for the binary's own platform reads a different value:
+`h = (h ^ *p) * 0x100000001b3` zero-extends the byte the binary sign-extends,
+and `'\0' <= (char)b` holds for every byte. The target is decided once per
+function (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_signedchar.rs
+(plain_char_unsigned)`): the compiler spec's `<char_type signed="false"/>`,
+read with its `<data_organization>` (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
+(Architecture::cspec_char_unsigned)`; upstream's spelling, which Hexagon's
+uses), marks any target; otherwise an
+AArch64, ARM, PowerPC or RISC-V language does, unless the image is an Apple
+container, the language is `AppleSilicon`, or the compiler id is `windows` or
+`macosx`, where those ABIs keep plain `char` signed. With the option `signedchar`
+on (the default; `off` restores upstream's spelling), C output with casts on such
+a target prints each read whose value depends on a `char` value's sign as a read
+of the core signed byte that is not `char` (`int1`, `signed char` under `ctypes`).
+The reads are the input of INT_SEXT, whether the extension prints as a cast or is
+hidden by integer promotion, either operand of INT_SLESS, INT_SLESSEQUAL, INT_SDIV
+or INT_SREM, the value INT_SRIGHT shifts, and the input of FLOAT_INT2FLOAT
+(`kuna_signedchar.rs (reads_signed)`), at a read-facing type that is `char`
+through typedefs (`kuna_signedchar.rs (is_plain_char)`). The printer asks from
+`printc.rs (PrintC::push_vn_ir)` and spells the read in one of three ways
+(`printc.rs (PrintC::push_signed_char_read)`): a cast to `char` prints as a cast
+to the signed byte, a constant with the top bit set as the negative value it has
+(`'\x9b'` becomes `-0x65`), and anything else wrapped in a cast to the signed
+byte, which replaces a truncation's own `(char)` (`(int1)*a0` for the low byte of a
+word, not `(int1)(char)*a0`). A `switch` whose selector prints as plain `char`
+numbers its labels as unsigned bytes there, `case 0xfc:` for `case -4:`, which
+would never match (`printc.rs (PrintC::text_byte_signed)`). Declarations, equality tests, stores and byte arithmetic, which C computes
+the same under either signedness, keep plain `char`, so text still reads as text.
+The IR is not changed. Pinned by `tests/stages/kuna-signedchar.xml`, whose Apple
+build of the same functions prints as with the option off, and by
+`tests/stages/kuna-signedchar-switch.xml` for the labels and the truncation.
 
 **Casts the conditional performs (kuna `castternary`).** `iteregion` prints an
 assignment diamond as `dest = c ? a : b;`, and each arm keeps the cast the IR
@@ -3296,6 +3362,28 @@ slot and a read by an operator C does not apply to a pointer (a mask, a shift, a
 multiply or a division: `dat_<slot> | 1`, never `&<import> | 1`); an addition stays
 `&<import> + 8`. Exercised by `tests/stages/kuna-importslotvalues.xml` for ELF.
 
+(kuna `kernlog`, default on) The log-level prefix of a Linux kernel message
+literal prints as its macro
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_kernlog.rs (level_macro)`).
+Escaped as bytes, `"\x01" "4" "%s: up\n"` is `"\x014%s: up\n"`, which a C compiler
+reads as the single character 0x14 followed by `%s`: the hex escape swallows the
+level. `printCharacterConstant` instead emits `KERN_WARNING "%s: up\n"`, the
+macro of `include/linux/kern_levels.h` followed by the rest of the literal, and
+the macro alone when nothing follows the prefix (`KERN_CONT`). Only a literal at
+an address the analysis tier reported (`Architecture::kernlog_literals`, chapter
+01, `kernlog`) is respelled, so every other image prints as before. Rust and Go
+output keeps the escape, which those languages read as two digits. The address
+where a message starts is also the end of the table in front of it. So
+`ActionConstantPtr` makes no reference to the literal out of a constant that a
+comparison reads (`is_table_end`), and the walking pointer keeps its own type:
+`v1 != (short *)0x400164`. The printer follows the address through copies, casts,
+zero offsets and phis (`is_used_as_address`) and prints it as an address when it is
+compared with another one, passed, stored or returned as a pointer to an object of
+more than one byte, or indexed, read through or computed with in the same
+expression. `decompile-project`
+defines each macro its bodies use in the header, under `#ifndef`
+(`#define KERN_ERR "\001" "3"`). Exercised by `tests/stages/kuna-kernlog.xml`.
+
 (kuna `cstringconst`, default on) A pointer-wide constant inside a string-literal
 section prints as the literal there, whatever type it reaches the printer with
 (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_cstringconst.rs`). `pushConstant`
@@ -4525,6 +4613,17 @@ there is a kind at once; else a kuna warning's producer tag, else `other`.
 give the same records but for `line`. The verdict does not move here either;
 `error` stays reserved for a failed function.
 
+**A whole-program run counts the functions that hit bad instructions.** A body
+cut short by bytes that do not decode is still a decompiled function, so a run
+decoded in the wrong mode reports no failure.
+`decompiler/crates/kuna-console/src/project.rs (FuncResult::hit_bad_instruction)`
+reads the same records: a function counts when one of its warnings has kind
+`bad-instruction`. The
+`decompile-all --json` document carries the count as `bad_instruction_functions`
+and the `decompile-project` completion line as `N ran into bad instructions`,
+both only when it is not 0, so a clean run's output is unchanged. The verdict
+and the exit status stay as they were.
+
 Go integer stores use `p9_emit/kuna_gostorevalue.rs` to match the rendered
 pointer's pointee type. When both source and destination are signed or unsigned
 integers of the same one-, two-, four- or eight-byte width with different
@@ -5685,7 +5784,7 @@ section above); and with no direct access, a type is preferred to the unknown
 byte a `void *` use stands for, then the larger object, then the declaration
 more functions make. For a global the batch did not reconcile, every other type
 is listed in a comment on the line; a reconciled one carries its other types in
-the casts. Over the 45 exports of the cast
+the casts, and one declared by its bytes keeps a comment naming them. Over the 45 exports of the cast
 corpus that is 891 declarations, 173 of them with such a comment and 60
 addresses left undeclared; `gcc -fsyntax-only` reports 36,471 errors against
 36,648 without the option, because direct reads of a now-declared name
@@ -6106,7 +6205,8 @@ carries the definition's name, so its definition and prototype take
 `<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
 definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
-and its stub keeps the name its callers print. Calls through the
+and its stub keeps the name its callers print; the Thumb entry in front of an
+ARM stub then still takes the `_plt` name, since the stub holds the plain one. Calls through the
 stub keep the definition's name, so the unit defines the export once. Output
 with no project header (`decompile-all`, a server's single function, and
 `kuna decompile`'s `print C` in `ifacedecomp.rs`) gives such a

@@ -57,6 +57,8 @@ pub(crate) mod kuna_framemode;
 pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
+mod kuna_ppc64toc;
+mod kuna_tocreach;
 mod kuna_picpool;
 mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
