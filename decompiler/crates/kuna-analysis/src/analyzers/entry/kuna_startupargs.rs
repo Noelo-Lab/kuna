@@ -32,8 +32,10 @@
 //!
 //! Any program could pass those, so what the callee returns must also become the
 //! exit status: the startup hands it to another call as its first argument
-//! (`exit(main(...))`). In the first and the third form it may return it instead, to
-//! a caller that does (MSVC's debug runtime keeps `invoke_main` out of line).
+//! (`exit(main(...))`), which is no import other than `exit` or `ExitProcess`, and
+//! does not end the program through one of those with another function's result. In
+//! the first and the third form it may return it instead, to a caller that does
+//! (MSVC's debug runtime keeps `invoke_main` out of line).
 //!
 //! **ELF** ([`elf_main`]). The second argument is the word the initial stack pointer
 //! points at and the third the address of the word after it. Those are `argc` and
@@ -89,6 +91,16 @@ pub(super) enum UserEntry {
     WinMain { wide: bool },
 }
 
+/// What a call reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Callee {
+    /// The code at this address, which may be an import's jump thunk.
+    Code(u64),
+    /// What the word at this address points at, such as an import slot.
+    Slot(u64),
+    Unknown,
+}
+
 /// What a register or stack slot holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Val {
@@ -121,19 +133,28 @@ struct Step {
     next: u64,
     falls: bool,
     branches: Vec<u64>,
-    /// A call, with the callee of a direct one.
-    call: Option<Option<u64>>,
+    call: Option<Callee>,
     returns: bool,
 }
 
 /// One call the code makes.
 struct Call {
     site: u64,
-    target: Option<u64>,
+    callee: Callee,
     args: [Val; 4],
     /// Where it returns to, and what the code holds there.
     next: u64,
     after: State,
+}
+
+impl Call {
+    /// The callee of a direct call.
+    fn target(&self) -> Option<u64> {
+        match self.callee {
+            Callee::Code(at) => Some(at),
+            _ => None,
+        }
+    }
 }
 
 /// The calling convention's registers.
@@ -331,8 +352,14 @@ impl<'a> Reader<'a> {
                     step.falls = false;
                     step.returns = true;
                 }
-                OpCode::CPUI_CALL => step.call = Some(target),
-                OpCode::CPUI_CALLIND => step.call = Some(None),
+                OpCode::CPUI_CALL => step.call = Some(target.map_or(Callee::Unknown, Callee::Code)),
+                OpCode::CPUI_CALLIND => {
+                    let ptr = self.abi.ptr;
+                    step.call = Some(match op.ins.first().map(|vn| self.read(state, vn)) {
+                        Some(Val::Global(slot, width)) if width == ptr => Callee::Slot(slot),
+                        _ => Callee::Unknown,
+                    });
+                }
                 OpCode::CPUI_STORE => {
                     let (Some(ptr), Some(val)) = (op.ins.get(1), op.ins.get(2)) else { continue };
                     match (self.read(state, ptr), self.read(state, val)) {
@@ -368,7 +395,7 @@ impl<'a> Reader<'a> {
     fn return_from(&mut self, site: u64, state: &mut State) {
         let ptr = self.abi.ptr;
         if let Val::Unknown(id, at) = self.read_cell(state, self.abi.sp, ptr) {
-            state.cells.insert(self.abi.sp, (ptr, Val::Unknown(id, at + i64::from(ptr))));
+            state.cells.insert(self.abi.sp, (ptr, Val::Unknown(id, at.wrapping_add(i64::from(ptr)))));
             state.stack.remove(&(id, at));
         }
         for cell in &self.abi.clobbered {
@@ -387,7 +414,7 @@ impl<'a> Reader<'a> {
         [1, 2, 3, 4].map(|n| match top {
             // The return address is on top of them.
             Val::Unknown(id, at) => {
-                state.stack.get(&(id, at + n * i64::from(ptr))).copied().unwrap_or_else(|| self.unknown())
+                state.stack.get(&(id, at.wrapping_add(n * i64::from(ptr)))).copied().unwrap_or_else(|| self.unknown())
             }
             _ => self.unknown(),
         })
@@ -405,10 +432,10 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let Some(step) = self.step(at, &mut state) else { continue };
-            if let Some(target) = step.call {
+            if let Some(callee) = step.call {
                 let args = self.arguments(&mut state);
                 self.return_from(at, &mut state);
-                if !on_call(Call { site: at, target, args, next: step.next, after: state.clone() }) {
+                if !on_call(Call { site: at, callee, args, next: step.next, after: state.clone() }) {
                     return returned;
                 }
             }
@@ -433,7 +460,7 @@ impl<'a> Reader<'a> {
             let mut callees = Vec::new();
             for start in routines {
                 self.follow(start, State::default(), &mut |call| {
-                    callees.extend(call.target);
+                    callees.extend(call.target());
                     true
                 });
             }
@@ -471,11 +498,14 @@ struct Reached {
 }
 
 /// The user entry function a PE's startup calls, and which one it is. `data`
-/// accepts an address in the image's data; `image_base` is `&__ImageBase`.
+/// accepts an address in the image's data; `image_base` is `&__ImageBase`; `ends`
+/// tells whether an import ends the program with the status it is passed, `None`
+/// for the image's own code and for what is not known.
 pub(super) fn pe_user_entry(
     startup: &Startup,
     image_base: u64,
     data: &dyn Fn(u64) -> bool,
+    ends: &dyn Fn(Callee) -> Option<bool>,
 ) -> Option<(u64, UserEntry)> {
     let mut reader = Reader::new(startup, false)?;
     let ptr = reader.abi.ptr;
@@ -490,12 +520,12 @@ pub(super) fn pe_user_entry(
                 calls.push(call);
                 true
             });
-            let callee = |site: u64| calls.iter().find(|c| c.site == site).and_then(|c| c.target);
+            let callee = |site: u64| calls.iter().find(|c| c.site == site).and_then(Call::target);
             let distinct = |[a, b, c]: [Option<u64>; 3]| {
                 a.is_some() && b.is_some() && c.is_some() && a != b && b != c && a != c
             };
             for call in &calls {
-                let Some(target) = call.target.filter(|&t| (startup.local)(t)) else { continue };
+                let Some(target) = call.target().filter(|&t| (startup.local)(t)) else { continue };
                 // Which function the arguments say it is, the routine that fetches
                 // its command line, and whether the result may be returned.
                 let (is_main, line, may_return) = match call.args {
@@ -518,7 +548,14 @@ pub(super) fn pe_user_entry(
                     }
                     _ => continue,
                 };
-                if !exits_with(&mut reader, &reached, (index, call), may_return) {
+                // The status an import ends the program with is another routine's.
+                let other_status = calls.iter().any(|end| {
+                    let Val::Result(site) = end.args[0] else { return false };
+                    site != call.site
+                        && ends(end.callee) == Some(true)
+                        && callee(site).is_some_and(|t| t != target && (startup.local)(t))
+                });
+                if other_status || !exits_with(&mut reader, &reached, (index, call), may_return, ends) {
                     continue;
                 }
                 let kind = if is_main {
@@ -532,7 +569,7 @@ pub(super) fn pe_user_entry(
                 }
             }
             for call in calls {
-                if let Some(target) = call.target.filter(|&t| (startup.local)(t)) {
+                if let Some(target) = call.target().filter(|&t| (startup.local)(t)) {
                     if known.insert(target) {
                         reached.push(Reached { start: target, from: Some((index, call)) });
                     }
@@ -551,15 +588,21 @@ pub(super) fn pe_user_entry(
 
 /// Whether the result of `call`, made by the function at an index of `reached`,
 /// becomes the program's exit status: some path hands it to another call as its
-/// first argument or, where `may_return`, returns it to a caller for which the
-/// same holds.
-fn exits_with(reader: &mut Reader, reached: &[Reached], call: (usize, &Call), may_return: bool) -> bool {
+/// first argument, not an import that goes on, or, where `may_return`, returns it to
+/// a caller for which the same holds.
+fn exits_with(
+    reader: &mut Reader,
+    reached: &[Reached],
+    call: (usize, &Call),
+    may_return: bool,
+    ends: &dyn Fn(Callee) -> Option<bool>,
+) -> bool {
     let mut next = Some(call);
     while let Some((index, call)) = next {
         let result = Val::Result(call.site);
         let mut passed = false;
         let returned = reader.follow(call.next, call.after.clone(), &mut |later| {
-            passed = later.args[0] == result;
+            passed = later.args[0] == result && ends(later.callee) != Some(false);
             !passed
         });
         if passed {
@@ -603,16 +646,19 @@ pub(super) fn elf_main(startup: &Startup, pointer: &dyn Fn(u64) -> Option<u64>) 
                 continue;
             }
         }
-        if let Some(target) = step.call {
-            let target = target.filter(|&t| (startup.local)(t));
-            let callee = state.clone();
+        if let Some(callee) = step.call {
+            let target = match callee {
+                Callee::Code(at) => Some(at).filter(|&t| (startup.local)(t)),
+                _ => None,
+            };
+            let entered = state.clone();
             let thunk = target.and_then(|t| reader.through_thunk(t, state.clone()));
             let after = thunk.unwrap_or_else(|| {
                 reader.return_from(at, &mut state);
                 state
             });
             work.push((step.next, after));
-            work.extend(target.map(|t| (t, callee)));
+            work.extend(target.map(|t| (t, entered)));
             continue;
         }
         work.extend(step.branches.into_iter().map(|to| (to, state.clone())));

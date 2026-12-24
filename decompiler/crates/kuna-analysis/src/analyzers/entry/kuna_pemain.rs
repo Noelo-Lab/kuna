@@ -51,7 +51,8 @@ use object::{FileKind, LittleEndian as LE};
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
-use super::kuna_startupargs::{pe_user_entry, Startup, UserEntry};
+use super::kuna_guimain::{released_bytes, takes_exit_status};
+use super::kuna_startupargs::{pe_user_entry, Callee, Startup, UserEntry};
 use super::{executable_sections, existing_function_addrs, in_executable_section};
 
 /// (kuna) The PE user-entry naming pass (`pemain`).
@@ -113,7 +114,7 @@ fn pe_main(
     } else if let Some(hit) = mingw_main_call(file, &execs, &imports, &local) {
         hit
     } else {
-        startup_call(file, bytes, code?, &execs, &named, &local)?
+        startup_call(file, bytes, code?, &execs, &imports, &local)?
     };
 
     let vma = follow_jmp_thunks(&execs, site_target);
@@ -144,7 +145,7 @@ fn startup_call(
     bytes: &[u8],
     (translate, code_space): (&dyn Translate, &Rc<AddrSpace>),
     execs: &[(u64, u64, Vec<u8>)],
-    named: &dyn Fn(&str) -> bool,
+    imports: &[(u64, String)],
     local: &dyn Fn(u64) -> bool,
 ) -> Option<(u64, &'static str)> {
     if !runs_a_program(bytes)? {
@@ -155,7 +156,24 @@ fn startup_call(
             && file.sections().any(|s| s.address() <= at && at < s.address().saturating_add(s.size()))
     };
     let startup = Startup { translate, code_space, wide: file.is_64(), entry: file.entry(), local };
-    let (target, entry) = pe_user_entry(&startup, file.relative_address_base(), &data)?;
+    let ends = |callee: Callee| {
+        let at = match callee {
+            Callee::Code(at) => import_thunk(execs, at, file.is_64()).unwrap_or(at),
+            Callee::Slot(at) => at,
+            Callee::Unknown => return None,
+        };
+        imports.iter().find(|(slot, _)| *slot == at).map(|(_, name)| takes_exit_status(name))
+    };
+    let (target, entry) = pe_user_entry(&startup, file.relative_address_base(), &data, &ends)?;
+    // `__stdcall`: the callee releases its four arguments, unless it never returns
+    // or only jumps on (`jmp AfxWinMain`).
+    if matches!(entry, UserEntry::WinMain { .. })
+        && !file.is_64()
+        && released_bytes(translate, code_space, execs, follow_jmp_thunks(execs, target)).is_some_and(|n| n != 0x10)
+    {
+        return None;
+    }
+    let named = |name: &str| imports.iter().any(|(_, import)| import == name);
     const WIDE: [&str; 5] =
         ["__p___wargv", "__wgetmainargs", "_wcmdln", "_get_wide_winmain_command_line", "GetCommandLineW"];
     const NARROW: [&str; 5] =
@@ -169,6 +187,13 @@ fn startup_call(
         UserEntry::WinMain { wide: read } if read || wide => "wWinMain",
         UserEntry::WinMain { .. } => "WinMain",
     }))
+}
+
+/// The slot the import thunk at `at` (`jmp [slot]`) jumps through.
+fn import_thunk(execs: &[(u64, u64, Vec<u8>)], at: u64, rip_relative: bool) -> Option<u64> {
+    let [0xFF, 0x25, d @ ..] = span(execs, at, at.checked_add(6)?)? else { return None };
+    let word = i32::from_le_bytes(d.try_into().ok()?);
+    Some(if rip_relative { (at + 6).wrapping_add(word as i64 as u64) } else { u64::from(word as u32) })
 }
 
 /// Whether the image is a program, which has a user entry, rather than a DLL, a

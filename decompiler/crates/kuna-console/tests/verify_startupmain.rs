@@ -91,6 +91,32 @@ fn a_callee_whose_result_is_not_the_exit_status_is_not_main() {
     assert_eq!(user_entry("startupmain_pe_x86_64.exe", &[exit]), None, "exit_program(0)");
 }
 
+/// The import the result is handed to is `exit` or `ExitProcess`, not one that goes
+/// on, and the program does not exit with another routine's result.
+#[test]
+fn a_callee_whose_result_the_program_goes_on_from_is_not_main() {
+    let program = "startupmain_pe_i386.exe";
+    // push esi; call exit_program; int3  ->  push esi; call [import]
+    let exit_program: &[u8] = &[0x56, 0xe8, 0x1b, 0, 0, 0, 0xcc];
+    let exit_process: (&[u8], &[u8]) = (exit_program, &[0x56, 0xff, 0x15, 0x2c, 0x20, 0x40, 0]);
+    assert_eq!(user_entry(program, &[exit_process]), Some((0x4010b0, "main")), "ExitProcess(main())");
+    let tick_count: (&[u8], &[u8]) = (exit_program, &[0x56, 0xff, 0x15, 0x28, 0x20, 0x40, 0]);
+    assert_eq!(user_entry(program, &[tick_count]), None, "GetTickCount(result)");
+    // if (!is_managed()) exit_program(result);  ->  ExitProcess(is_managed(result));
+    let another: (&[u8], &[u8]) = (
+        &[0xe8, 0x15, 0, 0, 0, 0x84, 0xc0, 0x75, 0x07, 0x56, 0xe8, 0x1b, 0, 0, 0, 0xcc],
+        &[0x56, 0xe8, 0x14, 0, 0, 0, 0x50, 0xff, 0x15, 0x2c, 0x20, 0x40, 0, 0xcc, 0xcc, 0xcc],
+    );
+    assert_eq!(user_entry(program, &[another]), None, "ExitProcess(is_managed(result))");
+}
+
+/// An i386 `WinMain` is `__stdcall` and releases its four arguments.
+#[test]
+fn a_callee_that_releases_other_arguments_is_not_winmain() {
+    let release: (&[u8], &[u8]) = (&[0xc2, 0x10, 0], &[0xc2, 0x0c, 0]);
+    assert_eq!(user_entry("startupmain_gui_pe_i386.exe", &[release]), None, "ret 0xc");
+}
+
 /// Three values that are not the runtime's argc, argv and envp.
 #[test]
 fn other_arguments_are_not_mains() {

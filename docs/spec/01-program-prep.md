@@ -9053,8 +9053,11 @@ callee to be the image's own code, called by the entry point's code or by a func
 at most three calls below it, the only such callee at the shallowest depth that has
 one, and its result to become the exit status: handed to a later call as the first
 argument (`exit(main(...))`), or, in the first and third form, returned to a caller
-that does so, as MSVC's debug `invoke_main` does. A DLL and an image whose subsystem
-is neither the GUI nor the console one have no user entry and are not read.
+that does so, as MSVC's debug `invoke_main` does. An import that takes it is `exit` or
+`ExitProcess`, and the code that makes the call passes no other function's result to
+one of those. An i386 routine that returns and releases anything but four arguments is
+no `WinMain`. A DLL and an image whose subsystem is neither the GUI nor the console one
+have no user entry and are not read.
 
 The name is `main`, or `wmain` where the image imports only the wide accessors; a
 static UCRT imports both kinds, so its `wmain` is called `main`. The GUI entry is
