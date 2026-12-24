@@ -180,13 +180,13 @@ pub(super) fn call_sites_counted(
         let site_start = c.offset(cs_enc).ok_or(UNDECODED)?;
         let site_len = c.offset(cs_enc).ok_or(UNDECODED)?;
         let pad = c.offset(cs_enc).ok_or(UNDECODED)?;
-        c.uleb().ok_or(UNDECODED)?;
+        let cleanup = c.uleb().ok_or(UNDECODED)? == 0;
         let site_end = site_start.checked_add(site_len).ok_or(OUTSIDE)?;
         if site_end > len {
             return Err(OUTSIDE);
         }
         if pad != 0 && site_len != 0 {
-            sites.push(Site { start: start + site_start, end: start + site_end, at: lp_start.wrapping_add(pad) });
+            sites.push(Site { start: start + site_start, end: start + site_end, at: lp_start.wrapping_add(pad), cleanup });
         }
     }
     Ok(sites)
@@ -202,7 +202,7 @@ mod tests {
         // [omit][omit][uleb128][len=8] (0x4,0x5 -> pad 0x20, action 1) (0x10,0x3 -> 0, action 0)
         let lsda = [0xff, 0xff, 0x01, 0x08, 0x04, 0x05, 0x20, 0x01, 0x10, 0x03, 0x00, 0x00];
         let sites = call_sites(&lsda, 0x9000, (0x1000, 0x40), 8, true).unwrap();
-        assert_eq!(sites, vec![Site { start: 0x1004, end: 0x1009, at: 0x1020 }]);
+        assert_eq!(sites, vec![Site { start: 0x1004, end: 0x1009, at: 0x1020, cleanup: false }]);
     }
 
     /// LLVM's form: udata4 call sites and a type table offset to skip.
@@ -214,7 +214,7 @@ mod tests {
         lsda.extend_from_slice(&0x30u32.to_le_bytes());
         lsda.push(0x01);
         let sites = call_sites(&lsda, 0x9000, (0x2000, 0x100), 8, true).unwrap();
-        assert_eq!(sites, vec![Site { start: 0x2002, end: 0x2008, at: 0x2030 }]);
+        assert_eq!(sites, vec![Site { start: 0x2002, end: 0x2008, at: 0x2030, cleanup: false }]);
     }
 
     /// An explicit pc-relative lpStart moves every landing pad.
@@ -225,7 +225,7 @@ mod tests {
         lsda.extend_from_slice(&0x0fffu32.to_le_bytes());
         lsda.extend_from_slice(&[0xff, 0x01, 0x04, 0x00, 0x02, 0x08, 0x00]);
         let sites = call_sites(&lsda, 0x9000, (0x1000, 0x10), 4, true).unwrap();
-        assert_eq!(sites, vec![Site { start: 0x1000, end: 0x1002, at: 0xa008 }]);
+        assert_eq!(sites, vec![Site { start: 0x1000, end: 0x1002, at: 0xa008, cleanup: true }]);
     }
 
     #[test]
@@ -262,6 +262,6 @@ mod tests {
         lsda.extend_from_slice(&0x18u32.to_be_bytes());
         lsda.push(0x00);
         let sites = call_sites(&lsda, 0x9000, (0x1000, 0x40), 4, false).unwrap();
-        assert_eq!(sites, vec![Site { start: 0x1004, end: 0x1008, at: 0x1018 }]);
+        assert_eq!(sites, vec![Site { start: 0x1004, end: 0x1008, at: 0x1018, cleanup: true }]);
     }
 }

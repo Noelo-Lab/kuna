@@ -72,6 +72,8 @@ pub(crate) struct Site {
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub(crate) at: u64,
+    /// The pad only cleans up and hands the exception on.
+    pub(crate) cleanup: bool,
 }
 
 /// What a table says about a throw from inside one of its ranges.
@@ -179,6 +181,8 @@ pub(crate) struct Resumption {
     everywhere: Option<&'static str>,
     /// 32-bit x86 PE: the functions that register a frame for their caller.
     seh: Option<x86seh::Frames>,
+    catches: bool,
+    faults: bool,
 }
 
 impl Resumption {
@@ -193,16 +197,19 @@ impl Resumption {
     /// tables states (Go's `deferreturn`), which only add points.
     pub(crate) fn from_regions(regions: Vec<Region>, extra: Vec<Site>, uncovered: Option<&'static str>) -> Self {
         let mut covers = Vec::with_capacity(regions.len());
+        let mut catches = uncovered.is_some() || extra.iter().any(|s| !s.cleanup);
         let mut sites: Vec<(u64, u64, u64)> = extra.iter().map(|s| (s.start, s.end, s.at)).collect();
         for region in regions {
+            catches |= matches!(region.cover, Cover::Unknown(_));
             if let Cover::Sites(list) = &region.cover {
+                catches |= list.iter().any(|s| !s.cleanup);
                 sites.extend(list.iter().map(|s| (s.start, s.end, s.at)));
             }
             covers.push((region.start, region.end, region.cover));
         }
         let (regions, sites) = (Spans::new(covers), Spans::new(sites));
         let everywhere = (regions.deep || sites.deep).then_some(TOO_DEEP);
-        Resumption { regions, sites, uncovered, everywhere, seh: None }
+        Resumption { regions, sites, uncovered, everywhere, seh: None, catches: catches || everywhere.is_some(), faults: false }
     }
 
     /// Read the image's tables (see the module doc).
@@ -256,13 +263,16 @@ impl Resumption {
         Ok(())
     }
 
-    /// Does the function around `vma` register an x86 SEH frame? One handler then
-    /// serves the whole function, at an address the frame's own record holds.
-    pub(crate) fn registers_frame(&self, listing: &Listing, vma: u64) -> bool {
-        let Some(seh) = &self.seh else { return false };
-        let Some(from) = listing.function_containing(vma).map(|f| f.entry) else { return true };
-        let next = listing.next_function_after(from).map(|f| f.entry);
-        listing.instructions_in_range(from, next).any(|(_, insn)| seh.registers(insn).is_some())
+    /// Can some function of the file go on after an exception: a landing pad other
+    /// than a cleanup, a recovery point, a registered frame, or a table that does
+    /// not say?
+    pub(crate) fn catches(&self) -> bool {
+        self.catches || self.seh.as_ref().is_some_and(x86seh::Frames::any)
+    }
+
+    /// Does a fault in plain code raise an exception, as well as a call?
+    pub(crate) fn faults(&self) -> bool {
+        self.faults
     }
 
     /// One line for `KUNA_NORETURN_TRACE`: what the image's tables gave.
@@ -442,10 +452,11 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
 
     // Go's recovery points come from its own table and add to whatever the unwind
     // tables say: Go code has no FDE, so its coverage is the unwind tables' too.
-    if crate::sourcelang::detect_compiler(file, ctx.bytes) == crate::sourcelang::Compiler::Go {
+    let go = crate::sourcelang::detect_compiler(file, ctx.bytes) == crate::sourcelang::Compiler::Go;
+    if go {
         match crate::pclntab::recovery_points(file) {
             Some(rows) => {
-                tables.extra.extend(rows.into_iter().filter_map(|(start, end, at)| Some(Site { start, end, at: at? })))
+                tables.extra.extend(rows.into_iter().filter_map(|(start, end, at)| Some(Site { start, end, at: at?, cleanup: false })))
             }
             None => tables.refuse("its Go recovery points (_func.deferreturn) are not read"),
         }
@@ -457,6 +468,7 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
 
     let mut resumption = tables.finish(&mem);
     resumption.seh = seh;
+    resumption.faults = go || matches!(file.format(), object::BinaryFormat::Pe | object::BinaryFormat::Coff);
     resumption
 }
 
@@ -481,7 +493,7 @@ fn static_keys(file: &object::File, relocatable: bool, words: &[u8], base: u64, 
     };
     for i in (0..words.len()).step_by(4) {
         if let (Some(start), Some(target)) = (at(i), at(i + 4)) {
-            tables.extra.push(Site { start, end: start + 1, at: target });
+            tables.extra.push(Site { start, end: start + 1, at: target, cleanup: true });
         }
     }
 }
@@ -554,6 +566,7 @@ impl Tables {
         if everywhere.is_some() {
             let mut resumption = Resumption::from_regions(Vec::new(), Vec::new(), self.uncovered);
             resumption.everywhere = everywhere;
+            resumption.catches = true;
             return resumption;
         }
         Resumption::from_regions(self.regions, self.extra, self.uncovered)

@@ -23,11 +23,14 @@ const REGISTERS: &str = "it registers an x86 SEH frame at fs:[0], whose handler 
 #[derive(Debug, Default)]
 pub(super) struct Frames {
     helpers: BTreeSet<u64>,
+    /// Some function registers a frame, itself or through a helper.
+    any: bool,
 }
 
 impl Frames {
     pub(super) fn new(listing: &Listing, names: &Names) -> Frames {
         let mut helpers = BTreeSet::new();
+        let mut any = false;
         for (&entry, _) in listing.functions() {
             if names.at(entry).iter().any(|name| name.starts_with("SEH_prolog") || name.starts_with("EH_prolog")) {
                 helpers.insert(entry);
@@ -40,11 +43,17 @@ impl Frames {
                 stores += usize::from(writes_fs0(insn));
                 returns |= insn.flow.is_terminal;
             }
+            any |= stores > 0;
             if stores == 1 && returns {
                 helpers.insert(entry);
             }
         }
-        Frames { helpers }
+        any |= !helpers.is_empty();
+        Frames { helpers, any }
+    }
+
+    pub(super) fn any(&self) -> bool {
+        self.any
     }
 
     pub(super) fn helper_count(&self) -> usize {

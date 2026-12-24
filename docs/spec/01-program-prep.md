@@ -14290,23 +14290,29 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   function ending in `call exit` — used to run past the call into alignment
   padding and the next function with a funcboundflow warning. The walk proves the
   loop closed: no edge or conditional tail call leaves it, no unresolved indirect
-  jump sits in it, and no landing pad of it may return. The verdict is `Endless`
-  whenever the proof rests on a loop: some instruction the walk reaches has no path
-  to a call that ends the program, the thread or the frame, or a path ends at a call
-  to a function already found `Endless`. So `if (bad(x)) abort(); pump(x);` is
-  `Endless` as well, however many wrappers down the loop is. `for (;;) if (bad(x))
-  abort();` is not: every instruction of it can reach the `abort`.
+  jump sits in it, and no landing pad of it may return.
 
   An exception is still a way out of a loop, and `try { pump(); } catch (Done&) {}
-  rest();` runs `rest()`, which the compiler often places right after the call. So
-  an endless function keeps the default while a call to it is covered by a landing
-  pad from which a walk of the caller finds a way on
-  (`Rules::unless_caught`; "a caller can go on after an exception from its endless
-  loop"). A pad that only cleans up and resumes the unwind does not count. Every
-  function found `Endless` is asked this, a wrapper about its own callers, so the
-  answer holds at any depth. A call from a 32-bit x86 PE function that registers an
-  exception frame counts as covered wherever it sits: the function has one handler,
-  in a table kuna does not decode.
+  rest();` runs `rest()`, which the compiler often places right after the call. So a
+  loop that calls something is a verdict of its own, `Endless`: some instruction the
+  walk reaches has no path to a call that ends the program, the thread or the frame,
+  and one such instruction is a call that may come back, or a path ends at a call to
+  a function already found `Endless`. So `if (bad(x)) abort(); pump(x);` is
+  `Endless` as well, however many wrappers down the loop is. `for (;;) if (bad(x))
+  abort();` is not: every instruction of it can reach the `abort`. A loop that calls
+  nothing raises nothing and is no-return, except on PE and in Go, where a fault in
+  plain code raises an exception too.
+
+  The caller that catches need not name the function: MIPS libraries and `-fno-plt`
+  code call through the GOT, others through a table or a pointer. So kuna does not
+  look for the callers. An `Endless` function stands only when nothing in the file
+  catches (`Resumption::catches`), as in a C library. A landing pad with action 0 in
+  its LSDA only cleans up and does not count; any other pad, a PE scope with an
+  `__except` or `__finally` block, a Go recovery point, a table kuna cannot read
+  and, on 32-bit x86 PE, any function that registers a frame do. In a file that
+  catches, every `Endless` function is withdrawn once the call-graph fixpoint is
+  reached and it has been judged again with every callee known (`Rules::caught`;
+  "an exception can leave its endless loop, and the file catches exceptions").
 
   Known limits. These leave a loop in ways no table states, so the code after the
   call is lost: `__builtin_setjmp` in the caller, whose receiver is an address only

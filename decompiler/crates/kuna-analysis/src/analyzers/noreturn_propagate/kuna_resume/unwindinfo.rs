@@ -355,7 +355,7 @@ mod tests {
         let entry = Entry { start: 0x1000, end: 0x1040, encoding: 0x4200_0000, lsda: Some(0x8000) };
         assert_eq!(
             cover(&entry, Some(0x0400_0000), None, &mem, 8, true),
-            Cover::Sites(vec![Site { start: 0x1004, end: 0x1009, at: 0x1020 }])
+            Cover::Sites(vec![Site { start: 0x1004, end: 0x1009, at: 0x1020, cleanup: false }])
         );
     }
 

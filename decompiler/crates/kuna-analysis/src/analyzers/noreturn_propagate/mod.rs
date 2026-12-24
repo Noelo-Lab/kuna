@@ -112,9 +112,9 @@ pub(crate) enum Verdict {
     /// No path returns, from the entry or from any point an exception resumes
     /// the function at, and one ends at a call that does not come back.
     NoReturn,
-    /// No path returns, and one loops, here or in a callee, whatever the other
-    /// paths end at. An exception is a way out of a loop, so the callers decide
-    /// ([`Rules::unless_caught`]).
+    /// No path returns, and one ends in a loop that calls, here or in a callee,
+    /// whatever the other paths end at. An exception is a way out of the loop, so
+    /// it does not stand where one may be caught ([`Rules::caught`]).
     Endless,
     /// No path the rule walked returns, but the image's tables do not say where
     /// an exception resumes the function, for this reason: the default stands.
@@ -145,7 +145,7 @@ struct Paths {
     /// The instructions a path ends at, in a call that ends the program, the
     /// thread or the frame.
     stops: Vec<u64>,
-    /// One ends at a call to a function that loops.
+    /// One ends at a call to an [`Verdict::Endless`] function.
     looped: bool,
 }
 
@@ -159,12 +159,9 @@ impl Paths {
         }
     }
 
-    /// Does the proof rest on a loop: a callee's, or one of the instructions
-    /// `visited` from which no path stops?
-    fn loops(&self, visited: &BTreeSet<u64>) -> bool {
-        if self.looped || self.stops.is_empty() {
-            return true;
-        }
+    /// The instructions of `visited` from which no path stops: a loop, and what
+    /// only leads there.
+    fn loops(&self, visited: &BTreeSet<u64>) -> BTreeSet<u64> {
         let mut into: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for &(from, to) in &self.steps {
             into.entry(to).or_default().push(from);
@@ -178,21 +175,22 @@ impl Paths {
                 }
             }
         }
-        !visited.is_subset(&stopping)
+        visited - &stopping
     }
 }
 
 /// The verdict when no path returns: `looped` when the proof rests on a loop,
-/// `refused` when something about the function is unknown.
+/// `leavable` when an exception can leave that loop, `refused` when something
+/// about the function is unknown.
 ///
 /// What the tables do not say holds back such a proof only. A function whose
 /// paths end at `abort` or a throw helper and whose handler kuna cannot decode
 /// almost always is what it looks like (`terminate`, `_inconsistency`, Delphi's
 /// `_Halt0`), so the plain proof stands unless the unknown is a catch block.
-fn closed(looped: bool, refused: Option<&'static str>) -> Verdict {
+fn closed(looped: bool, leavable: bool, refused: Option<&'static str>) -> Verdict {
     match refused {
         Some(reason) if looped || goes_on(reason) => Verdict::Refused(reason),
-        _ if looped => Verdict::Endless,
+        _ if leavable => Verdict::Endless,
         _ => Verdict::NoReturn,
     }
 }
@@ -840,7 +838,7 @@ fn function_is_no_return(
     if assumed.iter().any(|&(vma, insn)| returns.leaves(vma, insn)) {
         return Verdict::MayReturn;
     }
-    closed(looped, refused)
+    closed(looped, looped, refused)
 }
 
 fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
@@ -869,8 +867,8 @@ fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
 /// the walk would otherwise end at. A function none of whose paths ends at a
 /// no-return transfer is an endless loop (musl `_Exit`: `syscall` in a `for (;;)`)
 /// and is no-return as well, as long as no edge, tail jump or landing pad leaves
-/// the loop, no unresolved indirect jump sits in it, and no caller catches an
-/// exception from it and goes on ([`Rules::unless_caught`]).
+/// the loop, no unresolved indirect jump sits in it, and no exception that
+/// something can catch leaves it ([`Rules::caught`]).
 ///
 /// Following a call to its fall-through assumes that the callee comes back there.
 /// A retpoline's does not: it replaces its return address, and the endless loop
@@ -1185,21 +1183,25 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
         Some(insn) => returns.leaves(site, insn),
         None => returns.unread().at(site).is_some_and(|insn| returns.leaves(site, &insn)),
     };
-    if assumed.into_iter().any(leaves) {
+    if assumed.iter().any(|&site| leaves(site)) {
         return Verdict::MayReturn;
     }
 
     // Every reachable path ends at a no-return transfer or runs in a loop with no
-    // way out: no path returns.
-    closed(before_pads == Some(false) || paths.loops(&visited), refused)
+    // way out: no path returns. A loop raises what the calls in it let through, or
+    // where plain code faults into an exception, anything.
+    let looping = paths.loops(&visited);
+    let leavable = paths.looped || !looping.is_empty() && (resume.faults() || assumed.iter().any(|at| looping.contains(at)));
+    closed(paths.looped || !looping.is_empty(), leavable, refused)
 }
 
 /// The refusal when the code after a branch to itself is not decoded. SLEIGH
 /// spells x86 `hlt` and `jmp .` alike, so the text names both.
 pub(crate) const WAIT_NOT_DECODED: &str = "the code after its branch to itself (a hlt wait or a jmp . loop) is not decoded";
 
-/// The refusal when an exception ends the loop for a caller that goes on.
-pub(crate) const CAUGHT: &str = "a caller can go on after an exception from its endless loop";
+/// The refusal when an exception can leave the loop, for a caller that may catch
+/// it.
+pub(crate) const CAUGHT: &str = "an exception can leave its endless loop, and the file catches exceptions";
 
 /// The refusal when a path passes a computed jump, whose recovered cases need
 /// not be all its targets.
@@ -1249,7 +1251,7 @@ impl Rules<'_> {
             listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
         );
         if !self.reach || strict == Verdict::Endless {
-            return (self.unless_caught(listing, entry, ends, strict), "strict");
+            return (strict, "strict");
         }
         let walk = function_reaches_only_noreturn(
             listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
@@ -1259,42 +1261,39 @@ impl Rules<'_> {
         if strict == Verdict::NoReturn && walk != Verdict::Endless {
             return (strict, "strict");
         }
-        (self.unless_caught(listing, entry, ends, walk), "walk")
+        (walk, "walk")
     }
 
-    /// An exception is the way out of `for (;;) step(next());`, and
-    /// `try { loop(); } catch (Done&) {} rest();` runs `rest()`. A compiler
-    /// often gives the catch block and the loop's return one address, so a caller
-    /// that ends at the call loses code that runs. Keep an endless function
-    /// returning while a call to it lands on a pad that may go on.
-    fn unless_caught(&self, listing: &Listing, entry: u64, ends: Ends, verdict: Verdict) -> Verdict {
-        if verdict != Verdict::Endless {
-            return verdict;
+    /// The functions of `endless` a caller can go on after. An exception is the way
+    /// out of `for (;;) step(next());`, and `try { loop(); } catch (Done&) {} rest();`
+    /// runs `rest()`. A compiler often gives the catch block and the loop's return
+    /// one address, so a caller that ends at the call loses code that runs. The
+    /// caller need not name the function: it calls through the GOT, a table or a
+    /// pointer. So an endless function stands only when nothing in the file catches
+    /// an exception. The others leave `terminal`.
+    fn caught(&self, listing: &Listing, terminal: &mut BTreeSet<u64>, mut endless: BTreeSet<u64>) -> BTreeSet<u64> {
+        if !self.resume.catches() {
+            return BTreeSet::new();
         }
-        let mut pads = BTreeSet::new();
-        let mut points = Vec::new();
-        for site in listing.refs_to(entry).iter().filter(|r| r.kind == RefKind::Call) {
-            let Some(call) = listing.instruction_at(site.from) else { continue };
-            points.clear();
-            let framed = self.resume.registers_frame(listing, site.from);
-            if framed || self.resume.points(site.from, call, &mut points).is_err() {
-                return Verdict::Refused(CAUGHT);
+        // A sweep can take code that ends at a callee it has not concluded yet for
+        // a loop, so ask again with every callee known.
+        let mut open = true;
+        while open {
+            open = false;
+            for entry in endless.clone() {
+                terminal.remove(&entry);
+                endless.remove(&entry);
+                let (verdict, _) = self.judge(listing, entry, Ends { all: terminal, endless: &endless });
+                terminal.insert(entry);
+                if verdict == Verdict::NoReturn {
+                    open = true;
+                } else {
+                    endless.insert(entry);
+                }
             }
-            pads.extend(points.iter().copied());
         }
-        let goes_on = |pad: u64| {
-            let Some(from) = listing.function_containing(pad).map(|f| f.entry) else { return true };
-            let next = listing.next_function_after(from).map(|f| f.entry);
-            let body = ListingInstructionBody::new(listing, from, next);
-            let walk = reaches_only_noreturn_walk(
-                &body, pad, (from, next), ends, self.slot_sites, self.error_recog, self.resume, self.returns,
-            );
-            !matches!(walk, Verdict::NoReturn | Verdict::Endless)
-        };
-        if pads.into_iter().any(goes_on) {
-            return Verdict::Refused(CAUGHT);
-        }
-        Verdict::Endless
+        terminal.retain(|entry| !endless.contains(entry));
+        endless
     }
 }
 
@@ -1347,8 +1346,12 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
             if skip(entry, &terminal) {
                 continue;
             }
-            match rules.judge(listing, entry, Ends { all: &terminal, endless: &endless }) {
+            let ends = Ends { all: &terminal, endless: &endless };
+            match rules.judge(listing, entry, ends) {
                 (verdict @ (Verdict::NoReturn | Verdict::Endless), rule) => {
+                    if verdict == Verdict::Endless {
+                        endless.insert(entry);
+                    }
                     let name = listing
                         .function_at(entry)
                         .and_then(|f| f.name.clone())
@@ -1358,9 +1361,6 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
                     }
                     discovered.insert(entry, NoReturnFact { addr: entry, name });
                     terminal.insert(entry);
-                    if verdict == Verdict::Endless {
-                        endless.insert(entry);
-                    }
                     refused.remove(&entry);
                     changed = true;
                 }
@@ -1388,6 +1388,18 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
                 eprintln!("noreturn-pads {entry:#x} propagate {reason}");
             }
         }
+    }
+
+    // Withdrawn here and not refused in the sweeps, so that each function whose
+    // proof ends at one of them is found `Endless` and withdrawn as well.
+    let caught = rules.caught(listing, &mut terminal, endless);
+    for &entry in &caught {
+        discovered.remove(&entry);
+        refused.insert(entry, CAUGHT);
+    }
+    if !caught.is_empty() {
+        // One that returns once the loop it calls may come back needs no reason.
+        refused.retain(|&entry, _| rules.judge(listing, entry, Ends::known(&terminal)).0 != Verdict::MayReturn);
     }
 
     Propagated {
@@ -2098,8 +2110,9 @@ mod tests {
         assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[(0x101, 0x400)])), Verdict::Endless);
     }
 
-    /// `if (..) abort(); for (;;);` rests on its loop, `for (;;) if (..) abort();`
-    /// does not: every pass of that loop can reach the abort.
+    /// `if (..) abort(); for (;;) step();` rests on its loop, which an exception can
+    /// leave. `for (;;) if (..) abort();` does not: every pass of that loop can reach
+    /// the abort. Nor does a loop that calls nothing, whatever comes before it.
     #[test]
     fn a_loop_with_no_way_to_the_exit_beside_it_is_endless() {
         let test = |addr| {
@@ -2109,8 +2122,11 @@ mod tests {
         };
         let abort = rinsn(0x110, Some(0x111), vec![ABORT], true, false, false, false, false, true);
         let none = Resumption::none();
-        let before = [test(0x100), straight(0x101), jump(0x102, 0x101), abort.clone()];
+        let step = |addr| rinsn(addr, Some(addr + 1), vec![0x300], true, false, false, false, false, true);
+        let before = [test(0x100), step(0x101), jump(0x102, 0x101), abort.clone()];
         assert_eq!(walk_with(&before, &none), Verdict::Endless);
+        let silent = [step(0x100), test(0x101), straight(0x102), jump(0x103, 0x102), abort.clone()];
+        assert_eq!(walk_with(&silent, &none), Verdict::NoReturn);
         let inside = [straight(0x100), test(0x101), jump(0x102, 0x100), abort];
         assert_eq!(walk_with(&inside, &none), Verdict::NoReturn);
     }
@@ -2132,7 +2148,7 @@ mod tests {
 
     fn landing(start: u64, end: u64, at: u64) -> Resumption {
         use kuna_resume::{Cover, Region, Site};
-        let sites = vec![Site { start, end, at }];
+        let sites = vec![Site { start, end, at, cleanup: false }];
         Resumption::from_regions(vec![Region { start: 0x100, end: 0x200, cover: Cover::Sites(sites) }], vec![], None)
     }
 
@@ -2161,7 +2177,7 @@ mod tests {
         use kuna_resume::{Cover, Region, Site};
         let call = |addr, to| rinsn(addr, Some(addr + 5), vec![to], true, false, false, false, false, true);
         let ending = |end| {
-            let sites = vec![Site { start: 0x100, end: 0x105, at: 0x105 }];
+            let sites = vec![Site { start: 0x100, end: 0x105, at: 0x105, cleanup: false }];
             Resumption::from_regions(vec![Region { start: 0x100, end, cover: Cover::Sites(sites) }], vec![], None)
         };
         let b = [call(0x100, ABORT), call(0x105, 0x60)];
@@ -2187,27 +2203,39 @@ mod tests {
         assert_eq!(walk_with(&looped, &unknown), Verdict::Refused("no table"));
     }
 
-    /// `for (;;) step();` that `caller` calls in a `try` block: its catch block
-    /// goes on, so the loop keeps returning. A cleanup pad, in the caller or
-    /// around the loop itself, only hands the exception on.
+    /// `for (;;) step();`, and `if (..) abort(); loop();` that calls it: an exception
+    /// comes out of both, and a caller the Listing does not know may catch it, so
+    /// neither is concluded in a file that catches, nor is `loop(); abort();`.
+    /// A pad that only cleans up catches nothing, and a loop that calls nothing raises
+    /// nothing. The reason stays with the functions that reach no return of their own.
     #[test]
-    fn a_loop_whose_exception_a_caller_catches_keeps_returning() {
-        use crate::listing::model::{DiscoveredFunction, RefKind, Reference};
+    fn a_loop_an_exception_can_leave_returns_in_a_file_that_catches() {
+        use crate::listing::model::DiscoveredFunction;
         use kuna_resume::{Cover, Region, Site};
-        let func = |entry: u64, has_no_return: bool| DiscoveredFunction {
-            entry, name: None, from_symbol: true, has_no_return, call_fixup: None,
-        };
         let call = |addr, to| rinsn(addr, Some(addr + 1), vec![to], true, false, false, false, false, true);
-        let concluded = |pad: Vec<Insn>| {
-            // 0x50: _Unwind_Resume. 0x100: the loop, with a cleanup pad at 0x110.
-            // 0x200: its caller, whose pad is at 0x210.
-            let mut insns = vec![ret(ABORT), straight(0x100), jump(0x101, 0x100), call(0x110, ABORT), call(0x200, 0x100), ret(0x201)];
-            insns.extend(pad);
-            let funcs = vec![func(ABORT, true), func(0x100, false), func(0x200, false), func(0x300, false)];
-            let refs = vec![Reference { from: 0x200, to: 0x100, kind: RefKind::Call, op_index: None }];
-            let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(0, 0x400)]).with_refs_for_test(refs);
-            let region = |start, at| Region { start, end: start + 0x40, cover: Cover::Sites(vec![Site { start, end: start + 1, at }]) };
-            let resume = Resumption::from_regions(vec![region(0x100, 0x110), region(0x200, 0x210)], vec![], None);
+        let test = |addr| {
+            let mut insn = rinsn(addr, Some(addr + 1), vec![addr + 2], false, true, false, false, false, true);
+            insn.flow.is_conditional = true;
+            insn
+        };
+        let insns = vec![
+            ret(ABORT),
+            call(0x100, 0x180), jump(0x101, 0x100),
+            test(0x120), call(0x121, ABORT), call(0x122, 0x100), ret(0x123),
+            call(0x140, 0x120), ret(0x141),
+            straight(0x160), jump(0x161, 0x160),
+            call(0x170, 0x160), ret(0x171),
+            ret(0x180),
+            test(0x190), call(0x191, ABORT), call(0x192, 0x160), ret(0x193),
+            call(0x1a0, 0x100), call(0x1a1, ABORT), ret(0x1a2),
+        ];
+        let funcs = [ABORT, 0x100, 0x120, 0x140, 0x160, 0x170, 0x180, 0x190, 0x1a0].map(|entry| DiscoveredFunction {
+            entry, name: None, from_symbol: true, has_no_return: entry == ABORT, call_fixup: None,
+        });
+        let listing = Listing::from_model_for_test(insns, funcs.to_vec(), Vec::new(), vec![(0, 0x400)]);
+        let concluded = |cleanup| {
+            let cover = Cover::Sites(vec![Site { start: 0x300, end: 0x301, at: 0x310, cleanup }]);
+            let resume = Resumption::from_regions(vec![Region { start: 0x300, end: 0x340, cover }], vec![], None);
             let (none, recog, returns) = (BTreeSet::new(), ErrorRecognizer::disabled(), ReturnSites::none());
             let rules = Rules {
                 error_recog: &recog, reach: true, excluded: &none, resuming_entry: None, slot_sites: &none, resume: &resume, returns: &returns,
@@ -2215,48 +2243,8 @@ mod tests {
             let got = propagate_noreturn(&listing, &rules);
             (got.facts.iter().map(|f| f.addr).collect::<Vec<_>>(), got.refusals.iter().map(|r| (r.addr, r.reason)).collect::<Vec<_>>())
         };
-        assert_eq!(concluded(vec![jump(0x210, 0x201)]), (vec![], vec![(0x100, CAUGHT)]));
-        assert_eq!(concluded(vec![call(0x210, ABORT)]), (vec![0x100, 0x200], vec![]));
-    }
-
-    /// The same loop behind two wrappers, the inner of which also ends a path at
-    /// `abort`: the exception still comes out of both, so the outer one keeps
-    /// returning for the caller that catches it, and the inner ones do not return.
-    #[test]
-    fn an_exit_beside_the_loop_does_not_hide_it_from_a_catch() {
-        use crate::listing::model::{DiscoveredFunction, RefKind, Reference};
-        use kuna_resume::{Cover, Region, Site};
-        let func = |entry: u64, has_no_return: bool| DiscoveredFunction {
-            entry, name: None, from_symbol: true, has_no_return, call_fixup: None,
-        };
-        let call = |addr, to| rinsn(addr, Some(addr + 1), vec![to], true, false, false, false, false, true);
-        let concluded = |pad: Insn, stop_last: bool| {
-            // 0x100: the loop. 0x120: `if (..) abort(); loop();`. 0x140: calls
-            // 0x120. 0x200: calls 0x140, its pad at 0x210.
-            let mut test = rinsn(0x120, Some(0x121), vec![0x123], false, true, false, false, false, true);
-            test.flow.is_conditional = true;
-            let (first, last) = if stop_last { (0x100, ABORT) } else { (ABORT, 0x100) };
-            let insns = vec![
-                ret(ABORT), straight(0x100), jump(0x101, 0x100), test, call(0x121, first), jump(0x122, 0x122), call(0x123, last),
-                call(0x140, 0x120), ret(0x141), call(0x200, 0x140), ret(0x201), pad,
-            ];
-            let funcs = [ABORT, 0x100, 0x120, 0x140, 0x200, 0x300].map(|at| func(at, at == ABORT)).to_vec();
-            let refs = [(0x121, first), (0x123, last), (0x140, 0x120), (0x200, 0x140)]
-                .map(|(from, to)| Reference { from, to, kind: RefKind::Call, op_index: None }).to_vec();
-            let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(0, 0x400)]).with_refs_for_test(refs);
-            let cover = Cover::Sites(vec![Site { start: 0x200, end: 0x201, at: 0x210 }]);
-            let resume = Resumption::from_regions(vec![Region { start: 0x200, end: 0x240, cover }], vec![], None);
-            let (none, recog, returns) = (BTreeSet::new(), ErrorRecognizer::disabled(), ReturnSites::none());
-            let rules = Rules {
-                error_recog: &recog, reach: true, excluded: &none, resuming_entry: None, slot_sites: &none, resume: &resume, returns: &returns,
-            };
-            let got = propagate_noreturn(&listing, &rules);
-            (got.facts.iter().map(|f| f.addr).collect::<Vec<_>>(), got.refusals.iter().map(|r| (r.addr, r.reason)).collect::<Vec<_>>())
-        };
-        for stop_last in [false, true] {
-            assert_eq!(concluded(jump(0x210, 0x201), stop_last), (vec![0x100, 0x120], vec![(0x140, CAUGHT)]));
-            assert_eq!(concluded(call(0x210, ABORT), stop_last), (vec![0x100, 0x120, 0x140, 0x200], vec![]));
-        }
+        assert_eq!(concluded(false), (vec![0x160, 0x170, 0x190], vec![(0x100, CAUGHT), (0x1a0, CAUGHT)]));
+        assert_eq!(concluded(true), (vec![0x100, 0x120, 0x140, 0x160, 0x170, 0x190, 0x1a0], vec![]));
     }
 
     #[test]

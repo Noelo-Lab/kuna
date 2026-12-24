@@ -251,7 +251,7 @@ mod tests {
         let mem = Mem::from_spans(vec![(0xa000, &extab[..])]);
         assert_eq!(
             cover(&mem, 0xa000 - 0x9004, 0x9004, (0x1000, 0x1040), true),
-            Cover::Sites(vec![super::super::Site { start: 0x1008, end: 0x100c, at: 0x1020 }])
+            Cover::Sites(vec![super::super::Site { start: 0x1008, end: 0x100c, at: 0x1020, cleanup: false }])
         );
     }
 }

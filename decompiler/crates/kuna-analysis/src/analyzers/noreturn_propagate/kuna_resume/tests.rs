@@ -38,7 +38,7 @@ fn a_stab_visits_every_interval_holding_the_point() {
 
 fn caught() -> Resumption {
     // A function at 0x1000..0x1040 whose call at 0x1008..0x100d lands at 0x1020.
-    let sites = vec![Site { start: 0x1008, end: 0x100d, at: 0x1020 }];
+    let sites = vec![Site { start: 0x1008, end: 0x100d, at: 0x1020, cleanup: false }];
     Resumption::from_regions(
         vec![
             Region { start: 0x1000, end: 0x1040, cover: Cover::Sites(sites) },
@@ -77,7 +77,7 @@ fn an_uncovered_address_takes_the_tables_answer() {
 
 #[test]
 fn extra_sites_add_points_where_no_table_covers() {
-    let go = Resumption::from_regions(vec![], vec![Site { start: 0x3000, end: 0x3100, at: 0x30f0 }], None);
+    let go = Resumption::from_regions(vec![], vec![Site { start: 0x3000, end: 0x3100, at: 0x30f0, cleanup: false }], None);
     assert_eq!(points(&go, 0x3010, 5), Ok(vec![0x30f0]));
     assert_eq!(points(&go, 0x3100, 5), Ok(vec![]));
 }
@@ -107,7 +107,7 @@ fn nested_ranges_are_found_and_a_deep_stack_is_refused() {
     let never = |start, end| Region { start, end, cover: Cover::Never };
     let mut regions: Vec<Region> = (0..4096u64).map(|i| never(0x1000 + 0x10 * i, 0x1008 + 0x10 * i)).collect();
     regions.push(never(0x1000, 1 << 62));
-    let sites = vec![Site { start: 0x2000, end: 0x2008, at: 0x2010 }];
+    let sites = vec![Site { start: 0x2000, end: 0x2008, at: 0x2010, cleanup: false }];
     regions.push(Region { start: 0x2000, end: 0x2008, cover: Cover::Sites(sites) });
     let resumption = Resumption::from_regions(regions, vec![], None);
     assert_eq!(points(&resumption, 0x2004, 1), Ok(vec![0x2010]));

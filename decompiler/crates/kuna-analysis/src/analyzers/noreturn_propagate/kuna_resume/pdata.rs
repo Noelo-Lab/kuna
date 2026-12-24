@@ -294,12 +294,15 @@ fn scopes(data: u64, base: u64, thumb: bool, mem: &Mem) -> Cover {
     for scope in table.chunks_exact(16) {
         let (begin, end, target) = (u32_at(scope, 0), u32_at(scope, 4), u32_at(scope, 12));
         if target == 0 {
+            // A `__finally` block, whose `return` ends the unwind in its function.
+            // No table says where, so the site covers no address.
+            sites.push(Site { start: clear(begin), end: clear(begin), at: clear(begin), cleanup: false });
             continue;
         }
         if end <= begin {
             return Cover::Unknown(MALFORMED);
         }
-        sites.push(Site { start: clear(begin), end: clear(end), at: clear(target) });
+        sites.push(Site { start: clear(begin), end: clear(end), at: clear(target), cleanup: false });
     }
     if sites.is_empty() {
         Cover::Never
@@ -373,8 +376,18 @@ mod tests {
         let regions = run(&image(3, &data), &[], "__C_specific_handler");
         assert_eq!(
             regions[0].cover,
-            Cover::Sites(vec![Site { start: 0x1_4000_1010, end: 0x1_4000_1020, at: 0x1_4000_1080 }])
+            Cover::Sites(vec![
+                Site { start: 0x1_4000_1010, end: 0x1_4000_1020, at: 0x1_4000_1080, cleanup: false },
+                Site { start: 0x1_4000_1030, end: 0x1_4000_1030, at: 0x1_4000_1030, cleanup: false },
+            ])
         );
+        // The `__finally` gives its range no point, but its `return` can end an unwind.
+        let finally = regions[0].cover.clone();
+        let Cover::Sites(sites) = finally else { unreachable!() };
+        let region = Region { start: regions[0].start, end: regions[0].end, cover: Cover::Sites(sites[1..].to_vec()) };
+        let resume = super::super::Resumption::from_regions(vec![region], vec![], None);
+        assert!(resume.catches());
+        assert!(resume.sites.items.is_empty());
     }
 
     #[test]
