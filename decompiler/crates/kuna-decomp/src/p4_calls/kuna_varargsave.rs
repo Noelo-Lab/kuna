@@ -1011,6 +1011,8 @@ fn find(fd: &Funcdata) -> Option<Plan> {
     if body_reads_save_area(fd, &fr, sp, area, &saved) {
         return None;
     }
+    #[cfg(feature = "semcheck-hooks")]
+    crate::kuna_semcheck_hooks::varargs_matched(fd, area, gp_saves.iter().map(|s| s.0), &xmm_saves);
     Some(Plan {
         guard: candidate,
         edge: blocks.block(candidate).get_out_index(save_block),

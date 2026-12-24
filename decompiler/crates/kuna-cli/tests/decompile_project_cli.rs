@@ -466,7 +466,8 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
 /// Each function is compiled alone with the header, as `fncheck` does over a
 /// whole export: one translation unit per function, so an error elsewhere in
 /// the `.c` cannot hide one here. `NULL` is defined on the command line because
-/// the header does not define it.
+/// the header does not define it, and `KUNA_DECLARE_HELPERS` because `install`'s
+/// zeroing of `act` prints as `builtin_memset`, which the header declares only then.
 #[test]
 fn a_libc_record_named_like_a_function_compiles_beside_the_call() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
@@ -507,7 +508,14 @@ fn a_libc_record_named_like_a_function_compiles_beside_the_call() {
         )
         .unwrap();
         let out = Command::new("cc")
-            .args(["-std=gnu11", "-fsyntax-only", "-DNULL=((void *)0)", stub.to_str().unwrap()])
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-DNULL=((void *)0)",
+                "-DKUNA_DECLARE_HELPERS",
+                "-Werror=implicit-function-declaration",
+                stub.to_str().unwrap(),
+            ])
             .capped_output()
             .expect("spawn cc");
         assert!(

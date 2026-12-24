@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A frame slot past a buffer's gap that a library call states it writes:
+    written before the call and read after it, it is part of the buffer.
+
+    Stage / sub-stage: P6 stack-frame layout (`ScopeLocal::restructure`), the
+    stated counts of `kuna_arraysize.rs (gather, read_through, stated_end)`.
+
+    memstated_gcc_O0_x86_64 and memstated_gcc_O2_x86_64 are built from
+    decompiler/crates/kuna-analysis/tests/fixtures/memstated.c by gcc 11.4
+    (recipe in the source).  Each function writes slot 5 of `int a[8]` (byte
+    20 of `char a[32]`) before the call and returns it after.  The gap to that
+    slot made the buffer 20 bytes and the slot its own local, so the read took
+    the value written before the call: `memset(a, 0, 32)` at -O0,
+    `__memset_chk(a, 0, n, 32)` and `__strcpy_chk(a, s, 32)` at -O2 printed
+    `return v2;` with `v2 = a0 + 1;`.  The guard INDIRECT of each call carries
+    the slot's value to that read, and the call states 32 bytes, so the
+    buffer now runs to the slot.  fill_short's memset states 16 bytes, short
+    of the slot, which keeps its value and its own local (#3).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/memstated_gcc_O0_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu fill_const</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fill_short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/memstated_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu fill_chk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu copy_chk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="statedwrite #1: the 32 bytes memset and __memset_chk state hold the slot" min="2" max="2">^  char v\d+ \[32\];</stringmatch>
+<stringmatch name="statedwrite #2: the 32 bytes __strcpy_chk states hold the byte" min="1" max="1">^  char dest \[32\];</stringmatch>
+<stringmatch name="statedwrite #3: memset's 16 bytes leave the slot its own local" min="1" max="1">^  char v\d+ \[20\];</stringmatch>
+<stringmatch name="statedwrite #4: the slot is read through the buffer after the call" min="3" max="3">\[0x14\];$</stringmatch>
+</decompilertest>

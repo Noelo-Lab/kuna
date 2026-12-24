@@ -148,6 +148,49 @@ fn c_runtime_names<Pe: ImageNtHeaders>(pe: &PeFile<Pe>) -> Vec<String> {
     names
 }
 
+/// The names a PE imports from the libraries `wanted` accepts, an ordinal under
+/// the name [`ordinal_import_name`] gives it. A name some other library
+/// supplies too is left out.
+pub(crate) fn import_names(bytes: &[u8], wanted: &dyn Fn(&[u8]) -> bool) -> HashSet<Vec<u8>> {
+    match FileKind::parse(bytes) {
+        Ok(FileKind::Pe64) => PeFile64::parse(bytes).map(|pe| names_from(&pe, wanted)),
+        Ok(FileKind::Pe32) => PeFile32::parse(bytes).map(|pe| names_from(&pe, wanted)),
+        _ => return HashSet::new(),
+    }
+    .unwrap_or_default()
+}
+
+fn names_from<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, wanted: &dyn Fn(&[u8]) -> bool) -> HashSet<Vec<u8>> {
+    let (mut names, mut others) = (HashSet::new(), HashSet::new());
+    let Ok(Some(it)) = pe.import_table() else { return names };
+    let Ok(mut descs) = it.descriptors() else { return names };
+    while let Ok(Some(desc)) = descs.next() {
+        let dll = it.name(desc.name.get(LE)).unwrap_or(b"");
+        let into = if wanted(dll) { &mut names } else { &mut others };
+        let int_rva = match desc.original_first_thunk.get(LE) {
+            0 => desc.first_thunk.get(LE),
+            oft => oft,
+        };
+        let Ok(mut thunks) = it.thunks(int_rva) else { continue };
+        while let Ok(Some(thunk)) = thunks.next::<Pe>() {
+            match it.import::<Pe>(thunk) {
+                Ok(object::read::pe::Import::Name(_, n)) => into.insert(n.to_vec()),
+                Ok(object::read::pe::Import::Ordinal(ord)) => into.insert(ordinal_import_name(dll, ord)),
+                Err(_) => continue,
+            };
+        }
+    }
+    names.retain(|n| !others.contains(n));
+    names
+}
+
+/// Is `dll`, in any case, a Microsoft C or C++ runtime: one
+/// [`c_runtime_import_names`] reads, or a `msvcp*` C++ library?
+pub(crate) fn is_microsoft_runtime(dll: &[u8]) -> bool {
+    let dll = dll.to_ascii_lowercase();
+    is_c_runtime_dll(&dll) || dll.starts_with(b"msvcp")
+}
+
 fn is_c_runtime_dll(dll: &[u8]) -> bool {
     dll.starts_with(b"msvcr")
         || dll.starts_with(b"ucrtbase")

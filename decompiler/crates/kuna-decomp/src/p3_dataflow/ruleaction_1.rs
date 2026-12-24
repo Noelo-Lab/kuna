@@ -493,11 +493,12 @@ impl Rule for RulePiece2Zext {
         );
         let cv = data.vbank().get(constvn).expect("RulePiece2Zext: stale constvn");
         // Must append with constant
-        if !cv.is_constant() {
+        // (kuna) or with the register half above the runtime's `argc`.
+        if !cv.is_constant() && !crate::p4_calls::kuna_statedcall::above_argument(data, op) {
             return 0;
         }
         // of value 0
-        if cv.get_offset() != 0 {
+        if cv.is_constant() && cv.get_offset() != 0 {
             return 0;
         }
         // Remove the constant

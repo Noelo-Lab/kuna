@@ -137,6 +137,8 @@ pub struct ActionStackPtrFlow {
     /// C++ `bool analysis_finished` — true once analysis has been performed for
     /// the current function (cleared by `reset`).
     analysis_finished: bool,
+    /// (kuna) The solve ran again for a clog behind a call it settled.
+    solved_again: bool,
 }
 
 impl ActionStackPtrFlow {
@@ -147,6 +149,7 @@ impl ActionStackPtrFlow {
             base: ActionBase::new(0, "stackptrflow", g),
             stackspace: ss,
             analysis_finished: false,
+            solved_again: false,
         })
     }
 }
@@ -167,12 +170,14 @@ impl Action for ActionStackPtrFlow {
             base: self.base.clone(),
             stackspace: self.stackspace.clone(),
             analysis_finished: false,
+            solved_again: false,
         }))
     }
     /// C++ `ActionStackPtrFlow::reset`: `{ analysis_finished = false; }` (replaces
     /// `Action::reset`, does not chain).
     fn reset(&mut self, _data: &mut Funcdata) {
         self.analysis_finished = false;
+        self.solved_again = false;
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:496 — ActionStackPtrFlow::apply
@@ -194,8 +199,13 @@ impl Action for ActionStackPtrFlow {
         }
         if numchange == 0 {
             // analyzeExtraPop: full linear solve + INT_ADD rewrite of the solution.
-            crate::coreaction_stackptr::analyze_extra_pop(data, &stackspace, 0);
-            self.analysis_finished = true;
+            let solved = crate::coreaction_stackptr::analyze_extra_pop(data, &stackspace, 0);
+            let again = solved > 0
+                && !self.solved_again
+                && crate::coreaction_stackptr::clog_remains(data, &stackspace, 0);
+            self.solved_again = again;
+            self.analysis_finished = !again;
+            count += int4::from(again);
         }
         count
     }
@@ -836,6 +846,10 @@ impl Action for ActionConstantPtr {
                 if crate::kuna_swiftstrobj::is_string_object(data, vn, &rampoint) {
                     continue;
                 }
+                // (kuna `kernlog`) The end of a table is no reference to the message behind it.
+                if crate::kuna_kernlog::is_table_end(data, op, &rampoint) {
+                    continue;
+                }
                 // (kuna) Mid-string char pointer. `is_pointer` admits a constant
                 // that lands in the MIDDLE of a read-only character array (it
                 // clears `needexacthit` for exactly that case), which is how a
@@ -1178,7 +1192,8 @@ fn is_pointer(
                 }
             }
             OpCode::CPUI_CALLOTHER => {
-                if !glb.rep_string || crate::kuna_repstring::input_type(data, op, slot).is_none() {
+                let string = crate::kuna_strloop::input_type(data, op, slot).is_some();
+                if !string && (!glb.rep_string || crate::kuna_repstring::input_type(data, op, slot).is_none()) {
                     return None;
                 }
             }
@@ -1407,7 +1422,9 @@ impl Action for ActionDeindirect {
                     declared.copy(data.get_call_specs(i).proto());
                     std::rc::Rc::new(declared)
                 } else if v.is_persist() && v.is_external_ref() && !proto.is_input_locked() {
-                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name).unwrap_or(proto)
+                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name)
+                        .or_else(|| crate::p4_calls::kuna_slotdeindirect::bound_pop(data, &entry, &proto))
+                        .unwrap_or(proto)
                 } else {
                     proto
                 };
@@ -1430,18 +1447,39 @@ impl Action for ActionDeindirect {
                     .map(|target| target.get_type_read_facing(op))
                     .filter(|ty| ty.get_metatype() == type_metatype::TYPE_PTR)
                     .and_then(|ty| ty.get_ptr_to());
+                // (kuna `wintypes`) Not an API's declaration that only memory
+                // gave the pointer (`kuna_procaddress::typed_by_memory`).
+                let code = code.filter(|c| {
+                    let target = data.obank().get(op).and_then(|o| o.get_in(0));
+                    !target.is_some_and(|t| crate::kuna_procaddress::typed_by_memory(data, t, c))
+                });
                 let proto = code
                     .as_ref()
                     .and_then(|ty| ty.get_code_prototype().cloned())
                     .and_then(|proto| crate::kuna_typedcallabi::admit(data, proto));
                 if let Some(proto) = proto {
                     let proto = crate::p4_calls::kuna_jnigetenv::specialized(data, op, &proto).unwrap_or(proto);
+                    // (kuna `wintypes`) A pointer `GetProcAddress` returned
+                    // for an API pops what the API's parameters take.
+                    let purged = code.as_ref().and_then(|c| crate::kuna_procaddress::with_purge(data, c, &proto));
+                    let proto = purged.clone().unwrap_or(proto);
                     let pending = data.has_restart_pending();
                     let mut fc = data.replace_call_specs(i);
                     let mut recovered = crate::fspec::FuncProto::new();
                     recovered.copy(fc.proto());
+                    // The stack was laid out before the purge was known: redo
+                    // it where the stack solver read another one off the code.
+                    let misread = purged.as_ref().is_some_and(|p| {
+                        let read = fc.get_effective_extra_pop();
+                        fc.get_extra_pop() == crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != p.get_extra_pop()
+                    });
                     let mut restartlog = crate::kuna_restartlog::RestartLog::new();
                     let result = fc.force_set(data, &proto, &mut restartlog);
+                    if misread {
+                        data.set_restart_pending(true);
+                    }
                     // (kuna `valuewitness`) A value witness slot learned this
                     // late, when the call's inputs no longer fit it, keeps the
                     // inputs already recovered rather than restart the function.

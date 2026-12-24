@@ -5,7 +5,7 @@
 //! `--option` (last-write-wins, so a user `--option` always overrides the
 //! mode). A mode is **not** a `[[settable]]` row -- it references existing
 //! option names and lives entirely in this table, so it never touches
-//! `phases.toml` / `SETTABLE_TABLE` / the catalog count+tier gates. File
+//! `phases.d/` / `SETTABLE_TABLE` / the catalog count+tier gates. File
 //! frontends resolve an omitted mode as the size-driven `auto` policy.
 //!
 //! Four modes ship:
@@ -674,6 +674,11 @@ mod tests {
             // Allocation recovery selects the ordinary function-lifetime stack
             // model; arbitrary stack switching remains outside that model.
             "stackalloc",
+            // (kuna `vftableshape`) Names the vftables of a PE built without
+            // RTTI. No kept table was wrong on the measured images, but it
+            // ships opt-in without the aggressive-mode PE sweep and speed
+            // measurement a preset flip needs.
+            "vftableshape",
         ];
 
         let agg = mode_overrides("aggressive").unwrap();

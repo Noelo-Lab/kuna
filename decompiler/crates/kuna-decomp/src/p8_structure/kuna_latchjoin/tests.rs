@@ -138,7 +138,9 @@ fn the_option_parses_its_values() {
     let latch = OptionDedupIteTail.apply("latch").unwrap();
     assert!(latch.0 && latch.1 && !latch.2);
     let thread = OptionDedupIteTail.apply("thread").unwrap();
-    assert!(thread.0 && thread.1 && thread.2);
+    assert!(thread.0 && thread.1 && thread.2 && !thread.3);
+    let all = OptionDedupIteTail.apply("threadall").unwrap();
+    assert!(all.0 && all.1 && all.2 && all.3);
     let on = OptionDedupIteTail.apply("on").unwrap();
     assert!(on.0 && !on.1 && !on.2);
     let off = OptionDedupIteTail.apply("off").unwrap();

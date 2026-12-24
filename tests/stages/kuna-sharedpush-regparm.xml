@@ -22,6 +22,9 @@
     ECX and takes p on the stack, declared (as from a mangled name) with `this`
     as a stack parameter: one register read leaves one stack argument, so the
     call through the register still takes p (4-5).
+
+    The hand-written Win32 signatures are pinned (`wintypes off`): the Windows
+    table declares more of these calls.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -29,6 +32,7 @@ c3
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
 </binaryimage>
 <script>
+  <com>option wintypes off</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sharedpush_regparm_pe_i386.exe</com>
   <com>read symbols</com>

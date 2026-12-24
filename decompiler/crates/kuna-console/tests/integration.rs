@@ -191,6 +191,9 @@ mod verify_entry_selectors;
 #[path = "verify_entrymainproto.rs"]
 mod verify_entrymainproto;
 
+#[path = "verify_guimain.rs"]
+mod verify_guimain;
+
 #[path = "verify_entrythumbflow_pe.rs"]
 mod verify_entrythumbflow_pe;
 
@@ -460,6 +463,9 @@ mod verify_s1_dwarf;
 #[path = "verify_s1_entry.rs"]
 mod verify_s1_entry;
 
+#[path = "verify_startupmain.rs"]
+mod verify_startupmain;
+
 #[path = "verify_s1_formatstring.rs"]
 mod verify_s1_formatstring;
 
@@ -536,6 +542,8 @@ mod wrapped_stack_encode;
 #[path = "verify_notype_import_prototypes.rs"]
 mod verify_notype_import_prototypes;
 
+#[path = "verify_catalog_live_defaults.rs"]
+mod verify_catalog_live_defaults;
 #[path = "verify_clear_architecture.rs"]
 mod verify_clear_architecture;
 
@@ -612,3 +620,6 @@ mod verify_xref_walkmode;
 
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;
+
+#[path = "verify_operandpieces.rs"]
+mod verify_operandpieces;

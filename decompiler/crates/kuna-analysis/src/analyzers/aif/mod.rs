@@ -36,8 +36,9 @@
 //! (`engine.rs` `commit_analysis_output`: `name_function` + `add_function` +
 //! `register_symbol`), so a discovered gap function becomes `sub_<addr>`,
 //! decompilable by name. The flow-repair half ("schedule myself to run again,
-//! disassemble the body") is **inherited**: kuna's engine decompiles any
-//! registered entry on demand, so emitting the entry is the whole job here.
+//! disassemble the body") is the caller's: `passes::run_listing_consumers`
+//! resumes the Listing walk from the accepted entries, so the functions they
+//! call directly become functions too.
 //!
 //! # Origin (upstream Ghidra, the tree kuna was ported from)
 //!

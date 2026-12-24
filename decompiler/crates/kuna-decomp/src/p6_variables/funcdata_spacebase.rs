@@ -638,7 +638,7 @@ impl Funcdata {
         };
 
         let mut state = MapState::new(Rc::clone(&space), &local_range, &param_range, default_unknown);
-        if self.get_arch().libctypes {
+        if crate::kuna_libcfit::in_force(self) {
             state.libc_records = self.get_arch().types_rc();
             state.libc_released = self.libc_released();
         }
@@ -665,6 +665,7 @@ impl Funcdata {
 
         super::kuna_callarrayextent::coalesce_delay_slot_init(self, &mut state, &space);
         super::kuna_callarrayextent::coalesce(self, &mut state, &space);
+        super::kuna_splitinit::coalesce(self, &mut state, &space);
         super::kuna_arraysize::gather(self, &mut state, &space);
 
         let reach_checks = match self.get_arch().types_rc() {
@@ -705,7 +706,7 @@ impl Funcdata {
         }
         let rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
         self.note_store_reach_checks(reach_checks);
-        if self.get_arch().libctypes {
+        if crate::kuna_libcfit::in_force(self) {
             self.note_libc_released(std::mem::take(&mut state.libc_released));
         }
 
@@ -955,7 +956,7 @@ impl Funcdata {
                 continue;
             }
             let offset = v.get_offset();
-            let vtype = Rc::clone(v.get_type());
+            let vtype = self.frame_slot_type(vn, Rc::clone(v.get_type()), types);
             if !v.is_written() {
                 if self.is_read_active(vn) {
                     state.add_fixed_type_pub(offset, vtype, 0, types);
@@ -970,7 +971,9 @@ impl Funcdata {
                 state.add_fixed_type_pub(offset, vtype, 0, types);
                 continue;
             };
-            if state.libc_records.is_some() && self.writes_the_frame(op, space) {
+            // The merge's copy of a slot's own value back into it writes nothing.
+            let copied_back = || def.code() == OpCode::CPUI_COPY && !self.libc_copied_back(op, space).is_empty();
+            if state.libc_records.is_some() && self.writes_the_frame(op, space) && !copied_back() {
                 state.add_libc_write(offset, v.get_size(), self.libc_op_at(op));
             }
             match def.code() {
@@ -1071,6 +1074,41 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `entrymainproto`) The type of the frame Varnode `vn` as evidence about
+    /// its slot. A pointer parameter of an entry the runtime declares says nothing
+    /// about the object it is copied into, and a `void *hInstance` among the fields
+    /// of a structure would end the run of slots they form.
+    fn frame_slot_type(
+        &self,
+        vn: VarnodeId,
+        vtype: Rc<crate::dtype::Datatype>,
+        types: &dyn TypeFactory,
+    ) -> Rc<crate::dtype::Datatype> {
+        const MAX_COPIES: usize = 8;
+        if !self.kuna_stated_entry || vtype.get_metatype() != type_metatype::TYPE_PTR {
+            return vtype;
+        }
+        let mut source = vn;
+        for _ in 0..MAX_COPIES {
+            let Some(def) = self.vbank().get(source).and_then(|v| v.get_def()).and_then(|op| self.obank().get(op))
+            else {
+                break;
+            };
+            let from = match def.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => def.get_in(0),
+                _ => None,
+            };
+            let Some(from) = from else { return vtype };
+            source = from;
+        }
+        let declared = source != vn
+            && self.vbank().get(source).is_some_and(|v| v.is_input() && v.is_type_lock());
+        if !declared {
+            return vtype;
+        }
+        types.get_base(vtype.get_size(), type_metatype::TYPE_UNKNOWN).unwrap_or(vtype)
+    }
+
     /// (kuna `libctypes`) Where `op` sits: its basic block's index and its
     /// order in the block (`kuna_libcslot::At`).
     fn libc_op_at(&self, op: OpId) -> (u32, u32) {
@@ -1116,6 +1154,12 @@ impl Funcdata {
         let in_frame = |v: VarnodeId| {
             self.vbank().get(v).and_then(|x| x.get_addr().get_space().map(|s| s.get_index())) == Some(space.get_index())
         };
+        let fills = if self.get_arch().sdk_types { crate::kuna_repstring::frame_fills(self) } else { Vec::new() };
+        let filled = |op: OpId, v: &crate::varnode::Varnode| {
+            fills.iter().any(|&(fill, frame)| {
+                fill == op && crate::kuna_repstring::covers(self, frame, v.get_offset(), v.get_size())
+            })
+        };
         let mut nodes = Vec::with_capacity(live.len());
         let mut extra = Vec::new();
         let mut reads = Vec::new();
@@ -1140,6 +1184,8 @@ impl Funcdata {
                                 .collect()
                         };
                         match call {
+                            // A fill or a copy into the frame writes it itself.
+                            Some(c) if filled(c, v) => Def::Write(self.libc_op_at(c), false, Vec::new()),
                             // A store folded into the call's effect.
                             Some(c) if self.writes_the_frame(d, space) => Def::Write(self.libc_op_at(c), true, updated(o)),
                             Some(c) => match node(o.get_in(0)) {
@@ -1151,6 +1197,26 @@ impl Funcdata {
                                     && o.get_in(0).is_some_and(|i| self.libc_copied_from(i, v, space).is_empty()) =>
                                 {
                                     Def::Write(self.libc_op_at(c), true, updated(o))
+                                }
+                                // The slot's own value, which the merge copied
+                                // out before the call and back in its effect.
+                                None if !o.is_indirect_creation() => {
+                                    let back: Vec<u32> = o
+                                        .get_in(0)
+                                        .map(|i| self.libc_copied_from(i, v, space))
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter_map(|x| node(Some(x)))
+                                        .collect();
+                                    let before = match back.len() {
+                                        0 => None,
+                                        1 => Some(back[0]),
+                                        _ => {
+                                            extra.push((v.get_offset(), v.get_size(), Def::Join(back)));
+                                            Some((live.len() + extra.len() - 1) as u32)
+                                        }
+                                    };
+                                    Def::Call(self.libc_op_at(c), before)
                                 }
                                 before => Def::Call(self.libc_op_at(c), before),
                             },
@@ -1427,9 +1493,13 @@ impl Funcdata {
                 .collect()
         };
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
+        let windows_records = match self.get_arch().sdk_types {
+            true => super::kuna_libcslot::records_at(self, &addbase),
+            false => Vec::new(),
+        };
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() {
-                let (claims, escapes, through) = super::kuna_libcslot::claims(self, base);
+                let (claims, escapes, through) = super::kuna_libcslot::claims(self, base, &windows_records);
                 if index.is_none() {
                     for (claim, call) in claims {
                         state.add_libc_claim(offset, claim, self.libc_op_at(call));
@@ -1501,6 +1571,36 @@ impl Funcdata {
         for guard in self.get_store_guards() {
             if let Some(base) = self.add_guard(state, guard, OpCode::CPUI_STORE) {
                 unbounded.extend(follow.then_some(base));
+            }
+        }
+        // (kuna `repstring frame`) A frame copy or fill builtin stands for the
+        // store loop it replaced, whose guard made its range one array.
+        if self.get_arch().manage().get_stack_space().is_some_and(|s| s.get_index() == space.get_index()) {
+            for op in crate::kuna_repstring::frame_builtins(self) {
+                let Some((frame, width)) = crate::kuna_repstring::frame_of(self, op) else {
+                    // A copy of unknown length is an array of no known end. (A
+                    // string's is hinted below, by the width of its characters.)
+                    let copy = self.obank().get(op).is_some_and(|o| o.num_input() == 4);
+                    let Some(lo) = crate::kuna_repstring::frame_start(self, op).filter(|_| copy) else { continue };
+                    let byte = self.get_arch().types().and_then(|t| t.get_base(1, crate::dtype::type_metatype::TYPE_UNKNOWN).ok());
+                    state.add_range_pub(lo, byte, 0, crate::varmap::RangeType::Open, 3);
+                    continue;
+                };
+                let items = frame.bytes / width as u64;
+                let Some(ct) = self.get_arch().types().and_then(|t| t.get_base(width, crate::dtype::type_metatype::TYPE_UNKNOWN).ok()) else { continue };
+                if items == 0 || items > int4::MAX as u64 {
+                    continue;
+                }
+                state.add_range_pub(frame.lo, Some(ct), 0, crate::varmap::RangeType::Open, items as int4 - 1);
+            }
+            // (kuna `stringcalls`) So does the operand of a string call for the
+            // loop that read it, whose load guard did the same.
+            for (lo, width) in crate::kuna_strloop::frame_strings(self) {
+                let element = self.get_arch().types().and_then(|t| t.get_base(width, crate::dtype::type_metatype::TYPE_UNKNOWN).ok());
+                state.add_range_pub(lo, element, 0, crate::varmap::RangeType::Open, 3);
+            }
+            if self.get_arch().string_calls {
+                crate::kuna_strloop::join_wide(self, state);
             }
         }
         unbounded

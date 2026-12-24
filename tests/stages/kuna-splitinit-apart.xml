@@ -1,0 +1,97 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    Two char arrays the compiler placed one behind the other stay two arrays
+    when the second is cleared and is used: passed to a call, stored to a
+    global, or read in place.  gcc -Os packs char arrays at any byte and clears
+    one with rep stosb, so a fill at an address that is not a multiple of four
+    can start an object of its own; only a fill address the function merely
+    subtracts (an inlined strlen) is the second byte of one buffer.  Unoptimized
+    code keeps a second array it reads by a constant index without forming its
+    address.  Stage: P6 stack-frame layout (kuna_splitinit.rs), option
+    arraysize off|on|calls.  Each function is decompiled with the option off,
+    then on; the assertion counts span both passes.
+
+    gcc 11 -m32 -fno-pic -fno-stack-protector -fcf-protection=none, -Os for
+    text, odd, oddg and empty1, -O0 for byte; use and use2 read through their
+    arguments (-O1), linked at 0x401000 with .rodata behind .text and g_p at
+    0x401180:
+
+        int text(void)   { char s[260] = "NOTEPAD.EXE"; return use(s); }
+        int odd(void)    { char a[7] = "abcdef"; char b[41];
+                           __builtin_memset(b, 0, 41); return use2(b, a); }
+        int oddg(void)   { char a[13] = "sky and sea!"; char b[99];
+                           __builtin_memset(b, 0, 99); g_p = b; return use(a); }
+        int empty1(void) { char a[1] = ""; char b[63];
+                           __builtin_memset(b, 0, 63); return use2(b, a); }
+        int byte(void)   { char b[256]; char a[16] = "sky and sea 123";
+                           __builtin_memset(b, 0, 256); use(a); return b[5]; }
+
+    text joins into one char array of 260 with the option on.  In odd, oddg
+    and empty1 the fill starts at an odd address right behind the text, and
+    in byte right behind it at an aligned one; each prints two objects.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+55b90300000089e557568dbdf4feffffbe5f11400081ec1c010000f3a58dbd00
+ffffff89c8b93e000000f3ab8d85f4feffff50e80e0100008d65f85e5f5dc355
+31c0b90700000089e557568d55cf8d7dc8be6b11400083ec38f3a489d7b92900
+0000f3aa8d45c85052e8e00000008d65f85e5f5dc35531c0b90d00000089e557
+568d55958d7d88be7211400083ec7c891580114000f3a489d7b963000000f3aa
+8d458850e89d0000008d65f85e5f5dc35531c0b93f00000089e5578d55b989d7
+83ec4cc645b800f3aa8d45b85052e87b0000008b7dfcc9c35589e5575381ec10
+010000c785e8feffff736b7920c785ecfeffff616e6420c785f0feffff736561
+20c785f4feffff313233008d85f8feffff89c3b800000000ba4000000089df89
+d1f3ab83ec0c8d85e8feffff50e81400000083c4100fb685fdfeffff0fbec08d
+65f85b5f5dc38b4424040fbe00c38b4424040fbe008b5424080fbe1201d0c34e
+4f54455041442e4558450061626364656600736b7920616e64207365612100
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="text"/>
+<symbol space="ram" offset="0x40103f" name="odd"/>
+<symbol space="ram" offset="0x401075" name="oddg"/>
+<symbol space="ram" offset="0x4010b0" name="empty1"/>
+<symbol space="ram" offset="0x4010d8" name="byte"/>
+<symbol space="ram" offset="0x401146" name="use"/>
+<symbol space="ram" offset="0x40114e" name="use2"/>
+</binaryimage>
+<script>
+  <com>option arraysize off</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu odd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu oddg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu empty1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option arraysize on</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu odd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu oddg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu empty1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="splitinit-apart #1: a string buffer still joins" min="1" max="1">  char v1 \[260\];</stringmatch>
+<stringmatch name="splitinit-apart #2: no array holds a text and the array behind it" min="0" max="0">char v1 \[(48|112|64|272)\];</stringmatch>
+<stringmatch name="splitinit-apart #3: each fill clears an array of its own" min="8" max="8">builtin_memset\(v1,0,(0x29|99|0x3f|0x100)\);</stringmatch>
+<stringmatch name="splitinit-apart #4: a call gets the second array at its start" min="2" max="2">  use2\(v1,v2\);</stringmatch>
+<stringmatch name="splitinit-apart #5: a global gets the second array at its start" min="2" max="2">  dat_401180 = v1;</stringmatch>
+<stringmatch name="splitinit-apart #6: a byte read in place stays in the second array" min="0" max="0">v1\[0x15\]</stringmatch>
+</decompilertest>

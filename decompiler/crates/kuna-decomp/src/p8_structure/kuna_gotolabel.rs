@@ -30,7 +30,7 @@
 //! only ever used to *decline* a label clear, so it can only keep a label the
 //! printer would otherwise drop.
 
-use crate::block::{block_flags, BlockGraph, BlockKind};
+use crate::block::{block_flags, BlockGraph, BlockKind, BlockType};
 use crate::context::BlockId;
 use crate::funcdata::Funcdata;
 
@@ -107,4 +107,51 @@ pub(crate) fn release_converted_labels(data: &mut Funcdata, converted: &[BlockId
     for t in clears {
         data.sblocks_mut().block_mut(t).clear_flag(block_flags::f_unstructured_targ);
     }
+}
+
+/// Drop each converted return tail that nothing reaches any more: a target
+/// whose label was released and that starts a component of a `BlockList` or of
+/// the root graph right after one that cannot fall through (a return, a
+/// no-return call, a goto). Its gotos now carry their own copies, so the
+/// original printed as dead statements after a `return`. Later components no
+/// goto enters go with it.
+pub(crate) fn drop_unreached_targets(data: &mut Funcdata, converted: &[BlockId]) {
+    use crate::p8_structure::kuna_tailform::{falls_through, labelled};
+    for &t in converted {
+        if labelled(data, t) {
+            continue;
+        }
+        // Climb to the outermost component that `t` starts.
+        let graph = data.sblocks_ref();
+        let mut child = t;
+        let mut found = None;
+        while let Some(parent) = graph.block(child).get_parent() {
+            if !matches!(graph.block(parent).get_type(), BlockType::Ls | BlockType::Graph) {
+                break;
+            }
+            let list = graph.block(parent).get_list();
+            let Some(at) = list.iter().position(|&c| c == child) else { break };
+            if at > 0 {
+                found = Some((parent, at));
+                break;
+            }
+            child = parent;
+        }
+        let Some((parent, at)) = found else { continue };
+        let list = graph.block(parent).get_list();
+        if falls_through(data, list[at - 1]) {
+            continue;
+        }
+        let dead: Vec<BlockId> = list[at..].iter().copied().take_while(|&c| !reached(data, c)).collect();
+        if !dead.is_empty() {
+            data.sblocks_mut().kuna_detach_components(parent, &dead);
+        }
+    }
+}
+
+/// Whether a goto may enter `b`: it or a component inside it carries a label.
+fn reached(data: &Funcdata, b: BlockId) -> bool {
+    use crate::p8_structure::kuna_tailform::labelled;
+    let graph = data.sblocks_ref();
+    labelled(data, b) || graph.block(b).get_list().iter().any(|&c| reached(data, c))
 }

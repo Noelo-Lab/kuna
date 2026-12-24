@@ -251,6 +251,11 @@ pub mod pcodeop_addlflags {
     /// of it, as it would for those STOREs. Set by `HeapSequence::transform_rodata`
     /// for [`crate::p5_types::kuna_heaprodatastring`].
     pub const kuna_storecopy: uint4 = 0x40000000;
+    /// (kuna `repstring frame`) This copy or fill builtin writes a constant
+    /// range of the function's own frame, so heritage guards that range across
+    /// it and the frame layout keeps the range one array. Set by
+    /// [`crate::p3_dataflow::kuna_repstring`].
+    pub const kuna_framebuiltin: uint4 = 0x80000000;
 }
 
 // ---------------------------------------------------------------------------
@@ -736,7 +741,35 @@ impl PcodeOp {
     /// Returns the first slot equal to `vn`, or `numInput()` if absent (the C++
     /// returns the loop index `i==n` on no-match — note: *not* -1).
     pub fn get_slot(&self, vn: VarnodeId) -> int4 {
-        (0..self.input_count).find(|&i| self.get_in(i) == Some(vn)).unwrap_or(self.input_count)
+        if self.first_inputs[0] == Some(vn) {
+            return 0;
+        }
+        if self.first_inputs[1] == Some(vn) {
+            return 1;
+        }
+        if self.input_count <= 2 {
+            return self.input_count;
+        }
+        let tail = &self.details.as_ref().expect("wide input tail").extra_inputs;
+        tail.iter().position(|&v| v == Some(vn)).map_or(self.input_count, |i| i as int4 + 2)
+    }
+
+    /// Visit every matching MULTIEQUAL input in predecessor order.
+    pub(crate) fn visit_input_slots(&self, vn: VarnodeId, mut visit: impl FnMut(int4)) {
+        for i in 0..2 {
+            if self.first_inputs[i] == Some(vn) {
+                visit(i as int4);
+            }
+        }
+        if self.input_count <= 2 {
+            return;
+        }
+        let tail = &self.details.as_ref().expect("wide input tail").extra_inputs;
+        for (i, &v) in tail.iter().enumerate() {
+            if v == Some(vn) {
+                visit(i as int4 + 2);
+            }
+        }
     }
 
     /// Get the evaluation type of this op (C++ `getEvalType`).
@@ -2599,6 +2632,45 @@ mod tests {
     }
 
     // --- PcodeOp slot / input mutation -------------------------------------
+
+    #[test]
+    fn input_slots_follow_edits_across_the_inline_boundary() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let values: Vec<_> = (0..75).map(|i| bank.create(4, ram(&m, 0x40 + 4 * i), dt(4))).collect();
+        let check = |op: &PcodeOp| {
+            for &vn in &values {
+                let expected: Vec<_> =
+                    (0..op.num_input()).filter(|&i| op.get_in(i) == Some(vn)).collect();
+                let mut actual = Vec::new();
+                op.visit_input_slots(vn, |i| actual.push(i));
+                assert_eq!(actual, expected);
+                assert_eq!(op.get_slot(vn), expected.first().copied().unwrap_or(op.num_input()));
+            }
+        };
+        let mut op = PcodeOp::new(0, SeqNum::new(ram(&m, 0x100), 0));
+        for n in [0, 1, 2, 3, 4, 63, 64, 241, 1] {
+            op.set_num_inputs(n);
+            for i in 0..n {
+                if i % 9 != 4 {
+                    op.set_input(Some(values[i as usize % 37]), i);
+                }
+            }
+            check(&op);
+            let original = op.clone();
+            for i in [0, 1, 2, 54, n].into_iter().filter(|&i| i <= n) {
+                op.insert_input(i);
+                check(&op);
+                op.set_input(Some(values[3]), i);
+                check(&op);
+                op.clear_input(i);
+                check(&op);
+                op.remove_input(i);
+                check(&op);
+            }
+            check(&original);
+        }
+    }
 
     #[test]
     fn inputs_match_a_nullable_vector_across_inline_boundary() {

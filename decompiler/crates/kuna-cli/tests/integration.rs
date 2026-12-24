@@ -63,6 +63,8 @@ mod archive_members_cli;
 
 #[path = "assert_callee.rs"]
 mod assert_callee;
+#[path = "varhomes_copied_back.rs"]
+mod varhomes_copied_back;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -195,8 +197,14 @@ mod selectarith_round_trip;
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
 mod repstring_round_trip;
+#[path = "stringcalls_round_trip.rs"]
+mod stringcalls_round_trip;
 #[path = "exitjoin_round_trip.rs"]
 mod exitjoin_round_trip;
+#[path = "exitthread_round_trip.rs"]
+mod exitthread_round_trip;
+#[path = "retbranch_round_trip.rs"]
+mod retbranch_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;
@@ -430,8 +438,18 @@ mod loopinit_round_trip;
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
 mod loopexittail_round_trip;
+#[path = "nestedexit_round_trip.rs"]
+mod nestedexit_round_trip;
+#[path = "tailelse_round_trip.rs"]
+mod tailelse_round_trip;
+#[path = "tailjoin_round_trip.rs"]
+mod tailjoin_round_trip;
+#[path = "flaghoist_round_trip.rs"]
+mod flaghoist_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "threadguard_round_trip.rs"]
+mod threadguard_round_trip;
 #[path = "teststep_round_trip.rs"]
 mod teststep_round_trip;
 #[path = "forstep_round_trip.rs"]
@@ -446,6 +464,8 @@ mod looptestsplit_round_trip;
 mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
+#[path = "testjoin_entry_round_trip.rs"]
+mod testjoin_entry_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
@@ -772,6 +792,8 @@ mod xrefs_got_call;
 
 #[path = "xrefs_got_slots.rs"]
 mod xrefs_got_slots;
+#[path = "xrefs_ppc64_toc.rs"]
+mod xrefs_ppc64_toc;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -855,6 +877,8 @@ mod x87_empty_return;
 
 #[path = "windows_stack_argument_alignment.rs"]
 mod windows_stack_argument_alignment;
+#[path = "windows_types.rs"]
+mod windows_types;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
@@ -1166,3 +1190,14 @@ mod compactc_cli;
 
 #[path = "tokens_cli.rs"]
 mod tokens_cli;
+
+#[path = "deadtail_round_trip.rs"]
+mod deadtail_round_trip;
+#[path = "memstated_round_trip.rs"]
+mod memstated_round_trip;
+#[path = "guardwin_round_trip.rs"]
+mod guardwin_round_trip;
+#[path = "varhomes_cli.rs"]
+mod varhomes_cli;
+#[path = "thumb_plt_entry.rs"]
+mod thumb_plt_entry;
