@@ -521,6 +521,10 @@ pub struct AnalysisOutput {
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
     pub noreturn: Vec<NoReturnFact>,
+    /// (kuna `noreturn_known`) The addresses at which a listed name does not mean
+    /// "never returns". [`Self::merge`] drops the no-return facts already held
+    /// there. See `listing/kuna_returningname.rs`.
+    pub returning_names: Vec<u64>,
     /// (kuna, Ghidra-gap) Addresses of `call error(nonzero,…)` / `error_at_line`
     /// sites whose fall-through must be PRUNED — glibc `error()` with a nonzero
     /// constant status calls `exit()` and never returns, so the CALL must not fall
@@ -1024,6 +1028,8 @@ impl AnalysisOutput {
         self.pdb_bodies.extend(other.pdb_bodies);
         self.entry_names.extend(other.entry_names);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
+        self.noreturn.retain(|fact| !other.returning_names.contains(&fact.addr));
+        self.returning_names.extend(other.returning_names);
         self.noreturn.extend(other.noreturn);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);
         self.call_returns.extend(other.call_returns);

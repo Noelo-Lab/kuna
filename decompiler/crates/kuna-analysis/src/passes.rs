@@ -1406,9 +1406,18 @@ pub fn run_listing_consumers_replaying_observed(
     }
     // Seed the function model's no-return / call-fixup flags from the load-time
     // Known passes so the consumer skips already-modeled callees and the fixpoint
-    // treats a Known-no-return callee as terminal.
-    let mut listing = listing.with_noreturn_seeds(noreturn_seeds, callfixup_seeds);
-    let mut out: Vec<(&'static str, AnalysisOutput)> = Vec::new();
+    // treats a Known-no-return callee as terminal. A name its function's body
+    // disproves seeds nothing (`listing/kuna_returningname.rs`).
+    let mut known = AnalysisOutput::default();
+    if arch.analysis_listing && arch.analysis_noreturn_known {
+        known.returning_names =
+            crate::listing::kuna_returningname::returning_names(&file, bytes, &listing, noreturn_seeds);
+    }
+    let noreturn_seeds: Vec<u64> =
+        noreturn_seeds.iter().copied().filter(|at| !known.returning_names.contains(at)).collect();
+    let mut listing = listing.with_noreturn_seeds(&noreturn_seeds, callfixup_seeds);
+    // It comes first: a merge drops the no-return facts of the outputs before it.
+    let mut out: Vec<(&'static str, AnalysisOutput)> = vec![("noreturn_known", known)];
     // (kuna `crtnames`) Name the static C runtime before the consumers run, so
     // they read it like an import.
     if arch.analysis_crtnames && crate::fid::kuna_crtnames::applies(&file) {

@@ -4052,6 +4052,10 @@ sources, checked in order:
    (matches_noreturn_extern_name)`: an exact-match check against a closed,
    hard-coded ELF no-return name set with the same namespace guard.
 
+Neither match applies at an address in `Architecture::returning_names`, where the
+analysis saw the listed function return ([01](01-program-prep.md) §1.7, *A name
+against its body*).
+
 Both name matchers exist for the case the address-keyed analysis pass
 structurally cannot reach: in an ET_REL `.o`, `__stack_chk_fail` is an
 undefined extern — no definition, no address, no PLT — so no address-keyed fact

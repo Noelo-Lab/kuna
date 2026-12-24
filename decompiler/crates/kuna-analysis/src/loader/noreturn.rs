@@ -37,6 +37,10 @@
 //!
 //! [`IMPORT_NORETURN`] names the no-return helpers matched only as IMPORTS and
 //! only by exact spelling, never against a function the image defines.
+//!
+//! A name is evidence, not proof. Once the Listing is built,
+//! [`crate::listing::kuna_returningname`] drops the name of a function whose own
+//! body returns.
 
 use object::read::{Object, ObjectSymbol};
 use object::SymbolKind;
@@ -132,6 +136,14 @@ pub(crate) fn elf_name_is_noreturn(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
     let (exact, wildcard) = NAMES.get_or_init(|| parse_list(ELF_NORETURN_LIST));
     name_matches(name, exact, wildcard)
+}
+
+/// Does the base list of `format` name `name`? The ELF list counts in each format,
+/// since the flow-time match (`kuna_calleenoreturn`) reads it there.
+pub(crate) fn is_listed_name(format: object::BinaryFormat, name: &str) -> bool {
+    static OTHER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
+    let (exact, wildcard) = OTHER.get_or_init(|| parse_list(PE_MAC_NORETURN_LIST));
+    elf_name_is_noreturn(name) || (format != object::BinaryFormat::Elf && name_matches(name, exact, wildcard))
 }
 
 /// Parse the vendored list into `(exact, wildcard_prefixes)` (mirrors the Java

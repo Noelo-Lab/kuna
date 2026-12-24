@@ -4008,6 +4008,7 @@ fn suppress_pdb_interior_entries(
         noreturn.binary_search(&target).is_ok()
             || arch.symboltab.function_is_no_return_across_scopes(&at(target))
             || (arch.analysis_noreturn_known
+                && !merged.returning_names.contains(&target)
                 && (names_at(target).any(is_known_noreturn_name)
                     || arch
                         .symboltab
@@ -6943,6 +6944,9 @@ fn commit_analysis_output(
     prog.anonymous_entries.dedup_by_key(|entry| entry.0);
     prog.anonymous_symbols.take();
     prog.symbols.revision = next_revision();
+
+    // The listed names that prove nothing, which the flow-time name match skips.
+    prog.arch_mut().returning_names.extend(&out.returning_names);
 
     // 3. No-return functions: resolve each matched function and set the no-return
     //    flag (the batch form of OptionNoReturn::apply). A fact with no matching

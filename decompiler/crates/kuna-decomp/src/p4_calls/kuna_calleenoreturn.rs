@@ -13,11 +13,11 @@ pub(crate) fn is_no_return(arch: &Architecture, entry: &Address) -> bool {
     {
         return true;
     }
+    // A listed name proves nothing where the analysis saw the function return.
+    let by_name = arch.analysis_noreturn_known && !arch.returning_names.contains(&entry.get_offset());
     let name = arch.symboltab.function_display_name_across_scopes(entry);
     if let Some(name) = name.as_deref() {
-        if arch.analysis_noreturn_known
-            && crate::kuna_noreturn_externmatch::is_known_noreturn_name(name)
-        {
+        if by_name && crate::kuna_noreturn_externmatch::is_known_noreturn_name(name) {
             return true;
         }
         if arch.go_bounds && arch.source_lang().is_go() && crate::kuna_gobounds::is_go_check_name(name) {
@@ -27,7 +27,7 @@ pub(crate) fn is_no_return(arch: &Architecture, entry: &Address) -> bool {
             return true;
         }
     }
-    if arch.analysis_noreturn_known {
+    if by_name {
         let name = arch
             .remote_scope
             .as_ref()
