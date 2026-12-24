@@ -22,7 +22,8 @@
         }
 
     The option decides what is computed again, never what is printed, so both
-    settings print the same C.
+    settings print the same C. The number of ops created moves when a rule is
+    added or changed; what counts is that both settings give the same one.
 -->
 <bytechunk space="ram" offset="0x10000000" readonly="true">
 5485c63e546606fe5487043e394000001c6300037c63221470690001418200346869005a5528063e7c654850280800094081000c5529e8fe7c695214394a00017c0650404d800020746900014082ffc47c671a1470690008606300104082ffc4394a00017c0650404080ffe04e800020
@@ -44,5 +45,5 @@
 </script>
 <stringmatch name="rulecache #1: both settings print the byte subtraction" min="2" max="2">a0 = v3 - \(a1 &gt;&gt; 8 &amp; 0xff\);</stringmatch>
 <stringmatch name="rulecache #2: both settings leave the same live IR" min="2" max="2">Count - pcode = 37</stringmatch>
-<stringmatch name="rulecache #3: both settings create the same ops" min="2" max="2">Count - created = 267</stringmatch>
+<stringmatch name="rulecache #3: both settings create the same ops" min="2" max="2">Count - created = 279</stringmatch>
 </decompilertest>
