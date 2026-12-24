@@ -3667,6 +3667,9 @@ impl PrintC {
         if sz == 0 && !proto.is_dotdotdot() {
             self.emit.tag_type("void", SyntaxHighlight::TypeColor, markup);
         } else if sz != 0 {
+            // (kuna `syntaxtree`) Each parameter's key is looked up here.
+            let placed =
+                crate::kuna_syntaxtree::active().then(|| crate::kuna_variablekeys::PlacedVariables::of(fd));
             let mut print_comma = false;
             for i in 0..sz {
                 let param = match proto.get_param(i) {
@@ -3742,15 +3745,22 @@ impl PrintC {
                             self.emit.print(&back, SyntaxHighlight::NoColor);
                         }
                         // (kuna `syntaxtree`) The parameter, at its own storage.
-                        if !name.is_empty() && crate::kuna_syntaxtree::active() {
+                        if let Some(placed) = placed.as_ref().filter(|_| !name.is_empty()) {
+                            let home =
+                                crate::kuna_syntaxtree::home(fd, arch, &param.get_address(), param.get_size());
                             crate::kuna_syntaxtree::declare(crate::kuna_syntaxtree::Declared {
                                 name: name.to_string(),
                                 type_text: format!("{front}{back}"),
                                 size: u32::try_from(ty.get_size()).ok(),
                                 param: u32::try_from(i).ok(),
-                                homes: crate::kuna_syntaxtree::home(fd, arch, &param.get_address(), param.get_size())
-                                    .into_iter()
-                                    .collect(),
+                                key: crate::kuna_variablekeys::of_parameter(
+                                    fd,
+                                    arch,
+                                    placed,
+                                    (i, param),
+                                    home.as_ref(),
+                                ),
+                                homes: home.into_iter().collect(),
                             });
                         }
                     }
@@ -4204,6 +4214,8 @@ impl PrintC {
         }
         crate::kuna_declorder::order_decls(&mut decls, arch.decl_order, arch.name_style_angr);
         let mut source_comments = self.storage_comments(fd, arch, decls.iter().map(|(high, _)| *high));
+        // (kuna `syntaxtree`) Each local's key is looked up here.
+        let placed = crate::kuna_syntaxtree::active().then(|| crate::kuna_variablekeys::PlacedVariables::of(fd));
         for (high, name) in &decls {
             // C++ `emitVarDecl(sym)` always writes the declared symbol's id
             // (prettyprint.cc:154 `writeUnsignedInteger(ATTRIB_SYMREF, sym->getId())`),
@@ -4277,11 +4289,12 @@ impl PrintC {
             }
             // (kuna `syntaxtree`) The local, with every home its storage note
             // lists, the highs that print as it included.
-            if crate::kuna_syntaxtree::active() {
+            if let Some(placed) = &placed {
                 let mut highs = vec![*high];
                 highs.extend(
                     self.local_name_aliases.iter().filter(|(_, owner)| **owner == *high).map(|(alias, _)| *alias),
                 );
+                let homes = crate::kuna_syntaxtree::homes(fd, arch, &highs);
                 crate::kuna_syntaxtree::declare(crate::kuna_syntaxtree::Declared {
                     name: name.clone(),
                     type_text: match &array_count {
@@ -4290,7 +4303,8 @@ impl PrintC {
                     },
                     size: declared.as_ref().and_then(|ty| u32::try_from(ty.get_size()).ok()),
                     param: None,
-                    homes: crate::kuna_syntaxtree::homes(fd, arch, &highs),
+                    key: crate::kuna_variablekeys::of_local(fd, arch, placed, &highs, &homes),
+                    homes,
                 });
             }
             self.declared_local_index.entry(*high).or_insert(self.declared_locals.len());

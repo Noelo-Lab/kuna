@@ -40,6 +40,7 @@ use crate::architecture::Architecture;
 use crate::context::{HighVariableId, OpId, VarnodeId};
 use crate::dtype::type_metatype;
 use crate::funcdata::Funcdata;
+use crate::kuna_variablekeys::VariableKey;
 use crate::prettyprint::SyntaxHighlight;
 use crate::printlanguage::{Atom, AtomData, IrKey, OpToken, TagType, TokenType};
 
@@ -78,6 +79,9 @@ pub struct Declared {
     /// the printer's storage note lists for a local (one per distinct storage,
     /// a join's pieces folded into the join).
     pub homes: Vec<Home>,
+    /// The key that names this variable and no other of the function, by its
+    /// storage and first definition, or why none does (`kuna_variablekeys`).
+    pub key: Result<VariableKey, String>,
 }
 
 /// A storage a variable lives in.

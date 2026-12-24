@@ -2,8 +2,9 @@
 //! functions: the kept text is the C `print_c` returns; every node's parent
 //! is an earlier operator; the writes lie in the text in order, and the ones
 //! a leaf owns spell it; the groups nest; every variable the render declared
-//! is named in the C, each parameter in the prototype; and the trees hold the
-//! expressions the datatests expect, with the ops and values behind them.
+//! is named in the C, each parameter in the prototype, and has a key no other
+//! has, or the reason it has none; and the trees hold the expressions the
+//! datatests expect, with the ops and values behind them.
 //!
 //! These tests require the built SLEIGH fixtures. They bootstrap the
 //! datatests as the console does, with the compiler and processor specs and
@@ -21,7 +22,8 @@ use kuna_base::xml::{DocumentStorage, Element};
 
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::decompile_drive::{decompile_func, print_c};
-use kuna_decomp::kuna_syntaxtree::{self, Document, Event, Node, NodeKind};
+use kuna_decomp::kuna_syntaxtree::{self, Document, Event, Home, Node, NodeKind};
+use kuna_decomp::kuna_variablekeys::{KeyStorage, VariableKey};
 use kuna_decomp::options::{register_option_elements, OptionDatabase, KUNA_OPTION_NAMES};
 use kuna_decomp::sleigh_arch::{register_sleigh_arch_ids, LanguageDatabase};
 use kuna_decomp::xml_arch::{XmlArchitecture, XmlArchitectureCapability};
@@ -90,8 +92,12 @@ fn option(text: &str) -> Option<[String; 4]> {
 fn parse_datatest(stem: &str) -> Result<DataTest, String> {
     let path = repo_root().join("tests/datatests").join(format!("{stem}.xml"));
     let xml = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    parse_image(stem, &xml)
+}
+
+fn parse_image(stem: &str, xml: &[u8]) -> Result<DataTest, String> {
     let mut store = DocumentStorage::new();
-    let root = store.parse_document(&xml).map_err(|e| format!("parse {stem}: {e}"))?.get_root().clone();
+    let root = store.parse_document(xml).map_err(|e| format!("parse {stem}: {e}"))?.get_root().clone();
     let mut images = Vec::new();
     find_named(&root, "binaryimage", &mut images);
     let binaryimage = images.into_iter().next().ok_or("no <binaryimage>")?;
@@ -256,6 +262,44 @@ fn check(at: &str, doc: &Document, c: &str) {
         let place = if declared.param.is_some() { prototype } else { c };
         assert!(names(place, &declared.name), "{at}: {} is declared where the C does not name it", declared.name);
     }
+    // A key names one variable; without one, the record says why.
+    let mut keys = Vec::new();
+    for declared in &doc.declared {
+        match &declared.key {
+            Ok(key) => {
+                assert!(!keys.contains(&key), "{at}: two variables have the key {key}");
+                keys.push(key);
+            }
+            Err(why) => assert!(!why.is_empty(), "{at}: {} has no key and no reason", declared.name),
+        }
+    }
+}
+
+/// The checked syntax of each function of `dt` that decompiles, by
+/// `<stem>:<function>`.
+fn kept_syntax(stem: &str, dt: &DataTest) -> Vec<(String, Document)> {
+    let mut kept = Vec::new();
+    let mut xarch = bootstrap(dt).expect("bootstrap the datatest");
+    for sym in &dt.symbols {
+        let base = xarch.sleigh_mut().base_mut().expect("an Architecture base");
+        let Some(space) = base.manage().get_space_by_name(&sym.space).map(Rc::clone) else {
+            continue;
+        };
+        // A symbol outside the image, such as a callee, does not decompile.
+        let Ok(fd) = decompile_func(base, &sym.name, Address::new(space, sym.offset), 0) else {
+            continue;
+        };
+        kuna_syntaxtree::keep(true);
+        let c = print_c(base, &fd);
+        kuna_syntaxtree::keep(false);
+        let at = format!("{stem}:{}", sym.name);
+        let doc = kuna_syntaxtree::take()
+            .remove(&fd.get_address().get_offset())
+            .unwrap_or_else(|| panic!("{at}: the render is kept"));
+        check(&at, &doc, &c);
+        kept.push((at, doc));
+    }
+    kept
 }
 
 #[test]
@@ -263,26 +307,7 @@ fn the_kept_syntax_of_corpus_functions_is_their_printed_c() {
     let mut kept = Vec::new();
     for stem in FIXTURES {
         let dt = parse_datatest(stem).expect("parse the datatest");
-        let mut xarch = bootstrap(&dt).expect("bootstrap the datatest");
-        for sym in &dt.symbols {
-            let base = xarch.sleigh_mut().base_mut().expect("an Architecture base");
-            let Some(space) = base.manage().get_space_by_name(&sym.space).map(Rc::clone) else {
-                continue;
-            };
-            // A symbol outside the image, such as a callee, does not decompile.
-            let Ok(fd) = decompile_func(base, &sym.name, Address::new(space, sym.offset), 0) else {
-                continue;
-            };
-            kuna_syntaxtree::keep(true);
-            let c = print_c(base, &fd);
-            kuna_syntaxtree::keep(false);
-            let at = format!("{stem}:{}", sym.name);
-            let doc = kuna_syntaxtree::take()
-                .remove(&fd.get_address().get_offset())
-                .unwrap_or_else(|| panic!("{at}: the render is kept"));
-            check(&at, &doc, &c);
-            kept.push((at, doc));
-        }
+        kept.extend(kept_syntax(stem, &dt));
     }
     let names: Vec<&str> = kept.iter().map(|(at, _)| at.as_str()).collect();
     eprintln!("checked: {names:?}");
@@ -308,6 +333,44 @@ fn the_kept_syntax_of_corpus_functions_is_their_printed_c() {
         divoptu.text,
         tree(divoptu)
     );
+}
+
+/// Two x86-64 functions whose keys are easy to get wrong.
+///
+/// `chain` reads its parameter from RDI once, then walks in RDI a list that comes
+/// in R10, which passes no parameter: `mov rax, [rdi]; test r10, r10; je out;
+/// mov rdi, r10; loop: add rax, [rdi + 8]; mov rdi, [rdi]; test rdi, rdi; jne
+/// loop; out: ret`. `buffer` hands a buffer it reaches only by its address to its
+/// second parameter: `sub rsp, 0x48; mov rdi, rsp; call rsi; add rsp, 0x48; ret`.
+const KEYS: &str = r#"<decompilertest><binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b074d85d2740f4c89d748034708488b3f4885ff75f4c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+4883ec484889e7ffd64883c448c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="chain"/>
+<symbol space="ram" offset="0x100020" name="buffer"/>
+</binaryimage></decompilertest>"#;
+
+#[test]
+fn a_key_names_the_declared_variable_and_no_other() {
+    let dt = parse_image("keys", KEYS.as_bytes()).expect("parse the image");
+    let kept = kept_syntax("keys", &dt);
+    let [(_, chain), (_, buffer)] = &kept[..] else { panic!("both functions decompile") };
+    let register = |name: &str| Home::Register(name.to_string());
+    let declared = |doc: &Document, home: Home, param: bool| {
+        let mut found = doc.declared.iter().filter(|d| d.param.is_some() == param && d.homes.contains(&home));
+        found.next().unwrap_or_else(|| panic!("nothing is declared in {home:?}:\n{}", doc.text)).key.clone()
+    };
+    // Nothing in `chain` writes its parameter, so a key with a definition would
+    // name the local that RDI holds later.
+    let parameter = declared(chain, register("rdi"), true);
+    assert!(!matches!(&parameter, Ok(key) if key.defined_at.is_some()), "{parameter:?}:\n{}", chain.text);
+    // No instruction of `buffer` writes either variable: a callee may.
+    let undefined = |storage| -> Result<VariableKey, String> { Ok(VariableKey { storage, defined_at: None }) };
+    assert_eq!(declared(buffer, register("rsi"), true), undefined(KeyStorage::Register("rsi".to_string())));
+    assert_eq!(declared(buffer, Home::Stack(-0x48), false), undefined(KeyStorage::Stack(-0x48)));
 }
 
 /// The operands of node `index`, in order.
