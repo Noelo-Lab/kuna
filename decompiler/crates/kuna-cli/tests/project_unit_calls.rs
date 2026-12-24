@@ -608,3 +608,22 @@ fn an_export_whose_body_prints_null_compiles() {
         );
     }
 }
+
+/// A number an instruction states prints as a number, whatever lies at that
+/// address: in a position-independent image only `lea` forms an address.
+/// `plain_immediate_x86_64.so`'s `keep_tag` and `keep_number` pass 0x10000 and
+/// 0x10010, where `callback` and `keep` start, and `keep_callback` passes
+/// `callback`.
+#[test]
+fn a_plain_number_equal_to_a_function_address_prints_as_a_number() {
+    let fixture = "plain_immediate_x86_64.so";
+    let body = std::fs::read_to_string(export(fixture).join(format!("{fixture}.c"))).unwrap();
+    let passes = |function: &str, spellings: &[&str]| {
+        let definition = &body[body.find(&format!("// Function: {function} @")).expect(function)..];
+        let argument = definition.split("  keep(a0,").nth(1).and_then(|rest| rest.split(')').next());
+        assert!(argument.is_some_and(|a| spellings.contains(&a)), "{function} passes {argument:?}:\n{body}");
+    };
+    passes("keep_tag", &["0x10000", "65536"]);
+    passes("keep_number", &["0x10010", "65552"]);
+    passes("keep_callback", &["callback"]);
+}

@@ -477,8 +477,11 @@ impl Funcdata {
         {
             let v = self.vbank().get(vn).expect("op_set_input: stale vn");
             if v.is_constant() && !v.has_no_descend() && !v.is_spacebase() {
-                let (size, off) = (v.get_size(), v.get_offset());
+                let (size, off, literal) = (v.get_size(), v.get_offset(), v.is_synthetic_literal());
                 let cvn = self.new_constant(size, off);
+                if literal {
+                    self.vbank_mut().get_mut(cvn).expect("op_set_input: new constant").set_synthetic_literal(true);
+                }
                 // Preserve any bound (dynamic) SymbolEntry
                 // onto the duplicated constant (C++ `funcdata_op.cc:111`).  Without
                 // this an equate parked on a shared constant is lost the first time

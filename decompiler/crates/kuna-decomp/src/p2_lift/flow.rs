@@ -2261,6 +2261,7 @@ truncating the fall-through here"
             while let Some(next) = self.dead_next(*insn_ops.last().expect("non-empty")) {
                 insn_ops.push(next);
             }
+            crate::kuna_x86gotslot::mark_plain_immediate(&mut self.data, curaddr, &insn_ops);
             crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
             if crate::kuna_retpushedhalf::pushes_value(&self.data, &insn_ops) {
                 let fallthrough = (curaddr + step as i64).get_offset();

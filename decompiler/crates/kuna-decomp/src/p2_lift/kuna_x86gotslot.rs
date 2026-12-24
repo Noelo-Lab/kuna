@@ -1,8 +1,10 @@
-//! Address provenance of x86 ELF indirect transfers.
+//! Address provenance of x86 ELF indirect transfers and immediates.
 
 use crate::context::OpId;
 use crate::funcdata::Funcdata;
 use kuna_base::address::Address;
+use kuna_num::opcodes::OpCode;
+use kuna_sleigh::loadimage::FixupCoverage;
 
 /// How a near indirect x86 `call`/`jmp` addresses the word it transfers through.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,9 +72,56 @@ pub(crate) fn can_bind_import(data: &Funcdata, op: OpId, slot: &Address) -> bool
     }
 }
 
+/// Does `bytes` start with x86-64 `mov r32, imm32`? Its other forms can hold an
+/// address in a position-independent image: `lea` computes one from the
+/// instruction's own, and a 64-bit immediate can take a load-time relocation.
+fn moves_imm32(bytes: &[u8]) -> bool {
+    matches!(bytes, [0xb8..=0xbf, ..] | [0x40..=0x47, 0xb8..=0xbf, ..])
+}
+
+/// Mark the constant of an x86-64 `mov r32, imm32` as a plain number, so nothing
+/// names it after the function or data that happens to lie there. `ops` is the
+/// p-code just lifted at `at`: SLEIGH folds `lea`'s address into the same
+/// constant COPY, and only the instruction tells the two apart.
+///
+/// Only in a 64-bit position-independent ELF whose load-time fixups are all known
+/// and leave the instruction alone: the immediate then never moves with the image.
+/// An i386 image can relocate the same field, so its constants stay unmarked.
+pub(crate) fn mark_plain_immediate(data: &mut Funcdata, at: &Address, ops: &[OpId]) {
+    if !data.get_arch().x86_dynamic_elf || at.get_addr_size() != 8 {
+        return;
+    }
+    let constant = ops.iter().find_map(|&op| {
+        let op = data.obank().get(op).filter(|op| op.code() == OpCode::CPUI_COPY)?;
+        op.get_in(0).filter(|&vn| data.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() != 0))
+    });
+    let Some((constant, loader)) = constant.zip(data.get_arch().loader.clone()) else {
+        return;
+    };
+    let mut bytes = [0; 6];
+    if loader.borrow_mut().load_fill(&mut bytes, at).is_err() || !moves_imm32(&bytes) {
+        return;
+    }
+    let FixupCoverage::Complete(fixups) = loader.borrow().fixup_coverage() else {
+        return;
+    };
+    let start = at.get_offset();
+    if fixups.range(start..start.saturating_add(bytes.len() as u64)).next().is_none() {
+        data.vbank_mut().get_mut(constant).expect("a constant just read").set_synthetic_literal(true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_32_bit_immediate_move_is_a_plain_number() {
+        assert!(moves_imm32(&[0xbe, 0, 0, 1, 0])); // mov $0x10000,%esi
+        assert!(moves_imm32(&[0x41, 0xb8, 0, 0, 1, 0])); // mov $0x10000,%r8d
+        assert!(!moves_imm32(&[0x48, 0xbe, 0, 0, 1, 0])); // movabs $0x10000,%rsi
+        assert!(!moves_imm32(&[0x48, 0x8d, 0x35, 0, 0, 1])); // lea 0x10000(%rip),%rsi
+    }
+
     #[test]
     fn transfer_operand_reads_the_addressing_mode_past_prefixes() {
         let rip = [0xff, 0x15, 0xf8, 0xff, 0xff, 0xff];
