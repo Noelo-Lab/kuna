@@ -538,37 +538,51 @@ pub(crate) fn is_x86_64(file: &object::File) -> bool {
 /// The layout tables are keyed by `(architecture, libc family)` because the
 /// same architecture ships different records under different libcs (AArch64
 /// `pthread_mutex_t` is 48 bytes on glibc but 40 on bionic; `sigaction` is
-/// 152 vs 32). A dynamic image says so in `.dynstr`; a BSD's `libc.so.7` or a
-/// Fuchsia or bare-metal image names none of these and is
-/// [`super::super::LibcFamily::Unknown`]. Without a `.dynstr`, an object file
-/// shows Linux by the `.note.GNU-stack` a hosted compiler leaves (FreeBSD's sets
-/// its own OS/ABI byte), and a static link by glibc's `.note.ABI-tag`.
+/// 152 vs 32). Each family is named only by a mark no other system's libc leaves;
+/// an image without one is [`super::super::LibcFamily::Unknown`]. Two names that
+/// look like marks are not: `libc.so` is the soname of musl, bionic and Fuchsia,
+/// and `.note.GNU-stack` is what clang writes for bare metal and the BSDs too.
 pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
     use super::super::LibcFamily;
-    use object::Object;
+    use object::{Object, ObjectSection};
     if file.format() != object::BinaryFormat::Elf {
         return LibcFamily::Unknown;
     }
-    let has = |section: &str| file.section_by_name(section).is_some();
-    if has(".note.android.ident") {
-        return LibcFamily::Bionic;
+    let section = |name: &str| file.section_by_name(name).and_then(|s| s.data().ok());
+    let interp = section(".interp").unwrap_or_default();
+    let strings = dynstr(file).unwrap_or_default();
+    if section(".note.android.ident").is_some()
+        || interp.starts_with(b"/system/bin/linker")
+        || strings.split(|b| *b == 0).any(|s| s == b"LIBC")
+    {
+        LibcFamily::Bionic
+    } else if names_glibc(strings)
+        || section(".note.ABI-tag").is_some_and(is_gnu_linux_tag)
+        || file.kind() == object::ObjectKind::Relocatable && calls_glibc_only(file)
+    {
+        LibcFamily::Glibc
+    } else if interp.windows(8).any(|w| w == b"/ld-musl") || names_musl(strings) {
+        LibcFamily::Musl
+    } else {
+        LibcFamily::Unknown
     }
-    match dynstr(file) {
-        Some(data) if names_glibc(data) => LibcFamily::Glibc,
-        Some(data) if names_bionic(data) => LibcFamily::Bionic,
-        Some(data) if names_musl(data) => LibcFamily::Musl,
-        Some(_) => LibcFamily::Unknown,
-        None if file.kind() == object::ObjectKind::Relocatable => {
-            let os_abi = match file.flags() {
-                object::FileFlags::Elf { os_abi, .. } => os_abi,
-                _ => return LibcFamily::Unknown,
-            };
-            let linux = matches!(os_abi, object::elf::ELFOSABI_NONE | object::elf::ELFOSABI_GNU);
-            if linux && has(".note.GNU-stack") { LibcFamily::Linux } else { LibcFamily::Unknown }
-        }
-        None if has(".note.ABI-tag") => LibcFamily::Linux,
-        None => LibcFamily::Unknown,
-    }
+}
+
+/// Is this `.note.ABI-tag` GNU's, for Linux (OS 0)? FreeBSD's has its own owner.
+pub(super) fn is_gnu_linux_tag(note: &[u8]) -> bool {
+    note.get(12..20) == Some(b"GNU\0\0\0\0\0".as_slice())
+}
+
+/// Does an object file call a name that only glibc's headers put in a program?
+/// `__errno_location` and `__libc_start_main` are not such names: musl and
+/// Fuchsia have them.
+fn calls_glibc_only(file: &object::File) -> bool {
+    use object::{Object, ObjectSymbol};
+    file.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok()).any(|n| {
+        n.starts_with("__isoc99_")
+            || n.starts_with("__isoc23_")
+            || matches!(n, "__ctype_b_loc" | "__printf_chk" | "__fprintf_chk" | "gnu_get_libc_version")
+    })
 }
 
 fn dynstr<'d>(file: &object::File<'d>) -> Option<&'d [u8]> {
@@ -581,17 +595,8 @@ fn names_glibc(data: &[u8]) -> bool {
         .any(|s| s == b"libc.so.6" || s.starts_with(b"GLIBC_"))
 }
 
-/// Bionic versions its symbols `LIBC` (and `LIBC_N`, `LIBC_O`, ...), and Android
-/// alone ships `liblog.so` and `libandroid.so`. The soname `libc.so` is no
-/// marker: it is also musl's own.
-fn names_bionic(data: &[u8]) -> bool {
-    data.split(|b| *b == 0).any(|s| {
-        s.starts_with(b"LIBC_") || matches!(s, b"LIBC" | b"liblog.so" | b"libandroid.so")
-    })
-}
-
-/// musl's soname is `libc.so`, renamed `libc.musl-ARCH.so.1` by Alpine.
+/// Alpine renames musl's soname `libc.musl-ARCH.so.1`.
 fn names_musl(data: &[u8]) -> bool {
     data.split(|b| *b == 0)
-        .any(|s| s == b"libc.so" || s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
+        .any(|s| s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
 }

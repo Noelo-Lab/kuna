@@ -35,14 +35,16 @@ Family detection (`glibc::libc_family`) uses structural evidence only:
 
 | Evidence | Family |
 | --- | --- |
-| `.note.android.ident`; or `.dynstr` holds `LIBC`, `LIBC_*`, `liblog.so`, `libandroid.so` | bionic |
-| `.dynstr` holds `libc.so.6` or `GLIBC_*` | glibc |
-| `.dynstr` holds `libc.so`, `libc.musl-*` or `ld-musl-*` | musl |
-| no `.dynstr`: an object with `.note.GNU-stack` and a System V or GNU OS/ABI byte, or a linked image with `.note.ABI-tag` | Linux, libc not known |
-| anything else (`libc.so.7`, a bare-metal object) | `Unknown`: `Off` |
+| `.note.android.ident`; the loader `/system/bin/linker*`; or `.dynstr` holds the version `LIBC` | bionic |
+| `.dynstr` holds `libc.so.6` or `GLIBC_*`; or GNU's `.note.ABI-tag` for Linux | glibc |
+| an object file that calls `__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`, `__printf_chk`, `__fprintf_chk` or `gnu_get_libc_version` | glibc |
+| the loader `ld-musl-*`; or `.dynstr` holds `libc.musl-*` or `ld-musl-*` | musl |
+| anything else (`libc.so.7`, `libc.so` alone, most object files) | `Unknown`: `Off` |
 
-`libc.so` is the soname of musl and of bionic, and the two order `addrinfo`'s
-pointers differently, so it does not count as bionic evidence.
+Several likely-looking names are not evidence. `libc.so` is the soname of musl,
+bionic and Fuchsia. `liblog.so` may be any vendor's. `.note.GNU-stack` is in every
+clang object, bare metal and the BSDs included. `__errno_location` and
+`__libc_start_main` are in Fuchsia's libc as well as in musl and glibc.
 
 ## What the portable set contains
 

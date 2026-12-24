@@ -4297,20 +4297,22 @@ moves.
   `d_name` is at 24, so `pw->pw_dir` would print as `pw[1].pw_name`. The libc is
   therefore read from the image
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs
-  (libc_family)`): glibc by `libc.so.6` or a `GLIBC_` version; bionic by
-  `.note.android.ident`, a `LIBC` version, `liblog.so` or `libandroid.so`; musl by
-  the soname `libc.so` or `libc.musl-*`. An object file shows Linux by the
-  `.note.GNU-stack` section a hosted compiler leaves and a System V or GNU OS/ABI
-  byte, a static link by `.note.ABI-tag`. An image that shows none of these (a
-  BSD's `libc.so.7`, a bare-metal object) gets no names. Neither does a big-endian
-  musl image, where `msghdr`'s two 4-byte lengths sit at 28 and 44.
+  (libc_family)`): glibc by `libc.so.6`, a `GLIBC_` version or, in a static link,
+  GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
+  `/system/bin/linker` loader or a `LIBC` version; musl by the `ld-musl-*` loader or
+  the soname `libc.musl-*`. An object file counts only when it calls a name that
+  glibc's headers alone produce (`__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`,
+  `__printf_chk`): clang writes `.note.GNU-stack` for bare metal and the BSDs too,
+  and `__errno_location` is also Fuchsia's. An image that shows none of these (a
+  BSD's `libc.so.7`, Fuchsia's `libc.so`, most object files) gets no names. Neither
+  does a big-endian musl image, where `msghdr`'s two 4-byte lengths sit at 28 and 44.
 
   *bionic's `addrinfo` has its own rows.* The record is 48 bytes everywhere, but
   bionic puts `ai_canonname` at 0x18 and `ai_addr` at 0x20, the reverse of glibc
   and musl. `kuna_libctypes::bionic_arm64` holds widths and rows that replace the
   shared table's for an image that shows bionic; elsewhere off x86-64 `addrinfo`
-  stays unnamed. musl's soname is `libc.so` like bionic's, so that name alone
-  does not select these rows.
+  stays unnamed. `libc.so` and `liblog.so` do not select these rows: the first is
+  also musl's and Fuchsia's soname, and a vendor may ship the second.
 
   `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness, and
   `tests/stages/kuna-libctypes-aarch64.xml` the bionic one (`addrinfo` and

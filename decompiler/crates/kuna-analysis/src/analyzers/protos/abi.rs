@@ -33,8 +33,6 @@ pub enum LibcFamily {
     /// Nothing says Linux: another system's libc, or none (bare metal).
     #[default]
     Unknown,
-    /// A Linux image that does not say which libc: an object file or a static link.
-    Linux,
     Glibc,
     Bionic,
     Musl,
