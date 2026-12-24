@@ -656,12 +656,23 @@ pub(crate) fn decompile_project(
     let coverage = whole.then(|| kuna_console::kuna_coverage::Code::of(&prog).measure_results(&results));
     Ok(ProjectCompletion {
         summary: format!(
-            "wrote {}: {files}; functions: {ok} ok, {failed} failed{}\n",
+            "wrote {}: {files}; functions: {ok} ok, {failed} failed{}{}\n",
             out_dir.display(),
+            bad_instruction_clause(&results),
             coverage_clause(coverage.as_ref())
         ),
         error,
     })
+}
+
+/// The completion line's `; N ran into bad instructions` clause: how many
+/// functions decompiled with undecodable bytes in their flow. Empty when none
+/// did, so a clean export's line is unchanged.
+pub(crate) fn bad_instruction_clause(results: &[FuncResult]) -> String {
+    match results.iter().filter(|r| r.hit_bad_instruction()).count() {
+        0 => String::new(),
+        n => format!("; {n} ran into bad instructions"),
+    }
 }
 
 /// (kuna `coverage`) The completion line's `; code: ...` clause: how much of the

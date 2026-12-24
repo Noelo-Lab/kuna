@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    gcc -O2 x86-64:
+
+        unsigned g(unsigned a, unsigned b, unsigned c) {
+          return ((((a & ~1u) | (b & 1)) & ~2u | ((c & 1) << 1)) & ~4u)
+                 | ((b >> 3 & 1) << 2);
+        }
+
+    gcc keeps one `and $0xfffffffb` over the OR of three fields. RuleAndDistribute
+    moves the mask onto each field, where it is redundant for two of them and
+    joins a's own mask for the third.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+89f083e7fc01d2d1ee83e00183e20283e60409c789f809d083e0fb09f0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="g"/>
+</binaryimage>
+<script>
+  <com>lo fu g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="And distribute #1: the mask over the fields is gone" min="0" max="0">0xfffffffb</stringmatch>
+<stringmatch name="And distribute #2: it joins the mask of the only field that needs it" min="1" max="1">a0 &amp; 0xfffffff8</stringmatch>
+</decompilertest>
