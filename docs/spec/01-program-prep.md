@@ -12052,49 +12052,54 @@ and its compiler allocates r2 like any other register, often with a prefixed
 load the walk does not decode; a unit of it need not hold one pc-relative
 instruction, and one image can hold both kinds. So in an ELFv2 image an access
 through r2 is filed only where the code states the base. An entry pair states it
-for all the code its function goes on to, and `std r2,24(r1)`, the save a linker
-stub opens with, for the straight run behind it. The function is followed as raw
-words, past the instructions the walk could not decode: along its jumps, which
-reach its own cold part, along the switch cases the walk read, and over the
-whole of an `.eh_frame` range it is in, but not into calls or a refused body,
-nor past an undecoded write of r2. It is not followed on into the next
-function's entry, nor past a call to an address another body or undecoded code
-jumps to, since the call may not return and another function's cold part may
-follow it. That leaves out hand-written code that reads through its caller's r2
-with no entry pair of its own. In a stripped image with neither `.eh_frame`
-ranges nor traceback tables, a foreign cold part that follows a call that does
-not return and is reached only through a jump table is still taken for the
-caller's. One other use of r2 is followed: another value written to it, the
-callee's TOC pointer, for the call or jump through a register that the straight
-run reaches (a call through an ELFv1 function descriptor, a linker stub), and
-the reload after such a call, whether or not r2 was written before it; from the
-write or the call to the reload nothing through r2 is filed. Everything else is
-r2 used in a way the rule does not model, and the body that does it is refused
-and files nothing: a write of r2 whose run branches, returns, is joined or makes
-a direct call before its indirect one, or does so after the call and before the
-reload; a store, or a write of r1, while r2 is away, since the save slot may no
-longer hold the base; a store into the save slot of anything but r2; an entry
-pair whose second half something else lands on; and so the large code model's
-entry (`ld r2,-8(r12); add r2,r2,r12`). A call through a register that r2 was
-not written for and no reload follows (glibc calls the vDSO so) refuses nothing:
-the rest of its run files nothing. A conditional jump through a register does
-not end a stretch, so the thread-safe ELFv1 linker stub (`ld r2,..; cmpldi r2,0;
-bnectr; b`) is refused. A high half (`addis rX,r2,ha`) names a page nothing uses
-and files nothing; it is carried in rX along the straight run that follows, to
-the accesses and the `addi` through rX, until rX is written, the run calls or
-stops falling through, or a branch of the function joins it. A conditional
-branch or return leaves it on the fall-through; a loop head is a join, so a half
-hoisted out of a loop is not followed into it. A copy of r2 (`mr rX,r2`, or the
-`addis rX,r2,0` a linker left in place) is carried the same way. A second
-`addis` through a half is a half again, an `addi` of zero through one is the
-complete address whichever register it leaves it in, and a copy of a half is not
-an address. A register written after a branch inside one instruction (`isel`)
-holds no one value. Each instruction is decoded once, by whichever function's
-walk reaches it first, so what another body does to this one is known only when
-the walk ends, and the rows wait for it. A row through a carried value is
-dropped when any branch, call or switch case of the walk, or any function entry,
-lands between the instruction that formed the value and the access, and a body
-is refused when one lands inside a stretch r2 was away on. Where a refused body
+for all the code its function goes on to. A linker stub states it for itself:
+`std r2,24(r1)`, a load of r12 through r2 from the image's own `.plt`, `.iplt`,
+`.got` or `.branch_lt`, `mtctr r12` and `bctr` (or `bctrl` in GNU ld's stub for
+`__tls_get_addr`). The save alone does not, since any function that calls
+through a register may make it, also in a second static program an image carries
+in its `.text` (FreeBSD's `/sbin/init`). The function is followed as raw words,
+past the instructions the walk could not decode: along its jumps, which reach
+its own cold part, along the switch cases the walk read, and over the whole of
+an `.eh_frame` range it is in, but not into calls or a refused body, nor past an
+undecoded write of r2. It is not followed on into the next function's entry,
+past an unconditional trap, nor past a call, relative or through a register, to
+an address another body or undecoded code jumps to, since the call may not
+return and another function's cold part may follow it. That leaves out
+hand-written code that reads through its caller's r2 with no entry pair of its
+own. In a stripped image with neither `.eh_frame` ranges nor traceback tables, a
+foreign cold part that follows a call that does not return and is reached only
+through a jump table is still taken for the caller's. One other use of r2 is
+followed: another value written to it, the callee's TOC pointer, for the call or
+jump through a register that the straight run reaches (a call through an ELFv1
+function descriptor, a linker stub), and the reload after such a call, whether
+or not r2 was written before it; from the write or the call to the reload
+nothing through r2 is filed. Everything else is r2 used in a way the rule does
+not model, and the body that does it is refused and files nothing: a write of r2
+whose run branches, returns, is joined or makes a direct call before its
+indirect one, or does so after the call and before the reload; a store, or a
+write of r1, while r2 is away, since the save slot may no longer hold the base;
+a store into the save slot of anything but r2; an entry pair whose second half
+something else lands on; and so the large code model's entry (`ld r2,-8(r12);
+add r2,r2,r12`). A call through a register that r2 was not written for and no
+reload follows (glibc calls the vDSO so) refuses nothing: the rest of its run
+files nothing. A conditional jump through a register does not end a stretch, so
+the thread-safe ELFv1 linker stub (`ld r2,..; cmpldi r2,0; bnectr; b`) is
+refused. A high half (`addis rX,r2,ha`) names a page nothing uses and files
+nothing; it is carried in rX along the straight run that follows, to the
+accesses and the `addi` through rX, until rX is written, the run calls or stops
+falling through, or a branch of the function joins it. A conditional branch or
+return leaves it on the fall-through; a loop head is a join, so a half hoisted
+out of a loop is not followed into it. A copy of r2 (`mr rX,r2`, or the `addis
+rX,r2,0` a linker left in place) is carried the same way. A second `addis`
+through a half is a half again, an `addi` of zero through one is the complete
+address whichever register it leaves it in, and a copy of a half is not an
+address. A register written after a branch inside one instruction (`isel`) holds
+no one value. Each instruction is decoded once, by whichever function's walk
+reaches it first, so what another body does to this one is known only when the
+walk ends, and the rows wait for it. A row through a carried value is dropped
+when any branch, call or switch case of the walk, or any function entry, lands
+between the instruction that formed the value and the access, and a body is
+refused when one lands inside a stretch r2 was away on. Where a refused body
 goes next r2 is not known, so a body it branches or runs into is refused too,
 and so on from there. The refusal is the whole body and is not carried through
 calls: the ABI has a callee return with the caller's r2, or the linker put the

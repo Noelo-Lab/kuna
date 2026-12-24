@@ -9,17 +9,19 @@
 //!  * an entry pair that computes it (`addis r2,r12,ha; addi r2,r2,lo`), which
 //!    a compiled function that uses the TOC opens with, and all the code that
 //!    function goes on to; or
-//!  * a save of `r2` in the slot the ABI keeps for it (`std r2,24(r1)`), for
-//!    the straight run behind it. A linker stub opens so.
+//!  * a linker stub, for itself: it saves `r2` in the slot the ABI keeps for it,
+//!    loads its target through `r2` from the image's own `.plt`, `.iplt`, `.got`
+//!    or `.branch_lt` and jumps there. The save alone says only that `r2` is some
+//!    module's base, and one image can carry another's code.
 //!
 //! The code is followed as raw words, because the walk stops at an instruction
 //! it cannot decode and takes the function up again behind it. Jumps and the
 //! switch cases the walk read are followed, calls are not, and a function that
 //! an `.eh_frame` range states is taken whole. The code is not followed on into
-//! the next function's entry, nor past a call to an address other code jumps to:
-//! the call may not return, and what follows it may be another function's cold
-//! part. Nothing is followed into a body the rule refused, or past an undecoded
-//! write of `r2`.
+//! the next function's entry, past an unconditional trap, nor past a call to an
+//! address other code jumps to: the call may not return, and what follows it may
+//! be another function's cold part. Nothing is followed into a body the rule
+//! refused, or past an undecoded write of `r2`.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -33,6 +35,10 @@ const GROUP_NOP: u32 = 0x6042_0000;
 /// `ld r2,24(r1)` and `std r2,24(r1)`.
 const RELOAD: u32 = 0xe841_0018;
 const SAVE: u32 = 0xf841_0018;
+const MTCTR_R12: u32 = 0x7d89_03a6;
+const BCTR: u32 = 0x4e80_0420;
+const BCTRL: u32 = 0x4e80_0421;
+const BEQLR: u32 = 0x4d82_0020;
 
 /// In no body the walk read.
 const UNWALKED: u32 = u32::MAX;
@@ -71,8 +77,13 @@ impl Code {
             .filter_map(|s| Some((s.address(), s.data().ok()?)))
             .collect();
         texts.sort_unstable();
-        let (mut sections, mut words) = (Vec::new(), Vec::new());
+        let (mut sections, mut words, mut end) = (Vec::new(), Vec::new(), 0);
         for (address, text) in texts {
+            // Sections share no address in a linked image.
+            if text.is_empty() || address < end {
+                continue;
+            }
+            end = address.saturating_add(text.len() as u64);
             sections.push((address, words.len(), text.len() / 4));
             words.extend(text.chunks_exact(4).map(|b| {
                 let b = [b[0], b[1], b[2], b[3]];
@@ -83,22 +94,49 @@ impl Code {
     }
 
     fn index(&self, vma: u64) -> Option<usize> {
-        self.sections.iter().find_map(|&(start, first, len)| {
-            let i = usize::try_from(vma.checked_sub(start)? / 4).ok()?;
-            (i < len).then_some(first + i)
-        })
+        let &(start, first, len) = self.sections[..self.sections.partition_point(|s| s.0 <= vma)].last()?;
+        let i = usize::try_from((vma - start) / 4).ok()?;
+        (i < len).then_some(first + i)
     }
 
     /// What to add to four times an index to get its address, in its section.
     fn bias(&self, i: usize) -> u64 {
-        let section = self.sections.iter().find(|&&(_, first, len)| first <= i && i < first + len);
+        let section = self.sections[..self.sections.partition_point(|s| s.1 <= i)].last();
         section.map_or(0, |&(start, first, _)| start.wrapping_sub(4 * first as u64))
     }
 
-    /// Is the word at `i` the first behind a call, its reload and padding aside?
-    fn follows_call(&self, i: usize) -> bool {
-        let before = self.words[..i].iter().rev().find(|&&w| !matches!(w, NOP | GROUP_NOP | RELOAD));
-        before.is_some_and(|&w| matches!(branch(w, 0), Some((_, true))))
+    /// The words that come first behind a call, its reload and padding aside.
+    fn behind_calls(&self) -> Vec<bool> {
+        let mut call = false;
+        let behind = |&w: &u32| {
+            let was = call;
+            if !matches!(w, NOP | GROUP_NOP | RELOAD) {
+                call = matches!(w >> 26, 16 | 18 | 19) && w & 1 == 1;
+            }
+            was
+        };
+        self.words.iter().map(behind).collect()
+    }
+
+    /// The end of the linker stub at `i`: `std r2,24(r1)`, a load through `r2`
+    /// of a word of `slots`, in one instruction or two, `mtctr` and `bctr`. GNU
+    /// ld's stub for `__tls_get_addr` calls instead, behind a return of its own.
+    fn stub(&self, i: usize, base: u64, slots: &[(u64, u64)]) -> Option<usize> {
+        let word = |at: usize| self.words.get(at).copied().unwrap_or(0);
+        let high = word(i + 1);
+        // `addis r11,r2,ha` or `addis r12,r2,ha`.
+        let (at, through, from) = match high >> 16 {
+            0x3d62 | 0x3d82 => (i + 2, high >> 21 & 31, base.wrapping_add(low(high) << 16)),
+            _ => (i + 1, 2, base),
+        };
+        let load = word(at);
+        let to = from.wrapping_add(low(load & 0xfffc));
+        let loads = load & 0xfc00_0003 == 0xe800_0000 && load >> 16 & 31 == through && load >> 21 & 31 == 12;
+        let last = word(at + 2);
+        let ends = last == BCTR || (last == BCTRL && i >= 4 && word(i - 4) == BEQLR);
+        let jumps = word(at + 1) == MTCTR_R12 && ends;
+        let stub = word(i) == SAVE && loads && jumps && slots.iter().any(|&(lo, hi)| lo <= to && to < hi);
+        stub.then_some(at + 3)
     }
 
     /// Does an entry pair that computes `base` start at `i`?
@@ -134,20 +172,18 @@ impl Reach {
         for i in walked.funcs.iter().copied().chain(called).chain(stated).filter_map(|vma| code.index(vma)) {
             entry[i] = true;
         }
-        let (mut work, mut saves) = (Vec::new(), Vec::new());
+        let behind_calls = code.behind_calls();
+        let mut work = Vec::new();
         for &(start, first, len) in &code.sections {
             for i in first..first + len {
                 let vma = start.wrapping_add(4 * (i - first) as u64);
-                if code.words[i] == SAVE {
-                    saves.push(i);
-                }
                 if code.pair(i, vma, base) {
                     work.push(i + 2);
                 }
                 let Some((to, call)) = branch(code.words[i], vma) else { continue };
                 let Some(to) = code.index(to) else { continue };
                 let elsewhere = body[i] == UNWALKED || body[i] != body[to];
-                entry[to] |= (call && to != i + 1) || (elsewhere && code.follows_call(to));
+                entry[to] |= (call && to != i + 1) || (elsewhere && behind_calls[to]);
             }
             if let Some(entry) = entry.get_mut(first) {
                 *entry = true;
@@ -166,6 +202,7 @@ impl Reach {
                 let vma = bias.wrapping_add(4 * i as u64);
                 if let Some(f) = functions.partition_point(|f| f.0 <= vma).checked_sub(1) {
                     let (start, end) = functions[f];
+                    let end = functions.get(f + 1).map_or(end, |next| end.min(next.0));
                     if vma < end && !std::mem::replace(&mut whole[f], true) {
                         work.extend((start..end).step_by(4).map_while(|vma| code.index(vma)));
                     }
@@ -180,7 +217,7 @@ impl Reach {
                     work.extend(cases.filter_map(|e| code.index(e.1)));
                 }
                 let always = w >> 26 == 18 || w >> 21 & 0x14 == 0x14;
-                if always && (through || jump.is_some()) {
+                if traps(w) || always && (through || jump.is_some()) {
                     break;
                 }
                 i += 1;
@@ -197,13 +234,14 @@ impl Reach {
                 }
             }
         }
-        for mut i in saves {
-            while let Some(&w) = code.words.get(i).filter(|_| !refuses(i)) {
-                known[i] = true;
-                i += 1;
-                if matches!(w >> 26, 1 | 16 | 18 | 19) || entry.get(i) == Some(&true) {
-                    break;
-                }
+        let slots: Vec<(u64, u64)> = [".plt", ".iplt", ".got", ".branch_lt"]
+            .iter()
+            .filter_map(|name| file.section_by_name(name))
+            .map(|s| (s.address(), s.address().saturating_add(s.size())))
+            .collect();
+        for i in 0..code.words.len() {
+            if let Some(end) = code.stub(i, base, &slots).filter(|_| !refuses(i)) {
+                known[i..end].fill(true);
             }
         }
         Self { code, known }
@@ -223,6 +261,12 @@ fn branch(w: u32, vma: u64) -> Option<(u64, bool)> {
         _ => return None,
     };
     (w & 2 == 0).then_some((vma.wrapping_add(offset), w & 1 == 1))
+}
+
+/// Does it always trap (`trap`, `twui r0,0`)?
+fn traps(w: u32) -> bool {
+    let always = w >> 21 & 31 == 31;
+    always && (matches!(w >> 26, 2 | 3) || (w >> 26 == 31 && matches!(w >> 1 & 0x3ff, 4 | 68)))
 }
 
 /// May an instruction the walk did not decode write `r2`? A store of `r2`

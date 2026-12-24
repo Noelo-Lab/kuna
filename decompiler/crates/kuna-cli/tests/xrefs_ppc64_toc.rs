@@ -247,6 +247,36 @@ fn a_foreign_cold_part_reads_through_no_toc_pointer() {
     assert_eq!(accesses(image, "checked.cold"), both(failures, "write", checks, "read"));
 }
 
+/// A function that ends in a trap, or in a call through a pointer that does not
+/// return, has another function's cold part right behind it. Nothing in this
+/// stripped file says where it ends.
+#[test]
+fn a_function_that_ends_without_a_branch_does_not_go_on_into_a_foreign_cold_part() {
+    let image = "toc_runs_on_ppc64le.so";
+    let bytes = std::fs::read(common::fixture(image)).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let trapped = file.section_by_name(".bss").unwrap().address();
+    let called = trapped + 8;
+    assert_eq!(accesses(image, "ends_in_trap"), one(trapped, "write"));
+    assert_eq!(accesses(image, "ends_in_call"), [(called, "write".to_owned()), (called, "read".to_owned())]);
+}
+
+/// The entry pairs of `caller` and `other_save` state another module's base.
+/// `caller` calls `other_save` behind its pair, where it saves that r2 and reads
+/// through it, and nothing in this stripped file says where `other_save` starts.
+#[test]
+fn a_save_of_the_toc_pointer_does_not_say_whose_it_is() {
+    let image = "toc_other_base_ppc64le.so";
+    let calls = rows(image, &["--from", "caller", "--kind", "call"]);
+    let other_save = calls[0]["to_address"].as_u64().unwrap();
+    assert_eq!(accesses(image, &format!("{other_save:#x}")), []);
+    assert_eq!(accesses(image, "caller"), []);
+    let bytes = std::fs::read(common::fixture(image)).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let word = file.section_by_name(".data").unwrap().address();
+    assert_eq!(accesses(image, "own"), one(word, "read"));
+}
+
 /// `arm` takes the address of `expire` through the TOC pointer, and `expire`
 /// calls `arm`. `kuna xrefs` lists it, and the order of a whole-program
 /// decompilation, which numbers the records by it, does not follow it.
