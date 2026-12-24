@@ -932,6 +932,15 @@ Four front-ends drive one engine assembly:
   GUI has no `--mode` surface) and flips address-derived fallback naming to the
   Ghidra GUI convention `FUN_`/`DAT_`/`LAB_` (DIV-77) via
   `Architecture::kuna_name_style` — kuna's angr-style local naming stays on.
+  The preset holds `stackguard` off
+  (`decompiler/crates/kuna-ghidra/src/process.rs (apply_ghidra_mode_defaults)`):
+  the Listing beside the Decompiler window shows the canary check's
+  `__stack_chk_fail` call, so removing it reads as a lost call.
+  `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
+  `__security_check_cookie`, and the result of a call to an unnamed checker
+  would print as the function's return value. The preset holds `stackstruct`
+  off because Java looks a structure up by its database id: a local typed with
+  a synthesized one gets no type, and the window shows no C for the function.
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 
@@ -3401,8 +3410,7 @@ so the front end rewrites the spellings real headers use that it has no
 reading for: compiler decorations are removed, except the ones that set a
 record's layout (below), an enumerator value or array
 bound that is an integer constant expression over literals and earlier
-enumerators is replaced by its value, an unsized array parameter is spelled as
-a pointer, and `__builtin_va_list` is spelled `void *`, the storage every
+enumerators is replaced by its value, and `__builtin_va_list` is spelled `void *`, the storage every
 supported ABI passes it in. The value is the one C gives the expression: each
 literal takes its C type from its digits and suffix, operands meet under the
 usual arithmetic conversions, unsigned arithmetic wraps at its width, and a
@@ -3471,7 +3479,14 @@ sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
 `void` element type, or stands alone outside a struct is refused. GNU's
 zero-length array (`T data[0]`) is read as a flexible array member, which is
 how GCC and Clang lay it out as a struct's last member; elsewhere it is refused
-with the flexible array's reasons.
+with the flexible array's reasons. A parameter is the exception
+(`decompiler/crates/kuna-console/src/grammar.rs (CParse::array_parameter)`): one
+declared as an array of unknown size, named or not (`char *const argv[]`,
+`int m[][4]`, `char *[]`), is a pointer to its element type qualified by the
+qualifiers inside its brackets, as C11 6.7.6.3p7 adjusts it, so a declaration
+`prototype` or a header states with it is not refused. An array of `void` or of
+functions, or one whose inner dimension is unsized, is still refused, and a
+sized array parameter keeps its array type as upstream's grammar reads it.
 
 The grammar reads MSVC's `__declspec(align(N))` where it reads `aligned(N)`; one
 just before `struct` or `union` sets the record that keyword introduces, as

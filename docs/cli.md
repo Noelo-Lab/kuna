@@ -120,9 +120,11 @@ SLEIGH tree, found in this order when nothing pins it:
   directory — `%LOCALAPPDATA%\kuna`, `~/Library/Caches/kuna`, or
   `$XDG_CACHE_HOME/kuna` (default `~/.cache/kuna`) — falling back to the system
   temp directory;
-- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`;
+- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`,
+  also when `kuna` is started through a symlink to that build;
 - **beside the binary**: a `specs/` directory inside or next to the one holding
-  `kuna`, then one in the current directory.
+  `kuna` (the binary a symlink resolves to first, then the link's own directory),
+  then one in the current directory.
 
 A probe that finds nothing names the directories it looked in, and why a built-in
 tree could not be unpacked.
@@ -1193,6 +1195,11 @@ arguments resolve to. A spelling the spec does not declare is **rejected**
 rather than ignored, so a misremembered convention name cannot silently leave
 the default in place.
 
+A parameter declared as an array of unknown size is the pointer C makes of it:
+`char *const argv[]` is `char *const *argv`, `int m[][4]` is `int (*m)[4]`, and an
+unnamed `char *[]` is `char **`. A sized array parameter (`char *v[2]`) keeps its
+array type.
+
 Widths come from the target's own compiler spec, so `long` is eight bytes on LP64
 and four on LLP64. Ghidra's sized spellings (`int4`, `uint8`, `float8`,
 `undefined`) still work and take precedence for a name the type factory already
@@ -1632,7 +1639,7 @@ enumerator value or an array bound that is an integer constant expression
 gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
-declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
+declaration is reported as rejected; and
 `__builtin_va_list` is `void *`. Variable declarations are skipped, but a
 `struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
@@ -3500,11 +3507,15 @@ relocation's symbol is defined in the image at the body's address). The callers
 through the stub are then the export's callers, and `target.aliases` lists the
 stub and its GOT slot. The join is the relocation, never the shared name. On ARM,
 AArch64, PowerPC32 (absolute stubs and the executable BSS PLT) and PowerPC64 ELFv1
-the stub is recognized by its instruction shape and the slot it loads. Thumb
-interworking prefixes, `--long-plt` and PAC (`autia1716`) entries and PowerPC32
-secure-PLT PIC stubs are not joined; query the stub's address for those. An
-**address** still answers for that address alone: `--to <body>` stays at the direct
-references, and `--to <stub>` lists only its slot as an alias.
+the stub is recognized by its instruction shape and the slot it loads. On ARM
+the four-byte Thumb entry GNU ld puts in front of a stub (`bx pc; b .`, the
+target of a Thumb caller's tail call) belongs to the stub: it is listed as
+`the other entry of its PLT stub`, for an import and for an export, and a query
+for either entry's address answers for both. `--long-plt` and PAC
+(`autia1716`) entries and PowerPC32 secure-PLT PIC stubs are not joined; query
+the stub's address for those. An **address** otherwise answers for that address
+alone: `--to <body>` stays at the direct references, and `--to <stub>` lists its
+slot as an alias, or on ARM its Thumb entry if it has one.
 
 ```
 # 3 references to bump @ 0x1120

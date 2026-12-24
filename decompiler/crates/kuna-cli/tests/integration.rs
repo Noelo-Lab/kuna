@@ -1199,3 +1199,5 @@ mod guardwin_round_trip;
 mod varhomes_cli;
 #[path = "dwarf_frame_base.rs"]
 mod dwarf_frame_base;
+#[path = "thumb_plt_entry.rs"]
+mod thumb_plt_entry;
