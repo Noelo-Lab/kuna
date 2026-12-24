@@ -2552,7 +2552,7 @@ mod tests {
         // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
         // and kuna-gapwalk-callee / a function only gap-walk functions call is in the inventory
-        assert_eq!(count, 1187, "corpus file count drifted");
+        assert_eq!(count, 1192, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

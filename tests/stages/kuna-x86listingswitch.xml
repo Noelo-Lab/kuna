@@ -4,8 +4,7 @@
      from x86listingswitch_i386.s beside it. Its native entry checks four cases,
      defaults, and the marker written by the case-only void helper. Twenty-four
      directly called XOR-prefix leaves activate AIF; fast_funcdisc is disabled
-     here to isolate AIF from its separate pointer-table entry inference, and
-     calltable because it drops an uncalled entry on a switch case by itself.
+     here to isolate AIF from its separate pointer-table entry inference.
      The four return-terminated cases surround independent code and a gap.
      A callback word after the four-entry table must not become a fifth case.
      The case-only helper (0x100510) is listed in both arms: with the option
@@ -19,7 +18,6 @@
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/x86listingswitch_i386</com>
   <com>mode aggressive</com>
   <com>option fast_funcdisc off</com>
-  <com>option calltable off</com>
   <com>option listing on</com>
   <com>option x86listingswitch off</com>
   <com>read symbols</com>
@@ -31,7 +29,6 @@
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/x86listingswitch_i386</com>
   <com>mode aggressive</com>
   <com>option fast_funcdisc off</com>
-  <com>option calltable off</com>
   <com>option listing on</com>
   <com>option x86listingswitch on</com>
   <com>read symbols</com>

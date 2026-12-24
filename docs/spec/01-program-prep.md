@@ -9757,10 +9757,12 @@ run or a loop head. The address right after the thunk's jump holds no ordinary
 code: it is undecoded, a function entry, another direct jump (the next thunk of a
 table), or the target itself; a function that opens with a jump over its own loop
 body to the loop condition fails here, because the walk decoded that body as a
-branch target of the condition. A `call` to the next address (`call .+5; pop %eax`,
-how i386 PIC code reads the program counter) is no jump, although SLEIGH lowers it
-to a branch: clang opens functions with it, and their second instruction is no
-function. And the thunk is itself an entry, including one the
+branch target of the condition. A `call` to the next address, which SLEIGH lowers
+to a branch, is no jump when the code there takes the return address off the stack
+(`pop reg`, `mov reg,[esp]`, `add [esp],imm`): that is how i386 PIC code reads the
+program counter, and clang opens functions with it. Without that use it calls the
+function right after it (fixture `nextcall_i386`: a function that only calls the
+no-return function behind it). And the thunk is itself an entry, including one the
 pass promoted, so a thunk-to-thunk chain resolves; the chain is followed at most
 four jumps from a walk entry, so an obfuscator's chain of tens of thousands of
 jumps adds four entries rather than one per jump. The second condition reads the
@@ -10430,6 +10432,19 @@ every function it calls, so walking it adds no entry. The gap walk itself runs
 once; it does not probe the gaps the resumed walk leaves. With `aif off` nothing
 of this runs.
 
+(kuna) On ARM a gap-walk entry can be Thumb code the context database holds as A32,
+because the gap walk reads an address nothing has painted in that mode. Read so, its
+halfwords spell `blcs` and `blx` to arbitrary addresses. After the resumed walk, a
+function that only calls from such entries name leaves the function set again
+(`decompiler/crates/kuna-analysis/src/listing/kuna_armwalkmode.rs (misread_entries, misread_callees)`).
+An entry counts as misread when the database holds A32 there and the entry itself, or
+one of the two decoded instructions next to it on either side, is Thumb or at an
+address that is not a multiple of four, where A32 code cannot be. The entry itself
+stays, as it did without the walk, and so do the functions the refused ones call: a
+bogus `blx` often lands inside real Thumb code whose own calls are right. On a
+stripped zstd built for armhf at `-O0` this refuses all 39 false starts the resumed
+walk added and keeps the 6 true ones (fixture `gapwalkmode_arm`).
+
 The gap cursor caches its current undefined span instead of repeating Listing
 lookups at every candidate. The next known instruction still bounds subroutine
 validation; an executable-range boundary only bounds cursor advancement. Once
@@ -10884,13 +10899,25 @@ call references of the dispatcher rather than its switch cases. The other way
 round, a discovered, non-symbol entry that sits on a case of a switch and that
 no call reaches is dropped at the commit (`AnalysisOutput::case_entries`): a
 case body that opens `push rbp; mov rbp,rsp` looks like a function to a
-prologue scan. An entry only the gap walk (`aif`) proposed counts as another
-function's entry in the vote when a call reaches it: the gap walk runs before the
-switches of the functions it finds are read and accepts their case blocks, and
-counting those made a switch a call table that added its other cases too
-(coreutils `mv`, i386 without `.eh_frame`: eight functions in
-`version_etc_arn`). On the fixture `gapwalkswitch_i386` the function only the gap
-walk finds is listed and none of its ten case blocks is. On the fixture
+prologue scan. An entry only the gap walk (`aif`) proposed and no call names can be
+either: the gap walk runs before the switches of the functions it finds are read
+and accepts their case blocks, and it also finds the functions a table of tail
+calls dispatches to, which has the same range check. Such an entry is dropped, and
+does not vote, only where the code proves that some target of the table is a block
+of the jumping function
+(`decompiler/crates/kuna-analysis/src/listing/kuna_dispatchframe.rs (Frames::shares_body)`):
+the stack pointer at the jump is off its value at the function's entry and a path
+through the target brings it back exactly at a return, which a tail call, made
+after the frame is torn down, cannot; or a path through the target branches to an
+address between the entry and the jump that the function's own path to the jump
+runs through, the loop around the switch. The stack pointer is followed through
+the p-code, calls included (an i386 callee's `ret n` is read from its code).
+Everywhere else a gap-walk entry votes like any other and stays an entry. The
+proof takes eleven case blocks of coreutils `mv` (i386 without `.eh_frame`) out of
+the function list, three of which were there before the resumed walk. On the
+fixtures `gapwalkswitch_i386` (a frame) and `gapwalkloop_i386` (a loop and no frame) the function only the gap walk finds is listed and none of its case
+blocks is; on the fixture `calltailtable_x64` all six functions of the
+tail-call table are. On the fixture
 `calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped
@@ -10929,8 +10956,9 @@ conditional-branch predecessor means the caller's straight-line code runs into i
 which is ordinary intra-function flow); the branch must **leave the caller's
 entry-ordered function region**, so at least one other discovered entry lies
 between the branch and its target (one only the gap walk proposed and no call
-names does not count: it is often a block of the very loop the branch closes); the
-target's flow region must reach a `RETURN`
+names is often a block of the very loop the branch closes, so it counts only when
+the target pushes registers in its first four instructions or the branch follows a
+pop that restores `lr`, as a tail call does); the target's flow region must reach a `RETURN`
 or a computed jump, the same terminating-routine validity `ptrentry` uses and with
 the same absence of a length floor; and the target must not open with a stack
 restore, because a function does not begin by tearing down a frame it never built
@@ -11066,7 +11094,9 @@ function it ends; a direct call to a function no path of which returns and a use
 operation still end the flow — or, failing that, from a
 Thumb code pointer stored in data, in a literal pool the Listing proves, or naming a
 candidate. The pools of a position-independent image (`ET_DYN`) hold offsets, which
-can equal a code address, so there they are not read. An entry is **attested** when a symbol, an entry oracle, a load-time
+can equal a code address, so there only the words a dynamic relocation covers,
+packed (`SHT_RELR`) or not, are read (fixtures `poolpic_thumb`, `poolrel_thumb` and
+`poolrelr_thumb`). An entry is **attested** when a symbol, an entry oracle, a load-time
 oracle other than the pattern scan, a code-pointer scan, a call table or a direct call
 (from any candidate's decoded code) names it, and an attested entry is never dropped:
 a hand-written routine can fall into a second, separately called one. Three facts make

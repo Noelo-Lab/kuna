@@ -85,7 +85,8 @@ pub enum Guard {
 ///
 /// `guessed` holds the functions only the gap walk proposed. One it planted inside
 /// a body would make that body's loop branches cross a boundary, so such an entry
-/// bounds a region only when a call reaches it.
+/// bounds a region only when a call reaches it, or for a branch that shows it is a
+/// tail call ([`opens_frame`], [`closed_frame`]).
 pub fn tail_call_entries(file: &object::File, listing: &Listing, guessed: &BTreeSet<u64>) -> Vec<u64> {
     use object::read::Object;
     if file.architecture() != object::Architecture::Arm {
@@ -102,7 +103,10 @@ fn accepted(listing: &Listing, guessed: &BTreeSet<u64>) -> Vec<u64> {
     let bounds = listing.attested_functions(guessed);
     branch_targets(listing, &entries)
         .into_iter()
-        .filter(|(target, srcs)| probe(listing, &bounds, *target, srcs).is_ok())
+        .filter(|(target, srcs)| {
+            let call = opens_frame(listing, *target) || srcs.iter().all(|&src| closed_frame(listing, src));
+            probe(listing, if call { &entries } else { &bounds }, *target, srcs).is_ok()
+        })
         .map(|(target, _)| target)
         .collect()
 }
@@ -216,6 +220,31 @@ fn restores_frame(i: &Insn) -> bool {
     }
 }
 
+/// How many instructions at a function's start may come before its frame push.
+const FRAME_PUSH_WINDOW: usize = 4;
+
+/// Whether the straight-line code at `target` pushes registers, as a function's
+/// first instructions do and a loop head's do not.
+fn opens_frame(listing: &Listing, target: u64) -> bool {
+    std::iter::successors(listing.instruction_at(target), |i| {
+        (i.flow.kind == FlowKind::Fallthrough).then(|| listing.instruction_at(i.fall_through?)).flatten()
+    })
+    .take(FRAME_PUSH_WINDOW)
+    .any(|i| match i.mnemonic.split('.').next().unwrap_or("") {
+        "push" => true,
+        "stmdb" | "stmfd" => i.operands.starts_with("sp!"),
+        _ => false,
+    })
+}
+
+/// Whether the instruction before the branch at `src` restores the return address
+/// into `lr`, which only a tail call or a `bx lr` follows.
+fn closed_frame(listing: &Listing, src: u64) -> bool {
+    listing.instruction_before(src).is_some_and(|i| {
+        i.fall_through == Some(src) && restores_frame(i) && i.operands.trim_end_matches('}').ends_with("lr")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +315,39 @@ mod tests {
         let l = Listing::from_partition(insns.into_iter().collect(), [0x100, 0x118].map(func).into(), vec![(0, u64::MAX)]);
         assert_eq!(accepted(&l, &BTreeSet::new()), vec![0x108]);
         assert!(accepted(&l, &BTreeSet::from([0x118])).is_empty());
+    }
+
+    /// `_vfprintf_r` at 0x100 tail-calls `__sbprintf` at 0x118, past a guess at
+    /// 0x110. Either the callee's frame push or the caller's restored `lr` says
+    /// the branch leaves the function.
+    #[test]
+    fn a_tail_call_crosses_a_guessed_entry() {
+        use super::super::{DiscoveredFunction, FlowType};
+        let flow = |kind| FlowType { kind, ..Default::default() };
+        let l = |before: (&str, &str), first: (&str, &str)| {
+            let at = |addr, text: (&str, &str), kind, flows: &[u64]| {
+                let falls = kind == FlowKind::Fallthrough;
+                let i = insn(text.0, text.1);
+                (addr, Insn { addr, len: 8, fall_through: falls.then_some(addr + 8), flow: flow(kind), flows: flows.to_vec(), ..i })
+            };
+            let insns = [
+                at(0x100, before, FlowKind::Fallthrough, &[]),
+                at(0x108, ("b.w", "0x118"), FlowKind::UnconditionalBranch, &[0x118]),
+                at(0x110, ("bx", "lr"), FlowKind::Return, &[]),
+                at(0x118, first, FlowKind::Fallthrough, &[]),
+                at(0x120, ("bx", "lr"), FlowKind::Return, &[]),
+            ];
+            let func = |entry| {
+                (entry, DiscoveredFunction { entry, name: None, from_symbol: false, has_no_return: false, call_fixup: None })
+            };
+            Listing::from_partition(insns.into_iter().collect(), [0x100, 0x110].map(func).into(), vec![(0, u64::MAX)])
+        };
+        let guessed = BTreeSet::from([0x110]);
+        let (nop, push) = (("movs", "r0,#0x0"), ("push", "{r4,r5,r6,lr}"));
+        assert_eq!(accepted(&l(nop, push), &guessed), vec![0x118]);
+        assert_eq!(accepted(&l(("pop.w", "{r4,r5,lr}"), nop), &guessed), vec![0x118]);
+        assert!(accepted(&l(("pop.w", "{r4,r5}"), nop), &guessed).is_empty());
+        assert!(accepted(&l(nop, nop), &guessed).is_empty());
     }
 
     #[test]

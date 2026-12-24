@@ -283,9 +283,14 @@ pub(crate) fn scan(
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     let wide = code_space.get_addr_size() > 4;
     let sites = code_pointers(file, listing);
-    // A position-independent image's literal pools hold offsets, not addresses.
-    let pools = if object::read::Object::kind(file) == object::ObjectKind::Dynamic { &[] } else { pools };
-    let pointed = pointer_roots(listing, &sites, pools, candidates);
+    let slots = (object::read::Object::kind(file) == object::ObjectKind::Dynamic).then(|| {
+        let mut slots = crate::addrtable::relocated_slots(file);
+        slots.extend(crate::loader::kuna_dynrelocs::elf_relr_slots(file, code_space.get_addr_size() as usize).0);
+        slots.sort_unstable();
+        slots
+    });
+    let holds_address = |site: u64| slots.as_ref().is_none_or(|slots| slots.binary_search(&site).is_ok());
+    let pointed = pointer_roots(listing, &sites, pools, holds_address, candidates);
     let words: BTreeMap<u64, u64> =
         sites.iter().flat_map(|(&target, at)| at.iter().map(move |&site| (site, target))).collect();
     let inline_table = |at: u64, len: u32| -> Vec<u64> {
@@ -371,16 +376,20 @@ fn code_pointers(file: &object::File, listing: &Listing) -> BTreeMap<u64, Vec<u6
 /// word in data or in a literal pool `pools` proves, or any word the listing
 /// did not decode as an instruction when its target is already a candidate
 /// entry. A word in undecoded code bytes (`mov.w r8,#1` spells `0x0801f04f`)
-/// is not a pointer, so it alone never invents a root.
+/// is not a pointer, so it alone never invents a root. `holds_address` says
+/// whether a pool word can be an address: a position-independent image's pools
+/// hold offsets, except in the words a dynamic relocation fills.
 fn pointer_roots(
     listing: &Listing,
     sites: &BTreeMap<u64, Vec<u64>>,
     pools: &[(u64, u64)],
+    holds_address: impl Fn(u64) -> bool,
     candidates: &BTreeSet<u64>,
 ) -> BTreeSet<u64> {
     let exec = listing.exec_ranges();
     let in_data = |site: u64| {
-        !exec.iter().any(|&(lo, hi)| (lo..hi).contains(&site)) || pools.iter().any(|&(lo, hi)| (lo..hi).contains(&site))
+        !exec.iter().any(|&(lo, hi)| (lo..hi).contains(&site))
+            || (pools.iter().any(|&(lo, hi)| (lo..hi).contains(&site)) && holds_address(site))
     };
     let decoded = |site: u64| matches!(listing.code_unit_at(site), super::CodeUnit::Instruction(_));
     sites

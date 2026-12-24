@@ -1379,9 +1379,18 @@ pub fn run_listing_consumers_replaying_observed(
                 seeds.sort_unstable();
                 seeds.dedup();
                 if seeds.len() != before {
+                    use crate::listing::kuna_armwalkmode::{misread_callees, misread_entries};
+                    let misread = if crate::loadimage_object::is_arm32_language(&arch.archid) {
+                        misread_entries(&listing, arch, code_space, guessed.iter().copied())
+                    } else {
+                        Vec::new()
+                    };
                     listing = listing.resume(
                         &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
                     );
+                    if !misread.is_empty() {
+                        listing.forget_functions(&misread_callees(&listing, arch, code_space, misread, &seeds));
+                    }
                 }
             }
             gap_walk = Some(checked);

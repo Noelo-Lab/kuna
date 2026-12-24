@@ -42,6 +42,7 @@ pub mod kuna_entrythumbflow;
 pub mod kuna_floatglobals;
 pub mod kuna_pdecode;
 pub mod kuna_dosexit;
+mod kuna_dispatchframe;
 pub mod kuna_mzsweep;
 pub mod kuna_rawdiscover;
 mod kuna_rawarmdiscover;
@@ -52,7 +53,7 @@ pub mod kuna_thunkentry;
 mod kuna_walkcontext;
 mod kuna_fingerprintcontext;
 mod kuna_flowmode;
-mod kuna_armwalkmode;
+pub(crate) mod kuna_armwalkmode;
 pub(crate) mod kuna_framemode;
 pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
@@ -1134,6 +1135,11 @@ impl Listing {
     /// The number of discovered/seeded functions.
     pub fn function_count(&self) -> usize {
         self.funcs.len()
+    }
+
+    /// Take `entries` out of the function set; what the walk decoded stays.
+    pub(crate) fn forget_functions(&mut self, entries: &std::collections::BTreeSet<u64>) {
+        self.funcs.retain(|entry, _| !entries.contains(entry));
     }
 
     /// Iterate the functions in address order.
