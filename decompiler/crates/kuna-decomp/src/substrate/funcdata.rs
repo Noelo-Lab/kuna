@@ -187,6 +187,9 @@ pub struct Funcdata {
     /// (kuna `flagwidth`) The zero tests each instruction performs, read from
     /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
     pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
+    /// (kuna `rulecache`) The subvariable traces that declined in this rule-pool
+    /// run (`p3_dataflow/kuna_rulecache.rs`).
+    pub(crate) rule_cache: crate::p3_dataflow::kuna_rulecache::RuleCache,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
@@ -1007,6 +1010,7 @@ impl Funcdata {
             kuna_stack_alloc_settled: false,
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
+            rule_cache: Default::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),

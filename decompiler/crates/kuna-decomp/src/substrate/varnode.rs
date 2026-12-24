@@ -805,17 +805,27 @@ impl Varnode {
     pub fn get_consume(&self) -> uintb {
         self.consumed
     }
-    /// Set the mask of consumed bits (C++ `setConsume`).
+    /// Set the mask of consumed bits (C++ `setConsume`).  The mask gates far
+    /// subvariable rules, so a real change advances the generation the
+    /// rulecache/CSE memos validate against.
     pub fn set_consume(&mut self, val: uintb) {
-        self.consumed = val;
+        if self.consumed != val {
+            self.consumed = val;
+            self.dirty_gen = self.dirty_gen.wrapping_add(1);
+        }
     }
     /// Get the mask of bits known to be zero (C++ `getNZMask`).
     pub fn get_nz_mask(&self) -> uintb {
         self.nzm
     }
     /// Set the non-zero mask (C++ writes `vn->nzm` directly during `calcNZMask`).
+    /// The mask gates rules such as `RuleSubvarCompZero`, so a real change
+    /// advances the generation the rulecache/CSE memos validate against.
     pub fn set_nz_mask(&mut self, nzm: uintb) {
-        self.nzm = nzm;
+        if self.nzm != nzm {
+            self.nzm = nzm;
+            self.dirty_gen = self.dirty_gen.wrapping_add(1);
+        }
     }
     /// The high-level variable id, if any (C++ `getHigh`, sans the throw).
     pub fn get_high(&self) -> Option<HighVariableId> {
@@ -1444,6 +1454,7 @@ impl Varnode {
     /// (C++ `Varnode::setDef`, `varnode.cc:413`).
     fn set_def(&mut self, op: Option<OpId>) {
         self.def = op;
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
         if op.is_none() {
             self.set_flags(varnode_flags::coverdirty);
             self.clear_flags(varnode_flags::written);

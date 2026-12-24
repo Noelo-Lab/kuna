@@ -393,6 +393,19 @@ kuna_options! { self, p1;
         self.dead_cascade = val;
         Ok(msg)
     },
+    "rulecache" => {
+        self.rulecache = match p1.trim() {
+            "off" => false,
+            "far" => true,
+            _ => return Err(KunaError::parse("Must specify off or far")),
+        };
+        Ok(if self.rulecache {
+            "A long rule-pool run repeats a declined subvariable trace only when something it read changed"
+        } else {
+            "Every rule-pool pass repeats every subvariable trace"
+        }
+        .to_string())
+    },
     "deobfuscate" => {
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
         self.deobf_bodies.clear();

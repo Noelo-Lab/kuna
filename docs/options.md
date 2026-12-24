@@ -696,6 +696,9 @@ Three tiers:
 | post-loop test printed inside the loop's guard | [`threadguard`](#threadguard----off--on-default-on) |
 | accumulator initialized inside the guard before a do-while | [`threadguard`](#threadguard----off--on-default-on) |
 | for loop printed as if + do-while with the following if nested inside | [`threadguard`](#threadguard----off--on-default-on) |
+| one flattened or dispatch function takes over a minute in P3 | [`rulecache`](#rulecache----off--far-default-far) |
+| a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies | [`rulecache`](#rulecache----off--far-default-far) |
+| oppool1 runs hundreds of passes that test the same extensions again | [`rulecache`](#rulecache----off--far-default-far) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2557,6 +2560,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to keep the compiler's threaded skip edge: the post-loop test prints inside the guard and the guard stays.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-threadguard
 - **Example:** `option threadguard off`
+
+### `rulecache` -- off | far, default `far`
+
+- **Symptoms:** one flattened or dispatch function takes over a minute in P3; a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies; oppool1 runs hundreds of passes that test the same extensions again.
+- **What it does:** From the 8th pass of one rule-pool run on, do not repeat a subvariable trace (`RuleSubvarAnd`, `RuleSubvarSubpiece`, `RuleSubvarCompZero`, `RuleSubvarShift`, `RuleSubvarZext`, `RuleSubvarSext`) that declined an op until something it read changes. Such a trace follows a value across the function before it declines, and every pass offers it every op of its opcodes, so a flattened function, whose pool runs tens or hundreds of passes, spends much of its time repeating traces whose answer cannot have changed. The trace notes each Varnode and op it reads, and the decline is kept with their change counters. The order in which rules are offered ops does not change, and a trace that rewrites always runs. The entries are dropped when the pool run ends, and a run shorter than 8 passes, which is nearly every run, keeps none. `far` (default) does this, `off` repeats every trace in every pass. Noting what a trace reads costs time: an interpreter that dispatches through a large switch ran about 20% fewer instructions, but some flattened functions run up to about 3% more.
+- **When to flip:** Leave at the default. The printed C is the same with `off`, which is worth trying on a flattened function that decompiles slowly, and rules the cache out when a subvariable rewrite looks missing.
+- **Where / provenance:** P3/simplification-quiescence · kuna · speed · kuna-rulecache
+- **Example:** `option rulecache off`
 
 ## Analysis & loader passes
 
