@@ -43,7 +43,7 @@ fn exe_dirs() -> Vec<PathBuf> {
 /// [`exe_dirs`] for a given executable path (separate so a test can pin it).
 fn dirs_of(exe: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let resolved = std::fs::canonicalize(exe).ok();
+    let resolved = std::fs::canonicalize(exe).ok().map(|p| kuna_base::filemanage::plain_path(&p));
     for path in resolved.as_deref().into_iter().chain([exe]) {
         if let Some(dir) = path.parent().map(Path::to_path_buf) {
             if !dirs.contains(&dir) {
@@ -393,6 +393,17 @@ mod tests {
         assert_eq!(in_tree_root(Path::new("/r/other/target/release")), None);
     }
 
+    /// A binary started from its own directory has that directory once, also on
+    /// Windows, where `canonicalize` spells it with a `\\?\` prefix.
+    #[test]
+    fn a_binary_that_is_no_link_has_one_directory() {
+        let root = std::fs::canonicalize(sandbox("nolink")).expect("canonical sandbox");
+        let root = kuna_base::filemanage::plain_path(&root);
+        std::fs::write(root.join("kuna"), b"").expect("write the binary");
+        assert_eq!(dirs_of(&root.join("kuna")), vec![root.clone()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A symlink on PATH to an in-tree build resolves to the build directory first,
     /// so the checkout's `specs/` is found; the link's own directory stays second.
     #[cfg(unix)]
@@ -406,9 +417,8 @@ mod tests {
         std::fs::write(built.join("kuna"), b"").expect("write the binary");
         std::os::unix::fs::symlink(built.join("kuna"), bin.join("kuna")).expect("link it");
         let dirs = dirs_of(&bin.join("kuna"));
-        assert_eq!(dirs, vec![built.clone(), bin.clone()]);
+        assert_eq!(dirs, vec![built, bin]);
         assert_eq!(dirs.iter().find_map(|d| in_tree_root(d)), Some(root.join("r")));
-        assert_eq!(dirs_of(&built.join("kuna")), vec![built], "an unlinked binary has one directory");
         let _ = std::fs::remove_dir_all(&root);
     }
 
