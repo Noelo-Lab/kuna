@@ -356,7 +356,12 @@ fn run_check(a: &Args) -> Result<ExitCode, String> {
         print_summary(a, &[], &rows, wall);
     }
     let crashed = rows.iter().filter(|r| r.label.starts_with("UNKNOWN(harness: worker exited")).count();
-    Ok(exit_code(&rows, crashed))
+    let missing: Vec<&str> =
+        rows.iter().filter(|r| r.label.starts_with(kuna_semcheck::NOT_LOADED)).map(|r| r.function.as_str()).collect();
+    if !missing.is_empty() {
+        eprintln!("kuna-semcheck: {binary}: no function {}", missing.join(", "));
+    }
+    Ok(exit_code(&rows, crashed + missing.len()))
 }
 
 /// Functions a `check` worker process takes at a time. Fixed, so which

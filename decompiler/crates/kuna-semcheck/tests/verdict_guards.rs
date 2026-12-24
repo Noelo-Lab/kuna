@@ -475,6 +475,23 @@ fn a_binary_that_cannot_be_loaded_exits_3() {
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A mistyped function name fails the run, in process and in the workers, and the
+/// functions named beside it are still checked.
+#[test]
+fn a_function_that_does_not_exist_fails_the_check() {
+    let path = quot();
+    let (path, specs) = (path.to_string_lossy(), specs());
+    for extra in [&[][..], &["--fn-seconds", "600", "--jobs", "2"][..]] {
+        let mut args = vec!["check", &path, "quot", "nosuch", "--runs", "64", "--sleighpath", &specs];
+        args.extend(extra);
+        let out = semcheck(&args);
+        let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{text}{err}");
+        assert!(err.contains("no function nosuch"), "{err}");
+        assert!(text.contains("quot  AGREES"), "{text}");
+    }
+}
+
 /// Two thunks that reach the same function are the same call only when they
 /// leave the arguments alone: `add edi,1; jmp f` and `add edi,2; jmp f` are
 /// not, so a mutant that calls the second instead of the first is caught.

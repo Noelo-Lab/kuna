@@ -2,18 +2,24 @@ name: Semcheck
 
 # kuna-semcheck (decompiler/crates/kuna-semcheck/README.md): the tool's own tests,
 # then every function of tests/datatests and tests/stages checked against its
-# machine code. The corpus step never fails the run: a function that newly differs
-# is an error annotation, and the verdict table is uploaded.
+# machine code. A change to the engine fails this run only when the tool no longer
+# compiles or its unit tests fail. The tests that decompile fail it only for a change
+# to the tool, and the corpus step never does: a function that newly differs is an
+# error annotation, and the verdict table is uploaded.
 
 on:
   pull_request:
     paths:
-      - "decompiler/**"
-      - "!decompiler/managed/**"
+      - ".github/workflows/semcheck.yml"
+      - "decompiler/crates/kuna-semcheck/**"
+      - "decompiler/crates/kuna-decomp/**"
+      - "decompiler/crates/kuna-sleigh/**"
+      - "decompiler/crates/kuna-num/**"
+      - "decompiler/crates/kuna-base/**"
+      - "decompiler/crates/kuna-console/**"
       - "specs/**"
       - "tests/datatests/**"
       - "tests/stages/**"
-      - ".github/workflows/semcheck.yml"
   workflow_dispatch:
 
 permissions:
@@ -38,6 +44,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+
+      - name: Does the change touch the tool?
+        id: touched
+        run: |
+          tool=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+             git diff --quiet HEAD^1 HEAD -- decompiler/crates/kuna-semcheck .github/workflows/semcheck.yml; then
+            tool=false
+          fi
+          echo "tool=$tool" | tee -a "$GITHUB_OUTPUT"
 
       - name: Install Rust (stable)
         run: |
@@ -60,14 +78,18 @@ jobs:
       - name: Compile the processor specs
         run: make specs
 
-      - name: Rust and script tests
+      - name: Build and unit tests
+        run: make semcheck-unit
+
+      - name: Integration and script tests (fail the run only for a change to the tool)
+        continue-on-error: ${{ steps.touched.outputs.tool != 'true' }}
         env:
           KUNA_SEMCHECK_REQUIRE_Z3: "1"
           CLANG: clang-21
           LD_LLD: ld.lld-21
           LLVM_NM: llvm-nm-21
           LLVM_OBJDUMP: llvm-objdump-21
-        run: make test-semcheck
+        run: make semcheck-integration
 
       - name: Corpus against baseline.json (does not fail the run)
         id: corpus

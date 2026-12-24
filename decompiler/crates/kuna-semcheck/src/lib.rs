@@ -36,6 +36,9 @@ use std::time::{Duration, Instant};
 pub use check::{check_function, Options};
 pub use report::{Report, Row, Verdict};
 
+/// How the verdict of a function the file does not have starts.
+pub const NOT_LOADED: &str = "UNKNOWN(not found: ";
+
 /// Check `functions` (names, or `0x` addresses) in an object file.
 /// `contract_source` is C source to read each function's return type from. A
 /// function whose decompile fails is reported as `UNKNOWN`, and the rest go on.
@@ -76,9 +79,11 @@ pub fn check_binary_each(
         session::Step::Failed { line, msg } => {
             let pos = (line - first) / 2;
             if done.insert(pos) {
+                // Two commands a function: `load`, then `decompile`.
+                let reason = if (line - first) % 2 == 0 { NOT_LOADED } else { "UNKNOWN(decompile: " };
                 let report = Report {
                     function: functions.get(pos).cloned().unwrap_or_default(),
-                    verdict: Verdict::Unknown(format!("UNKNOWN(decompile: {msg})")),
+                    verdict: Verdict::Unknown(format!("{reason}{msg})")),
                     lines: Vec::new(),
                     suspects: Vec::new(),
                     elapsed: Duration::ZERO,

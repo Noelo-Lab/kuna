@@ -25,6 +25,16 @@ make semcheck-corpus    # every function the test corpus decompiles, against bas
 make test-semcheck      # the tool's own tests
 ```
 
+`make test-semcheck` also runs the tests of `scripts/`, which need:
+
+- Python 3.11 or later with `unicorn==2.1.2`. For a virtual environment, pass
+  `PYTHON=path/to/venv/bin/python`.
+- `z3` on the `PATH`. The workflow uses the one from `pip install z3-solver==4.13.3.0`.
+- `clang`, `ld.lld`, `llvm-nm` and `llvm-objdump`. The workflow uses LLVM 21. `CLANG`,
+  `LD_LLD`, `LLVM_NM` and `LLVM_OBJDUMP` name versioned ones, such as `CLANG=clang-21`.
+
+The other two targets need none of these.
+
 A difference looks like this (stage test `kuna-narrowext`, with the option that brings
 the bug back):
 
@@ -81,9 +91,10 @@ The reasons for `UNKNOWN`:
 | `assumed-domain` | it agrees only while a parameter kuna typed `bool` holds 0 or 1 |
 | `abi-violation` | a callee changed a register its convention preserves, and the run depends on it |
 | `timeout` | no verdict within `--fn-seconds` |
+| `not found` | the file has no function of that name |
 
 Exit status: 0, 1 when a function differs (with `--baseline`, only for a regression), 2 for
-a usage error, 3 when a file could not be checked.
+a usage error, 3 when a file could not be checked or a function named to `check` does not exist.
 
 ### Reading a report
 
@@ -143,8 +154,10 @@ make semcheck-corpus SEMCHECK_ARGS='--save-baseline decompiler/crates/kuna-semch
 The commit that does so names the reason. Never record a regression to silence it.
 
 `.github/workflows/semcheck.yml` runs both make targets on a pull request that touches the
-engine, the specs, the test corpus or this tool. Its corpus step never fails the run: a
-regression is an error annotation, and the verdicts are uploaded. `make rust-test`,
+engine crates the check runs, the specs, the test corpus or this tool. An engine change
+fails it only when the tool no longer compiles or its unit tests fail. The tests that
+decompile fail it only when the pull request touches the tool, and the corpus step never
+does: a regression is an error annotation, and the verdicts are uploaded. `make rust-test`,
 `make lint` and the `Tests` workflow do not run the tool.
 
 ## How a check runs
@@ -231,10 +244,12 @@ Run from the repository root:
    git rm .github/workflows/semcheck.yml decompiler/crates/kuna-decomp/src/infra/kuna_semcheck_hooks.rs
    ```
 2. Run `git grep -n -i semcheck -- ':!*.lock'` and delete what it finds:
-   - `Makefile`: the `-include` line;
+   - `Makefile`: the `-include` line, which is the last one;
    - `docs/agents.md`: the line in the doc map;
-   - `docs/spec/00-overview.md`: the paragraph "What the semantic check reads";
-   - `decompiler/crates/kuna-decomp/Cargo.toml`: the `[features]` section, which holds only this;
+   - `docs/spec/00-overview.md`: the paragraph "What the semantic check reads" and the blank
+     line after it;
+   - `decompiler/crates/kuna-decomp/Cargo.toml`: the `[features]` section, which holds only
+     this, and the blank line after it;
    - `decompiler/crates/kuna-decomp/src/infra/mod.rs`, `src/infra/action.rs` and
      `src/p4_calls/kuna_varargsave.rs`: each `#[cfg(feature = "semcheck-hooks")]` line with
      the one statement or item under it.
