@@ -47,18 +47,19 @@ $(SLACOMP):
 
 # Run the datatest harness (decomp_test_dbg) over the vendored XML regression
 # tests, with baseline parity checking. Builds binaries/specs if missing. Driven
-# by the `kuna` CLI; exit code is nonzero on any failure or baseline regression.
+# by the `kuna` CLI; exit code is nonzero on any failure, baseline regression, or
+# passing test the baseline does not list.
 test: $(BINDIR)/kuna
 	@test -x $(BINDIR)/decomp_test_dbg || $(MAKE) binaries
 	@test -n "$$(find $(SPECS) -name '*.sla' -print -quit)" || $(MAKE) specs
-	cd $(ROOT) && $(BINDIR)/kuna test --datatests --baseline docs/baseline.json
+	cd $(ROOT) && $(BINDIR)/kuna test --datatests --baseline docs/baseline.json --exact-baseline
 
 # Same harness over the kuna-owned stage-model issue testcases (tests/stages/).
 test-stages: $(BINDIR)/kuna
 	@test -x $(BINDIR)/decomp_test_dbg || $(MAKE) binaries
 	@test -n "$$(find $(SPECS) -name '*.sla' -print -quit)" || $(MAKE) specs
 	cd $(ROOT) && $(BINDIR)/kuna test --datatests \
-	  --datatests-dir tests/stages --baseline docs/baseline-stages.json
+	  --datatests-dir tests/stages --baseline docs/baseline-stages.json --exact-baseline
 
 # The JVM engine's regression corpus (decompiler/managed/kuna-jvm/corpus/README.md): every case must print its
 # pinned text. Needs no SLEIGH specs and no JDK (the corpus pins its own options).
