@@ -1,0 +1,41 @@
+<decompilertest>
+<!-- P8 structuring, option tailjoin (default on). gcc 11 -O2, x86-64; the
+     functions of decompiler/crates/kuna-analysis/tests/fixtures/tailjoin.c:
+
+       if (table)
+           dispose(table);
+       table = 0;
+
+     gcc gives the call path its own copy of the store and the epilogue. By
+     default the store prints once, after the if. Under tailjoin off the arm
+     prints its copy and a return. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x11b0" readonly="true">f30f1efa4883ff01831d592e0000ffc3f30f1efa488b3d552e00004885ff74204883ec08e8d7ffffff48c7053c2e0000000000004883c408c30f1f800000000048c705252e000000000000c3</bytechunk>
+<bytechunk space="ram" offset="0x4018">00000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x11b0" name="dispose"/>
+<symbol space="ram" offset="0x11c0" name="reset"/>
+</binaryimage>
+<script>
+<com>parse line extern void dispose(void *p);</com>
+<com>parse line extern void reset(void);</com>
+<com>lo fu reset</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option tailjoin off</com>
+<com>lo fu reset</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="tailjoin #1: by default the store prints once, after the if" min="1" max="1">  if \(dat_4020\)
+    dispose\(dat_4020\);
+  dat_4020 = NULL;
+\}</stringmatch>
+<stringmatch name="tailjoin #2: off, the arm prints its own copy and returns" min="1" max="1">  if \(dat_4020\) \{
+    dispose\(dat_4020\);
+    dat_4020 = NULL;
+    return;
+  \}
+  dat_4020 = NULL;</stringmatch>
+<stringmatch name="tailjoin #3: three stores across both passes" min="3" max="3">dat_4020 = NULL;</stringmatch>
+</decompilertest>

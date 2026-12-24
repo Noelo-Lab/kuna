@@ -28,11 +28,11 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use crate::context::FixedHandle;
 use crate::globalcontext::{ContextCache, ContextDatabase};
+use crate::kuna_operandpieces::{print_body_pieces, StructuredAssembly};
 use crate::loadimage::{ImageBytes, LoadImage};
 use crate::semantics::{ConstructTpl, OpTpl, PcodeBuilder, VField, VarnodeTpl};
 use crate::sleighbase::{exact_register_name_from_xref, register_name_from_xref, SleighBase};
 use crate::slghpatexpress::{PatternExpression, PatternExpressionContext};
-use crate::slghpattern::DisjointPattern;
 use crate::slghsymbol::kuna_operandplan::{OperandPlan, OperandPlans};
 use crate::slghsymbol::{
     ConstructorRef, OperandSymbol, SymbolKind, SymbolTable, SymbolType, SymbolWalker,
@@ -45,6 +45,8 @@ use crate::translate::{
 
 #[path = "kuna_sparctail.rs"]
 mod kuna_sparctail;
+#[path = "kuna_operandmask.rs"]
+mod kuna_operandmask;
 
 #[cfg(test)]
 #[path = "sleigh/operand_tests.rs"]
@@ -1599,8 +1601,8 @@ struct ConstructorMatch {
 pub struct InsnMask {
     /// The raw instruction bytes (length `length`).
     pub bytes: Vec<u8>,
-    /// `fixed_mask[i]` has a 1 wherever SLEIGH pins a fixed encoding bit, 0
-    /// where the bit belongs to an operand value (`operand_mask = !fixed_mask`).
+    /// `fixed_mask[i]` has a 1 wherever SLEIGH pins a fixed encoding bit that no
+    /// operand claims (Ghidra's `getInstructionMask`).
     pub fixed_mask: Vec<u8>,
     /// The instruction length in bytes (C++ `instructionLength`).
     pub length: i32,
@@ -1611,8 +1613,7 @@ pub struct InsnMask {
 /// One operand of a decoded instruction, as seen by the mask accessor.
 #[derive(Debug, Clone)]
 pub struct OperandView {
-    /// Complement of the instruction's fixed bits inside the operand span.
-    /// Bytes outside the span are zero.
+    /// The instruction bits the operand claims (Ghidra's `getOperandValueMask`).
     pub value_mask: Vec<u8>,
     /// The classified objects the operand resolves to (a register, a scalar
     /// immediate, or a code/data address).
@@ -1879,7 +1880,7 @@ impl Sleigh {
         &self,
         pos: &mut ParserContext,
         reuse_matches: bool,
-        mut fixed: Option<&mut [u8]>,
+        mut fixed: Option<&mut kuna_operandmask::PatternBits>,
         need_handles: bool,
     ) -> KunaResult<()> {
         self.load_fill_context(pos)?;
@@ -1902,27 +1903,22 @@ impl Sleigh {
         let mut walker = ParserWalkerChange::new(pos, table, self);
         walker.deallocate_state();
         walker.set_offset(0);
-        // Capture the matched leaf under the context that selected it.
         let subtable = subtable_ref(table, root)?;
-        let capture = fixed.is_some();
-        let (root_ct_id, root_pat) = {
+        let root_ct_id = {
             let reader = walker.as_reader();
-            if capture {
-                let (pat, ct) = subtable.resolve_matched(&reader)?;
-                (*ct, Some(pat))
+            if let Some(patterns) = fixed.as_deref_mut() {
+                patterns.resolve(subtable, &reader, None)?
             } else if reuse_matches {
-                (self.resolve_cached(subtable, root, &reader)?, None)
+                self.resolve_cached(subtable, root, &reader)?
             } else {
-                (subtable.resolve(&reader)?, None)
+                subtable.resolve(&reader)?
             }
         };
         let root_ref = ConstructorRef { table_id: root, ct_id: root_ct_id };
         walker.set_constructor(root_ref);
-        if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), root_pat) {
-            capture_fixed_bits(mask, 0, pat);
-        }
         // Allocation bounds the walk depth. Popping restores the parent constructor.
         let first = apply_context(table, root_ref, &mut walker)?;
+        let mut root_operand = 0;
         let mut path = [first; MAX_DEPTH as usize];
 
         while walker.is_state() {
@@ -1940,25 +1936,31 @@ impl Sleigh {
                 let offset_base = op.get_offset_base();
                 let rel = op.get_relative_offset();
                 let off = walker.get_offset(offset_base).wrapping_add(rel);
+                if walker.cur.depth == 0 {
+                    root_operand = opid;
+                }
                 walker.allocate_operand(oper)?;
                 walker.set_offset(off);
                 let triple = op.get_defining_symbol();
                 let mut descended = false;
                 if let Some(tsym) = triple {
-                    let (subct, subpat) = {
+                    let subct = {
                         let reader = walker.as_reader();
-                        if capture {
-                            resolve_triple_matched(table, tsym, &reader)?
-                        } else {
-                            (resolve_triple(table, tsym, &reader, reuse_matches)?, None)
+                        // Only the mask walk looks the subtable up: a plain decode
+                        // would build and drop an error for every other operand.
+                        let masked = fixed.as_deref_mut().and_then(|patterns| {
+                            subtable_ref(table, tsym).ok().map(|subtable| (patterns, subtable))
+                        });
+                        match masked {
+                            Some((patterns, subtable)) => {
+                                Some(patterns.resolve(subtable, &reader, Some(root_operand))?)
+                            }
+                            None => resolve_triple(table, tsym, &reader, reuse_matches)?,
                         }
                     };
                     if let Some(subct_id) = subct {
                         let subct_ref = ConstructorRef { table_id: tsym, ct_id: subct_id };
                         walker.set_constructor(subct_ref);
-                        if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), subpat) {
-                            capture_fixed_bits(mask, off as usize, pat);
-                        }
                         let child = apply_context(table, subct_ref, &mut walker)?;
                         path[walker.cur.depth as usize] = child;
                         descended = true;
@@ -2060,7 +2062,7 @@ impl Sleigh {
         addr: &Address,
         state: ParseState,
         reuse_matches: bool,
-        fixed: Option<&mut [u8]>,
+        fixed: Option<&mut kuna_operandmask::PatternBits>,
     ) -> KunaResult<ParserContextGuard> {
         self.context_queries.set(self.context_queries.get().wrapping_add(1));
         let mut pos = self.checkout_context(addr);
@@ -2161,7 +2163,8 @@ fn collect_operand_handles(
         .get_defining_symbol()
         .and_then(|id| table.find_symbol_by_id(id))
         .map(|symbol| symbol.kind());
-    let handle = &walker.ctx.state[child_idx].hand;
+    let child = &walker.ctx.state[child_idx];
+    let handle = &child.hand;
     match defining {
         Some(SymbolKind::Name(name)) => {
             return Ok(name.get_name_table().get(handle.offset_offset as usize)
@@ -2169,7 +2172,12 @@ fn collect_operand_handles(
         }
         Some(SymbolKind::Subtable(_)) => {}
         _ => {
-            out.push(handle.clone());
+            let mut handle = handle.clone();
+            // An operand defined by an expression is as wide as its token.
+            if handle.offset_space.is_none() {
+                handle.offset_size = if defining.is_none() { child.length.max(0) as u32 } else { 0 };
+            }
+            out.push(handle);
             return Ok(true);
         }
     }
@@ -2222,6 +2230,7 @@ fn classify_handle_into(
     hand: &FixedHandle,
     is_code_address: bool,
     whole_operand: bool,
+    pointer: u32,
     out: &mut Vec<OpObject>,
 ) {
     let Some(space) = hand.space.as_ref() else {
@@ -2237,9 +2246,7 @@ fn classify_handle_into(
     }
     if space_type == spacetype::IPTR_CONSTANT {
         out.push(OpObject::Scalar {
-            // The handle offset holds the resolved constant; reinterpret as
-            // signed (FID's operand sub-hash truncates to i32 downstream).
-            signed: hand.offset_offset as i64,
+            signed: signed_scalar(hand, pointer),
             // Ghidra's `OperandType.isScalar(operandType)` — a property of the
             // CONTAINING operand, not of this leaf. A displacement inside a
             // memory operand is only one component, so a magnitude >= 256 is
@@ -2270,6 +2277,14 @@ fn classify_handle_into(
     // `addHandleObject`'s fall-through `return false`.
 }
 
+/// Ghidra's `Scalar.getSignedValue`: the constant sign-extended from the
+/// handle's own width, or from `pointer` bytes when it states none.
+fn signed_scalar(hand: &FixedHandle, pointer: u32) -> i64 {
+    let size = [hand.size, hand.offset_size, pointer].into_iter().find(|&size| size != 0).unwrap_or(8);
+    let unused = 64u32.saturating_sub(size.saturating_mul(8));
+    ((hand.offset_offset << unused) as i64) >> unused
+}
+
 /// Helper: borrow a [`SubtableSymbol`](crate::slghsymbol::SubtableSymbol) by symbol id (C++ blind cast).
 fn subtable_ref(table: &SymbolTable, id: u32) -> KunaResult<&crate::slghsymbol::SubtableSymbol> {
     let sym = table
@@ -2281,35 +2296,7 @@ fn subtable_ref(table: &SymbolTable, id: u32) -> KunaResult<&crate::slghsymbol::
     }
 }
 
-/// Fold the selected instruction bits into the mask before context changes.
-/// Constructor offsets are final here. The decoded length clips the result.
-fn capture_fixed_bits(fixed: &mut [u8], offset: usize, pat: &DisjointPattern) {
-    let Some(bytes) = fixed.get_mut(offset..) else { return };
-    let len = pat.get_length(false).max(0) as usize;
-    for (i, dst) in bytes.iter_mut().take(len).enumerate() {
-        *dst |= pat.get_mask((i * 8) as i32, 8, false) as u8;
-    }
-}
-
-/// C++ `TripleSymbol::resolve`, plus (kuna-only) the matched `DisjointPattern`
-/// leaf alongside the constructor id: `(Some(ct_id), Some(pattern))` for a
-/// subtable triple, `(None, None)` for the table-driven validators / base
-/// no-ops.  Identical decision walk to upstream `TripleSymbol::resolve`; the
-/// pattern is captured for the FID instruction-mask accessor and changes no
-/// decode behavior.
-fn resolve_triple_matched<'a>(
-    table: &'a SymbolTable,
-    id: u32,
-    walker: &ParserWalker<'_>,
-) -> KunaResult<(Option<u32>, Option<&'a DisjointPattern>)> {
-    let sym = table
-        .find_symbol_by_id(id)
-        .ok_or_else(|| KunaError::sleigh("triple symbol undefined"))?;
-    sym.resolve_matched_ref(walker)
-}
-
-/// [`resolve_triple_matched`] without the pattern capture — the same decision
-/// walk and the same constructor.
+/// C++ `TripleSymbol::resolve`, optionally answered from the recent matches.
 fn resolve_triple(
     table: &SymbolTable,
     id: u32,
@@ -2453,7 +2440,7 @@ impl Sleigh {
     /// Instruction bits from matching leaves are combined at decode time
     /// before subsequent context changes can affect constructor selection.
     pub fn instruction_mask(&self, baseaddr: &Address) -> KunaResult<InsnMask> {
-        let mut bits = [0; MAX_INSTRUCTION_LEN as usize];
+        let mut bits = kuna_operandmask::PatternBits::default();
         let pos = self.obtain_context_with_match_cache(
             baseaddr,
             ParseState::Pcode,
@@ -2470,7 +2457,7 @@ impl Sleigh {
         let bytes: Vec<u8> = pos.buf[..ulen].to_vec();
 
         let table = &self.base.symtab;
-        let fixed = bits[..ulen].to_vec();
+        let mut fixed = bits.all()[..ulen].to_vec();
 
         // Operands are the ROOT constructor's, in PRINT ORDER — Ghidra's
         // `opresolve = ct.getOpsPrintOrder()` — because `getOperandValueMask(i)`
@@ -2484,7 +2471,6 @@ impl Sleigh {
         // order means no operands, never declaration order as a substitute (a
         // substituted order shifts every operand's `(index + 1) * 7777` seed).
         let mut mnemonic_idx = pos.base_state;
-        let mut mnemonic_off = pos.state[mnemonic_idx].offset as usize;
         while let Some(ctref) = pos.state[mnemonic_idx].ct {
             let ct = table.get_constructor(ctref)?;
             let index = ct.get_flowthru_index();
@@ -2493,12 +2479,11 @@ impl Sleigh {
             }
             let Some(&child) = pos.state[mnemonic_idx].resolve.get(index as usize) else { break };
             mnemonic_idx = child;
-            mnemonic_off = pos.state[child].offset as usize;
         }
         let root = &pos.state[mnemonic_idx];
         let mut operands: Vec<OperandView> = Vec::new();
+        let pointer = baseaddr.get_space().map_or(8, |space| space.get_addr_size());
         if let Some(ctref) = root.ct {
-            let root_off = mnemonic_off;
             let ct = table.get_constructor(ctref)?;
             let slots: Vec<i32> = ct.get_ops_print_order();
             let mut walker = ParserWalker::new(&pos, table, self);
@@ -2512,33 +2497,10 @@ impl Sleigh {
                 let SymbolKind::Operand(op) = opsym.kind() else {
                     return Err(KunaError::sleigh("instruction_mask: not an operand symbol"));
                 };
-                let child_idx = root.resolve.get(slot as usize).copied();
-                let (span_off, span_len) = match child_idx {
-                    Some(ci) => {
-                        let c = &pos.state[ci];
-                        (c.offset as usize, c.length.max(0) as usize)
-                    }
-                    None => {
-                        let off = root_off + op.get_relative_offset() as usize;
-                        (off, op.get_minimum_length().max(0) as usize)
-                    }
-                };
-                // The operand mask is the complement of the bits fixed at this
-                // point (`SleighDebugLogger` clears operand bits out of the
-                // instruction mask). Deriving it from the defining expression's
-                // token fields is closer to Ghidra for a register-selection
-                // operand, but kuna's runtime decode drops the compiler's
-                // per-sub-table pattern groups that Ghidra's fallback needs, and
-                // a partial mask corrupts the fixed mask through `clearBits`.
-                // The operand's value-bit span: the complement of the bits fixed
-                // where its containing constructor sits. This feeds only the
-                // relocation test (`hasRelocation`), never the digested hash.
-                let mut value_mask = vec![0u8; ulen];
-                for i in 0..span_len {
-                    let abs = span_off + i;
-                    if abs < ulen {
-                        value_mask[abs] = !fixed[abs];
-                    }
+                let claimed = kuna_operandmask::operand_mask(table, &pos, &bits, mnemonic_idx, slot)?;
+                let value_mask = claimed[..ulen].to_vec();
+                for (fixed, claimed) in fixed.iter_mut().zip(&value_mask) {
+                    *fixed &= !claimed;
                 }
 
                 collect_operand_handles(&mut walker, slot as usize, &mut handles)?;
@@ -2552,7 +2514,7 @@ impl Sleigh {
                     .is_some_and(|sp| sp.get_type() == spacetype::IPTR_CONSTANT);
                 let mut objects = Vec::new();
                 for hand in handles.drain(..) {
-                    classify_handle_into(&hand, op.is_code_address(), whole_operand, &mut objects);
+                    classify_handle_into(&hand, op.is_code_address(), whole_operand, pointer, &mut objects);
                 }
                 operands.push(OperandView { value_mask, objects });
             }
@@ -2605,6 +2567,51 @@ impl Sleigh {
             body.clear();
         }
         result
+    }
+
+    /// (kuna) Disassemble with typed operand pieces. Length, mnemonic and body
+    /// are byte-identical to [`Self::print_assembly_into`]; synthetic overlays
+    /// and instructions whose operand handles cannot be resolved return the
+    /// body as one text piece.
+    pub fn print_assembly_structured(&self, baseaddr: &Address) -> KunaResult<StructuredAssembly> {
+        if let Some(ov) = self.kuna_overlay.borrow().as_ref() {
+            if let Some(insn) = ov.get(baseaddr) {
+                return Ok(StructuredAssembly::text_only(
+                    insn.length,
+                    insn.mnemonic.clone(),
+                    insn.body.clone(),
+                ));
+            }
+        }
+        // A disassembly-only parse records no handle steps, so ask for them
+        // here and keep a handle that will not resolve from failing the text.
+        let mut pos = self.checkout_context(baseaddr);
+        self.resolve(&mut pos, false, None, true)?;
+        let length = pos.get_length();
+        if self.resolve_handles(&mut pos).is_ok() {
+            let table = &self.base.symtab;
+            let mut walker = ParserWalker::new(&pos, table, self);
+            walker.base_state();
+            if let Ok(ct) = walker
+                .get_constructor_inner()
+                .and_then(|c| table.get_constructor(c))
+            {
+                let mut mnemonic = String::new();
+                if ct.print_mnemonic(&mut mnemonic, &mut walker, table).is_ok() {
+                    if let Ok((body, pieces)) = print_body_pieces(ct, &mut walker, table) {
+                        return Ok(StructuredAssembly {
+                            length,
+                            mnemonic,
+                            body,
+                            pieces,
+                        });
+                    }
+                }
+            }
+        }
+        let (mut mnemonic, mut body) = (String::new(), String::new());
+        self.render_assembly(&pos, &mut mnemonic, &mut body)?;
+        Ok(StructuredAssembly::text_only(length, mnemonic, body))
     }
 
     fn render_assembly(
@@ -2958,5 +2965,9 @@ impl Translate for Sleigh {
         body: &mut String,
     ) -> KunaResult<i32> {
         Sleigh::print_assembly_into(self, baseaddr, mnemonic, body)
+    }
+
+    fn print_assembly_structured(&self, baseaddr: &Address) -> KunaResult<StructuredAssembly> {
+        Sleigh::print_assembly_structured(self, baseaddr)
     }
 }

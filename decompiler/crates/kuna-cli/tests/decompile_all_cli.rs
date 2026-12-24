@@ -2955,7 +2955,7 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
     let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
     for want in [
-        "float nanf(void)",
+        "float nanf(KUNA_ANY_ARGS)",
         "float sub_1150(void)",
         "return nanf((char *)0x203d);",
         "v1 = (a0 < 0.0f) ? sub_1150() : ",
@@ -2986,7 +2986,7 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
         globals.push_str(&format!("{ty} {name};\nstatic const unsigned char {name}_b[{size}] = {{{}}};\n", bytes.join(",")));
         init.push_str(&format!("  memcpy(&{name}, {name}_b, sizeof {name});\n"));
     }
-    // The stub takes no parameters (its jump reads none); its caller passes nanf's.
+    // The stub takes any arguments (its jump reads none, while its caller passes nanf's).
     let src = format!(
         "#include <stdio.h>\n#include <string.h>\n{BITS}#define nanf(...) nanf_stub()\n\
          static float target(void) {{ return __builtin_nanf(\"\"); }}\nfloat (*dat_4018)(void) = target;\n{globals}{printed}\n\
@@ -3893,7 +3893,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     };
     let printed = decompile(fixture.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 
@@ -3908,7 +3908,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     std::fs::write(&patched, &image).unwrap();
     let printed = decompile(patched.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 }

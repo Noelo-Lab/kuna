@@ -1,0 +1,64 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue `kuna-condstmts` (P8, sub-stage goto-quality), value `nest`.
+
+    ruleBlockOr folds a test block holding one call and its compare into the
+    right operand of a `&&`, so the call's result prints as a comma statement
+    inside the condition.  When that operand belongs to the condition of an
+    `if` without `else`, the same branches print as a nested `if` with the
+    call as a statement of the outer body.
+
+    f (gcc -O0 x86-64):
+      int f(int *a)
+      { int i, r;
+        for (i = 0; i < 4; i++) {
+          if (a[i] == 3) {
+            r = pick(a + i);
+            if (r == 1 || r == 0)
+              return r;
+          }
+        }
+        return check(a); }
+
+    h (gcc -O2 x86-64), a call whose result is the test, kept folded:
+      void h(int *a)
+      { int v;
+        if (a[0] == 3 && (v = pick(a)) != 0)
+          a[3] = v;
+        say(2); }
+
+    Pass 1 (default, option condstmts nest): f's call is a statement inside
+    the outer if -> assertions #1, #2; h keeps its fold -> assertion #3.
+    Pass 2 (option condstmts 3): f's fold stands -> assertion #4.
+-->
+<bytechunk space="ram" offset="0x401000">
+8b4704c366662e0f1f84000000000090c366662e0f1f8400000000000f1f40008b4708c366662e0f1f84000000000090833f03740bbf02000000ebd4
+0f1f4000534889fbe8d7ffffff85c0740389430cbf020000005bebb8554889e54883ec2048897de8c745f800000000eb4f8b45f84898488d14850000
+0000488b45e84801d08b0083f80375308b45f84898488d148500000000488b45e84801d04889c7e87cffffff8945fc837dfc017406837dfc0075058b
+45fceb168345f801837df8037eab488b45e84889c7e832ffffffc9c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="check"/>
+<symbol space="ram" offset="0x401010" name="say"/>
+<symbol space="ram" offset="0x401020" name="pick"/>
+<symbol space="ram" offset="0x401030" name="h"/>
+<symbol space="ram" offset="0x401058" name="f"/>
+</binaryimage>
+<script>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu h</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option condstmts 3</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="condstmts nest #1: the call prints as a statement of the outer if (pass 1 only)" min="1" max="1">v1 = pick\(&amp;a0\[v2\]\);</stringmatch>
+<stringmatch name="condstmts nest #2: the outer if tests only the first term (pass 1 only)" min="1" max="1">if \(a0\[v2\] == 3\) \{</stringmatch>
+<stringmatch name="condstmts nest #3: a single call whose result is the test stays in the condition (pass 2)" min="1" max="1">\(v1 = pick\(a0\), v1\)\)</stringmatch>
+<stringmatch name="condstmts nest #4: at the cap alone the call folds into the condition (pass 3 only)" min="1" max="1">\(v1 = pick\(&amp;a0\[v2\]\), v1 == 1</stringmatch>
+</decompilertest>

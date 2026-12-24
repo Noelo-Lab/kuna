@@ -1,0 +1,45 @@
+<decompilertest>
+<!-- P8 structuring, option tailelse (default on). gcc 11 -O2 -fno-inline,
+     x86-64; the functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/tailelse.c:
+
+       if (bad(s)) return -2;
+       if (check &amp;&amp; s->wrap) s->wrap |= 4;
+       else s->wrap &amp;= ~4;
+       return 0;
+
+     gcc gives each arm of the if/else its own ret. By default the arm that
+     sets the bit and the statement that clears it are the two arms of one
+     if/else before a single return. Under tailelse off the first arm ends in
+     its own return and the clearing statement follows the if. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x11f0" readonly="true">f30f1efa8305192e000001b8010000004885ff74068b4704c1e81fc30f1f4000f30f1efae8d7ffffff85c075238b1785f6740d85d2740983ca048917c30f1f0083e2fb8917c3662e0f1f840000000000b8feffffffc3</bytechunk>
+<bytechunk space="ram" offset="0x4010">0000000000000000</bytechunk>
+<symbol space="ram" offset="0x11f0" name="bad"/>
+<symbol space="ram" offset="0x1210" name="validate"/>
+<symbol space="ram" offset="0x4014" name="calls"/>
+</binaryimage>
+<script>
+<com>parse line extern int bad(int *s);</com>
+<com>parse line extern int validate(int *s,int check);</com>
+<com>lo fu validate</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option tailelse off</com>
+<com>lo fu validate</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="tailelse #1: by default the clearing statement is the else arm" min="1" max="1">    \*s = v1 \| 4;
+  else \{
+    \*s = v1 &amp; 0xfffffffb;
+  \}
+  return 0;</stringmatch>
+<stringmatch name="tailelse #2: off, the setting arm returns and the clearing statement follows the if" min="1" max="1">    \*s = v1 \| 4;
+    return 0;
+  \}
+  \*s = v1 &amp; 0xfffffffb;
+  return 0;</stringmatch>
+<stringmatch name="tailelse #3: three returns off, two by default" min="5" max="5">return </stringmatch>
+</decompilertest>

@@ -42,26 +42,33 @@ pub mod kuna_entrythumbflow;
 pub mod kuna_floatglobals;
 pub mod kuna_pdecode;
 pub mod kuna_dosexit;
+mod kuna_dispatchframe;
 pub mod kuna_mzsweep;
 pub mod kuna_rawdiscover;
 mod kuna_rawarmdiscover;
 pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
 pub mod kuna_falseentry;
+pub(crate) mod kuna_foreignframe;
 pub mod kuna_thunkentry;
 mod kuna_walkcontext;
 mod kuna_fingerprintcontext;
 mod kuna_flowmode;
-mod kuna_armwalkmode;
+pub(crate) mod kuna_armwalkmode;
 pub(crate) mod kuna_framemode;
 pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
+mod kuna_ppc64toc;
+mod kuna_tocreach;
 mod kuna_picpool;
 mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
+pub(crate) mod kuna_ptrrange;
 mod kuna_gotcall;
 mod kuna_regcarry;
+mod kuna_mipspage;
+mod kuna_regoffset;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
@@ -189,6 +196,8 @@ pub struct Listing {
     /// The no-return seeds that name no discovered function: an import's GOT
     /// slot, which a memory-indirect call reads its target from.
     noreturn_slots: BTreeSet<u64>,
+    /// The functions a fingerprint named (see [`Self::with_library_names`]).
+    library_names: Vec<(u64, String)>,
 }
 
 /// The loaded ranges and immutable table bytes available to FID's switch proof.
@@ -346,6 +355,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -553,6 +563,7 @@ impl Listing {
                     x86_switch_rebuild: false,
                     mips_transfers: Vec::new(),
                     noreturn_slots: BTreeSet::new(),
+                    library_names: Vec::new(),
                 };
             }
         };
@@ -652,6 +663,7 @@ impl Listing {
             x86_switch_rebuild: x86_tables.is_some(),
             mips_transfers,
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -744,6 +756,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -766,6 +779,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -789,6 +803,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -829,6 +844,18 @@ impl Listing {
             }
         }
         self
+    }
+
+    /// Record the statically linked library functions the image has no symbol
+    /// for, sorted by entry, so a consumer can treat them like imports.
+    #[must_use]
+    pub fn with_library_names(mut self, names: Vec<(u64, String)>) -> Listing {
+        self.library_names = names;
+        self
+    }
+
+    pub fn library_names(&self) -> &[(u64, String)] {
+        &self.library_names
     }
 
     /// The no-return seeds that name no discovered function (see
@@ -1053,6 +1080,18 @@ impl Listing {
         self.refs.to(to)
     }
 
+    /// True iff a call names `entry`.
+    pub fn is_called(&self, entry: u64) -> bool {
+        self.refs_to(entry).iter().any(|r| r.kind == RefKind::Call)
+    }
+
+    /// Every function entry, address-sorted, without the `guessed` ones no call
+    /// names: the gap walk accepts blocks inside a body too, so such an entry is no
+    /// evidence that a function starts there.
+    pub fn attested_functions(&self, guessed: &std::collections::BTreeSet<u64>) -> Vec<u64> {
+        self.functions().map(|(&e, _)| e).filter(|e| !guessed.contains(e) || self.is_called(*e)).collect()
+    }
+
     /// Outgoing references from `from`, sorted by target VMA then kind,
     /// de-duplicated on `(from, to, kind)`.
     pub fn refs_from(&self, from: u64) -> &[Reference] {
@@ -1104,6 +1143,11 @@ impl Listing {
         self.funcs.len()
     }
 
+    /// Take `entries` out of the function set; what the walk decoded stays.
+    pub(crate) fn forget_functions(&mut self, entries: &std::collections::BTreeSet<u64>) {
+        self.funcs.retain(|entry, _| !entries.contains(entry));
+    }
+
     /// Iterate the functions in address order.
     pub fn functions(&self) -> impl Iterator<Item = (&u64, &DiscoveredFunction)> {
         self.funcs.iter()
@@ -1147,6 +1191,7 @@ mod tests {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         };
         let addrs = |start, end| {
             listing

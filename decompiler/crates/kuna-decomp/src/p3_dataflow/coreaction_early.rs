@@ -963,6 +963,11 @@ impl Action for ActionRedundBranch {
             // branch decision is redundant: sever the duplicate edge (and drop the
             // now-decisionless CBRANCH).  C++ does NOT reset the scan here (unlike
             // the splice path), it just continues with `++i`.
+            if crate::p3_dataflow::kuna_retbranch::split(data, bb, data.get_arch().ret_branch) {
+                self.base.count += 1;
+                i += 1;
+                continue;
+            }
             self.base.count += data.remove_branch(bb, 1).map(|_| 1).unwrap_or(0);
             i += 1;
         }

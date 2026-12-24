@@ -65,6 +65,7 @@ efffffeb0100a0e10088bde800482de9ebffffeb7110efe6010020e20088bde800482de9e6ffffeb
 <symbol space="ram" offset="0x1116" name="hibt"/>
 </binaryimage>
 <script>
+  <com>option varhomes all</com>
   <com>set context TMode 1 [ram,0x1100] [ram,0x111f]</com>
   <com>lo fu hib</com>
   <com>decompile</com>

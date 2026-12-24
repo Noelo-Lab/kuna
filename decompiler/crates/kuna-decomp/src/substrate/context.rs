@@ -735,6 +735,8 @@ pub struct ArchContext {
     pub call_mechanisms: Rc<crate::kuna_callmechanisms::Mechanisms>,
     /// (kuna) `callmechanisms` — apply compiler-spec prototype entry/return p-code.
     pub call_mechanism_effects: bool,
+    /// (kuna `kernlog`) The sorted addresses of a kernel module's message literals.
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) `callmechanisms auto` — only return payloads whose stored slot the next instruction
     /// reloads, forwarded into that reload when possible.
     pub call_mechanism_reload_only: bool,
@@ -926,8 +928,14 @@ pub struct ArchContext {
     pub bool_branch_keep: bool,
     /// (kuna `boolbranch return`) Mirror of `Architecture::bool_ret`, in C output only.
     pub bool_ret: bool,
+    /// (kuna `flaghoist`) Mirror of `Architecture::flag_hoist`.
+    pub flag_hoist: bool,
     /// (kuna `boolbranch tree`) Mirror of `Architecture::bool_ret_tree`, in C output only.
     pub bool_ret_tree: bool,
+    /// (kuna `tailjoin`) Mirror of `Architecture::tail_join`.
+    pub tail_join: bool,
+    /// (kuna `retbranch`) Mirror of `Architecture::ret_branch`.
+    pub ret_branch: bool,
     /// (kuna) refuse to split a shared RETURN block that stores to GLOBALS
     /// (`retsplitglobal`).  Read by
     /// [`Funcdata::return_split_is_splittable`](crate::funcdata::Funcdata),
@@ -1081,6 +1089,12 @@ pub struct ArchContext {
     /// read by [`kuna_libcfit`](crate::p5_types::kuna_libcfit), which holds a
     /// named libc pointer vote to what the caller does through it.
     pub libctypes: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table, whose
+    /// records answer to the same rules as the laid-out libc records.
+    pub sdk_types: bool,
+    /// (kuna `wintypes`) The Windows API table, for the pointer a
+    /// `GetProcAddress` of a tabled name returns ([`crate::kuna_procaddress`]).
+    pub sdk_api: Option<Rc<crate::kuna_procaddress::SdkApi>>,
     /// (kuna) reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`, default-on).  Read by the
     /// [`crate::kuna_loweredswitch`] detect/install actions.
@@ -1233,6 +1247,9 @@ pub struct ArchContext {
     /// indexed stack base reaches past upstream's four elements. Levels in
     /// [`crate::p6_variables::kuna_arrayextent`]; read by `gather_open`.
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: a stack pointer walk a counter ends gets
+    /// room for what it may touch ([`crate::p6_variables::kuna_countedwalk`]).
+    pub counted_walk: bool,
     /// (kuna) `option arraysize off|on|calls`: end an escaped stack buffer at
     /// the byte count its calls state. Levels in
     /// [`crate::p6_variables::kuna_arraysize`]; read by `restructure`.
@@ -1267,6 +1284,12 @@ pub struct ArchContext {
     pub rep_string: bool,
     /// (kuna) `repstring frame` — also one into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna) `stringcalls` — print an inlined string or memory routine as the
+    /// library call, resolved against the compiler model.
+    pub string_calls: bool,
+    /// (kuna) `stringcalls` — the C runtime is Microsoft's, whose `strcmp`
+    /// returns exactly -1, 0 or 1.
+    pub string_calls_exact: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1455,6 +1478,8 @@ pub struct ArchContext {
     /// (kuna) `condstmts`: most statements a folded condition operand may print
     /// before its test; negative = off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
+    /// (kuna `condstmts nest`) See [`crate::p8_structure::kuna_condstmts`].
+    pub cond_stmts_nest: bool,
     /// (kuna `gotoreduce`) Which small return tails are duplicated into a `goto`
     /// source.  See [`crate::p8_structure::kuna_gotoreduce`].
     pub goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode,
@@ -1477,10 +1502,14 @@ pub struct ArchContext {
     pub latch_join: bool,
     /// (kuna) put back a threaded latch test first (`dedupitetail thread`).
     pub latch_thread: bool,
+    /// (kuna) also put back a test whose skipping latch closes an inner loop (`dedupitetail threadall`).
+    pub latch_thread_inner: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
     pub thread_guard: bool,
+    /// (kuna) `nestedexit` -- see `Architecture::nested_exit`.
+    pub nested_exit: bool,
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
@@ -1488,6 +1517,8 @@ pub struct ArchContext {
     pub head_sink: bool,
     /// (kuna) join two copies of a conditional test (`testjoin`).
     pub test_join: bool,
+    /// (kuna) `testjoin entry`: join through same-register loads, drop emptied copies.
+    pub test_join_entry: bool,
     /// (kuna) test a counter's stepped value where the latch tests it before the step (`testsink step`).
     pub test_step: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
@@ -1519,6 +1550,8 @@ pub struct ArchContext {
     pub returndup_triangle: bool,
     /// (kuna) `exitjoin` -- see `Architecture::exit_join`.
     pub exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin,
+    /// (kuna) `exitthread` -- see `Architecture::exit_thread`.
+    pub exit_thread: bool,
     /// (kuna) `tailform`: the function-tail form policy, `None` when off -- see
     /// `Architecture::tail_form`.
     pub tail_form: Option<crate::p8_structure::kuna_tailform::TailFormPolicy>,
@@ -1812,6 +1845,10 @@ pub struct ArchContext {
     /// to it does the same at the call site.
     pub bound_proto_models:
         Rc<std::collections::BTreeMap<(int4, kuna_base::types::uintb), Rc<crate::fspec::ProtoModel>>>,
+    /// (kuna `entrymainproto`) The functions whose prototype states what the
+    /// platform passes, by entry `(space index, offset)`
+    /// ([`crate::Architecture::set_stated_entry_prototype_at`]).
+    pub stated_entries: Rc<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
@@ -1849,6 +1886,7 @@ impl ArchContext {
         ArchContext {
             call_mechanisms: Rc::default(),
             call_mechanism_effects: false,
+            kernlog_literals: Rc::default(),
             call_mechanism_reload_only: false,
             manage,
             min_laned_register_size: 4,
@@ -1859,6 +1897,7 @@ impl ArchContext {
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
             bound_proto_models: Rc::default(),
+            stated_entries: Rc::default(),
             swift_abi: None,
             swift_enum_cases: Rc::default(),
             virtual_this: None,
@@ -1933,7 +1972,10 @@ impl ArchContext {
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
+            flag_hoist: false,
             bool_ret_tree: false,
+            tail_join: false,
+            ret_branch: false,
             ret_split_global: false,     // retsplitglobal (the ArchSeam carries the real default)
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
@@ -1977,6 +2019,8 @@ impl ArchContext {
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr
             section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
+            sdk_types: false, // (kuna) wintypes, copied from Architecture
+            sdk_api: None,
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
             // endptrbound only re-expresses an address the walk already compares
@@ -2025,6 +2069,7 @@ impl ArchContext {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0,             // arrayextent (Architecture::reset_defaults sets the shipped default)
+            counted_walk: false,         // countedwalk (Architecture::reset_defaults sets the shipped default)
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
             stack_views: false, // stackviews (opt-in)
@@ -2037,6 +2082,8 @@ impl ArchContext {
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)
+            string_calls: false, // stringcalls (live value copied from the Architecture)
+            string_calls_exact: false,
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
@@ -2079,17 +2126,21 @@ impl ArchContext {
             cond_fold: 0,                // condfold (opt-in default-off; 0 = off)
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off, // condfold noreturn|auto
             cond_stmts: -1,              // condstmts (-1 = off)
+            cond_stmts_nest: false,      // condstmts nest
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off, // gotoreduce
             flatten_ifelse: false,  // ifelseflatten (opt-in default-off)
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
+            latch_thread_inner: false,    // dedupitetail threadall
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
+            nested_exit: false,           // nestedexit
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin
+            test_join_entry: false,       // testjoin entry
             test_step: false,             // testsink step
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
@@ -2100,6 +2151,7 @@ impl ArchContext {
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
             returndup_triangle: false,    // rettriangle (one-block-if join, copied from the Architecture)
             exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin::Off, // exitjoin (copied from the Architecture)
+            exit_thread: false, // exitthread (copied from the Architecture)
             tail_form: None,              // tailform (copied from the Architecture)
             ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy::off(), // returndup auto (copied from the Architecture)
             duplicate_shared_returns: false, // returndup (opt-in default-off)
@@ -2348,6 +2400,29 @@ impl ArchContext {
     pub fn bound_proto_model(&self, addr: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
         let key = (addr.get_space()?.get_index(), addr.get_offset());
         self.bound_proto_models.get(&key).cloned()
+    }
+
+    /// Is the prototype parked on the callee at `addr` what the platform passes
+    /// it ([`Self::stated_entries`])?
+    pub fn is_stated_entry(&self, addr: &Address) -> bool {
+        !self.stated_entries.is_empty()
+            && addr.get_space().is_some_and(|s| self.stated_entries.contains(&(s.get_index(), addr.get_offset())))
+    }
+
+    /// (kuna `wintypes`) The table name and parameter count of the library
+    /// declaration parked on the callee at `addr`, without copying it.
+    pub fn callee_library_declaration(&self, addr: &Address) -> Option<(&str, usize)> {
+        if self.remote_scope.is_some() {
+            return None;
+        }
+        let space_index = addr.get_space()?.get_index();
+        let offset = addr.get_offset();
+        self.callee_protos
+            .iter()
+            .find(|(si, off, _)| *si == space_index && *off == offset)
+            .map(|(_, _, pieces)| pieces)
+            .filter(|pieces| pieces.kuna_library_table && !pieces.name.is_empty())
+            .map(|pieces| (pieces.name.as_str(), pieces.intypes.len()))
     }
 
     /// (kuna `libcnames`) The library names the prototype parked on the

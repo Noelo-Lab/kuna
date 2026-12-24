@@ -28,7 +28,8 @@
     back on, the shipped default: `buf` for read's buffer and stat's
     structure, `stat_loc` for waitpid's status, `endptr` for strtol's end
     pointer, `tv` for the timeval explicit_bzero clears before
-    gettimeofday fills it; fread's structure and the array passed to the
+    gettimeofday fills it; fread's structure (one byte array, as fread
+    states its 16 bytes) and the array passed to the
     program's own `keep` keep `v1`, and so does `reuse`'s int, which read
     takes as its `buf` and waitpid then as its `stat_loc`: a scalar named
     two ways is two values its stack slot holds in turn.  On Windows the
@@ -113,7 +114,7 @@ c3
 <stringmatch name="libcnames-addr #5: stat's structure is buf" min="1" max="1">^  if \(0 &lt;= stat\(a0,&amp;buf\)\)$</stringmatch>
 <stringmatch name="libcnames-addr #6: waitpid's status is stat_loc" min="1" max="1">^    waitpid\(pid,&amp;stat_loc,0\);$</stringmatch>
 <stringmatch name="libcnames-addr #7: strtol's end pointer is endptr, a pointer named for a pointer" min="1" max="1">^  v1 = strtol\(a0,endptr,10\);$</stringmatch>
-<stringmatch name="libcnames-addr #8: fread's ptr names no structure" min="1" max="1">^  if \(fread\(&amp;v1,0x10,1,a0\) == 1\)$</stringmatch>
+<stringmatch name="libcnames-addr #8: fread's ptr names no structure" min="1" max="1">^  if \(fread\(v1,0x10,1,a0\) == 1\)$</stringmatch>
 <stringmatch name="libcnames-addr #9: explicit_bzero is no evidence, gettimeofday names tv" min="1" max="1">^  explicit_bzero\(&amp;tv,0x10\);
 ^  gettimeofday\(&amp;tv,NULL\);$</stringmatch>
 <stringmatch name="libcnames-addr #10: an array passed to the program's own function keeps its number" min="1" max="1">^  return keep\(v1\);$</stringmatch>

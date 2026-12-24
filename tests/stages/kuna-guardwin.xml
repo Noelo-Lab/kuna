@@ -1,0 +1,63 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    The guard window of an indexed frame STORE whose index has no bound: a
+    slot written before the store, past the array's first four elements, and
+    read after it reads the array, not the value stored before the store.
+
+    Stage / sub-stage: P3 heritage, the indexed-store family of the stack
+    store guard (`kuna_stackstoreguard.rs (window_overlaps)`).
+
+    guardwin_gcc_O0_x86_64 and guardwin_gcc_O2_x86_64 are built from
+    decompiler/crates/kuna-analysis/tests/fixtures/guardwin.c by gcc 11.4
+    (recipe in the source).  near_slot reads slot 2 after `a[k] = 7`,
+    far_slot slot 7, far_loop slot 6 after a loop that stores a[i], and
+    wide_loop slot 9 of sixteen longs after such a loop.  The window of an
+    unbounded index used to stop at four elements, so the read of slots 6, 7
+    and 9 linked to the value stored before the store (`return a0 + 1;`,
+    `return a0 * 3;`) where the binary re-reads the slot the store may have
+    overwritten.  The window now runs to the end of the provisional range,
+    below the index's own slot (`i` at -O0).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guardwin_gcc_O0_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu near_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu far_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu far_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guardwin_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu near_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu far_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu far_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="guardwin #1: slot 2 inside the first four elements reads the array, both images" min="2" max="2">^  return v\d+\[2\];</stringmatch>
+<stringmatch name="guardwin #2: slots 6, 7 and 9 past them read the array after the indexed store, both images" min="6" max="6">^  return v\d+\[[679]\];</stringmatch>
+<stringmatch name="guardwin #3: no read returns the value stored before the indexed store" min="0" max="0">^  return a0 [+*] [13];</stringmatch>
+</decompilertest>

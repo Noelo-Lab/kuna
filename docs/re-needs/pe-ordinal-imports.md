@@ -111,7 +111,7 @@ Read a PE that imports the BSTR/VARIANT API or WinSock by ordinal and see API na
     },
     "stdout_matches": [
       "SysFreeString\\(SysAllocString\\(",
-      "socket\\(2,1,6\\)",
+      "socket\\(2,SOCK_STREAM,6\\)",
       "WSAStartup\\(0x202,0\\)",
       "MYLIB_Ordinal_7\\(\\)",
       "OLEAUT32_Ordinal_9999\\(\\)"

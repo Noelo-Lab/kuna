@@ -563,11 +563,12 @@ impl Rule for RulePiece2Zext {
         );
         let cv = data.vbank().get(constvn).expect("RulePiece2Zext: stale constvn");
         // Must append with constant
-        if !cv.is_constant() {
+        // (kuna) or with the register half above the runtime's `argc`.
+        if !cv.is_constant() && !crate::p4_calls::kuna_statedcall::above_argument(data, op) {
             return 0;
         }
         // of value 0
-        if cv.get_offset() != 0 {
+        if cv.is_constant() && cv.get_offset() != 0 {
             return 0;
         }
         // Remove the constant
@@ -2660,12 +2661,60 @@ impl Rule for RuleAndDistribute {
         if i == 2 {
             return 0;
         }
-        // Do distribution -- builds two new INT_AND ops with newUniqueOut, then
-        // rewires op into an INT_OR of their outputs.
-        // STUB(W3): the two distributed INT_AND ops need `newUniqueOut` (the W3
-        // output-creation stub).  Every match/early-out guard above is ported; the
-        // distribution body defers here.  No change.
-        0
+        // `i` selects the input carrying the INT_OR; `1 - i` is the shared AND
+        // operand. Rewrite `(a | b) & c` as `(a & c) | (b & c)`: two new AND
+        // ops feed the original op, which becomes the OR. The old OR is left in
+        // place for any other reader and removed later if it becomes dead.
+        let other_slot = 1 - i;
+        let (or_vn, other_vn, op_addr) = {
+            let opref = data.obank().get(op).expect("RuleAndDistribute: stale op");
+            (
+                opref.get_in(i).expect("RuleAndDistribute: missing OR input"),
+                opref.get_in(other_slot).expect("RuleAndDistribute: missing other input"),
+                opref.get_addr().clone(),
+            )
+        };
+        let or_op = data
+            .vbank()
+            .get(or_vn)
+            .expect("RuleAndDistribute: stale orvn")
+            .get_def()
+            .expect("RuleAndDistribute: orvn has no def");
+        let or_in0 = data
+            .obank()
+            .get(or_op)
+            .expect("RuleAndDistribute: stale orop")
+            .get_in(0)
+            .expect("RuleAndDistribute: orop in0");
+        let or_in1 = data
+            .obank()
+            .get(or_op)
+            .expect("RuleAndDistribute: stale orop")
+            .get_in(1)
+            .expect("RuleAndDistribute: orop in1");
+
+        let andop1 = data.new_op(2, op_addr.clone());
+        let out1 = data
+            .new_unique_out(size, andop1)
+            .expect("RuleAndDistribute: out1");
+        set_opcode_typed(data, andop1, OpCode::CPUI_INT_AND);
+        data.op_set_input(andop1, or_in0, 0).expect("RuleAndDistribute: andop1 in0");
+        data.op_set_input(andop1, other_vn, 1).expect("RuleAndDistribute: andop1 in1");
+        data.op_insert_before(andop1, op);
+
+        let andop2 = data.new_op(2, op_addr);
+        let out2 = data
+            .new_unique_out(size, andop2)
+            .expect("RuleAndDistribute: out2");
+        set_opcode_typed(data, andop2, OpCode::CPUI_INT_AND);
+        data.op_set_input(andop2, or_in1, 0).expect("RuleAndDistribute: andop2 in0");
+        data.op_set_input(andop2, other_vn, 1).expect("RuleAndDistribute: andop2 in1");
+        data.op_insert_before(andop2, op);
+
+        data.op_set_input(op, out1, 0).expect("RuleAndDistribute: op in0");
+        data.op_set_input(op, out2, 1).expect("RuleAndDistribute: op in1");
+        set_opcode_typed(data, op, OpCode::CPUI_INT_OR);
+        1
     }
 }
 

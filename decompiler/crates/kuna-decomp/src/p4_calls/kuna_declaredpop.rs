@@ -40,6 +40,10 @@
 //!   says so. One such equation leaves the system without a consistent
 //!   solution, and where the error lands depends on the order of the solve,
 //!   which the form changes.
+//!
+//! A function that keeps the `INT_ADD` still collects a pointer difference
+//! after the call against the stack pointer at the push;
+//! [`crate::p4_calls::kuna_directalias`] takes that for no frame address.
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uintb};

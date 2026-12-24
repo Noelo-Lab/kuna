@@ -63,6 +63,7 @@
 pub mod kuna_itaniumclasses;
 pub mod kuna_itaniumctors;
 pub mod kuna_itaniumrtti;
+pub mod kuna_vftableshape;
 pub mod models;
 pub mod refkind;
 pub mod vftable;
@@ -198,6 +199,17 @@ fn emit_classes(
         let slots = meta_slots.get(&col.addr).map(Vec::as_slice).unwrap_or_default();
         emit_for_col(img, rk, text, col, slots, out);
     }
+}
+
+/// The vftable addresses this pass names in `ctx`'s image.
+pub(crate) fn rtti_vftables(ctx: &AnalysisCtx) -> std::collections::BTreeSet<u64> {
+    RttiPass
+        .run(ctx)
+        .symbols
+        .iter()
+        .filter(|s| s.kind == SymKind::Data && s.name.ends_with("::vftable"))
+        .map(|s| s.addr)
+        .collect()
 }
 
 /// Build the [`RefKind`] for a PE `ctx`: 64-bitness from the file, the image base

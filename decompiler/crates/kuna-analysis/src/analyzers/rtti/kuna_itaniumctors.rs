@@ -65,11 +65,11 @@
 //! function. Both halves run where the Listing is built ([`ItaniumCtorsPass`]);
 //! without it nothing is named.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_decomp::fspec::{effect_type, PrototypePieces, EXTRAPOP_UNKNOWN};
+use kuna_decomp::fspec::{effect_type, ProtoModel, PrototypePieces, EXTRAPOP_UNKNOWN};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
@@ -335,6 +335,13 @@ fn dedup(out: &mut Vec<SymFact>) {
     out.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
 }
 
+impl Walk {
+    /// Every `(vptr, offset)` the walk saw stored through `this`.
+    pub(super) fn this_stores(&self) -> impl Iterator<Item = (u64, i64)> + '_ {
+        self.stores.iter().map(|s| (s.vptr, s.off))
+    }
+}
+
 /// The functions that may materialize a vptr: those with an instruction whose
 /// decoded operand names a vptr value or its 4 KiB page (the first half of an
 /// `adrp`/`add` pair). The Listing keeps control-flow edges only, and its
@@ -363,7 +370,7 @@ fn candidate_functions(listing: &Listing, vptrs: impl Iterator<Item = u64>) -> V
 /// prologue pattern can file a start just past an entry the code falls through
 /// from (`endbr64` before `push rbp`), and `function_containing` answers the
 /// nearer one.
-fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
+pub(super) fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
     let mut best = entry;
     let mut at = entry;
     for _ in 0..4 {
@@ -382,7 +389,7 @@ fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
 }
 
 /// Every `0x…` literal in a disassembly operand string.
-fn hex_literals(text: &str) -> impl Iterator<Item = u64> + '_ {
+pub(super) fn hex_literals(text: &str) -> impl Iterator<Item = u64> + '_ {
     text.match_indices("0x").filter_map(move |(i, _)| {
         let digits = &text[i + 2..];
         let end = digits
@@ -452,6 +459,35 @@ pub(super) struct Walk {
     pub(super) accesses: Vec<(i64, u32, bool)>,
     /// The constant size of each `operator delete(this, size)` call.
     pub(super) deletes: Vec<u64>,
+    /// Every load through `this`: offset, width, and whether the value moves
+    /// through a floating-point register or feeds a floating-point operation.
+    pub(super) reads: Vec<(i64, u32, bool)>,
+    /// Every store through `this`: offset, width, whether the value moves
+    /// through a floating-point register, and what was stored.
+    pub(super) writes: Vec<(i64, u32, bool, Stored)>,
+    /// Whether the walk returned `this`, as a function returning by value
+    /// returns the result slot it was passed.
+    pub(super) returns_this: bool,
+    /// Whether the walk loaded or stored through the second parameter.
+    pub(super) via_second: bool,
+    /// Whether any operation of the walk read the second parameter.
+    pub(super) uses_second: bool,
+    /// Where the jump that ended the walk went, when `this` (plus any offset)
+    /// was still in its register: the method an adjustor or incremental-link
+    /// thunk forwards to.
+    pub(super) tail: Option<u64>,
+}
+
+/// What a store through `this` wrote, as far as the walk can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stored {
+    /// A constant, or a value loaded from a constant address (a `.refptr`
+    /// slot holding a vftable's address) plus any constant: that address.
+    Addr(u64),
+    /// An address inside the object itself.
+    Inside,
+    /// Anything else.
+    Other,
 }
 
 /// One vptr constant stored at `this + off`.
@@ -518,6 +554,12 @@ pub(super) struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     fn new(ctx: &'a AnalysisCtx<'a>) -> Option<Self> {
+        Self::with_model(ctx, ctx.arch.default_fp()?)
+    }
+
+    /// A walker whose `this` and second parameter arrive where `model` puts
+    /// them (MSVC's x86 methods use `__thiscall`, not the default model).
+    pub(super) fn with_model(ctx: &'a AnalysisCtx<'a>, model: &Rc<ProtoModel>) -> Option<Self> {
         let stack = ctx.arch.manage().get_stack_space()?;
         let base = stack.get_spacebase(0).ok()?;
         let sp = (
@@ -525,7 +567,6 @@ impl<'a> Walker<'a> {
             base.offset,
             base.size,
         );
-        let model = ctx.arch.default_fp()?;
         let types = ctx.arch.types();
         let (_, word_size) = ctx.arch.data_org();
         let void = types.get_type_void().ok()?;
@@ -605,6 +646,9 @@ impl<'a> Walker<'a> {
         }
         let mut walk = Walk::default();
         let (mut called, mut branched, mut built) = (false, false, false);
+        // Registers holding a value loaded from a constant address (plus a
+        // constant), by that address; only [`Walk::writes`] reads it.
+        let mut loaded: BTreeMap<Key, u64> = BTreeMap::new();
         let mut at = entry;
         for _ in 0..limit {
             let Some((ops, len)) = self.lift(at) else {
@@ -614,6 +658,7 @@ impl<'a> Walker<'a> {
             let mut leaves = false;
             let mut raised = None;
             for (i, (opc, out, ins)) in ops.iter().enumerate() {
+                walk.uses_second |= ins.iter().any(|v| matches!(self.value(&st, v), Some(Val::Second(_))));
                 match opc {
                     OpCode::CPUI_CBRANCH => {
                         conditional = true;
@@ -623,8 +668,10 @@ impl<'a> Walker<'a> {
                         walk.trap |= *opc == OpCode::CPUI_BRANCHIND
                             && raised.is_some()
                             && ins.first().and_then(key_of) == raised;
-                        walk.second |= *opc == OpCode::CPUI_RETURN
+                        let returns_this = *opc == OpCode::CPUI_RETURN
                             && self.ret_reg.and_then(|k| st.regs.get(&k)) == Some(&Val::This(0));
+                        walk.second |= returns_this;
+                        walk.returns_this |= returns_this;
                         if *opc == OpCode::CPUI_BRANCH && !conditional {
                             if let Some(n) = ins
                                 .first()
@@ -632,6 +679,9 @@ impl<'a> Walker<'a> {
                                 .and_then(|t| self.deleted_size(&st, t.offset))
                             {
                                 walk.deletes.push(n);
+                            }
+                            if matches!(self.this_reg.and_then(|k| st.regs.get(&k)), Some(Val::This(_))) {
+                                walk.tail = ins.first().filter(|t| !is_constant(t)).map(|t| t.offset);
                             }
                         }
                         leaves = !conditional;
@@ -646,6 +696,7 @@ impl<'a> Walker<'a> {
                         }
                         built |= self.passes_this(&st);
                         self.after_call(&mut st);
+                        loaded.clear();
                         called = true;
                     }
                     OpCode::CPUI_CALLIND => {
@@ -654,26 +705,47 @@ impl<'a> Walker<'a> {
                         }
                         built |= self.passes_this(&st);
                         self.after_call(&mut st);
+                        loaded.clear();
                         called = true;
                     }
                     OpCode::CPUI_STORE => {
-                        walk.second |= self.through_second(&st, ins);
+                        let second = self.through_second(&st, ins);
+                        walk.second |= second;
+                        walk.via_second |= second;
                         if let (Some(o), Some(v)) = (self.through_this(&st, ins), ins.get(2)) {
-                            walk.accesses.push((o, v.size, self.moves_float(&ops, i, v, false)));
+                            let float = self.moves_float(&ops, i, v, false);
+                            walk.accesses.push((o, v.size, float));
+                            let stored = match self.value(&st, v) {
+                                Some(Val::Const(c)) => Stored::Addr(c),
+                                Some(Val::This(_) | Val::Spilled(_)) => Stored::Inside,
+                                _ => key_of(v)
+                                    .and_then(|k| loaded.get(&k).copied())
+                                    .map_or(Stored::Other, Stored::Addr),
+                            };
+                            walk.writes.push((o, v.size, float, stored));
                         }
                         let order = (called, called || branched, built);
                         self.store(&mut st, ins, owner_of, &mut walk.stores, order)
                     }
                     _ => {
                         if *opc == OpCode::CPUI_LOAD {
-                            walk.second |= self.through_second(&st, ins);
+                            let second = self.through_second(&st, ins);
+                            walk.second |= second;
+                            walk.via_second |= second;
                             if let (Some(o), Some(v)) = (self.through_this(&st, ins), out.as_ref()) {
-                                walk.accesses.push((o, v.size, self.moves_float(&ops, i, v, true)));
+                                let float = self.moves_float(&ops, i, v, true);
+                                walk.accesses.push((o, v.size, float));
+                                // Also a value an x87 or SSE operation consumes
+                                // straight from memory (`ucomisd xmm0,[rcx]`).
+                                let used = float || feeds_float(&ops, i, v);
+                                walk.reads.push((o, v.size, used));
                             }
                         }
                         if *opc == OpCode::CPUI_CALLOTHER {
                             raised = out.as_ref().and_then(key_of);
+                            loaded.clear();
                         }
+                        self.track_loaded(&st, &mut loaded, *opc, out.as_ref(), ins, conditional);
                         self.step(&mut st, *opc, out.as_ref(), ins, conditional)
                     }
                 }
@@ -684,6 +756,52 @@ impl<'a> Walker<'a> {
             at += len;
         }
         walk
+    }
+
+    /// Keep [`Walker::walk`]'s map of registers loaded from a constant
+    /// address: a LOAD from one, or a COPY of a memory varnode (how SLEIGH
+    /// lifts a RIP-relative or absolute load), starts an entry, a COPY or the
+    /// addition of a constant carries it, and any other write to the register
+    /// ends it.
+    fn track_loaded(
+        &self,
+        st: &State,
+        loaded: &mut BTreeMap<Key, u64>,
+        opc: OpCode,
+        out: Option<&VarnodeData>,
+        ins: &[VarnodeData],
+        conditional: bool,
+    ) {
+        let Some(k) = out.and_then(key_of) else { return };
+        let ram = self.ctx.arch.manage().get_default_code_space().map(|s| s.get_index());
+        let carried = |v: Option<&VarnodeData>| {
+            let v = v?;
+            if ram.is_some() && v.space.as_ref().map(|s| s.get_index()) == ram {
+                return Some(v.offset);
+            }
+            key_of(v).and_then(|s| loaded.get(&s).copied())
+        };
+        let from = match opc {
+            OpCode::CPUI_LOAD => match ins.get(1).and_then(|a| self.value(st, a)) {
+                Some(Val::Const(a)) => Some(a),
+                _ => None,
+            },
+            OpCode::CPUI_COPY => carried(ins.first()),
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_PTRADD => {
+                match (ins.first(), ins.get(1)) {
+                    (a, Some(b)) if is_constant(b) => carried(a),
+                    (Some(a), b) if is_constant(a) && opc != OpCode::CPUI_INT_SUB => carried(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let (space, off, size) = k;
+        let hi = off.wrapping_add(u64::from(size));
+        loaded.retain(|&(s, o, sz), _| s != space || o.wrapping_add(u64::from(sz)) <= off || o >= hi);
+        if let Some(a) = from.filter(|_| !conditional) {
+            loaded.insert(k, a);
+        }
     }
 
     /// Does this LOAD or STORE go through the second parameter?
@@ -997,6 +1115,51 @@ fn is_constant(vn: &VarnodeData) -> bool {
         .is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
 }
 
+/// Does the instruction use the value op `i` writes to `vn`, directly or
+/// through copies, as a floating-point operand (`ucomisd xmm0,[rcx]`, `addsd`,
+/// an x87 `fld`)?
+fn feeds_float(ops: &Ops, i: usize, vn: &VarnodeData) -> bool {
+    let Some(k) = key_of(vn) else { return false };
+    let mut keys = vec![k];
+    for (op, out, ins) in &ops[i + 1..] {
+        if !ins.iter().any(|x| key_of(x).is_some_and(|x| keys.contains(&x))) {
+            continue;
+        }
+        if is_float_op(*op) {
+            return true;
+        }
+        if *op == OpCode::CPUI_COPY {
+            keys.extend(out.as_ref().and_then(key_of));
+        }
+    }
+    false
+}
+
+fn is_float_op(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        CPUI_FLOAT_EQUAL
+            | CPUI_FLOAT_NOTEQUAL
+            | CPUI_FLOAT_LESS
+            | CPUI_FLOAT_LESSEQUAL
+            | CPUI_FLOAT_NAN
+            | CPUI_FLOAT_ADD
+            | CPUI_FLOAT_DIV
+            | CPUI_FLOAT_MULT
+            | CPUI_FLOAT_SUB
+            | CPUI_FLOAT_NEG
+            | CPUI_FLOAT_ABS
+            | CPUI_FLOAT_SQRT
+            | CPUI_FLOAT_INT2FLOAT
+            | CPUI_FLOAT_FLOAT2FLOAT
+            | CPUI_FLOAT_TRUNC
+            | CPUI_FLOAT_CEIL
+            | CPUI_FLOAT_FLOOR
+            | CPUI_FLOAT_ROUND
+    )
+}
+
 fn key_of(vn: &VarnodeData) -> Option<Key> {
     let space = vn.space.as_ref()?;
     Some((space.get_index() as usize, vn.offset, vn.size))
@@ -1027,6 +1190,40 @@ fn sign_extend(v: u64, bits: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_feeding_a_float_operation_is_a_float_read() {
+        use kuna_base::space::{spacetype, AddrSpace};
+        let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
+        let uniq = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_INTERNAL));
+        let vn = |s: &Rc<AddrSpace>, offset: u64, size: u32| VarnodeData {
+            space: Some(Rc::clone(s)),
+            offset,
+            size,
+        };
+        let (rcx, xmm0, flag) = (vn(&reg, 0x8, 8), vn(&reg, 0x1200, 8), vn(&reg, 0x200, 1));
+        // ucomisd xmm0, qword ptr [rcx]: loaded, copied, then compared.
+        let ucomisd: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx.clone()]),
+            (OpCode::CPUI_COPY, Some(vn(&uniq, 0x180, 8)), vec![vn(&uniq, 0x100, 8)]),
+            (OpCode::CPUI_FLOAT_NAN, Some(flag.clone()), vec![vn(&uniq, 0x180, 8)]),
+        ];
+        assert!(feeds_float(&ucomisd, 0, &vn(&uniq, 0x100, 8)));
+        // fld qword ptr [rcx]: widened to the x87 format.
+        let fld: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx.clone()]),
+            (OpCode::CPUI_FLOAT_FLOAT2FLOAT, Some(vn(&reg, 0x1100, 10)), vec![vn(&uniq, 0x100, 8)]),
+        ];
+        assert!(feeds_float(&fld, 0, &vn(&uniq, 0x100, 8)));
+        // cmp qword ptr [rcx], rax: an integer comparison, and a float
+        // operation on some other value.
+        let cmp: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx]),
+            (OpCode::CPUI_INT_EQUAL, Some(flag.clone()), vec![vn(&uniq, 0x100, 8), vn(&reg, 0, 8)]),
+            (OpCode::CPUI_FLOAT_NAN, Some(flag), vec![xmm0]),
+        ];
+        assert!(!feeds_float(&cmp, 0, &vn(&uniq, 0x100, 8)));
+    }
 
     fn class(name: &str, ancestors: &[usize], vptrs: &[u64]) -> ClassVtables {
         ClassVtables {
