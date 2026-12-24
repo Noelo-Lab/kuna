@@ -2043,6 +2043,10 @@ after its loop.
 truncations of one register (gcc -O1 PowerPC64 LE), not only the pairs its first
 scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xffffffff`.
 
+`kuna-rulecache.xml` decompiles a small flattened loop (gcc -O2 PowerPC) with
+option `rulecache` `off` and `far`: the C, the live IR and the number of ops
+created are the same.
+
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
 

@@ -187,6 +187,9 @@ pub struct Funcdata {
     /// (kuna `flagwidth`) The zero tests each instruction performs, read from
     /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
     pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
+    /// (kuna `rulecache`) The subvariable traces that declined in this rule-pool
+    /// run (`p3_dataflow/kuna_rulecache.rs`).
+    pub(crate) rule_cache: crate::p3_dataflow::kuna_rulecache::RuleCache,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
@@ -217,6 +220,9 @@ pub struct Funcdata {
     /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
     /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
     pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
+    /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
+    /// loaded the canary through.
+    pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -1007,6 +1013,7 @@ impl Funcdata {
             kuna_stack_alloc_settled: false,
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
+            rule_cache: Default::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
@@ -1017,6 +1024,7 @@ impl Funcdata {
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
+            kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_test_joins: 0,
@@ -5310,6 +5318,7 @@ impl Funcdata {
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;

@@ -433,9 +433,11 @@ Three tiers:
 | state-machine function with a giant jump table decompiles to a stub | [`jumptablemax`](#jumptablemax----1024---default-1024) |
 | functions --summary lists a switch over jumptablemax | [`jumptablemax`](#jumptablemax----1024---default-1024) |
 | xrefs miss references made from switch cases past the first 1024 | [`jumptablemax`](#jumptablemax----1024---default-1024) |
-| stack-protector canary compare against fs:0x28 and a __stack_chk_fail branch cluttering the epilogue | [`stackguard`](#stackguard----on--off-default-on-destructive-opt-in) |
-| shared-return goto forced by the canary check block | [`stackguard`](#stackguard----on--off-default-on-destructive-opt-in) |
-| flip off to keep the real canary instructions for auditing the protector | [`stackguard`](#stackguard----on--off-default-on-destructive-opt-in) |
+| stack-protector canary compare against fs:0x28 and a __stack_chk_fail branch cluttering the epilogue | [`stackguard`](#stackguard----on--off--fold-default-on-destructive-opt-in) |
+| shared-return goto forced by the canary check block | [`stackguard`](#stackguard----on--off--fold-default-on-destructive-opt-in) |
+| want the IDA-style listing that keeps the cookie read but elides the epilogue guard | [`stackguard`](#stackguard----on--off--fold-default-on-destructive-opt-in) |
+| the TLS base printed as a named local (`v = tpidr_el0` on AArch64, `v // fs_offset` on x86-64) split from its `+0x28` slot loads where fold inlines the register | [`stackguard`](#stackguard----on--off--fold-default-on-destructive-opt-in) |
+| flip off/fold to keep or lightly fold the real canary instructions | [`stackguard`](#stackguard----on--off--fold-default-on-destructive-opt-in) |
 | a Windows PE function opens with `v8 = dat_140074040 ^ (unsigned long long)v1;` and ends with a one-argument call taking `v8 ^ (unsigned long long)v1` | [`msvcstackguard`](#msvcstackguard----on--off-default-on-destructive-opt-in) |
 | an unnamed one-argument callee (`__security_check_cookie`) called just before every return | [`msvcstackguard`](#msvcstackguard----on--off-default-on-destructive-opt-in) |
 | `--option stackguard on` and `off` give byte-identical output on a Windows binary | [`msvcstackguard`](#msvcstackguard----on--off-default-on-destructive-opt-in) |
@@ -696,6 +698,9 @@ Three tiers:
 | post-loop test printed inside the loop's guard | [`threadguard`](#threadguard----off--on-default-on) |
 | accumulator initialized inside the guard before a do-while | [`threadguard`](#threadguard----off--on-default-on) |
 | for loop printed as if + do-while with the following if nested inside | [`threadguard`](#threadguard----off--on-default-on) |
+| one flattened or dispatch function takes over a minute in P3 | [`rulecache`](#rulecache----off--far-default-far) |
+| a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies | [`rulecache`](#rulecache----off--far-default-far) |
+| oppool1 runs hundreds of passes that test the same extensions again | [`rulecache`](#rulecache----off--far-default-far) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2046,11 +2051,11 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P2/switch-model · ghidra-upstream · opt-in-tool · kuna-hugefn
 - **Example:** `option jumptablemax 100000`
 
-### `stackguard` -- on | off, default `on` (destructive opt-in)
+### `stackguard` -- on | off | fold, default `on` (destructive opt-in)
 
-- **Symptoms:** stack-protector canary compare against fs:0x28 and a __stack_chk_fail branch cluttering the epilogue; shared-return goto forced by the canary check block; flip off to keep the real canary instructions for auditing the protector.
-- **What it does:** REMOVES CODE: strips the -fstack-protector canary epilogue (the `if (canary != *(fs:0x28)) __stack_chk_fail()` check) from the output. Strips the glibc -fstack-protector canary epilogue (the check + its no-return call block) AND the entry-side canary init (`slot = *(fs:0x28)` and its TLS-base residue, released to dead-code once the last check is stripped), collapsing the shared single-return point so each path returns directly (no goto/label, no dead canary store).
-- **When to flip:** On by default (DIV-14): removes compiler-inserted stack-protector boilerplate and the shared-return goto it forces. Flip OFF to keep the real canary-check instructions in the output (e.g. to audit the protector itself, or if an unusual non-glibc `ptr+0x28` compare guarding a call is being matched). It is marked destructive because it deletes those real instructions, but it is byte-identical over the 675 datatests (the `Partial splitting` cases opt out via `option stackguard off`). The Ghidra extension holds it off, because the Listing beside the Decompiler window shows the check's `__stack_chk_fail` call.
+- **Symptoms:** stack-protector canary compare against fs:0x28 and a __stack_chk_fail branch cluttering the epilogue; shared-return goto forced by the canary check block; want the IDA-style listing that keeps the cookie read but elides the epilogue guard; the TLS base printed as a named local (`v = tpidr_el0` on AArch64, `v // fs_offset` on x86-64) split from its `+0x28` slot loads where fold inlines the register; flip off/fold to keep or lightly fold the real canary instructions.
+- **What it does:** REMOVES CODE (on, default): strips the -fstack-protector canary epilogue (the `if (canary != *(fs:0x28)) __stack_chk_fail()` check) from the output. Strips the glibc -fstack-protector canary epilogue (the check + its no-return call block) AND the entry-side canary init (`slot = *(fs:0x28)` and its TLS-base residue, released to dead-code once the last check is stripped), collapsing the shared single-return point so each path returns directly (no goto/label, no dead canary store). `off` keeps the raw instructions. `fold` gives the IDA/Hex-Rays view: it removes only the epilogue comparison and `__stack_chk_fail` block (the same structural cut as `on`) while keeping the prologue cookie init as a write-only line and folding the TLS base into it in kuna's own register spelling — AArch64 `v = *(unsigned long *)(tpidr_el0 + 0x28)`, x86-64 `v = *(... *)(FS_OFFSET + 0x28)`. A fully copy-propagated toy frame may collapse the dead init too; realistic anchored frames keep it. Fold changes IR (the epilogue cut) but never releases the cookie slot, and does not adopt IDA's `_ReadStatusReg`/`_QWORD` spelling.
+- **When to flip:** On by default (DIV-14): removes compiler-inserted stack-protector boilerplate and the shared-return goto it forces. Flip OFF to keep the real canary-check instructions in the output (e.g. to audit the protector itself, or if an unusual non-glibc `ptr+0x28` compare guarding a call is being matched). Set `fold` for the readable IDA-style listing: the epilogue compare/fail is elided but the prologue cookie read remains, with the TLS base folded to its native register (`tpidr_el0`/`FS_OFFSET`). It is marked destructive because `on` deletes those real instructions, but it is byte-identical over the 675 datatests (the `Partial splitting` cases opt out via `option stackguard off`). The Ghidra extension holds it off, because the Listing beside the Decompiler window shows the check's `__stack_chk_fail` call.
 - **Where / provenance:** P7/edge-virtualization · angr · opt-in-tool · angr-StackCanarySimplifier
 - **Example:** `option stackguard on`
 
@@ -2557,6 +2562,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to keep the compiler's threaded skip edge: the post-loop test prints inside the guard and the guard stays.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-threadguard
 - **Example:** `option threadguard off`
+
+### `rulecache` -- off | far, default `far`
+
+- **Symptoms:** one flattened or dispatch function takes over a minute in P3; a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies; oppool1 runs hundreds of passes that test the same extensions again.
+- **What it does:** From the 8th pass of one rule-pool run on, do not repeat a subvariable trace (`RuleSubvarAnd`, `RuleSubvarSubpiece`, `RuleSubvarCompZero`, `RuleSubvarShift`, `RuleSubvarZext`, `RuleSubvarSext`) that declined an op until something it read changes. Such a trace follows a value across the function before it declines, and every pass offers it every op of its opcodes, so a flattened function, whose pool runs tens or hundreds of passes, spends much of its time repeating traces whose answer cannot have changed. The trace notes each Varnode and op it reads, and the decline is kept with their change counters. The order in which rules are offered ops does not change, and a trace that rewrites always runs. The entries are dropped when the pool run ends, and a run shorter than 8 passes, which is nearly every run, keeps none. `far` (default) does this, `off` repeats every trace in every pass. Noting what a trace reads costs time: an interpreter that dispatches through a large switch ran about 20% fewer instructions, but some flattened functions run up to about 3% more.
+- **When to flip:** Leave at the default. The printed C is the same with `off`, which is worth trying on a flattened function that decompiles slowly, and rules the cache out when a subvariable rewrite looks missing.
+- **Where / provenance:** P3/simplification-quiescence · kuna · speed · kuna-rulecache
+- **Example:** `option rulecache off`
 
 ## Analysis & loader passes
 
