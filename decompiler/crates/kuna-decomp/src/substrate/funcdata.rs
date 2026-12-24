@@ -2443,6 +2443,13 @@ impl Funcdata {
         self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
+    /// (kuna `passthrough`) [`Self::kuna_protoorder_types`] for the rules that
+    /// bind a call's arguments by the callee's list: `None` where the callee's
+    /// body was cut short, which proves nothing about them.
+    pub fn kuna_binding_statement(&self, entry: &Address) -> Option<&crate::kuna_protoorder::RecoveredTypes> {
+        self.kuna_protoorder_types(entry).filter(|s| !s.cut_short)
+    }
+
     /// (kuna `passthrough`) Record the return value the returned callee `key`
     /// states.
     pub fn kuna_set_returned_output(

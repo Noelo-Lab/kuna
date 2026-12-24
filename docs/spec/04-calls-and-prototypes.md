@@ -9113,22 +9113,24 @@ some other one through it (`stated_argument_type`, fixture
 A register the finished callee no longer uses is not read, whatever its first
 instructions did with it (`kuna_entryreads.rs (live_inputs)`). A body cut short
 at bytes that are no instruction, or at the instruction limit, shows no such
-thing, and its list is no arity claim (`kuna_entryreads.rs (cut_short)`):
-libnghttp2 armhf's `nghttp2_pack_settings_payload2` uses its `r0` only for a last
-call into code kuna decodes in the wrong instruction set, and every call of it
-keeps the `r0` (fixture `callargs_badtail_armhf`). Nor is a store into the
-function's own frame a use, also where the offset was moved through a register,
-as gcc's Thumb stack probe does (`in_own_frame`). A general one an
-arity claim names and the finished callee computes with (`used_inputs`) is taken
-even where the entry walk proved nothing, and a wrapper hands it on
-(`stated_width`): sqlite's `fts5ExprSynonymList` saves its last two parameters in
-its frame and reads them back behind a loop. What only a join reads is no such
-use: the value may belong to a path that never runs, as in betaflight's
-`microsISR()`. A general register
+thing (`kuna_entryreads.rs (cut_short)`). Its list still says which registers a
+wrapper hands on, but binds, reorders and removes no argument (`funcdata.rs
+(kuna_binding_statement)`): libcares ppc64el's `ares_streq` keeps
+`ares_strcmp(a0,a1)` (fixture `callargs_cutforward`), and libnghttp2 armhf's
+`nghttp2_pack_settings_payload2` uses its `r0` only for a last call into code
+kuna decodes in the wrong instruction set, and every call of it keeps the `r0`
+(fixture `callargs_badtail_armhf`). Nor is a store into the function's own
+frame a use, also where the offset was moved through a register, as gcc's Thumb
+stack probe does (`in_own_frame`). A general one an arity claim names and the
+finished callee computes with (`used_inputs`) is taken even where the entry
+walk proved nothing, and a wrapper hands it on (`stated_width`): sqlite's
+`fts5ExprSynonymList` saves its last two parameters in its frame and reads them
+back behind a loop. What only a join reads is no such use: the value may belong
+to a path that never runs, as in betaflight's `microsISR()`. A general register
 an arity claim names in front of an argument the call passes is forwarded even
 where nothing shows yet that the callee uses it (`hole_width`): mujs's
-`jsV_tonumber` is in a call cycle, and lua's `luaK_dischargevars` on PowerPC only
-hands `fs` to the targets of its jump table.
+`jsV_tonumber` is in a call cycle, and lua's `luaK_dischargevars` on PowerPC
+only hands `fs` to the targets of its jump table.
 
 Each
 refused argument is also recorded with its CALL

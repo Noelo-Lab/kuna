@@ -151,7 +151,7 @@ fn stated_slot_width(data: &Funcdata, call: &FuncCallSpecs, at: &Address, size: 
     if call.is_input_locked() || call.is_dotdotdot() || !statement_passes_floats(data) {
         return None;
     }
-    let stated = data.kuna_protoorder_types(call.get_entry_address())?;
+    let stated = data.kuna_binding_statement(call.get_entry_address())?;
     stated.inputs.iter().find(|(a, _, _)| a == at).map(|(_, s, _)| (*s).min(size))
 }
 

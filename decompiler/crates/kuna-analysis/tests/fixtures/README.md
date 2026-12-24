@@ -3622,6 +3622,20 @@ the recipe is its first comment. `pack` copies `r0` only for its last call, past
 the recipe is its first comment. `get_field(t, tag, ...)` hands its `va_list` to a callee, so its save area stays and it states two parameters. Used by
 `tests/cli/passthrough-hands-every-register-through-a-variadic-stub-aarch64.json`.
 
+### `callargs_cutforward_x86_64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5104 bytes, SHA-256
+`9151214e50cb43ca5f268edeb7dac83026d6a36a1a70d86af5de3ce48abc96f7`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-x86-64.json`.
+
+### `callargs_cutforward_riscv64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5192 bytes, SHA-256
+`f3be29a11b6b08799b3320a30464e366db0699a641b4dcc070f9b759ede3eb41`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-riscv64.json`.
+
 ### `callargs_xr_aarch64.so` — the indirect result register `x8`
 
 `callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256

@@ -200,7 +200,7 @@ fn a_target_takes_only_what_it_stated() {
         result: None,
         vararg_tail: vec![rsi],
         reads: Vec::new(),
-        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(),
+        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(), cut_short: false,
         priors: Vec::new(),
         made: Vec::new(),
     };

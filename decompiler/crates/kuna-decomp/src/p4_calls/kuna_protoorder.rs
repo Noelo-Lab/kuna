@@ -205,6 +205,12 @@ pub struct RecoveredTypes {
     /// The part of [`Self::live`] the finished function itself computes with
     /// ([`crate::kuna_entryreads::used_inputs`]).
     pub used: Vec<(Address, int4)>,
+    /// Flow stopped inside the callee's body
+    /// ([`crate::kuna_entryreads::cut_short`]), so what the body does not show
+    /// proves nothing. `passthrough` then only forwards registers to it, and
+    /// binds no argument by this list
+    /// ([`crate::substrate::funcdata::Funcdata::kuna_binding_statement`]).
+    pub cut_short: bool,
     /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
     /// that is a headless record had before the record: what the callee states
     /// to a caller that refuses the record.
@@ -1973,18 +1979,18 @@ pub fn park_recovered(
         }
     };
     if mode.states_types_only() {
-        let spilled = if arch.pass_through {
+        // A body cut short proves nothing by what it does not show: the callee
+        // states its list, and no call is bound by it.
+        let cut_short = crate::kuna_entryreads::cut_short(data);
+        let binds = arch.pass_through && !cut_short;
+        let spilled = if binds {
             crate::p4_calls::kuna_passthrough::spilled_inputs(data, &storage)
         } else {
             Vec::new()
         };
-        // A body with bad instructions was read wrong or in part: what it does
-        // not use proves nothing, and its list is no arity claim.
-        let sound = !crate::kuna_entryreads::cut_short(data);
-        let live = (arch.pass_through && sound).then(|| crate::kuna_entryreads::live_inputs(data));
-        let used = if arch.pass_through { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
+        let live = binds.then(|| crate::kuna_entryreads::live_inputs(data));
+        let used = if binds { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
         let arity_sound = arch.pass_through
-            && sound
             && !crate::p4_calls::kuna_passthrough::states_save_area(proto, storage.iter().map(|(a, n)| (a, *n)), &spilled)
             && arity_claim_sound(arch, entry, &pieces, &storage);
         // Only a PLT stub bound to this definition reads the two proofs, which walk
@@ -2040,6 +2046,7 @@ pub fn park_recovered(
             spilled,
             live,
             used,
+            cut_short,
         };
         return state_recovered_types(arch, entry, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
     }
@@ -2170,6 +2177,7 @@ struct Stated {
     spilled: Vec<Address>,
     live: Option<Vec<(Address, int4)>>,
     used: Vec<(Address, int4)>,
+    cut_short: bool,
 }
 
 /// The storage of `proto`'s recovered return value, or `None` for `void`.
@@ -2253,6 +2261,7 @@ fn state_recovered_types(
         spilled,
         live,
         used,
+        cut_short,
     } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
@@ -2283,6 +2292,7 @@ fn state_recovered_types(
                 spilled,
                 live,
                 used,
+                cut_short,
                 priors,
                 made,
             }),
@@ -2327,6 +2337,9 @@ fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcda
     // What an earlier decompile filed describes a body the run no longer
     // prints, whether or not this list can be filed.
     arch.kuna_protoorder_variadic.remove(&key);
+    if crate::kuna_entryreads::cut_short(data) {
+        return;
+    }
     let mut named = Vec::new();
     for i in 0..proto.num_params() {
         let Some(param) = proto.get_param(i) else { return };

@@ -1701,7 +1701,7 @@ fn float_read(data: &Funcdata, spec: &FuncCallSpecs, addr: &Address, size: int4)
     let entry = spec.get_entry_address();
     vector_file(spec.proto(), addr, size) == Some(true)
         && !grouped(spec.proto(), addr)
-        && data.kuna_protoorder_types(entry).is_some_and(|t| t.arity_sound)
+        && data.kuna_binding_statement(entry).is_some_and(|t| t.arity_sound)
         && crate::kuna_entryreads::body_reads(data, entry, addr, size, true)
 }
 
@@ -1746,7 +1746,8 @@ fn returned_member(data: &Funcdata, op: OpId, run: &[(Address, int4)]) -> bool {
         let end = addr.get_offset() + *size as u64;
         writes.written_ranges().iter().any(|&(space, off, n)| {
             Some(space) == index && off <= addr.get_offset() && end <= off + n.max(0) as u64
-        }) && crate::kuna_entryreads::body_reads(data, spec.get_entry_address(), addr, *size, true)
+        }) && data.kuna_binding_statement(spec.get_entry_address()).is_some()
+            && crate::kuna_entryreads::body_reads(data, spec.get_entry_address(), addr, *size, true)
     })
 }
 
@@ -2728,7 +2729,7 @@ fn hole_width(
     if entry == data.get_address() || fc.is_input_locked() || fc.is_dotdotdot() || !general_purpose(fc.proto(), addr, size) {
         return None;
     }
-    let types = data.kuna_protoorder_types(entry).filter(|t| t.arity_sound && !t.vararg_tail.contains(addr))?;
+    let types = data.kuna_binding_statement(entry).filter(|t| t.arity_sound && !t.vararg_tail.contains(addr))?;
     let at = types.inputs.iter().position(|(a, n, _)| a == addr && *n <= size)?;
     let width = types.inputs[at].1;
     (types.inputs[at + 1..].iter().any(|(a, n, _)| passed(a, *n)) && !callee_never_reads(data, fc, addr, width))
@@ -2876,7 +2877,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
     let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
     let offered: Vec<Address> = p.candidates.iter().map(|(a, _, _)| a.clone()).collect();
     let positional = !from_body && entry != *data.get_address();
-    let types = positional.then(|| data.kuna_protoorder_types(&entry).filter(|t| binds_by_storage(&t.inputs))).flatten();
+    let types = positional.then(|| data.kuna_binding_statement(&entry).filter(|t| binds_by_storage(&t.inputs))).flatten();
     // A list extended along the callee's body reads names registers only, and
     // is extended past the call's own registers: a stack argument there would
     // end up in front of them.
@@ -2907,7 +2908,18 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         }
         None => {
             let mut picks: Vec<Pick> = (0..have.len()).map(Pick::Have).collect();
-            picks.extend(extension(&have, &stated, &offered).into_iter().map(Pick::Offered));
+            let mut added = extension(&have, &stated, &offered);
+            let cut = data.kuna_protoorder_types(&entry).filter(|t| positional && t.cut_short);
+            if let Some(types) = cut.filter(|_| have.len() + added.len() < stated.len()) {
+                let files: Vec<_> = types.inputs.iter().map(|(a, s, _)| register_file(proto, a, *s)).collect();
+                let wider = extension_past_gaps(&have, &stated, &offered, |k| files.get(k).copied().flatten(), |kept| {
+                    placed_as_stated(data, proto, &types.inputs, kept)
+                });
+                if wider.len() > added.len() {
+                    added = wider;
+                }
+            }
+            picks.extend(added.into_iter().map(Pick::Offered));
             Plan { bound: picks.len(), picks, refused: Vec::new(), dropped: Vec::new(), complete: true }
         }
     };
@@ -3025,7 +3037,7 @@ pub fn bind_to_statement(data: &mut Funcdata) {
             continue;
         }
         let proto = fc.proto();
-        let (stated, plan, closed) = if let Some(types) = data.kuna_protoorder_types(&entry) {
+        let (stated, plan, closed) = if let Some(types) = data.kuna_binding_statement(&entry) {
             if !binds_by_storage(&types.inputs) {
                 continue;
             }
@@ -3885,7 +3897,7 @@ fn read_general(
     {
         return None;
     }
-    let types = data.kuna_protoorder_types(entry).filter(|t| t.arity_sound)?;
+    let types = data.kuna_binding_statement(entry).filter(|t| t.arity_sound)?;
     let (at, width) = types.inputs.iter().map(|(a, n, _)| (a, *n)).find(|(a, n)| in_low_bytes(a, *n, addr, size))?;
     let named = !types.vararg_tail.contains(at) && !types.spilled.contains(at);
     let set = |v: VarnodeId| data.vbank().get(v).is_some_and(|n| n.is_constant());
@@ -3938,7 +3950,7 @@ fn read_by_statement(data: &Funcdata, idx: int4, i: int4, realistic: bool) -> bo
             a == addr && size <= *n && !crate::kuna_armfloatargs::partial_float(data, *n, ty, size)
         })
     };
-    let Some(types) = data.kuna_protoorder_types(entry) else {
+    let Some(types) = data.kuna_binding_statement(entry) else {
         // A variadic callee's named float.
         return vector_file(fc.proto(), addr, size) == Some(true)
             && !left_by_call(data, fc.get_op(), t.get_slot())
@@ -4090,7 +4102,7 @@ pub(crate) fn interposable(data: &Funcdata, call: &FuncCallSpecs) -> bool {
 /// definition runs it ([`interposable`]).
 pub(crate) fn callee_never_reads(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
     let entry = call.get_entry_address();
-    if interposable(data, call) {
+    if interposable(data, call) || data.kuna_protoorder_types(entry).is_some_and(|s| s.cut_short) {
         return false;
     }
     let Some(dead) = data.kuna_callee_entry_dead(entry).filter(|d| d.answers()) else { return false };
@@ -4220,6 +4232,60 @@ pub fn extension(have: &[Address], stated: &[Address], offered: &[Address]) -> V
         return Vec::new();
     }
     stated[have.len()..].iter().map_while(|s| offered.iter().position(|a| a == s)).collect()
+}
+
+/// [`extension`] past stated registers the function does not forward, as
+/// indices into `offered`: how a callee whose body was cut short is forwarded
+/// to, since [`positional_plan`] needs a body that proves its list.
+///
+/// Parameters are positional within one register file (`file_of`, by index
+/// into `stated`: the type class of the model entries a register overlaps,
+/// grouped entries one file, as upstream's resource sections count them).
+/// AAPCS-VFP, AAPCS64 and SysV x86-64 fill float and core registers apart, so
+/// an unforwarded `d0` in front of `r0` is no reason to drop `r0`. A gap blocks
+/// the rest of its own file; past one, an offered register is taken only while
+/// `placed` says the model puts the list kept so far, `have` included, exactly
+/// in its stated storage ([`placed_as_stated`]), which a float slot that also
+/// consumes a core one (Windows x64, MIPS o32) does not.
+pub fn extension_past_gaps(
+    have: &[Address],
+    stated: &[Address],
+    offered: &[Address],
+    file_of: impl Fn(usize) -> Option<crate::dtype::type_class>,
+    placed: impl Fn(&[usize]) -> bool,
+) -> Vec<usize> {
+    let mut kept: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    let mut blocked: Vec<crate::dtype::type_class> = Vec::new();
+    for (k, addr) in stated.iter().enumerate() {
+        let Some(file) = file_of(k) else { break };
+        if kept.len() < have.len() {
+            if *addr == have[kept.len()] && !blocked.contains(&file) {
+                kept.push(k);
+            } else {
+                blocked.push(file);
+            }
+            continue;
+        }
+        if blocked.contains(&file) {
+            continue;
+        }
+        let Some(pos) = offered.iter().position(|a| a == addr) else {
+            blocked.push(file);
+            continue;
+        };
+        kept.push(k);
+        if !blocked.is_empty() && !placed(&kept) {
+            kept.pop();
+            blocked.push(file);
+            continue;
+        }
+        out.push(pos);
+    }
+    if kept.len() < have.len() {
+        return Vec::new();
+    }
+    out
 }
 
 /// One argument of the list [`positional_plan`] plans for a call: the call's
