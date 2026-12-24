@@ -25,7 +25,16 @@
 //!   (`helper: svc #0; ret`, whose kernel reads the caller's syscall number)
 //!   keeps it, whatever the value.
 //!
-//! Where the body does not settle it, facts about the value do. A value
+//! Where the body does not settle it, a locked prototype can: a callee whose
+//! stated return comes back in registers, or that returns nothing, has no
+//! result buffer, so `x8` carries nothing it takes. That is the variadic import
+//! an AArch64 `-fno-plt` build reaches through its GOT slot: `ldr x8,[x8,#slot];
+//! mov w1,w19; blr x8` leaves `printf`'s own address in `x8`, which the
+//! variadic tail's trials would otherwise print as one more argument,
+//! `printf("exported %d\n",printf,a0)`. A locked return too large for the
+//! output registers keeps the trial: that callee does return through `x8`.
+//!
+//! Where neither settles it, facts about the value do. A value
 //! already vetoed from another call is vetoed here too: freeing it there leaves
 //! this call its only reader, and the double-use rule that kept it off this
 //! call would otherwise no longer see the first one (clang -O0 computes a
@@ -216,14 +225,25 @@ fn not_an_arm64e_address(data: &Funcdata, vn: VarnodeId) -> bool {
         && mixed_address_sign(known_bits(data, vn, 0))
 }
 
+/// Does the callee's locked prototype return its value without a result
+/// buffer: nothing, or a value in its output storage? Then the hidden-return
+/// register carries nothing it takes. A locked output that is too large for
+/// the output storage is returned through the buffer (`assignMap` marks it
+/// indirect storage), and keeps the trial.
+fn returns_without_buffer(call: &FuncCallSpecs) -> bool {
+    let proto = call.proto();
+    proto.is_output_locked() && !proto.get_output().is_indirect_storage()
+}
+
 /// Can the hidden-return value with `leaves` not be a result buffer of this call?
 ///
 /// The callee's own body decides first: one that never takes `[addr, addr+size)`
 /// vetoes, and one that reads it or reaches a system call with it unwritten
-/// keeps it. Otherwise a value already vetoed from another call is vetoed here
-/// too, since freeing it there must not make it this call's argument, and so is
-/// a value whose every leaf is a constant in the null page or, on arm64e, not an
-/// address.
+/// keeps it. Then a callee whose locked prototype returns nothing, or returns
+/// its value in registers, has no result buffer to take. Otherwise a value
+/// already vetoed from another call is vetoed here too, since freeing it there
+/// must not make it this call's argument, and so is a value whose every leaf is
+/// a constant in the null page or, on arm64e, not an address.
 fn not_a_result_buffer(
     data: &Funcdata,
     call: &FuncCallSpecs,
@@ -239,6 +259,9 @@ fn not_a_result_buffer(
         if d.proves_read(addr, size) || d.traps_unwritten(addr, size) {
             return false;
         }
+    }
+    if returns_without_buffer(call) {
+        return true;
     }
     let null_page = |l: &VarnodeId| {
         data.vbank().get(*l).is_some_and(|v| v.is_constant() && v.get_offset() < NULL_PAGE)
