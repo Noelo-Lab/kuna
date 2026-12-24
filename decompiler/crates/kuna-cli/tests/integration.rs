@@ -792,6 +792,8 @@ mod xrefs_got_call;
 
 #[path = "xrefs_got_slots.rs"]
 mod xrefs_got_slots;
+#[path = "xrefs_ppc64_toc.rs"]
+mod xrefs_ppc64_toc;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;

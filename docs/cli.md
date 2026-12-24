@@ -3400,8 +3400,11 @@ silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
 the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
 data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
 are reads of that pointer, and `--to` answers for every slot one is kept in
-(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
-such a slot are not listed yet, so there the name is refused). A function
+(ELF on x86, ARM, AArch64, PowerPC and RISC-V; reads of such a slot are not
+listed yet on MIPS or in a PowerPC64 image with several TOC bases, so there the
+name is refused). The rows are the reads the walk can attribute: a function
+whose base register it does not follow, such as PowerPC64 large-model code,
+contributes none. A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
