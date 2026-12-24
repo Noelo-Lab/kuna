@@ -276,6 +276,8 @@
     "data:An unnamed bitfield pads as GCC does",
     "data:An uppercase name also survives an accepted LLVM suffix",
     "data:An x87 store and a vector clear between the status and the call keep it",
+    "data:And distribute #1: the mask over the fields is gone",
+    "data:And distribute #2: it joins the mask of the only field that needs it",
     "data:Another function's entry is no case",
     "data:Another name's declaration at a glibc-versioned free keeps today's recovery",
     "data:Array fields never become locals",
