@@ -82,9 +82,9 @@ impl Architecture {
     /// snapshot's: a comment directive's comment is seeded again when its
     /// function is decompiled, and a warning is published again by the drive
     /// that finds it, so neither stays from an earlier decompile. The
-    /// `elemptr` ledger is a batch's own, started again by every batch
-    /// ([`crate::kuna_elemptr::start`]), and the synthesized structures are the
-    /// type factory's ([`crate::kuna_structsynth::shard::forget_minted`]).
+    /// synthesized structures are the type factory's
+    /// ([`crate::kuna_structsynth::shard::forget_minted`]). A table added to
+    /// [`Architecture`] is cleared here or named in the unit tests' `KEPT`.
     pub fn kuna_forget_decompiles(&mut self, before: &KunaBeforeDecompiles) {
         // What each callee stated for the callers decompiled after it.
         self.kuna_protoorder_types.clear();
@@ -94,7 +94,11 @@ impl Architecture {
         self.kuna_callret_refused.clear();
         self.kuna_custom_reg_reads.clear();
         self.kuna_custom_reg_calls.clear();
-        // The whole-binary run's records.
+        self.kuna_custom_reg_args = Default::default();
+        // The whole-binary run's records, and what it decided from them.
+        self.kuna_custom_reg_callers = Default::default();
+        self.kuna_custom_reg_models = Default::default();
+        self.kuna_elemptr = Default::default();
         self.kuna_calleevote = Default::default();
         self.kuna_callbacktype = Default::default();
         self.kuna_structflow = Default::default();
@@ -142,6 +146,102 @@ mod tests {
 
     use super::*;
 
+    /// The tables of [`Architecture`] the forget leaves, by why a decompile's
+    /// answer does not depend on what another decompile put there. A new table a
+    /// decompile fills belongs in [`Architecture::kuna_forget_decompiles`].
+    const KEPT: &[(&str, &[&str])] = &[
+        (
+            "the load, an option or a directive states it, and no decompile writes it",
+            &[
+                "arm_inventory_modes", "arm_pool_extents", "blob_entries", "cfstring_entries", "coretypes_xml",
+                "cspec_char_unsigned", "cspec_xml", "cstring_ranges", "data_import_slots", "declared_proto_models",
+                "declared_proto_models_at", "dos_exit_sites", "dynreloc_const", "eh_sections", "error_noreturn_callsites",
+                "explicit_proto_models_at", "format_call_overrides", "format_stack_args", "func_sizes", "function_import_slots",
+                "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
+                "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
+                "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
+                "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_snapshot_cache", "kuna_stack_probes",
+                "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",
+                "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
+                "loader_swift_enum_cases", "loader_transfer_sites", "mmio_field_masks", "msvcsig_import_slots",
+                "noreturn_import_slots", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
+                "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
+                "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
+                "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",
+                "stated_entries", "stated_jump_targets",
+            ],
+        ),
+        (
+            "read off the image, the symbols or the models alone, so it is the same whichever decompile reads it",
+            &[
+                "arm_float_library_prototypes", "arm_widened_models", "deobf_bodies", "devirt_vm_sections",
+                "kuna_call_entries", "kuna_callwide", "kuna_mips_pairs", "kuna_outline_twins", "kuna_vfp_variadic",
+                "string_manager", "symbol_snapshots", "symboltab",
+            ],
+        ),
+        (
+            "a drive or a batch sets it before it is read, and puts it back or takes it at its end",
+            &[
+                "format_override_callpoints", "kuna_drive_depth", "kuna_float_scan_batch", "kuna_fn_deadline",
+                "kuna_pending_dyn_recs", "kuna_pending_name_recs", "kuna_pending_proto_model", "kuna_prior_names",
+                "kuna_record_names", "kuna_settle_caller_reads", "kuna_stdarg_clash", "kuna_tail_callee_batch",
+            ],
+        ),
+    ];
+
+    /// Every table of [`Architecture`] that can hold what a decompile learned (a
+    /// `kuna_` field, or one whose type is a collection, a cell, a cache or a
+    /// ledger) is forgotten, or named in [`KEPT`] with why it need not be.
+    #[test]
+    fn every_table_of_the_program_is_forgotten_or_kept_for_a_reason() {
+        let source = include_str!("architecture.rs");
+        let body = source.split_once("\npub struct Architecture {\n").expect("the struct").1;
+        let body = body.split_once("\n}\n").expect("its end").0;
+        let code: Vec<&str> = body.lines().filter(|line| !line.trim_start().starts_with("//")).collect();
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for line in code {
+            let named = line.strip_prefix("    ").filter(|rest| !rest.starts_with(' ')).and_then(|rest| {
+                let rest = rest.trim_start_matches("pub(crate) ").trim_start_matches("pub ");
+                rest.split_once(':').filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            });
+            match (named, fields.last_mut()) {
+                (Some((name, ty)), _) => fields.push((name.to_string(), ty.to_string())),
+                (None, Some((_, ty))) => ty.push_str(line),
+                (None, None) => {}
+            }
+        }
+        assert!(fields.len() > 400, "read {} fields", fields.len());
+        const HOLDS: &[&str] =
+            &["Map<", "Set<", "Vec<", "Cell<", "Cache", "Ledger", "Slot", "Index", "Returns", "Outputs", "Database", "Snapshots"];
+        let forget = include_str!("kuna_forgetdecompiles.rs").split_once("pub fn kuna_forget_decompiles").expect("the forget").1;
+        let forget = forget.split_once("#[cfg(test)]").expect("its end").0;
+        let forgotten = |name: &str| {
+            forget.match_indices(&format!("self.{name}")).any(|(at, found)| {
+                !forget[at + found.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        };
+        let kept: Vec<&str> = KEPT.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        let mut unlisted: Vec<&str> = Vec::new();
+        for (name, ty) in &fields {
+            if !name.starts_with("kuna_") && !HOLDS.iter().any(|h| ty.contains(h)) {
+                continue;
+            }
+            let known = kept.contains(&name.as_str());
+            assert!(!(forgotten(name) && known), "`{name}` is forgotten, so it is not in `KEPT`");
+            if !forgotten(name) && !known {
+                unlisted.push(name);
+            }
+        }
+        assert!(
+            unlisted.is_empty(),
+            "{unlisted:?} of `Architecture` are neither forgotten by `kuna_forget_decompiles` nor in `KEPT`: \
+             clear one there if a decompile fills it for a later one, or say in `KEPT` why it need not be"
+        );
+        for name in kept {
+            assert!(fields.iter().any(|(field, _)| field == name), "`KEPT` names `{name}`, which is no field");
+        }
+    }
+
     struct NoImage;
 
     impl LoadImage for NoImage {
@@ -181,6 +281,8 @@ mod tests {
         arch.kuna_callret_refused.insert(((0, 0x10), (0, 0x20)));
         arch.kuna_swift_self_first_cache.insert((0, 0x10), true);
         arch.kuna_custom_reg_reads.insert(0x10, 1);
+        arch.kuna_custom_reg_callers = Rc::new([(0x10, 1)].into_iter().collect());
+        crate::kuna_elemptr::without_objects(&mut arch);
         arch.kuna_callee_reginputs.borrow_mut().insert(0x10, Some(1));
         arch.kuna_float_globals = Some(Rc::new(Default::default()));
 
@@ -190,6 +292,7 @@ mod tests {
         assert!(arch.kuna_callret_refused.is_empty());
         assert!(arch.kuna_swift_self_first_cache.is_empty());
         assert!(arch.kuna_custom_reg_reads.is_empty());
+        assert!(arch.kuna_custom_reg_callers.is_empty());
         assert!(arch.kuna_callee_reginputs.borrow().is_empty());
         assert!(arch.kuna_float_globals.is_none());
     }

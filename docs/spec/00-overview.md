@@ -4754,7 +4754,9 @@ the translator's cache of it
 the forget puts the copy back. A MIPS image's unaligned load/store pairs, which
 the first flow after the load paints into the context once
 (`kuna_mipsunaligned (paint)`), go with it, and the forget lets the next flow
-paint them again.
+paint them again. A table added to `Architecture` is cleared by the forget or
+named, with why it may stay, in the `KEPT` list of the module's tests: one of
+them reads the struct's fields and fails on a table in neither place.
 
 ## 0.8 One flow follow per decompile
 
