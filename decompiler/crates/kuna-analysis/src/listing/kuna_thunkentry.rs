@@ -13,7 +13,9 @@
 //! 1. the jump is the first instruction of a function entry (a walk seed, a CALL
 //!    target, or a target this pass already promoted), it is a direct
 //!    unconditional branch, and the target is a decoded instruction that is not
-//!    the thunk itself;
+//!    the thunk itself; a `call` to the next address, which SLEIGH lowers to a
+//!    branch, is no jump when the code there takes the return address off the
+//!    stack (`call .+5; pop`, a read of the program counter);
 //! 2. no decoded instruction falls through into the target and no conditional
 //!    branch targets it, so it is not the middle of a straight-line run or a
 //!    loop head;
@@ -55,13 +57,40 @@ pub fn thunk_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
     ) {
         return Vec::new();
     }
-    promote(listing)
+    promote(listing, |vma| bytes_at(file, vma).is_some_and(reads_own_address))
+}
+
+/// Whether `code` is a `call` to the next instruction and that instruction uses
+/// the return address: `pop reg`, `mov reg,[esp]` or `add`/`sub [esp],imm`. The
+/// last call of a function that does not return can also be to the function
+/// right after it.
+fn reads_own_address(code: &[u8]) -> bool {
+    let Some(at) = code.strip_prefix(&[0xe8, 0, 0, 0, 0]) else { return false };
+    let at = match at {
+        [0x40..=0x4f, rest @ ..] if matches!(rest, [0x58..=0x5f | 0x81 | 0x83 | 0x8b, ..]) => rest,
+        _ => at,
+    };
+    match at {
+        [0x58..=0x5f, ..] => true,
+        [0x8b, modrm, 0x24, ..] => modrm & 0xc7 == 0x04,
+        [0x81 | 0x83, 0x04 | 0x2c, 0x24, ..] => true,
+        _ => false,
+    }
+}
+
+/// The bytes the file maps from `vma` on.
+fn bytes_at<'a>(file: &object::File<'a>, vma: u64) -> Option<&'a [u8]> {
+    use object::read::{Object, ObjectSection, ObjectSegment};
+    let from = |start: u64, data: &'a [u8]| data.get(usize::try_from(vma.checked_sub(start)?).ok()?..).filter(|d| !d.is_empty());
+    let from_section = file.sections().find_map(|s| from(s.address(), s.data().ok()?));
+    from_section.or_else(|| file.segments().find_map(|s| from(s.address(), s.data().ok()?)))
 }
 
 /// The least fixpoint of the three rules over `listing`'s function set.
-fn promote(listing: &Listing) -> Vec<u64> {
+/// `reads_pc` says whether the instruction there reads the program counter.
+fn promote(listing: &Listing, reads_pc: impl Fn(u64) -> bool) -> Vec<u64> {
     let known: BTreeSet<u64> = listing.functions().map(|(&a, _)| a).collect();
-    let jumps = thunk_jumps(listing, &known);
+    let jumps = thunk_jumps(listing, &known, reads_pc);
     let targets: BTreeSet<u64> = jumps
         .values()
         .copied()
@@ -113,7 +142,7 @@ fn jump_target(listing: &Listing, vma: u64) -> Option<u64> {
 /// Every potential thunk keyed to its jump target: the known entries that open
 /// with a direct jump, and the targets of those jumps that do too, up to
 /// [`MAX_CHAIN_HOPS`] jumps from a known entry.
-fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>) -> BTreeMap<u64, u64> {
+fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>, reads_pc: impl Fn(u64) -> bool) -> BTreeMap<u64, u64> {
     let mut jumps: BTreeMap<u64, u64> = BTreeMap::new();
     let mut frontier: Vec<u64> = known.iter().copied().collect();
     for _ in 0..MAX_CHAIN_HOPS {
@@ -125,6 +154,9 @@ fn thunk_jumps(listing: &Listing, known: &BTreeSet<u64>) -> BTreeMap<u64, u64> {
             let Some(target) = jump_target(listing, thunk) else {
                 continue;
             };
+            if listing.instruction_at(thunk).is_some_and(|insn| after(insn) == target) && reads_pc(thunk) {
+                continue;
+            }
             jumps.insert(thunk, target);
             if !known.contains(&target) {
                 next.push(target);
@@ -342,7 +374,31 @@ mod tests {
     }
 
     fn accepted(l: &Listing) -> Vec<u64> {
-        promote(l)
+        promote(l, |_| false)
+    }
+
+    /// Only a `call` to the next instruction whose return address is used there
+    /// reads the program counter; one before `push ebp` calls the next function.
+    #[test]
+    fn a_get_pc_call_uses_its_return_address() {
+        let call = |rest: &[u8]| [&[0xe8, 0, 0, 0, 0], rest].concat();
+        for rest in [&[0x58][..], &[0x41, 0x5a], &[0x8b, 0x1c, 0x24], &[0x48, 0x8b, 0x04, 0x24], &[0x83, 0x04, 0x24, 5]] {
+            assert!(reads_own_address(&call(rest)), "{rest:x?}");
+        }
+        for rest in [&[0x55][..], &[0x83, 0xec, 0x0c], &[0x8b, 0x44, 0x24, 4], &[0x48, 0x89, 0xe5], &[]] {
+            assert!(!reads_own_address(&call(rest)), "{rest:x?}");
+        }
+        assert!(!reads_own_address(&[0xe9, 0, 0, 0, 0, 0x58]));
+        assert!(!reads_own_address(&[0xe8, 1, 0, 0, 0, 0x58]));
+    }
+
+    /// `f: call .+5; pop eax` is clang's i386 PIC prologue, one function; a `jmp`
+    /// to the very next function is a tail call.
+    #[test]
+    fn a_get_pc_call_is_not_a_thunk() {
+        let l = listing(vec![jmp(0x1000, 0x1005), op(0x1005, 1), ret(0x1006)], &[0x1000]);
+        assert!(promote(&l, |vma| vma == 0x1000).is_empty());
+        assert_eq!(promote(&l, |_| false), vec![0x1005]);
     }
 
     /// The issue's table: three adjacent thunks, then three bodies.

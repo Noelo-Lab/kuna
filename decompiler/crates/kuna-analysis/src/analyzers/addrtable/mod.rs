@@ -168,7 +168,7 @@ pub fn in_exec_section(file: &object::File, addr: u64) -> bool {
 /// [`object::read::Object::dynamic_relocations`]; we only need the slot *offsets*
 /// here, not the target names. No `HashMap` (per the engine convention): a sorted
 /// `Vec` + binary search.
-fn relocated_slots(file: &object::File) -> Vec<u64> {
+pub(crate) fn relocated_slots(file: &object::File) -> Vec<u64> {
     let mut slots = Vec::new();
     if let Some(relocs) = file.dynamic_relocations() {
         // Any dynamic relocation (symbol, absolute, or base-RELATIVE) pins a real
@@ -390,6 +390,7 @@ fn emit_facts(tables: &[AddrTable], ptr_size: usize) -> AnalysisOutput {
             addr: t.addr,
             name: format!("AddrTable{:08x}", t.addr),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         let body_end = t.addr + (t.len as u64) * (ptr_size as u64);
         out.readonly.push((t.addr, body_end));

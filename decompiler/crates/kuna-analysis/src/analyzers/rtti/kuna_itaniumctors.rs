@@ -242,6 +242,7 @@ fn destructor_slots(
                 addr: f,
                 name: name.clone(),
                 kind: SymKind::Function,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
             });
             // The deleting destructor follows the complete one, and at `-O0` it
             // calls it rather than storing the vptr itself.
@@ -252,6 +253,7 @@ fn destructor_slots(
                         addr: *n,
                         name: name.clone(),
                         kind: SymKind::Function,
+                        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
                     });
                 }
             }
@@ -313,6 +315,7 @@ fn constructors(
                 addr: entry,
                 name: ctor_name(&classes[c].name),
                 kind: SymKind::Function,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
             });
         }
     }

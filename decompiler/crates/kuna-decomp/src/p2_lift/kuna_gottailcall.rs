@@ -317,6 +317,12 @@ fn note_short_entry(arch: &mut Architecture, data: &mut Funcdata) {
     }
 }
 
+/// Is there a warning, in either wording, at a tail call of the function `data`, so
+/// that what the stub hands its export is unknown?
+pub fn left_unproven(arch: &Architecture, data: &Funcdata) -> bool {
+    arch.commentdb.comments().iter().any(|c| &c.func_addr == data.get_address() && (c.text.contains(UNPROVEN) || c.text.ends_with(SHORT)))
+}
+
 /// Does the function at `entry`, whose own decompile `data` with prototype
 /// `proto` recovered no parameter, prove that it takes no argument at all?
 ///

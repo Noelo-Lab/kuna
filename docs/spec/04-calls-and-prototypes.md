@@ -6189,9 +6189,54 @@ took the whole declaration, in the declared storage, and nothing else reads it. 
 often. And in the entry function itself, the `PIECE` of a declared 32-bit argument under
 the rest of its register, which nothing writes, is a zero-extension of the argument
 (`above_argument`, in `RulePiece2Zext`), since the runtime fills `ecx` with a 32-bit
-load: `say(argc,argv)`, not `say(CONCAT44(v1,argc),argv)`. It waits until every call's
-arguments are settled, because a trial reads an extension as a value computed for the
-call.
+load: `say(argc,argv)`, not `say(CONCAT44(v1,argc),argv)`. A Mach-O `main` takes the
+same rule. It waits until every call's arguments are settled, because a trial reads an
+extension as a value computed for the call.
+
+### (kuna) What a Mach-O `main` hands on (`kuna_mainargs.rs`)
+
+`int main(int argc, char **argv) { return run(argc, argv); }` reads neither argument: both
+are still in their registers at the call. Recovery finds no input, so a `main` seeded as
+`machomain` seeds it (chapter 1) printed `int main(void)` and `return run();`. With the
+declaration locked, both are values every call may be handed, so a `main` that calls
+`hello(void)` and then reads `argv[1]` printed `hello(argc)`.
+
+The callee answers both. Right after the flow build, `kuna_mainargs::seed` walks the raw
+p-code forward from the entry for the calls a runtime argument's register reaches with no
+write and no other call before it (the AArch64 stack probe is none). For each it asks
+whether the callee takes the register:
+
+- A declaration takes its named parameters' registers and no others. A variadic one also
+  takes as many registers after them as its constant format converts, and an unknown
+  number where the format is not a read-only constant. Apple's AArch64 convention puts
+  every variable argument on the stack, so there it takes none.
+- Without a declaration, the callee's instructions are read from its entry along every
+  path, up to a write of the register or a return. A read takes it. A call or a jump to a
+  declared function asks the same question of the target, with the registers still
+  unwritten there. An indirect call or jump, a system call or an undecodable instruction
+  leaves the answer unknown, as does a body that reads the last integer argument register:
+  a variadic function saves them all whatever its caller set. So does a question that needs
+  more than 4096 instructions, or that comes after the questions of this `main` have read
+  32768 together.
+
+The walk also notes the argument registers `main`'s own instructions read before they are
+written. `main` is declared, before its pipeline runs, through the last argument some call
+takes or an instruction reads (chapter 1). An unknown answer counts for `argc` and `argv`,
+which nearly every `main` declares, and not for `envp` or `apple`. Where no call takes one
+and the reads are the first arguments, or there are none, nothing is locked.
+
+In the recovery of a call's arguments (`checkInputTrialUse`), a trial that holds
+`main`'s own argument in a register the callee takes is active (`hands_on`). Before the
+list is laid out, `shed` drops the trailing trials that hold `main`'s own argument in a
+register the callee does not take. An untaken register ahead of a taken one stays, since a
+list has no holes: `run(argc,argv)` where `run` reads only `argv`.
+
+`shed` also drops the variable arguments past those a constant format converts, on Apple's
+AArch64. An unoptimized `main` spills its arguments right above the outgoing ones, and once
+declared they are values: `printf("%s %s\n",v2,v1,apple,envp,argv,argc)`.
+
+The pass has no option of its own. It runs only for the entry `machomain` names in a Mach-O
+image. The tests are `tests/cli/mach-o-main-*.json`.
 
 ### (kuna) A call's own return-address push (`kuna_callpush.rs`)
 

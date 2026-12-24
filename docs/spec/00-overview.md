@@ -128,6 +128,84 @@ the order is load-bearing:
    iteration skips the tombstones and reports exactly the sequence a
    retain-and-append would, so the indexing is invisible to every consumer above.
 
+   Each record also keeps where its name came from
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (NameOrigin)`): the
+   source that states it (the symbol table, an ordinal table, debug information,
+   runtime metadata, a signature match, a known body, a name the analysis composes,
+   the Mach-O `LC_MAIN` convention, a placeholder, or a caller's declaration) and
+   that source's own spelling where
+   the registered name is not it (demangled, sanitized, a Mach-O name without its
+   `_`). Registration takes it as an argument; a name enters the stream without one
+   only where the engine cannot state it: a name `declare_function` or
+   `ensure_function_symbol` keeps that no record sources, or an inventory entry
+   `seed_function_inventory` is given none for. The spelling alone proves nothing,
+   since a binary may carry a symbol named
+   `sub_<addr>`. Registering a name again at the same address keeps the record's
+   origin and binding. `ConsoleProgram::function_symbol_records`,
+   `data_symbol_records` and `import_slot_records` list the records with the
+   loader's own (each data symbol's spelling, stated size and binding; each import
+   slot's import and the binding of the undefined symbol it imports), and
+   `FunctionEntry::import` names the import a loader-bound stub forwards to. An
+   ELF symbol's binding is its `st_info`'s: `STB_LOCAL`, `STB_GLOBAL` and
+   `STB_WEAK` read as those, and any other (`STB_GNU_UNIQUE`) as `unknown`
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (symbol_binding)`).
+   A PE's named data export that no data symbol spells has a data record with
+   no size and no binding, which the export table states neither of, and nothing
+   installs it
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (pe_data_exports)`).
+   An ELF image's data markers have data records too, and nothing installs or
+   looks up any of them
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (data_markers)`): each
+   symbol its tables define in an allocated section that holds no code and is
+   not thread-local, at an address a load segment maps, that has no type (`STT_NOTYPE`: `_DYNAMIC`,
+   `_edata`, `data_start`) or is a data object of no size (`STT_OBJECT` with
+   `st_size` 0: `__dso_handle`, `_GLOBAL_OFFSET_TABLE_`), each with the size its
+   table states (none for `st_size` 0) and its binding, in table order, once per
+   spelling at an address. A mapping symbol of 32-bit ARM or AArch64 (`$d`, `$x`)
+   is none, nor is a thread-local, section, file or common symbol. An absolute
+   symbol states a number, which may be a constant that only equals an address
+   (`__foo_size`), so one is a marker only where the file states the place its
+   name stands for: `_DYNAMIC` at a `PT_DYNAMIC` segment's or an `SHT_DYNAMIC`
+   section's address, and `_GLOBAL_OFFSET_TABLE_` inside a section named `.got`
+   or `.got.plt`, or at the dynamic table's `DT_PLTGOT`, as GNU ld writes both
+   absolute on AArch64 where an x86-64 build defines them in sections; and
+   `__bss_start` at the address of an allocated `SHT_NOBITS` section that is not
+   thread-local, and `_edata` where a writable load segment's file bytes end, as
+   an older GNU ld writes both absolute (`fauxware`). The dynamic table is the
+   first a `PT_DYNAMIC`, or else an `SHT_DYNAMIC`, header names. The
+   loader installs no data symbol of no size, since a marker such as `_end` may
+   sit on the first byte of an unrelated object, and `loader_alias` marks a marker
+   where a data symbol, a debug-information global or an earlier marker names its
+   address. A Mach-O image has none: an `nlist` states neither a type nor a size,
+   and the loader reads each of its data symbols already, with no size
+   (`decompiler/crates/kuna-analysis/src/loader/macho_stubs.rs (data_symbols)`).
+   Nor does a COFF or PE image: a COFF symbol states no size, so the loader reads
+   no data symbol from one, and a PE image's export table names its data. Nor
+   does an ELF relocatable object, whose sections the loader places itself.
+   A Mach-O symbol pointer whose import is a data object is no stub and no
+   function entry, but its slot record names the import; and a stripped Mach-O
+   stub whose indirect-symbol entry `strip` overwrote states the import its
+   slot's chained bind names, as that slot's record does
+   (`decompiler/crates/kuna-analysis/src/loader/kuna_stubbinds.rs (stub_binds)`). The
+   function and data records hold one record per spelling at an address, where
+   the stream and the installed globals hold at most one name: identical-code folding
+   puts one generic function's instances at one entry under spellings the loader
+   names alike (Rust's `RawVec<T,A>::grow_one` instances differ only in their
+   hash), and a symbol table can give one data object several names (glibc's
+   `environ`, `__environ` and `_environ`). The loader keeps each further
+   spelling in a list only the records read
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (distinct_alias_spellings)`),
+   where `loader_alias` marks it. `loader_alias` states where the name stands in
+   the table, not what uses it: a function lookup reads one alias per name, and a
+   data lookup still resolves a later name another source gives the address too,
+   such as each data name a Mach-O or PE image exports. A
+   stub's import and its slot record's import name are the same string, the name
+   kuna installs (`printf` for a Mach-O `_printf`, an ELF name without its
+   `@VERSION`), so a stub joins its slot by it; the slot record's `NameOrigin`
+   keeps the import table's own spelling (`_printf`), which `raw_name` gives.
+   `ConsoleProgram::segment_records` lists the loader's segments with the read,
+   write and execute their format states (§1.2 of `01-program-prep.md`).
+
 Two pass families cannot run at load at all and are deferred *into* the commit:
 the Listing walk and its consumers (the call-graph no-return fixpoint, §1.6–§1.7;
 `decompiler/crates/kuna-analysis/src/passes.rs (run_listing_consumers)`) and the
@@ -391,7 +469,18 @@ Four front-ends drive one engine assembly:
   (`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::function_entries)`)
   holds one record per NAME (§0.1), so without it a whole-binary run reports — and
   decompiles — the same function once per name it carries. Each record keeps the
-  most informative name and carries the rest as aliases, ranked by
+  most informative name and carries the rest as aliases. A caller's declaration
+  comes first. After it, any name but a generated placeholder comes before one. A
+  placeholder is known by its recorded source, or by its spelling (`sub_`, `func_`,
+  `FUN_`, `LAB_`) only where no record sources the name, so a binary's own
+  `sub_total` is a stated name
+  (`decompiler/crates/kuna-console/src/engine.rs (sort_entry_names)`). Then a name
+  some source states (a symbol, an export, debug information such as Go's
+  `pclntab`, runtime metadata, a signature or a known body), or one whose source is
+  not recorded, comes before one the analysis makes up (composed, or the Mach-O
+  `LC_MAIN` convention), whatever the two are spelled
+  (`decompiler/crates/kuna-console/src/engine.rs (made_up_name)`). Names of equal
+  standing are ranked by
   `decompiler/crates/kuna-console/src/engine.rs (entry_name_rank)`: a real symbol
   outranks a synthesized dynamic-table name (`_INIT_<i>` / `_FINI_<i>` /
   `_DT_INIT` / `_DT_FINI`,
@@ -2552,9 +2641,11 @@ an agent could still get a body out of. An image that declares an **entry point
 inside one of its sections** carries code whatever its flags claim, so it is a
 failure instead, and the message names the address and the section it landed in
 and points at `--define-function`, which is the command that recovers the run.
-Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint` is
-reported as entering at its bare image base, which no section covers, so the
-resource-only case keeps its honest empty answer.
+Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint`
+states no entry point
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (image_entry_vma)`), so the
+resource-only case keeps its honest empty answer, and a Mach-O `LC_MAIN` entry is
+tested at its address (`__TEXT` plus `entryoff`), not at the bare `entryoff`.
 
 Two surfaces reach it. The console command is `function bounds <start> [<end>]
 [as <name>]`
@@ -2738,6 +2829,26 @@ exact lookup as written, then in upper and lower case, so `rax` is x86's `RAX`. 
 number is still read in C notation (`%4000` is decimal), and its suffix is read
 from where the number ends.
 
+(kuna) **A key names a local by its storage and its first definition.**
+`name` and `type` take `%<register>@<definition>` or
+`stack<+|->0x<offset>@<definition>` in place of a printed name
+(`decompiler/crates/kuna-console/src/kuna_hightarget.rs`, `VariableKey`). The
+key is resolved against the high variables of the decompile the directives
+are applied to: each high not global with an instance at exactly the key's
+register (same space, offset and width) or with its first stack byte at the
+key's offset, a high that is part of a Symbol excluded unless it is the whole of
+a register's (a parameter), identified by the Symbol the naming pass linked it to,
+else by itself. Its definition is the lowest address of an operation writing one of
+its instances in the key's storage, a `MULTIEQUAL` and an `INDIRECT`
+excluded, or none: the register itself, or the stack bytes from the key's
+offset to the end of the widest instance that starts there (a Symbol with no
+instance there: to the end of the Symbol). A register name the language does not
+spell is matched against its register names without case, and must answer to one
+register. Exactly one match binds; none or
+several rejects the directive. A key after a directive
+that recorded a retype that is not a unit retype (`retypes_as_unit`), which
+can split or merge variables in the next decompile, is rejected.
+
 A data assertion with `[space,addr]` resolves the named processor space and
 scales the hexadecimal address by that space's word size before inserting the
 symbol. The mapping and any outer `volatile` qualifier apply only to that
@@ -2795,7 +2906,11 @@ same reason a declared boundary is: an assertion outranks discovery.
 **Function-scoped** directives (`param`, `return`, `comment`, `flow`,
 `callproto`) become
 decompile SEEDS (`assertions::function_seed`), because a prototype fact is
-consumed at flow time and cannot be applied afterwards. **Symbol-scoped** directives (`name`,
+consumed at flow time and cannot be applied afterwards. A `comment` seed is
+stored in the program's comment database, which keeps what it is given across
+decompiles, so it is stored once (`add_comment_no_duplicate`): a program that
+decompiles the function again seeds it again and still prints it once.
+**Symbol-scoped** directives (`name`,
 `type`) can only be applied to an already-decompiled function — the local they
 name does not exist until a decompile has produced it — so
 `decompiler/crates/kuna-console/src/project.rs (decompile_targets)` decompiles,
@@ -4630,6 +4745,17 @@ The wave expands long reader lists once. Removals cannot add a reader, and
 each input replacement explicitly records the new reader. A different rewrite
 discards the wave and its record of expanded lists. Rule order stays unchanged.
 
+`RuleSelectCse` enumerates a shared value's readers and groups them by CSE
+hash with the upstream stable sort by hash; stability keeps equal-hash readers
+in descend-list order, so the adjacent equal-hash candidate pairs — and thus
+the elimination order — match the ported C++. The `heritagePass(addr)` test
+for each candidate output is memoized on the rule for the current heritage pass
+counter and cleared on rule reset, since the disjoint location map is read-only
+inside a rule wave; this removes repeated BTree range queries for the same
+stack/context address across the pool's restarts. The repeated full group scan
+across sibling offers is separately skipped via a per-varnode dirty generation,
+once a scan finds nothing to eliminate (see the SSA/simplification chapter).
+
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy
 `error_toomanyinstructions` and a 100000-instruction ceiling by default
@@ -4656,6 +4782,13 @@ a partial clone beside it. The root label is set where the variant is selected
 (ActionDatabase::set_current)`). This is a measuring instrument, not a decision
 point: it changes nothing the engine emits, and with the variable unset it costs
 one cached read per `apply`.
+
+**What the semantic check reads** (kuna). The developer tool
+`decompiler/crates/kuna-semcheck` runs a function's final IR against its machine code. The
+`semcheck-hooks` cargo feature, which only that tool turns on, compiles
+`decompiler/crates/kuna-decomp/src/infra/kuna_semcheck_hooks.rs`: a cap on how often
+one rule may apply, a record of the stores `varargsave` folds, and the stack alignment
+assumed at entry. Without the feature none of it exists in a build.
 
 ## 0.7 Feedback edges
 
@@ -4694,6 +4827,66 @@ its one question and be discarded, never mutate P0.
 engine-owned restart log
 (`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_restartlog.rs (RestartLog)`),
 because a function that silently decompiles twice is otherwise invisible.
+
+(kuna) Some edges cross decompiles. A callee's recovery states its prototype
+for the callers decompiled after it (`protoorder`, `passthrough`,
+`callrettype`, `narrowret`), a whole-binary run's rounds fill their ledgers,
+the per-image caches keep what a callee's body was found to do, the float scan
+keeps its answer, and `structsynth` mints its structures program-wide (§5). So
+one function decided twice in one process can be answered two ways. A host that
+answers one request at a time from one loaded program, and wants each answer to
+depend only on the binary and the request, puts the program back before each
+request: `decompiler/crates/kuna-decomp/src/infra/kuna_forgetdecompiles.rs
+(Architecture::kuna_forget_decompiles)` forgets what the decompiles since
+`Architecture::kuna_before_decompiles` left, and
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/shard.rs
+(forget_minted)` destroys the structures they minted. A host that decides
+several functions one after another, each as the first after the load, and keeps
+what each one minted, hides the earlier ones' structures instead
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs
+(hide_minted)`). The lowered-switch cascades a decompile found go too
+(`KunaLoweredSwitchStore::clear`, through the table the action database holds):
+the table lets a later decompile of the same function apply a cascade from its
+first pass, without the restart that found it. So does the decode context a
+decompile painted: an ARM decompile keeps the instruction-set mode it decoded an
+address in (`decompile_drive.rs (preserve_arm_decode_mode)`), which every later
+decode there reads, so `kuna_before_decompiles` copies the context database and
+the translator's cache of it
+(`decompiler/crates/kuna-sleigh/src/kuna_contextscope.rs (ContextSnapshot)`), and
+the forget puts the copy back. A MIPS image's unaligned load/store pairs, which
+the first flow after the load paints into the context once
+(`kuna_mipsunaligned (paint)`), go with it, and the forget lets the next flow
+paint them again. A table added to `Architecture` is cleared by the forget or
+named, with why it may stay, in the `KEPT` list of the module's tests: one of
+them reads the struct's fields and fails on a table in neither place.
+
+(kuna) A drive that replaces another inside one decompile starts from the
+structures the replaced one found: a re-flow after a restart
+(`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_pipeline)`),
+the drive again after the float scan, the format-string overrides or a
+contradicted call return, a `lazyfuncs` round, and the caller-reads redo
+(`decompiler/crates/kuna-console/src/decompile_step.rs`). The replaced drive's
+structures are destroyed first
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/shard.rs (discard_since)`),
+since they would otherwise answer the next drive's lookups: a function
+restarted for a lowered switch typed its parameter with the structure the
+restarted pass minted after the one the discarded pass left (`struct_1 *`),
+where the same function decompiled with no restart typed it `struct_0 *`
+(`tests/stages/kuna-restart-mints.xml`). A dropped caller-reads redo leaves
+none of its structures either, and a kept drive whose structures went before the
+redo is driven again in its place (one that asked for none stays as it is). A callee statement made during the
+replaced drive (a callee contract) may name one of its structures, so then
+nothing is destroyed. Nor is anything destroyed while a type that a callee statement
+or a recovered return (`kuna_returned_outputs`) holds is built on a structure
+minted since the replaced drive began: a statement that replaced another for
+the same callee leaves the number of statements as it was, and a recovered
+return is no statement, yet a later drive reads both.
+A `--jobs` worker's hook goes back with the factory: the replaced
+drive's lookups leave its record, a forcing hook takes back the answers it gave
+them, and a recording hook forgets the lookups that minted the destroyed names
+(`shard.rs (MintMark, discard_since)`), so the parent replays the function as
+one process decides it and numbers every later structure as the serial run
+does.
 
 ## 0.8 One flow follow per decompile
 

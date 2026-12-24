@@ -886,6 +886,24 @@ patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;
 compound expressions retain left-to-right evaluation and wrapping arithmetic.
 
+Structured disassembly (`Translate::print_assembly_structured`,
+`Sleigh::print_assembly_structured`, and `ConsoleProgram::disassemble_structured_at`)
+returns the same length, mnemonic and body text as text disassembly alongside
+typed operand pieces (`decompiler/crates/kuna-sleigh/src/kuna_operandpieces.rs`).
+The piece walk mirrors `Constructor::printBody` (descending flow-through
+wrappers and keeping the 64-bit code-address formatting flag), emits non-empty
+pieces whose spans tile `body`, coalesces adjacent literal text within one
+root-constructor operand, and classifies each leaf from its resolved handle and
+enclosing subtable handles as literal text, a register (with register-space
+storage), a constant, or an address (`space`, byte `offset` scaled by space
+word size for `inst_start`/`inst_next`/`inst_next2` expressions, `code` from
+SLEIGH's unbracketed flow-target operand mark, and `deref` when a non-code
+memory-space handle addresses the location rather than a flow target or
+un-dereferenced PC-relative value). Classification uses resolved handles rather
+than inspecting parent p-code ops, and `OTHER`-space handles remain text.
+Synthetic p-code overlays, unresolvable handles, and structured-walk errors
+fall back to text rendering with one text piece for a non-empty body.
+
 Decoded compound expressions prepare an evaluation plan on their first runtime use
 (`decompiler/crates/kuna-sleigh/src/kuna_expressionplan.rs`). It folds only
 literal constant subtrees and combines operations with leaf or constant operands,
