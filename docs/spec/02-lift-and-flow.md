@@ -1613,9 +1613,9 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   stays, and so does a record `structsynth` minted during it, which a kept
   result can already name.
 
-  The call graph does not see through every stub (RISC-V's `auipc`/`ld`/`jalr`),
-  so a caller can be decompiled before the definition its call reaches, and hold
-  a `double` it returns as an integer. When such a definition is first
+  The call graph has no edge for a call behind a jump table, so a caller can be
+  decompiled before the definition its stub reaches, and hold a `double` it
+  returns as an integer. When such a definition is first
   decompiled, the functions that already read it are owed what a redo that
   changed its return would owe them
   (`kuna-cli/src/decompile_all/callee_first.rs (VoidReads::read_early)`): each

@@ -644,14 +644,14 @@ fn a_project_warns_at_the_stub_of_an_export_whose_return_nothing_proves() {
     );
 }
 
-/// RISC-V's stub loads its target with `auipc`/`ld`/`jalr`, so the callee-first plan does not see
-/// that `put` calls `number` and decompiles `put` first, holding the result as an integer. The
-/// first decompile of `number` sends `put` back: it printed `*a1 = number(a0);` through an
-/// `unsigned long *`, which converts the `double` instead of storing its bits.
+/// `put` calls `number` in a case of a `switch`, a call the call graph does not have, so the
+/// callee-first plan decompiles `put` first, holding the result as an integer. The first decompile
+/// of `number` sends `put` back: it printed `*v1 = number(a0);` through an `unsigned long *`, which
+/// converts the `double` instead of storing its bits.
 #[test]
 fn a_caller_decompiled_before_the_export_its_stub_reaches_is_decompiled_again() {
     let out = decompile_all("pltstub_early_riscv64.so", &[]);
-    let put = function(&out, "put", "0x270");
+    let put = function(&out, "put", "0x320");
     assert!(put.contains("(union { double from; unsigned long long to; }){ .from = number(a0) }).to;"), "{put}");
-    assert!(function(&out, "number", "0x260").contains("  v1 = number(a0); // tail-call\n"), "{out}");
+    assert!(function(&out, "number", "0x310").contains("  v1 = number(a0); // tail-call\n"), "{out}");
 }

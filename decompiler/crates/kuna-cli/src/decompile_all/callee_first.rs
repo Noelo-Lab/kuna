@@ -212,8 +212,8 @@ impl VoidReads {
     /// (kuna `gottailcall`) `k`, which a PLT stub is bound to, was just
     /// decompiled for the first time: file what the functions that read it
     /// before then are owed, as a redo that changed its return does. The call
-    /// graph does not see through every stub (RISC-V's `auipc`/`ld`/`jalr`), so
-    /// a caller can come first and hold a `double` as an integer.
+    /// graph has no edge for a call behind a jump table, so a caller can come
+    /// first and hold a `double` as an integer.
     fn read_early(&mut self, prog: &ConsoleProgram, k: (i32, u64)) {
         self.owed.changed(prog.arch(), k, self.stamp, &self.stamp_of);
     }
