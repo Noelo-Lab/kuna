@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    P1 program prep: A32 ELF ET_REL MOVW_ABS_NC/MOVT_ABS relocations. The real
+    object has REL addends in place of the address halves: the first pair
+    encodes 4 in both instructions, the third 0xfffc (-4). Unrelocated, every
+    pair reads as a small constant and its reference names no symbol, which is
+    how a 32-bit ARM Linux kernel module addresses its data and strings.
+
+    The fixture is synthetic. See arm_mov_abs_fixture.s for the assembler
+    command.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/arm_mov_abs_fixture.o</com>
+  <com>read symbols</com>
+  <com>disassemble 0x400000 0x400020</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ARM MOVW: low half includes the addend" min="1" max="1">^0x00400000: movw +r0,#0x28$</stringmatch>
+<stringmatch name="ARM MOVT: high half resolves to the loaded section" min="1" max="1">^0x00400004: movt +r0,#0x40$</stringmatch>
+<stringmatch name="ARM MOVW: a Thumb function keeps its state bit" min="1" max="1">^0x0040000c: movw +r1,#0x21$</stringmatch>
+<stringmatch name="ARM MOVT: the state bit stays out of the high half" min="1" max="1">^0x00400010: movt +r1,#0x40$</stringmatch>
+<stringmatch name="ARM MOVW: a negative addend is signed" min="1" max="1">^0x00400014: movw +r2,#0x20$</stringmatch>
+<stringmatch name="ARM MOVT: a negative addend leaves the high half" min="1" max="1">^0x00400018: movt +r2,#0x40$</stringmatch>
+<stringmatch name="ARM control: the unrelocated instructions keep their encoding" min="2" max="2">^0x004000(08: ldr +r0,\[r0,#0x0\]|1c: bx +lr)$</stringmatch>
+</decompilertest>
