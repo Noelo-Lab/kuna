@@ -2309,6 +2309,8 @@ pub struct NamedParams {
     pub named_vector: Option<u32>,
     /// A named argument lies on the stack, which the list does not hold.
     pub stack_named: bool,
+    /// What it returns ([`RecoveredTypes::output`]).
+    pub output: Option<(Address, int4, Rc<Datatype>)>,
 }
 
 /// File the named parameters' storage of the variadic prototype `proto` under
@@ -2335,7 +2337,8 @@ fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcda
         named.push((param.get_address(), param.get_size(), Rc::clone(ct)));
     }
     let (named_general, named_vector) = crate::kuna_varargsave::named_counts(data);
-    let stated = NamedParams { params: named, named_general, named_vector, stack_named: data.kuna_vararg_incomplete };
+    let output = if arch.pass_through { recovered_output(proto, data) } else { None };
+    let stated = NamedParams { params: named, named_general, named_vector, stack_named: data.kuna_vararg_incomplete, output };
     arch.kuna_protoorder_variadic.insert(key, Rc::new(stated));
 }
 
@@ -2545,25 +2548,41 @@ pub fn forget_statements_naming(arch: &mut Architecture, names: &[String]) {
         return;
     }
     let mut statements = std::mem::take(&mut arch.kuna_protoorder_types);
-    let untyped = |size: int4| arch.types().get_base(size, type_metatype::TYPE_UNKNOWN).ok();
+    let mut variadic = std::mem::take(&mut arch.kuna_protoorder_variadic);
+    let stale = |ct: &Rc<Datatype>| names_type(ct, names);
+    let untype = |list: &mut [(Address, int4, Rc<Datatype>)]| {
+        list.iter_mut().filter(|(_, _, ct)| stale(ct)).all(|(_, size, ct)| {
+            let unknown = arch.types().get_base(*size, type_metatype::TYPE_UNKNOWN).ok();
+            unknown.map(|unknown| *ct = unknown).is_some()
+        })
+    };
+    variadic.retain(|_, stated| {
+        if !stated.params.iter().chain(&stated.output).any(|(_, _, ct)| stale(ct)) {
+            return true;
+        }
+        let mut kept = NamedParams::clone(stated);
+        if !untype(&mut kept.params) {
+            return false;
+        }
+        kept.output = kept.output.filter(|(_, _, ct)| !stale(ct));
+        *stated = Rc::new(kept);
+        true
+    });
     statements.retain(|_, stated| {
-        let named = stated.inputs.iter().any(|(_, _, ct)| names_type(ct, names));
-        if !named {
+        if !stated.inputs.iter().any(|(_, _, ct)| stale(ct)) {
             return true;
         }
         let mut kept = RecoveredTypes::clone(stated);
-        for (_, size, ct) in kept.inputs.iter_mut().filter(|(_, _, ct)| names_type(ct, names)) {
-            let Some(unknown) = untyped(*size) else { return false };
-            *ct = unknown;
+        if !untype(&mut kept.inputs) {
+            return false;
         }
-        kept.priors.retain(|(_, _, ct)| !names_type(ct, names));
-        if kept.output.as_ref().is_some_and(|(_, _, ct)| names_type(ct, names)) {
-            kept.output = None;
-        }
+        kept.priors.retain(|(_, _, ct)| !stale(ct));
+        kept.output = kept.output.filter(|(_, _, ct)| !stale(ct));
         *stated = Rc::new(kept);
         true
     });
     arch.kuna_protoorder_types = statements;
+    arch.kuna_protoorder_variadic = variadic;
 }
 
 /// Is `ct`, or what it points at at any depth, named one of `names`?

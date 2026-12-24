@@ -1162,7 +1162,10 @@ mod kept_statement {
         let list = [(at(&reg, 0x38), 8, ptr_to(named_struct("struct_1"))), (at(&reg, 0x30), 8, int8())];
         let mut held = stated(&list);
         held.output = Some((at(&reg, 0), 8, ptr_to(named_struct("struct_1"))));
+        let output = held.output.clone();
         arch.kuna_protoorder_types.insert(k, Rc::new(held));
+        let named = NamedParams { params: list.to_vec(), named_general: Some(2), named_vector: None, stack_named: false, output };
+        arch.kuna_protoorder_variadic.insert(k, Rc::new(named));
         forget_statements_naming(&mut arch, &["struct_1".to_string()]);
         let now = statement(&arch, k).expect("the statement stands");
         let storage: Vec<_> = now.inputs.iter().map(|(a, n, _)| (a.get_offset(), *n)).collect();
@@ -1170,6 +1173,9 @@ mod kept_statement {
         assert_eq!(now.inputs[0].2.get_metatype(), type_metatype::TYPE_UNKNOWN);
         assert_eq!(now.inputs[1].2.get_metatype(), type_metatype::TYPE_INT);
         assert!(now.output.is_none(), "the return names the superseded structure");
+        let named = &arch.kuna_protoorder_variadic[&k];
+        assert_eq!(named.params[0].2.get_metatype(), type_metatype::TYPE_UNKNOWN);
+        assert_eq!((named.params.len(), named.output.is_none()), (2, true));
     }
 
     #[test]

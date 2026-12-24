@@ -358,10 +358,10 @@ fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
                 .all(|(a, s, _)| takes(a, *s, true))
         };
         // A save area names the parameters that are no save, however many it
-        // holds.
+        // holds. A PLT stub hands on both.
         takes(addr, size, true)
             && if spills_registers(fc.proto(), stated) {
-                !stated.spilled.contains(addr)
+                data.kuna_passthrough_stub_jump() == Some(op) || !stated.spilled.contains(addr)
             } else {
                 named(false) || named(true)
             }
@@ -493,6 +493,9 @@ pub(crate) fn taken_run(
 }
 
 /// [`body_registers`] with the argument register the run stops at, if any.
+///
+/// A PLT stub's own jump to a variadic export hands on every argument register:
+/// the export names the first ones, and its caller may have passed the others.
 fn body_run(
     data: &Funcdata,
     proto: &crate::fspec::FuncProto,
@@ -505,8 +508,11 @@ fn body_run(
     if data.kuna_protoorder_types(entry).is_some_and(|stated| !refuses_core_registers(data, proto, entry, stated)) {
         return None;
     }
-    let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
     let regs = general_arg_registers(proto.model());
+    if data.kuna_protoorder_variadic(entry).is_some() && data.kuna_passthrough_stub_jump() == Some(call) {
+        return Some((regs, None));
+    }
+    let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
     let full = data.kuna_passthrough_stack_arg_calls().contains(&call);
     let mut run = taken_run(dead, data.kuna_callee_entry_through(entry), &regs, full);
     if let Some(k) = data.kuna_protoorder_variadic(entry).and_then(|named| named.named_general) {
@@ -557,8 +563,8 @@ fn body_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -
     let entry = fc.get_entry_address();
     let (_, whole) = body_registers(data, fc.proto(), entry, fc.get_op())?.into_iter().find(|(a, _)| a == addr)?;
     let size = size.min(whole);
-    let facts = data.kuna_callee_entry_through(entry).or_else(|| data.kuna_callee_entry_dead(entry))?;
-    let width = facts.live_input_width(addr, size).unwrap_or(size);
+    let facts = data.kuna_callee_entry_through(entry).or_else(|| data.kuna_callee_entry_dead(entry));
+    let width = facts.and_then(|f| f.live_input_width(addr, size)).unwrap_or(size);
     data.get_func_proto().possible_input_param(addr, width).then_some(width)
 }
 
@@ -1386,6 +1392,11 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
                 .filter(|&op| stores_first_stack_arg(data, op))
                 .collect();
             data.kuna_set_passthrough_stack_arg_calls(stack);
+            let stub = (0..data.num_calls())
+                .map(|i| data.get_call_specs(i))
+                .find(|fc| fc.is_bound_tail())
+                .map(|fc| fc.get_op());
+            data.kuna_set_passthrough_stub_jump(stub);
         }
     }
     let first = first_calls(data);
@@ -3343,7 +3354,7 @@ fn fixed_plan(
     let stated: Vec<(Address, int4)> = inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
     let types = data.kuna_protoorder_types(fc.get_entry_address());
     let strict = !types.is_some_and(|t| t.arity_sound);
-    let spills = types.is_some_and(|t| spills_registers(proto, t));
+    let spills = data.kuna_passthrough_stub_jump() != Some(fc.get_op()) && types.is_some_and(|t| spills_registers(proto, t));
     let saved = |a: &Address| spills && types.is_some_and(|t| t.spilled.iter().any(|s| same_slot(proto, s, a)));
     // An input no op has written or read yet only fills the gap in front of an
     // argument the call does pass, and reading its register this late starts the

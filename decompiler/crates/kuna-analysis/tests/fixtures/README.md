@@ -3615,6 +3615,13 @@ the recipe is its first comment. `fwd` leaves the `x8` its caller set to `mk`, w
 the recipe is its first comment. `pack` copies `r0` only for its last call, past the bytes where its decompile stops. Used by
 `tests/cli/passthrough-keeps-an-argument-a-body-cut-short-does-not-use-arm.json`.
 
+### `callargs_varstub_aarch64.so` — a PLT stub of a variadic function
+
+`callargs_varstub_aarch64.c`, 5296 bytes, SHA-256
+`936204f9e0b401dd9831240a428a93672da1aa6f88b0760fa25dbec6fab1337a`:
+the recipe is its first comment. `get_field(t, tag, ...)` hands its `va_list` to a callee, so its save area stays and it states two parameters. Used by
+`tests/cli/passthrough-hands-every-register-through-a-variadic-stub-aarch64.json`.
+
 ### `callargs_xr_aarch64.so` — the indirect result register `x8`
 
 `callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256

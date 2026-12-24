@@ -9155,12 +9155,17 @@ on the stack, and printed `sc9(1,2,3,4,5,6,7,8,9)`, the `1` bound to the
 relink puts the call's old inputs back and says so in a warning at the call
 (`rebind`). A
 callee whose recovered prototype is variadic states no types, but files its
-named parameters' storage (`kuna_protoorder.rs (state_variadic)`): a call's
+named parameters' storage and what it returns, for a tail call that hands it
+back (`kuna_protoorder.rs (state_variadic)`): a call's
 arguments in them go first, in their order, and every other argument follows
 as a variadic one, a `double` in `xmm0` too. A function that hands a register on
 to such a callee takes it only where it is a named one: the prologue saves the
 others whatever the call passed (sqlite's `deleteCell` reaches `sqlite3_log`, and
-its calls gained two arguments nothing sets).
+its calls gained two arguments nothing sets). A PLT stub's own jump hands on
+every argument register, whatever the export's body does with it, so one bound to
+a variadic export passes the whole general register file, and one whose export
+only spills a parameter passes that too (`Funcdata::kuna_passthrough_stub_jump`,
+fixture `callargs_varstub_aarch64`).
 
 **A forwarded register fills its slot.** A register trial the scoring leaves
 inactive because it stands on the function's own value -- its input Varnode, or
