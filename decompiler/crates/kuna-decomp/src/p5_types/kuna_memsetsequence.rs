@@ -295,15 +295,17 @@ pub(crate) fn detect_fill_run(data: &Funcdata, move_ops: &mut Vec<WriteNode>) ->
         if (copy_const_offset(data, move_ops[i].op) & 0xff) as u8 != fb {
             break;
         }
-        // slot holds the COPY byte-size
-        expect = move_ops[i].offset + move_ops[i].slot as u64;
+        // slot holds the COPY byte-size. Offsets are addresses in their space, so
+        // a stack run below the frame base ends at the wrap (-8 + 8 is 0), as C++'s
+        // uintb arithmetic computes.
+        expect = move_ops[i].offset.wrapping_add(move_ops[i].slot as u64);
         last_idx = i as i64;
     }
     // A memset is a RUN: require at least 2 COPYs
     if last_idx < 1 {
         return None;
     }
-    let total_bytes: int4 = (expect - run_start) as int4;
+    let total_bytes: int4 = expect.wrapping_sub(run_start) as int4;
     // ...and a minimum fill footprint
     if total_bytes < MemsetSequence::MINIMUM_FILL_BYTES {
         return None;

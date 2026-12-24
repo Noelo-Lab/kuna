@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "mixed",
+    "--assert-strict",
+    "--assert",
+    "type a1 int"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdlock_a64be.so",
+    "binary_sha256": "c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f",
+    "binary_size": 3256,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdlock_a64be.so",
+    "selector": "mixed",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned int mixed\\(int a0,int a1\\)\\n\\{\\n  return mix\\(a0,1,a1\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "void mixed\\("
+    ],
+    "stderr_absent": [
+      "rejected"
+    ]
+  },
+  "notes": "The big-endian build: the locked `int a0` is the low four bytes of x0 at offset 4, beside the extension op that fills the register, and mix states its result in the same four bytes."
+}

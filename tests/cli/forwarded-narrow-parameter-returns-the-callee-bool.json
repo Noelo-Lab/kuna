@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64.so",
+    "binary_sha256": "b1bc96ee8f4be024af0eba15226a7b6358b19f22ffbdf2a34b4d4131f1b06d0e",
+    "binary_size": 7112,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64.so",
+    "selector": "below_seven",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "bool below_seven\\(int a0\\)\\n\\{\\n  return below\\(a0,7\\); // tail-call\\n\\}",
+      "bool digit_seven\\(unsigned int a0\\)\\n\\{\\n  return digit\\(a0,7\\); // tail-call\\n\\}",
+      "bool wdigit_seven\\(unsigned int a0\\)\\n\\{\\n  return wdigit\\(a0,7\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "char (below|digit|wdigit)_seven\\("
+    ]
+  },
+  "notes": "below_seven is `mov w1,#7; b below` around `_Bool below(int, int)`. The callee reads w0, four bytes of which its one-byte result is not split from, so the RETURN read a copy of the result and all three wrappers printed `char`, on little-endian AArch64 too."
+}

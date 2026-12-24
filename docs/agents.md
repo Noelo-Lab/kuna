@@ -79,8 +79,9 @@ triggers the workspace suite in CI.
   unconditionally with a one-pass stage test. Extend a related option or add a
   value to it when refining an existing feature.
 - Put new native logic in `kuna_<slug>.rs` in its phase folder. For a new option,
-  fill every `[[settable]]` field in `decompiler/crates/kuna-decomp/phases.toml`,
-  including tier and symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
+  add its `[[settable]]` row as `decompiler/crates/kuna-decomp/phases.d/NNNN-<option>.toml`
+  (`NNNN` one past the highest there) with every field filled, including tier and
+  symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
   Recapture `tests/fixtures/phase_catalog_rows.json` as `tests/catalog_bytecompat.rs`
   shows. Regenerate `docs/options.md` with `kuna catalog --markdown > docs/options.md`.
 - The catalog gives the product default. Use mode presets for size and risk trade-offs.
@@ -130,4 +131,5 @@ Use the guide for the part you are changing.
 - **JVM engine** · [Usage](jvm.md) · [Options](options-jvm.md) · [Benchmarks](jvm-benchmark.md)
 - **Front-ends and processors** · [CLI](cli.md) · [Ghidra](ghidra-integration.md) · [Browser](web-integration.md) · [SLEIGH specs](sleigh-specs.md)
 - **Development tools** · [Improvement pipeline](improvement-pipeline.md) · [RE pipeline](re-pipeline.md) · [DecBench](decbench-loop.md) · [Observatory](observatory.md) · [Pre-PR checks](prepr.md)
+- **IR against machine code** (developer check) · [kuna-semcheck](../decompiler/crates/kuna-semcheck/README.md)
 - **Build and release** · [Dev container](devcontainer.md) · [Nightly CI](nightly.md) · [Release process](release.md)

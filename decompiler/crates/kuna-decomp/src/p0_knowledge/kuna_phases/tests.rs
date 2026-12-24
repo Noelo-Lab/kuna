@@ -37,10 +37,18 @@ fn github_anchor_matches_rendered_heading_text() {
     }
 }
 
-/// The lines of the registry source, `phases.toml`.
+/// The lines of the registry sources: `phases.toml` and every `phases.d/*.toml`.
 fn registry_lines() -> Vec<String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("phases.toml");
-    std::fs::read_to_string(path).unwrap().lines().map(str::to_string).collect()
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![crate_dir.join("phases.toml")];
+    for entry in std::fs::read_dir(crate_dir.join("phases.d")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|x| x == "toml") {
+            files.push(path);
+        }
+    }
+    let text: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    text.iter().flat_map(|t| t.lines()).map(str::to_string).collect()
 }
 
 fn registry_rows(table: &str) -> usize {
@@ -332,6 +340,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) The 4-byte width of the string-literal markup -- read at the
         // commit boundary like `widestrings`. Default-off (aggressive on).
         "widestrings32",
+        // (kuna) The log-level prefix of a kernel module's message literals --
+        // read by the string-literal pass. Default-on, kernel modules only.
+        "kernlog",
         "entry_disc",
         // (kuna) `.eh_frame` LSDA landing-pad discovery sub-feature of entry_disc
         // (GccExceptionAnalyzer), default-off; analysis-tier, no codegen live reader.
@@ -411,6 +422,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) Call tables: an analysis-pass gate read console-side, like
         // `tailcallentry` above. Default-on.
         "calltable",
+        // (kuna) The images whose register displacements the reference walk
+        // reads as offsets: valued `pic|all`, read console-side.
+        "regoffset",
         // (kuna) Stripped Mach-O stub naming: an analysis-pass gate read
         // console-side, like `calltable` above. Default-on.
         "stubbinds",
