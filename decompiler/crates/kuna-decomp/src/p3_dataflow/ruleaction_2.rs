@@ -110,6 +110,7 @@ fn set_fresh_output(data: &mut Funcdata, op: OpId, vn: VarnodeId) {
         .set_def(vn, info, &mut no_replace)
         .expect("set_fresh_output: set_def on fresh varnode");
     data.obank_mut().get_mut(op).expect("set_fresh_output: stale op").set_output(Some(vn));
+    data.bump_cse_root(op);
 }
 
 /// `Funcdata::opBoolNegate(vn, op, insertafter)` (`funcdata_op.cc:560`).

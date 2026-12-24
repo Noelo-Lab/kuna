@@ -843,6 +843,19 @@ fn empty_store_has_no_record() {
     assert!(store.records(&fd).is_empty());
 }
 
+/// A cleared store has no record of a cascade a decompile found, so the
+/// function's next decompile finds it again with the restart that found it.
+#[test]
+fn a_cleared_store_forgets_every_record() {
+    let fd = build_fd();
+    let mut store = KunaLoweredSwitchStore::new();
+    store.push(&fd, sample_record(&fd));
+    assert!(store.has_record(&fd));
+    store.clear();
+    assert!(!store.has_record(&fd));
+    assert!(store.records(&fd).is_empty());
+}
+
 // -----------------------------------------------------------------------------
 // ActionLowerSwitchInstall (the install half).
 //

@@ -3208,10 +3208,15 @@ Behaviors specific to `decompile-all`:
     or table, and neither does a serial run that is not callee-first. The
     register arguments a serial run recovers by default on a 32-bit MSVC image
     (`calleereginputs usercall`) need every caller and callee too, so a pool
-    does not print them. Under
-    `--jobs N` with the default, the parent prints a note and call-argument
-    types, those arguments and array globals can differ from the serial run; add
-    `--option protoorder off` to both to compare them byte for byte.
+    does not print them. A PLT stub's own tail call to the export the image
+    binds it to takes the export's whole prototype where that is proven; where
+    the export declares none, the proof is the export's recovered statement,
+    which a pool worker does not hold, so the pool prints that tail call with a
+    warning, as a serial run with `--option protoorder off` does. Under
+    `--jobs N` with the default, the parent prints a note and
+    call-argument types, those arguments, array globals and those stubs can
+    differ from the serial run; add `--option
+    protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*

@@ -5337,6 +5337,8 @@ pub struct TypeFactoryImpl {
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
     ledger_index: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// (kuna `pltlocal`) See [`TypeFactoryImpl::kuna_ever_enumerator`].
+    enumerators: RefCell<std::collections::HashSet<String>>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_mint_log`].
     mint_log: RefCell<Vec<String>>,
 }
@@ -5386,8 +5388,17 @@ impl TypeFactoryImpl {
             filled_parameters: RefCell::new(BTreeSet::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
+            enumerators: RefCell::new(Default::default()),
             mint_log: RefCell::new(Vec::new()),
         }
+    }
+
+    /// (kuna `pltlocal`) Has any enumeration ever interned here named a value
+    /// `name`?  A dropped or completed enumeration still counts, so only `false`
+    /// is a fact about the types held now: every enumeration reaches the
+    /// container through [`Self::insert`].
+    pub fn kuna_ever_enumerator(&self, name: &str) -> bool {
+        self.enumerators.borrow().contains(name)
     }
 
     /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`] when
@@ -5690,6 +5701,9 @@ impl TypeFactoryImpl {
             )));
         }
         store.tree.insert(key);
+        if let DatatypeKind::Enum { namemap } = &newtype.kind {
+            self.enumerators.borrow_mut().extend(namemap.values().cloned());
+        }
         if newtype.id != 0 {
             self.note_struct_name(&newtype.name);
             // Keep nametree ordered by (name,id) (C++ DatatypeNameCompare).
@@ -6640,10 +6654,12 @@ impl TypeFactoryImpl {
     /// header declares an enumerator beside the functions and the globals, and
     /// neither `find_by_name` nor the symbol table sees it.
     pub fn has_enumerator(&self, name: &str) -> bool {
-        self.store.borrow().tree.iter().any(|key| match &key.0.kind {
-            DatatypeKind::Enum { namemap } => namemap.values().any(|value| value == name),
-            _ => false,
-        })
+        // Reading every type held is only for a name some enumeration has had.
+        self.kuna_ever_enumerator(name)
+            && self.store.borrow().tree.iter().any(|key| match &key.0.kind {
+                DatatypeKind::Enum { namemap } => namemap.values().any(|value| value == name),
+                _ => false,
+            })
     }
 
     // -- Dependency ordering (type.cc:3745-3773) ------------------------------
@@ -8944,6 +8960,42 @@ mod tests {
         let a = crate::dtype::TypeFactory::get_type_array(&f, 5, Rc::clone(&i4)).unwrap();
         let back = roundtrip(&a, true);
         assert!(Rc::ptr_eq(&back, &a), "full <type array> re-interns to the same object");
+    }
+
+    /// (kuna `pltlocal`) Both ways an enumeration gets its names, a completion and
+    /// a decode, record them, and a name it lost stays recorded.
+    #[test]
+    fn every_enumerator_interned_is_recorded() {
+        use kuna_base::marshal::{Decoder, Encoder, PackedDecode, PackedEncode};
+        use crate::prettyprint::ids::ELEM_TYPE;
+        use kuna_base::marshal::{ATTRIB_METATYPE, ATTRIB_NAME, ATTRIB_SIZE, ATTRIB_VALUE, ELEM_VAL};
+        let names = |name: &str| std::collections::BTreeMap::from([(1u64, name.to_string())]);
+        let f = factory();
+        let mode = TypeFactory::get_type_enum(&f, "mode_t").unwrap();
+        assert!(!f.kuna_ever_enumerator("mode_on"));
+        let mode = TypeFactory::set_enum_values(&f, &mode, names("mode_on")).unwrap();
+        TypeFactory::set_enum_values(&f, &mode, names("mode_off")).unwrap();
+        assert!(f.kuna_ever_enumerator("mode_on") && f.kuna_ever_enumerator("mode_off"));
+        assert!(!f.kuna_ever_enumerator("mode_t"));
+
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut e = PackedEncode::new(&mut bytes);
+        e.open_element(&ELEM_TYPE);
+        e.write_string(&ATTRIB_NAME, b"mode_t");
+        e.write_signed_integer(&ATTRIB_SIZE, 4);
+        e.write_string(&ATTRIB_METATYPE, b"enum_uint");
+        e.open_element(&ELEM_VAL);
+        e.write_string(&ATTRIB_NAME, b"mode_off");
+        e.write_signed_integer(&ATTRIB_VALUE, 1);
+        e.close_element(&ELEM_VAL);
+        e.close_element(&ELEM_TYPE);
+        drop(e);
+        let m = kuna_base::space::AddrSpaceManager::new();
+        let mut d = PackedDecode::new(&m);
+        d.ingest_stream(&bytes).unwrap();
+        let g = factory();
+        g.decode_type(&mut d).unwrap();
+        assert!(g.kuna_ever_enumerator("mode_off") && !g.kuna_ever_enumerator("mode_on"));
     }
 
     /// `decode_integer_format` is the inverse of the wire format vocabulary

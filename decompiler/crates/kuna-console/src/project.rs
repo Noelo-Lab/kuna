@@ -146,6 +146,11 @@ pub struct FuncResult {
     /// `va_list` the project header declares by including `<stdarg.h>`; set by
     /// the printer where it emits that initializer, never read from the text.
     pub stdarg: bool,
+    /// (kuna) Whether the function's prototype was input-locked when it
+    /// rendered: its parameters were stated (a declaration, the binary's type
+    /// information, a prototype parked for its name) rather than recovered.
+    /// `None` on every record that did not render.
+    pub input_locked: Option<bool>,
     /// The analysis warnings `code` carries as comments, each at the address
     /// the engine recorded it at (in the target's address units). Empty on
     /// every error record.
@@ -730,6 +735,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -774,6 +780,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -806,6 +813,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -1034,12 +1042,12 @@ pub fn decompile_pulled(
                 // parameters for, as taking any, the export's and `decompile-all`'s
                 // alike (`unknown_stub_params`, below). A stub whose jump kuna resolved
                 // keeps the prototype it proved (`stub_forwards_unknown`). A stub is
-                // one by its shape (`is_jump_stub`), or on any architecture a function
+                // one by its shape (`forwards_by_shape`), or on any architecture a function
                 // the image links as a stub that does nothing but that jump
                 // (`is_forwarding_stub`).
                 let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
                     && !fd.get_func_proto().is_input_locked()
-                    && (is_jump_stub(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address))
+                    && (forwards_by_shape(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address))
                     && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd);
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
@@ -1186,6 +1194,7 @@ pub fn decompile_pulled(
                         synth: None,
                         pointerargs,
                         stdarg,
+                        input_locked: Some(fd.get_func_proto().is_input_locked()),
                         warnings,
                         detail,
                     })
@@ -1216,6 +1225,7 @@ pub fn decompile_pulled(
                         synth: None,
                         pointerargs: None,
                         stdarg: false,
+                        input_locked: None,
                         warnings: Vec::new(),
                         detail: None,
                     }),
@@ -1247,6 +1257,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             }),
@@ -1425,21 +1436,60 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// Is the function at `vma` a jump stub: one indirect jump, such as an x86 PLT
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
-/// stub forwards whatever its caller passes, so a C render states one whose
-/// jump kuna could not follow, and that it recovered no parameters for, as
-/// taking any ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]): this is
-/// the shape alone. An ELF PLT header, the lazy-binding trampoline, is one too
-/// ([`is_x86_plt_header`]), and on an AArch64 image so is code shaped as a PLT
-/// entry or header ([`is_aarch64_plt_entry`]). On other architectures, and for
-/// other shapes (a Mach-O arm64 stub, `adrp; ldr x16; br x16`, or an ARM PLT
-/// stub, `add; add; ldr pc`), the render asks the decompile instead
-/// ([`kuna_decomp::kuna_unitcalls::only_forwards`]). A direct `jmp` to a
-/// decompiled function keeps the parameters recovered for it.
-fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
+/// stub forwards whatever its caller passes, so in an export one kuna recovered
+/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
+/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
+/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
+/// not, and a direct `jmp` to a decompiled function keeps the parameters
+/// recovered for it.
+pub fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
+    prog.lone_jump_target(vma) == Some(None)
+        || (prog
+            .read_bytes(vma, 4)
+            .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
+            && prog.lone_jump_target(vma + 4) == Some(None))
+        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+}
+
+/// An AArch64 PLT entry the loader named for an import, forwarding through its
+/// GOT slot. The loader says which entries are imports; the loader crate says
+/// whether the code is a stub that loads its own slot and branches through it
+/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
+/// Both are required: the shape alone proves no import, and an import's entry of
+/// another shape keeps the parameters recovered for it. AArch64 instructions are
+/// little-endian in either data order.
+pub fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
+        let entry = Address::new(std::rc::Rc::clone(space), vma);
+        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
+    });
+    is_import_entry
+        && aarch64_plt_forwards(vma, |at| {
+            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        })
+}
+
+/// Whether a C render takes the function at `vma` for a stub by its shape: one
+/// indirect jump, perhaps after `endbr64` or `endbr32`, as [`is_jump_stub`]
+/// takes; an ELF PLT header, the lazy-binding trampoline
+/// ([`is_x86_plt_header`]); and on an AArch64 image code shaped as a PLT entry
+/// or header ([`is_aarch64_plt_shaped`]). A stub forwards whatever its caller
+/// passes, so the render states one whose jump kuna could not follow, and that
+/// it recovered no parameters for, as taking any
+/// ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]). On other
+/// architectures, and for other shapes (a Mach-O arm64 stub, `adrp; ldr x16;
+/// br x16`, or an ARM PLT stub, `add; add; ldr pc`), the render asks the
+/// decompile instead ([`kuna_decomp::kuna_unitcalls::only_forwards`]). A
+/// direct `jmp` to a decompiled function keeps the parameters recovered for it.
+///
+/// It is wider than [`is_jump_stub`] and [`is_aarch64_plt_entry`]: a PLT header,
+/// and AArch64 code by its shape alone, forward their caller's arguments but
+/// name no import.
+fn forwards_by_shape(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (starts_with_endbr(prog, vma) && prog.lone_jump_target(vma + 4) == Some(None))
         || is_x86_plt_header(prog, vma)
-        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_shaped(prog, vma))
 }
 
 /// A stub on any architecture, whatever its code's shape: the decompile `fd`
@@ -1455,7 +1505,7 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
 /// PowerPC64's `__glink_PLTresolve` does. Each hands its caller's arguments on.
 /// A thunk through a pointer in the program's own data, or a function that only
 /// ends in such a jump, is not one. An entry the image binds to its own export
-/// (`kuna_pltlocal`) is left out, as on AArch64 ([`is_aarch64_plt_entry`]).
+/// (`kuna_pltlocal`) is left out, as on AArch64 ([`is_aarch64_plt_shaped`]).
 fn is_forwarding_stub(prog: &ConsoleProgram, fd: &Funcdata, vma: u64) -> bool {
     const SLOT_SECTIONS: &[&str] =
         &[".got", ".got.plt", ".plt", "__got", "__auth_got", "__la_symbol_ptr", "__nl_symbol_ptr"];
@@ -1517,7 +1567,7 @@ fn is_x86_plt_header(prog: &ConsoleProgram, vma: u64) -> bool {
 /// (`kuna_pltlocal`) is not taken by the shape: what it forwards is its
 /// export's, which gottailcall's bound tail call settles (`kuna_gottailcall`).
 /// AArch64 instructions are little-endian in either data order.
-fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+fn is_aarch64_plt_shaped(prog: &ConsoleProgram, vma: u64) -> bool {
     const BTI_C: u32 = 0xd503_245f;
     const STP_X16_X30_PUSH: u32 = 0xa9bf_7bf0;
     let word = |at: u64| prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -3986,6 +4036,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }

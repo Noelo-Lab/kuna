@@ -553,7 +553,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
     match body {
         Body::Function { start, end, name } => {
             let (addr, size) = function_bounds(prog, *start, *end)?;
-            prog.declare_function(addr, name.as_deref(), size)
+            prog.declare_function(addr, name.as_deref(), size, crate::engine::NameSource::Declared)
                 .map(|_| ())
                 .map_err(|e| e.explain().to_string())
         }
@@ -570,7 +570,9 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::DataName { addr, name } => crate::kuna_dataname::apply(prog, *addr, name),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
-            prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
+            prog.declare_import(slot, name, crate::engine::NameSource::Declared)
+                .map(|_| ())
+                .map_err(|e| e.explain().to_string())
         }
         Body::MmioMask { addr, size, mask, name } => {
             let offset = data_addr(prog, *addr)?.get_offset();

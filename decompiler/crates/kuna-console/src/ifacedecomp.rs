@@ -1812,8 +1812,10 @@ decomp_command!(
         let (addr, _size) = parse_input_code_address(prog, s).map_err(IfaceError::parse)?;
         s.skip_ws();
         let mut name = s.read_token(); // optional
+        let mut origin = crate::engine::NameOrigin::new(crate::engine::NameSource::Declared);
         if name.is_empty() {
             name = prog.arch().name_function(&addr);
+            origin = crate::engine::NameOrigin::new(crate::engine::NameSource::Placeholder);
         }
         let type_code = prog
             .arch()
@@ -1841,7 +1843,7 @@ decomp_command!(
             .new_funcdata(&name, addr.clone(), UNBOUNDED_SIZE)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         // Make the function loadable by `load function <name>` (the console boundary).
-        prog.register_symbol(&name, addr);
+        prog.register_symbol(&name, addr, origin);
         // C++ reads an optional trailing "nocode" keyword (setNoCode on fd).
         s.skip_ws();
         let nocode = s.read_token();
@@ -4134,7 +4136,8 @@ decomp_command!(
         if name.is_empty() {
             return Err(IfaceError::parse("Missing import name"));
         }
-        prog.declare_import(slot, &name).map_err(|e| IfaceError::execution(e.explain().to_string()))?;
+        prog.declare_import(slot, &name, crate::engine::NameSource::Declared)
+            .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         status.out(&format!("Successfully mapped import {name}\n"));
         Ok(())
     }
