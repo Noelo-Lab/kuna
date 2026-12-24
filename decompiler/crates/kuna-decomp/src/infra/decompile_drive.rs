@@ -2206,7 +2206,7 @@ fn recover_one_contract(
 /// callees' contracts and states its own tail callees first, with no
 /// instruction bound but the run's, and with the format sites the loader parked
 /// for it. Its statement is the stub's whole prototype, so the stub prints what
-/// the export decompiled alone does, and is refused where that decompile fails
+/// the export decompiled alone does, and is unproven where that decompile fails
 /// or states nothing. The drive sees only the statements made before it, and
 /// only the export's own statement and the outputs it returned are kept.
 fn recover_own_export(

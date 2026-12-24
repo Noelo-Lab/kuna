@@ -157,7 +157,7 @@ impl CallerTypes {
 
 /// The run's record: what each function's own recovery gave its parameters,
 /// what every call passed, and what was decided.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct Ledger {
     /// The whole-binary driver is recording the decompiles it runs.
     pub recording: bool,

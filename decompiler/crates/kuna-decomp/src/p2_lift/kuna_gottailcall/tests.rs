@@ -64,37 +64,7 @@ fn a_refusal_is_due_before_the_other_callees_are_decompiled() {
     assert!(ledger.waiting.is_empty());
 }
 
-/// A stub refused before its export was decompiled never reached `record`, so its pair is
-/// still in `bound`: it is due once the export is decompiled, and only once.
-#[test]
-fn a_refused_stub_is_due_once_its_export_is_decompiled() {
-    let (stub, export) = ((1, 0x580), (1, 0x660));
-    let mut ledger = Ledger { recording: true, ..Ledger::default() };
-    ledger.planned.extend([stub, export]);
-    ledger.seen.insert(stub);
-    ledger.bound.borrow_mut().insert((stub, export));
-    assert!(ledger.take_due().is_empty());
-    assert_eq!(ledger.stubs.get(&stub), Some(&export));
-    ledger.seen.insert(export);
-    assert_eq!(ledger.take_due(), BTreeSet::from([stub]));
-    // Refused again after the export was decompiled: the refusal stands.
-    ledger.bound.borrow_mut().insert((stub, export));
-    assert!(ledger.take_due().is_empty());
-    assert!(ledger.stubs.is_empty());
-}
-
-/// An export outside the run's plan is never decompiled, so its refused stub does not wait.
-#[test]
-fn a_refused_stub_of_an_unplanned_export_does_not_wait() {
-    let (stub, export) = ((1, 0x580), (1, 0x660));
-    let mut ledger = Ledger { recording: true, ..Ledger::default() };
-    ledger.planned.insert(stub);
-    ledger.bound.borrow_mut().insert((stub, export));
-    assert!(ledger.take_due().is_empty());
-    assert!(ledger.stubs.is_empty());
-}
-
-/// `return_hint_caller.c`'s `alloc_node` is first stated `void`, and its stub is refused on that
+/// `return_hint_caller.c`'s `alloc_node` is first stated `void`, and its stub is unproven on that
 /// statement. A caller reads its result, so the run decompiles it again returning a pointer, and
 /// the stub is stale from then on, whatever its own later decompiles read: a round that redoes the
 /// stub may keep its first result. Once taken, the stub is stale again only if the export is

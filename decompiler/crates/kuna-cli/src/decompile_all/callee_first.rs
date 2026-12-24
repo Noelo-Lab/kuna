@@ -141,6 +141,7 @@ pub(crate) fn decompile_callee_first(
         ..Default::default()
     };
     let mut reads = VoidReads::default();
+    let bound_definitions: BTreeSet<u64> = prog.arch().plt_local.iter().map(|&(_, definition)| definition).collect();
     for &(index, park) in &plan {
         let first = decompile_planned(prog, &targets[index], park, &base);
         landed(&first);
@@ -148,6 +149,9 @@ pub(crate) fn decompile_callee_first(
         if let Some(k) = vote_key(&targets[index]) {
             reads.decompiled(k);
             prog.arch_mut().kuna_gottailcall.seen.insert(k);
+            if bound_definitions.contains(&k.1) {
+                reads.read_early(prog, k);
+            }
         }
         reads.settle(prog, &targets, &plan, &base, &mut slots);
     }
@@ -203,6 +207,15 @@ impl VoidReads {
     fn decompiled(&mut self, k: (i32, u64)) {
         self.stamp += 1;
         self.stamp_of.insert(k, self.stamp);
+    }
+
+    /// (kuna `gottailcall`) `k`, which a PLT stub is bound to, was just
+    /// decompiled for the first time: file what the functions that read it
+    /// before then are owed, as a redo that changed its return does. The call
+    /// graph does not see through every stub (RISC-V's `auipc`/`ld`/`jalr`), so
+    /// a caller can come first and hold a `double` as an integer.
+    fn read_early(&mut self, prog: &ConsoleProgram, k: (i32, u64)) {
+        self.owed.changed(prog.arch(), k, self.stamp, &self.stamp_of);
     }
 
     /// Decompile again, in plan order, every function recovered `void` whose
@@ -446,7 +459,7 @@ fn custom_reg_round(
                         redo.discard(prog);
                         let (slot, stated) = &undecided[&index];
                         slots.restore(index, slot.clone());
-                        stated.restore_own(prog.arch_mut());
+                        stated.restore(prog.arch_mut());
                         lost.insert(k.1);
                     }
                     _ => slots.put(index, redo.again),
@@ -460,11 +473,10 @@ fn custom_reg_round(
                 decision.groups().filter(|(c, ..)| fresh.contains_key(c)).flat_map(|(_, members, ..)| members).collect();
             for &(index, _) in plan {
                 if vote_key(&targets[index]).is_some_and(|k| lost.contains(&k.1) && !decided.contains(&k.1)) {
-                    // Restored after other decompiles ran: its own statements go
-                    // back, the tables the later decompiles wrote stay theirs.
+                    // Restored after other decompiles ran, whose rows stay theirs.
                     let (slot, stated) = &undecided[&index];
                     slots.restore(index, slot.clone());
-                    stated.restore_own(prog.arch_mut());
+                    stated.restore(prog.arch_mut());
                 }
             }
             admitted.clear();
@@ -1019,7 +1031,7 @@ fn narrow_changed(prog: &ConsoleProgram, k: (i32, u64), before: Option<&kuna_dec
 /// (kuna `gottailcall`) Decompile once more, in plan order, each bound PLT
 /// stub whose export was decompiled again after the stub's first decompile, or
 /// since this last redid it ([`kuna_decomp::kuna_gottailcall::take_stale_stubs`]),
-/// and keep that result, a refusal included: the stub's result so far may rest
+/// and keep that result unless it failed: the stub's result so far may rest
 /// on a statement the export no longer parks, and this one rests on the
 /// export's last. It runs before the `structsynth` sweep, which may forget the
 /// statement of an export its budget leaves out and keep that export's body
@@ -1042,20 +1054,22 @@ fn redo_stale_stubs(
     }
     for &(index, park) in plan {
         if vote_key(&targets[index]).is_some_and(|k| stale.contains(&k)) {
-            slots.put(index, decompile_planned(prog, &targets[index], park, base));
+            let again = decompile_planned(prog, &targets[index], park, base);
+            if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &again)) {
+                slots.put(index, again);
+            }
         }
     }
 }
 
 /// A redo of a planned target in a round that may keep the target's first
-/// result, with every table the run's decompiles had written before the redo
-/// ([`kuna_decomp::kuna_protoorder::Statements`]). The redo writes them as it
+/// result, with what the target had stated before the redo
+/// ([`kuna_decomp::kuna_protoorder::Statements`]). The redo states anew as it
 /// parks and records, so a round that keeps the first result
-/// [`Redo::discard`]s the redo, which puts them back: whatever rule drops it
+/// [`Redo::discard`]s the redo, which puts that back: whatever rule drops it
 /// (the arity or the narrow return moved, or its C failed after it parked), a
 /// caller, a round's vote or a bound PLT stub after it reads what the bodies
-/// the run prints state. Each round keeps or discards a redo before it starts
-/// the next decompile, and edits a ledger of its own only after the discard.
+/// the run prints state.
 struct Redo {
     /// The redo's result.
     again: FuncResult,

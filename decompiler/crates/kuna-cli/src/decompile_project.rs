@@ -525,7 +525,7 @@ pub(crate) fn decompile_project(
             eprintln!(
                 "note: --jobs decompiles without the callee-first order (option protoorder, on by \
                  default), so call-argument types, which globals and tables are arrays, and \
-                 which PLT stubs are decompiled can differ from a serial run; add --option \
+                 what a PLT stub passes on can differ from a serial run; add --option \
                  protoorder off to make the two byte-identical"
             );
         }
@@ -561,8 +561,7 @@ pub(crate) fn decompile_project(
         // (kuna `gottailcall`) A selection decompiles the export a PLT stub
         // tail-calls by itself when the selection leaves it out, as `decompile`
         // and a narrowed `decompile-all` do (`decompile_all::decompile_entries`),
-        // so the stub takes the export's prototype here too rather than being
-        // refused for want of a statement.
+        // so the stub takes the export's prototype here too.
         prog.arch_mut().kuna_tail_callee_batch = !whole;
         let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &mut |prog, targets, first| {
             if first {

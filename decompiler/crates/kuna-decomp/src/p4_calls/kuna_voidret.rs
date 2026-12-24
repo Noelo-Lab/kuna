@@ -1334,6 +1334,78 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), returns: Option<Return
     }
 }
 
+/// The ledger's rows about one function: what its last decompile returned, and
+/// how it holds and hands on what its callees return.
+#[derive(Debug, Default, Clone)]
+pub struct OwnRows {
+    /// What it was recovered to return.
+    pub returns: Option<Returns>,
+    /// The storage it returned a value in.
+    pub storage: Option<(Address, int4)>,
+    params: Option<Vec<Option<bool>>>,
+    float_sources: Option<BTreeSet<(int4, uintb)>>,
+    float_bits: bool,
+    own_float: bool,
+    word: Option<(Address, int4, bool)>,
+    handed: Option<BTreeSet<(int4, uintb)>>,
+    held: Vec<((int4, uintb), Held)>,
+}
+
+/// The rows of `held` the reader `k` filed, by callee.
+fn held_by(ledger: &Ledger, k: (int4, uintb)) -> Vec<((int4, uintb), Held)> {
+    ledger.held.range((k, (int4::MIN, 0))..=(k, (int4::MAX, uintb::MAX))).map(|(&(_, callee), h)| (callee, h.clone())).collect()
+}
+
+/// The ledger's rows about the function keyed `k`, for [`restore_rows`].
+pub(crate) fn own_rows(arch: &Architecture, k: (int4, uintb)) -> OwnRows {
+    let v = &arch.kuna_voidret;
+    OwnRows {
+        returns: v.returns.get(&k).copied(),
+        storage: v.storage.get(&k).cloned(),
+        params: v.params.get(&k).cloned(),
+        float_sources: v.float_sources.get(&k).cloned(),
+        float_bits: v.float_bits.contains(&k),
+        own_float: v.own_float.contains(&k),
+        word: v.words.get(&k).cloned(),
+        handed: v.handed.get(&k).cloned(),
+        held: held_by(v, k),
+    }
+}
+
+/// Put back the rows [`own_rows`] read, before a decompile of the function keyed
+/// `k` the run then discarded, as [`restore`] does its return.
+pub(crate) fn restore_rows(arch: &mut Architecture, k: (int4, uintb), was: &OwnRows) {
+    fn row<V>(map: &mut BTreeMap<(int4, uintb), V>, k: (int4, uintb), was: Option<V>) {
+        match was {
+            Some(v) => {
+                map.insert(k, v);
+            }
+            None => {
+                map.remove(&k);
+            }
+        }
+    }
+    restore(arch, k, was.returns, was.storage.clone());
+    let v = &mut arch.kuna_voidret;
+    row(&mut v.params, k, was.params.clone());
+    row(&mut v.float_sources, k, was.float_sources.clone());
+    row(&mut v.words, k, was.word.clone());
+    row(&mut v.handed, k, was.handed.clone());
+    for (set, member) in [(&mut v.float_bits, was.float_bits), (&mut v.own_float, was.own_float)] {
+        if member {
+            set.insert(k);
+        } else {
+            set.remove(&k);
+        }
+    }
+    for (callee, _) in held_by(v, k) {
+        v.held.remove(&(k, callee));
+    }
+    for (callee, h) in &was.held {
+        v.held.insert((k, *callee), h.clone());
+    }
+}
+
 /// Copy onto `data` what each of its callees was last recovered to return, and
 /// the return storage its callers read when it is due: the register pieces of a
 /// joined return (a `struct timespec` in `rax:rdx`), or the one register.
