@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7704,
-    7704
+    7708,
+    7708
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3791,6 +3791,10 @@
     "data:SG-FOLD #3: the raw compare references the un-folded base v1 + 0x28",
     "data:SG-FOLD #4: folding keeps kuna register spelling and introduces no IDA intrinsic",
     "data:SG-FOLD #5: neither pass emits the IDA _QWORD alias",
+    "data:SG-FOLD-VALUES #1: a stored thread pointer is stored",
+    "data:SG-FOLD-VALUES #2: one path's assignment prints, and so does a value kept across a call",
+    "data:SG-FOLD-VALUES #3: no value is read back from the register after the call",
+    "data:SG-FOLD-VALUES #4: slot accesses print the register itself",
     "data:SG-FOLD-X64 #1: only the raw pass keeps __stack_chk_fail; fold elides the epilogue guard",
     "data:SG-FOLD-X64 #2: the raw pass references v1 + 0x28 on the load and compare lines",
     "data:SG-FOLD-X64 #3: the raw pass names the fs_offset base local",

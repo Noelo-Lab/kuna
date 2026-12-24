@@ -1614,6 +1614,8 @@ pub struct PrintC {
     /// (kuna `storesink`) The stores printed in both arms of the select they
     /// follow, planned per function before its declarations.
     store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
+    /// (kuna `stackguard fold`) The TLS base variables printed as their register.
+    tls_folds: std::collections::BTreeSet<crate::context::HighVariableId>,
     /// (kuna `storesink`) The store being printed in place of an arm's
     /// assignment, and that assignment, whose value the store prints.
     sink_value: Option<(OpId, OpId)>,
@@ -1790,6 +1792,7 @@ impl PrintC {
             tailform_skip: None,
             select_skip: Vec::new(),
             store_sinks: Vec::new(),
+            tls_folds: Default::default(),
             sink_value: None,
             void_tail_default: None,
             loop_breaks: Vec::new(),
@@ -2210,6 +2213,7 @@ impl PrintC {
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.store_sinks.clear();
+        self.tls_folds.clear();
         self.sink_value = None;
         self.stmt_op = None;
         self.label_names.clear();
@@ -3066,6 +3070,11 @@ impl PrintC {
             self.emit_comment_group(fd, None);
         } else {
             self.store_sinks = self.plan_store_sinks(fd, arch);
+            self.tls_folds = if self.out_lang == crate::kuna_lang::OutLang::C {
+                crate::p9_emit::kuna_tlsfold::plan(fd, arch)
+            } else {
+                Default::default()
+            };
             // (kuna forstep) plan the loops first: a temporary the `for` update absorbs
             // is no longer declared.
             let plans = fd.sblocks_ref().root.map(|root| self.loop_plans(fd, arch, root));
@@ -3101,6 +3110,7 @@ impl PrintC {
                 self.record_warning(crate::kuna_functionwarnings::Warning::new(None, &warning), &text);
             }
             self.store_sinks.clear();
+            self.tls_folds.clear();
         }
         // (kuna warnstyle, DIV-39) drain any slug still pending from a
         // construct with no closer flush point onto the last body line, so no
@@ -3651,27 +3661,6 @@ impl PrintC {
         }
     }
 
-    /// Whether every instance of `high` reaches a foldable TLS base read, so the
-    /// variable is fully inlined and needs no declaration under `stackguard fold`.
-    fn tls_fold_covers_high(
-        &self,
-        fd: &Funcdata,
-        arch: &Architecture,
-        high: crate::context::HighVariableId,
-    ) -> bool {
-        let Some(h) = fd.high_bank().get(high) else {
-            return false;
-        };
-        let n = h.num_instances();
-        if n == 0 {
-            return false;
-        }
-        (0..n).all(|i| {
-            let vn = h.get_instance(i);
-            crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, vn)
-        })
-    }
-
     /// Emit one `<type> <name>;  // <storage>` declaration per named local
     /// HighVariable, in the order `declorder` picks, returning `true` if any were emitted (C++
     /// `emitLocalVarDecls` + `emitVarDeclStatement`, printc.cc:2652).  The W4
@@ -3736,14 +3725,8 @@ impl PrintC {
                 None => continue,
             };
             seen.insert(high);
-            // `stackguard fold`: the TLS base high is inlined at every use and its
-            // statement is suppressed, so its declaration is dead. Only omit it
-            // when EVERY instance reaches the same foldable read; a merged high
-            // with an unrelated instance keeps its declaration (and its name).
-            if arch.stack_guard_fold
-                && self.out_lang == crate::kuna_lang::OutLang::C
-                && self.tls_fold_covers_high(fd, arch, high)
-            {
+            // (kuna stackguard fold) A TLS base printed as its register is not declared.
+            if self.tls_folds.contains(&high) {
                 continue;
             }
             // (kuna storesink) A select printed as stores in its arms is no longer read.
@@ -7033,12 +7016,8 @@ impl PrintC {
                 {
                     continue;
                 }
-                // `stackguard fold`: the TLS base read is inlined at its slot
-                // uses; drop its standalone statement before any line/indent.
-                if arch.stack_guard_fold
-                    && self.out_lang == crate::kuna_lang::OutLang::C
-                    && crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, out)
-                {
+                // (kuna stackguard fold) nor is it assigned.
+                if crate::p9_emit::kuna_tlsfold::folds_vn(fd, &self.tls_folds, out) {
                     continue;
                 }
             }
@@ -7096,13 +7075,9 @@ impl PrintC {
 
     /// C++ `PrintC::emitStatement` (printc.cc:2361).
     fn emit_statement(&mut self, fd: &Funcdata, arch: &Architecture, inst: OpId) {
-        // `stackguard fold`: the TLS base read is inlined at its slot uses, so its
-        // standalone `base = _ReadStatusReg(...)` statement has no text role.
-        if arch.stack_guard_fold && self.out_lang == crate::kuna_lang::OutLang::C {
-            if let Some(out) = fd.obank().get(inst).and_then(|o| o.get_out()) {
-                if crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, out) {
-                    return;
-                }
+        if let Some(out) = fd.obank().get(inst).and_then(|o| o.get_out()) {
+            if crate::p9_emit::kuna_tlsfold::folds_vn(fd, &self.tls_folds, out) {
+                return;
             }
         }
         if crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst) {
@@ -10483,25 +10458,22 @@ impl PrintC {
     }
 
     pub(crate) fn push_vn_ir_body(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) {
-        // `stackguard fold`: inline the TLS base register at every use (the
-        // base variable itself is suppressed as a statement/declaration).
-        if arch.stack_guard_fold && self.out_lang == crate::kuna_lang::OutLang::C {
-            if let Some(target) = crate::p9_emit::kuna_tlsfold::target_for_vn(fd, arch, vn) {
-                match target {
-                    crate::p9_emit::kuna_tlsfold::FoldTarget::Annotation(annot) => {
-                        self.push_vn_explicit_ir(fd, arch, annot, op);
-                    }
-                    crate::p9_emit::kuna_tlsfold::FoldTarget::Name(name) => {
-                        self.push_atom(&Atom::with_op(
-                            name.to_string(),
-                            TagType::VarToken,
-                            crate::printlanguage::SyntaxHighlight::special_color,
-                            op_key(op),
-                        ));
-                    }
+        // (kuna stackguard fold) A TLS base prints as its register at every use.
+        if let Some(target) = crate::p9_emit::kuna_tlsfold::target_for_vn(fd, arch, &self.tls_folds, vn) {
+            match target {
+                crate::p9_emit::kuna_tlsfold::FoldTarget::Annotation(annot) => {
+                    self.push_vn_explicit_ir(fd, arch, annot, op);
                 }
-                return;
+                crate::p9_emit::kuna_tlsfold::FoldTarget::Name(name) => {
+                    self.push_atom(&Atom::with_op(
+                        name.to_string(),
+                        TagType::VarToken,
+                        crate::printlanguage::SyntaxHighlight::special_color,
+                        op_key(op),
+                    ));
+                }
             }
+            return;
         }
         let (implied, has_field, def) = {
             let v = match fd.vbank().get(vn) {

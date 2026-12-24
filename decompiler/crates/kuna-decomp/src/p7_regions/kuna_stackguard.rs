@@ -647,13 +647,14 @@ impl Action for ActionStripStackGuard {
 }
 
 /// Processor registers that hold the stack-guard/TLS base for the `fold`
-/// rendering. AArch64 folds the `mrs` thread-pointer family and x86/x86-64
+/// rendering. AArch64 folds the `mrs` user thread pointers (`tpidr_el1` is a
+/// kernel's per-CPU base, which changes when a task migrates) and x86/x86-64
 /// the `fs`/`gs` segment bases (both lower to a `BUILTIN_VOLATILE_READ` of the
 /// register). The ARM/MIPS specialized reads and the PPC/RISC-V plain GPR
 /// bases are not folded by this path. Names are the SLEIGH register names.
 pub(crate) fn stack_guard_base_register_names(archid: &str) -> &'static [&'static str] {
     if archid.starts_with("AARCH64:") {
-        &["tpidr_el0", "tpidrro_el0", "tpidr_el1"]
+        &["tpidr_el0", "tpidrro_el0"]
     } else if archid.starts_with("x86:") {
         &["FS_OFFSET", "GS_OFFSET"]
     } else {

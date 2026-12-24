@@ -6478,13 +6478,20 @@ In both cases `base = <reg>; *(base + 0x28)` becomes
 `*(int8 *)(FS_OFFSET + 0x28)` on the minimal x86-64 fixture. This is
 expression folding, not an IDA emulation: it keeps the SLEIGH register name
 and kuna's C types (not `_ReadStatusReg`/`__readfsqword` or `_QWORD`). The
-standalone base statement is skipped in the basic-block statement filter
-(before its line/indent is emitted) and in `emit_statement`; the base
-HighVariable's declaration is omitted only when **every** one of its
-instances folds, so a merged high carrying an unrelated instance keeps its
-declaration and name. The predicate is exact register identity, never
-"any register-space read", so `Status`/`EPC`/counter reads and genuine MMIO
-are untouched. The base fold is print-time and the epilogue cut is the opt-in
+base's assignment and declaration are left out.
+
+What folds is a variable, chosen once per function by
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (plan)`. Every
+instance must be the value of the same table register and sit in storage the
+program cannot name: `glob = tpidr_el0`, `v = tpidr_el0; f(&v)` and a value
+assigned on one arm of a branch are the program's own assignments and print. The
+value must still be the register's where it is used: the function writes no
+thread pointer, and an `mrs` value is used up in its own block before the next
+call, so `old = tpidr_el0; set_tp(new); return old;` keeps `old`. The prologue's
+cookie read has that shape once the epilogue is cut; a function that also reaches
+its own thread-locals from the same base after a call keeps the variable. The names are exact registers
+(`kuna_stackguard::stack_guard_base_register_names`), and leave out `tpidr_el1`, a
+kernel's per-CPU base. The base fold is print-time and the epilogue cut is the opt-in
 P7 action; `fold` is never the default, so the default `on` and `off` outputs
 are unchanged, and the 675 datatests stay byte-identical.
 `tests/stages/kuna-stackguard-fold-aarch64.xml` and

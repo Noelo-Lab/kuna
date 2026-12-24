@@ -2553,7 +2553,8 @@ mod tests {
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
         // and kuna-stackguard-fold-aarch64 / fold hides the canary epilogue and keeps the tpidr cookie line
         // and kuna-stackguard-fold-x86_64 / the same IDA-style fold for the FS_OFFSET + 0x28 canary
-        assert_eq!(count, 1186, "corpus file count drifted");
+        // and kuna-stackguard-fold-values-aarch64 / a thread pointer stored, merged or kept across a call stays a variable
+        assert_eq!(count, 1187, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

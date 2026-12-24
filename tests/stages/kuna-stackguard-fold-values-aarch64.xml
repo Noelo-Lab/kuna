@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    `option stackguard fold` prints the TLS base register in place of the
+    variable that holds it only where the two are the same thing.  A thread
+    pointer the program stores, assigns on one path, or keeps across a call that
+    sets a new one is the program's own value, and its assignment stays:
+
+        save:    mrs x1,tpidr_el0 / adr x0,0x100154 / str x1,[x0,#0x10] / ret
+        merge:   cbz w0,1f / mrs x1,tpidr_el0 / 1: str x1,[x2] / ret
+        viacall: mrs x19,tpidr_el0 / bl set_tp / mov x0,x19 / ret
+        slot:    mrs x0,tpidr_el0 / ldr x1,[x0,#0x28] / ldr x0,[x0,#0x30]
+                 / add x0,x0,x1 / ret
+        set_tp:  msr tpidr_el0,x0 / ret
+
+    `slot` is what the value exists for: its two reads print the register.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">41d03bd5800a0010010800f9c0035fd64000003441d03bd5410000f9c0035fd6fd7bbea9f30b00f953d03bd50a000094e00313aaf30b40f9fd7bc2a8c0035fd640d03bd5011440f9001840f90000018bc0035fd640d01bd5c0035fd6</bytechunk>
+<symbol space="ram" offset="0x100000" name="save"/>
+<symbol space="ram" offset="0x100010" name="merge"/>
+<symbol space="ram" offset="0x100020" name="viacall"/>
+<symbol space="ram" offset="0x100040" name="slot"/>
+<symbol space="ram" offset="0x100054" name="set_tp"/>
+</binaryimage>
+<script>
+  <com>option stackguard fold</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu merge</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu viacall</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-FOLD-VALUES #1: a stored thread pointer is stored" min="1" max="1">dat_100164 = tpidr_el0;</stringmatch>
+<stringmatch name="SG-FOLD-VALUES #2: one path's assignment prints, and so does a value kept across a call" min="2" max="2">^ +[av][0-9] = tpidr_el0;</stringmatch>
+<stringmatch name="SG-FOLD-VALUES #3: no value is read back from the register after the call" min="0" max="0">return tpidr_el0</stringmatch>
+<stringmatch name="SG-FOLD-VALUES #4: slot accesses print the register itself" min="1" max="1">\(tpidr_el0 \+ 0x30\) \+ .*\(tpidr_el0 \+ 0x28\)|\(tpidr_el0 \+ 0x28\) \+ .*\(tpidr_el0 \+ 0x30\)</stringmatch>
+</decompilertest>

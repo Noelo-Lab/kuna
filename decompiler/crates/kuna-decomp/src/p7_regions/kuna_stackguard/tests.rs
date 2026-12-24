@@ -369,7 +369,7 @@ fn stack_guard_base_table_covers_folded_abis() {
     let a64 = stack_guard_base_register_names("AARCH64:LE:64:v8A:default");
     assert!(a64.contains(&"tpidr_el0"));
     assert!(a64.contains(&"tpidrro_el0"));
-    assert!(a64.contains(&"tpidr_el1"));
+    assert!(!a64.contains(&"tpidr_el1"));
 
     let x64 = stack_guard_base_register_names("x86:LE:64:default:gcc");
     assert!(x64.contains(&"FS_OFFSET"));
