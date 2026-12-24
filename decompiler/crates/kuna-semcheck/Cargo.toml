@@ -1,0 +1,48 @@
+[package]
+autotests = false
+name = "kuna-semcheck"
+description = "kuna developer tool: runs a function's final IR and its machine code from the same states and compares them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Everything here needs `hooks`, so a workspace build or test compiles an empty
+# library and no engine crate gets the hooks. `make test-semcheck` turns it on.
+[features]
+hooks = ["kuna-decomp/semcheck-hooks"]
+
+[dependencies]
+kuna-base.workspace = true
+kuna-num.workspace = true
+kuna-sleigh.workspace = true
+kuna-decomp.workspace = true
+kuna-console.workspace = true
+object.workspace = true
+regex.workspace = true
+serde_json = "1"
+sha2 = "0.11"
+slotmap.workspace = true
+tempfile = "3.27"
+
+[dev-dependencies]
+object = { workspace = true, features = ["write"] }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "kuna-semcheck"
+path = "src/bin/kuna-semcheck.rs"
+required-features = ["hooks"]
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+required-features = ["hooks"]
+
+[[test]]
+name = "datatest_isolation"
+path = "tests/datatest_isolation.rs"
+required-features = ["hooks"]
