@@ -137,10 +137,13 @@ impl ObjectFormat for ElfFormat {
     }
 
     fn local_import_targets(&self, file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)> {
-        if file.dynamic_symbol_table().is_none() {
+        if file.dynamic_symbol_table().is_none() && file.architecture() != object::Architecture::Arm {
             return Vec::new();
         }
-        crate::loader::kuna_pltlocal::bind(file, &crate::loader::elf_plt::resolve_plt_imports(file, bytes))
+        let stubs = crate::loader::elf_plt::resolve_plt_imports(file, bytes);
+        let mut bound = crate::loader::kuna_pltlocal::bind(file, &stubs);
+        crate::loader::kuna_pltlocal::bind_thumb_entries(file, &stubs, &mut bound);
+        bound
     }
 
     fn import_slots(&self, file: &object::File, _bytes: &[u8]) -> Vec<(u64, u64)> {
