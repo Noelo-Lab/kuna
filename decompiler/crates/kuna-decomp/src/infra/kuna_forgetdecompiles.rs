@@ -88,6 +88,7 @@ impl Architecture {
     pub fn kuna_forget_decompiles(&mut self, before: &KunaBeforeDecompiles) {
         // What each callee stated for the callers decompiled after it.
         self.kuna_protoorder_types.clear();
+        self.kuna_protoorder_variadic.clear();
         self.kuna_returned_outputs.clear();
         self.kuna_callret_types.clear();
         self.kuna_narrowret.clear();

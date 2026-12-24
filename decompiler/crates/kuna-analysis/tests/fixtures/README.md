@@ -3481,6 +3481,383 @@ Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
 `tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
 
+### `passthrough_regfiles_x86_64.so`, `passthrough_regfiles_aarch64.so` — arguments bound across register files
+
+Both are `passthrough_regfiles.c` built by zig 0.16.0 (`zig cc -target <arch>-linux-gnu.2.38 -O2
+-fPIC -shared -fno-sanitize=undefined -Wl,-z,now -Wl,-S`): `passthrough_regfiles_x86_64.so`
+(3752 bytes, SHA-256 `e85ed3bc42a1dc50eff7df252f1f86a154cf31b1b254bd0be73e6f19e91aceff`) and
+`passthrough_regfiles_aarch64.so` (3584 bytes, SHA-256
+`d73b3fa9be5420e5386875d3f71aeed56ed0ca3e8de02e245d8c93bacf702f1e`). Each `call_*` export calls a hidden
+`noinline` callee: `call_scale` hands its own `double` on and loads an `int`, `call_halve` hands its
+`int` on and loads a `double`, `call_put` is `call_scale` as a tail jump, `call_mix` hands its `int`
+on and loads a `double` for a callee that passes its `double` unread to the undefined `ext_scale`;
+`call_lerp`, `call_both` and `call_fwd` are the controls. Used by
+`tests/cli/passthrough-binds-arguments-across-register-files.json` and its `-aarch64` twin.
+
+### `passthrough_slotwrite_x86_64.so` — a float argument slot inside a whole written `xmm0`
+
+`passthrough_slotwrite_x86_64.s` assembled and linked by zig 0.16.0 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -nostdlib -Wl,-S -Wl,-z,now`), 1816 bytes, SHA-256
+`064625dc50b315e921f94917745a1684c3f639c8e865545a01c9caf8b3de239c`: gcc -O2 shapes that write all of
+`xmm0` before a call reads its `XMM0_Qa` slot (`pxor` in front of `cvtss2sd` and `cvtsi2sdl`, `movq
+%rax,%xmm0`, `movapd %xmm1,%xmm0`), each calling a local `ly(double,int)`. Used by
+`tests/cli/passthrough-takes-a-float-slot-in-a-written-register.json`.
+
+### `passthrough_floattail_x86_64.so` — a `double` a callee hands to a variadic tail
+
+`passthrough_floattail.c` built as `passthrough_regfiles`, 2672 bytes, SHA-256
+`f32cc1df6b9ac1bc1182f6b864115ad70af839a12f75b8a7d7fa0ec99ba2b463`: the hidden `dtostr` hands its
+`double` to `snprintf`'s tail with `mov $1,%eax`, and `dump` hands its own `double` on untouched.
+Used by `tests/cli/passthrough-takes-a-double-a-callee-hands-to-a-variadic-tail.json`.
+
+### `passthrough_handedresult_x86_64.so`, `passthrough_handedresult_aarch64.so` — a call result handed straight on
+
+`passthrough_handedresult.c` built as `passthrough_regfiles`: `passthrough_handedresult_x86_64.so`
+(2808 bytes, SHA-256 `c7e9bc8b5bf77b651a4c2d93120582556919a5fa0bda0d4ee88105eeeb257cac`) and
+`passthrough_handedresult_aarch64.so` (2856 bytes, SHA-256
+`5e18d85297c5ddb6e5a32a5f1ea2a1e28b7882d60a70de36bcbb08a5e69a5de7`): `get_fixed` tail-calls the hidden
+`fixed(void *,double,const char *)` with `strtod`'s result still in `xmm0`/`d0`. Used by
+`tests/cli/passthrough-passes-a-call-result-handed-straight-on.json` and its `-aarch64` twin.
+
+### `passthrough_stackargs_x86_64.so`, `passthrough_stackargs_aarch64.so` — calls with stack arguments bound to their slots
+
+`passthrough_stackargs.c` built as `passthrough_regfiles`: `passthrough_stackargs_x86_64.so` (2968
+bytes, SHA-256 `92213d0128307ec5524c2ca6d35d4633e7ee9d41278cbd31f5b60c7be56aa963`) and
+`passthrough_stackargs_aarch64.so` (2896 bytes, SHA-256
+`a1df6152dce24119e5c616d3956c714ae1f319b59e6483a916332abe38f497c4`). Each hidden callee takes nine
+integers, so every call passes stack arguments behind its registers: `call_sc9` hands its own
+`double` on and loads the integers, `call_mix9` hands its first integer on and loads a `double` for
+a callee that passes it unread to the undefined `ext_scale`, and `call_mix9b` loads every argument
+itself. Used by `tests/cli/passthrough-binds-a-call-with-stack-arguments.json`, its `-aarch64`
+twin and `tests/cli/passthrough-off-leaves-a-call-with-stack-arguments-as-scored.json`.
+
+### `varargsave_leftover_x86_64.so`, `varargsave_vacopy_aarch64.so`, `varargsave_clangframe_x86_64.so` — register-save prologues
+
+`varargsave_leftover_x86_64.s` (gcc -O2's shape of libtiff `TIFFErrorExtR`: three named parameters,
+`rcx` left holding the save area at a handler call) assembled as `passthrough_slotwrite`, 2440
+bytes, SHA-256 `6ea1e8d939379d7927561adee1e28b5e77c7ef39915e2c3174561639440f44d9`.
+`varargsave_vacopy_aarch64.s` (gcc's shape of jansson's AArch64 `error_set`: the `va_list` copied
+through `q0` and `q1` for `vsnprintf`) assembled by zig 0.16.0 (`zig cc -target
+aarch64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2624 bytes, SHA-256
+`01f182bb5fe8d05b3809f6d14c3021f64a375ace5ecd3239fe69423c2b063d1e`. `varargsave_clangframe.c` built as
+`passthrough_regfiles` for x86-64, 2752 bytes, SHA-256
+`012d01f4bb76451eae44fc1d7e65965bbd9332bb2089ef147e445096b9e3a7a2`: clang's save area starts at the
+stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-named-parameters.json`,
+`tests/cli/varargsave-keeps-the-saves-of-a-va-list-copied-through-q-registers.json` and
+`tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
+
+### `varargsave_vrtop_aarch64.so` — a top a later call reads past `vsnprintf`
+
+`varargsave_vrtop_aarch64.s` assembled as `varargsave_vacopy_aarch64`, 2448 bytes, SHA-256
+`f9d393865c4bb318e600f50bf884aa6e7584af353039213019c325e2721a2498`: `err_peek` is `err_set` from
+`varargsave_vacopy_aarch64.s` with a call to the hidden `peek_vr` after `vsnprintf`, which takes the
+`q1` the model does not say `vsnprintf` kills, reads its low half (`__vr_top`) and loads the `q7`
+save slot below it. Used by
+`tests/cli/varargsave-keeps-the-saves-a-later-call-reads-through-q1-aarch64.json`.
+
+### `varargsave_namedstack_x86_64.so` — a System V variadic function with a named argument on the stack
+
+`varargsave_namedstack_x86_64.s` assembled as `varargsave_vacopy_aarch64` for x86-64 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2288 bytes, SHA-256
+`25ed47c77e39fbe2c8a76ae0d4c7fd49b3d2a9d8b8d86657beeb58ec59a74828`: gcc -O2's shape of the hidden
+`f7(long a, ..., long f, long g, ...)`, whose seventh named integer `g` is on the stack
+(`overflow_arg_area` is the entry stack pointer plus 16), and of `call7`, which calls it as `f7(q, 2,
+3, 4, 5, 6, 7, 2.5, 9L)`, and `call7i`, as `f7(q, 2, 3, 4, 5, 6, 7, 9L)`. Used by
+`tests/cli/varargsave-refuses-the-arguments-past-a-named-list-with-a-stack-argument.json`.
+
+`varargsave_namedstackread_x86_64.s` is the same with `f7` reading `g` (`addq 224(%rsp), %rdi`),
+assembled the same way, 2304 bytes, SHA-256 `762bd5edbec389fe9c88e7bcf77097d1f165620a2dff2745ace9b681c5a01e30`: the
+recovered prototype holds `g` at `stack:8`. Used by
+`tests/cli/varargsave-binds-a-named-stack-argument-the-body-reads.json`.
+`varargsave_namedstackint_x86_64.s` is that with `g` an `int`, read with `movslq` and stored by the
+calls as four bytes, assembled the same way, 2304 bytes, SHA-256
+`3aafb857d90f15dedcd74f11a99b37e5b4ce6d8c8a8bb92232667f06e6c29e85`: the four bytes at `stack:8` take the whole
+eight-byte slot. Used by `tests/cli/varargsave-binds-a-narrow-named-stack-argument-in-its-whole-slot.json`.
+
+### `varargsave_gap_x86_64.so` — variadic functions whose named list may lack named parameters
+
+`varargsave_gap.c` built as `passthrough_regfiles`, 3904 bytes, SHA-256
+`04b5ec7b469fbf790ed30c7b5875f1c4e17dfdf55b76090028e25ece81a85b08`: the hidden `eset(e, line, col, pos, code, msg, ...)` hands its six
+named integers on unread and prints `(...)`; `vfd(double d, int n, ...)` never reads `n` and prints
+`(double a0,...)`; `logw(lvl, fmt, ...)` hands both named registers on. `calle_d` calls
+`eset(e, 1, 2, 3, 4, "%f", 2.5)`, `calle_i` `eset(e, 1, 2, 3, 4, "%d", 7L)`, `callb` `vfd(1.0, 5,
+2.5)`, `callb_i` `vfd(1.0, 5, 9L)`, and `calla_d` and `calla_i` call `logw`. Used by
+`tests/cli/varargsave-refuses-a-variadic-tail-an-incomplete-named-list-cannot-place.json`.
+
+### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
+
+`passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target
+<arch>-linux-gnu -shared -nostdlib -s -Wl,--build-id=none`), 2136 and 2792 bytes, SHA-256
+`f095865b8adbafb3530474c9b4a31278c975eb3c063499e89b2624ae24543392` and
+`24062029bf9b93d0f7f38feb1a26f7619a62b6b5e7e17f02c2b97cbbe2f9946b`: libtiff
+`TIFFWriteDirectoryTagData`'s shape. `put` takes eight arguments (nine on AArch64), the last on the
+stack, uses `r8` (`x4`) only by storing its low half into the record `rdx` (`x2`) points at, and is
+longer than the bounded entry walk reads; `put_empty` hands its first three on untouched and passes
+constants after them. Used by `tests/cli/passthrough-keeps-an-argument-its-callee-only-stores.json`
+and its `-aarch64` twin.
+
+### `passthrough_userop_x86_64.so`, `passthrough_userop_aarch64.so` — callees read past a user op
+
+`passthrough_userop_<arch>.s` built as `passthrough_storeonly`, 2080 and 2296 bytes, SHA-256
+`e15a95fe2c83b98647c9fb1c5a5911e43024c6fb89f2fa62e1088d76f9783b71` and
+`f35d3f9933b7298362390c4083c713fbc584a2acda29a2692b8328ed54134352`: `lab16` stores through registers
+its wrapper `lab` hands on untouched, after a user op with an output (AArch64 `scvtf s1,s1,#8`,
+x86-64 `crc32l`), as libtiff `TIFFCIELab16ToXYZ` does; `fenced` (AArch64 `dmb ish`) and `trapped`
+(`svc #0`, `syscall`) read `x2` (`rdx`) only past a user op the entry walk still stops at. Used by
+`tests/cli/passthrough-reads-a-callee-past-a-user-op-that-computes-a-value.json` and its
+`-aarch64` twin.
+
+### `callargs_hiddenret_aarch64.so` — forwards to a callee that returns a struct through `x8`
+
+`callargs_hiddenret_aarch64.c`, 5152 bytes, SHA-256
+`683e9a53151ee5c0f29969109fe4c8bb8376db841366aaaf8d84031b7d41fa0c`:
+the recipe is its first comment. `fwd` leaves the `x8` its caller set to `mk`, whose recovered list starts with it. Used by
+`tests/cli/passthrough-keeps-arguments-behind-an-untouched-x8-aarch64.json`.
+
+### `callargs_badtail_armhf.so` — a body cut at a bad instruction
+
+`callargs_badtail_armhf.s`, 4632 bytes, SHA-256
+`e29beaf59dedf19ea452675f889ef7486e719064c5bb21d7ea268fbd4925a6c3`:
+the recipe is its first comment. `pack` copies `r0` only for its last call, past the bytes where its decompile stops. Used by
+`tests/cli/passthrough-keeps-an-argument-a-body-cut-short-does-not-use-arm.json`.
+
+### `callargs_varstub_aarch64.so` — a PLT stub of a variadic function
+
+`callargs_varstub_aarch64.c`, 5296 bytes, SHA-256
+`936204f9e0b401dd9831240a428a93672da1aa6f88b0760fa25dbec6fab1337a`:
+the recipe is its first comment. `get_field(t, tag, ...)` hands its `va_list` to a callee, so its save area stays and it states two parameters. Used by
+`tests/cli/passthrough-hands-every-register-through-a-variadic-stub-aarch64.json`.
+
+### `callargs_cutforward_x86_64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5104 bytes, SHA-256
+`9151214e50cb43ca5f268edeb7dac83026d6a36a1a70d86af5de3ce48abc96f7`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-x86-64.json`.
+
+### `callargs_cutforward_riscv64.so` — a wrapper of a body cut at a bad instruction
+
+`callargs_cutforward.c`, 5192 bytes, SHA-256
+`f3be29a11b6b08799b3320a30464e366db0699a641b4dcc070f9b759ede3eb41`:
+the recipe is its first comment. `fwd` hands on its three arguments untouched. Used by
+`tests/cli/passthrough-forwards-to-a-callee-whose-body-is-cut-short-riscv64.json`.
+
+### `callargs_xr_aarch64.so` — the indirect result register `x8`
+
+`callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256
+`5e7dabbb1c4854efb9f38d6e085e1dfda5e8b4bd8ae95ba5db1c650468a532ce`: `big_make` writes its result
+through `x8`, which `use_big` sets to its buffer before the call. Used by
+`tests/cli/passthrough-binds-x8-where-the-callee-writes-its-result-through-it-aarch64.json`.
+
+### `callargs_cmov_x86_64.so`, `callargs_predicated_arm.so`, `callargs_csel_aarch64.so` — callees that select their pointer in one instruction
+
+`callargs_cmov_x86_64.s`, `callargs_predicated_arm.s` and `callargs_csel_aarch64.s` built as
+`passthrough_storeonly` (the ARM one `-target arm-linux-gnueabihf -mcpu=cortex_a7`), 1832, 1488 and
+1856 bytes, SHA-256 `a0a94c17f384fa56cd59822dd05f166c21b5710b7d897e8b809bdf9be31140d9`,
+`e2e787bbab442c2706303432491bdd547da5f19a672bd488e1da3bd9f40e9e6d` and
+`dd5545497c633f049a5d9e548e15516f6c93166cb5872b2903fe57ef45e5b90d`: a use-after-free test's
+`free_one_of`, `if (c) p = q;` before reading `p` and handing it on. gcc's `cmovne %rsi,%rdi`
+(x86-64), A32 `movne r0, r1` and a Thumb `it ne; movne r0, r1` lift to `CBRANCH inst_next` and then
+the write, so on the path that takes the branch the register still holds the caller's value, which
+the callee then reads. Each caller passes the results of two earlier calls and its own `c`.
+AArch64's `csel` branches inside the instruction and is the guard: it already kept all three. Used by
+`tests/cli/calleedeadarg-keeps-a-register-a-conditional-move-leaves-unwritten.json` and its `-arm`
+and `-aarch64` twins.
+
+### `callargs_unreadfirst_aarch64.so` — a callee that never reads its first parameter
+
+`callargs_unreadfirst_aarch64.s` built as `passthrough_storeonly`, 1688 bytes, SHA-256
+`8883b17200763f852b7a427585c448f6445a767bf827eff986d5cfca0764a257`: libtiff's
+`_TIFFfreeExt(tif, p)`, `mov x0, x1; b release`, which never reads `tif`. `grow` passes NULL there
+and leaves it in the `x0` a failed `realloc_ext` returned. `free_ext`'s own recovered list names
+`x0`, so the call keeps it in front of `p`. Used by
+`tests/cli/calleedeadarg-keeps-a-register-its-callee-states-but-never-reads-aarch64.json`.
+
+### `callargs_x8leftover_aarch64.so` — a value left in `x8` at a call whose callee returns nothing through it
+
+`callargs_x8leftover_aarch64.s` built as `passthrough_storeonly`, 1704 bytes, SHA-256
+`3b353dc1325d3723e5d41d0ecb4cee2bcb4bcb1f51b7cee7b5b668d4b8246fc0`: musl's `static_init_tls`
+reaches `__copy_tls` with the mmap syscall number still in `x8`. `copy_out` (`__copy_tls`) hands that
+`x8` untouched to `cp` (`memcpy`), which writes `x8` before reading it, so `leftover`'s first call
+passes only the pointer. `hand_off` jumps through a pointer the entry walk cannot follow with `x8`
+untouched, so its call refuses `x8` with a warning. Used by
+`tests/cli/passthrough-drops-an-x8-its-callee-hands-only-to-calls-that-never-read-it-aarch64.json`.
+
+### `callargs_unprovenlist_aarch64.so` — a recovered list that is no sound claim of arity
+
+`callargs_unprovenlist_aarch64.c`, 2616 bytes, SHA-256
+`ebce1e2885fb42d098f0d34b527626d90ba402194953bdf6ce9709f14c7add0c`:
+the recipe is its first comment. `report(error, lex, code, fmt, ...)` passes its own variadic tail to
+`vsnprintf`'s stand-in, and its recovered list carries a double in front. `check`'s two calls pass none,
+and keep their integers. Used by
+`tests/cli/passthrough-keeps-the-arguments-an-unproven-list-names-aarch64.json`.
+
+### `callargs_slots_pe_x86_64.exe` — one Windows x64 slot, two registers
+
+`callargs_slots_pe_x86_64.c`, 3584 bytes, SHA-256
+`e664d670c41b72cb6184c26c07c4235013861d5af52e04ac3e511301f6338894`:
+the recipe is its first comment. `wrap(double x, int m, int n)` hands `x` on untouched and is recovered
+taking it in `rcx`, the integer register of `xmm0`'s slot. Used by
+`tests/cli/passthrough-binds-both-registers-of-a-windows-x64-slot.json`.
+
+### `callargs_words_i386` — one stack double where the callee reads two words
+
+`callargs_words_i386.c`, 8664 bytes, SHA-256
+`eb568648a5cac16c0c5b2218c5333cf71db99336e34626e93abb5d09f76fe1f3`:
+the recipe is its first comment. `take` reads its double as two 4-byte words, and three more arguments
+follow it. Used by
+`tests/cli/passthrough-binds-stack-arguments-by-their-bytes.json`.
+
+### `callargs_countedxmm_x86_64.so` — a double moved into a whole `xmm0` for a variadic call
+
+`callargs_countedxmm_x86_64.c`, 13368 bytes, SHA-256
+`c460daf13dcf3c31c266448269519204401723e72444bb7ca3ea2ff7cdd5ae69`:
+the recipe is its first comment. `caller` counts two vector registers in `al` and loads the first with
+`movq %rcx,%xmm0`, a 16-byte write. Used by
+`tests/cli/floatcalls-passes-the-double-a-variadic-call-counts-in-a-whole-xmm0.json`.
+
+### `callargs_unreadarg_x86_64.so` — an unread argument computed for the call, and one that is not
+
+`callargs_unreadarg_x86_64.c`, 13608 bytes, SHA-256
+`e1c69f507c84db11fdab6346b34697fd7453ba0211f28c6533c35ecf3a26a85a`:
+the recipe is its first comment. `drop` passes a `0` that `hash_remove` never reads; `rem` leaves the
+remainder of its `idiv` in `edx` at a call of the two-parameter `half`. Used by
+`tests/cli/passthrough-keeps-an-unread-argument-computed-for-the-call.json`. `callargs_unreadarg_plt_x86_64.so` (13904 bytes, SHA-256
+`bff715a1fe2290ce2364ca062502c2b67ce9edef3729963b95bacfdb24e7991e`) is the same source linked without
+`-Bsymbolic`: `rem` calls `half` through its PLT stub and keeps the remainder,
+`tests/cli/passthrough-keeps-a-leftover-register-where-another-object-can-interpose.json`.
+
+### `callargs_ite_arm.so` — two moves on opposite conditions
+
+`callargs_ite_arm.c`, 5340 bytes, SHA-256
+`2283ac94b9bc3fd265c5ecde8872b2e30bce3913c13fccc1446dfe3d74e5a69d`:
+the recipe is its first comment. `set` fills `r3` with `ite ne; movne r3, #1; moveq r3, #0`, so no run
+reads the caller's `r3`. Used by
+`tests/cli/calleedeadarg-follows-no-path-that-skips-both-moves-of-an-ite-arm.json`.
+
+### `callargs_mrs_arm` — a register an instruction clears before it branches
+
+`callargs_mrs_arm.s`, 4784 bytes, SHA-256
+`a29c14f4d5094ed3a42fe887e8661eacba86d7e347723708573a6293e08cabc1`:
+the recipe is its first comment. `ticks` opens with `mrs r0, IPSR`, which lifts to a write of `r0`, a
+branch on the mode, and an `or` into `r0`. Used by
+`tests/cli/calleedeadarg-credits-the-write-an-instruction-makes-before-it-branches-arm.json`.
+
+### `callargs_interpose_x86_64.so`, `callargs_interpose_aarch64.so` — an unread argument at calls another object can interpose
+
+`callargs_interpose_<arch>.s` built as `passthrough_storeonly`, 2416 and 2448 bytes, SHA-256
+`f7fc69956e091a4d7be2aab137f970e2359d148320587f73d5b6ccea489c5374` and
+`8bdc81f5cc6cf59237a6454f8fcece4dbdff0c2fb6aaa71129f405beb8918cc8`: `sum_pub` and `sum_prot` are one
+body that never reads the third argument register. `sum_pub` is a default-visibility export,
+`sum_prot` a protected one. `via_plt` reaches `sum_pub` through its PLT stub, `via_got` and
+`call_got` through its GOT slot (`jmp`/`call *sum_pub@GOTPCREL(%rip)`; AArch64 `adrp; ldr; br`/`blr
+x16`), where another object's `sum_pub` may read it. `direct` branches to `sum_prot`, and
+`via_alias` straight to `sum_pub` through the local alias gcc's `-fno-semantic-interposition` emits,
+so both run the body kuna reads. Each caller computes a `5` into that register for its call alone,
+and every call keeps it. Used by `tests/cli/passthrough-keeps-an-unread-argument-where-another-object-can-interpose.json` and its
+`-aarch64` twin.
+
+### `callargs_vecpiece_x86_64.so` — a `double` handed on as the low half of whole `xmm` registers
+
+`callargs_vecpiece_x86_64.s` built as `passthrough_storeonly`, 1560 bytes, SHA-256
+`5a70c5e83552536c96805f12b86fb3e737703ed3846d16b8e239765a95091e26`: libtiff `DoubleToRational`'s
+shape. `ratio` copies its incoming `double` aside with `movapd %xmm0,%xmm7`, compares it against
+`pxor %xmm0,%xmm0`, and hands it back with `movapd %xmm7,%xmm0` before calling `gcd(x, 0, 1)`.
+`pxor` reads all of `xmm0`, so the slot `gcd` states reaches the call as the low half of a `PIECE`
+of copies of the incoming register. Used by
+`tests/cli/passthrough-forwards-a-double-held-in-the-low-half-of-a-vector-register.json`.
+
+### `callargs_floatpast_x86_64.so` — a `double` written into `xmm0` for a callee that leaves `xmm0` alone
+
+`callargs_floatpast_x86_64.s` built as `passthrough_storeonly`, 1640 bytes, SHA-256
+`41bfd93ab614710f9da231d92c00ca39ad04ced50654070087200d3431badeb1`: jansson `pack`'s shape.
+`load_all` loads each `double`'s bits into `rbp`, calls `mk` with `xmm0` zeroed, then `movq
+%rbp,%xmm0` for `setv(obj, v)`. `setv` stores the `double` and never writes `xmm0`, so the value
+lives on past the call into the loop's merge, and the call is not its one use. `setv`'s statement
+names `xmm0` and its body reads it, so the call passes both. Used by
+`tests/cli/passthrough-takes-a-stated-float-slot-whose-value-outlives-the-call.json`.
+
+### `callargs_savedslot_aarch64` — the save slot of `x2` read as a `double`
+
+`callargs_savedslot_aarch64.c`, 1384 bytes, SHA-256
+`a8ad892c7f34ec16103ebcea232659cb9f979e8a33ea52fd7066ff194fac6e04`:
+the recipe is its first comment. `take` prints the slot as a `double` parameter, and `first` and the caller of both pass an `int` there. Used by
+`tests/cli/passthrough-types-no-general-argument-by-its-variadic-save-slot-aarch64.json`.
+
+### `callargs_unreadlead_aarch64` — a first parameter the callee never reads
+
+`callargs_unreadlead_aarch64.c`, 1112 bytes, SHA-256
+`a37ff0651adfbd0bd59b96acc5db1df2fb32a02abf01062a77b5b5055954a63e`:
+the recipe is its first comment. `show`'s call of `digits` has the result of `width` in `x0`, and `buf + 1` and `v` behind it. Used by
+`tests/cli/calleedeadarg-keeps-the-arguments-behind-a-parameter-the-callee-ignores-aarch64.json`.
+
+### `callargs_jumptable_ppc.so` — a parameter read only behind a jump table
+
+`callargs_jumptable_ppc.c`, 67108 bytes, SHA-256
+`e9def70478347db38d10ed7b96840cba9ec673397c5e752137d12efab9ec0c6c`:
+the recipe is its first comment. lua's `luaK_dischargevars` in small: `act`'s printed body never names the pointer in `r3` that its list has. Used by
+`tests/cli/passthrough-hands-on-a-register-read-behind-a-jump-table-ppc.json`.
+
+### `callargs_delayslot_sparc64` — a branch whose delay slot sets the flags again
+
+`callargs_delayslot_sparc64.s`, 688 bytes, SHA-256
+`f362fe0e6e8a21e46d8ab941b3978b3a88a98229079ffd33c992776198e266fe`:
+`llvm-mc -triple=sparcv9 -filetype=obj`, then `ld.lld -m elf64_sparc -e use -s`. `live`'s first branch
+tests a compare its delay slot replaces, and the callee walk judged it by the second one, so the path
+that loads through `p` was left out. Used by
+`tests/cli/calleedeadarg-judges-a-branch-by-the-flags-before-its-delay-slot-sparc64.json`.
+
+### `callargs_mixedvec_x86_64.so` — a vector parameter the recovered list lacks
+
+`callargs_mixedvec_x86_64.c`, 13496 bytes, SHA-256
+`947b1981792c9812e30474e994853b634a5068d7e0b96ea510fab72691465ca5`:
+the recipe is its first comment. `mix`'s list has the `double` of `xmm1` and not the vector of `xmm0`
+in front of it, so it is no sound claim of arity. Used by
+`tests/cli/passthrough-keeps-a-vector-an-unproven-list-lacks-x86_64.json`.
+
+### `callargs_phantomfloat_arm.so` — a first `double` no caller passes
+
+`callargs_phantomfloat_arm.c`, 5172 bytes, SHA-256
+`7eb8f929ed78e5ee4f0056153b63cb09229885627553cd898cd53edee29009b2`:
+the recipe is its first comment. `peek` recovers with a `double` in `d0` in front of its pointer. Used by
+`tests/cli/passthrough-keeps-the-arguments-behind-a-double-no-caller-passes-arm.json`.
+
+### `callargs_structfloats_aarch64.so` — a struct of four floats handed on, and variadic doubles
+
+`callargs_structfloats_aarch64.c`, 2912 bytes, SHA-256
+`2a6e4362e46c8461194feecea7bf5cb11f37ed26cd55186efe0137aed8bd1c53`:
+the recipe is its first comment. `create` passes the four registers `get` returned to `make`; `put`
+passes a `double` to a variadic function whose recovered list is its register-save area. Used by
+`tests/cli/passthrough-hands-on-a-returned-struct-of-floats-aarch64.json`.
+
+### `callargs_forwarddouble_x86_64.so` — a `double` the callee only hands on
+
+`callargs_forwarddouble_x86_64.c`, 13496 bytes, SHA-256
+`477575aebcbf00a2c7f82eb997cf6a5707a97bfd683adc0f7ac5357c5600e43d`:
+the recipe is its first comment. `forward` never touches the `xmm0` it hands to `leaf`, so its recovered list has two integers. Used by
+`tests/cli/passthrough-keeps-a-double-the-callee-only-hands-on-x86_64.json`.
+
+### `callargs_twodoubles_pe_x86_64.exe` — two kept doubles moved back into `xmm0` and `xmm1`
+
+`callargs_twodoubles_pe_x86_64.c`, 4096 bytes, SHA-256
+`aba08dce043071493553a5004b6b16772084e73f34c0b84689f95ecdac597fad`:
+the recipe is its first comment. cephes's `struve` in small: `why(v, x)` follows a call that wrote `xmm0`. Used by
+`tests/cli/passthrough-passes-two-kept-doubles-pe-x86_64.json`.
+
+### `callargs_savednarrow_pe_x86_64.exe` — an `int` passed in a register the caller also saves
+
+`callargs_savednarrow_pe_x86_64.c`, 3584 bytes, SHA-256
+`351ed4ae4f1cb45932e3eb9261ce8d8fa7802a7427a59326de9b5618e526d0c8`:
+the recipe is its first comment. cephes's `cabs` in small: `scale` states the four bytes of `rdx` it reads, of the eight the call holds. Used by
+`tests/cli/passthrough-keeps-an-int-the-caller-also-saves-pe-x86_64.json`.
+
+### `callargs_replacedreg_aarch64.so` — a register filled piece by piece
+
+`callargs_replacedreg_aarch64.s`, 4824 bytes, SHA-256
+`468bb84134dfbed59afc9d3b5a8b1ec830a3901f3645cb2be275058d1ef7f81a`:
+`aarch64-linux-gnu-gcc -Wl,-z,max-page-size=4096 -shared -nostdlib -s`. `sub` returns two floats through an `x0` that `bfxil` and `bfi` replace. Used by
+`tests/cli/calleedeadarg-reads-no-register-two-bit-inserts-replace-aarch64.json`.
+
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
 All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:

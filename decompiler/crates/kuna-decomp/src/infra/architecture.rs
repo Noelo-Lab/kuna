@@ -1725,6 +1725,12 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `protoorder types`) The named parameters' storage of each callee
+    /// whose recovered prototype is variadic, which states no types
+    /// ([`crate::kuna_protoorder::park_recovered`]), keyed as
+    /// `kuna_protoorder_types`: what a call binds by position in front of its
+    /// variadic arguments. Copied per function by `seed_protoorder_types`.
+    pub kuna_protoorder_variadic: std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::kuna_protoorder::NamedParams>>,
     /// (kuna `passthrough`) The return value a single-function drive's
     /// returned callee states (`call f; ret`), for `passthrough` alone: its
     /// parameters stay the call site's own.  Copied per function by
@@ -3185,6 +3191,7 @@ impl Architecture {
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
