@@ -2846,11 +2846,15 @@ to this rendering: the variable keeps the declaration it had.
 C has no scalar of 3, 5, 6, 7 or 9 to 15 bytes, and no form may compile to a
 different meaning, so those widths are handled by what the statement does.
 `printc.rs (PrintC::emit_wide_copy)` prints a plain `COPY` into such bytes, or
-into 16 bytes, as `memset` when the source is a constant whose bytes are all
-equal and as `memcpy` when it is another such piece or a variable, with the
-exact byte count (`memset(&v2,0,0x10);`, `memcpy((char *)&v1 + 0x10,(char
-*)&d + 0x10,0x38);`); a whole array variable that takes a copy out of such
-bytes is copied the same way, since an array cannot be assigned. A read of 3,
+into 16 bytes, as `__builtin_memset` when the source is a constant whose bytes
+are all equal and as `__builtin_memcpy` when it is another such piece or a
+variable, with the exact byte count (`__builtin_memset(&v2,0,0x10);`,
+`__builtin_memcpy((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
+variable that takes a copy out of such bytes is copied the same way, since an
+array cannot be assigned. They are the compiler's builtins, as the printer's
+other copies are, because they need no declaration: a program that never calls
+`memset` or `memcpy` imports neither, and its export declared neither, so a
+unit holding such a copy did not compile. A read of 3,
 5, 6 or 7 bytes out of a scalar prints as the `SUB<in><out>(v,k)` intrinsic
 the surrounding output already uses for a truncation, `k` counted from the
 value's low end (the memory offset on a little-endian space, the bytes after
