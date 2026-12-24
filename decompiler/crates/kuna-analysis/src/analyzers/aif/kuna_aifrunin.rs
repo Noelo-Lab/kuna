@@ -31,7 +31,9 @@
 //! after a function's last instruction are the next function or filler; on ARM a
 //! pool word decodes as an instruction and runs into the function behind it. A
 //! switch table in `.text` is told apart by its first word, which is a code
-//! address.
+//! address, and a constant by the instruction that reads it, as Delphi puts a
+//! function's floating-point factors behind it. The text in front of MSVC's
+//! `_except_handler3` and COM's interface identifiers are known by their bytes.
 use std::collections::BTreeSet;
 
 use crate::listing::kuna_foreignframe::{foreign_frame, FrameInsn};
@@ -83,7 +85,7 @@ pub(super) fn run_in(
             None => return RunIn::No,
         }
     }
-    if evidence.switch_table_at(start) != Some(false) {
+    if evidence.switch_table_at(start) != Some(false) || evidence.constant_at(start) {
         return RunIn::No;
     }
     let Some((body, _)) =

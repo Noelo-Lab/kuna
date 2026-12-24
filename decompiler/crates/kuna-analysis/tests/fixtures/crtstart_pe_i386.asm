@@ -19,6 +19,13 @@
 ; `left` behind `right`, which uses the frame `left` built; and `hop.after` is where
 ; `drop_return` jumps back to, behind the call of it and a byte nothing executes.
 ;
+; `late_init`, an initializer too, calls what the last five stand beside. Nothing
+; names `behind_factor`, `behind_iid` and `except_handler`, which start right behind
+; a constant that decodes as code: the factor `scaled` multiplies by, the
+; identifier `identifier` returns, and the text MSVC puts in front of
+; `_except_handler3`. `split.far` is a block of `split` behind `behind_factor`,
+; which uses no frame and jumps back into `split`.
+;
 ; Build: nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm
 %define IMAGE_DLL 0
 %define LEAVES 12
@@ -295,6 +302,96 @@ hop:
 drop_return:
     add esp, 4
     jmp hop.after
+    align 16, db 0xcc
+
+late_init:
+%assign i 0
+%rep 4
+    push i
+    call framed%[i]
+    pop ecx
+%assign i i+1
+%endrep
+    push 0
+    call split
+    call scaled
+    pop ecx
+    call identifier
+    ret
+    align 16, db 0xcc
+
+%assign i 0
+%rep 4
+framed%[i]:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp+8]
+    sub eax, i + 1
+    pop ebp
+    ret
+    align 16, db 0xcc
+%assign i i+1
+%endrep
+
+split:
+    push esi
+    mov esi, [esp+8]
+    test esi, esi
+    jnz .joined
+    jmp strict near .far
+.joined:
+    lea eax, [esi+esi*2]
+    pop esi
+    ret
+    align 16, db 0xcc
+
+scaled:
+    fild dword [esp+4]
+    fmul dword [.factor]
+    ret
+    align 4, db 0x90
+.factor: dd 0x461c4000                  ; 10000.0
+
+behind_factor:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp+8]
+    pop ebp
+    ret 4
+    align 16, db 0xcc
+
+split.far:
+    push 3
+    call leaf0
+    pop ecx
+    mov esi, eax
+    jmp split.joined
+    align 16, db 0xcc
+
+identifier:
+    mov eax, .iid
+    ret
+    align 4, db 0x90
+.iid: dd 0, 0, 0x000000c0, 0x46000000    ; IID_IUnknown
+
+behind_iid:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp+12]
+    pop ebp
+    ret 8
+    align 16, db 0xcc
+
+    db 'VC20XC00'
+except_handler:                         ; _except_handler3
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov eax, [ebp+8]
+    mov esp, ebp
+    pop ebp
+    ret
+
 section .rdata
 import_dir:
     dd RVA(ilt), 0, 0, RVA(dll_kernel32), RVA(iat)
@@ -308,7 +405,7 @@ iat_end:
 ilt: dd RVA(hn_gettickcount), RVA(hn_exitprocess), 0
 xi_a: dd 0, pre_c_init, post_pgo_init
 xi_z: dd 0
-xc_a: dd 0, pre_cpp_init
+xc_a: dd 0, pre_cpp_init, late_init
 xc_z: dd 0
 labels: dd left.zero, run_table.next
 labels_end: dd 0

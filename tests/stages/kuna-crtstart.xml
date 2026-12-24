@@ -16,6 +16,12 @@
     lookalikes: code addresses a routine only adds up (0x40121b), a block laid out
     behind another function that uses its own function's frame (0x401240), and the
     code behind a call that the routine called jumps back to (0x4013b6).
+    Three more functions nothing names start right behind a constant: a factor the
+    function in front multiplies by (0x40147c), an interface identifier it returns
+    (0x4014a8) and the text MSVC puts in front of `_except_handler3` (0x4014d0).
+    Those bytes decode as code that runs into the function, whose start is not
+    there. 0x401490 is a block of another function that uses no frame and jumps
+    back into the middle of it.
     Pass 2 (`option tailcallentry off`) shows that the branches are what names the
     last three.
 -->
@@ -45,4 +51,7 @@ c3
 <stringmatch name="CRTSTART #5: code addresses nothing calls through are no functions" min="0" max="0">0x(40121b|401105) sub_</stringmatch>
 <stringmatch name="CRTSTART #6: a block that uses the frame of the function around it is none" min="0" max="0">0x401240 sub_</stringmatch>
 <stringmatch name="CRTSTART #7: nor is the code a called routine jumps back to" min="0" max="0">0x4013b6 sub_</stringmatch>
+<stringmatch name="CRTSTART #8: a function behind a constant starts behind it, in both passes" min="6" max="6">0x(401480|4014b8|4014d8) sub_</stringmatch>
+<stringmatch name="CRTSTART #9: not on the constant" min="0" max="0">0x(40147c|4014a8|4014b0|4014d0) sub_</stringmatch>
+<stringmatch name="CRTSTART #10: a block that jumps back into the function around it is none" min="0" max="0">0x401490 sub_</stringmatch>
 </decompilertest>

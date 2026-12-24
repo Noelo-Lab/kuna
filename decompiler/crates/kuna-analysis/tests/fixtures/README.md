@@ -3758,8 +3758,8 @@ stream written to, or a file name (`fopen`), by command. No symbols. Used by `te
 
 ## crtstart_pe_i386.exe
 
-`crtstart_pe_i386.exe` (2,560 bytes, PE32/i386, no symbols, SHA-256
-`d6b4f9fd8c08c9c2febae1d55eb19ff4a34835798319595676aec175794eb6cd`) is a clean-room
+`crtstart_pe_i386.exe` (3,072 bytes, PE32/i386, no symbols, SHA-256
+`5ab43cdf639d99e7fab0b66956a8614f43d3fd7d524911923fbbf3fdd68884c0`) is a clean-room
 reduction of the startup code of a 32-bit MSVC program. Nothing calls `pre_c_init`
 (`0x4012ce`), `post_pgo_init` (`0x4012f1`) and `pre_cpp_init` (`0x4012f9`): they are the words of
 two initializer tables in `.rdata`, whose ends `common_main` (`0x401305`) passes to `run_table_e`
@@ -3770,6 +3770,11 @@ and `run_table`. `common_main` is reached only by the `jmp` that ends the entry 
 (`0x401354`). Three lookalikes are no functions: the code addresses `0x40121b` and `0x401105`, whose
 table `add_up` only sums; `left.tail` (`0x401240`), a block of `left` behind `right`; and `hop.after`
 (`0x4013b6`), where `drop_return` jumps back to, behind the call of it and a byte nothing executes.
+Three functions nothing names start right behind a constant that decodes as code: `behind_factor`
+(`0x401480`) behind the factor `scaled` multiplies by, `behind_iid` (`0x4014b8`) behind the interface
+identifier `identifier` returns, and `except_handler` (`0x4014d8`) behind the text `VC20XC00`, as MSVC
+lays out `_except_handler3`. `split.far` (`0x401490`) is a block of `split` that uses no frame and
+jumps back into it.
 Rebuild from this directory with nasm 3.01:
 `nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm`. Used by
 `tests/stages/kuna-crtstart.xml` and `tests/cli/msvc-x86-startup-functions.json`.

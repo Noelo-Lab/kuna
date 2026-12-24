@@ -82,7 +82,19 @@ pub struct BracketEvidence {
     /// entries of a switch table the compiler put behind its function
     /// ([`super::kuna_aifrunin`]).
     tables: Option<HashSet<u64>>,
+    /// On i386, the addresses in executable memory that hold a constant: what an
+    /// operand a little in front reads, and [`MARKS`].
+    constants: HashSet<u64>,
 }
+
+/// Data compilers put right in front of a function, where it decodes as code that
+/// runs into it: the text in front of MSVC's `_except_handler3`, and the second half
+/// of `IID_IUnknown` and the other identifiers COM itself defines.
+const MARKS: [&[u8; 8]; 2] = [b"VC20XC00", b"\xc0\0\0\0\0\0\0\x46"];
+
+/// How far behind the instruction that names it a constant between two functions
+/// may lie.
+const MAX_CONSTANT_DISTANCE: u32 = 0x1000;
 
 impl BracketEvidence {
     pub fn from_object(file: &object::File, exec: &[(u64, u64)]) -> Self {
@@ -120,6 +132,9 @@ impl BracketEvidence {
             }
             let Ok(data) = sec.data() else { continue };
             evidence.add_pointers(sec.address(), data, width, little, exec);
+            if evidence.tables.is_some() && exec.iter().any(|&(lo, hi)| lo <= sec.address() && sec.address() < hi) {
+                evidence.add_constants(sec.address(), data);
+            }
         }
         evidence
     }
@@ -154,6 +169,33 @@ impl BracketEvidence {
     /// Whether a switch table starts or continues at `at`; `None` off i386.
     pub(super) fn switch_table_at(&self, at: u64) -> Option<bool> {
         self.tables.as_ref().map(|tables| tables.contains(&at))
+    }
+
+    /// Whether the i386 byte at `at` belongs to a constant and not to code.
+    pub(super) fn constant_at(&self, at: u64) -> bool {
+        self.constants.contains(&at)
+    }
+
+    /// Add the constants in the i386 code `data`, mapped at `address`.
+    fn add_constants(&mut self, address: u64, data: &[u8]) {
+        for (at, bytes) in (address..).zip(data.windows(8)) {
+            if MARKS.iter().any(|mark| bytes == *mark) {
+                self.constants.extend(at..at + 8);
+            }
+            // An x87 or integer instruction with a `[disp32]` operand, or a `mov`
+            // between one and the accumulator.
+            let (disp, size) = match (bytes[0], bytes[1]) {
+                (0xa0..=0xa3, _) => (&bytes[1..5], 4),
+                (0xdc | 0xdd, m) if m & 0xc7 == 0x05 => (&bytes[2..6], 8),
+                (0xdb, 0x2d | 0x3d) => (&bytes[2..6], 10),
+                (_, m) if m & 0xc7 == 0x05 => (&bytes[2..6], 4),
+                _ => continue,
+            };
+            let read = u32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]]);
+            if (4..MAX_CONSTANT_DISTANCE).contains(&read.wrapping_sub(at as u32)) {
+                self.constants.extend(u64::from(read)..u64::from(read) + size);
+            }
+        }
     }
 
     /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
@@ -339,5 +381,28 @@ mod tests {
             evidence.add_pointers(0x1000, &data, width, true, &exec);
         }
         assert!(evidence.pointers.is_empty());
+    }
+
+    /// A constant is as long as the instruction that reads it says: the code behind
+    /// a zero dword is code, the upper half of a double is not.
+    #[test]
+    fn a_constant_ends_where_the_operand_does() {
+        // mov al,[0x100c] ; fmul qword ptr [0x1010] ; ret, from 0x1000
+        let mut code = vec![0xa0, 0x0c, 0x10, 0, 0, 0xdc, 0x0d, 0x10, 0x10, 0, 0, 0xc3];
+        code.extend([0, 0, 0, 0]);
+        code.extend([0, 0, 0, 0, 0, 0x88, 0xc3, 0x40]);
+        code.extend([0x55, 0x8b, 0xec, 0x5d, 0xc3, 0xcc, 0xcc, 0xcc]);
+        let mut evidence = BracketEvidence::default();
+        evidence.add_constants(0x1000, &code);
+        let constants: Vec<u64> = (0x1000..0x1020).filter(|&at| evidence.constant_at(at)).collect();
+        assert_eq!(constants, (0x100c..0x1018).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn known_data_in_front_of_a_function_is_a_constant() {
+        let mut evidence = BracketEvidence::default();
+        evidence.add_constants(0x1000, b"\xc3VC20XC00\x55\x8b\xec\x83\xec\x08\x5d\xc3");
+        assert!(!evidence.constant_at(0x1000) && (0x1001..0x1009).all(|at| evidence.constant_at(at)));
+        assert!(!evidence.constant_at(0x1009));
     }
 }

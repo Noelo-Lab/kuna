@@ -15,22 +15,29 @@
       "^0x4012ce\\b",
       "^0x4012f1\\b",
       "^0x4012f9\\b",
-      "^0x401305\\b"
+      "^0x401305\\b",
+      "^0x401480\\b",
+      "^0x4014b8\\b",
+      "^0x4014d8\\b"
     ],
     "stdout_absent": [
       "^0x4012e0\\b",
       "^0x401354\\b",
       "^0x40121b\\b",
       "^0x401240\\b",
-      "^0x4013b6\\b"
+      "^0x4013b6\\b",
+      "^0x40147c\\b",
+      "^0x401490\\b",
+      "^0x4014b0\\b",
+      "^0x4014d0\\b"
     ]
   },
   "target": {
     "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe",
-    "binary_sha256": "d6b4f9fd8c08c9c2febae1d55eb19ff4a34835798319595676aec175794eb6cd",
-    "binary_size": 2560,
+    "binary_sha256": "5ab43cdf639d99e7fab0b66956a8614f43d3fd7d524911923fbbf3fdd68884c0",
+    "binary_size": 3072,
     "binary_source": "in-repo",
     "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe"
   },
-  "notes": "The functions around a 32-bit MSVC program's startup code: three that only the initializer tables name and the one the entry point ends in a jmp to. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240 and 0x4013b6 are lookalikes of the two rules."
+  "notes": "The functions around a 32-bit MSVC program's startup code. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240, 0x4013b6 and 0x401490 are lookalikes that are blocks of other functions; 0x401480, 0x4014b8 and 0x4014d8 stand right behind a constant that decodes as code."
 }

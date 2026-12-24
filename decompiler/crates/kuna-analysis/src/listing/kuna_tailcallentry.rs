@@ -57,7 +57,7 @@
 //! MSVC's startup is the plain case: the entry point is `call
 //! __security_init_cookie ; jmp __scrt_common_main_seh`, and nothing else names
 //! that function. But MSVC also keeps blocks of one function apart from its
-//! straight line and jumps between them, and protectors jump anywhere, so three
+//! straight line and jumps between them, and protectors jump anywhere, so four
 //! things are read more strictly:
 //!
 //! - an entry bounds a region only where something vouches for it, a symbol,
@@ -67,7 +67,9 @@
 //! - the target must not use or tear down a stack frame it never built
 //!   ([`super::kuna_foreignframe`]);
 //! - the target must not be code behind a call of the very routine that jumps to
-//!   it ([`reenters_caller`]).
+//!   it ([`reenters_caller`]), nor go back into the middle of the function that
+//!   jumps to it ([`rejoins_caller`]), as a block laid out behind other functions
+//!   does.
 //!
 //! 32-bit ARM and i386 only. The other architectures are a strict no-op: the
 //! mechanism is architecture-neutral, the evidence is not.
@@ -124,7 +126,10 @@ pub fn tail_call_entries(file: &object::File, listing: &Listing, vouched: &BTree
         .into_iter()
         .filter(|(target, srcs)| probe(listing, &bounds, *target, srcs).is_ok())
         .filter(|(target, srcs)| {
-            !i386 || !(foreign_frame(listing, *target) || reenters_caller(listing, &entries, *target, srcs))
+            !i386
+                || !(foreign_frame(listing, *target)
+                    || reenters_caller(listing, &entries, *target, srcs)
+                    || rejoins_caller(listing, &bounds, *target, srcs))
         })
         .map(|(target, _)| target)
         .collect()
@@ -269,6 +274,26 @@ fn reenters_caller(listing: &Listing, entries: &[u64], target: u64, srcs: &[u64]
     srcs.iter().filter_map(|&src| region_of(entries, src)).any(|routine| {
         listing.refs_to(routine).iter().any(|r| r.kind == RefKind::Call && behind(r.from))
     })
+}
+
+/// True iff the code at `target` goes on, past its calls and short of any other
+/// function's start, to the middle of a function that branched to it.
+fn rejoins_caller(listing: &Listing, entries: &[u64], target: u64, srcs: &[u64]) -> bool {
+    let callers: BTreeSet<u64> = srcs.iter().filter_map(|&src| region_of(entries, src)).collect();
+    let mut seen = BTreeSet::new();
+    let mut work = vec![target];
+    while let Some(vma) = work.pop() {
+        if entries.binary_search(&vma).is_ok() || seen.len() >= MAX_REGION_INSNS || !seen.insert(vma) {
+            continue;
+        }
+        if region_of(entries, vma).is_some_and(|owner| callers.contains(&owner)) {
+            return true;
+        }
+        let Some(i) = listing.instruction_at(vma) else { continue };
+        work.extend(i.branches().iter().copied());
+        work.extend(i.fall_through);
+    }
+    false
 }
 
 /// True iff the i386 code at `target` uses or tears down a frame it never built

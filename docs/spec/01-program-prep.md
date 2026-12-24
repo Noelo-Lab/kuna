@@ -10562,9 +10562,12 @@ function when a computed jump opens its hole, when it uses a frame it never buil
 (`foreign_frame`, as for `tailcallentry`), or when the bracket rule above refuses it;
 then nothing is planted and its body is consumed, as for the undecoded exception
 filters and handlers between the blocks of an MSVC function. A hole that opens with a
-switch table, whose first word is a code address, is left to the ordinary walk, and
-so are the other architectures: an ARM literal pool decodes as code that runs into
-the next function.
+switch table, whose first word is a code address, is left to the ordinary walk. So is
+one that opens with a constant, which can decode as code that runs into the function
+behind it: the floating-point factor Delphi puts behind the function whose instruction
+reads it, one of COM's interface identifiers (`...-C000-000000000046`), and the text
+`VC20XC00` in front of MSVC's `_except_handler3`. So are the other architectures: an
+ARM literal pool decodes as code that runs into the next function.
 
 (kuna, GH-299) No gap entry starts on filler
 (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifnoppad.rs`, always on
@@ -10977,7 +10980,10 @@ on some path, up to its first call, it reads memory through `ebp` or executes
 where it started. Nor may the target be the code up to one instruction's length behind
 a call of the very routine that jumps there: a protector writes `call L ; db 0x39 ;
 target:`, and `L` drops its return address and jumps to `target`, which is the middle
-of the calling function.
+of the calling function. Nor may its code go on, past its calls and short of any other
+function's start, to the middle of the function that jumps to it: that is a block a
+profile-guided build moved behind other functions, and as a function of its own it
+would take its registers and locals from nowhere.
 
 **Literal-pool inference** (`poolentry`, on by default, ARM-only; kuna;
 `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_poolentry.rs`) is aimed at

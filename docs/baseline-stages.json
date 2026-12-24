@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7701,
-    7701
+    7704,
+    7704
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -875,6 +875,7 @@
     "data:CRTNAMES #7: on, the x86 function returns what EAX holds at the check, as the x64 one does",
     "data:CRTNAMES #8: a probe of a run-time size prints it",
     "data:CRTNAMES #9: the call after that probe has its arguments",
+    "data:CRTSTART #10: a block that jumps back into the function around it is none",
     "data:CRTSTART #1: the three functions of the initializer tables, in both passes",
     "data:CRTSTART #2: the function the entry point jumps to, by its branch",
     "data:CRTSTART #3: the two routines a function ends in a jump to, by theirs",
@@ -882,6 +883,8 @@
     "data:CRTSTART #5: code addresses nothing calls through are no functions",
     "data:CRTSTART #6: a block that uses the frame of the function around it is none",
     "data:CRTSTART #7: nor is the code a called routine jumps back to",
+    "data:CRTSTART #8: a function behind a constant starts behind it, in both passes",
+    "data:CRTSTART #9: not on the constant",
     "data:CTYPES #1: off, the return type is the Ghidra core-type name",
     "data:CTYPES #2: on, the same type spells as C",
     "data:CTYPES #3: off, an 8-byte unsigned cast is uint8",
