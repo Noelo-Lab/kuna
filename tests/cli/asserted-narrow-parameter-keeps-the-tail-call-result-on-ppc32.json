@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "mixed_b",
+    "--assert-strict",
+    "--assert",
+    "type a0 char"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_ppc.so",
+    "binary_sha256": "146f2c511e2a0ffa068e31fb2e237e3bf31b7efd5eb821512b3709542bd0cb51",
+    "binary_size": 3880,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_ppc.so",
+    "selector": "mixed_b",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned char mixed_b\\(char a0,char a1\\)\\n\\{\\n  return mix_b\\([^\\n]*a0,1,[^\\n]*a1\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "void mixed_b\\("
+    ],
+    "stderr_absent": [
+      "rejected"
+    ]
+  },
+  "notes": "PPC32 mixed_b is `mr r5,r4; li r4,1; b mix_b`. In the replay a1 is a `char` locked into the low byte of r4, and `mr` reads all of r4, which is also the second register of a returned pair. That read was taken for a variadic prologue testing a register no argument arrives in, and the function printed `void`."
+}

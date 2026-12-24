@@ -932,6 +932,15 @@ Four front-ends drive one engine assembly:
   GUI has no `--mode` surface) and flips address-derived fallback naming to the
   Ghidra GUI convention `FUN_`/`DAT_`/`LAB_` (DIV-77) via
   `Architecture::kuna_name_style` — kuna's angr-style local naming stays on.
+  The preset holds `stackguard` off
+  (`decompiler/crates/kuna-ghidra/src/process.rs (apply_ghidra_mode_defaults)`):
+  the Listing beside the Decompiler window shows the canary check's
+  `__stack_chk_fail` call, so removing it reads as a lost call.
+  `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
+  `__security_check_cookie`, and the result of a call to an unnamed checker
+  would print as the function's return value. The preset holds `stackstruct`
+  off because Java looks a structure up by its database id: a local typed with
+  a synthesized one gets no type, and the window shows no C for the function.
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 

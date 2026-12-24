@@ -230,6 +230,9 @@ real ELF parser.
 | `picodd_thumb_le32` | 67 KB static Thumb-2 ARM ELF built from `picodd_thumb_le32.c` and `picodd_thumb_le32.ld` (GCC 10.3.1 `arm-none-eabi-gcc -Os -mcpu=cortex-m4 -mthumb -fPIC -nostdlib`, command in the source; SHA-256 `57b53ac8260b2286f2f5de5d4986f97a35c59c42bbd35a6ed647054af8048fb4`), `.rodata` linked into `.text` at 0x10000 | **The Thumb bit of a PC-composed address** in `picpool` (e2e `kuna-console/tests/verify_gotxref_thumb.rs`). The strings `"ab"`@`0x100a9` and `"ij"`@`0x100af` sit at odd addresses inside the executable section under a `$d` mapping symbol and must be filed at those addresses, not one byte low; `local_cb`'s PC-composed pointer and `f3`'s GOT slot word carry bit 0 and must name the even entries |
 | `gotslot_arm_clang.so`, `gotslot_thumb_clang.so` | 3 KB ARM32 shared objects, A32 and Thumb-2, built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=armv7-linux-gnueabihf` [`-mthumb`] `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55fbda645e35a63df355b9832a81c060b39783c8f499e8f4a3a2f0d695edd519`, `928b6d3583d97132d674beafce145fa179f4c0e7cd83bd9d22b8982110511abd`) | **A GOT slot read through an address computed from the PC with no base register** (`listing/kuna_picpool.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). `read_shared`, `write_shared` and `twice` load the slot of the undefined `shared_count`, `read_own` and `twice` that of `own_count`, `through_handler` that of `handler`. A32 reads with `ldr r0,[pc,#a]; ldr r0,[pc,r0]`, Thumb with `add r0,pc; ldr r0,[r0]` |
 | `gotslot_ppc_clang.so` | 3 KB PPC32 shared object built from `gotslot.c` with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=powerpc-linux-gnu` `-O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`; SHA-256 `55e41042c46a65fbb5321dd0b5dce5bfd72a161c77edfe96b974732733b94230`) | **A GOT slot read through the pointer a PPC32 function derives from its own address** (`listing/kuna_ppcgotbase.rs`; e2e `kuna-cli/tests/xrefs_got_slots.rs`). The same accesses as `gotslot_arm_clang.so`, through r30 after `bcl 20,31,$+4; mflr r30; lwz r3,-24(r30); add r30,r3,r30`; `twice` uses the base again after a call |
+| `gotslot_riscv64_gcc.so` | 7 KB RV64 shared object built from `gotslot.c` with GCC 15.2.0 and binutils 2.46 (`riscv64-linux-gnu-gcc-15 -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`; SHA-256 `cd58914373a6afb1f90d47847f60113517e120acdbca7ab60bc78d49926d3f83`) | **An import's slot found by name** (`loader/kuna_importdataslots.rs`; CLI probe `xrefs-riscv-got-import-data-by-name.json`). `shared_count`'s GOT entry is an `R_RISCV_64` word at 0x1fd8, the machine having no `GLOB_DAT`; `shared_step` is called through a `JUMP_SLOT` and is no data import |
+| `importkinds_riscv64_gcc.so`, `importkinds_riscv64_gcc_untyped.so` | 7 KB RV64 shared objects built from `importkinds.c` with GCC 15.2.0 and binutils 2.46. The first is linked against a library that defines its imports with types and versions: `riscv64-linux-gnu-gcc-15` with the flags of `gotslot_riscv64_gcc.so`, `-Wl,--version-script=importkinds_provider.map -Wl,-soname,libprovider.so -o libprovider.so importkinds_provider.c`, then the same flags with `-DVERSIONED -o importkinds_riscv64_gcc.so importkinds.c -L. -lprovider`. The second is `importkinds.c` alone with those flags (SHA-256 `0f9085ff06f77e74561f422472dd019a9010b4aca382d3446700df344c68d1e6`, `4936c7c23a5514a02b84c8dffaa4b06274428d5537b381c6494f99e3fb60fb08`) | **What an import's name may select** (`loader/kuna_importdataslots.rs`; CLI probes `xrefs-import-name-of-two-versions-is-refused.json`, `xrefs-function-import-with-got-word-is-no-data-name.json`). `counted` is a data import with one GOT word. `stepped` has a `JUMP_SLOT` and a GOT word for its address, typed `FUNC` in the first build and untyped in the second: not a data import in either. `value@V1` and `value@V2` are two imports under one name, selected by neither |
+| `gotslot_ppc_gcc_twoslots.so` | 6 KB PPC32 shared object built from `gotslot.c` and `gotslot_second.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O2 -fPIC` and the flags of `gotslot_ppc_gcc_bigpic.so`; SHA-256 `7a97a18c1ff56c3fa6b5b523fbd9b3d83c2e48d18745a2471129f43764c18a39`) | **An import kept in two slots** (CLI probe `xrefs-import-data-in-two-slots-answers-for-both.json`). Each unit has its own `.got2` word for `shared_count` (0x1f4c, 0x1f58), and the name answers for both |
 | `gotslot_ppc_gcc_bigpic.so`, `gotslot_ppc_gcc_smallpic.so`, `gotslot_ppc_gcc_bssplt.so` | 6 KB PPC32 shared objects built from `gotslot.c` with GCC 15.2.0 and binutils 2.46 (`powerpc-linux-gnu-gcc -O2 -fPIC`, `-fpic` or `-fpic -mbss-plt`, `-fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`; SHA-256 `179fc53c1f431d4365adbc139a62cffc26c2e7bb0d7e81594dc6ca0474b886f5`, `1c2b2e84b7cdcb9b1015f87764e312a2ce58059697010426f2a9143d3c06a8a0`, `aff786d654a63d23b1b889f934dbf2a69048dd27403cf4e709e4e2c439f99fd8`) | The GCC forms of the same accesses. The first two take r30 from `bcl 20,31,$+4; mflr r30; addis; addi`, pointing 0x8000 past `.got2` under `-fPIC` (`lwz r9,-0x8000(r30)`) and at `.got` under `-fpic` (`lwz r9,-0xc(r30)`); the third calls the `blrl` in the word before the GOT (`bl _GLOBAL_OFFSET_TABLE_@local-4; mflr r30; lwz r9,-16(r30)`) |
 | `gotslot_ppc_gcc_bigpic_stripped.so` | `gotslot_ppc_gcc_bigpic.so` after `powerpc-linux-gnu-strip` (binutils 2.46; SHA-256 `22ee807071931dca119ad08eba1cf4f10877fe20c6570974f4f2729cf43b8c1c`) | **A function sized only by a dynamic symbol**. With no `.symtab`, `.dynsym` alone states the extent of `twice`, whose read of `own_count`'s slot follows a call |
 | `gotslot_ppc_rules.so` | 5 KB PPC32 shared object assembled from `gotslot_ppc_rules.s` (GCC 15.2.0 and binutils 2.46, commands in the source; SHA-256 `63eccccfb72e2eea569e2dfcfea4aeef19ce602a1b0217f52b23970d42153d1b`) | **Where a PPC32 base is believed** (`listing/kuna_ppcgotbase.rs`). Each case reads or writes its own word of `slots`. Filed: a read before the register is rewritten, a store, a read behind an early exit that precedes the prologue, one on each of two return paths that restore r30, one after an idiom reached by a jump, both loads of a pair whose second overwrites the base, and one through a copy of the base made with `mr`. Not filed: a read with no idiom, at a join one path reaches without it, after the rewrite, through a base in r9, in a cold part under its own symbol and in the parent's tail it jumps back into, in code with no symbol past the end of a function whose last call does not return, past a `trap` or a conditional branch in a function no symbol sizes, and at a join in a called function that follows a call that does not return, where the value left by the function before agrees with the one its own path derives |
@@ -432,6 +435,7 @@ real ELF parser.
 | `jump_stubs_x86_64` | built from `jump_stubs_x86_64.c` (`zig cc -target x86_64-linux-musl -O0 -g0 -fno-sanitize=undefined -nostdlib -static -o jump_stubs_x86_64 jump_stubs_x86_64.c`, then `llvm-objcopy --strip-debug jump_stubs_x86_64`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `0a490277c94fea00c16c70ddd350edaf37a152bbc5c9183f3fb6bc8a035e5f3c` | static x86-64 ELF, 1736 bytes, no imports; readelf -s: ibt_stub at 0x1001240 (`endbr64; jmp *slot`), bnd_stub at 0x100124a (`endbr64; bnd jmp *slot`, GNU ld's `.plt.sec` form), plain_stub at 0x1001255 (`jmp *slot`), main at 0x1001280, which passes each stub two arguments, _start at 0x10012e0; `slot` is initialised statically, so only the stubs read it; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 | `got_import_x86_64` | built from `got_import_x86_64.c`, linked against a stub library built from `got_import_x86_64_stub.c` (`zig cc -target x86_64-linux-musl -O0 -g0 -nostdlib -shared -fPIC -o libgot_import_stub.so got_import_x86_64_stub.c`, then `zig cc -target x86_64-linux-musl -O0 -g0 -fno-plt -fno-sanitize=undefined -nostdlib -o got_import_x86_64 got_import_x86_64.c -L. -lgot_import_stub` and `llvm-objcopy --strip-debug got_import_x86_64`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build; only the program is committed), SHA-256 `2fd2b33307be0d4449daec566216901c63023bd223d5c410935711e135147ec5` | dynamic x86-64 ELF, 2752 bytes, two imports; readelf -s: main at 0x10013d0, _start at 0x10013f0 (its own: it spins after the call); `_start` passes `main` to `__libc_start_main` with `call *0x10ef(%rip)`, through the slot at 0x10024f0 (`R_X86_64_GLOB_DAT __libc_start_main`), as glibc's crt1.o does, and `main` returns 1 more than `got_value` returns, called with `call *0x1103(%rip)`, through the slot at 0x10024e8 (`R_X86_64_GLOB_DAT got_value`); no prototype table lists either import; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 | `twotype_global_x86_64` | built from `twotype_global_x86_64.c` (`zig cc -target x86_64-linux-musl -O2 -g0 -nostdlib -fno-sanitize=undefined -o twotype_global_x86_64 twotype_global_x86_64.c`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `85b47780e327a5c51de2a99cd1161bd6518ee854031e9c703873596de4755057` | static x86-64 ELF, 1744 bytes; readelf -s: `quarter` at 0x1001290, `scaled` at 0x10012b0, `set_mode` at 0x10012c0, `main` at 0x10012d0, `_start` at 0x10012f0 (its own: it spins after the call), and the two-byte global `mode` at 0x1002302; `quarter` divides `mode` as a signed `short` (it tests the sign before it shifts), while `scaled` shifts it as an `unsigned short` and `set_mode` stores one, so the functions read one global at two types; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
+| `twotype_bytes_x86_64` | built from `twotype_bytes_x86_64.c` (`zig cc -target x86_64-linux-musl -O2 -g0 -nostdlib -fno-sanitize=undefined -o twotype_bytes_x86_64 twotype_bytes_x86_64.c`, zig 0.16.0 with clang/LLD 21.1; a rebuild differs only in `.comment`, which names the clang and LLD build), SHA-256 `c007de002f3ebbc753152ecd679bfd5af484174b7f2b2bc7830dd3c58123b382` | static x86-64 ELF, 2448 bytes; readelf -s: `doubled` at 0x1001360, `bits` at 0x1001380, `set_bits` at 0x10013a0, `set_handler` at 0x10013b0, `fire` at 0x10013c0, `armed` at 0x10013e0, `tag` at 0x1001400, `twice` at 0x1001420, `main` at 0x1001430, `_start` at 0x1001490 (its own: it spins after the call), the four-byte global `level` at 0x10024c4 and the eight-byte global `handler` at 0x10024c8; `doubled` adds `level` as a `float`, while `bits` divides the `unsigned int` of its bits and `set_bits` stores one; `fire` calls through `handler`, while `set_handler` stores it as an integer, `armed` compares it with zero and `tag` shifts it, so the functions read each global at two types C does not let alias; exercised by `project_unit_calls` (`kuna-cli/tests/project_unit_calls.rs`) |
 
 Provenance: `fauxware`, `cet_pie_x86_64`, `stripped_dynamic_x86_64` copied
 verbatim from `bs-artifacts/binaries/` (`fauxware`, `debug_symbol`,
@@ -3380,9 +3384,37 @@ return `unsigned short` in `r0`: `flag_s` hands `r0` on to the undefined `find`,
 `mix_s` adds its first parameter and cuts the sum to 16 bits.
 
 Used by `tests/stages/kuna-passthrough-narrowret.xml`,
+`tests/stages/kuna-passthrough-lockedparam.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width.json`,
-`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
-`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
+`tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json`,
+`tests/cli/forwarded-argument-survives-beside-a-widened-path.json`,
+`tests/cli/asserted-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-the-forwarded-register-whole.json` and
+`tests/cli/asserted-parameter-keeps-the-tail-call-result-on-arm.json`.
+
+### `fwdlock_a64be.so` — wrappers that tail-call with their parameters still in place
+
+`fwdlock_a64be.so` (3256 bytes, SHA-256
+`c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f`) is `fwdlock.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro -mbig-endian fwdlock.c -o fwdlock_a64be.so
+```
+
+`enabled`, `keyed`, `mixed` and `stored` are `mov w2,w1; mov w1,#1; b <callee>` around the
+hidden `flag_of` (`unsigned int`), `key_of` (`unsigned long`), `mix` (`unsigned int`, its
+first parameter read as `w0`) and `put` (`void`). `stepped` computes its first argument in
+the return register before the jump (`mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of`).
+`scaled` leaves its `double` in `d0` for `scale`, which returns `double` there
+(`add w0,w0,#1; b scale`). The callees read their parameters themselves and import nothing.
+
+Used by `tests/stages/kuna-passthrough-lockedparam.xml`,
+`tests/cli/asserted-parameter-keeps-the-big-endian-tail-call-result.json`,
+`tests/cli/asserted-parameter-leaves-a-void-tail-call-void.json` and
+`tests/cli/asserted-parameter-leaves-a-written-result-register-alone.json`.
 
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
@@ -3422,8 +3454,100 @@ states the callees' results at one and two bytes of the 8-byte `r3`.
 Used by `tests/stages/kuna-passthrough-byteret.xml`,
 `tests/cli/forwarded-parameter-keeps-the-register-width-behind-a-one-byte-result.json`,
 `tests/cli/forwarded-parameter-behind-a-one-byte-result-keeps-the-big-endian-result.json`,
-`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json` and
-`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`.
+`tests/cli/forwarded-parameter-keeps-a-four-byte-register-behind-a-one-byte-result.json`,
+`tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`,
+`tests/cli/asserted-parameter-keeps-a-big-endian-one-byte-tail-call-result.json`,
+`tests/cli/asserted-parameter-keeps-a-bool-tail-call-result-on-arm.json`,
+`tests/cli/asserted-narrow-parameter-keeps-the-tail-call-result-on-ppc32.json` and
+`tests/stages/kuna-passthrough-lockedparam.xml` (`fwdbyte_ppc.so`).
+
+### `fwdread_a64.so`, `fwdread_a64be.so`, `fwdread_arm.so`, `fwdread_thumb.so`, `fwdread_ppc.so`, `fwdread_x64.so` — an argument forwarded to a call that reads it and whose one-byte result is returned
+
+All six are `fwdread.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+F="-O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-z,norelro"
+aarch64-linux-gnu-gcc $F fwdread.c -o fwdread_a64.so
+aarch64-linux-gnu-gcc $F -mbig-endian fwdread.c -o fwdread_a64be.so
+arm-linux-gnueabi-gcc $F -marm fwdread.c -o fwdread_arm.so
+arm-linux-gnueabihf-gcc $F -Os -mthumb fwdread.c -o fwdread_thumb.so
+powerpc-linux-gnu-gcc $F fwdread.c -o fwdread_ppc.so
+x86_64-linux-gnu-gcc $F fwdread.c -o fwdread_x64.so
+```
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `fwdread_a64.so` | 7112 | `b1bc96ee8f4be024af0eba15226a7b6358b19f22ffbdf2a34b4d4131f1b06d0e` |
+| `fwdread_a64be.so` | 7112 | `05977c0130ac9ff7349a5be6bffc8518a64f2cd1546bda8f45ba013132f9f5be` |
+| `fwdread_arm.so` | 4468 | `25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82` |
+| `fwdread_thumb.so` | 4148 | `499e7c6f3626db4c77e1252ec7ea44f047b122e11bbbb20b8cf159d65327784c` |
+| `fwdread_ppc.so` | 6700 | `e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599` |
+| `fwdread_x64.so` | 12688 | `3950387bd9672180c5a225daada1f0ff691bbbe33a329387c31c26e88ebf7b24` |
+
+The source is `fwdbyte.c` with callees that read their first parameter instead of handing it
+on. `chk_one`, `kind_one`, `skind_one`, `flag_one` and `sflag_one` each load two arguments
+and jump to their callee (`mov w2,w1; mov w1,#1; b chk` on AArch64, `mov r2,r1; mov r1,#1;
+b chk` on ARM, `mr r5,r4; li r4,1; b chk` on PPC32, `mov edx,esi; mov esi,1; jmp chk` on
+x86-64), leaving the first argument in its register and returning the callee's result.
+`chk` returns `_Bool`, `kind_b` `unsigned char`, `skind_b` `signed char`, `flag_h`
+`unsigned short` and `sflag_h` `short`, and each loads a field through its first parameter.
+`below_seven`, `digit_seven` and `wdigit_seven` load 7 and jump to `_Bool` callees whose
+first parameter is an `int`, an `unsigned char` and an `unsigned short`; the x86-64 build
+extends the two narrow ones first (`movzx edi,dil`, `movzx edi,di`). `chk_after` calls
+`chk`, stores 1 to the undefined `touched` and returns the saved result, and `flagged_set`
+stores first and then jumps to `_Bool flagged(struct node *)`; `kind_set` does the same
+around `kind_b`. `is_idle` jumps to `_Bool idle(void)`, which takes no parameter.
+`same_step` passes the result of the undefined `step` to `_Bool same(struct node *)` (`blx
+step; pop; b same` in the Thumb build), so the return register reaches `same` as an earlier
+call's result. `cond_same` stores to `touched` on one path and jumps to `same` on both,
+`same_sw` is a switch that jumps to `same` on two arms, one of them after a store, and to
+`idle` on the other two, and `two_calls` calls the undefined `note` and jumps to `idle` on
+one path and jumps to `same` on the other. `pick` jumps to `unsigned char uc(struct node *)`
+on one path and to `same` on the other and `pick2` swaps the two, so one result has
+producers of two types; `pick_fw` jumps to `pick`, `pick_big` compares its result with 9,
+`pick_sc` does the same around `signed char sc(struct node *)`, `pick_wide` around
+`unsigned int wide(struct node *)`, `pick3` is a switch over `same`, `uc` and `flagged`,
+and `pick_ext` jumps to the undefined `ext_b`, which states nothing. The callees are hidden so
+that the ARM, Thumb and PPC32 wrappers reach them with a plain branch. An x86-64 result is
+in `eax`, part of no argument register.
+
+Used by `tests/stages/kuna-passthrough-readret.xml`,
+`tests/cli/forwarded-parameter-a-callee-reads-keeps-the-big-endian-result.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-from-a-four-byte-register.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-ppc32.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-returns-its-bool-on-thumb.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool.json`,
+`tests/cli/forwarded-narrow-parameter-returns-the-callee-bool-on-thumb.json`,
+`tests/cli/forwarded-parameter-a-callee-reads-leaves-another-result-register-alone.json`,
+`tests/cli/claimed-result-of-a-callee-without-parameters-stays-bool.json`,
+`tests/cli/claimed-result-after-an-earlier-call-keeps-its-return-statement.json`,
+`tests/cli/claimed-result-after-a-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-result-after-a-conditional-store-keeps-its-return-statement.json`,
+`tests/cli/claimed-bool-results-on-several-paths-keep-their-return-statements.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-ppc32.json`,
+`tests/cli/claimed-results-of-two-types-leave-the-function-its-unsigned-char-on-thumb.json` and
+`tests/cli/claimed-results-of-two-types-keep-the-big-endian-results.json`.
+
+### `fwddead_a64.so` — a claimed tail call on a path removed as unreachable
+
+`fwddead_a64.so` (3032 bytes, SHA-256
+`d73dfd8ffd7a22cd4636319b030eb72665f26bd61af4db5482d8dac737487c5c`) is `fwddead.c` built by
+Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:
+
+```sh
+aarch64-linux-gnu-gcc -O2 -fno-stack-protector -fPIC -shared -nostdlib -Wl,--build-id=none \
+  -Wl,-z,max-page-size=4096 -Wl,-z,norelro fwddead.c -o fwddead_a64.so
+```
+
+The callees are `fwddead.c`'s own hidden `_Bool same(struct node *)`, `_Bool idle(void)` and
+`unsigned char uc(struct node *)`, named as in `fwdread.c` with bodies of their own. The four
+wrappers are assembled in a file-scope `__asm__`.
+`dead_arm` is `mov w9,#0; cbnz w9,1f; b same; 1: b idle` and `dead_uc` the same with `b uc`, so
+each has a second tail call on a branch never taken. `live_both` (`cbnz w1,1f; b same; 1: b
+idle`) and `live_uc` (`cbnz w1,1f; b same; 1: b uc`) take either branch.
+
+Used by `tests/cli/claimed-bool-result-beside-an-unreachable-tail-call-stays-bool.json`.
 
 ### `copiedconst_a64_le.so`, `copiedconst_a64_be.so`, `copiedconst_t32.so`, `copiedconst_a64_le.o`, `copiedconst_x64.so` — a constant passed in two argument registers
 
