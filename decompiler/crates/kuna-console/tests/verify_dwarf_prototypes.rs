@@ -192,10 +192,10 @@ fn declare_apply(prog: &mut ConsoleProgram) {
     assertions::apply_program_scoped(prog);
 }
 
-/// Naming a function `read` parks the table's three parameters only over another
-/// table signature: debug information and a declaration stay, with their source.
+/// Naming a function `read` leaves a prototype that something states: debug
+/// information's, a declaration's, and the table's for the import a stub still reaches.
 #[test]
-fn a_library_name_replaces_only_a_library_tables_prototype() {
+fn a_library_name_replaces_no_stated_prototype() {
     for (declared, expected) in [(false, (3, PrototypeSource::DebugInfo)), (true, (1, PrototypeSource::Declared))] {
         let mut prog = load(&fixture("dwarf_enums_x86_64"));
         if declared {
@@ -209,8 +209,8 @@ fn a_library_name_replaces_only_a_library_tables_prototype() {
     let mut prog = load(&fixture("fauxware"));
     let puts = prog.lookup_symbol("puts").expect("puts' stub");
     prog.declare_function(puts.clone(), Some("read"), 0, kuna_console::engine::NameSource::Declared).expect("the name lands");
-    let pieces = prog.arch().symboltab.function_proto_pieces_across_scopes(&puts).expect("read's signature");
-    assert_eq!((pieces.name.as_str(), pieces.intypes.len()), ("read", 3));
+    let (pieces, source) = prog.arch().symboltab.stated_prototype(&puts).expect("puts' signature");
+    assert_eq!((pieces.name.as_str(), pieces.intypes.len(), source), ("puts", 1, PrototypeSource::LibraryTable));
 }
 
 /// An import without a symbol version, where the image's others have one, is tied

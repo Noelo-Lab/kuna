@@ -3562,14 +3562,13 @@ impl ConsoleProgram {
     /// whenever two share a spelling (an import thunk and its IAT slot).
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
-    /// named an entry that already carries a locked prototype from a stronger
-    /// source. Returns whether the libc table seeded a signature; the SDK table's
-    /// (`wintypes`) sets its own calling convention and returns `false`.
+    /// named an entry whose prototype something states: the caller, the debug
+    /// information, or the table for the import the loader binds there, which a
+    /// new name does not change. Returns whether the libc table seeded a signature;
+    /// the SDK table's (`wintypes`) sets its own calling convention and returns `false`.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
-        // A table's signature came with the name that this one replaces, so it does not stay.
-        let stated = self.arch().symboltab.stated_prototype(addr);
-        if stated.is_some_and(|(_, source)| source != PrototypeSource::LibraryTable) { return false; }
+        if self.arch().symboltab.stated_prototype(addr).is_some() { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The ABI policy is the load-time pass's decision, not a fresh one:
         // only an image the target gate accepted may be handed the glibc field

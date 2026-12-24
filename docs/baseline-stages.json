@@ -282,7 +282,7 @@
     "data:And distribute #1: the mask over the fields is gone",
     "data:And distribute #2: it joins the mask of the only field that needs it",
     "data:Another function's entry is no case",
-    "data:Another name's declaration at a glibc-versioned free keeps today's recovery",
+    "data:Another name at a glibc-versioned free keeps free's declaration",
     "data:Array fields never become locals",
     "data:BE CASP: compare the first and second registers in address order",
     "data:BE CASP: read the old first word at the base",
