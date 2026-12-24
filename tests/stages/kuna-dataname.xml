@@ -21,7 +21,7 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="data-name #1: without the directive the word has its address's name" min="1" max="1">^ *dat_f00 = </stringmatch>
-<stringmatch name="data-name #2: the stated name is printed in its place" min="1" max="1">^ *ticks = </stringmatch>
-<stringmatch name="data-name #3: a parameter of the same name leaves the data qualified" min="1" max="1">^ *::n = </stringmatch>
+<stringmatch name="data-name #1: without the directive the word has its address's name" min="1" max="1">  dat_f00 \+= n;</stringmatch>
+<stringmatch name="data-name #2: the stated name is printed in its place" min="1" max="1">  ticks \+= n;</stringmatch>
+<stringmatch name="data-name #3: a parameter of the same name leaves the data qualified" min="1" max="1">  ::n \+= n;</stringmatch>
 </decompilertest>
