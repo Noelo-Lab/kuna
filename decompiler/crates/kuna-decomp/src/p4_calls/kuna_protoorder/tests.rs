@@ -319,7 +319,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
         result: None,
         vararg_tail: Vec::new(),
         reads: Vec::new(),
-        passes: Vec::new(),
+        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(),
         priors: Vec::new(),
         made: Vec::new(),
     }

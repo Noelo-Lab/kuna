@@ -10,7 +10,7 @@
 use super::*;
 
 use crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead;
-use kuna_base::space::{spacetype, AddrSpace};
+use kuna_base::space::{addrspace_flags, spacetype, AddrSpace};
 use std::rc::Rc;
 
 const REG: int4 = 3;
@@ -489,16 +489,16 @@ fn rank(a: &Address) -> Option<usize> {
 
 fn plan(have: &[u64], stated: &[u64], offered: &[u64], placed: bool) -> Plan {
     let sp = reg_space();
-    positional_plan(&regs(&sp, have), &regs(&sp, stated), &regs(&sp, offered), false, rank, |_| placed, |_| false)
+    positional_plan(&regs(&sp, have), &regs(&sp, stated), &regs(&sp, offered), false, rank, |_| placed, |_| false, |_| true, |_| true)
 }
 
 #[test]
 fn a_variadic_callees_named_parameters_go_first_and_the_rest_follow() {
     let sp = reg_space();
-    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false);
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(1), Pick::Have(2), Pick::Have(0)], "err(tif,fmt,x): x follows the named ones");
     assert!(got.refused.is_empty());
-    let got = positional_plan(&regs(&sp, &[XMM0, RDI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false);
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(1)], "a named rsi the call does not pass ends the list");
     assert_eq!(got.refused, vec![0]);
 }
@@ -547,7 +547,7 @@ fn an_argument_past_the_whole_stated_list_follows_it() {
 #[test]
 fn an_argument_past_the_whole_list_the_callee_never_reads_is_dropped() {
     let sp = reg_space();
-    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[XMM0]), &[], false, rank, |_| true, |h| h > 0);
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[XMM0]), &[], false, rank, |_| true, |h| h > 0, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(0)], "fscale(float): the rdi and esi gcc set for the next call are no arguments");
     assert_eq!(got.dropped, vec![1, 2]);
     assert!(got.refused.is_empty());
@@ -556,10 +556,10 @@ fn an_argument_past_the_whole_list_the_callee_never_reads_is_dropped() {
 #[test]
 fn an_unread_argument_a_kept_one_follows_holds_its_slot() {
     let sp = reg_space();
-    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h == 0);
+    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h == 0, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1), Pick::Have(2)], "count(seed, 2, id) never reads seed: count(2, id) binds 2 to it");
     assert!(got.dropped.is_empty() && got.refused.is_empty());
-    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h != 1);
+    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h != 1, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "only the trailing unread rdx goes");
     assert_eq!(got.dropped, vec![2]);
 }
@@ -577,7 +577,7 @@ fn a_big_endian_parameter_inside_its_register_binds_to_the_call_trial() {
     // PowerPC64 ELFv1: `int audit_export(int)` states its `int` at r3 + 4, the
     // low half of the big-endian r3 at 0x18, and the call's trial is all of r3.
     let rank = |a: &Address| (0x18..0x20).contains(&a.get_offset()).then_some(0);
-    let got = positional_plan(&regs(&sp, &[0x18]), &regs(&sp, &[0x1c]), &[], false, rank, |_| true, |_| false);
+    let got = positional_plan(&regs(&sp, &[0x18]), &regs(&sp, &[0x1c]), &[], false, rank, |_| true, |_| false, |_| true, |_| true);
     assert_eq!(got.picks, vec![Pick::Have(0)], "audit_export(a0), not audit_export() with a warning");
     assert!(got.refused.is_empty());
 }
@@ -621,7 +621,7 @@ fn sized(regs: &[u64], stack: &[u64]) -> Vec<(Address, int4)> {
 
 fn stack_plan(have: (&[u64], &[u64]), stated: (&[u64], &[u64]), offered: &[u64], open: bool) -> Plan {
     let sp = reg_space();
-    bound_plan(&sized(have.0, have.1), &sized(stated.0, stated.1), &regs(&sp, offered), open, rank, |_| true, |_| false)
+    bound_plan(&sized(have.0, have.1), &sized(stated.0, stated.1), &regs(&sp, offered), open, rank, |_| true, |_| false, |_| true, |_| true)
         .expect("registers, then stack slots")
 }
 
@@ -672,7 +672,7 @@ fn a_narrower_stated_stack_parameter_is_the_slot_the_call_fills() {
     let st = stack_space();
     let mut stated = sized(&[RDI], &[]);
     stated.push((Address::new(Rc::clone(&st), 8), 4));
-    let got = bound_plan(&sized(&[RDI], &[8]), &stated, &[], false, rank, |_| true, |_| false).unwrap();
+    let got = bound_plan(&sized(&[RDI], &[8]), &stated, &[], false, rank, |_| true, |_| false, |_| true, |_| true).unwrap();
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "a uint32 at stack:8 the call passes as eight bytes");
     assert!(got.refused.is_empty());
 }
@@ -696,12 +696,12 @@ fn a_stack_double_the_callee_reads_as_two_words_holds_both() {
     let st = stack_space();
     let at = |o: u64, n: int4| (Address::new(Rc::clone(&st), o), n);
     let (have, stated) = ([at(4, 8), at(12, 4)], [at(4, 4), at(8, 4), at(12, 4)]);
-    let got = bound_plan(&have, &stated, &[], false, rank, |_| true, |_| false).unwrap();
+    let got = bound_plan(&have, &stated, &[], false, rank, |_| true, |_| false, |_| true, |_| true).unwrap();
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "take(d, 1): take states two words for d");
     assert!(got.refused.is_empty());
-    let got = bound_plan(&stated, &have, &[], false, rank, |_| true, |_| false).unwrap();
+    let got = bound_plan(&stated, &have, &[], false, rank, |_| true, |_| false, |_| true, |_| true).unwrap();
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1), Pick::Have(2)], "take(lo, hi, 1): take states the double");
-    let got = bound_plan(&[at(4, 8), at(16, 4)], &[at(4, 4), at(8, 4), at(12, 4), at(16, 4)], &[], false, rank, |_| true, |_| false);
+    let got = bound_plan(&[at(4, 8), at(16, 4)], &[at(4, 4), at(8, 4), at(12, 4), at(16, 4)], &[], false, rank, |_| true, |_| false, |_| true, |_| true);
     assert_eq!(got.unwrap().refused, vec![1], "the word at stack:12 is not passed");
 }
 
@@ -718,7 +718,7 @@ fn stack_arguments_past_the_whole_stated_list_follow_it() {
 fn a_list_with_a_register_after_a_stack_slot_is_not_planned() {
     let (st, r) = (stack_space(), reg_space());
     let have = vec![(Address::new(Rc::clone(&st), 8), 8), (Address::new(Rc::clone(&r), RDI), 8)];
-    assert!(bound_plan(&have, &sized(&[RDI], &[]), &[], false, rank, |_| true, |_| false).is_none());
+    assert!(bound_plan(&have, &sized(&[RDI], &[]), &[], false, rank, |_| true, |_| false, |_| true, |_| true).is_none());
 }
 
 #[test]
@@ -804,8 +804,13 @@ fn input_at_rax(data: &mut Funcdata, size: int4, locked: bool) -> VarnodeId {
     vn
 }
 
-/// `<opc> src` into `size` bytes at `off`, in a block of its own.
+/// `<opc> src` into the `size`-byte register at `off`, in a block of its own.
 fn unary(data: &mut Funcdata, opc: OpCode, src: VarnodeId, off: u64, size: int4) -> VarnodeId {
+    unary_at(data, opc, src, &Address::new(reg_space(), off), size)
+}
+
+/// [`unary`] into any storage.
+fn unary_at(data: &mut Funcdata, opc: OpCode, src: VarnodeId, to: &Address, size: int4) -> VarnodeId {
     use crate::context::TypeOp;
 
     let root = data.bblocks_ref().root.unwrap();
@@ -814,7 +819,7 @@ fn unary(data: &mut Funcdata, opc: OpCode, src: VarnodeId, off: u64, size: int4)
     let op = data.new_op(1, pc);
     data.op_set_opcode(op, TypeOp::new(opc, 0, "unary".to_string()));
     data.op_set_input(op, src, 0).unwrap();
-    let out = data.new_varnode_out(size, &Address::new(reg_space(), off), op).unwrap();
+    let out = data.new_varnode_out(size, to, op).unwrap();
     data.op_insert(op, block, None);
     out
 }
@@ -912,4 +917,122 @@ fn a_register_a_locked_parameter_lies_inside_carries_that_argument() {
     let data = prototype_at_rax(&reg, 1, false);
     assert!(!holds_locked_parameter(data.get_func_proto(), &rax, 8), "a parameter nobody locked");
     assert!(!holds_locked_parameter(empty_function().get_func_proto(), &rax, 8), "no parameters");
+}
+
+/// [`positional_plan`] where the callee's body reads the stated registers
+/// `read` and may read every other.
+fn plan_reading(have: &[u64], stated: &[u64], read: &[u64]) -> Plan {
+    let sp = reg_space();
+    let taken = |k: usize| read.contains(&stated[k]);
+    positional_plan(&regs(&sp, have), &regs(&sp, stated), &[], false, rank, |_| true, |_| false, taken, |_| false)
+}
+
+#[test]
+fn a_stated_register_the_body_never_reads_refuses_nothing() {
+    let got = plan_reading(&[RSI], &[XMM0, RSI], &[RSI]);
+    assert_eq!(got.picks, vec![Pick::Have(0)], "jsY_next(J) against a list with a phantom float in front of J");
+    assert!(got.left_out().next().is_none() && got.complete);
+    assert_eq!(got.bound, 0, "J does not stand where the list has it");
+    let got = plan_reading(&[RSI], &[XMM0, RSI], &[XMM0, RSI]);
+    assert_eq!((got.refused, got.complete), (vec![0], false), "one the body reads is a hole");
+}
+
+#[test]
+fn an_argument_the_list_lacks_goes_behind_the_ones_it_names() {
+    let got = plan_reading(&[XMM1, RDI], &[RDI], &[RDI]);
+    assert_eq!(got.picks, vec![Pick::Have(1), Pick::Have(0)], "nothing shows the callee ignores xmm1");
+    assert_eq!((got.bound, got.refused), (2, Vec::new()), "rdi binds to its parameter");
+}
+
+#[test]
+fn an_argument_past_the_list_is_named_when_it_is_left_out() {
+    let sp = reg_space();
+    let got = positional_plan(&regs(&sp, &[RDI, RSI]), &regs(&sp, &[RDI]), &[], false, rank, |_| true, |h| h == 1, |_| true, |_| true);
+    assert_eq!((got.dropped.as_slice(), got.refused.is_empty()), ([1].as_slice(), true));
+    assert_eq!(got.left_out().collect::<Vec<_>>(), vec![1], "a warning names what is dropped, as what is refused");
+}
+
+/// [`unproven_plan`] where the callee's body reads the stated registers `read`,
+/// never those in `never`, and `behind` are floats the list does not name.
+fn unproven(have: &[u64], offered: &[u64], read: &[u64], never: &[u64], behind: &[u64]) -> Plan {
+    let sp = reg_space();
+    let stated = [XMM0, RDI, RSI];
+    unproven_plan(
+        &regs(&sp, have),
+        &regs(&sp, &stated),
+        &regs(&sp, offered),
+        |a, b| a == b,
+        rank,
+        |k| read.contains(&stated[k]),
+        |h| never.contains(&have[h]),
+        |h| 2 * u8::from(behind.contains(&have[h])),
+    )
+}
+
+#[test]
+fn a_list_in_doubt_keeps_the_calls_own_arguments() {
+    use Pick::{Have, Offered};
+    let got = unproven(&[RDI, RDX], &[], &[RDI], &[], &[]);
+    assert_eq!((got.picks, got.refused), (vec![Have(0), Have(1)], Vec::new()));
+    let got = unproven(&[RSI], &[RDI], &[RDI], &[], &[]);
+    assert_eq!(got.picks, vec![Offered(0), Have(0)], "a register the body reads goes in front");
+    let got = unproven(&[RSI], &[RDI], &[], &[], &[]);
+    assert_eq!(got.picks, vec![Have(0)], "one it only states does not");
+    let got = unproven(&[RDI, RDX], &[], &[RDI], &[RDX], &[]);
+    assert_eq!((got.picks, got.refused), (vec![Have(0)], vec![1]), "nothing keeps what the callee never reads");
+    let got = unproven(&[XMM1, RDI, RDX], &[], &[RDI], &[], &[XMM1]);
+    assert_eq!(got.picks, vec![Have(1), Have(2), Have(0)], "logf(fmt, n, x): x is behind the named ones");
+}
+
+#[test]
+fn a_register_only_copied_into_the_frame_is_a_save() {
+    let save = |out: Rc<AddrSpace>, then: Option<OpCode>| {
+        let mut data = empty_function();
+        let vn = data.new_varnode(8, &Address::new(reg_space(), RDX), None);
+        let vn = data.set_input_varnode(vn).unwrap();
+        let slot = unary_at(&mut data, OpCode::CPUI_COPY, vn, &Address::new(out, 0x40), 8);
+        if let Some(opc) = then {
+            unary(&mut data, opc, slot, RAX, 8);
+        }
+        let saved = spilled_inputs(&data, &[(Address::new(reg_space(), RDX), 8), (Address::new(reg_space(), RDI), 8)]);
+        saved.iter().map(|a| a.get_offset()).collect::<Vec<_>>()
+    };
+    assert_eq!(save(stack_space(), None), vec![RDX], "a variadic prologue's store; rdi is no input at all");
+    assert!(save(reg_space(), None).is_empty(), "a copy into another register is no save");
+    assert!(save(stack_space(), Some(OpCode::CPUI_INT_NEGATE)).is_empty(), "an -O0 parameter is read back by name");
+}
+
+#[test]
+fn a_register_the_function_computes_with_is_used_and_one_it_moves_is_not() {
+    let used = |then: Option<OpCode>| {
+        let mut data = empty_function();
+        let vn = data.new_varnode(8, &Address::new(reg_space(), RDX), None);
+        let vn = data.set_input_varnode(vn).unwrap();
+        let moved = unary(&mut data, OpCode::CPUI_COPY, vn, RAX, 8);
+        if let Some(opc) = then {
+            unary(&mut data, opc, moved, RAX, 8);
+        }
+        crate::kuna_entryreads::used_inputs(&data).iter().map(|(a, n)| (a.get_offset(), *n)).collect::<Vec<_>>()
+    };
+    assert!(used(None).is_empty());
+    assert!(used(Some(OpCode::CPUI_COPY)).is_empty(), "a register it only hands on");
+    assert!(used(Some(OpCode::CPUI_MULTIEQUAL)).is_empty(), "one a join may never take");
+    assert_eq!(used(Some(OpCode::CPUI_INT_NEGATE)), vec![(RDX, 8)]);
+}
+
+#[test]
+fn a_parameter_is_the_low_bytes_of_its_register() {
+    let space = |flags: u32| {
+        let kind = spacetype::IPTR_PROCESSOR;
+        Rc::new(AddrSpace::new(kind, "register", flags & addrspace_flags::big_endian != 0, 8, 1, 3, flags, 1, 1))
+    };
+    let little = space(addrspace_flags::hasphysical);
+    let at = |sp: &Rc<AddrSpace>, off: u64| Address::new(Rc::clone(sp), off);
+    assert!(in_low_bytes(&at(&little, RDX), 4, &at(&little, RDX), 8), "ldexp(double, int): edx of rdx");
+    assert!(in_low_bytes(&at(&little, RDX), 8, &at(&little, RDX), 8));
+    assert!(!in_low_bytes(&at(&little, RDX + 4), 4, &at(&little, RDX), 8), "the high half");
+    assert!(!in_low_bytes(&at(&little, RDX), 8, &at(&little, RDX), 4), "a parameter wider than the trial");
+    let big = space(addrspace_flags::hasphysical | addrspace_flags::big_endian);
+    assert!(in_low_bytes(&at(&big, 0x18 + 4), 4, &at(&big, 0x18), 8), "PowerPC64 int of r3");
+    assert!(!in_low_bytes(&at(&big, 0x18), 4, &at(&big, 0x18), 8));
 }

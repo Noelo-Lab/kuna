@@ -358,23 +358,100 @@ pub fn callee_passes(data: &Funcdata, entry: &Address) -> Vec<(Address, int4)> {
     data.kuna_protoorder_types(entry).map(|s| s.passes.clone()).unwrap_or_default()
 }
 
+/// The incoming registers whose value the finished function `data` computes
+/// with: some op other than a move, a join, a call or a return reads it. What a
+/// join reads may be the value of a path that never runs: betaflight's
+/// `microsISR()` takes no argument, and its loop joins three.
+pub fn used_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
+    let computes = |input: VarnodeId| {
+        let mut seen = vec![input];
+        let mut k = 0;
+        while let Some(&v) = seen.get(k) {
+            k += 1;
+            let Some(vn) = data.vbank().get(v) else { continue };
+            for o in vn.descend_iter().filter_map(|op| data.obank().get(op)) {
+                match o.code() {
+                    OpCode::CPUI_COPY
+                    | OpCode::CPUI_CAST
+                    | OpCode::CPUI_SUBPIECE
+                    | OpCode::CPUI_INT_ZEXT
+                    | OpCode::CPUI_INT_SEXT
+                    | OpCode::CPUI_INDIRECT => {
+                        if let Some(out) = o.get_out().filter(|w| seen.len() < 64 && !seen.contains(w)) {
+                            seen.push(out);
+                        }
+                    }
+                    OpCode::CPUI_MULTIEQUAL
+                    | OpCode::CPUI_CALL
+                    | OpCode::CPUI_CALLIND
+                    | OpCode::CPUI_CALLOTHER
+                    | OpCode::CPUI_RETURN => {}
+                    _ => return true,
+                }
+            }
+        }
+        false
+    };
+    data.vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter(|v| is_register(data, *v) && computes(*v))
+        .filter_map(|v| data.vbank().get(v))
+        .map(|v| (v.get_addr().clone(), v.get_size()))
+        .collect()
+}
+
+/// The incoming registers some op of the finished function `data` still uses.
+pub fn live_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
+    data.vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter(|v| is_register(data, *v))
+        .filter_map(|v| data.vbank().get(v))
+        .filter(|v| !v.has_no_descend())
+        .map(|v| (v.get_addr().clone(), v.get_size()))
+        .collect()
+}
+
 /// Does the callee at `entry` read `[addr, addr+size)`, by the best evidence
 /// `data` holds: its complete entry decode, which follows constant branches
-/// (`strict`: the low byte, a store or alignment push left out), or what its
-/// `protoorder` statement hands on; else what its first heritage saw.
-pub fn callee_takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4, strict: bool) -> bool {
-    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
+/// (`strict`: the low byte, a store or alignment push left out); else what its
+/// first heritage saw it do more with than hand on? A read the finished
+/// function no longer has is none: every bit of it was replaced (AArch64
+/// `bfxil x0,x1,#0,#32; bfi x0,x2,#32,#32`).
+pub fn body_reads(data: &Funcdata, entry: &Address, addr: &Address, size: int4, strict: bool) -> bool {
     let facts = data
         .kuna_callee_entry_through(entry)
         .or_else(|| data.kuna_callee_entry_dead(entry))
         .filter(|f| f.is_complete());
+    let stated = data.kuna_protoorder_types(entry);
+    let gone = |s: &crate::kuna_protoorder::RecoveredTypes| {
+        s.live.as_ref().is_some_and(|l| !overlaps(l, addr, size)) && !overlaps(&s.passes, addr, size)
+    };
     match facts {
-        Some(f) => {
-            (if strict { f.reads_low_byte(addr, size, false, true) } else { f.proves_input(addr, size) })
-                || overlaps(&stated.passes, addr, size)
-        }
-        None => overlaps(&stated.reads, addr, size),
+        Some(_) if stated.as_deref().is_some_and(gone) => false,
+        Some(f) if strict => f.reads_low_byte(addr, size, false, true),
+        Some(f) => f.proves_input(addr, size),
+        None => stated.is_some_and(|s| overlaps(&s.reads, addr, size) && !overlaps(&s.passes, addr, size)),
     }
+}
+
+/// Does the body of the callee at `entry` itself use the whole incoming value
+/// of `[addr, addr+size)`: read it or store it, and not only hand it on or
+/// `spill` it into its own frame, and does the finished function still?
+pub fn body_uses(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
+    let facts = data
+        .kuna_callee_entry_through(entry)
+        .or_else(|| data.kuna_callee_entry_dead(entry))
+        .is_some_and(|f| f.reads_low_byte(addr, size, true, true));
+    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
+    let spilled = stated.spilled.iter().any(|s| s == addr);
+    facts && !spilled && !overlaps(&stated.passes, addr, size) && stated.live.as_ref().is_none_or(|l| overlaps(l, addr, size))
+}
+
+/// [`body_reads`], or does the callee hand the register on to a callee of its
+/// own that takes it?
+pub fn callee_takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4, strict: bool) -> bool {
+    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
+    body_reads(data, entry, addr, size, strict) || overlaps(&stated.passes, addr, size)
 }
 
 /// The function's own incoming registers its finished argument lists hand to a

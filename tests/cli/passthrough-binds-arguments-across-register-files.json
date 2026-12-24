@@ -34,7 +34,7 @@
       "void call_put\\(double a0\\)",
       "sub_1770\\(a0,3\\); // tail-call",
       "int call_mix\\(int a0\\)",
-      "return sub_17a0\\(a0\\) \\+ 1; // warn: argument in XMM0_Qa not printed: sub_17a0's recovered parameters do not take it",
+      "v1 = sub_17a0\\(a0,dat_478\\);",
       "v1 = sub_17e0\\(a0,dat_458,3\\);",
       "return sub_1820\\(a0,a1\\) \\* dat_480;",
       "return sub_1860\\(4,0x28\\) \\* 2;"
@@ -46,6 +46,6 @@
       "sub_17a0\\(dat_3a0\\)"
     ]
   },
-  "notes": "SysV x86-64 lists the float argument registers first. call_scale hands its double on and loads 7 (printed sub_16f0(7)); call_halve hands its int on and loads 9.0 (printed call_halve(void)); call_put is call_scale as a tail jump; call_mix passes 2.5 to a callee that states only edi, now refused with a warning (printed sub_17a0(dat_3a0)). call_lerp, call_both and call_fwd are controls.",
-  "probe_id": "p-c70efd87cda2"
+  "notes": "SysV x86-64 lists the float argument registers first. call_scale hands its double on and loads 7 (printed sub_16f0(7)); call_halve hands its int on and loads 9.0 (printed call_halve(void)); call_put is call_scale as a tail jump; call_mix passes 2.5 to a callee that states only edi and hands xmm0 on, so the 2.5 goes last (printed sub_17a0(dat_3a0)). call_lerp, call_both and call_fwd are controls.",
+  "probe_id": "p-d1de7d6a0787"
 }

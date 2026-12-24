@@ -10,9 +10,8 @@
 // fenced stores through x3, then through x2 only after `dmb ish`, a user op
 // with no output, and trapped through x2 only after `svc #0`, whose kernel
 // reads registers no operand names: the entry walk still ends there, so the x2
-// their wrappers leave untouched is not taken on that walk's word, and the x3
-// behind it, which is, cannot be placed without it: the call refuses x3, with
-// a warning, and its list is incomplete.
+// their wrappers leave untouched is not taken on that walk's word. The
+// finished bodies use it, though, so the calls hand on x2 and the x3 behind it.
 	.text
 	.globl	lab16
 	.type	lab16,%function

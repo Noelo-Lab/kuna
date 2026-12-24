@@ -3182,7 +3182,7 @@
     "data:OBJCREFS #8: the super send's selector slot folds to the selector",
     "data:OBJCREFS #9: the super class slot folds to the class",
     "data:OBJCSDK #1: without headers the double argument is lost",
-    "data:OBJCSDK #2: without headers the CGRect argument is refused with a warning",
+    "data:OBJCSDK #2: without headers the receiver binds first and half the CGRect is refused with a warning",
     "data:OBJCSDK #3: with headers setAlpha: takes the receiver and its double",
     "data:OBJCSDK #4: with headers setTag: takes an NSInteger",
     "data:OBJCSDK #5: with headers a getter takes only the receiver",

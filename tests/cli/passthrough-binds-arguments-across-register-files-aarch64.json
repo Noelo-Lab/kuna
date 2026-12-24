@@ -34,7 +34,7 @@
       "void call_put\\(double a0\\)",
       "sub_10734\\(a0,3\\); // tail-call",
       "int call_mix\\(int a0\\)",
-      "return sub_10748\\(a0\\) \\+ 1; // warn: argument in d0 not printed: sub_10748's recovered parameters do not take it",
+      "return sub_10748\\(a0,0x4004000000000000\\) \\+ 1;",
       "v1 = sub_1078c\\(a0,4\\.0,3\\);",
       "return sub_107bc\\(a0,a1\\) \\* 3\\.0;",
       "return sub_107e8\\(4,0x28\\) << 1;"
@@ -46,6 +46,6 @@
       "sub_10748\\(0x4004000000000000\\)"
     ]
   },
-  "notes": "The AAPCS64 twin of passthrough-binds-arguments-across-register-files. call_halve and call_mix also need the SysV vector-count test to take only a general register: fmov d0 zeroes the rest of z0, and that write read as the count, so the calls were taken to be variadic and passed nothing they forward.",
-  "probe_id": "p-00522f035cd8"
+  "notes": "The AAPCS64 twin of passthrough-binds-arguments-across-register-files: call_mix's double, which its callee hands on, goes last. call_halve and call_mix also need the SysV vector-count test to take only a general register: fmov d0 zeroes the rest of z0, and that write read as the count, so the calls were taken to be variadic and passed nothing they forward.",
+  "probe_id": "p-c2177283f659"
 }

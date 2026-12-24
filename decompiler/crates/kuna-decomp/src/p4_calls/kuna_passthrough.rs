@@ -268,8 +268,10 @@ pub struct PassThroughClaim {
 /// parameter, by its own recovered prototype and its own body.
 ///
 /// The stated prototype must have a parameter starting at `addr`, and the
-/// callee's body must take it ([`crate::kuna_entryreads::callee_takes`]); the
-/// answer is the narrowest of the range, that parameter and what the body
+/// callee's body must take it ([`crate::kuna_entryreads::callee_takes`]), or its
+/// list be an arity claim whose finished body computes with the general register
+/// where the entry walk proved nothing (sqlite `fts5ExprSynonymList` saves its
+/// last two in its frame and reads them back behind a loop); the answer is the narrowest of the range, that parameter and what the body
 /// consumes, so a register the callee reads as `edi` is passed as the `int` it
 /// is. A call of the function to itself asks its own body instead
 /// ([`self_takes`]). `None` for a locked or variadic call spec (its argument
@@ -345,6 +347,7 @@ fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     let takes = |a: &Address, s: int4, strict: bool| crate::kuna_entryreads::callee_takes(data, entry, a, s, strict);
     let read = if stated.arity_sound {
         takes(addr, size, false)
+            || (general_purpose(fc.proto(), addr, size) && crate::kuna_entryreads::overlaps(&stated.used, addr, size))
     } else {
         let named = |same_file: bool| {
             let file = if same_file { register_file(fc.proto(), addr, size) } else { None };
@@ -354,7 +357,14 @@ fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
                 .filter(|(a, s, _)| is_register(a) && (!same_file || register_file(fc.proto(), a, *s) == file))
                 .all(|(a, s, _)| takes(a, *s, true))
         };
-        takes(addr, size, true) && (named(false) || named(true))
+        // A save area names the parameters that are no save, however many it
+        // holds.
+        takes(addr, size, true)
+            && if spills_registers(fc.proto(), stated) {
+                !stated.spilled.contains(addr)
+            } else {
+                named(false) || named(true)
+            }
     };
     if !read {
         return None;
@@ -375,7 +385,8 @@ fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
 /// It does when the list is no arity claim and names a general-purpose register
 /// the callee's body does not take: a recovery that over-reached (ChibiOS
 /// `chCondWaitTimeoutS(cp, timeout)` recovered with four parameters on
-/// Cortex-M, where four fill the register file). Such a statement says nothing
+/// Cortex-M, where four fill the register file). The registers a variadic save
+/// area only spills do not count. Such a statement says nothing
 /// about the core registers, so the callee's body answers for them as it does
 /// for a callee that stated nothing ([`body_registers`]). The other register
 /// files keep the statement's terms.
@@ -386,10 +397,12 @@ fn refuses_core_registers(
     stated: &crate::kuna_protoorder::RecoveredTypes,
 ) -> bool {
     let general = Some(crate::dtype::type_class::TYPECLASS_GENERAL);
+    let saves = spills_registers(proto, stated);
     !stated.arity_sound
         && stated
             .inputs
             .iter()
+            .filter(|(a, _, _)| !(saves && stated.spilled.contains(a)))
             .filter(|(a, s, _)| is_register(a) && register_file(proto, a, *s) == general)
             .any(|(a, s, _)| !crate::kuna_entryreads::callee_takes(data, entry, a, *s, true))
 }
@@ -1379,10 +1392,7 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
         let fed = if first.contains(&op) {
             None
         } else if pass == ClaimPass::Initial {
-            match fed_result(data, op) {
-                Some(result) => Some(result),
-                None => continue,
-            }
+            fed_result(data, op)
         } else {
             continue;
         };
@@ -1406,13 +1416,32 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
             },
         };
         for (pos, (addr, stated_size)) in stated.iter().cloned().enumerate() {
-            if let Some((raddr, rsize)) = &fed {
-                if !stated[..=pos].iter().all(|(a, s)| within(a, *s, raddr, *rsize)) {
+            // Scored as a trial of the call's own ([`stated_taken`]): it is no
+            // value of this function's caller.
+            let member = !first.contains(&op) && returned_member(data, op, &stated[..=pos]);
+            if let Some(from) = producing_call(data, op).filter(|_| member) {
+                data.kuna_note_returned_member(from, addr.clone(), stated_size);
+            }
+            let handed = |(a, n): &(Address, int4)| fed.as_ref().is_some_and(|(r, m)| within(a, *n, r, *m));
+            if !member && !first.contains(&op) {
+                let unmoved = match &fed {
+                    Some(_) => stated[..=pos].iter().all(handed),
+                    None => survives_calls(data, op, &addr, stated_size),
+                };
+                if !unmoved {
                     continue;
                 }
             }
-            let Some(size) = stated_width(data, data.get_call_specs(idx), &addr, stated_size) else { continue };
-            if !no_hole_before(data, data.get_call_specs(idx).proto(), &stated, pos, &claims) {
+            let size = {
+                let fc = data.get_call_specs(idx);
+                let passed = |a: &Address, n| fc.active_input().which_trial(a, n) >= 0 || stated_width(data, fc, a, n).is_some();
+                stated_width(data, fc, &addr, stated_size)
+                    .or_else(|| hole_width(data, fc, &addr, stated_size, passed).filter(|_| first.contains(&op)))
+            };
+            let Some(size) = size else { continue };
+            if !no_hole_before(data, data.get_call_specs(idx).proto(), &stated, pos, &claims)
+                && !float_read(data, data.get_call_specs(idx), &addr, stated_size)
+            {
                 continue;
             }
             if data.get_call_specs(idx).active_input().which_trial(&addr, stated_size) >= 0 {
@@ -1458,6 +1487,9 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
             ai.register_trial(&addr, size);
             let t = ai.get_num_trials() - 1;
             ai.get_trial_mut(t).set_slot(nin);
+            if member {
+                continue;
+            }
             match claims.iter_mut().find(|c| c.addr == addr && c.size == size) {
                 Some(c) => c.arg_owners.push(op),
                 None => {
@@ -1595,7 +1627,12 @@ fn call_leaves_alone(data: &Funcdata, ind: &crate::op::PcodeOp, addr: &Address, 
         return false;
     }
     let Some(idx) = data.get_call_specs_index(call) else { return false };
-    let fc = data.get_call_specs(idx);
+    leaves_register(data, data.get_call_specs(idx), addr, size)
+}
+
+/// Is `fc` a direct call whose decoded callee body never writes `[addr,
+/// addr+size)`?
+fn leaves_register(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
     let entry = fc.get_entry_address();
     !entry.is_invalid()
         && fc.plt_stub().is_none()
@@ -1629,6 +1666,74 @@ fn fed_result(data: &Funcdata, op: OpId) -> Option<(Address, int4)> {
     }
     let (addr, size, _) = data.kuna_protoorder_types(entry)?.output.as_ref()?;
     is_register(addr).then(|| (addr.clone(), *size))
+}
+
+/// Does the callee of `spec`, whose list is a sound claim of arity, read the
+/// float register `[addr, addr+size)`, in a convention that fills its float
+/// registers on their own?
+///
+/// The call then passes a value there. Where nothing in the function writes the
+/// register it is the function's own parameter, and so is every float register
+/// in front of it, which its caller filled first whether or not the function
+/// reads them.
+fn float_read(data: &Funcdata, spec: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    let entry = spec.get_entry_address();
+    vector_file(spec.proto(), addr, size) == Some(true)
+        && !grouped(spec.proto(), addr)
+        && data.kuna_protoorder_types(entry).is_some_and(|t| t.arity_sound)
+        && crate::kuna_entryreads::body_reads(data, entry, addr, size, true)
+}
+
+/// Does the float register `[addr, addr+size)` hold the function's own value at
+/// the call `op`, though other calls may run before it: does every other call
+/// of the function leave it alone ([`leaves_register`])?
+///
+/// The callee of `op` reads it, and the claim stands or falls with that, so a
+/// list the claim cannot fill has every argument behind the float refused.
+fn survives_calls(data: &Funcdata, op: OpId, addr: &Address, size: int4) -> bool {
+    data.get_call_specs_index(op).is_some_and(|i| float_read(data, data.get_call_specs(i), addr, size))
+        && (0..data.num_calls())
+            .map(|i| data.get_call_specs(i))
+            .all(|fc| fc.get_op() == op || leaves_register(data, fc, addr, size))
+}
+
+/// Is the last register of `run`, the start of the list the callee of `op`
+/// states, one more member of the float struct the call just before `op`
+/// returned?
+///
+/// AArch64 returns `struct { float x, y, c, s; }` in `s0`..`s3` and takes one in
+/// the same registers, so `make(b, id, get(b), def, type)` hands four floats on
+/// with no move, and only `s0` is the stated result. Both ends must show it:
+/// the producer's body writes each float register of the run on its way out,
+/// and the callee's reads it.
+fn returned_member(data: &Funcdata, op: OpId, run: &[(Address, int4)]) -> bool {
+    let Some(spec) = data.get_call_specs_index(op).map(|i| data.get_call_specs(i)) else { return false };
+    let proto = spec.proto();
+    let vector = |(a, n): &(Address, int4)| vector_file(proto, a, *n) == Some(true) && !grouped(proto, a);
+    let floats: Vec<_> = run.iter().filter(|r| vector(r)).collect();
+    if floats.len() < 2 || !run.last().is_some_and(vector) {
+        return false;
+    }
+    let Some(writes) = producing_call(data, op)
+        .and_then(|c| data.get_call_specs_index(c))
+        .and_then(|i| data.kuna_callee_ret_writes(data.get_call_specs(i).get_entry_address()))
+    else {
+        return false;
+    };
+    floats.iter().all(|(addr, size)| {
+        let index = addr.get_space().map(|s| s.get_index());
+        let end = addr.get_offset() + *size as u64;
+        writes.written_ranges().iter().any(|&(space, off, n)| {
+            Some(space) == index && off <= addr.get_offset() && end <= off + n.max(0) as u64
+        }) && crate::kuna_entryreads::body_reads(data, spec.get_entry_address(), addr, *size, true)
+    })
+}
+
+/// Is `addr` in an entry of `proto`'s input list that shares its slot with
+/// another register, as Windows x64 `xmm0` does with `rcx`?
+fn grouped(proto: &crate::fspec::FuncProto, addr: &Address) -> bool {
+    proto.has_model()
+        && proto.model().input_opt().is_some_and(|l| l.get_entry().iter().any(|e| e.intersects(addr, 1) && e.is_grouped()))
 }
 
 /// Does `[addr, addr+size)` lie inside `[outer, outer+outer_size)`?
@@ -2539,6 +2644,7 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     }
     let op = fc.get_op();
     let mut candidates: Vec<(Address, int4, VarnodeId)> = Vec::new();
+    let mut holes: Vec<(Address, int4, VarnodeId)> = Vec::new();
     let mut retire: Vec<int4> = Vec::new();
     for i in 0..fc.active_input().get_num_trials() {
         let t = fc.active_input().get_trial(i);
@@ -2551,9 +2657,24 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
         }
         let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(t.get_slot())) else { continue };
         if !carries_own_value(data, op, vn, &addr, size) {
+            if let Some((at, width)) = read_general(data, fc, &addr, size, vn) {
+                candidates.push((at, width, vn));
+            }
             continue;
         }
-        if let Some(width) = stated_width(data, fc, &addr, size) {
+        match stated_width(data, fc, &addr, size) {
+            Some(width) => candidates.push((addr, width, vn)),
+            None => holes.push((addr, size, vn)),
+        }
+    }
+    for (addr, size, vn) in holes {
+        let passed = |a: &Address, _| {
+            let same = |b: &Address| same_slot(fc.proto(), b, a);
+            let trials = fc.active_input();
+            candidates.iter().any(|(c, _, _)| same(c))
+                || (0..trials.get_num_trials()).map(|i| trials.get_trial(i)).any(|t| t.is_used() && same(t.get_address()))
+        };
+        if let Some(width) = hole_width(data, fc, &addr, size, passed) {
             candidates.push((addr, width, vn));
         }
     }
@@ -2562,6 +2683,35 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     }
     let body_blocked = !candidates.is_empty() && body_boundary_loaded(fc, data);
     (!candidates.is_empty()).then_some(PendingPassThrough { op, candidates, body_blocked })
+}
+
+/// How many bytes of the general register `[addr, addr+size)` the callee of `fc`
+/// takes in front of an argument the call has `passed`, by a list that is a
+/// sound claim of arity?
+///
+/// [`stated_width`] waits for proof that the callee takes the register, and a
+/// callee in a call cycle may state its list before the callee it hands the
+/// register to has stated its own. Mid-list the register is a parameter either
+/// way, and without it the arguments behind it have no place: mujs's
+/// `jsV_tointeger(J, v)` printed `jsV_tonumber()`. A callee that hands it to a
+/// jump table's targets never reads it by name (lua `luaK_dischargevars` on
+/// PowerPC).
+fn hole_width(
+    data: &Funcdata,
+    fc: &FuncCallSpecs,
+    addr: &Address,
+    size: int4,
+    passed: impl Fn(&Address, int4) -> bool,
+) -> Option<int4> {
+    let entry = fc.get_entry_address();
+    if entry == data.get_address() || fc.is_input_locked() || fc.is_dotdotdot() || !general_purpose(fc.proto(), addr, size) {
+        return None;
+    }
+    let types = data.kuna_protoorder_types(entry).filter(|t| t.arity_sound && !t.vararg_tail.contains(addr))?;
+    let at = types.inputs.iter().position(|(a, n, _)| a == addr && *n <= size)?;
+    let width = types.inputs[at].1;
+    (types.inputs[at + 1..].iter().any(|(a, n, _)| passed(a, *n)) && !callee_never_reads(data, fc, addr, width))
+        .then_some(width)
 }
 
 /// Is `vn`, read by the call `fc` at `[addr, addr+size)`, the function's own
@@ -2719,15 +2869,14 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
     let plan = match types {
         Some(types) => {
             let Some(plan) = fixed_plan(data, idx, &current, &types.inputs, &offered) else { return false };
-            if !types.arity_sound && refuses_stated(proto, &plan, &have, &stated) {
-                return false;
-            }
+            let proven = body_proves(data, &entry, &types.inputs);
             unplaced = p
                 .candidates
                 .iter()
                 .enumerate()
                 .filter(|(k, (a, _, _))| {
-                    stated.iter().any(|s| same_slot(proto, s, a))
+                    (types.arity_sound || proven)
+                        && stated.iter().any(|s| same_slot(proto, s, a))
                         && !have.iter().any(|h| same_slot(proto, h, a))
                         && !plan.picks.contains(&Pick::Offered(*k))
                 })
@@ -2738,7 +2887,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         None => {
             let mut picks: Vec<Pick> = (0..have.len()).map(Pick::Have).collect();
             picks.extend(extension(&have, &stated, &offered).into_iter().map(Pick::Offered));
-            Plan { picks, refused: Vec::new(), dropped: Vec::new() }
+            Plan { bound: picks.len(), picks, refused: Vec::new(), dropped: Vec::new(), complete: true }
         }
     };
     let added = plan.picks.iter().filter(|k| matches!(k, Pick::Offered(_))).count();
@@ -2747,9 +2896,9 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
     {
         return false;
     }
-    let mut refused: Vec<(Address, int4)> = plan.refused.iter().map(|&h| current[h].clone()).collect();
+    let mut refused: Vec<(Address, int4)> = plan.left_out().map(|h| current[h].clone()).collect();
     refused.extend(unplaced);
-    let plan = plan.picks;
+    let (plan, bound) = (plan.picks, plan.bound);
     let old: Vec<VarnodeId> = (0..nin).filter_map(|i| data.obank().get(p.op).and_then(|o| o.get_in(i))).collect();
     if old.len() != nin as usize {
         return false;
@@ -2776,6 +2925,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
                     || handed_call_result(data, p.op, vn, &addr, v.get_size())
                     || crate::kuna_armfloatargs::is_forwarded_input(data, vn, &addr, width)
                     || reassembled(data, vn, &addr, v.get_size())
+                    || (v.get_size() >= width && read_general(data, data.get_call_specs(idx), &addr, width, vn).is_some())
             })
             .map(|v| v.get_size())
         else {
@@ -2796,7 +2946,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         return false;
     }
     data.get_call_specs_mut(idx).set_final_input_storage(storage);
-    warn_refused(data, idx, &stated, &refused, false);
+    warn_refused(data, idx, &stated, &refused, false, bound);
     true
 }
 
@@ -2859,9 +3009,7 @@ pub fn bind_to_statement(data: &mut Funcdata) {
                 continue;
             }
             let stated: Vec<Address> = types.inputs.iter().map(|(a, _, _)| a.clone()).collect();
-            let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
-            let plan = fixed_plan(data, idx, &current, &types.inputs, &[])
-                .filter(|p| types.arity_sound || !refuses_stated(proto, p, &have, &stated));
+            let plan = fixed_plan(data, idx, &current, &types.inputs, &[]);
             (stated, plan, false)
         } else if let Some(named) = data.kuna_protoorder_variadic(&entry) {
             if named.params.iter().any(|(a, _, _)| a.get_space().is_none_or(|s| s.get_type() == spacetype::IPTR_JOIN)) {
@@ -2869,7 +3017,9 @@ pub fn bind_to_statement(data: &mut Funcdata) {
             }
             let stated: Vec<Address> = named.params.iter().map(|(a, _, _)| a.clone()).collect();
             let sized: Vec<(Address, int4)> = named.params.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
-            match bound_plan(&current, &sized, &[], true, |a| model_rank(proto, a), |_| true, |_| false) {
+            let reads_named = |k: usize| crate::kuna_entryreads::body_reads(data, &entry, &sized[k].0, sized[k].1, false);
+            let rank = |a: &Address| model_rank(proto, a);
+            match bound_plan(&current, &sized, &[], true, rank, |_| true, |_| false, reads_named, |_| true) {
                 Some(plan) => {
                     let (plan, closed) = close_variadic_tail(plan, proto, &current, named);
                     (stated, Some(plan), closed)
@@ -2884,6 +3034,9 @@ pub fn bind_to_statement(data: &mut Funcdata) {
             && plan.dropped.is_empty()
             && plan.picks.iter().enumerate().all(|(i, p)| *p == Pick::Have(i));
         if unchanged {
+            if plan.bound < current.len() {
+                data.kuna_note_bound_arguments(op, plan.bound as u32);
+            }
             continue;
         }
         let old: Vec<VarnodeId> = (0..nin).filter_map(|i| data.obank().get(op).and_then(|o| o.get_in(i))).collect();
@@ -2902,8 +3055,8 @@ pub fn bind_to_statement(data: &mut Funcdata) {
             continue;
         }
         data.get_call_specs_mut(idx).set_final_input_storage(storage);
-        let refused: Vec<(Address, int4)> = plan.refused.iter().map(|&h| current[h].clone()).collect();
-        warn_refused(data, idx, &stated, &refused, closed);
+        let refused: Vec<(Address, int4)> = plan.left_out().map(|h| current[h].clone()).collect();
+        warn_refused(data, idx, &stated, &refused, closed, plan.bound);
     }
 }
 
@@ -2948,7 +3101,10 @@ fn close_variadic_tail(
     current: &[(Address, int4)],
     named: &crate::kuna_protoorder::NamedParams,
 ) -> (Plan, bool) {
-    let lead = named.params.len();
+    let in_list = |a: &Address| named.params.iter().any(|(s, _, _)| same_slot(proto, s, a));
+    let lead = plan.picks.iter().take_while(|p| matches!(**p, Pick::Have(h) if in_list(&current[h].0))).count();
+    // One the list states and the call lacks, which the callee never reads.
+    let unread = lead < named.params.len() && plan.complete;
     if plan.picks.len() <= lead {
         return (plan, false);
     }
@@ -2962,7 +3118,13 @@ fn close_variadic_tail(
     let registers = |v: bool| if v { &vector } else { &general };
     // How many of a file's registers, in order from its first, the call passes.
     let passed = |v: bool| registers(v).iter().take_while(|e| kept.iter().any(|(k, n)| e.intersects(k, *n))).count();
-    let missing = |v: bool| count(v).is_some_and(|k| passed(v) < k as usize);
+    let missing = |v: bool| {
+        count(v).is_some_and(|k| {
+            let absent = |e: &&crate::fspec::ParamEntry| !kept.iter().any(|(a, n)| e.intersects(a, *n));
+            let stated = |e: &crate::fspec::ParamEntry| named.params.iter().any(|(a, n, _)| e.intersects(a, *n));
+            passed(v) < k as usize && !(unread && registers(v).iter().take(k as usize).copied().filter(absent).all(stated))
+        })
+    };
     let possibly_named = |h: usize| match file(h) {
         None => named.stack_named,
         Some(v) => {
@@ -2990,6 +3152,41 @@ fn close_variadic_tail(
         && !missing(true)
         && !(0..extras.len()).any(misplaced);
     if proven {
+        return (plan, false);
+    }
+    // Every register the prologue proves named is passed, and the call lost
+    // none: the list lacks a named parameter, not the call. The named registers
+    // go first, in the convention's order, then the other general registers and
+    // the stack, and the variadic floats last: the convention places those by
+    // their own file wherever they print. A named one on the stack leaves the
+    // order of the slots behind it and the floats unknown.
+    if plan.refused.is_empty()
+        && !named.stack_named
+        && !missing(false)
+        && !missing(true)
+        && !extras.iter().any(|&h| lost_below(proto, &kept, &current[h].0))
+    {
+        let in_named = |h: usize| {
+            let a = &current[h].0;
+            in_list(a)
+                || file(h).is_some_and(|v| registers(v).iter().take(count(v).unwrap_or(0) as usize).any(|e| e.intersects(a, 1)))
+        };
+        let group = |h: usize| match file(h) {
+            Some(false) => 1,
+            None => 2,
+            Some(true) => 3,
+        };
+        let place = |p: &Pick| match *p {
+            Pick::Have(h) => {
+                let rank = model_rank(proto, &current[h].0).unwrap_or(usize::MAX);
+                (if in_named(h) { 0 } else { group(h) }, rank, h)
+            }
+            Pick::Offered(o) => (3, usize::MAX, o),
+        };
+        plan.picks.sort_by_key(place);
+        let names: Vec<Address> = named.params.iter().map(|(a, _, _)| a.clone()).collect();
+        let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
+        plan.bound = bound_run(&plan.picks, &have, &names, &[], |a, b| same_slot(proto, a, b));
         return (plan, false);
     }
     // The arguments in front of the first one whose place is in doubt keep
@@ -3034,6 +3231,7 @@ fn close_variadic_tail(
     }
     plan.refused.sort_unstable();
     plan.refused.dedup();
+    plan.bound = plan.picks.len();
     let refused = !plan.refused.is_empty();
     (plan, refused)
 }
@@ -3057,9 +3255,17 @@ fn file_registers(proto: &crate::fspec::FuncProto, vector: bool) -> Vec<&crate::
         .collect()
 }
 
+/// The argument registers `proto`'s model assigns after `[a, a+size)` in its file.
+pub(crate) fn registers_behind(proto: &crate::fspec::FuncProto, a: &Address, size: int4) -> Vec<(Address, int4)> {
+    let Some(vector) = vector_file(proto, a, size) else { return Vec::new() };
+    let file = file_registers(proto, vector);
+    let after = file.iter().position(|e| e.intersects(a, size)).map_or(file.len(), |k| k + 1);
+    file[after..].iter().map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size())).collect()
+}
+
 /// The register file of the argument `[a, a+size)`: `Some(true)` for the float
 /// and vector one, `Some(false)` for the general one, `None` for a stack slot.
-fn vector_file(proto: &crate::fspec::FuncProto, a: &Address, size: int4) -> Option<bool> {
+pub(crate) fn vector_file(proto: &crate::fspec::FuncProto, a: &Address, size: int4) -> Option<bool> {
     use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_VECTOR};
     (!is_stack(a)).then(|| matches!(register_file(proto, a, size), Some(TYPECLASS_FLOAT | TYPECLASS_VECTOR)))
 }
@@ -3125,7 +3331,39 @@ fn fixed_plan(
     let fc = data.get_call_specs(idx);
     let proto = fc.proto();
     let stated: Vec<(Address, int4)> = inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
-    bound_plan(
+    let types = data.kuna_protoorder_types(fc.get_entry_address());
+    let strict = !types.is_some_and(|t| t.arity_sound);
+    let spills = types.is_some_and(|t| spills_registers(proto, t));
+    let saved = |a: &Address| spills && types.is_some_and(|t| t.spilled.iter().any(|s| same_slot(proto, s, a)));
+    // An input no op has written or read yet only fills the gap in front of an
+    // argument the call does pass, and reading its register this late starts the
+    // function over.
+    let op = fc.get_op();
+    let filler = |h: usize| {
+        let vn = data.obank().get(op).and_then(|o| o.get_in(h as int4 + 1)).and_then(|v| data.vbank().get(v));
+        vn.is_some_and(|v| !v.is_written() && !v.is_input() && !v.is_constant())
+    };
+    let never = |h: usize| {
+        let (at, size) = &current[h];
+        filler(h)
+            || callee_never_reads(data, fc, at, *size)
+            // `x8` holds no argument, and the finished callee writes no result through it.
+            || (hidden_return_slot(fc, at, *size)
+                && types.and_then(|t| t.live.as_ref()).is_some_and(|l| !crate::kuna_entryreads::overlaps(l, at, *size)))
+    };
+    // A call that sets no argument itself loses none by ending at a register the
+    // body shows it uses, if only to store it.
+    let only_forwards = (0..current.len()).all(|h| {
+        let vn = data.obank().get(op).and_then(|o| o.get_in(h as int4 + 1));
+        vn.is_some_and(|v| carries_own_value(data, op, v, &current[h].0, current[h].1))
+    });
+    let read = |k: usize| {
+        use crate::kuna_entryreads::{body_reads, body_uses};
+        let (at, size) = &stated[k];
+        let entry = fc.get_entry_address();
+        !saved(at) && (body_reads(data, entry, at, *size, strict) || (only_forwards && body_uses(data, entry, at, *size)))
+    };
+    let plan = bound_plan(
         current,
         &stated,
         offered,
@@ -3138,7 +3376,186 @@ fn fixed_plan(
             (hidden_return_slot(fc, at, *size) || leftover_register(data, fc.get_op(), h, &current[h]))
                 && callee_never_reads(data, fc, at, *size)
         },
-    )
+        read,
+        never,
+    )?;
+    let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
+    let names: Vec<Address> = stated.iter().map(|(a, _)| a.clone()).collect();
+    if !strict {
+        return Some(plan);
+    }
+    // The callee prints no parameter for an argument its list does not name, so
+    // that goes last, a float behind the others as a variadic one.
+    let behind = |h: usize| match vector_file(proto, &have[h], current[h].1) {
+        _ if names.iter().any(|s| same_slot(proto, s, &have[h])) => 0,
+        Some(true) => 2,
+        _ => 1,
+    };
+    if only_forwards && body_proves(data, fc.get_entry_address(), inputs) {
+        return Some(plan);
+    }
+    let same = |a: &Address, b: &Address| same_slot(proto, a, b);
+    // A register the callee only saves is no parameter for sure, so none is
+    // handed on.
+    let offered: Vec<Address> = offered.iter().filter(|a| !saved(a)).cloned().collect();
+    let offered = offered.as_slice();
+    if plan.complete
+        && !(offered.is_empty() && plan.picks.iter().any(|p| matches!(p, Pick::Offered(_))))
+        && !refuses_stated(proto, &plan, &have, &names)
+    {
+        return Some(plan);
+    }
+    Some(unproven_plan(&have, &names, offered, same, |a| model_rank(proto, a), read, never, behind))
+}
+
+/// Does the body of the callee at `entry` use every register its recovered list
+/// `inputs` names ([`crate::kuna_entryreads::body_uses`])? The list is then
+/// proven, whether or not it is an arity claim by itself.
+fn body_proves(data: &Funcdata, entry: &Address, inputs: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype>)]) -> bool {
+    inputs.iter().all(|(a, n, _)| crate::kuna_entryreads::body_uses(data, entry, a, *n))
+}
+
+/// Does the value of the input `input` end only in `data`'s own frame, where no
+/// op reads it back by name?
+fn only_spilled(data: &Funcdata, input: VarnodeId) -> bool {
+    let mut seen = vec![input];
+    let mut spilled = false;
+    let mut k = 0;
+    while let Some(&v) = seen.get(k) {
+        k += 1;
+        let Some(vn) = data.vbank().get(v) else { return false };
+        for op in vn.descend_iter() {
+            let Some(o) = data.obank().get(op) else { return false };
+            let in_frame = o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|n| is_stack(n.get_addr()));
+            let moves = match o.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_CAST => true,
+                // A call or a join merges what the frame slot holds.
+                OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => in_frame,
+                // A register left in place for a callee that never reads it.
+                OpCode::CPUI_CALL if v == input => {
+                    let Some(fc) = data.get_call_specs_index(op).map(|i| data.get_call_specs(i)) else { return false };
+                    if !is_register(vn.get_addr()) || !callee_never_reads(data, fc, vn.get_addr(), vn.get_size()) {
+                        return false;
+                    }
+                    continue;
+                }
+                _ => false,
+            };
+            let Some(out) = o.get_out().filter(|_| moves && seen.len() < 256) else { return false };
+            spilled |= in_frame;
+            if !seen.contains(&out) {
+                seen.push(out);
+            }
+        }
+    }
+    spilled
+}
+
+/// The registers of the stated parameters `storage` whose value the finished
+/// function `data` uses only to copy it into its own frame. In the frame of a
+/// variadic function `va_arg` reads them back through a pointer; a fixed
+/// parameter `-O0` spills is read back by name, so the copy is gone.
+pub fn spilled_inputs(data: &Funcdata, storage: &[(Address, int4)]) -> Vec<Address> {
+    let inputs: Vec<(VarnodeId, Address, int4)> = data
+        .vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter_map(|v| data.vbank().get(v).map(|n| (v, n.get_addr().clone(), n.get_size())))
+        .collect();
+    storage
+        .iter()
+        .filter(|(a, n)| {
+            let mut held = inputs
+                .iter()
+                .filter(|(_, b, m)| is_register(a) && (within(a, *n, b, *m) || within(b, *m, a, *n)))
+                .peekable();
+            held.peek().is_some() && held.all(|(v, _, _)| only_spilled(data, *v))
+        })
+        .map(|(a, _)| a.clone())
+        .collect()
+}
+
+/// May the list `types` be a variadic function's register save area
+/// ([`states_save_area`])? Which of its registers are parameters is then
+/// unknown.
+pub(crate) fn spills_registers(proto: &crate::fspec::FuncProto, types: &crate::kuna_protoorder::RecoveredTypes) -> bool {
+    !types.arity_sound && states_save_area(proto, types.inputs.iter().map(|(a, n, _)| (a, *n)), &types.spilled)
+}
+
+/// Do the parameters `stated` fill the general argument registers or the vector
+/// ones, with the last of the file among the `spilled` ([`spilled_inputs`])? A
+/// variadic function's prologue spills every unnamed register, the floats behind
+/// `al` on x86-64. A function whose parameters fill the file, as four do on ARM,
+/// reads the last of them.
+pub(crate) fn states_save_area<'a>(
+    proto: &crate::fspec::FuncProto,
+    stated: impl Iterator<Item = (&'a Address, int4)> + Clone,
+    spilled: &[Address],
+) -> bool {
+    [false, true].iter().any(|&vector| {
+        let file = file_registers(proto, vector);
+        file.iter().all(|e| stated.clone().any(|(a, n)| e.intersects(a, n)))
+            && file.last().is_some_and(|e| spilled.iter().any(|a| e.intersects(a, 1)))
+    })
+}
+
+/// The plan for a call that lacks a register its callee's list states, where
+/// the list is no sound claim of arity: the statement is in doubt as much as
+/// the call. The call keeps its own arguments in its own order, less those the
+/// callee provably `never` reads, with the `offered` registers its body does
+/// `read` in their places in the convention's order, and then those `behind`
+/// ranks above 0, by that rank.
+fn unproven_plan(
+    have: &[Address],
+    stated: &[Address],
+    offered: &[Address],
+    same: impl Fn(&Address, &Address) -> bool,
+    rank: impl Fn(&Address) -> Option<usize>,
+    read: impl Fn(usize) -> bool,
+    never: impl Fn(usize) -> bool,
+    behind: impl Fn(usize) -> u8,
+) -> Plan {
+    let at = |p: &Pick| match *p {
+        Pick::Have(h) => have[h].clone(),
+        Pick::Offered(o) => offered[o].clone(),
+    };
+    let taken = |a: &Address| (0..stated.len()).any(|k| same(&stated[k], a) && read(k));
+    let named = |a: &Address| stated.iter().any(|s| same(s, a));
+    let (refused, kept): (Vec<usize>, Vec<usize>) = (0..have.len()).partition(|&h| !named(&have[h]) && never(h));
+    let mut picks: Vec<Pick> = kept.iter().copied().filter(|&h| behind(h) == 0).map(Pick::Have).collect();
+    for (o, a) in offered.iter().enumerate() {
+        if !taken(a) || have.iter().any(|h| same(h, a)) {
+            continue;
+        }
+        let later = |p: &Pick| matches!((rank(&at(p)), rank(a)), (Some(x), Some(y)) if x > y) || is_stack(&at(p));
+        let slot = picks.iter().position(later);
+        picks.insert(slot.unwrap_or(picks.len()), Pick::Offered(o));
+    }
+    let mut last: Vec<usize> = kept.into_iter().filter(|&h| behind(h) > 0).collect();
+    last.sort_by_key(|&h| behind(h));
+    picks.extend(last.into_iter().map(Pick::Have));
+    let bound = bound_run(&picks, have, stated, offered, same);
+    Plan { picks, refused, dropped: Vec::new(), complete: false, bound }
+}
+
+/// How many of `picks`, from the first, stand where `stated` has them, or past
+/// the whole of it.
+fn bound_run(
+    picks: &[Pick],
+    have: &[Address],
+    stated: &[Address],
+    offered: &[Address],
+    same: impl Fn(&Address, &Address) -> bool,
+) -> usize {
+    let at = |p: &Pick| match *p {
+        Pick::Have(h) => &have[h],
+        Pick::Offered(o) => &offered[o],
+    };
+    let run = picks.iter().zip(stated).take_while(|(p, s)| same(at(p), s)).count();
+    if run == stated.len() {
+        picks.len()
+    } else {
+        run
+    }
 }
 
 /// Does the call `op`'s argument register `at` only happen to hold the value of
@@ -3266,35 +3683,53 @@ fn bound_plan(
     rank: impl Fn(&Address) -> Option<usize>,
     placed: impl Fn(&[usize]) -> bool,
     unread: impl Fn(usize) -> bool,
+    read: impl Fn(usize) -> bool,
+    never: impl Fn(usize) -> bool,
 ) -> Option<Plan> {
     let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
     let regs = have.iter().take_while(|a| is_register(a)).count();
     if regs == have.len() {
         let stated: Vec<Address> = stated.iter().map(|(a, _)| a.clone()).collect();
-        return Some(positional_plan(&have, &stated, offered, open, rank, placed, unread));
+        return Some(positional_plan(&have, &stated, offered, open, rank, placed, unread, read, never));
     }
     if !have[regs..].iter().all(is_stack) {
         return None;
     }
     let lead = stated.iter().take_while(|(a, _)| is_register(a)).count();
     let stated_regs: Vec<Address> = stated[..lead].iter().map(|(a, _)| a.clone()).collect();
-    let plan = positional_plan(&have[..regs], &stated_regs, offered, open, rank, placed, |_| false);
-    Some(place_stack_tail(plan, current, regs, &stated[lead..], lead))
+    let slot = |h: usize| stated_regs.iter().any(|s| *s == have[h] || rank(s).is_some_and(|r| rank(&have[h]) == Some(r)));
+    let takes: Vec<bool> = (0..regs).map(|h| slot(h) || !never(h)).collect();
+    let last = (0..regs).filter(|&h| slot(h)).filter_map(|h| rank(&have[h])).max();
+    let late = |h: usize| !slot(h) && (stated.len() > lead || rank(&have[h]).zip(last).is_some_and(|(r, l)| r < l));
+    let late: Vec<bool> = (0..regs).map(late).collect();
+    let plan = positional_plan(&have[..regs], &stated_regs, offered, open, &rank, placed, |_| false, read, never);
+    let mut plan = place_stack_tail(plan, current, regs, &stated[lead..], &takes);
+    // An argument the list does not name goes behind the stack slots too.
+    let behind = |p: &Pick| matches!(*p, Pick::Have(h) if h < regs && late[h]);
+    let moved = plan.picks.iter().filter(|p| behind(p)).count();
+    if moved > 0 && !open {
+        plan.picks.sort_by_key(behind);
+        plan.bound = plan.bound.min(plan.picks.len() - moved);
+    }
+    Some(plan)
 }
 
 /// Append the stack arguments `current[regs..]` to `plan`, the plan of the
-/// registers in front of them against the stated list's `lead` leading
-/// registers, which `tail`, the rest of the stated list, follows (see
-/// [`bound_plan`]).
-fn place_stack_tail(mut plan: Plan, current: &[(Address, int4)], regs: usize, tail: &[(Address, int4)], lead: usize) -> Plan {
-    let complete = plan.picks.len() >= lead;
+/// registers in front of them against the stated list's leading registers,
+/// which `tail`, the rest of the stated list, follows (see [`bound_plan`]).
+/// `takes` says which registers the callee states, or may read all the same.
+fn place_stack_tail(mut plan: Plan, current: &[(Address, int4)], regs: usize, tail: &[(Address, int4)], takes: &[bool]) -> Plan {
+    let complete = plan.complete;
     if complete && !tail.is_empty() {
-        for pick in plan.picks.split_off(lead) {
-            if let Pick::Have(h) = pick {
-                plan.refused.push(h);
-            }
-        }
+        let untaken = |p: &Pick| matches!(*p, Pick::Have(h) if !takes[h]);
+        plan.refused.extend(plan.picks.iter().filter_map(|p| match *p {
+            Pick::Have(h) if untaken(p) => Some(h),
+            _ => None,
+        }));
+        plan.picks.retain(|p| !untaken(p));
+        plan.bound = plan.bound.min(plan.picks.len());
     }
+    let whole = plan.bound == plan.picks.len();
     let args = &current[regs..];
     let holds = |(a, n): &(Address, int4), (s, m): &(Address, int4)| same_stack_slot(a, *n, s, *m);
     let passed = if complete { tail.iter().take_while(|t| args.iter().any(|a| holds(a, t))).count() } else { 0 };
@@ -3306,6 +3741,9 @@ fn place_stack_tail(mut plan: Plan, current: &[(Address, int4)], regs: usize, ta
         } else {
             plan.refused.push(regs + k);
         }
+    }
+    if whole {
+        plan.bound = plan.picks.len();
     }
     plan.refused.sort_unstable();
     plan
@@ -3395,6 +3833,150 @@ fn binds_by_storage(inputs: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype
     inputs.iter().all(|(a, _, _)| a.get_space().is_some_and(|s| s.get_type() != spacetype::IPTR_JOIN))
 }
 
+/// The parameter in the low bytes of the general register `[addr, addr+size)`
+/// that the callee of `fc` states, in a list that is a sound claim of arity,
+/// and its body reads. For a constant `vn` it is enough that the finished
+/// callee uses the register, where its first act may be to store it in its own
+/// frame: a leftover is rarely a constant.
+///
+/// What the caller holds there is then the argument, whatever else it does with
+/// the value: sqlite's `sqlite3ExprListDup(db, p, 0)` takes the zero of a
+/// register the caller also stores, and a trial whose value has another use is
+/// scored inactive. The call takes it as it takes a forwarded register, where
+/// the list has it.
+fn read_general(
+    data: &Funcdata,
+    fc: &FuncCallSpecs,
+    addr: &Address,
+    size: int4,
+    vn: VarnodeId,
+) -> Option<(Address, int4)> {
+    let entry = fc.get_entry_address();
+    if entry.is_invalid()
+        || entry == data.get_address()
+        || fc.is_input_locked()
+        || fc.is_dotdotdot()
+        || !general_purpose(fc.proto(), addr, size)
+    {
+        return None;
+    }
+    let types = data.kuna_protoorder_types(entry).filter(|t| t.arity_sound)?;
+    let (at, width) = types.inputs.iter().map(|(a, n, _)| (a, *n)).find(|(a, n)| in_low_bytes(a, *n, addr, size))?;
+    let named = !types.vararg_tail.contains(at) && !types.spilled.contains(at);
+    let set = |v: VarnodeId| data.vbank().get(v).is_some_and(|n| n.is_constant());
+    let copied = || {
+        let def = data.vbank().get(vn).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d));
+        def.filter(|o| o.code() == OpCode::CPUI_COPY).and_then(|o| o.get_in(0)).is_some_and(set)
+    };
+    let uses = || {
+        types.live.as_ref().is_some_and(|l| crate::kuna_entryreads::overlaps(l, at, width)) && (set(vn) || copied())
+    };
+    let read = named && (crate::kuna_entryreads::body_reads(data, entry, at, width, true) || uses());
+    read.then(|| (at.clone(), width))
+}
+
+/// Is the parameter `[at, at+width)` the low bytes of the register `[addr,
+/// addr+size)`: Windows x64 `edx` of the `rdx` a call sets?
+fn in_low_bytes(at: &Address, width: int4, addr: &Address, size: int4) -> bool {
+    let big_endian = addr.get_space().is_some_and(|s| s.is_big_endian());
+    let above = if big_endian { (size - width) as i64 } else { 0 };
+    width > 0 && width <= size && *at == addr + above
+}
+
+/// Is trial `i` of the call `idx` a float register that the callee's
+/// `protoorder` statement names and its body reads?
+///
+/// The callee's read settles the question whatever the caller does with the
+/// value. A float register is read even where the caller's flow holds no value
+/// it knows (`realistic` is false): a whole `xmm0` handed on whose low half the
+/// callee states, or the second float of a struct an earlier call returned.
+/// Without it every later float leaves the list, and every integer after them
+/// binds to the wrong parameter. A list that is no sound claim of arity does
+/// not turn what an earlier call left in a register into an argument.
+fn read_by_statement(data: &Funcdata, idx: int4, i: int4, realistic: bool) -> bool {
+    use crate::dtype::type_class::TYPECLASS_FLOAT;
+    let fc = data.get_call_specs(idx);
+    let t = fc.active_input().get_trial(i);
+    let (addr, size) = (t.get_address(), t.get_size());
+    let entry = fc.get_entry_address();
+    if entry.is_invalid()
+        || entry == data.get_address()
+        || !is_register(addr)
+        || fc.is_input_locked()
+        || fc.is_dotdotdot()
+        || !fc.proto().has_model()
+    {
+        return false;
+    }
+    let names = |list: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype>)]| {
+        list.iter().any(|(a, n, ty)| {
+            a == addr && size <= *n && !crate::kuna_armfloatargs::partial_float(data, *n, ty, size)
+        })
+    };
+    let Some(types) = data.kuna_protoorder_types(entry) else {
+        // A variadic callee's named float.
+        return vector_file(fc.proto(), addr, size) == Some(true)
+            && !left_by_call(data, fc.get_op(), t.get_slot())
+            && data.kuna_protoorder_variadic(entry).is_some_and(|n| names(&n.params))
+            && crate::kuna_entryreads::body_reads(data, entry, addr, size, false);
+    };
+    if !names(&types.inputs) || types.vararg_tail.iter().any(|a| a == addr) || spills_registers(fc.proto(), types) {
+        return false;
+    }
+    let float = fc.proto().model().input().get_entry().iter().any(|e| {
+        e.get_type() == TYPECLASS_FLOAT && e.justified_contain(addr, size) == 0
+    });
+    if !types.arity_sound && left_by_call(data, fc.get_op(), t.get_slot()) {
+        return false;
+    }
+    let strict = !types.arity_sound || !realistic;
+    float && crate::kuna_entryreads::body_reads(data, entry, addr, size, strict)
+}
+
+/// May input `slot` of the call `op` be only what an earlier call left in its
+/// register, whole or a part of it, or, where paths join in front of the call,
+/// what the function was entered with?
+fn left_by_call(data: &Funcdata, op: OpId, slot: int4) -> bool {
+    let Some(arg) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
+    let mut seen = vec![arg];
+    let mut joined = false;
+    let mut k = 0;
+    while let Some(&v) = seen.get(k) {
+        k += 1;
+        let Some(vn) = data.vbank().get(v) else { return false };
+        let Some(def) = vn.get_def().and_then(|d| data.obank().get(d)) else {
+            if joined && vn.is_input() {
+                return true;
+            }
+            continue;
+        };
+        let from = match def.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE => 0..1,
+            OpCode::CPUI_MULTIEQUAL => {
+                joined = true;
+                0..def.num_input()
+            }
+            // One more register of the struct that call returned is its result.
+            OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
+                let call = def.get_in(1).and_then(|i| data.vbank().get(i));
+                let call = call.map(|i| OpId::from(slotmap::KeyData::from_ffi(i.get_offset())));
+                if call.is_some_and(|c| data.kuna_returns_member(c, vn.get_addr(), vn.get_size())) {
+                    continue;
+                }
+                return true;
+            }
+            OpCode::CPUI_INDIRECT if joined => 0..1,
+            _ => continue,
+        };
+        for u in from.filter_map(|i| def.get_in(i)) {
+            if !seen.contains(&u) && seen.len() < 64 {
+                seen.push(u);
+            }
+        }
+    }
+    false
+}
+
 /// Is trial `i` of the call `idx` a float argument slot that the callee's
 /// `protoorder` statement names and its body reads, in a register that holds a
 /// realistic value at the call ([`stated_width`],
@@ -3412,8 +3994,14 @@ fn binds_by_storage(inputs: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype
 /// is its argument, whatever else the value does: gcc's IPA-RA also sets `d0`
 /// before calls it knows leave it alone (`i_mixed(g_buf, 1, 1.0, 2)`), and the
 /// call passes the `d0` it reaches with, unknown as it is.
-pub(crate) fn stated_float_taken(data: &Funcdata, idx: int4, i: int4) -> bool {
+pub(crate) fn stated_taken(data: &Funcdata, idx: int4, i: int4, realistic: bool) -> bool {
     if !data.get_arch().pass_through {
+        return false;
+    }
+    if read_by_statement(data, idx, i, realistic) {
+        return true;
+    }
+    if !realistic {
         return false;
     }
     let fc = data.get_call_specs(idx);
@@ -3421,6 +4009,7 @@ pub(crate) fn stated_float_taken(data: &Funcdata, idx: int4, i: int4) -> bool {
     let (addr, size) = (t.get_address(), t.get_size());
     let entry = fc.get_entry_address();
     !entry.is_invalid()
+        && !data.kuna_protoorder_types(entry).is_some_and(|s| spills_registers(fc.proto(), s))
         && fc.proto().has_model()
         && fc.proto().model().input().get_entry().iter().any(|e| {
             e.get_type() == crate::dtype::type_class::TYPECLASS_FLOAT && e.justified_contain(addr, size) == 0
@@ -3523,8 +4112,19 @@ fn model_rank(proto: &crate::fspec::FuncProto, addr: &Address) -> Option<usize> 
 /// Name each argument [`positional_plan`] refused at the call `idx` in a
 /// warning there: one the callee's stated list does not take, or one past the
 /// first stated register the call does not pass.
-fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(Address, int4)], unplaced_tail: bool) {
+fn warn_refused(
+    data: &mut Funcdata,
+    idx: int4,
+    stated: &[Address],
+    refused: &[(Address, int4)],
+    unplaced_tail: bool,
+    bound: usize,
+) {
     if refused.is_empty() {
+        if bound < data.get_call_specs(idx).final_input_storage().len() {
+            let op = data.get_call_specs(idx).get_op();
+            data.kuna_note_bound_arguments(op, bound as u32);
+        }
         return;
     }
     let (at, callee, gap, stated_slot) = {
@@ -3580,9 +4180,7 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
     for ((a, size), reg) in refused.iter().zip(names) {
         data.kuna_note_refused_argument(op, a.clone(), *size, reg);
     }
-    // The applied plan's list, every argument of which is at its true place.
-    let bound = data.get_call_specs(idx).final_input_storage().len();
-    debug_assert_eq!(data.obank().get(op).map(|o| o.num_input() as usize), Some(bound + 1));
+    debug_assert!(data.obank().get(op).is_some_and(|o| o.num_input() as usize > bound));
     data.kuna_note_bound_arguments(op, bound as u32);
 }
 
@@ -3619,8 +4217,24 @@ pub struct Plan {
     /// The indices into `have` of the arguments no slot binds truthfully.
     pub refused: Vec<usize>,
     /// The indices into `have` of the arguments past the whole stated list that
-    /// the callee provably never reads: no arguments, so no refusal either.
+    /// the callee provably never reads: no arguments, though the call holds
+    /// something there, so a warning names them all the same.
     pub dropped: Vec<usize>,
+    /// Does the call pass every stated register the callee's body reads?
+    pub complete: bool,
+    /// How many of `picks`, from the first, stand at the position the stated
+    /// list has them: all, unless the list names a register the callee's body
+    /// does not read, or lacks one that it may.
+    pub bound: usize,
+}
+
+impl Plan {
+    /// The call's own arguments the plan leaves out, in the call's order.
+    fn left_out(&self) -> impl Iterator<Item = usize> {
+        let mut out: Vec<usize> = self.refused.iter().chain(&self.dropped).copied().collect();
+        out.sort_unstable();
+        out.into_iter()
+    }
 }
 
 /// The call's argument list bound by position to the callee's stated list:
@@ -3639,8 +4253,11 @@ pub struct Plan {
 /// passes nor forwards ends the list: an argument past it would bind to the
 /// parameter in front of its own. Of the call's own arguments the stated list
 /// does not name, those `rank` puts after every argument kept, once the whole
-/// stated list is kept, follow it; the others, and every argument past the
-/// end of the kept run, are refused, except that one `unread` says the callee's
+/// stated list is kept, follow it, and then the others the callee may read, for
+/// which its definition prints no parameter to bind to: gcc -O0's `f0(long,
+/// int, int, double, double, double unused)` stores `xmm2` and reads it no
+/// more. One it `never` reads, and every argument past the end of the kept run,
+/// is refused, except that one `unread` says the callee's
 /// body never reads, past the whole stated list, is dropped without a word: it
 /// is no argument (gcc's IPA-RA sets `rdi` and `esi` for the next call before
 /// calling `fscale(float)`, which never reads them). Only a trailing run of
@@ -3662,11 +4279,14 @@ pub fn positional_plan(
     rank: impl Fn(&Address) -> Option<usize>,
     placed: impl Fn(&[usize]) -> bool,
     unread: impl Fn(usize) -> bool,
+    read: impl Fn(usize) -> bool,
+    never: impl Fn(usize) -> bool,
 ) -> Plan {
     let mut kept: Vec<usize> = Vec::new();
     let mut picks = Vec::new();
     let mut taken = vec![false; have.len()];
     let mut complete = true;
+    let mut bound = usize::MAX;
     // One input entry is one slot: a big-endian model states a narrower
     // parameter at the high end of its register (PowerPC64 `int` at `r3 + 4`),
     // where the call's trial starts at the register itself.
@@ -3680,11 +4300,19 @@ pub fn positional_plan(
         }
         if let Some(pos) = offered.iter().position(|a| same(a, addr)) {
             kept.push(k);
-            if taken.iter().all(|&t| t) || placed(&kept) {
+            let skipped = bound != usize::MAX;
+            if (!skipped && taken.iter().all(|&t| t)) || placed(&kept) {
                 picks.push(Pick::Offered(pos));
                 continue;
             }
             kept.pop();
+            if skipped {
+                continue;
+            }
+        }
+        if !read(k) {
+            bound = bound.min(picks.len());
+            continue;
         }
         complete = false;
         break;
@@ -3698,6 +4326,7 @@ pub fn positional_plan(
         .max();
     let mut refused = Vec::new();
     let mut dropped = Vec::new();
+    let mut behind = Vec::new();
     let extras: Vec<usize> = (0..have.len()).filter(|&h| !taken[h]).collect();
     let droppable: Vec<bool> = (0..have.len()).map(|h| complete && !open && !taken[h] && unread(h)).collect();
     // Dropping an argument moves every one after it a slot forward, so only a
@@ -3716,11 +4345,14 @@ pub fn positional_plan(
             dropped.push(h);
         } else if complete && (after || open) {
             picks.push(Pick::Have(h));
+        } else if complete && !never(h) {
+            behind.push(Pick::Have(h));
         } else {
             refused.push(h);
         }
     }
-    Plan { picks, refused, dropped }
+    picks.append(&mut behind);
+    Plan { bound: bound.min(picks.len()), picks, refused, dropped, complete }
 }
 
 /// The register file of `[addr, addr+size)` in `proto`'s input list: the type

@@ -34,8 +34,8 @@
     `setFrame:(v1,a1._0_16_,a2 + 10.0,a3)`, with `_style` taking q0, q1 and
     d2 as parameters (an `undefined16` first one) and the frame's q0 in the
     receiver's slot. The stub's recovered prototype takes only x0, so the
-    three are now refused at the call, each named in a warning, and the
-    receiver is its argument.
+    receiver goes first, the double behind it, and the two q registers are
+    refused at the call, each named in a warning.
     Pass 2 (`objc on`, `objcsdk` pointed at the header directory) is the FIX:
     `setAlpha:(a1,a0)` with its double, `setTag:(a1,a3)`, `isHidden(a1)`,
     `v1 = objc_msgSend$frame(a1)` as a `CGRect`, `setFrame:` with the four
@@ -74,7 +74,7 @@ c0035fd6
   <com>quit</com>
 </script>
 <stringmatch name="OBJCSDK #1: without headers the double argument is lost" min="1" max="1">objc_msgSend\$setAlpha:\(\);</stringmatch>
-<stringmatch name="OBJCSDK #2: without headers the CGRect argument is refused with a warning" min="1" max="1">objc_msgSend\$setFrame:\(a0\); // warn: argument in q0 not printed: objc_msgSend\$setFrame:'s recovered parameters do not take it</stringmatch>
+<stringmatch name="OBJCSDK #2: without headers the receiver binds first and half the CGRect is refused with a warning" min="1" max="1">objc_msgSend\$setFrame:\(a3,a2 \+ 10\.0\); // warn: argument in q0 not printed: objc_msgSend\$setFrame:'s recovered parameters do not take it</stringmatch>
 <stringmatch name="OBJCSDK #3: with headers setAlpha: takes the receiver and its double" min="1" max="1">objc_msgSend\$setAlpha:\(a1,a0\);</stringmatch>
 <stringmatch name="OBJCSDK #4: with headers setTag: takes an NSInteger" min="1" max="1">objc_msgSend\$setTag:\(a1,a3\);</stringmatch>
 <stringmatch name="OBJCSDK #5: with headers a getter takes only the receiver" min="1" max="1">if \(objc_msgSend\$isHidden\(a1\)\)</stringmatch>

@@ -197,7 +197,7 @@ fn a_target_takes_only_what_it_stated() {
         result: None,
         vararg_tail: vec![rsi],
         reads: Vec::new(),
-        passes: Vec::new(),
+        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(),
         priors: Vec::new(),
         made: Vec::new(),
     };
@@ -539,4 +539,36 @@ fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
     assert!(!written(&next[0]), "the taken branch skipped the write of rdi");
     assert!(written(&next[1]), "the fall-through wrote rdi");
     assert!((0x38..0x40).all(|b| res.cond_written.contains(&(3, b))), "rdi is written only on one path");
+}
+
+#[test]
+fn a_write_past_an_internal_skip_always_runs() {
+    let space = |kind: spacetype, idx: int4| {
+        Rc::new(kuna_base::space::AddrSpace::new(kind, "s", false, 8, 1, idx, 0, 1, 1))
+    };
+    let (reg, unique, constant) =
+        (space(spacetype::IPTR_PROCESSOR, 3), space(spacetype::IPTR_INTERNAL, 5), space(spacetype::IPTR_CONSTANT, 0));
+    let v = |s: &Rc<kuna_base::space::AddrSpace>, off: u64, size: u32| VarnodeData { space: Some(Rc::clone(s)), offset: off, size };
+    // AArch64 `sdiv w5, w0, w1`: the quotient of a zero divisor is skipped, and
+    // x5 is written either way. `end` moves the skip past the write.
+    let walk = |end: u64| {
+        let emit = EntryEmit {
+            ops: vec![
+                RawOp { opc: OpCode::CPUI_COPY, out: Some(v(&unique, 0, 4)), ins: vec![v(&constant, 0, 4)] },
+                RawOp { opc: OpCode::CPUI_INT_EQUAL, out: Some(v(&unique, 8, 1)), ins: vec![v(&reg, 8, 4), v(&constant, 0, 4)] },
+                RawOp { opc: OpCode::CPUI_CBRANCH, out: None, ins: vec![v(&constant, end, 4), v(&unique, 8, 1)] },
+                RawOp { opc: OpCode::CPUI_INT_SDIV, out: Some(v(&unique, 0, 4)), ins: vec![v(&reg, 0, 4), v(&reg, 8, 4)] },
+                RawOp { opc: OpCode::CPUI_INT_ZEXT, out: Some(v(&reg, 0x28, 8)), ins: vec![v(&unique, 0, 4)] },
+            ],
+            internal_flow: true,
+        };
+        let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1), 0x1000);
+        let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
+        let paths = (Pushed::default(), Stored::default(), FlagPath::default());
+        let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None)
+            .expect("the walk goes on");
+        next.iter().all(|f| (0x28..0x30).all(|b| f.written.contains(&(3, b))))
+    };
+    assert!(walk(2), "the skip ends in front of the write");
+    assert!(!walk(3), "the skip leaves the instruction");
 }

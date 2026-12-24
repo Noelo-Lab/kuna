@@ -7,9 +7,8 @@
 #
 # trapped stores through rcx, then through rdx only after `syscall`, whose
 # kernel reads registers no operand names: the entry walk still ends there, so
-# the rdx its wrapper leaves untouched is not taken on that walk's word, and the
-# rcx behind it, which is, cannot be placed without it: the call refuses rcx,
-# with a warning, and its list is incomplete.
+# the rdx its wrapper leaves untouched is not taken on that walk's word. The
+# finished body uses it, though, so the call hands on rdx and the rcx behind it.
 	.text
 	.globl	lab16
 	.type	lab16,@function

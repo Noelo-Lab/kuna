@@ -223,6 +223,10 @@ pub struct Funcdata {
     /// all of them once the refused ones are removed, none where the binding
     /// could not rewrite the inputs.
     kuna_bound_arguments: Vec<(crate::context::OpId, u32)>,
+    /// (kuna `passthrough`) The registers a CALL op returns the later members of
+    /// a float struct in, where the next call takes them: written by the call,
+    /// though its convention's effect list does not say so.
+    kuna_returned_members: Vec<(crate::context::OpId, Address, int4)>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -1050,6 +1054,7 @@ impl Funcdata {
             kuna_refused_args: Vec::new(),
             kuna_unbound_calls: Vec::new(),
             kuna_bound_arguments: Vec::new(),
+            kuna_returned_members: Vec::new(),
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1850,6 +1855,18 @@ impl Funcdata {
     /// its binding left at their true places ([`Self::kuna_note_bound_arguments`]).
     pub fn kuna_bound_arguments(&self, op: crate::context::OpId) -> Option<u32> {
         self.kuna_bound_arguments.iter().find(|(o, _)| *o == op).map(|(_, n)| *n)
+    }
+
+    /// (kuna `passthrough`) Record that the call `op` returns a value in
+    /// `[addr, addr+size)` beside its stated result.
+    pub fn kuna_note_returned_member(&mut self, op: crate::context::OpId, addr: Address, size: int4) {
+        self.kuna_returned_members.push((op, addr, size));
+    }
+
+    /// (kuna `passthrough`) Does the call `op` return a value in `[addr,
+    /// addr+size)` beside its stated result ([`Self::kuna_note_returned_member`])?
+    pub fn kuna_returns_member(&self, op: crate::context::OpId, addr: &Address, size: int4) -> bool {
+        self.kuna_returned_members.iter().any(|(o, a, n)| *o == op && a == addr && *n == size)
     }
 
     /// (kuna `passthrough`) Every call that keeps inputs its binding could not
@@ -5399,6 +5416,7 @@ impl Funcdata {
         self.kuna_refused_args.clear();
         self.kuna_unbound_calls.clear();
         self.kuna_bound_arguments.clear();
+        self.kuna_returned_members.clear();
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();

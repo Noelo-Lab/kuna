@@ -3713,6 +3713,87 @@ lives on past the call into the loop's merge, and the call is not its one use. `
 names `xmm0` and its body reads it, so the call passes both. Used by
 `tests/cli/passthrough-takes-a-stated-float-slot-whose-value-outlives-the-call.json`.
 
+### `callargs_savedslot_aarch64` — the save slot of `x2` read as a `double`
+
+`callargs_savedslot_aarch64.c`, 1384 bytes, SHA-256
+`a8ad892c7f34ec16103ebcea232659cb9f979e8a33ea52fd7066ff194fac6e04`:
+the recipe is its first comment. `take` prints the slot as a `double` parameter, and `first` and the caller of both pass an `int` there. Used by
+`tests/cli/passthrough-types-no-general-argument-by-its-variadic-save-slot-aarch64.json`.
+
+### `callargs_unreadlead_aarch64` — a first parameter the callee never reads
+
+`callargs_unreadlead_aarch64.c`, 1112 bytes, SHA-256
+`a37ff0651adfbd0bd59b96acc5db1df2fb32a02abf01062a77b5b5055954a63e`:
+the recipe is its first comment. `show`'s call of `digits` has the result of `width` in `x0`, and `buf + 1` and `v` behind it. Used by
+`tests/cli/calleedeadarg-keeps-the-arguments-behind-a-parameter-the-callee-ignores-aarch64.json`.
+
+### `callargs_jumptable_ppc.so` — a parameter read only behind a jump table
+
+`callargs_jumptable_ppc.c`, 67108 bytes, SHA-256
+`e9def70478347db38d10ed7b96840cba9ec673397c5e752137d12efab9ec0c6c`:
+the recipe is its first comment. lua's `luaK_dischargevars` in small: `act`'s printed body never names the pointer in `r3` that its list has. Used by
+`tests/cli/passthrough-hands-on-a-register-read-behind-a-jump-table-ppc.json`.
+
+### `callargs_delayslot_sparc64` — a branch whose delay slot sets the flags again
+
+`callargs_delayslot_sparc64.s`, 688 bytes, SHA-256
+`f362fe0e6e8a21e46d8ab941b3978b3a88a98229079ffd33c992776198e266fe`:
+`llvm-mc -triple=sparcv9 -filetype=obj`, then `ld.lld -m elf64_sparc -e use -s`. `live`'s first branch
+tests a compare its delay slot replaces, and the callee walk judged it by the second one, so the path
+that loads through `p` was left out. Used by
+`tests/cli/calleedeadarg-judges-a-branch-by-the-flags-before-its-delay-slot-sparc64.json`.
+
+### `callargs_mixedvec_x86_64.so` — a vector parameter the recovered list lacks
+
+`callargs_mixedvec_x86_64.c`, 13496 bytes, SHA-256
+`947b1981792c9812e30474e994853b634a5068d7e0b96ea510fab72691465ca5`:
+the recipe is its first comment. `mix`'s list has the `double` of `xmm1` and not the vector of `xmm0`
+in front of it, so it is no sound claim of arity. Used by
+`tests/cli/passthrough-keeps-a-vector-an-unproven-list-lacks-x86_64.json`.
+
+### `callargs_phantomfloat_arm.so` — a first `double` no caller passes
+
+`callargs_phantomfloat_arm.c`, 5172 bytes, SHA-256
+`7eb8f929ed78e5ee4f0056153b63cb09229885627553cd898cd53edee29009b2`:
+the recipe is its first comment. `peek` recovers with a `double` in `d0` in front of its pointer. Used by
+`tests/cli/passthrough-keeps-the-arguments-behind-a-double-no-caller-passes-arm.json`.
+
+### `callargs_structfloats_aarch64.so` — a struct of four floats handed on, and variadic doubles
+
+`callargs_structfloats_aarch64.c`, 2912 bytes, SHA-256
+`2a6e4362e46c8461194feecea7bf5cb11f37ed26cd55186efe0137aed8bd1c53`:
+the recipe is its first comment. `create` passes the four registers `get` returned to `make`; `put`
+passes a `double` to a variadic function whose recovered list is its register-save area. Used by
+`tests/cli/passthrough-hands-on-a-returned-struct-of-floats-aarch64.json`.
+
+### `callargs_forwarddouble_x86_64.so` — a `double` the callee only hands on
+
+`callargs_forwarddouble_x86_64.c`, 13496 bytes, SHA-256
+`477575aebcbf00a2c7f82eb997cf6a5707a97bfd683adc0f7ac5357c5600e43d`:
+the recipe is its first comment. `forward` never touches the `xmm0` it hands to `leaf`, so its recovered list has two integers. Used by
+`tests/cli/passthrough-keeps-a-double-the-callee-only-hands-on-x86_64.json`.
+
+### `callargs_twodoubles_pe_x86_64.exe` — two kept doubles moved back into `xmm0` and `xmm1`
+
+`callargs_twodoubles_pe_x86_64.c`, 4096 bytes, SHA-256
+`aba08dce043071493553a5004b6b16772084e73f34c0b84689f95ecdac597fad`:
+the recipe is its first comment. cephes's `struve` in small: `why(v, x)` follows a call that wrote `xmm0`. Used by
+`tests/cli/passthrough-passes-two-kept-doubles-pe-x86_64.json`.
+
+### `callargs_savednarrow_pe_x86_64.exe` — an `int` passed in a register the caller also saves
+
+`callargs_savednarrow_pe_x86_64.c`, 3584 bytes, SHA-256
+`351ed4ae4f1cb45932e3eb9261ce8d8fa7802a7427a59326de9b5618e526d0c8`:
+the recipe is its first comment. cephes's `cabs` in small: `scale` states the four bytes of `rdx` it reads, of the eight the call holds. Used by
+`tests/cli/passthrough-keeps-an-int-the-caller-also-saves-pe-x86_64.json`.
+
+### `callargs_replacedreg_aarch64.so` — a register filled piece by piece
+
+`callargs_replacedreg_aarch64.s`, 4824 bytes, SHA-256
+`468bb84134dfbed59afc9d3b5a8b1ec830a3901f3645cb2be275058d1ef7f81a`:
+`aarch64-linux-gnu-gcc -Wl,-z,max-page-size=4096 -shared -nostdlib -s`. `sub` returns two floats through an `x0` that `bfxil` and `bfi` replace. Used by
+`tests/cli/calleedeadarg-reads-no-register-two-bit-inserts-replace-aarch64.json`.
+
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
 All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:

@@ -175,6 +175,18 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// The registers in [`Self::inputs`] the finished function only copies into
+    /// its own frame, as a variadic's register-save prologue does
+    /// ([`crate::p4_calls::kuna_passthrough::spilled_inputs`]). Recorded only
+    /// when `option passthrough` is on; empty otherwise.
+    pub spilled: Vec<Address>,
+    /// The incoming registers some op of the finished function still uses
+    /// ([`crate::kuna_entryreads::live_inputs`]); `None` where it was not
+    /// recorded.
+    pub live: Option<Vec<(Address, int4)>>,
+    /// The part of [`Self::live`] the finished function itself computes with
+    /// ([`crate::kuna_entryreads::used_inputs`]).
+    pub used: Vec<(Address, int4)>,
     /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
     /// that is a headless record had before the record: what the callee states
     /// to a caller that refuses the record.
@@ -326,6 +338,15 @@ fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) 
     let index = (slot - 1) as usize;
     let (addr, size) = fc.final_input_storage().get(index)?;
     match data.kuna_protoorder_types(fc.get_entry_address()) {
+        // The slot a variadic prologue saves an unnamed general register in
+        // has the type `va_arg` reads some other argument by.
+        Some(stated)
+            if stated.spilled.contains(addr)
+                && crate::p4_calls::kuna_passthrough::vector_file(fc.proto(), addr, *size) != Some(true)
+                && crate::p4_calls::kuna_passthrough::spills_registers(fc.proto(), stated) =>
+        {
+            None
+        }
         Some(stated) => stated.param_type_at(index, addr, *size),
         // A variadic callee's named parameters, at the same position and storage.
         None => data
@@ -1924,7 +1945,16 @@ pub fn park_recovered(
         other => other?,
     };
     if mode.states_types_only() {
-        let arity_sound = arch.pass_through && arity_claim_sound(arch, entry, &pieces, &storage);
+        let spilled = if arch.pass_through {
+            crate::p4_calls::kuna_passthrough::spilled_inputs(data, &storage)
+        } else {
+            Vec::new()
+        };
+        let live = arch.pass_through.then(|| crate::kuna_entryreads::live_inputs(data));
+        let used = if arch.pass_through { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
+        let arity_sound = arch.pass_through
+            && !crate::p4_calls::kuna_passthrough::states_save_area(proto, storage.iter().map(|(a, n)| (a, *n)), &spilled)
+            && arity_claim_sound(arch, entry, &pieces, &storage);
         let output = if arch.pass_through { recovered_output(proto, data) } else { None };
         let result = if arch.pass_through { recovered_result(proto) } else { None };
         let vararg_tail = if arch.pass_through {
@@ -1949,7 +1979,7 @@ pub fn park_recovered(
                 data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
             })
             .collect();
-        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes };
+        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes, spilled, live, used };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -2073,6 +2103,9 @@ struct Stated {
     vararg_tail: Vec<Address>,
     reads: Vec<(Address, int4)>,
     passes: Vec<(Address, int4)>,
+    spilled: Vec<Address>,
+    live: Option<Vec<(Address, int4)>>,
+    used: Vec<(Address, int4)>,
 }
 
 /// The storage of `proto`'s recovered return value, or `None` for `void`.
@@ -2139,7 +2172,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes, spilled, live, used } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2153,7 +2186,10 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
+        .insert(
+            key,
+            Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, spilled, live, used, priors, made }),
+        );
     // (kuna `passthrough`) A fixed list is no variadic one an earlier
     // decompile of the function filed.
     arch.kuna_protoorder_variadic.remove(&key);

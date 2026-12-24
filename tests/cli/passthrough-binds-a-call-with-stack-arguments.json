@@ -30,14 +30,14 @@
       "double call_sc9\\(double a0\\)",
       "return sub_1430\\(a0,1,2,3,4,5,6,7,8,9\\) \\+ dat_318;",
       "long call_mix9\\(long a0\\)",
-      "return sub_14d0\\(a0,2,3,4,5,6,7,8,9\\) \\+ 1; // warn: argument in XMM0_Qa not printed: sub_14d0's recovered parameters do not take it",
-      "return sub_14d0\\(1,2,3,4,5,6,7,8,9\\) \\+ 1; // warn: argument in XMM0_Qa not printed: sub_14d0's recovered parameters do not take it"
+      "v1 = sub_14d0\\(a0,2,3,4,5,6,7,8,9,dat_320\\);",
+      "v1 = sub_14d0\\(1,2,3,4,5,6,7,8,9,dat_320\\);"
     ],
     "stdout_absent": [
       "sub_1430\\(1,2,3",
       "sub_14d0\\(dat_320"
     ]
   },
-  "notes": "Each call passes stack arguments behind its registers, which both binding paths skipped: call_sc9 hands its double on and printed sub_1430(1,2,...,9), the 1 bound to the double; call_mix9 and call_mix9b pass a 2.5 mix9 does not take and printed it first, bound to the first integer.",
-  "probe_id": "p-ed84e8de2c20"
+  "notes": "Each call passes stack arguments behind its registers, which both binding paths skipped: call_sc9 hands its double on and printed sub_1430(1,2,...,9), the 1 bound to the double; call_mix9 and call_mix9b pass a 2.5 that mix9 hands on and its printed list lacks: it printed first, bound to the first integer, and now follows the nine.",
+  "probe_id": "p-b75cd8951b94"
 }

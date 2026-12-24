@@ -27,11 +27,24 @@ pub(super) struct FlagPath {
 impl FlagPath {
     /// The path on which the condition `cond`, computed by `before`, is `value`:
     /// `None` where this one allows no such run. A condition that is not a
-    /// boolean expression over a few flags as the instruction found them, or a
-    /// path that would name too many, assumes nothing more.
+    /// boolean expression over a few flags as the instruction found them, one
+    /// of whose flags `before` has rewritten since, or a path that would name
+    /// too many, assumes nothing more. SPARC's `be` in front of a delay-slot
+    /// `cmp` branches on the flags that `cmp` replaces.
     pub(super) fn assume(&self, before: &[RawOp], cond: &VarnodeData, value: bool, reg_idx: i32) -> Option<FlagPath> {
         let mut flags = self.flags.clone();
-        if !leaves(before, cond, reg_idx, &mut flags) || flags.is_empty() || flags.len() > MAX_FLAGS {
+        let mut read = Vec::new();
+        let rewritten = |flag: &u64| {
+            before.iter().filter_map(|op| op.out.as_ref()).any(|o| {
+                o.space.as_ref().is_some_and(|s| s.get_index() == reg_idx)
+                    && (o.offset..o.offset.saturating_add(o.size as u64)).contains(flag)
+            })
+        };
+        if !leaves(before, cond, reg_idx, &mut read) || read.iter().any(rewritten) {
+            return Some(self.clone());
+        }
+        flags.extend(read.into_iter().filter(|f| !self.flags.contains(f)));
+        if flags.is_empty() || flags.len() > MAX_FLAGS {
             return Some(self.clone());
         }
         let old = self.flags.len();
@@ -191,6 +204,19 @@ mod tests {
         let ran = FlagPath::default().assume(&gt, &tmp(16), true, REG).unwrap();
         assert!(ran.assume(&le, &tmp(16), true, REG).is_none());
         assert_eq!(ran.assume(&le, &tmp(16), false, REG), Some(ran.clone()));
+    }
+
+    /// SPARC `be` with a `cmp` in its delay slot: the condition is read, the
+    /// flags are rewritten, and then the branch is taken.
+    #[test]
+    fn a_flag_rewritten_after_the_condition_read_it_assumes_nothing() {
+        let be = [
+            op(OpCode::CPUI_COPY, tmp(0), vec![reg(ZR)]),
+            op(OpCode::CPUI_INT_EQUAL, reg(ZR), vec![tmp(8), tmp(16)]),
+        ];
+        for value in [true, false] {
+            assert_eq!(FlagPath::default().assume(&be, &tmp(0), value, REG), Some(FlagPath::default()));
+        }
     }
 
     #[test]

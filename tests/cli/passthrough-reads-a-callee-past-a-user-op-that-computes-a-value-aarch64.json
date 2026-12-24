@@ -28,13 +28,13 @@
     },
     "stdout_matches": [
       "lab16\\(a0,a1 \\* 0x101,a2 << 8,a3 << 8,a4,a5,a6\\); // tail-call",
-      "return fenced\\(a0,a1 \\+ 1\\); // tail-call, warn: argument in x3 not printed: fenced's recovered parameters take x2 in front of it",
-      "trapped\\(a0,a1 \\+ 1\\); // tail-call, warn: argument in x3 not printed: trapped's recovered parameters take x2 in front of it"
+      "return fenced\\(a0,a1 \\+ 1,a2,a3\\); // tail-call",
+      "trapped\\(a0,a1 \\+ 1,a2,a3\\); // tail-call"
     ],
     "stdout_absent": [
       "argument in x5 not printed"
     ]
   },
-  "notes": "libtiff TIFFCIELabToXYZ's shape: lab16 stores through x4 and x6 after scvtf s1,s1,#8, a user op with an output, so lab hands x4-x6 on. fenced and trapped read x2 only after dmb and svc, which still end the walk, so the x3 behind it is refused.",
-  "probe_id": "p-4374c062e23b"
+  "notes": "libtiff TIFFCIELabToXYZ's shape: lab16 stores through x4 and x6 after scvtf s1,s1,#8, a user op with an output, so lab hands x4-x6 on. fenced and trapped read x2 only after dmb and svc, which still end the walk, but the finished bodies store through x2, so each call hands on x2 and the x3 behind it.",
+  "probe_id": "p-b4bf5e4bd5a6"
 }

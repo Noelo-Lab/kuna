@@ -28,12 +28,12 @@
     },
     "stdout_matches": [
       "lab16\\(a0,a1 \\* 0x101,a2 << 8,a3 << 8,a4,a5\\); // tail-call",
-      "return trapped\\(a0,a1 \\+ 1\\); // tail-call, warn: argument in RCX not printed: trapped's recovered parameters take RDX in front of it"
+      "return trapped\\(a0,a1 \\+ 1,a2,a3\\); // tail-call"
     ],
     "stdout_absent": [
       "lab16\\(a0,a1 \\* 0x101,a2 << 8,a3 << 8\\);"
     ]
   },
-  "notes": "lab16 stores through r8 after crc32l, a user op with an output: the entry walk reads past it, so lab hands r8 and r9 on. trapped reads rdx only after syscall, which still ends the walk, so the rcx behind it is refused with a warning.",
-  "probe_id": "p-3a8cd6344dd5"
+  "notes": "lab16 stores through r8 after crc32l, a user op with an output: the entry walk reads past it, so lab hands r8 and r9 on. trapped reads rdx only after syscall, which still ends the walk, but its finished body stores through rdx, so the call hands on rdx and the rcx behind it.",
+  "probe_id": "p-27888bb6efef"
 }
