@@ -1,0 +1,386 @@
+//! Where a function's `DW_AT_frame_base` is, from the stack pointer at its entry.
+//!
+//! `DW_OP_fbreg n` is n bytes from the frame base. GCC states the call frame
+//! address, which has one place for each architecture, and in DWARF 2, which
+//! has no name for it, a register plus an offset for each stretch of code.
+//! Clang and rustc state a register, the frame pointer or the stack pointer,
+//! whose value the prologue sets, or the call frame address plus a constant.
+//! The unwind table gives the call frame address as a register plus an offset at
+//! each instruction, so it says how far below the entry's stack pointer that
+//! register is. A base no row proves has no place, and the variables it locates
+//! are left out.
+
+use std::cell::LazyCell;
+use std::collections::BTreeMap;
+
+use gimli::{UnwindOffset, UnwindSection};
+use object::{Object, ObjectSection};
+
+use super::{dwarf_section_data, Reader};
+
+/// The most bytes read of one unwind record; a longer one gives no place. Each
+/// subprogram at an address reads its record again.
+const MAX_RECORD: usize = 1 << 14;
+
+/// A frame base as its function states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameBase {
+    /// The call frame address plus a constant: `DW_OP_call_frame_cfa`, or with
+    /// `DW_OP_consts -48, DW_OP_plus` after it, as clang writes where a call's
+    /// arguments are pushed.
+    CallFrame(i64),
+    /// A register's value plus a constant: `DW_OP_reg6`, `DW_OP_breg6 16`.
+    Register(gimli::Register, i64),
+    /// The same, with the value the register has at the function's entry.
+    AtEntry(gimli::Register, i64),
+}
+
+impl FrameBase {
+    /// The base `die` states for the function at `entry`. `None` without one, and
+    /// for any other expression.
+    ///
+    /// A location list, as GCC writes in DWARF 2, states one base for each stretch
+    /// of code. A variable keeps one `fbreg` and one address in all of them, so they
+    /// are the same base, and the first entry gives it where no instruction has
+    /// moved a register yet.
+    pub(super) fn stated(
+        dwarf: &gimli::Dwarf<Reader<'_>>,
+        unit: &gimli::Unit<Reader<'_>>,
+        die: &gimli::DebuggingInformationEntry<Reader<'_>>,
+        entry: u64,
+    ) -> Option<FrameBase> {
+        let stated = die.attr_value(gimli::DW_AT_frame_base)?;
+        if let Some(expression) = stated.exprloc_value() {
+            return Self::read(expression, unit.encoding());
+        }
+        let list = dwarf.attr_locations_offset(unit, stated).ok()??;
+        let first = dwarf.raw_locations(unit, list).ok()?.next().ok()??;
+        let gimli::RawLocListEntry::AddressOrOffsetPair { begin, data, .. } = first else { return None };
+        if unit.low_pc.wrapping_add(begin) != entry {
+            return None;
+        }
+        match Self::read(data, unit.encoding())? {
+            FrameBase::Register(register, constant) => Some(FrameBase::AtEntry(register, constant)),
+            base => Some(base),
+        }
+    }
+
+    fn read(expression: gimli::Expression<Reader<'_>>, encoding: gimli::Encoding) -> Option<FrameBase> {
+        let mut operations = expression.operations(encoding);
+        let base = match operations.next().ok()?? {
+            gimli::Operation::CallFrameCFA => match operations.next().ok()? {
+                None => return Some(FrameBase::CallFrame(0)),
+                Some(gimli::Operation::SignedConstant { value }) => {
+                    (operations.next().ok()? == Some(gimli::Operation::Plus)).then_some(FrameBase::CallFrame(value))?
+                }
+                Some(_) => return None,
+            },
+            gimli::Operation::Register { register } => FrameBase::Register(register, 0),
+            gimli::Operation::RegisterOffset { register, offset, base_type: gimli::UnitOffset(0) } => {
+                FrameBase::Register(register, offset)
+            }
+            _ => return None,
+        };
+        operations.next().ok()?.is_none().then_some(base)
+    }
+
+    /// The offset of this base from the stack pointer at `entry`, the address the
+    /// function starts at. `cfa` is that of the call frame address. `tables` and
+    /// `bodies` ([`body_starts`] of the function's unit) are read only for a
+    /// register. `None` when the unwind table does not prove a place.
+    pub(super) fn offset<'a>(
+        self,
+        cfa: i64,
+        entry: u64,
+        tables: &LazyCell<Tables<'a>, impl FnOnce() -> Tables<'a>>,
+        bodies: &LazyCell<Vec<u64>, impl FnOnce() -> Vec<u64>>,
+    ) -> Option<i64> {
+        let (register, constant) = match self {
+            FrameBase::CallFrame(constant) => return cfa.checked_add(constant),
+            FrameBase::AtEntry(register, constant) => {
+                return (Some(register) == tables.stack).then_some(constant);
+            }
+            FrameBase::Register(register, constant) => (register, constant),
+        };
+        let stack = tables.stack?;
+        let rows = tables.eh.rows(entry).or_else(|| tables.debug.rows(entry))?;
+        let (_, at_entry) = rows.first()?.cfa.filter(|&(by, _)| by == stack)?;
+        let in_body = if register == stack {
+            stack_pointer_distance(&rows, stack, bodies)?
+        } else {
+            agreed(rows.iter().filter_map(|row| row.cfa).filter(|&(by, _)| by == register))?.1
+        };
+        at_entry.checked_sub(in_body)?.checked_add(constant)
+    }
+}
+
+/// The addresses at which the line table of `unit` says a prologue has ended.
+pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>) -> Vec<u64> {
+    let mut starts = Vec::new();
+    let Some(program) = unit.line_program.clone() else { return starts };
+    let mut rows = program.rows();
+    while let Ok(Some((_, row))) = rows.next_row() {
+        if row.prologue_end() && !row.end_sequence() {
+            starts.push(row.address());
+        }
+    }
+    starts.sort_unstable();
+    starts
+}
+
+/// The code from `start` to `end`, where the call frame address is a register
+/// plus a constant, or something else.
+struct Row {
+    start: u64,
+    end: u64,
+    cfa: Option<(gimli::Register, i64)>,
+}
+
+/// How far below the call frame address the stack pointer is in the body.
+///
+/// One that never moves is where it was at the entry. Any other moves in the
+/// prologue, in the epilogue and around a call's stack arguments, so its place is
+/// the one it has where the prologue ends. That mark comes too early in a function
+/// that sets its frame up on some paths only, so a frame that appears after it
+/// proves nothing.
+fn stack_pointer_distance(rows: &[Row], stack: gimli::Register, bodies: &[u64]) -> Option<i64> {
+    if let Some(only) = agreed(rows.iter().map(|row| row.cfa)) {
+        return only.filter(|&(by, _)| by == stack).map(|(_, at)| at);
+    }
+    let (first, last) = (rows.first()?, rows.last()?);
+    let inside = &bodies[bodies.partition_point(|&at| at < first.start)..];
+    let marks = inside.iter().take_while(|&&at| at < last.end);
+    let cfa = agreed(marks.map(|&at| rows[..rows.partition_point(|row| row.start <= at)].last()?.cfa))??;
+    (cfa.0 == stack && Some(cfa) != first.cfa).then_some(cfa.1)
+}
+
+/// The one value every item has.
+fn agreed<T: PartialEq>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.all(|item| item == first).then_some(first)
+}
+
+/// The DWARF number of the stack pointer.
+fn stack_register(architecture: object::Architecture) -> Option<gimli::Register> {
+    use object::Architecture::*;
+    Some(gimli::Register(match architecture {
+        X86_64 | X86_64_X32 => 7,
+        I386 => 4,
+        Aarch64 => 31,
+        Arm => 13,
+        PowerPc | PowerPc64 => 1,
+        Riscv64 => 2,
+        _ => return None,
+    }))
+}
+
+/// The bytes of an image's unwind sections.
+pub(super) struct Sections {
+    eh: Vec<u8>,
+    debug: Vec<u8>,
+    bases: gimli::BaseAddresses,
+    endian: gimli::RunTimeEndian,
+    address_size: u8,
+    architecture: object::Architecture,
+}
+
+impl Sections {
+    pub(super) fn load(file: &object::File, endian: gimli::RunTimeEndian) -> Sections {
+        let at = |name| file.section_by_name(name).map_or(0, |section| section.address());
+        let read = |id| dwarf_section_data(file, id).unwrap_or_default();
+        Sections {
+            eh: read(gimli::SectionId::EhFrame),
+            debug: read(gimli::SectionId::DebugFrame),
+            bases: gimli::BaseAddresses::default().set_eh_frame(at(".eh_frame")).set_text(at(".text")),
+            endian,
+            address_size: if file.is_64() { 8 } else { 4 },
+            architecture: file.architecture(),
+        }
+    }
+
+    pub(super) fn tables(&self) -> Tables<'_> {
+        let vendor = match self.architecture {
+            object::Architecture::Aarch64 => gimli::Vendor::AArch64,
+            _ => gimli::Vendor::Default,
+        };
+        let mut eh = gimli::EhFrame::new(&self.eh, self.endian);
+        eh.set_address_size(self.address_size);
+        eh.set_vendor(vendor);
+        let mut debug = gimli::DebugFrame::new(&self.debug, self.endian);
+        debug.set_address_size(self.address_size);
+        debug.set_vendor(vendor);
+        Tables {
+            eh: Table::new(eh, &self.bases),
+            debug: Table::new(debug, &self.bases),
+            stack: stack_register(self.architecture),
+        }
+    }
+}
+
+/// An image's unwind tables, by the address each function starts at.
+pub(super) struct Tables<'a> {
+    eh: Table<'a, gimli::EhFrame<Reader<'a>>>,
+    debug: Table<'a, gimli::DebugFrame<Reader<'a>>>,
+    stack: Option<gimli::Register>,
+}
+
+struct Table<'a, S: UnwindSection<Reader<'a>>> {
+    section: S,
+    bases: &'a gimli::BaseAddresses,
+    /// The entries that records share, by offset, each read once.
+    shared: BTreeMap<usize, gimli::Result<gimli::CommonInformationEntry<Reader<'a>>>>,
+    /// `None` at an address two records start at, as which is the function's is
+    /// unknown, and for a record too long to read.
+    records: BTreeMap<u64, Option<S::Offset>>,
+}
+
+impl<'a, S: UnwindSection<Reader<'a>>> Table<'a, S> {
+    fn new(section: S, bases: &'a gimli::BaseAddresses) -> Self {
+        let (mut shared, mut records) = (BTreeMap::new(), BTreeMap::new());
+        let mut entries = section.entries(bases);
+        while let Ok(Some(entry)) = entries.next() {
+            let gimli::CieOrFde::Fde(partial) = entry else { continue };
+            let parsed = partial.parse(|section, bases, at| {
+                let read = || section.cie_from_offset(bases, at);
+                shared.entry(UnwindOffset::into(at)).or_insert_with(read).clone()
+            });
+            let Ok(record) = parsed else { continue };
+            let short = record.entry_len().max(record.cie().entry_len()) <= MAX_RECORD;
+            records
+                .entry(record.initial_address())
+                .and_modify(|known| *known = None)
+                .or_insert(short.then(|| S::Offset::from(record.offset())));
+        }
+        Table { section, bases, shared, records }
+    }
+
+    /// The rows of the function that starts at `entry`.
+    fn rows(&self, entry: u64) -> Option<Vec<Row>> {
+        let offset = (*self.records.get(&entry)?)?;
+        let shared = |_: &S, _: &_, at: S::Offset| self.shared[&UnwindOffset::into(at)].clone();
+        let record = self.section.fde_from_offset(self.bases, offset, shared).ok()?;
+        let mut context = gimli::UnwindContext::new();
+        let mut table = record.rows(&self.section, self.bases, &mut context).ok()?;
+        let mut rows = Vec::new();
+        while let Some(row) = table.next_row().ok()? {
+            let cfa = match *row.cfa() {
+                gimli::CfaRule::RegisterAndOffset { register, offset } => Some((register, offset)),
+                gimli::CfaRule::Expression(_) => None,
+            };
+            rows.push(Row { start: row.start_address(), end: row.end_address(), cfa });
+        }
+        Some(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gimli::Register;
+
+    const SP: Register = Register(7);
+    const FP: Register = Register(6);
+
+    /// Rows of 16 bytes from 0x1000, each with its call frame address.
+    fn rows(cfas: &[Option<(Register, i64)>]) -> Vec<Row> {
+        (0x1000..).step_by(16).zip(cfas).map(|(start, &cfa)| Row { start, end: start + 16, cfa }).collect()
+    }
+
+    #[test]
+    fn a_register_and_the_call_frame_address_are_read_and_nothing_else() {
+        let encoding = gimli::Encoding { address_size: 8, format: gimli::Format::Dwarf32, version: 5 };
+        for (bytes, expected) in [
+            (&[0x9c][..], Some(FrameBase::CallFrame(0))),
+            (&[0x9c, 0x11, 0x50, 0x22][..], Some(FrameBase::CallFrame(-48))),
+            (&[0x56][..], Some(FrameBase::Register(FP, 0))),
+            (&[0x76, 0x10][..], Some(FrameBase::Register(FP, 16))),
+            (&[0x9c, 0x06][..], None),
+            (&[0x9c, 0x11, 0x50][..], None),
+            (&[0x9c, 0x11, 0x50, 0x1c][..], None),
+            (&[0x9c, 0x11, 0x50, 0x22, 0x06][..], None),
+            (&[0x56, 0x93, 0x08][..], None),
+            (&[0x76, 0x10, 0x06][..], None),
+            (&[0x76][..], None),
+            (&[][..], None),
+        ] {
+            let expression = gimli::Expression(Reader::new(bytes, gimli::RunTimeEndian::Little));
+            assert_eq!(FrameBase::read(expression, encoding), expected, "{bytes:x?}");
+        }
+    }
+
+    #[test]
+    fn the_stack_pointer_is_read_where_the_prologue_ends() {
+        // A prologue, a call's pushed argument, and the epilogue.
+        let body = rows(&[8, 32, 40, 32, 8].map(|k| Some((SP, k))));
+        assert_eq!(stack_pointer_distance(&body, SP, &[0x900, 0x1010, 0x2000]), Some(32));
+        assert_eq!(stack_pointer_distance(&body, SP, &[]), None);
+        assert_eq!(stack_pointer_distance(&body, SP, &[0x2000]), None);
+        assert_eq!(stack_pointer_distance(&body, SP, &[0x1010, 0x1020]), None, "two marks disagree");
+        assert_eq!(stack_pointer_distance(&body, SP, &[0x1004]), None, "the frame is set up after the mark");
+        assert_eq!(stack_pointer_distance(&rows(&[Some((SP, 8)); 2]), SP, &[]), Some(8), "it never moves");
+        let framed = rows(&[Some((SP, 8)), Some((FP, 16)), None]);
+        assert_eq!(stack_pointer_distance(&framed, SP, &[0x1010]), None);
+        assert_eq!(stack_pointer_distance(&framed, SP, &[0x1020]), None);
+    }
+
+    /// A `.debug_frame` whose functions start 8 bytes under the call frame address,
+    /// as x86-64's do.
+    fn debug_frame(functions: &[(u64, &[u8])]) -> Vec<u8> {
+        let record = |body: &[u8]| [&(body.len() as u32).to_le_bytes()[..], body].concat();
+        // Version 1, factors 1 and -8, then `DW_CFA_def_cfa r7, 8`.
+        let mut table = record(&[0xff, 0xff, 0xff, 0xff, 1, 0, 1, 0x78, 16, 0x0c, 7, 8]);
+        for &(entry, instructions) in functions {
+            let range = [entry, 0x40].map(u64::to_le_bytes).concat();
+            table.extend(record(&[&[0; 4], &range[..], instructions].concat()));
+        }
+        table
+    }
+
+    #[test]
+    fn a_base_is_placed_from_its_functions_record_or_not_at_all() {
+        // `push rbp; mov rbp, rsp`, then the same and one more push.
+        let framed = [0x41, 0x0e, 16, 0x43, 0x0d, 6];
+        let moved = [&framed[..], &[0x41, 0x0e, 24]].concat();
+        let long = vec![0; MAX_RECORD];
+        let sections = Sections {
+            eh: Vec::new(),
+            debug: debug_frame(&[
+                (0x1000, &framed),
+                (0x2000, &[]),
+                (0x3000, &moved),
+                (0x4000, &framed),
+                (0x4000, &framed),
+                (0x5000, &long),
+            ]),
+            bases: gimli::BaseAddresses::default(),
+            endian: gimli::RunTimeEndian::Little,
+            address_size: 8,
+            architecture: object::Architecture::X86_64,
+        };
+        let tables = LazyCell::new(|| sections.tables());
+        let bodies = LazyCell::new(Vec::new);
+        for (base, entry, expected) in [
+            (FrameBase::CallFrame(-48), 0x6000, Some(-40)),
+            (FrameBase::Register(FP, 0), 0x1000, Some(-8)),
+            (FrameBase::Register(FP, 16), 0x1000, Some(8)),
+            (FrameBase::Register(SP, 8), 0x1000, None),
+            (FrameBase::Register(SP, 8), 0x2000, Some(8)),
+            (FrameBase::Register(FP, 0), 0x2000, None),
+            (FrameBase::Register(FP, 0), 0x3000, None),
+            (FrameBase::Register(FP, 0), 0x4000, None),
+            (FrameBase::Register(SP, 8), 0x5000, None),
+            (FrameBase::Register(SP, 8), 0x6000, None),
+            (FrameBase::AtEntry(SP, 8), 0x6000, Some(8)),
+            (FrameBase::AtEntry(FP, 8), 0x1000, None),
+        ] {
+            assert_eq!(base.offset(8, entry, &tables, &bodies), expected, "{base:?} at {entry:#x}");
+        }
+    }
+
+    #[test]
+    fn values_that_differ_agree_on_nothing() {
+        assert_eq!(agreed([16, 16].into_iter()), Some(16));
+        assert_eq!(agreed([16, 24].into_iter()), None);
+        assert_eq!(agreed(std::iter::empty::<i64>()), None);
+    }
+}

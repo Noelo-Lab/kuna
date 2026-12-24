@@ -21,7 +21,7 @@
 //!   * **subtask 3 (named, typed stack locals)** — each defined subprogram's
 //!     direct `DW_TAG_variable`/`DW_TAG_formal_parameter` children that carry a
 //!     fixed `DW_OP_fbreg` (frame-base-relative) stack location emit a
-//!     [`crate::pass::LocalFact`] at stack offset `call_frame_cfa + fbreg`, typed
+//!     [`crate::pass::LocalFact`] at the frame base plus `fbreg` ([`kuna_dwarfframebase`]), typed
 //!     by the same DIE→[`Datatype`] mapper. The commit re-seeds each into the
 //!     function's `ScopeLocal` (the `map addr`/`seed_mapped_symbols` path) so the
 //!     decompiler renders `FILE *file` instead of `local_18`.
@@ -60,7 +60,8 @@
 //!   children emit a [`crate::pass::LocalFact`]; the commit re-seeds each as a
 //!   typelock|namelock stack symbol in the function's `ScopeLocal` (the proven
 //!   `map addr`/`seed_mapped_symbols` path — no shared-engine-path change). The
-//!   `DW_OP_fbreg`→stack-offset conversion applies the per-arch `call_frame_cfa`
+//!   `DW_OP_fbreg`→stack-offset conversion applies the function's `DW_AT_frame_base`
+//!   ([`kuna_dwarfframebase`]), which for `DW_OP_call_frame_cfa` is a per-arch
 //!   constant ([`call_frame_cfa`], faithful to Ghidra's per-language `.dwarf`
 //!   `<call_frame_cfa>`). LOSS: only **direct** children (a lexical-block- or
 //!   inlined-subroutine-nested local is skipped, the same listing-cosmetic scope as
@@ -125,6 +126,7 @@ mod kuna_cppnames;
 pub use kuna_cppnames::merge_symbols as merge_cpp_symbols;
 mod kuna_dwarfbounds;
 mod kuna_dwarfbyref;
+mod kuna_dwarfframebase;
 mod kuna_dwarflocation;
 pub(crate) mod kuna_dwarfcomplex;
 mod kuna_dwarflinkage;
@@ -296,6 +298,8 @@ struct DieSnap {
     /// constant displacements. Other location forms do not describe fixed locals
     /// through this field.
     fbreg_location: Option<i64>,
+    /// A subprogram's `DW_AT_frame_base`, in the forms `kuna_dwarfframebase` places.
+    frame_base: Option<kuna_dwarfframebase::FrameBase>,
     indirect_parameter: bool,
     register_indirect_parameter: Option<kuna_dwarfbyref::HiddenValues>,
     /// Depth in the DIE tree (root unit DIE = 0).
@@ -354,6 +358,7 @@ impl DieSnap {
             has_location: false,
             addr_location: None,
             fbreg_location: None,
+            frame_base: None,
             indirect_parameter: false,
             register_indirect_parameter: None,
             depth,
@@ -560,6 +565,8 @@ fn snapshot_unit_with_go(
             _ => false,
         };
         if snap.tag == gimli::DW_TAG_subprogram {
+            snap.frame_base = snap.low_pc.and_then(|low_pc|
+                kuna_dwarfframebase::FrameBase::stated(dwarf, unit, entry, low_pc));
             snap.result_origin = match entry.attr_value(gimli::DW_AT_specification)
                 .or_else(|| entry.attr_value(gimli::DW_AT_abstract_origin)) {
                 None => ResultOrigin::Direct,
@@ -1156,7 +1163,7 @@ fn build_pieces(
 /// Collect the named, typed stack locals of a defined subprogram: each
 /// direct `DW_TAG_variable` / `DW_TAG_formal_parameter` child carrying a single
 /// `DW_OP_fbreg <off>` location becomes a [`LocalFact`](crate::pass::LocalFact) at stack offset
-/// `cfa + off`, with its type mapped from `DW_AT_type` by [`build_datatype`].
+/// `frame_base + off`, with its type mapped from `DW_AT_type` by [`build_datatype`].
 ///
 /// Faithful reduction of `DWARFFunctionImporter.processSubprogram` →
 /// `DWARFFunction.getLocalVarStorage` (the loop over `dfunc.localVarErrors` and the
@@ -1175,7 +1182,7 @@ fn collect_fbreg_locals(
     dies: &BTreeMap<usize, DieSnap>,
     types: &dyn TypeFactory,
     word_size: uint4,
-    cfa: i64,
+    frame_base: i64,
     out: &mut Vec<crate::pass::LocalFact>,
 ) {
     let mut walk = TypeWalk::new();
@@ -1197,8 +1204,7 @@ fn collect_fbreg_locals(
             func_addr,
             name: child.name.clone(),
             type_: ty,
-            // stack_offset = call_frame_cfa + fbreg (DWARFExpressionEvaluator).
-            stack_offset: cfa.wrapping_add(fbreg),
+            stack_offset: frame_base.wrapping_add(fbreg),
         });
     }
 }
@@ -1267,11 +1273,14 @@ impl DwarfPass {
 
         let types = ctx.arch.types();
         let (_addr_size, word_size) = ctx.arch.data_org();
-        // subtask 3: the per-arch static CFA constant that turns a `DW_OP_fbreg`
-        // frame-base offset into a kuna stack-space offset (`stack = cfa + fbreg`).
+        // subtask 3: the per-arch static CFA constant that places a frame base of
+        // `DW_OP_call_frame_cfa` in kuna's stack space (`stack = cfa + fbreg`).
         // `None` => this target's CFA is not in kuna's table; skip fbreg locals
         // (additive — the names+types from subtasks 1+2 still apply).
         let cfa = call_frame_cfa(ctx.file.architecture());
+        // Any other frame base is placed by the unwind table.
+        let unwind_sections = kuna_dwarfframebase::Sections::load(ctx.file, endian);
+        let unwind = std::cell::LazyCell::new(|| unwind_sections.tables());
         let complex_max =
             kuna_dwarfcomplex::max_size(ctx.file.format(), ctx.file.architecture(), &ctx.arch.archid);
 
@@ -1304,6 +1313,7 @@ impl DwarfPass {
 
             let signatures = kuna_goformals::generic_prototype_allowed(&unit)
                 && kuna_dwarfsignatures::has_signature_information(&dies);
+            let bodies = std::cell::LazyCell::new(|| kuna_dwarfframebase::body_starts(&unit));
             let witnessed = kuna_mipsimportdecl::witnessed(&dwarf, &unit, &linked_calls);
             for (offset, snap) in &dies {
                 match snap.tag {
@@ -1319,6 +1329,8 @@ impl DwarfPass {
                         if snap.declaration {
                             continue;
                         }
+                        let frame_base = snap.frame_base.zip(cfa)
+                            .and_then(|(base, cfa)| base.offset(cfa, low_pc, &unwind, &bodies));
                         if !snap.name.is_empty() {
                             let name = if signatures {
                                 snap.name.clone()
@@ -1343,13 +1355,13 @@ impl DwarfPass {
                             // subtask 3: named, typed stack LOCALS. Each direct
                             // `DW_TAG_variable`/`DW_TAG_formal_parameter` child with a
                             // single `DW_OP_fbreg` location (a plain stack slot) maps to
-                            // a `LocalFact` at `cfa + fbreg`. Mirrors
+                            // a `LocalFact` at `frame_base + fbreg`. Mirrors
                             // `DWARFFunctionImporter.processSubprogram`'s commit of
                             // `dfunc.localVarErrors`/params via
                             // `DWARFVariable.readLocalVariableStorage` -> stack varnode.
-                            // Only when the arch's CFA constant is known.
-                            if let Some(cfa) = cfa {
-                                collect_fbreg_locals(low_pc, snap, &dies, types, word_size, cfa, &mut out.locals);
+                            // Only when the frame base has a known place.
+                            if let Some(frame_base) = frame_base {
+                                collect_fbreg_locals(low_pc, snap, &dies, types, word_size, frame_base, &mut out.locals);
                             }
                         }
                         // (kuna `cppproto`) The C++ arm: fuse the definition with the
@@ -1377,14 +1389,14 @@ impl DwarfPass {
                             out.cpp_dwarf.prototypes.push((low_pc, pieces));
                         }
                         if res.chased {
-                            if let Some(cfa) = cfa {
+                            if let Some(frame_base) = frame_base {
                                 kuna_cppproto::collect_fbreg_locals(
                                     low_pc,
                                     snap,
                                     &dies,
                                     types,
                                     word_size,
-                                    cfa,
+                                    frame_base,
                                     &mut out.cpp_dwarf.locals,
                                 );
                             }
