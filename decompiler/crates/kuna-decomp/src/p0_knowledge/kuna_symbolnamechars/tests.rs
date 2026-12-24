@@ -176,6 +176,13 @@ fn ident_never_deletes_a_name() {
     assert_eq!(safe(b""), "");
 }
 
+#[test]
+fn ident_never_begins_with_a_digit() {
+    for (raw, ident) in [("??2@YAPAXI@Z", "_2_YAPAXI_Z"), ("2", "_2"), ("_2x", "_2x"), ("a::2b", "a::2b")] {
+        assert_eq!(sanitize_symbol_name(raw, NameChars::Ident), ident);
+    }
+}
+
 /// The hoisted identifier reduction — these are the assertions that lived on
 /// `kuna-analysis`'s `sanitize_class_name` before the hoist, and they are the
 /// regression net for it.
