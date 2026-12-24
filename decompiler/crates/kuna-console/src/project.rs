@@ -168,6 +168,12 @@ impl FuncResult {
     pub fn unstructured_gotos(&self) -> usize {
         self.code.as_deref().map_or(0, kuna_decomp::kuna_langrust::count_unstructured_gotos)
     }
+
+    /// The decompile ran into bytes that do not decode: one of its `warnings`
+    /// has kind `bad-instruction`. The body still counts as decompiled.
+    pub fn hit_bad_instruction(&self) -> bool {
+        self.warnings.iter().any(|warning| warning.kind() == "bad-instruction")
+    }
 }
 
 /// Reconcile calls only after the buffered driver's accepted results are final.

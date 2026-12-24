@@ -2627,6 +2627,12 @@ count; the producer tag of a kuna warning (`calltrampoline`, `overlapbranch`,
 `tailcallframe`, ...); and `other` for the rest. Like `unstructured_gotos`, a
 warning does not change the verdict: `error` stays reserved for a function that
 failed to decompile, and the exit status is the same with or without warnings.
+A document in which some function ran into bytes that do not decode also
+carries a top-level `bad_instruction_functions`: how many records list a
+`bad-instruction` warning. Such a function still counts as decompiled, so a run
+decoded in the wrong mode can report no failure while every body is noise; this
+number is how a caller notices without reading the records. The key is absent
+when the count is 0, so a clean document is unchanged.
 A variable's `kind` is `arg` for a parameter, `stack` for a local with a frame
 offset, and `register` for a local the C declares outside the stack frame (a register,
 a temporary, or a value with no storage of its own). A `register` row carries the
@@ -4998,6 +5004,11 @@ measures it, with the NUL bytes no function lifted left out of the total:
 (fauxware above).
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
+When some function ran into bytes that do not decode, the completion line of any
+export also says how many, counted as `decompile-all --json` counts
+`bad_instruction_functions`: `functions: 6 ok, 0 failed; 6 ran into bad
+instructions; code: ...`. These functions are among the `ok` ones. Without any,
+the line is as above.
 
 `--layout per-function` writes one C file per function instead of `<name>.c`, so a
 consumer of a large export reads one function without slicing a whole-program file
