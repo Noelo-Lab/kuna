@@ -3885,6 +3885,8 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+A constant for a register stays whole where its type is text: the string analysis takes a
+number of a literal pool, `0x0a333d70`, for `"p=3\n"`. `kuna-cli/tests/pool_number_cli.rs` pins it.
 
 `ActionLaneDivide` scans the Varnodes of each laned storage location in
 location order and, as upstream does, starts the scan over after every split.

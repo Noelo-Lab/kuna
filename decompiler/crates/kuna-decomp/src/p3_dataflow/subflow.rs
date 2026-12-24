@@ -5189,6 +5189,15 @@ impl Rule for RuleSplitCopy {
         {
             return 0;
         }
+        // (kuna) A number of a literal pool whose bytes read as text has the type of a string
+        // there. In a register it is a number.
+        let chars = |ty: &Datatype| ty.get_metatype() == type_metatype::TYPE_ARRAY && ty.get_array_base().is_some_and(|base| base.is_char_print());
+        let text = |ty: &Datatype| chars(ty) || ty.get_metatype() == type_metatype::TYPE_PARTIALSTRUCT && ty.get_partial_base().is_some_and(|whole| chars(&whole));
+        let constant = data.vbank().get(in0).is_some_and(|vn| vn.is_constant());
+        let register = data.vbank().get(out).is_some_and(|vn| vn.get_space().get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR && vn.get_space().get_name() == "register");
+        if constant && register && (text(&in_type) || text(&out_type)) {
+            return 0;
+        }
         let mut splitter = SplitDatatype::from_funcdata(data);
         match splitter.split_copy(data, op, &in_type, &out_type) {
             Ok(true) => 1,
