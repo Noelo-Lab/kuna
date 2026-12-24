@@ -443,25 +443,22 @@ fn ensure(ok: bool, message: impl FnOnce() -> String) -> Result<(), String> {
 
 /// What the export of `twotype_global_x86_64` in `dir` must show: `mode`, a
 /// `short` to `quarter` and an `unsigned short` to `scaled` and `set_mode`,
-/// declared once by its two bytes and read by each function through casts to
-/// its own type, with no `-fno-strict-aliasing` asked for; the unit compiles;
-/// and linked with a driver that declares the three functions exactly as the
-/// unit defines them, it computes at `-O0` and `-O2` what the fixture source
-/// computes, written here and not taken from the export.
+/// declared once at the type most use and read by `quarter` through casts; the
+/// unit compiles; and linked with a driver that declares the three functions
+/// exactly as the unit defines them, it computes at `-O0` and `-O2` what the
+/// fixture source computes, written here and not taken from the export.
 fn check_two_type_export(dir: &std::path::Path) -> Result<(), String> {
     let fixture = "twotype_global_x86_64";
     let c = dir.join(format!("{fixture}.c"));
     let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
     let body = std::fs::read_to_string(&c).unwrap();
-    let declaration = "extern undefined2 mode; /* mode is read at two types (short, unsigned short): declared by its 2 \
-                       bytes, each access cast to the type it reads */";
-    ensure(header.lines().any(|line| line == declaration), || format!("{fixture}'s header does not declare mode:\n{header}"))?;
-    ensure(!header.contains("so it is not declared"), || format!("{fixture}'s header:\n{header}"))?;
-    for (name, cast) in [("quarter", "(*(short *)&mode)"), ("scaled", "(*(unsigned short *)&mode)"), ("set_mode", "(*(unsigned short *)&mode)")] {
-        let text = body.split("// Function: ").find(|f| f.starts_with(&format!("{name} @"))).unwrap_or_default();
-        ensure(text.contains(cast), || format!("{name} does not read mode as {cast}:\n{body}"))?;
-        ensure(!text.replace(cast, "").replace(name, "").contains("mode"), || format!("an access in {name} is not cast:\n{body}"))?;
-    }
+    ensure(header.lines().any(|line| line == "extern unsigned short mode;"), || {
+        format!("{fixture}'s header does not declare mode:\n{header}")
+    })?;
+    ensure(!header.contains("read at two types"), || format!("{fixture}'s header:\n{header}"))?;
+    let quarter = body.split("// Function: ").find(|f| f.starts_with("quarter")).unwrap_or_default();
+    ensure(quarter.contains("(*(short *)&mode)"), || format!("quarter does not read mode as a short:\n{body}"))?;
+    ensure(!quarter.replace("(*(short *)&mode)", "").contains("mode"), || format!("a read is not cast:\n{body}"))?;
     let defined = |name: &str| -> Result<String, String> {
         let line = header
             .lines()
@@ -537,11 +534,11 @@ int main(void) {{
     Ok(())
 }
 
-/// A global two functions read at two types is declared once, by its bytes,
-/// and each function reads those bytes at its own type.
-/// `twotype_global_x86_64`'s `mode` is a `short` to `quarter`, which divides
-/// it, and an `unsigned short` to `scaled` and `set_mode`: without this the
-/// header declared no `mode` at all.
+/// A global two functions read at two types is declared once, at the type
+/// most of them use, and a function that used the other one reads the same
+/// bytes at its own type. `twotype_global_x86_64`'s `mode` is a `short` to
+/// `quarter`, which divides it, and an `unsigned short` to `scaled` and
+/// `set_mode`: without this the header declared no `mode` at all.
 #[test]
 fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
