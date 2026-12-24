@@ -5271,7 +5271,8 @@ moves.
   offset. For a frame pointer, every row that uses it must state the same offset.
   A stack pointer that never moves is where it was at entry. One that does has the
   offset it has where the line table says the prologue ends, and it is refused
-  where a frame appears only after that mark (a shrink-wrapped function). A record
+  where a frame appears only after that mark (a shrink-wrapped function) or the
+  line table is damaged. A record
   of more than 16 KiB is not read, and neither is one whose format is unknown.
   Subprograms can share an address and units a line table, so the records and the
   line tables are each read for at most eight times their size in all, and a

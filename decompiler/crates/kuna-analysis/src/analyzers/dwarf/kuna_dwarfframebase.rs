@@ -138,7 +138,8 @@ impl FrameBase {
 }
 
 /// The addresses at which the line table of `unit` says a prologue has ended. None
-/// when `left`, the budget of all line tables, does not allow the read.
+/// when `left`, the budget of all line tables, does not allow the read, and none of a
+/// table that is damaged, since what cannot be read may state another end.
 pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>, left: &Budget) -> Vec<u64> {
     let mut starts = Vec::new();
     let program = unit.line_program.clone();
@@ -146,9 +147,12 @@ pub(super) fn body_starts(unit: &gimli::Unit<Reader<'_>>, left: &Budget) -> Vec<
         return starts;
     };
     let mut rows = program.rows();
-    while let Ok(Some((_, row))) = rows.next_row() {
-        if row.prologue_end() && !row.end_sequence() {
-            starts.push(row.address());
+    loop {
+        match rows.next_row() {
+            Ok(Some((_, row))) if row.prologue_end() && !row.end_sequence() => starts.push(row.address()),
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => return Vec::new(),
         }
     }
     starts.sort_unstable();
@@ -421,22 +425,50 @@ mod tests {
         assert!(places[read..].iter().all(Option::is_none));
     }
 
-    /// Units can share a line table, and each reads it again.
-    #[test]
-    fn a_line_table_is_read_eight_times_at_most() {
+    /// Runs `check` on the unit of a clang image whose line table is `cut` bytes short.
+    fn with_unit(cut: u32, check: impl FnOnce(&gimli::Unit<Reader<'_>>)) {
         let image = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dwarfframebase_clang_O2_x86_64.so");
         let image = std::fs::read(image).unwrap();
         let file = object::File::parse(&*image).unwrap();
-        let load = |id| Ok::<_, gimli::Error>(dwarf_section_data(&file, id).unwrap_or_default());
+        let load = |id| {
+            let mut data = dwarf_section_data(&file, id).unwrap_or_default();
+            if id == gimli::SectionId::DebugLine {
+                let length = u32::from_le_bytes(data[..4].try_into().unwrap()) - cut;
+                data[..4].copy_from_slice(&length.to_le_bytes());
+            }
+            Ok::<_, gimli::Error>(data)
+        };
         let sections = gimli::DwarfSections::load(load).unwrap();
         let dwarf = sections.borrow(|bytes| Reader::new(bytes, gimli::RunTimeEndian::Little));
-        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
-        let program = unit.line_program.as_ref().unwrap().header().raw_program_buf().len();
-        let left = Budget::new(program + 1);
-        for _ in 0..MAX_READS {
-            assert!(!body_starts(&unit, &left).is_empty());
-        }
-        assert!(body_starts(&unit, &left).is_empty());
+        check(&dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
+    }
+
+    /// Units can share a line table, and each reads it again.
+    #[test]
+    fn a_line_table_is_read_eight_times_at_most() {
+        with_unit(0, |unit| {
+            let program = unit.line_program.as_ref().unwrap().header().raw_program_buf().len();
+            let left = Budget::new(program + 1);
+            for _ in 0..8 {
+                assert!(!body_starts(unit, &left).is_empty());
+            }
+            assert!(body_starts(unit, &left).is_empty());
+        });
+    }
+
+    /// Only the last instruction is cut, so every mark is read before the error.
+    #[test]
+    fn a_line_table_read_in_part_places_no_stack_pointer() {
+        let marks = |cut| {
+            let mut marks = Vec::new();
+            with_unit(cut, |unit| marks = body_starts(unit, &Budget::new(1 << 20)));
+            marks
+        };
+        let mark = marks(0)[0];
+        let row = |start, k| Row { start, end: start + 16, cfa: Some((SP, k)) };
+        let body = [row(mark - 16, 8), row(mark, 32)];
+        assert_eq!(stack_pointer_distance(&body, SP, &marks(0)), Some(32));
+        assert_eq!(stack_pointer_distance(&body, SP, &marks(1)), None);
     }
 
     #[test]
