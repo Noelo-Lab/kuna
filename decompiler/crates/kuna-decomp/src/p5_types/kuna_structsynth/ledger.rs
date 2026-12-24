@@ -132,7 +132,20 @@
 //! reach, so `fa` keeps the superseded one. In the reverse order `fa` mints its
 //! own shape. Either way the record has two names, and which one `fa` gets
 //! depends on the order.
+//!
+//! # Hidden structures
+//!
+//! A host that decides functions one after another, each as the only function
+//! decompiled since the load, cannot let one function's structures answer for
+//! the next: the next would be typed by evidence its own body does not hold,
+//! and its answer would depend on what was decided before it. [`hide_minted`]
+//! hides every structure minted so far, but those the caller names, until the
+//! guard it returns drops. A hidden structure keeps its name, so a mint takes
+//! the next free slot and no name is defined twice, and it answers no lookup,
+//! merges with nothing, and supersedes nothing.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use kuna_base::types::int4;
@@ -514,30 +527,110 @@ pub(crate) fn keeps_unclaimed(held: &[Member], own: &[Member], unclaimed: &[(int
 }
 
 /// A factory's index of its synthesized structures, and the
-/// [`TypeFactory::kuna_struct_generation`] it was read at.
+/// [`TypeFactory::kuna_struct_generation`] and [`hiding_epoch`] it was read at.
 struct Held {
     generation: Option<u64>,
+    hiding: u64,
     index: Index<Rc<Datatype>>,
 }
 
 /// Run `f` over the index of `types`' synthesized structures, read afresh when
-/// the factory has bound, released or completed a `struct_` name since. A
-/// factory with nowhere to keep it is read afresh every time.
+/// the factory has bound, released or completed a `struct_` name since, or a
+/// [`hide_minted`] began or ended. A factory with nowhere to keep it is read
+/// afresh every time.
 fn with_index<R>(types: &dyn TypeFactory, f: impl FnOnce(&mut Held) -> R) -> R {
     let generation = types.kuna_struct_generation();
+    let hiding = hiding_epoch();
     let Some(cell) = types.kuna_ledger_index() else {
-        return f(&mut Held { generation, index: read_index(types) });
+        return f(&mut Held { generation, hiding, index: read_index(types) });
     };
     let mut slot = cell.borrow_mut();
     let fresh = generation.is_some()
-        && slot.as_ref().and_then(|b| b.downcast_ref::<Held>()).is_some_and(|h| h.generation == generation);
+        && slot
+            .as_ref()
+            .and_then(|b| b.downcast_ref::<Held>())
+            .is_some_and(|h| h.generation == generation && h.hiding == hiding);
     if !fresh {
-        *slot = Some(Box::new(Held { generation, index: read_index(types) }));
+        *slot = Some(Box::new(Held { generation, hiding, index: read_index(types) }));
     }
     match slot.as_mut().and_then(|b| b.downcast_mut::<Held>()) {
         Some(held) => f(held),
-        None => f(&mut Held { generation, index: read_index(types) }),
+        None => f(&mut Held { generation, hiding, index: read_index(types) }),
     }
+}
+
+thread_local! {
+    /// The structures [`hide_minted`] keeps out of the ledger's sight, by
+    /// factory and slot, and how many times a hiding began or ended on this
+    /// thread, which every cached index was read at.
+    static HIDING: RefCell<Hiding> = RefCell::new(Hiding::default());
+}
+
+/// [`HIDING`]'s state.
+#[derive(Default)]
+struct Hiding {
+    epoch: u64,
+    hidden: Option<(usize, HashSet<u64>)>,
+}
+
+/// The hiding [`hide_minted`] began; dropping it shows the structures again,
+/// and puts back any hiding it replaced.
+#[must_use = "the structures stay hidden only while the guard lives"]
+pub struct HiddenMinted {
+    replaced: Option<(usize, HashSet<u64>)>,
+}
+
+impl Drop for HiddenMinted {
+    fn drop(&mut self) {
+        let replaced = self.replaced.take();
+        HIDING.with(|hiding| {
+            let mut hiding = hiding.borrow_mut();
+            hiding.epoch += 1;
+            hiding.hidden = replaced;
+        });
+    }
+}
+
+/// Hide every structure `types` holds now, but those named in `keep`, from the
+/// lookups, merges and supersessions that follow, until the returned guard
+/// drops ([`Hidden structures`](self#hidden-structures)). They stay defined
+/// under their names.
+pub fn hide_minted(types: &dyn TypeFactory, keep: &[String]) -> HiddenMinted {
+    let mut slots = HashSet::new();
+    let mut n = 0;
+    while let Ok(Some(t)) = types.find_by_name(&slot_name(n)) {
+        if !keep.iter().any(|name| name == t.get_name()) {
+            slots.insert(n);
+        }
+        n += 1;
+    }
+    let replaced = HIDING.with(|hiding| {
+        let mut hiding = hiding.borrow_mut();
+        hiding.epoch += 1;
+        hiding.hidden.replace((factory_key(types), slots))
+    });
+    HiddenMinted { replaced }
+}
+
+/// What a hiding is kept under: the factory's address.
+fn factory_key(types: &dyn TypeFactory) -> usize {
+    (types as *const dyn TypeFactory).cast::<()>() as usize
+}
+
+/// How many times a hiding began or ended on this thread.
+fn hiding_epoch() -> u64 {
+    HIDING.with(|hiding| hiding.borrow().epoch)
+}
+
+/// Is slot `n` of `types` hidden?
+fn is_hidden(types: &dyn TypeFactory, n: u64) -> bool {
+    HIDING.with(|hiding| {
+        hiding
+            .borrow()
+            .hidden
+            .as_ref()
+            .is_some_and(|(factory, slots)| *factory == factory_key(types) && slots.contains(&n))
+    })
 }
 
 /// The index as the factory holds it now.
@@ -547,10 +640,10 @@ fn read_index(types: &dyn TypeFactory) -> Index<Rc<Datatype>> {
     index
 }
 
-/// Probe the slots from `n` up, filing every synthesized structure, until the
-/// first free one, which is where a mint lands. A probe the factory cannot
-/// answer ends the scan with no free slot: it is not evidence that a name is
-/// free.
+/// Probe the slots from `n` up, filing every synthesized structure that is not
+/// hidden, until the first free one, which is where a mint lands. A probe the
+/// factory cannot answer ends the scan with no free slot: it is not evidence
+/// that a name is free.
 fn advance(types: &dyn TypeFactory, index: &mut Index<Rc<Datatype>>, mut n: u64) {
     loop {
         match types.find_by_name(&slot_name(n)) {
@@ -559,7 +652,7 @@ fn advance(types: &dyn TypeFactory, index: &mut Index<Rc<Datatype>>, mut n: u64)
                 return;
             }
             Ok(Some(t)) => {
-                if let Some(layout) = layout_of(&t) {
+                if let Some(layout) = layout_of(&t).filter(|_| !is_hidden(types, n)) {
                     index.push(n, layout, t);
                 }
             }
@@ -581,6 +674,9 @@ pub(crate) fn slot_name(n: u64) -> String {
 fn record(types: &dyn TypeFactory, held: &mut Held, n: u64, ct: Rc<Datatype>) -> Rc<Datatype> {
     advance(types, &mut held.index, n);
     held.generation = types.kuna_struct_generation();
+    if let Some(log) = types.kuna_mint_log() {
+        log.borrow_mut().push(slot_name(n));
+    }
     ct
 }
 
@@ -766,7 +862,8 @@ pub fn in_name_order(order: Vec<Rc<Datatype>>) -> Vec<Rc<Datatype>> {
     rest
 }
 
-/// The synthesized structures a later, larger layout has taken over.
+/// The synthesized structures a later, larger layout has taken over. A hidden
+/// structure ([`hide_minted`]) is neither taken over nor takes one over.
 ///
 /// A whole-program driver reads this after its batch: a function that named one
 /// of these was decided before the structure that contains it existed, and

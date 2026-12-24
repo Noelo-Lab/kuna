@@ -1,0 +1,119 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A zeroed int array next to a kept stack canary was cut to four elements.
+
+    Stage: P6 stack-frame-layout (store reach).  P0 assertion: none, a
+    correctness fix; option stackguard off keeps the canary check.
+
+    gcc 11 -O0 -fstack-protector-all zeroes int seen[10] with five qword
+    stores and indexes it with a digit.  With the canary check kept, a guard
+    INDIRECT of the indexed store keeps the canary slot past the array, and
+    kuna_storereach.rs (widen_open_hints) dropped the two qword constants
+    inside the first four elements.  Upstream's restructure absorbs those
+    constants into the open hint, which lets it reach the constant slots after
+    them, so the array printed as int v3 [4] plus three unsigned long scalars.
+
+    Source (gcc -O0 -fstack-protector-all -fno-pie -no-pie -nostdlib -static):
+      void __stack_chk_fail(void) { for (;;) ; }
+      int has_dup(const char *s, unsigned short n)
+      {
+          int seen[10] = {0};
+          for (unsigned short i = 0; i < n; i++) {
+              if (seen[s[i] - '0'])
+                  return 1;
+              seen[s[i] - '0'] = 1;
+          }
+          return 0;
+      }
+      void _start(void) { has_dup("12", 2); for (;;) ; }
+
+    The array now runs on over the zero stores after the dropped ones, only with
+    stackguard off, and only over all the constant stores that touch it.  The
+    other functions keep the default layout with either setting, because a
+    second object owns some of those stores: the loop counter (hist), base
+    (apart), and b, of which the code names only b[6] (tally).  In count the
+    slot of on, past the array, takes the zeros below it as the array's end.
+    hist, count and apart are gcc -O0 -fno-stack-protector, tally is gcc -O0
+    -fstack-protector-strong.
+      int hist(const char *s, int n)
+      {
+          int a[7] = {0};
+          for (int i = 0; i < n; i++)
+              a[s[i] - '0'] += n;
+          use(a);
+          return n;
+      }
+      int count(const int *p, int n)
+      {
+          int a[8] = {0};
+          int on = get();
+          for (int i = 0; i < n; i++)
+              if (on)
+                  a[n - i] += p[i];
+          return on;
+      }
+      int apart(const char *s, int n)
+      {
+          short a[4] = {0};
+          long base = 0;
+          for (int i = 0; i < n; i++) {
+              if (a[s[i] - '0'])
+                  return i;
+              a[s[i] - '0'] = n;
+          }
+          return base + a[0];
+      }
+      long tally(const unsigned char *p, int n)
+      {
+          int a[4] = {0};
+          int b[8] = {0};
+          for (int i = 0; i < n; i++) {
+              a[p[i] - '0'] += 1;
+              b[6] += i;
+          }
+          return a[1] + b[6];
+      }
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">f30f1efa554889e564488b042528000000488945f831c0ebfef30f1efa554889e54883ec5048897db889f0668945b464488b042528000000488945f831c048c745d00000000048c745d80000000048c745e00000000048c745e80000000048c745f00000000066c745ce0000eb4e0fb755ce488b45b84801d00fb6000fbec083e83048988b4485d085c07407b801000000eb380fb755ce488b45b84801d00fb6000fbec083e8304898c74485d0010000000fb745ce83c001668945ce0fb745ce663b45b472a8b800000000488b55f864482b1425280000007405e821ffffffc9c3f30f1efa554889e54883ec1064488b042528000000488945f831c0be02000000bf00204000e80effffffebfe</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">313200</bytechunk>
+<bytechunk space="ram" offset="0x403000" readonly="true">f30f1efa554889e54883ec3048897dd88975d448c745e00000000048c745e80000000048c745f000000000c745f800000000c745fc00000000eb418b45fc4863d0488b45d84801d00fb6000fbec083e83048988b4c85e08b45fc4863d0488b45d84801d00fb6000fbec083e8308b55d401ca4898895485e08345fc018b45fc3b45d47cb7488d45e04889c7b800000000e8220100008b45d4c9c3f30f1efa554889e54883ec4048897dc88975c448c745d00000000048c745d80000000048c745e00000000048c745e800000000b800000000e8f90000008945f8c745fc00000000eb3a837df80074308b45c42b45fc48988b4c85d08b45fc4898488d148500000000488b45c84801d08b108b45c42b45fc01ca4898895485d08345fc018b45fc3b45c47cbe8b45f8c9c3f30f1efa554889e548897dd88975d448c745e80000000048c745f000000000c745fc00000000eb4e8b45fc4863d0488b45d84801d00fb6000fbec083e83048980fb74445e86685c074058b45fceb3c8b45fc4863d0488b45d84801d00fb6000fbec08d50d08b45d489c14863c266894c45e88345fc018b45fc3b45d47caa0fb745e80fbfd0488b45f001d05dc3f30f1efa554889e548897df8488b45f8c70001000000905dc3f30f1efa554889e5b8030000005dc3</bytechunk>
+<bytechunk space="ram" offset="0x404000" readonly="true">f30f1efa554889e54883ec6048897da88975a464488b042528000000488945f831c048c745c00000000048c745c80000000048c745d00000000048c745d80000000048c745e00000000048c745e800000000c745bc00000000eb4b8b45bc4863d0488b45a84801d00fb6000fb6c083e83048988b4485c08b55bc4863ca488b55a84801ca0fb6120fb6d28d4ad08d50014863c1895485c08b55e88b45bc01d08945e88345bc018b45bc3b45a47cad8b55c48b45e801d04898488b55f864482b1425280000007405e834cfffffc9c3</bytechunk>
+<symbol space="ram" offset="0x404000" name="tally"/>
+<symbol space="ram" offset="0x403000" name="hist"/>
+<symbol space="ram" offset="0x40309a" name="count"/>
+<symbol space="ram" offset="0x40312a" name="apart"/>
+<symbol space="ram" offset="0x4031b7" name="use"/>
+<symbol space="ram" offset="0x4031d0" name="get"/>
+<symbol space="ram" offset="0x401000" name="__stack_chk_fail"/>
+<symbol space="ram" offset="0x401019" name="has_dup"/>
+</binaryimage>
+<script>
+<com>parse line extern int has_dup(char *s,unsigned short n);</com>
+<com>parse line extern void __stack_chk_fail(void);</com>
+<com>parse line extern int hist(char *s,int n);</com>
+<com>parse line extern int count(int *p,int n);</com>
+<com>parse line extern int apart(char *s,int n);</com>
+<com>parse line extern void use(int *p);</com>
+<com>parse line extern int get(void);</com>
+<com>parse line extern long tally(unsigned char *p,int n);</com>
+<com>load function has_dup</com><com>decompile</com><com>print C</com>
+<com>load function hist</com><com>decompile</com><com>print C</com>
+<com>load function count</com><com>decompile</com><com>print C</com>
+<com>load function apart</com><com>decompile</com><com>print C</com>
+<com>load function tally</com><com>decompile</com><com>print C</com>
+<com>option stackguard off</com>
+<com>load function has_dup</com><com>decompile</com><com>print C</com>
+<com>load function hist</com><com>decompile</com><com>print C</com>
+<com>load function count</com><com>decompile</com><com>print C</com>
+<com>load function apart</com><com>decompile</com><com>print C</com>
+<com>load function tally</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="STORE REACH CONSTANTS #1: has_dup's array is one int [10] with either setting, and so is count's" min="4" max="4">int4 v[0-9]+ \[10\]; // stack - 0x38</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #2: the kept canary check calls __stack_chk_fail in has_dup and tally" min="2" max="2">__stack_chk_fail\(\);</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #3: hist, whose counter touches the zeroed array, keeps the default layout" min="2" max="2">int4 v[0-9]+ \[4\]; // stack - 0x28</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #4: hist, count and apart each keep the loop counter a variable" min="6" max="6">int4 v[0-9]+; // stack - 0xc</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #5: a scalar past the zeroed array takes the call's result" min="2" max="2">^  v[0-9]+ = get\(\);</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #6: a scalar zeroed beside the array does not join it" min="2" max="2">int2 v[0-9]+ \[4\]; // stack - 0x20</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #7: tally's array does not run on into the array zeroed after it" min="2" max="2">int4 v[0-9]+ \[4\]; // stack - 0x48</stringmatch>
+</decompilertest>

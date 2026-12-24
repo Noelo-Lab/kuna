@@ -1,0 +1,119 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!--
+    kuna testcase: a read that depends on a byte's sign prints as a read of
+    `signed char` where the target's plain `char` is unsigned (option
+    signedchar, default on).
+
+    Stage:      P9 cast-policy
+                (`kuna-decomp/src/p9_emit/kuna_signedchar.rs`).
+
+    signedchar_aarch64.so and signedchar_macho_arm64.dylib (source and recipes
+    in signedchar.c beside them) are the same functions built for AArch64
+    Android, whose plain `char` is unsigned, and for Apple arm64, whose plain
+    `char` is signed. hash_bytes xors a byte loaded with ldrsb into its hash,
+    byte_at returns one, high_clear tests the sign of a byte with sxtb, less
+    compares two, quarter shifts one arithmetically, below compares one with
+    -100, and count_a compares text bytes for equality.
+
+    Off, the Android build prints each signed byte as plain `char`, which reads
+    the wrong value under its own ABI (#1, #8). By default each of those reads
+    is a read of `int1`, kuna's signed byte (#2, #4-#7, #10), `signed char`
+    under ctypes (#3), and the constant below compares with prints as its
+    negative value (#7). The text in count_a keeps plain `char` (#9). The Apple
+    build prints exactly as with the option off (#1, #8, #9, #10).
+
+    The image below is Hexagon, whose compiler spec declares
+    `<char_type signed="false"/>`: load_byte is `r0 = memb(r0+#0)` (a
+    sign-extending byte load) and `jumpr r31`. Off it returns plain `char`,
+    by default the signed byte (#10, #11).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+00c00091 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="load_byte"/>
+</binaryimage>
+<script>
+  <com>option signedchar off</com>
+  <com>load function load_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option signedchar on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/signedchar_aarch64.so</com>
+  <com>option signedchar off</com>
+  <com>read symbols</com>
+  <com>load function hash_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function byte_at</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/signedchar_aarch64.so</com>
+  <com>read symbols</com>
+  <com>load function hash_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function byte_at</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_clear</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function quarter</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option ctypes on</com>
+  <com>load function hash_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option ctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/signedchar_macho_arm64.dylib</com>
+  <com>read symbols</com>
+  <com>load function _hash_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _count_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SIGNEDCHAR #1: off and on Apple: the hash xors in a plain char" min="2" max="2">    v1 = \(v1 \^ \*a0\) \* 0x100000001b3;</stringmatch>
+<stringmatch name="SIGNEDCHAR #2: the hash xors in a signed byte" min="1" max="1">    v1 = \(v1 \^ \(int1\)\*a0\) \* 0x100000001b3;</stringmatch>
+<stringmatch name="SIGNEDCHAR #3: under ctypes the signed byte is signed char" min="1" max="1">    v1 = \(v1 \^ \(signed char\)\*a0\) \* 0x100000001b3;</stringmatch>
+<stringmatch name="SIGNEDCHAR #4: a sign-extended byte returned as an int" min="1" max="1">  return \(int1\)\*\(char \*\)\(a0 \+ a1\);</stringmatch>
+<stringmatch name="SIGNEDCHAR #5: a cast to char tested for its sign casts to the signed byte" min="1" max="1">  if \('\\0' &lt;= \(int1\)\*a0\)</stringmatch>
+<stringmatch name="SIGNEDCHAR #6: two signed bytes compared as signed bytes" min="1" max="1">  if \(\(int1\)\*a0 &lt; \(int1\)\*a1\)</stringmatch>
+<stringmatch name="SIGNEDCHAR #7: an arithmetic shift and a negative constant" min="2" max="2">  (return \(int4\)\(int1\)\*a0 &gt;&gt; 2;|if \(\(int1\)\*a0 &lt;= -0x65\))</stringmatch>
+<stringmatch name="SIGNEDCHAR #8: off and on Apple both compares read plain char" min="4" max="4">  (if \(\*a0 &lt; \*a1\)|if \(\*a0 &lt;= '\\x9b'\))</stringmatch>
+<stringmatch name="SIGNEDCHAR #9: text keeps plain char" min="3" max="3">    if \(\*a0 != 'a'\) \{</stringmatch>
+<stringmatch name="SIGNEDCHAR #10: seven lines read a signed byte, none of them on Apple" min="7" max="7">\(int1\)</stringmatch>
+<stringmatch name="SIGNEDCHAR #11: Hexagon's compiler spec marks its plain char unsigned" min="2" max="2">^  return (\*a0|\(int1\)\*a0);$</stringmatch>
+</decompilertest>

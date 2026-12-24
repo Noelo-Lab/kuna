@@ -1206,3 +1206,28 @@ fn selectcse_declines_at_csehash_stub() {
     let mut r = RuleSelectCse::new("analysis");
     assert_eq!(r.apply_op(op, &mut fd), 0);
 }
+
+#[test]
+fn selectcse_memo_does_not_outlive_a_long_pool_run() {
+    let mut fd = build_fd();
+    let v = make_reg(&mut fd, 0x40, 4);
+    let op = make_op(&mut fd, 0x1000, OpCode::CPUI_SUBPIECE);
+    let z = make_const(&mut fd, 0, 4);
+    wire_input(&mut fd, op, v, 0);
+    wire_input(&mut fd, op, z, 1);
+    let mut r = RuleSelectCse::new("analysis");
+    fd.start_rule_pass(1);
+    assert_eq!(r.apply_op(op, &mut fd), 0);
+    assert!(r.cse_done.is_empty(), "a short run remembers nothing");
+    fd.start_rule_pass(8);
+    assert_eq!(r.apply_op(op, &mut fd), 0);
+    assert_eq!(r.cse_done.len(), 1);
+    let first = r.epoch;
+    // No offer reaches the rule before the next run is long.
+    fd.start_rule_pass(1);
+    fd.start_rule_pass(8);
+    r.cse_done.insert((z, OpCode::CPUI_SUBPIECE), 0);
+    assert_eq!(r.apply_op(op, &mut fd), 0);
+    assert_ne!(r.epoch, first);
+    assert_eq!(r.cse_done.len(), 1, "what the last run remembered is gone");
+}

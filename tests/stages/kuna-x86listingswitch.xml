@@ -7,6 +7,10 @@
      here to isolate AIF from its separate pointer-table entry inference.
      The four return-terminated cases surround independent code and a gap.
      A callback word after the four-entry table must not become a fifth case.
+     The case-only helper (0x100510) is listed in both arms: with the option
+     on the walk reaches it from case_two, with it off the gap walk accepts
+     case_two (0x1004b0) and the walk resumes from that entry. AIF cannot be
+     pinned off here, because the off arm checks the cases it accepts.
 -->
 </binaryimage>
 <script>
@@ -40,7 +44,7 @@
 <stringmatch name="KUNA-X86LISTINGSWITCH #4: case after independent code is an AIF entry only with the option off" min="1" max="1">0x1004b0 sub_1004b0</stringmatch>
 <stringmatch name="KUNA-X86LISTINGSWITCH #5: last case is an AIF entry only with the option off" min="1" max="1">0x1004d0 sub_1004d0</stringmatch>
 <stringmatch name="KUNA-X86LISTINGSWITCH #6: independent code between cases stays discoverable" min="2" max="2">0x100480 sub_100480</stringmatch>
-<stringmatch name="KUNA-X86LISTINGSWITCH #7: direct case-only callee is discovered with the option on" min="1" max="1">0x100510 sub_100510</stringmatch>
+<stringmatch name="KUNA-X86LISTINGSWITCH #7: direct case-only callee is discovered in both arms, with the option off through the gap walk's case entry" min="2" max="2">0x100510 sub_100510</stringmatch>
 <stringmatch name="KUNA-X86LISTINGSWITCH #8: case-only helper call survives both decompilations" min="2" max="2">sub_100510\(\);</stringmatch>
 <stringmatch name="KUNA-X86LISTINGSWITCH #9: case result after the helper is explicit in both arms" min="2" max="2">return 0x21;</stringmatch>
 <stringmatch name="KUNA-X86LISTINGSWITCH #10: catalog reports the default-off P1 option and enabled current value" min="1" max="1">"option": "x86listingswitch", "values": \["on", "off"\], "default": "off", "current": "on", "destructive_as_default": false, "phase": "P1"</stringmatch>

@@ -79,8 +79,10 @@ pub mod kuna_armshiftguard; // (kuna) when a register-controlled ARM LSL prints 
 pub mod kuna_armshiftwide; // (kuna) the register shift counts of a lowered double-word shift
 pub mod kuna_armconstantshift;
 pub(crate) mod kuna_acleintrinsics; // (kuna) AArch64 barrier, hint and memory-tagging user ops as ACLE intrinsics
+pub(crate) mod kuna_tlsfold; // (kuna) `stackguard fold`: inline the TLS base register into its slot accesses
 pub mod kuna_emptystrconst;
 pub mod kuna_cstringconst;
+pub mod kuna_kernlog;
 pub mod kuna_cfstr; // (kuna) CFSTR("...") for a Mach-O __cfstring entry
 pub mod kuna_swiftstrobj; // (kuna) a Swift string object is not a pointer to the bytes it lands on
 pub mod kuna_renderfault; // (kuna) test-only: panic one function's render partway through
@@ -88,6 +90,7 @@ pub mod kuna_truncarg;
 pub mod kuna_pointerargs; // (kuna) a scalar's address passed to a character-pointer parameter
 pub mod kuna_functionwarnings; // (kuna) the analysis warnings a render wrote, where the engine recorded them
 pub mod kuna_castimplied; // (kuna) casts C's own conversions already perform
+pub mod kuna_signedchar; // (kuna) a signed byte read through plain `char` where plain `char` is unsigned
 pub mod kuna_castnarrow; // (kuna) a narrowing C's own assignment, argument or return conversion performs keeps no cast
 pub mod kuna_declorder; // (kuna) the order local declarations print in
 pub mod kuna_castternary; // (kuna) a conditional arm keeps no cast the conditional performs
