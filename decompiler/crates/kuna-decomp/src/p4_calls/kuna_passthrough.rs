@@ -3357,9 +3357,11 @@ fn fixed_plan(
         let (at, size) = &current[h];
         filler(h)
             || callee_never_reads(data, fc, at, *size)
-            // `x8` holds no argument, and the finished callee writes no result through it.
+            // `x8` holds no argument, and the finished callee writes no result
+            // through it, nor leaves it for a callee of its own that does.
             || (hidden_return_slot(fc, at, *size)
-                && types.and_then(|t| t.live.as_ref()).is_some_and(|l| !crate::kuna_entryreads::overlaps(l, at, *size)))
+                && types.and_then(|t| t.live.as_ref()).is_some_and(|l| !crate::kuna_entryreads::overlaps(l, at, *size))
+                && !data.kuna_callee_forward(fc.get_entry_address()).is_some_and(|f| f.reaches_read(at, *size)))
     };
     // A call that sets no argument itself loses none by ending at a register the
     // body shows it uses, if only to store it.

@@ -3601,6 +3601,20 @@ x86-64 `crc32l`), as libtiff `TIFFCIELab16ToXYZ` does; `fenced` (AArch64 `dmb is
 `tests/cli/passthrough-reads-a-callee-past-a-user-op-that-computes-a-value.json` and its
 `-aarch64` twin.
 
+### `callargs_hiddenret_aarch64.so` — forwards to a callee that returns a struct through `x8`
+
+`callargs_hiddenret_aarch64.c`, 5152 bytes, SHA-256
+`683e9a53151ee5c0f29969109fe4c8bb8376db841366aaaf8d84031b7d41fa0c`:
+the recipe is its first comment. `fwd` leaves the `x8` its caller set to `mk`, whose recovered list starts with it. Used by
+`tests/cli/passthrough-keeps-arguments-behind-an-untouched-x8-aarch64.json`.
+
+### `callargs_badtail_armhf.so` — a body cut at a bad instruction
+
+`callargs_badtail_armhf.s`, 4632 bytes, SHA-256
+`e29beaf59dedf19ea452675f889ef7486e719064c5bb21d7ea268fbd4925a6c3`:
+the recipe is its first comment. `pack` copies `r0` only for its last call, past the bytes where its decompile stops. Used by
+`tests/cli/passthrough-keeps-an-argument-a-body-cut-short-does-not-use-arm.json`.
+
 ### `callargs_xr_aarch64.so` — the indirect result register `x8`
 
 `callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256

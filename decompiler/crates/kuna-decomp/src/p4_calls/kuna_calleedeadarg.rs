@@ -1092,6 +1092,14 @@ impl ForwardTransfer {
         }
         self.cut_meet.as_ref().is_none_or(|c| (off..end).all(|b| c.contains(&(idx, b))))
     }
+
+    /// Does a value the caller left in `[addr, addr+size)` reach a read of it in
+    /// some body of the closure?
+    pub fn reaches_read(&self, addr: &Address, size: int4) -> bool {
+        let same = addr.get_space().is_some_and(|sp| self.reg_idx >= 0 && sp.get_index() == self.reg_idx);
+        let off = addr.get_offset();
+        same && (off..off.saturating_add(size.max(0) as u64)).any(|b| self.forbidden.contains(&(self.reg_idx, b)))
+    }
 }
 
 /// How many callee bodies one resolution walks before giving up.

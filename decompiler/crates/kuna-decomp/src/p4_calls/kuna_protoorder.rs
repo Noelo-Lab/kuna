@@ -1980,7 +1980,7 @@ pub fn park_recovered(
         };
         // A body with bad instructions was read wrong or in part: what it does
         // not use proves nothing, and its list is no arity claim.
-        let sound = !data.has_bad_data();
+        let sound = !crate::kuna_entryreads::cut_short(data);
         let live = (arch.pass_through && sound).then(|| crate::kuna_entryreads::live_inputs(data));
         let used = if arch.pass_through { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
         let arity_sound = arch.pass_through

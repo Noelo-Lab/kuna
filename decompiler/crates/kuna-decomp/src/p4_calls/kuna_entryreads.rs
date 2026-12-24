@@ -193,7 +193,7 @@ fn in_own_frame(data: &Funcdata, addr: VarnodeId, sp: Option<VarnodeId>) -> bool
         let Some(o) = data.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else {
             return false;
         };
-        let constant = |k: int4| o.get_in(k).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant());
+        let constant = |k: int4| o.get_in(k).is_some_and(|c| moved_constant(data, c));
         cur = match o.code() {
             OpCode::CPUI_COPY => match o.get_in(0) {
                 Some(v) => v,
@@ -213,6 +213,22 @@ fn in_own_frame(data: &Funcdata, addr: VarnodeId, sp: Option<VarnodeId>) -> bool
             },
             _ => return false,
         };
+    }
+    false
+}
+
+/// Is `vn` a constant, moved through registers or not (`mov r12,#0x1000; sub
+/// r12,sp,r12; str r0,[r12,#0xfd8]`, gcc's Thumb stack probe)?
+fn moved_constant(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut cur = vn;
+    for _ in 0..8 {
+        let Some(v) = data.vbank().get(cur) else { return false };
+        if v.is_constant() {
+            return true;
+        }
+        let copy = v.get_def().and_then(|d| data.obank().get(d)).filter(|o| o.code() == OpCode::CPUI_COPY);
+        let Some(from) = copy.and_then(|o| o.get_in(0)) else { return false };
+        cur = from;
     }
     false
 }
@@ -400,6 +416,13 @@ pub fn used_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
         .collect()
 }
 
+/// Did flow stop in the body of `data` at bytes that are no instruction (the
+/// wrong instruction set, data) or at the instruction limit?
+pub fn cut_short(data: &Funcdata) -> bool {
+    let bad = crate::op::pcodeop_flags::badinstruction;
+    data.obank().iter_code(OpCode::CPUI_RETURN).filter_map(|op| data.obank().get(op)).any(|o| o.get_halt_type() & bad != 0)
+}
+
 /// The incoming registers some op of the finished function `data` still uses.
 pub fn live_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
     data.vbank()
@@ -448,9 +471,12 @@ pub fn body_uses(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -
 }
 
 /// [`body_reads`], or does the callee hand the register on to a callee of its
-/// own that takes it?
+/// own that takes it? A variadic callee takes the parameters it names.
 pub fn callee_takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4, strict: bool) -> bool {
-    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
+    let Some(stated) = data.kuna_protoorder_types(entry) else {
+        return data.kuna_protoorder_variadic(entry).is_some_and(|named| named.params.iter().any(|(a, _, _)| a == addr))
+            && body_reads(data, entry, addr, size, strict);
+    };
     body_reads(data, entry, addr, size, strict) || overlaps(&stated.passes, addr, size)
 }
 

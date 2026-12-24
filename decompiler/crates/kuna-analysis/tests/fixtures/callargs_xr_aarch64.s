@@ -7,8 +7,7 @@
 //
 // big_make's PLT stub hands its x8 on untouched, but a function's own
 // prototype has no hidden-return parameter the stub could take it as, so its
-// tail call refuses the x0 behind it, with a warning: the gap an x8 the call
-// cannot carry leaves.
+// tail call shows none. x8 is no argument register, so the x0 behind it stays.
 	.text
 	.globl	big_make
 	.type	big_make,%function

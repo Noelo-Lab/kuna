@@ -3138,7 +3138,9 @@ classified:
   the pointer its caller had left in `x0` (fixture
   `callargs_replacedreg_aarch64`). A walk that runs out of budget reading
   through a `CALLOTHER` that computes a value is made again ending there
-  (`probe_walk`), since box2d's `b2UpdateBodyMassData` is complete only so.
+  (`probe_walk`), since box2d's `b2UpdateBodyMassData` is complete only so. One
+  that meets an undecodable instruction is made again without the flag values,
+  whose answer stands where that walk meets none.
   AArch64's `csel` branches inside itself, and was scored against the set it was entered
   with all along. With `armfloatargs` on, the paths that
   skip a conditional return are also walked, separately, for that option's leaf
@@ -7756,12 +7758,17 @@ even where the surviving one was in reach, which an address-order run would
 have replaced. `lock` runs no sweep: a prototype it parked is declared, and a
 second decompile would read that function's own first answer back.
 
-Before it decompiles anything again, the sweep forgets every stated type list
-that names a superseded structure, at any pointer depth
+Before it decompiles anything again, the sweep takes every type that names a
+superseded structure, at any pointer depth, out of the stated lists
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_protoorder.rs
-(forget_statements_naming)`). A redone callee states again before its redone
-callers read it, so a callee planned first loses nothing, and a statement that is
-still stale when a redo reaches the call is not read at all. Under `types` a
+(forget_statements_naming)`). The parameter keeps its storage and size, and has
+no type until the callee states again: which registers the callee takes was read
+off its body, not off the structure. mujs's `jsV_tointeger(J, v)` is redone
+before `jsV_tonumber`, which it calls in one cycle, and lost both arguments of
+that call where the sweep forgot the whole list. A redone callee states again
+before its redone callers read it, so a callee planned first loses nothing, and
+a type that is still stale when a redo reaches the call is not read at all.
+Under `types` a
 function's callees are planned before it (a call the graph misses is the
 exception), so on the corpus measured this changes nothing there. Under `cycles`
 it is what keeps a redo from reading a stale answer made after its own first
@@ -9074,6 +9081,14 @@ it moved every integer a parameter on. `forward(k, 2.5, 7)`,
 whose `double` the callee only hands on, prints `forward(k,7,2.5)` (fixture
 `callargs_forwarddouble_x86_64`). One the callee provably never reads is refused.
 
+AArch64's `x8` is no argument register, so a call that shows none in it still
+places every argument behind it: a wrapper that returns the struct its own callee
+writes through `x8` leaves its caller's `x8` alone, and a function's own list has
+no `x8` to state. A caller of such a wrapper passes the buffer in `x8`, and the
+call keeps it, behind the arguments the wrapper's list names, where a body the
+wrapper hands it to reads it (`ForwardTransfer::reaches_read`; fixture
+`callargs_hiddenret_aarch64`).
+
 A stated register the body never reads makes no gap (`positional_plan`): mujs
 armhf `jsY_next(J)` is recovered as `double jsY_next(double a0,struct_40 *a1)`,
 and its calls keep `J` (fixture `callargs_phantomfloat_arm`). A list that is no
@@ -9096,7 +9111,14 @@ some other one through it (`stated_argument_type`, fixture
 `9.98506670245159e-321`.
 
 A register the finished callee no longer uses is not read, whatever its first
-instructions did with it (`kuna_entryreads.rs (live_inputs)`). A general one an
+instructions did with it (`kuna_entryreads.rs (live_inputs)`). A body cut short
+at bytes that are no instruction, or at the instruction limit, shows no such
+thing, and its list is no arity claim (`kuna_entryreads.rs (cut_short)`):
+libnghttp2 armhf's `nghttp2_pack_settings_payload2` uses its `r0` only for a last
+call into code kuna decodes in the wrong instruction set, and every call of it
+keeps the `r0` (fixture `callargs_badtail_armhf`). Nor is a store into the
+function's own frame a use, also where the offset was moved through a register,
+as gcc's Thumb stack probe does (`in_own_frame`). A general one an
 arity claim names and the finished callee computes with (`used_inputs`) is taken
 even where the entry walk proved nothing, and a wrapper hands it on
 (`stated_width`): sqlite's `fts5ExprSynonymList` saves its last two parameters in
@@ -9135,7 +9157,10 @@ relink puts the call's old inputs back and says so in a warning at the call
 callee whose recovered prototype is variadic states no types, but files its
 named parameters' storage (`kuna_protoorder.rs (state_variadic)`): a call's
 arguments in them go first, in their order, and every other argument follows
-as a variadic one, a `double` in `xmm0` too.
+as a variadic one, a `double` in `xmm0` too. A function that hands a register on
+to such a callee takes it only where it is a named one: the prologue saves the
+others whatever the call passed (sqlite's `deleteCell` reaches `sqlite3_log`, and
+its calls gained two arguments nothing sets).
 
 **A forwarded register fills its slot.** A register trial the scoring leaves
 inactive because it stands on the function's own value -- its input Varnode, or
