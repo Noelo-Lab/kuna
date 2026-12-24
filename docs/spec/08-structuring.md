@@ -1556,6 +1556,8 @@ would change control flow), ≤ `kuna_dedupitetail.rs (MAX_HOISTED_LEAVES)` = 8
 leaves and ≤ `(MAX_LEAF_OPS)` = 64 ops per equivalence check, exact-or-decline
 on any mismatch, and a leaf carrying a label/goto is never hoisted. Flipped
 on by DIV-14.
+A register names the same storage only where it is the same variable in both arms: `v5 >> 4`
+and `v6 >> 4` may both read `eax`. `kuna-cli/tests/tail_variables_cli.rs` pins it.
 
 The hoist frees tree nodes: each dropped else-arm copy, and any arm list that
 is left with one component and unwrapped to it. A goto, switch case or

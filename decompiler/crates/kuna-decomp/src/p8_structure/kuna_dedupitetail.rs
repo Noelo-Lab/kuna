@@ -491,8 +491,8 @@ fn printed_ops(data: &Funcdata, bb: BlockId) -> Vec<crate::context::OpId> {
 /// * both `None` (no operand), or
 /// * both constants of equal value+size, or
 /// * the `fspec` (call-spec) operands of a CALL resolve to the same callee, or
-/// * both non-constant varnodes at the same storage [`Address`] (so the same C
-///   variable / fixed expression), or
+/// * both non-constant varnodes at the same storage [`Address`] and of the same C
+///   variable, or
 /// * both are block-local temporaries already paired (or newly paired here) by the
 ///   positional correspondence `tmap` — the SSA temps that the printer inlines, whose
 ///   raw offsets differ between the two physical copies but render the same.
@@ -564,7 +564,10 @@ fn vn_equiv(
     // Any other non-constant operand (register / stack / ram global) renders by its
     // storage location — require the same space + offset + size so the printer emits
     // the same C name / fixed reference.
+    // Two values of one register can be two variables, `v5` in one arm and `v6` in the other.
+    let variable = |vn: &crate::varnode::Varnode| vn.get_high().filter(|_| !vn.is_implied());
     a_space_name == b_space_name && aa.get_offset() == ab.get_offset() && ra.get_size() == rb.get_size()
+        && (va == vb || variable(ra) == variable(rb))
 }
 
 /// Do two CALL ops `oa`/`ob` resolve to the same callee?  Each op's call-spec index
