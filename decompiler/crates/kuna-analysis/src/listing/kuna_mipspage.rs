@@ -65,18 +65,27 @@ pub(super) struct Pages<'a> {
     slots: HashSet<i16>,
 }
 
-/// The edges into the decoded instructions.
-struct Edges<'a> {
-    walk: &'a Walk<'a>,
+/// The words of the executable ranges and the edges between them.
+struct Code {
+    /// Each range's start, its words (`None` where the file has no bytes) and
+    /// what is known of them.
+    ranges: Vec<(u64, Vec<(Option<u32>, u8)>)>,
     /// The branches to each address.
     jumps: HashMap<u64, Vec<u64>>,
     /// The function entries nothing reaches from the code before them.
     entries: BTreeSet<u64>,
     /// The computed jumps with no known target, by the function they are in.
     unread: HashMap<u64, Vec<u64>>,
-    /// The targets of what looks like a branch in bytes the walk left alone.
-    unseen: HashSet<u64>,
 }
+
+/// The walk decoded the word, itself or in a delay slot.
+const RAN: u8 = 1;
+/// [`Code::jumps`] has the word.
+const JUMPED: u8 = 2;
+/// [`Code::entries`] has the word.
+const ENTRY: u8 = 4;
+/// What looks like a branch in bytes the walk left alone goes to the word.
+const UNSEEN: u8 = 8;
 
 /// What an instruction leaves in a register.
 enum Def {
@@ -109,39 +118,43 @@ impl<'a> Pages<'a> {
         if self.slots.is_empty() || held.is_empty() {
             return held.iter().copied().collect();
         }
-        let edges = self.edges(walk);
-        held.iter().copied().filter(|&(vma, value)| self.base(vma, value).is_some_and(|(at, base)| self.proven(at, base, &edges))).collect()
-    }
-
-    /// The instruction at `vma`, or the one in its delay slot, that adds
-    /// `value` to a register, and the register.
-    fn base(&self, vma: u64, value: u64) -> Option<(u64, u32)> {
-        let adds = |at: u64| self.word(at).filter(|&w| takes_base(w) && u64::from(w & 0xffff) == value).map(|w| (at, field(w, 21)));
-        match (adds(vma), self.word(vma).filter(|&w| is_branch(w)).and_then(|_| adds(vma + 4))) {
-            (Some(one), None) | (None, Some(one)) => Some(one),
-            _ => None,
-        }
+        let code = Code::new(self, walk);
+        let mut known = HashMap::new();
+        let mut displaced = |&(vma, value): &(u64, u64)| {
+            code.base(vma, value).is_some_and(|(at, base)| self.proven(at, base, &code, &mut known))
+        };
+        held.iter().copied().filter(|row| displaced(row)).collect()
     }
 
     /// Is every value `base` can have before `at` something else than page 0?
-    fn proven(&self, at: u64, base: u32, edges: &Edges) -> bool {
+    /// `known` has the values already shown to be, a bit each by address.
+    fn proven(&self, at: u64, base: u32, code: &Code, known: &mut HashMap<u64, u64>) -> bool {
         // The last field asks instead whether the register may point into the
         // frame: a frame past 32 KiB spills through an address in a register.
-        let mut seen: HashSet<(u64, u32, bool)> = HashSet::new();
+        let mut seen: HashMap<u64, u64> = HashMap::new();
+        let mut states = 0;
         let mut queue = vec![(at, base, false)];
+        let mut before = Vec::new();
         while let Some((at, reg, address)) = queue.pop() {
             if address && (reg == SP || reg == FP) {
                 return false;
             }
-            if NEVER.contains(&reg) || !seen.insert((at, reg, address)) {
+            let bit = 1 << (reg + 32 * u32::from(address));
+            if NEVER.contains(&reg) || known.get(&at).is_some_and(|bits| bits & bit != 0) {
                 continue;
             }
-            if seen.len() > MAX_STATES {
+            let bits = seen.entry(at).or_insert(0);
+            if *bits & bit != 0 {
+                continue;
+            }
+            *bits |= bit;
+            states += 1;
+            before.clear();
+            if states > MAX_STATES || code.before(at, &mut before).is_none() {
                 return false;
             }
-            let Some(before) = self.before(at, edges) else { return false };
-            for (at, runs) in before {
-                let Some(w) = self.word(at) else { return false };
+            for &(at, runs) in &before {
+                let Some(w) = code.word(at) else { return false };
                 match if runs { self.leaves(w, reg) } else { Def::From([reg, 0]) } {
                     Def::From(regs) => queue.extend(regs.map(|r| (at, r, address))),
                     Def::Loaded(from) if !address => queue.push((at, from, true)),
@@ -150,117 +163,10 @@ impl<'a> Pages<'a> {
                 }
             }
         }
+        for (at, bits) in seen {
+            *known.entry(at).or_insert(0) |= bits;
+        }
         true
-    }
-
-    /// The instructions that can run right before the one at `at`, and whether
-    /// each leaves anything in a general register (a branch does not). Empty at
-    /// a function's entry, `None` where an edge may be missing.
-    fn before(&self, at: u64, edges: &Edges) -> Option<Vec<(u64, bool)>> {
-        if !self.ran(at, edges) || edges.unseen.contains(&at) {
-            return None;
-        }
-        let entry = edges.entries.contains(&at);
-        let mut before: Vec<(u64, bool)> = Vec::new();
-        let branch = |at: u64| self.word(at).filter(|&w| is_branch(w));
-        if edges.walk.decoded.contains(&at.wrapping_sub(4)) && branch(at.wrapping_sub(4)).is_some() {
-            before.push((at - 4, false));
-        } else if !entry {
-            match branch(at.wrapping_sub(8)) {
-                // The delay slot of a branch that is not taken; a likely one skips it.
-                Some(w) if returns(w) => {
-                    if !edges.walk.decoded.contains(&(at - 8)) {
-                        return None;
-                    }
-                    before.push(if is_likely(w) { (at - 8, false) } else { (at - 4, true) });
-                }
-                Some(_) => {
-                    if edges.jumps.contains_key(&(at - 4)) {
-                        before.push((at - 4, true));
-                    }
-                }
-                None if self.ran(at.wrapping_sub(4), edges) => before.push((at - 4, true)),
-                // Bytes the walk left alone must end before `at`.
-                None => {
-                    self.last(at, edges)?;
-                }
-            }
-        }
-        for &from in edges.jumps.get(&at).into_iter().flatten() {
-            branch(from)?;
-            before.push((from + 4, true));
-        }
-        if before.is_empty() && !entry {
-            return None;
-        }
-        let function = edges.entries.range(..=at).next_back().copied().unwrap_or(0);
-        before.extend(edges.unread.get(&function).into_iter().flatten().map(|&from| (from + 4, true)));
-        Some(before)
-    }
-
-    /// Did the walk decode the instruction at `at`, itself or in a delay slot?
-    fn ran(&self, at: u64, edges: &Edges) -> bool {
-        let decoded = &edges.walk.decoded;
-        decoded.contains(&at)
-            || at.checked_sub(4).is_some_and(|slot| decoded.contains(&slot) && self.word(slot).is_some_and(is_branch))
-    }
-
-    fn edges<'w>(&self, walk: &'w Walk<'w>) -> Edges<'w> {
-        let mut edges =
-            Edges { walk, jumps: HashMap::new(), entries: BTreeSet::new(), unread: HashMap::new(), unseen: HashSet::new() };
-        let mut called: HashSet<u64> = HashSet::new();
-        let mut resolved: HashSet<u64> = HashSet::new();
-        for &(from, to) in walk.flows {
-            match self.word(from) {
-                // `bal .+8` reads the PC and enters nothing.
-                Some(w) if links(w) && to != from.wrapping_add(8) => {
-                    called.insert(to);
-                }
-                _ => {
-                    edges.jumps.entry(to).or_default().push(from);
-                    resolved.insert(from);
-                }
-            }
-        }
-        edges.entries = walk.funcs.iter().copied().filter(|at| called.contains(at) || self.starts(*at, &edges)).collect();
-        for &at in walk.decoded {
-            // `jr` on anything but `$ra`.
-            if self.word(at).is_some_and(|w| w >> 26 == 0 && matches!(w & 0x3f, 8 | 9) && !links(w) && field(w, 21) != 31) && !resolved.contains(&at) {
-                let function = edges.entries.range(..=at).next_back().copied().unwrap_or(0);
-                edges.unread.entry(function).or_default().push(at);
-            }
-        }
-        let words = walk.exec.iter().flat_map(|&(lo, hi)| (lo.next_multiple_of(4)..hi).step_by(4));
-        let unseen = words.filter(|&at| !self.ran(at, &edges)).filter_map(|at| target(self.word(at)?, at)).collect();
-        edges.unseen = unseen;
-        edges
-    }
-
-    /// Does nothing run from the code before `at` into it? A case of an unread
-    /// jump table and a block after an unknown no-return call are taken for
-    /// entries too, so after anything but a return it must look like one.
-    fn starts(&self, at: u64, edges: &Edges) -> bool {
-        self.last(at, edges).is_some_and(|w| w == RETURN || self.has_prologue(at))
-    }
-
-    /// The jump that ends the code before `at`, past any `nop` the walk left
-    /// alone; [`RETURN`] where no code is, `None` where it runs on into `at`.
-    fn last(&self, at: u64, edges: &Edges) -> Option<u32> {
-        let mut end = at;
-        while end >= 4 && self.word(end - 4) == Some(0) && !self.ran(end - 4, edges) {
-            end -= 4;
-        }
-        if end < 4 || self.word(end - 4).is_none() {
-            return Some(RETURN);
-        }
-        // The delay slot may be one of those `nop`s.
-        let ends = |back: u64| self.word(end.checked_sub(back)?).filter(|&w| is_branch(w) && !returns(w));
-        ends(8).or_else(|| ends(4).filter(|_| end != at))
-    }
-
-    /// `addiu sp,sp,-n` or the `lui gp` of a `$gp` computed from `$t9`.
-    fn has_prologue(&self, at: u64) -> bool {
-        (0..6).filter_map(|i| self.word(at + 4 * i)).any(|w| matches!(w >> 16, 0x27bd | 0x67bd) && w & 0x8000 != 0 || w >> 16 == 0x3c1c)
     }
 
     /// What the instruction `w` leaves in the register `reg`.
@@ -299,10 +205,180 @@ impl<'a> Pages<'a> {
             _ => same,
         }
     }
+}
+
+impl Code {
+    fn new(pages: &Pages, walk: &Walk) -> Self {
+        let read = |at: u64| {
+            let b: [u8; 4] = pages.code.bytes_at(at, 4)?.try_into().ok()?;
+            Some(if pages.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        };
+        let words = |&(lo, hi): &(u64, u64)| {
+            let lo = lo.next_multiple_of(4);
+            (lo, (lo..hi).step_by(4).map(|at| (read(at), 0)).collect())
+        };
+        let mut code = Code {
+            ranges: walk.exec.iter().map(words).collect(),
+            jumps: HashMap::new(),
+            entries: BTreeSet::new(),
+            unread: HashMap::new(),
+        };
+        for &at in walk.decoded {
+            code.mark(at, RAN);
+            if code.branch(at).is_some() {
+                code.mark(at + 4, RAN);
+            }
+        }
+        let mut called: HashSet<u64> = HashSet::new();
+        let mut resolved: HashSet<u64> = HashSet::new();
+        for &(from, to) in walk.flows {
+            // `bal .+8` reads the PC and enters nothing.
+            if code.word(from).is_some_and(links) && to != from.wrapping_add(8) {
+                called.insert(to);
+            } else {
+                code.mark(to, JUMPED);
+                code.jumps.entry(to).or_default().push(from);
+                resolved.insert(from);
+            }
+        }
+        code.entries = walk.funcs.iter().copied().filter(|at| called.contains(at) || code.starts(*at)).collect();
+        for at in code.entries.clone() {
+            code.mark(at, ENTRY);
+        }
+        // Any `jr` but `jr $ra`.
+        let computed = |w: u32| w >> 26 == 0 && is_branch(w) && !links(w) && field(w, 21) != 31;
+        let (mut unread, mut unseen) = (Vec::new(), Vec::new());
+        for (at, &(word, flags)) in code.ranges.iter().flat_map(|(lo, words)| (*lo..).step_by(4).zip(words)) {
+            match word {
+                Some(w) if flags & RAN == 0 => unseen.extend(target(w, at)),
+                Some(w) if computed(w) && !resolved.contains(&at) => unread.push(at),
+                _ => {}
+            }
+        }
+        for at in unread {
+            code.unread.entry(code.function(at)).or_default().push(at);
+        }
+        for at in unseen {
+            code.mark(at, UNSEEN);
+        }
+        code
+    }
+
+    /// The instruction at `vma`, or the one in its delay slot, that adds
+    /// `value` to a register, and the register.
+    fn base(&self, vma: u64, value: u64) -> Option<(u64, u32)> {
+        let adds = |at: u64| self.word(at).filter(|&w| takes_base(w) && u64::from(w & 0xffff) == value).map(|w| (at, field(w, 21)));
+        match (adds(vma), self.branch(vma).and_then(|_| adds(vma + 4))) {
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// Collects the instructions that can run right before the one at `at`, and
+    /// whether each leaves anything in a general register (a branch does not).
+    /// None at a function's entry; `None` where an edge may be missing.
+    fn before(&self, at: u64, before: &mut Vec<(u64, bool)>) -> Option<()> {
+        let flags = self.flags(at);
+        if flags & RAN == 0 || flags & UNSEEN != 0 {
+            return None;
+        }
+        let entry = flags & ENTRY != 0;
+        if self.ran(at.wrapping_sub(4)) && self.branch(at - 4).is_some() {
+            before.push((at - 4, false));
+        } else if !entry {
+            match self.branch(at.wrapping_sub(8)) {
+                // The delay slot of a branch that is not taken; a likely one skips it.
+                Some(w) if returns(w) => {
+                    if !self.ran(at - 8) {
+                        return None;
+                    }
+                    before.push(if is_likely(w) { (at - 8, false) } else { (at - 4, true) });
+                }
+                Some(_) => {
+                    if self.flags(at - 4) & JUMPED != 0 {
+                        before.push((at - 4, true));
+                    }
+                }
+                None if self.ran(at.wrapping_sub(4)) => before.push((at - 4, true)),
+                // Bytes the walk left alone must end before `at`.
+                None => {
+                    self.last(at)?;
+                }
+            }
+        }
+        if flags & JUMPED != 0 {
+            for &from in self.jumps.get(&at).into_iter().flatten() {
+                self.branch(from)?;
+                before.push((from + 4, true));
+            }
+        }
+        if before.is_empty() && !entry {
+            return None;
+        }
+        if !self.unread.is_empty() {
+            before.extend(self.unread.get(&self.function(at)).into_iter().flatten().map(|&from| (from + 4, true)));
+        }
+        Some(())
+    }
+
+    /// Does nothing run from the code before `at` into it? A case of an unread
+    /// jump table and a block after an unknown no-return call are taken for
+    /// entries too, so after anything but a return it must look like one.
+    fn starts(&self, at: u64) -> bool {
+        self.last(at).is_some_and(|w| w == RETURN || self.has_prologue(at))
+    }
+
+    /// The jump that ends the code before `at`, past any `nop` the walk left
+    /// alone; [`RETURN`] where no code is, `None` where it runs on into `at`.
+    fn last(&self, at: u64) -> Option<u32> {
+        let mut end = at;
+        while end >= 4 && self.word(end - 4) == Some(0) && !self.ran(end - 4) {
+            end -= 4;
+        }
+        if end < 4 || self.word(end - 4).is_none() {
+            return Some(RETURN);
+        }
+        // The delay slot may be one of those `nop`s.
+        let ends = |back: u64| self.branch(end.checked_sub(back)?).filter(|&w| !returns(w));
+        ends(8).or_else(|| ends(4).filter(|_| end != at))
+    }
+
+    /// `addiu sp,sp,-n` or the `lui gp` of a `$gp` computed from `$t9`.
+    fn has_prologue(&self, at: u64) -> bool {
+        (0..6).filter_map(|i| self.word(at + 4 * i)).any(|w| matches!(w >> 16, 0x27bd | 0x67bd) && w & 0x8000 != 0 || w >> 16 == 0x3c1c)
+    }
+
+    /// The entry of the function `at` is in.
+    fn function(&self, at: u64) -> u64 {
+        self.entries.range(..=at).next_back().copied().unwrap_or(0)
+    }
+
+    fn at(&self, at: u64) -> Option<(Option<u32>, u8)> {
+        let (lo, words) = self.ranges.iter().find(|(lo, words)| (*lo..*lo + 4 * words.len() as u64).contains(&at))?;
+        (at % 4 == 0).then(|| words[((at - lo) / 4) as usize])
+    }
+
+    fn mark(&mut self, at: u64, flag: u8) {
+        let range = self.ranges.iter_mut().find(|(lo, words)| (*lo..*lo + 4 * words.len() as u64).contains(&at));
+        if let Some((lo, words)) = range.filter(|_| at % 4 == 0) {
+            words[((at - *lo) / 4) as usize].1 |= flag;
+        }
+    }
 
     fn word(&self, at: u64) -> Option<u32> {
-        let b: [u8; 4] = self.code.bytes_at(at, 4)?.try_into().ok()?;
-        Some(if self.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        self.at(at)?.0
+    }
+
+    fn flags(&self, at: u64) -> u8 {
+        self.at(at).map_or(0, |(_, flags)| flags)
+    }
+
+    fn ran(&self, at: u64) -> bool {
+        self.flags(at) & RAN != 0
+    }
+
+    fn branch(&self, at: u64) -> Option<u32> {
+        self.word(at).filter(|&w| is_branch(w))
     }
 }
 
