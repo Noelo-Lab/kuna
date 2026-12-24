@@ -2736,8 +2736,9 @@ from where the number ends.
 key is resolved against the high variables of the decompile the directives
 are applied to: each high not global with an instance at exactly the key's
 register (same space, offset and width) or with its first stack byte at the
-key's offset, identified by the Symbol the naming pass linked it to, else by
-itself. Its definition is the lowest address of an operation writing one of
+key's offset, a high that is part of a Symbol excluded unless it is the whole of
+a register's (a parameter), identified by the Symbol the naming pass linked it to,
+else by itself. Its definition is the lowest address of an operation writing one of
 its instances in the key's storage, a `MULTIEQUAL` and an `INDIRECT`
 excluded, or none: the register itself, or the stack bytes from the key's
 offset to the end of the widest instance that starts there (a Symbol with no

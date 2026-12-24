@@ -890,7 +890,8 @@ its printed name.** A printed name follows the output: `v2` in one run can be
 another local in the next. In place of the name, `name` and `type` take a key:
 `%<register>@<definition>` for a local in exactly that register, or
 `stack<+|->0x<offset>@<definition>` for one whose first byte is at that offset
-from the stack pointer's value at the function's entry. The definition is
+from the stack pointer's value at the function's entry. A parameter has a key
+too: `%edi@none` is the one that arrives in `edi`. The definition is
 `0x<address>`, the lowest address of an instruction that writes the local in
 that register, or in its stack bytes, or `none` when no instruction of the
 function does; a phi node and a call's possible write are not instructions that

@@ -366,6 +366,17 @@ fn a_key_takes_the_register_as_the_c_prints_it() {
     }
 }
 
+/// A parameter is kept in its register from the start, so no instruction
+/// defines it there; the register's definition of anything else is not it.
+#[test]
+fn a_key_names_a_register_parameter() {
+    let directives = ["name %edi@none left", "type %esi@none unsigned int right"];
+    let (code, rejected) = decompile_fixture("cppproto_x86_64", "probe_template_int", &directives);
+    assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
+    assert!(code.contains("probe_template_int(int4 left,uint4 right)"), "{code}");
+    assert!(code.contains("maxof(left,right)"), "{code}");
+}
+
 /// A key that matches no variable is rejected, never read as the nearest one:
 /// a register the function does not keep a variable in, a definition that is
 /// not the variable's first, the wider register that holds it, and a stack

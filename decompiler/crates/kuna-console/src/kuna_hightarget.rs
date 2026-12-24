@@ -1106,10 +1106,25 @@ fn resolve_key(
             None => found.push((keyed, first)),
         }
     };
+    // A high linked to a Symbol at an offset is a part of it, which no key
+    // names. One of a register Symbol's whole width is the variable itself, as
+    // a parameter's is.
+    let registers: Vec<SymbolId> = fd
+        .get_scope_local()
+        .filter(|_| place.size.is_some())
+        .map(|lm| lm.named_symbol_storage())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, at, size, _)| place.holds(at, *size))
+        .map(|(sym, ..)| sym)
+        .collect();
     let highs: Vec<HighVariableId> = fd
         .high_bank()
         .iter()
-        .filter(|(_, h)| h.kuna_symbol_offset() < 0 && !h.kuna_global())
+        .filter(|(_, h)| {
+            let whole = h.kuna_symbol_offset() == 0 && h.kuna_link_symbol().is_some_and(|sym| registers.contains(&sym));
+            (h.kuna_symbol_offset() < 0 || whole) && !h.kuna_global()
+        })
         .map(|(id, _)| id)
         .collect();
     for id in highs {
