@@ -18,6 +18,13 @@
 	.type \name,@function
 \name:
 	.endm
+# A function that opens with the entry pair computing the TOC base.
+	.macro toc name
+	func \name
+	addis 2,12,.TOC.-\name@ha
+	addi 2,2,.TOC.-\name@l
+	.localentry \name,.-\name
+	.endm
 	.macro local name
 	.type \name,@function
 \name:
@@ -40,7 +47,7 @@
 
 # The one use that is followed: r2 saved, another loaded for a call through
 # a register, and the reload after it.
-func away_and_back
+toc away_and_back
 	enter
 	std 2,24(1)
 	ld 2,8(9)
@@ -53,7 +60,7 @@ endf away_and_back
 
 # A scratch r2 is stored in the save slot and carried by a jump to code
 # that reloads it.
-func stores_then_jumps
+toc stores_then_jumps
 	mr 2,3
 	std 2,24(1)
 	b lands_reloading
@@ -74,7 +81,7 @@ endf lands_reloading
 # After a call through a register r2 is the callee's until the reload. With
 # none (a call into the vDSO) the rest of the run files nothing, and the
 # function is not refused.
-func called_unreloaded
+toc called_unreloaded
 	enter
 	ld 4,slots+88@toc(2)
 	mtctr 12
@@ -84,7 +91,7 @@ func called_unreloaded
 endf called_unreloaded
 
 # Such a call that does not return, and the next function's entry behind it.
-func runs_into_entry
+toc runs_into_entry
 	ld 3,slots+96@toc(2)
 	mtctr 12
 	bctrl
@@ -105,7 +112,7 @@ endf calls_next_entry
 
 # r2 loaded for a jump through a register, as a tail call through a
 # descriptor does.
-func tail_through
+toc tail_through
 	ld 3,slots+112@toc(2)
 	ld 2,8(9)
 	mtctr 12
@@ -113,7 +120,7 @@ func tail_through
 endf tail_through
 
 # A conditional jump through a register goes on with the loaded r2.
-func conditional_jump
+toc conditional_jump
 	ld 2,8(9)
 	mtctr 12
 	cmpdi 4,0
@@ -146,7 +153,7 @@ func loops_mid_pair
 endf loops_mid_pair
 
 # The save slot is given another register, so the reload brings that back.
-func slot_other
+toc slot_other
 	enter
 	std 3,24(1)
 	ld 2,8(9)
@@ -158,7 +165,7 @@ func slot_other
 endf slot_other
 
 # A word of the save slot is overwritten.
-func slot_part
+toc slot_part
 	enter
 	std 2,24(1)
 	stw 3,28(1)
@@ -171,7 +178,7 @@ endf slot_part
 
 # A store while r2 is away may be to the save slot, whatever it goes
 # through: a copy of r1, an index, or r1 itself as it moves.
-func through_frame_copy
+toc through_frame_copy
 	enter
 	mr 31,1
 	mr 2,3
@@ -183,7 +190,7 @@ func through_frame_copy
 	leave
 endf through_frame_copy
 
-func indexed_store
+toc indexed_store
 	enter
 	mr 2,3
 	li 10,24
@@ -195,7 +202,7 @@ func indexed_store
 	leave
 endf indexed_store
 
-func moved_frame
+toc moved_frame
 	mflr 0
 	std 0,16(1)
 	std 2,24(1)
@@ -212,7 +219,7 @@ func moved_frame
 endf moved_frame
 
 # r1 moves without a store while r2 is away.
-func moved_stack
+toc moved_stack
 	mflr 0
 	std 0,16(1)
 	std 2,24(1)
@@ -229,8 +236,8 @@ func moved_stack
 endf moved_stack
 
 # A refusal ends with the function it reaches: the words after cold_stop
-# are not code, and after_padding is another function, called with a good r2.
-func hot_stop
+# are not code, and after_padding is another function, reached with a good r2.
+toc hot_stop
 	mr 2,3
 	b cold_stop
 endf hot_stop
@@ -251,11 +258,13 @@ local after_padding
 	blr
 endf after_padding
 
-func calls_after
-	enter
-	bl after_padding
-	leave
-endf calls_after
+toc warm
+	cmpdi 3,0
+	beq after_padding
+	cmpdi 4,0
+	beq lands_reloading
+	b cold_stop
+endf warm
 
 	.type helper,@function
 helper:

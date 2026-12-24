@@ -12019,7 +12019,8 @@ way was referenced by no load, and `kuna xrefs --to` it answered with nothing or
 with the address-taken row alone.
 
 (kuna) **PowerPC64 TOC pointers** (PowerPC64 ELF only, always on,
-`decompiler/crates/kuna-analysis/src/listing/kuna_ppc64toc.rs`). 64-bit PowerPC
+`decompiler/crates/kuna-analysis/src/listing/kuna_ppc64toc.rs`,
+`decompiler/crates/kuna-analysis/src/listing/kuna_tocreach.rs`). 64-bit PowerPC
 code reaches every global through r2, which the ABI keeps at the module's TOC
 base, so the address is in no instruction: `ld r9,-32760(r2)` reads a TOC word,
 and the medium code model splits the offset over two instructions (`addis
@@ -12046,13 +12047,24 @@ past a call that does not return into the next function. The other is the reload
 after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
 and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
 word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,
-write nothing. Power10 pc-relative code has no TOC pointer and its compiler
-allocates r2 like any other register, often with a prefixed load the walk does
-not decode, so a cold part under its own symbol reads an r2 nothing visible
-wrote. When the executable sections of an ELFv2 image hold a pc-relative
-prefixed instruction, a body's accesses count only past an entry pair of its
-own; a TOC function's separate cold part and the linker's stubs file nothing
-there. One other use of r2 is followed: another value written to it, the
+write nothing. Code compiled for Power10's pc-relative mode has no TOC pointer,
+and its compiler allocates r2 like any other register, often with a prefixed
+load the walk does not decode; a unit of it need not hold one pc-relative
+instruction, and one image can hold both kinds. So in an ELFv2 image an access
+through r2 is filed only where the code states the base. An entry pair states it
+for all the code its function goes on to, and `std r2,24(r1)`, the save a linker
+stub opens with, for the straight run behind it. The function is followed as raw
+words, past the instructions the walk could not decode: along its jumps, which
+reach its own cold part, along the switch cases the walk read, and over the
+whole of an `.eh_frame` range it is in, but not into calls or a refused body,
+nor past an undecoded write of r2. It is not followed on into the next
+function's entry, nor past a call to an address another body or undecoded code
+jumps to, since the call may not return and another function's cold part may
+follow it. That leaves out hand-written code that reads through its caller's r2
+with no entry pair of its own. In a stripped image with neither `.eh_frame`
+ranges nor traceback tables, a foreign cold part that follows a call that does
+not return and is reached only through a jump table is still taken for the
+caller's. One other use of r2 is followed: another value written to it, the
 callee's TOC pointer, for the call or jump through a register that the straight
 run reaches (a call through an ELFv1 function descriptor, a linker stub), and
 the reload after such a call, whether or not r2 was written before it; from the
@@ -12094,9 +12106,9 @@ loader. An update-form access (`lwzu`) is one reference, not also the address it
 leaves. Only the access is filed: a load of a TOC word is a read of the word,
 and nothing is said of what the loaded pointer points at. The walk that orders a
 whole-program decompilation does not run the rule, so decompiled text and its
-call graph are what they were without it. A function reached
-only through an ELFv1 descriptor whose words the file leaves to its relocations
-(an LLD-linked ELFv1 library) is not found by name, as before.
+call graph are what they were without it. A function reached only through an
+ELFv1 descriptor whose words the file leaves to its relocations (an LLD-linked
+ELFv1 library) is not found by name, as before.
 
 (kuna) **PPC32 GOT pointers** (PPC32 only, always on,
 `decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).

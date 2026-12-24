@@ -219,3 +219,49 @@ fn pc_relative_code_has_no_toc_pointer() {
     assert_eq!(accesses(image, "hot.cold"), []);
     assert_eq!(accesses(image, "read_near"), one(symbol(image, "near_count"), "read"));
 }
+
+/// Without one pc-relative instruction, code for that mode still allocates r2,
+/// and only the TOC code of the image reads through a TOC pointer. Nothing in
+/// the stripped copy says where `fatal`, which does not return, ends.
+#[test]
+fn a_foreign_cold_part_reads_through_no_toc_pointer() {
+    let image = "toc_cold_ppc64le.so";
+    let stripped = "toc_cold_stripped_ppc64le.so";
+    let failures = symbol(image, "failures");
+    let checks = symbol(image, "checks");
+    let both = |a: u64, a_kind: &str, b: u64, b_kind: &str| vec![(a, a_kind.to_owned()), (b, b_kind.to_owned())];
+    for file in [image, stripped] {
+        assert_eq!(accesses(file, "checked"), both(checks, "read", checks, "write"), "{file}");
+        for cold in ["hot_field", "hot_word", "hot_field.cold", "hot_word.cold"] {
+            let at = format!("{:#x}", symbol(image, cold));
+            assert_eq!(accesses(file, &at), [], "{file} {cold}");
+        }
+        for (word, users) in [(failures, 3), (checks, 3)] {
+            assert_eq!(rows(file, &["--to", &format!("{word:#x}")]).len(), users, "{file} {word:#x}");
+        }
+        let mut fatal = accesses(file, "fatal");
+        fatal.sort();
+        assert_eq!(fatal, both(failures, "read", failures, "write"), "{file}");
+    }
+    // The TOC code's own cold part is reached by a jump from its hot part.
+    assert_eq!(accesses(image, "checked.cold"), both(failures, "write", checks, "read"));
+}
+
+/// `arm` takes the address of `expire` through the TOC pointer, and `expire`
+/// calls `arm`. `kuna xrefs` lists it, and the order of a whole-program
+/// decompilation, which numbers the records by it, does not follow it.
+#[test]
+fn an_address_taken_through_the_toc_pointer_does_not_order_the_decompilation() {
+    let image = "toc_order_ppc64le.so";
+    let arm = format!("{:#x}", symbol(image, "arm"));
+    assert_eq!(accesses(image, &arm), one(symbol(image, "expire"), "data"));
+    let path = common::fixture(image);
+    let (text, stderr, status) = common::run_kuna(&["decompile-all", path.as_str()]);
+    assert_eq!(status, 0, "{stderr}\n{text}");
+    assert!(text.contains("void arm(struct_0 *a0,unsigned short a1)"), "{text}");
+    assert!(text.contains("void expire(struct_1 *a0)"), "{text}");
+    let (graph, stderr, status) = common::run_kuna(&["decompile-graph", path.as_str()]);
+    assert_eq!(status, 0, "{stderr}");
+    let graph: Value = serde_json::from_str(&graph).unwrap();
+    assert!(graph["edges"].as_array().unwrap().iter().all(|edge| edge["kind"] == "call"), "{}", graph["edges"]);
+}

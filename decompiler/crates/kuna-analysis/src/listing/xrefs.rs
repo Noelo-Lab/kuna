@@ -2241,8 +2241,8 @@ fn descend(
         }
     }
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
-    if let Some(toc) = &toc {
-        for (vma, to, kind) in toc_rows.finish(toc, &st.funcs) {
+    if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
+        for (vma, to, kind) in toc_rows.finish(toc, &st.funcs, file) {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }

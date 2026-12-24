@@ -19,6 +19,13 @@
 	.type \name,@function
 \name:
 	.endm
+# A function that opens with the entry pair computing the TOC base.
+	.macro toc name
+	func \name
+	addis 2,12,.TOC.-\name@ha
+	addi 2,2,.TOC.-\name@l
+	.localentry \name,.-\name
+	.endm
 	.macro local name
 	.type \name,@function
 \name:
@@ -29,10 +36,7 @@
 	.text
 
 # The global entry computes the TOC base: the read is filed.
-func plain
-	addis 2,12,.TOC.-plain@ha
-	addi 2,2,.TOC.-plain@l
-	.localentry plain,.-plain
+toc plain
 	ld 3,slots@toc(2)
 	blr
 endf plain
@@ -46,7 +50,7 @@ func wrong_entry
 endf wrong_entry
 
 # r2 used as a scratch register.
-func scratch
+toc scratch
 	li 2,0
 	ld 3,slots+16@toc(2)
 	blr
@@ -54,7 +58,7 @@ endf scratch
 
 # A foreign r2 leaves by a jump: where it holds cannot be told, and the
 # read before it is not filed either.
-func left_foreign
+toc left_foreign
 	ld 3,slots+24@toc(2)
 	ld 2,8(9)
 	b 1f
@@ -64,7 +68,7 @@ func left_foreign
 endf left_foreign
 
 # The caller's r2 comes back from its save slot after the call.
-func reloaded
+toc reloaded
 	mflr 0
 	std 0,16(1)
 	stdu 1,-32(1)
@@ -81,7 +85,7 @@ func reloaded
 endf reloaded
 
 # No reload after the call: r2 is still the callee's.
-func unreloaded
+toc unreloaded
 	mflr 0
 	std 0,16(1)
 	stdu 1,-32(1)
@@ -96,14 +100,14 @@ func unreloaded
 endf unreloaded
 
 # The ELFv1 save slot is an ordinary stack word under ELFv2.
-func wrong_slot
+toc wrong_slot
 	ld 2,40(1)
 	ld 3,slots+56@toc(2)
 	blr
 endf wrong_slot
 
 # A branch lands between the foreign write and the reload.
-func entered_foreign
+toc entered_foreign
 	ld 3,slots+64@toc(2)
 	cmpdi 4,0
 	beq 1f
@@ -116,21 +120,21 @@ func entered_foreign
 endf entered_foreign
 
 # `or 2,2,2` is a priority hint, not a write of r2.
-func self_copy
+toc self_copy
 	or 2,2,2
 	ld 3,slots+80@toc(2)
 	blr
 endf self_copy
 
 # `ori 2,2,0` is a speculation barrier, not a write of r2 either.
-func barrier
+toc barrier
 	ori 2,2,0
 	ld 3,slots+128@toc(2)
 	blr
 endf barrier
 
 # A high half and the two loads through it.
-func kept
+toc kept
 	addis 9,2,far@toc@ha
 	lwz 3,far@toc@l(9)
 	lwz 4,far+4@toc@l(9)
@@ -138,7 +142,7 @@ func kept
 endf kept
 
 # The register is written between the half and the load.
-func clobbered
+toc clobbered
 	addis 9,2,far+8@toc@ha
 	li 9,0
 	lwz 3,far+8@toc@l(9)
@@ -146,7 +150,7 @@ func clobbered
 endf clobbered
 
 # A second path reaches the load with something else in the register.
-func joined
+toc joined
 	addis 9,2,far+16@toc@ha
 	cmpdi 3,0
 	bne 1f
@@ -157,7 +161,7 @@ endf joined
 
 # The half reaches the loop head by falling into it, and the loop comes
 # back with the register advanced.
-func looped
+toc looped
 	addis 9,2,far+32@toc@ha
 1:	lwz 3,far+32@toc@l(9)
 	addi 9,9,4
@@ -167,7 +171,7 @@ func looped
 endf looped
 
 # A conditional branch leaves the half on its fall-through.
-func past_branch
+toc past_branch
 	addis 9,2,far+40@toc@ha
 	cmpdi 3,0
 	beq 1f
@@ -176,7 +180,7 @@ func past_branch
 endf past_branch
 
 # A conditional return leaves it too.
-func past_return
+toc past_return
 	addis 9,2,far+8@toc@ha
 	lwz 10,far+8@toc@l(9)
 	cmpwi 10,0
@@ -186,42 +190,42 @@ func past_return
 endf past_return
 
 # A high half of zero, which the linker was told not to remove.
-func zero_high
+toc zero_high
 	addis 9,2,0
 	ld 3,slots+88@toc@l(9)
 	blr
 endf zero_high
 
 # A copy of r2 is the base in another register.
-func copied
+toc copied
 	mr 9,2
 	ld 3,slots+96@toc(9)
 	blr
 endf copied
 
 # The low part is zero: the address is complete, and still in r3.
-func zero_low
+toc zero_low
 	addis 3,2,2
 	addi 3,3,0
 	blr
 endf zero_low
 
 # The same with the address left in another register.
-func far_add
+toc far_add
 	addis 9,2,2
 	addi 3,9,0
 	blr
 endf far_add
 
 # A copy of a half is not an address.
-func copied_half
+toc copied_half
 	addis 3,2,2
 	or 3,3,3
 	blr
 endf copied_half
 
 # A second high part through the first, then the load.
-func two_high
+toc two_high
 	addis 9,2,1
 	addis 9,9,1
 	lwz 3,8(9)
@@ -230,7 +234,7 @@ endf two_high
 
 # The walk runs past the trap into code that has no symbol and is called
 # from elsewhere: r9 there is the caller's, not the half.
-func trapped
+toc trapped
 	addis 9,2,far+52@toc@ha
 	trap
 .Lafter_trap:
@@ -251,7 +255,7 @@ endf calls_after_trap
 
 # r2 is a scratch register here, and the function goes on in two other
 # bodies: it is foreign there too. They are local, so the branches are direct.
-func hot
+toc hot
 	mr 2,3
 	cmpdi 4,0
 	beq cold_half
@@ -270,8 +274,20 @@ local cold_next
 	blr
 endf cold_next
 
-# The same with a constant in r2.
-func hot_li
+# A function with the base in r2 goes on in each of the bodies a foreign r2
+# also reaches, so only the foreign one keeps their reads from being filed.
+toc warm
+	cmpdi 3,0
+	beq cold_half
+	cmpdi 4,0
+	beq cold_li
+	cmpdi 5,0
+	beq cold_saved
+	b fallen
+endf warm
+
+# `hot` with a constant in r2.
+toc hot_li
 	li 2,0
 	cmpdi 4,0
 	beq cold_li
@@ -285,7 +301,7 @@ endf cold_li
 
 # The scratch r2 is stored in the save slot before the call, so the reload
 # brings it back, not the base.
-func saved_foreign
+toc saved_foreign
 	mflr 0
 	std 0,16(1)
 	stdu 1,-32(1)
@@ -301,7 +317,7 @@ func saved_foreign
 endf saved_foreign
 
 # The same in the body a jump with a foreign r2 lands on.
-func hot_saved
+toc hot_saved
 	mr 2,3
 	b cold_saved
 endf hot_saved
@@ -325,7 +341,7 @@ local cold_saved
 endf cold_saved
 
 # The function ends by running into the next with a foreign r2.
-func falls_out
+toc falls_out
 	cmpdi 4,0
 	mr 2,3
 endf falls_out
@@ -352,14 +368,14 @@ local after_foreign
 endf after_foreign
 
 # An update-form load is one read, not also the address it leaves.
-func updated
+toc updated
 	addis 9,2,far+48@toc@ha
 	lwzu 10,far+48@toc@l(9)
 	blr
 endf updated
 
 # r9 does not survive the call.
-func across_call
+toc across_call
 	mflr 0
 	std 0,16(1)
 	stdu 1,-32(1)
