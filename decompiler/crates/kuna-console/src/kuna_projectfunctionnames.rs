@@ -188,7 +188,8 @@ fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
     let mut n = 1;
     while symbol(&candidate)
         || typed(&candidate)
-        || enumerators.get_or_insert_with(|| enumerators_of(arch)).contains(&candidate)
+        || (arch.types_impl().kuna_ever_enumerator(&candidate)
+            && enumerators.get_or_insert_with(|| enumerators_of(arch)).contains(&candidate))
     {
         candidate = format!("{base}_x{n}");
         n += 1;
@@ -199,6 +200,8 @@ fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
 /// The enumerators of every enumeration the type factory holds. The header
 /// declares them in the type block, in C's ordinary-identifier namespace beside
 /// the functions, and neither the type lookup nor the symbol table sees them.
+/// It orders every type held, so [`stub_name`] asks it only about a name some
+/// enumeration has had.
 fn enumerators_of(arch: &Architecture) -> HashSet<String> {
     arch.types_impl()
         .dependent_order()
