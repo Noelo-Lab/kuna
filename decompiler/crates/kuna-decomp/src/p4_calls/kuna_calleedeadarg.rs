@@ -1335,18 +1335,18 @@ fn add_reads_through(
 }
 
 /// One decoded p-code op, kept in emission order.
-struct RawOp {
-    opc: OpCode,
-    out: Option<VarnodeData>,
-    ins: Vec<VarnodeData>,
+pub(crate) struct RawOp {
+    pub(crate) opc: OpCode,
+    pub(crate) out: Option<VarnodeData>,
+    pub(crate) ins: Vec<VarnodeData>,
 }
 
 /// Recording sink for [`probe_callee_entry_dead`]: the raw p-code of ONE machine
 /// instruction, in order, plus whether that instruction branches inside itself.
 #[derive(Default)]
-struct EntryEmit {
-    ops: Vec<RawOp>,
-    internal_flow: bool,
+pub(crate) struct EntryEmit {
+    pub(crate) ops: Vec<RawOp>,
+    pub(crate) internal_flow: bool,
 }
 
 impl kuna_sleigh::translate::PcodeEmit for EntryEmit {
@@ -1814,7 +1814,7 @@ fn end_at_return(
 /// reads the register it is about to clobber, and the p-code says so. The read
 /// is formal — the result does not depend on it — and counting it would make a
 /// scratch register look like an incoming argument.
-fn is_value_erasing(op: &RawOp) -> bool {
+pub(crate) fn is_value_erasing(op: &RawOp) -> bool {
     if op.ins.len() != 2 {
         return false;
     }
@@ -1844,7 +1844,7 @@ fn is_value_erasing(op: &RawOp) -> bool {
 /// Does this op compare a value with itself, so its result is the same
 /// whatever the value is? x86 `sbb %ecx,%ecx` computes its carry and overflow
 /// from `ecx < ecx` and `sborrow(ecx,ecx)` and its result from `ecx - ecx`.
-fn compares_with_itself(op: &RawOp) -> bool {
+pub(crate) fn compares_with_itself(op: &RawOp) -> bool {
     let [a, b] = op.ins.as_slice() else { return false };
     let same = a.size == b.size
         && a.offset == b.offset
@@ -2239,7 +2239,7 @@ fn copied_to_store(emit: &EntryEmit, k: usize) -> bool {
 }
 
 /// Is input `i` of `opc` an address/annotation operand rather than a data read?
-fn skip_input(opc: OpCode, i: usize) -> bool {
+pub(crate) fn skip_input(opc: OpCode, i: usize) -> bool {
     match opc {
         // Slot 0 is the branch/call destination.
         OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND

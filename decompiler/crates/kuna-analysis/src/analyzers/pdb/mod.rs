@@ -133,9 +133,11 @@ impl AnalysisPass for PdbPass {
             }
             // A public carries the decorated name (`?init@QMessageBoxPrivate@@…`);
             // reduce it the way the loader reduces a COFF or ELF symbol.
+            let spelling = f.name.clone();
             if let Some(name) = crate::demangle::demangle_name(&f.name) {
                 f.name = name;
             }
+            let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &f.name, spelling);
             // The function must exist for the rename to bind, even when it is
             // reachable ONLY through the PDB (no call edge / no funcsym). The
             // idempotent SymFact add is a no-op when it already exists; the
@@ -144,10 +146,11 @@ impl AnalysisPass for PdbPass {
                 addr: f.vma,
                 name: f.name.clone(),
                 kind: SymKind::Function,
+                origin: origin.clone(),
             });
             // The label-gated rename (the FID precedent): overwrite the engine's own
             // sub_*/FUN_* placeholder with the PDB name, never a real symbol.
-            out.fid_names.push(FidMatch { addr: f.vma, name: f.name, by_signature: false });
+            out.fid_names.push(FidMatch { addr: f.vma, name: f.name, by_signature: false, origin });
         }
 
         out

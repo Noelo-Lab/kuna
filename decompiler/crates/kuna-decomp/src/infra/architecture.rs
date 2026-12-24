@@ -2098,8 +2098,10 @@ pub struct Architecture {
     /// reaches the varargs-override path, so it is independent of `--option
     /// formatstring`.
     pub format_stack_args: std::rc::Rc<std::collections::BTreeMap<u64, usize>>,
-    /// (kuna `elfmain`) The C runtime's `int main(int argc, char **argv, char
-    /// **envp)` for an executable's own symbol-named `main`, with its entry.
+    /// (kuna `elfmain`, `machomain`) The C runtime's `main` declaration for an
+    /// executable's own `main`, with its entry: `int main(int argc, char
+    /// **argv, char **envp)` for a symbol-named one, and with a fourth `char
+    /// **apple` for the Mach-O `LC_MAIN` convention's.
     /// Not parked on the symbol: the drive locks only its `int` return and names
     /// and types the parameters `main`'s own analysis recovers
     /// ([`crate::kuna_elfmaindecl`]).

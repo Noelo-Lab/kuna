@@ -127,8 +127,13 @@ mod pe_entry;
 /// file that names no function (`0x1ce0` where `main` is at `0x100001ce0`).
 ///
 /// A `0` entry is reported as `None` — a relocatable declares no entry, and `0` is
-/// a real address there.
+/// a real address there. A PE states none with an `AddressOfEntryPoint` of `0`,
+/// as a resource-only DLL does; `object` adds the image base to that field, so
+/// the header's own field is read instead.
 pub fn image_entry_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
+    if crate::loader::pe_headers::declared_entry_rva(bytes) == Some(0) {
+        return None;
+    }
     macho_entry::macho_main_entry_vma(bytes).or(match file.entry() {
         0 => None,
         vma => Some(vma),
@@ -2828,10 +2833,26 @@ mod tests {
     /// `AddressOfEntryPoint` are passed through byte-for-byte.
     #[test]
     fn image_entry_vma_passes_through_a_vma_entry() {
-        for name in ["cet_pie_x86_64", "entrymain_arm", "fauxware"] {
+        for name in ["cet_pie_x86_64", "entrymain_arm", "fauxware", "fmtzu_pe_x86_64.exe", "cdecllocal_pe_i386.exe"] {
             let bytes = fixture(name);
             let file = object::File::parse(bytes.as_slice()).expect("parse");
             assert_eq!(image_entry_vma(&file, &bytes), Some(file.entry()), "{name}");
+        }
+    }
+
+    /// A PE states no entry with an `AddressOfEntryPoint` of 0, as these
+    /// resource-only DLLs do. `object` reports the image base for it, which is
+    /// the `MZ` header and no code.
+    #[test]
+    fn image_entry_vma_reports_a_pe_without_an_entry_as_none() {
+        for (name, base) in [("resonly_dll_x86_64.dll", 0x1_8000_0000), ("resonly_dll_i386.dll", 0x1000_0000)] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse");
+            assert_eq!(file.entry(), base, "{name}: object adds the image base to 0");
+            assert_eq!(image_entry_vma(&file, &bytes), None, "{name}");
+            assert_eq!(image_code_entry(&file, &bytes), None, "{name}");
+            let execs = executable_sections(&file);
+            assert!(!pe_entry::pe_entry_candidates(&file, &bytes, &execs).contains(&base), "{name}");
         }
     }
 
