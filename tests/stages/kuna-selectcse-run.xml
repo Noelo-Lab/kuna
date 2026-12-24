@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="PowerPC:LE:64:default">
+<!--
+    gcc -O1 for powerpc64le. The function reads the low word of r3 through
+    several equal SUBPIECEs, all present when RuleSelectCse first runs:
+
+        struct S { ...; uint16_t buf; int valid; uint32_t pos; uint8_t arr[64]; };
+        uint64_t f(uint64_t a, uint32_t b, uint16_t c, struct S *s) {
+          uint32_t v = (uint32_t)a & 0xc05e9dc2;
+          uint32_t val = (v >> 22) & 1;
+          if (s->valid > 15) { ... two bytes of s->buf to s->arr ... }
+          else { s->buf |= val << (s->valid & 15); s->valid += 1; }
+          return v & 0xff00ff;
+        }
+
+    One scan of the reader list merges a run of equal ops in disjoint pairs,
+    so a run of four leaves two that the next offer merges. A memo that calls
+    the group settled after the first scan keeps both, the parameter and the
+    return stay 8 bytes wide, and the shift prints
+    (uint4)((a0 & 0xffffffff) >> 0x16).
+-->
+<bytechunk space="ram" offset="0x10000000" readonly="true">
+fe576a542c0026810f00092c6c0081403e0727553038477d280006a17843e77c30000681a0060579142aa67c3400e5980200a8383000a69001000839a00608791442067d22c6e7783400e898d000097d3e07085530444a7df1ff2939280046b12c0026915e00203dc20029613818237d200063782000804e3e07285530404a7d280006a178434a7d01002939d0ffff4b
+</bytechunk>
+<symbol space="ram" offset="0x10000000" name="f"/>
+</binaryimage>
+<script>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Select CSE run #1: every equal truncation of the parameter is merged" min="0" max="0">0xffffffff\)</stringmatch>
+<stringmatch name="Select CSE run #2: the parameter keeps the width the code reads" min="1" max="1">^uint4 f\(uint4 </stringmatch>
+</decompilertest>

@@ -134,7 +134,7 @@ fn is_tail_call(data: &Funcdata, call: OpId) -> bool {
 
 /// Is `fc` a call to the probe, with code after it, that nothing else has
 /// claimed?
-fn calls_probe(data: &Funcdata, fc: &FuncCallSpecs) -> bool {
+pub(crate) fn calls_probe(data: &Funcdata, fc: &FuncCallSpecs) -> bool {
     let proto = fc.proto();
     if proto.is_inline() || proto.is_no_return() || proto.get_inject_id() >= 0 {
         return false;

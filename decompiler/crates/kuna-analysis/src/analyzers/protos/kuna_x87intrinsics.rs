@@ -263,8 +263,8 @@ fn table_stubs(code: &[u8], base: u64, target: u64) -> Vec<(u64, u32)> {
 }
 
 fn name(out: &mut AnalysisOutput, addr: u64, name: &str) {
-    out.symbols.push(SymFact { addr, name: name.to_string(), kind: SymKind::Function });
-    out.fid_names.push(FidMatch { addr, name: name.to_string(), by_signature: false });
+    out.symbols.push(SymFact { addr, name: name.to_string(), kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::KnownBody) });
+    out.fid_names.push(FidMatch { addr, name: name.to_string(), by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::KnownBody) });
 }
 
 /// Bind the x87 intrinsics of an i386 image.

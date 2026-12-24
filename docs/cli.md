@@ -816,7 +816,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction |
+| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
 | `callee [<func>::]<callsite> <name\|address>` | the indirect call at this instruction goes to this function |
@@ -890,6 +890,38 @@ Saved copies, joins and later reuse of that register remain distinct. JOIN
 values, temporaries and ambiguous definition addresses use a validated
 dataflow anchor. A missing or ambiguous anchor rejects the directive rather
 than applying it to another value.
+
+**A key names a local by where it is kept and where it is first written, not by
+its printed name.** A printed name follows the output: `v2` in one run can be
+another local in the next. In place of the name, `name` and `type` take a key:
+`%<register>@<definition>` for a local in exactly that register, or
+`stack<+|->0x<offset>@<definition>` for one whose first byte is at that offset
+from the stack pointer's value at the function's entry. A parameter has a key
+too: `%edi@none` is the one that arrives in `edi`. The definition is
+`0x<address>`, the lowest address of an instruction that writes the local in
+that register, or in its stack bytes, or `none` when no instruction of the
+function does; a phi node and a call's possible write are not instructions that
+write it, and neither is a write to a copy of the local that kuna keeps in
+other storage. A register is spelled as the language spells it, or in another
+case when only one register answers to that spelling, so the lower-case name the
+C prints is one (`%ebx` is x86's `EBX`, `%xmm0_qa` its `XMM0_Qa`).
+The key is looked up in the decompile the directives are applied to, and binds
+only when exactly one local matches: none, or several, is `rejected`, never the
+nearest match. A key does not name a wider or narrower register (`%rbx` is not
+the local in `ebx`), a part of a stack object, or a value printed inside an
+expression, and it is `rejected` in a function whose code is addressed in words
+rather than bytes. A key after a directive that can split or merge variables (a
+`type` that changes a local's width or kind, or an `isolate` of a printed
+local) is `rejected`: which variable it names is known only in the next
+decompile.
+
+```bash
+kuna decompile ./localnamebatch_x86_64 two_locals \
+  --assert 'name two_locals::%ebx@0x401007 iteration' \
+  --assert 'type two_locals::%r12d@0x401009 unsigned int accumulator'
+#   unsigned int accumulator; // r12d
+#   int iteration; // ebx
+```
 
 **`format` and `isolate` change how one constant or one local is shown.**
 `format <addr> oct` prints the constant the instruction at `<addr>` reads in
@@ -2170,6 +2202,14 @@ the local variable. It also applies to filtered selections, `--jobs`, and
 from the output supplies no declaration for this conversion. Standalone and
 streamed output do not perform this batch reconciliation.
 
+An import's stub, whose jump kuna cannot follow, is defined as
+`unsigned long strfry(KUNA_ANY_ARGS)`: kuna does not know what the import takes,
+and `(void)` would say it takes nothing. The header of a `decompile-project`
+export or a unit defines the macro; the text of `decompile-all` and the `code` of
+the JSON documents only name it. `kuna decompile` without `--json` prints `(void)`
+there. To state the parameters, name them:
+`--assert 'prototype strfry char *strfry(char *s)'`.
+
 ### `--option protoorder` — decompile callees first (on by default)
 
 `decompile-all` used to decompile in address order, so each function was typed
@@ -2627,6 +2667,12 @@ count; the producer tag of a kuna warning (`calltrampoline`, `overlapbranch`,
 `tailcallframe`, ...); and `other` for the rest. Like `unstructured_gotos`, a
 warning does not change the verdict: `error` stays reserved for a function that
 failed to decompile, and the exit status is the same with or without warnings.
+A document in which some function ran into bytes that do not decode also
+carries a top-level `bad_instruction_functions`: how many records list a
+`bad-instruction` warning. Such a function still counts as decompiled, so a run
+decoded in the wrong mode can report no failure while every body is noise; this
+number is how a caller notices without reading the records. The key is absent
+when the count is 0, so a clean document is unchanged.
 A variable's `kind` is `arg` for a parameter, `stack` for a local with a frame
 offset, and `register` for a local the C declares outside the stack frame (a register,
 a temporary, or a value with no storage of its own). A `register` row carries the
@@ -2985,7 +3031,9 @@ Behaviors specific to `decompile-all`:
   entry `decompile-all` would decompile (stripped betaflight STM32F405 under
   `--mode reliable`: 1 entry listed before, 5,798 after, against the 5,797
   `decompile-all` decompiles). That costs a whole-program decode there — 0.08 s to
-  5.27 s on that firmware — which is the price of a correct answer. On x86-64
+  5.27 s on that firmware — which is the price of a correct answer. The functions
+  the gap walk accepts are walked like the other roots, so a function only they
+  call directly is listed too, as `kuna xrefs` already reports it. On x86-64
   `kuna functions` injects nothing and is unchanged: the Listing is measured
   entry-neutral on that architecture, so it stays the decompiling surfaces'
   default. The interactive console keeps the engine default off; an auto-selected
@@ -3149,10 +3197,15 @@ Behaviors specific to `decompile-all`:
     or table, and neither does a serial run that is not callee-first. The
     register arguments a serial run recovers by default on a 32-bit MSVC image
     (`calleereginputs usercall`) need every caller and callee too, so a pool
-    does not print them. Under
-    `--jobs N` with the default, the parent prints a note and call-argument
-    types, those arguments and array globals can differ from the serial run; add
-    `--option protoorder off` to both to compare them byte for byte.
+    does not print them. A PLT stub's own tail call to the export the image
+    binds it to takes the export's whole prototype where that is proven; where
+    the export declares none, the proof is the export's recovered statement,
+    which a pool worker does not hold, so the pool prints that tail call with a
+    warning, as a serial run with `--option protoorder off` does. Under
+    `--jobs N` with the default, the parent prints a note and
+    call-argument types, those arguments, array globals and those stubs can
+    differ from the serial run; add `--option
+    protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*
@@ -3400,8 +3453,11 @@ silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
 the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
 data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
 are reads of that pointer, and `--to` answers for every slot one is kept in
-(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
-such a slot are not listed yet, so there the name is refused). A function
+(ELF on x86, ARM, AArch64, PowerPC and RISC-V; reads of such a slot are not
+listed yet on MIPS or in a PowerPC64 image with several TOC bases, so there the
+name is refused). The rows are the reads the walk can attribute: a function
+whose base register it does not follow, such as PowerPC64 large-model code,
+contributes none. A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
@@ -4995,6 +5051,11 @@ measures it, with the NUL bytes no function lifted left out of the total:
 (fauxware above).
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
+When some function ran into bytes that do not decode, the completion line of any
+export also says how many, counted as `decompile-all --json` counts
+`bad_instruction_functions`: `functions: 6 ok, 0 failed; 6 ran into bad
+instructions; code: ...`. These functions are among the `ok` ones. Without any,
+the line is as above.
 
 `--layout per-function` writes one C file per function instead of `<name>.c`, so a
 consumer of a large export reads one function without slicing a whole-program file

@@ -180,11 +180,11 @@ fn rehomed_thumb_functions(file: &object::File, image: &ObjectLoadImage) -> Vec<
         .map(|sym| sym.address())
         .collect();
     image
-        .func_symbols()
+        .func_symbol_records()
         .into_iter()
-        .chain(image.func_symbol_aliases())
-        .filter(|(addr, name)| thumb.contains(addr) && !name.is_empty())
-        .map(|(addr, name)| SymFact { addr: addr & !1, name, kind: SymKind::Function })
+        .chain(image.func_symbol_alias_records())
+        .filter(|s| thumb.contains(&s.addr) && !s.name.is_empty())
+        .map(|s| SymFact { addr: s.addr & !1, name: s.name, kind: SymKind::Function, origin: s.origin })
         .collect()
 }
 
