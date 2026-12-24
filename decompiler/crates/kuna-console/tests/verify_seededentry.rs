@@ -875,6 +875,74 @@ fn removing_a_seed_gives_back_what_the_others_find() {
     assert!(listed(&prog, 0x100) && !listed(&prog, 0x110));
 }
 
+/// The fixture with A32 code only. `_start` calls `mov r0,#5; bx lr` at 0x10140.
+/// Nothing reaches `mov r0,#3; bx lr` at 0x10108, `mov r0,#7; bx lr` at 0x10120 and
+/// the function at 0x10110, listed after the commit, whose `blx 0x10120` writes
+/// Thumb from there up to the next change when it is decompiled.
+fn elf_a_decompile_repaints() -> ConsoleProgram {
+    let mut image = std::fs::read(fixture()).unwrap();
+    for (vma, words) in [
+        (START, &[0xeb00_000eu32, 0xe12f_ff1e, 0xe3a0_0003, 0xe12f_ff1e][..]),
+        (THUMB_CALLER, &[0xe92d_4800, 0xfa00_0001, 0xe8bd_8800, 0]),
+        (THUMB_CALLEE, &[0xe3a0_0007, 0xe12f_ff1e, 0, 0]),
+        (ARM_CALLER, &[0, 0, 0, 0]),
+        (ARM_CALLEE, &[0xe3a0_0005, 0xe12f_ff1e]),
+    ] {
+        for (i, word) in words.iter().enumerate() {
+            let at = (vma - START) as usize + 0x100 + 4 * i;
+            image[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    let tmp = TempFile::write("kuna_seededentry_repaint", &image);
+    let load = Bootstrap::new(&specs()).options(&LoadOptions::default()).object(tmp.as_str());
+    let mut prog = commit(load.unwrap());
+    assert_eq!(functions(&prog).iter().map(|f| f.0).collect::<Vec<_>>(), [START, ARM_CALLEE]);
+    let caller = code(&prog, THUMB_CALLER);
+    prog.declare_function(caller, None, 0xc, NameSource::Declared).unwrap();
+    prog
+}
+
+fn seed_arm(prog: &mut ConsoleProgram, vma: u64) {
+    let seed = arm_seed(prog, vma, Some(ArmIsa::Arm));
+    prog.seed_function(seed).unwrap();
+}
+
+/// A seed states its context over what the image holds now: a decompile since the
+/// seed before it may have written another one there.
+#[test]
+fn a_seed_after_a_decompile_takes_effect() {
+    for other in [None, Some(0x10108)] {
+        let mut prog = elf_a_decompile_repaints();
+        if let Some(other) = other {
+            seed_arm(&mut prog, other);
+        }
+        assert!(!thumb_at(&prog, ARM_CALLEE), "{other:x?}");
+        decompile(&mut prog, THUMB_CALLER);
+        assert!(thumb_at(&prog, ARM_CALLEE), "{other:x?}: the decompile's write");
+        seed_arm(&mut prog, ARM_CALLEE);
+        assert!(!thumb_at(&prog, ARM_CALLEE), "{other:x?}");
+        let c = decompile(&mut prog, ARM_CALLEE);
+        assert!(decodes(&c) && c.contains("return 5;"), "{other:x?}: {c}");
+    }
+}
+
+/// Stating a seed again after a decompile wrote over its function restores it,
+/// whether the image had it in that context (0x10140) or the seed painted it
+/// (0x10120).
+#[test]
+fn a_seed_stated_again_after_a_decompile_takes_effect() {
+    for (vma, returns) in [(ARM_CALLEE, "return 5;"), (THUMB_CALLEE, "return 7;")] {
+        let mut prog = elf_a_decompile_repaints();
+        seed_arm(&mut prog, vma);
+        decompile(&mut prog, THUMB_CALLER);
+        assert!(thumb_at(&prog, vma), "{vma:#x}: the decompile's write");
+        seed_arm(&mut prog, vma);
+        assert!(!thumb_at(&prog, vma), "{vma:#x}");
+        let c = decompile(&mut prog, vma);
+        assert!(decodes(&c) && c.contains(returns), "{vma:#x}: {c}");
+    }
+}
+
 /// A callee that runs into the function of another seed may return, so the rest
 /// of its caller stays part of the seeded function.
 #[test]

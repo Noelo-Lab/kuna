@@ -287,6 +287,12 @@ impl SeededBaseContext {
         out
     }
 
+    /// The value of `var` recorded at `vma`, where a seed paints it.
+    fn value_at(&self, var: &str, vma: u64) -> Option<u32> {
+        let runs = self.vars.get(var)?.runs_for_span(vma, vma.saturating_add(1));
+        runs.first().map(|&(.., value)| value)
+    }
+
     /// Drop any sub-spans no longer covered by any active seed.
     fn retain_covered(&mut self, seeds: &[SeededFunction]) {
         let mut by_var: BTreeMap<&str, Vec<(u64, u64)>> = BTreeMap::new();
@@ -341,6 +347,9 @@ impl ConsoleProgram {
     /// After the commit, the first seed with a context costs about the same, and
     /// so does the first after a change to the image's own functions. Every other
     /// one costs its own walk, and those of the seeds its function was in the way of.
+    ///
+    /// A decompile can write the modes its own calls set over other functions, seeded
+    /// ones too. Seeding such a function after that, or again, restores it.
     ///
     /// Seeded before the commit, the entry is listed by the commit. Seeded after
     /// it, the entry is listed and its context painted at once, but the
@@ -814,7 +823,12 @@ impl ConsoleProgram {
                 read = Some(ImageRead { vars: vars.clone(), cover, memo: DecodeMemo::default() });
             }
             let ImageRead { cover, memo, .. } = read.as_mut().expect("the image was just read");
-            seed_flow(&image, cover, memo, seed.vma, &seed.context, taken).map(Rc::new)
+            let at = Address::new(Rc::clone(&code_space), seed.vma);
+            let known = seed.context.iter().all(|(var, value)| {
+                let live = || arch.with_context_db(|db| db.get_variable_value(var.as_bytes(), &at)).ok();
+                self.seeded.base.value_at(var, seed.vma).or_else(live) == Some(*value)
+            });
+            seed_flow(&image, cover, memo, seed.vma, &seed.context, known, taken).map(Rc::new)
         };
         let mut bodies = Vec::new();
         let mut walks = Vec::new();
@@ -924,7 +938,8 @@ impl ConsoleProgram {
 
     /// Make `seeds`, just walked, the list, and the context database hold their
     /// paints over what the image held: where two overlap, those of the seed at
-    /// the higher address.
+    /// the higher address. A walk done again is painted again even when it gives
+    /// the same, since a decompile may have written over it.
     fn paint_seeds(&mut self, seeds: Vec<SeededFunction>) -> KunaResult<()> {
         let flows = |seeds: &[SeededFunction]| -> BTreeMap<u64, Rc<SeedFlow>> {
             seeds.iter().map(|seed| (seed.vma, Rc::clone(&seed.flow))).collect()
@@ -932,7 +947,7 @@ impl ConsoleProgram {
         let (old, new) = (flows(&self.seeded.list), flows(&seeds));
         let changed = |a: &BTreeMap<u64, Rc<SeedFlow>>, b: &BTreeMap<u64, Rc<SeedFlow>>| {
             a.iter()
-                .filter(|(vma, flow)| b.get(vma).is_none_or(|other| other.paints != flow.paints))
+                .filter(|(vma, flow)| b.get(vma).is_none_or(|other| !Rc::ptr_eq(other, flow)))
                 .flat_map(|(_, flow)| flow.paints.iter().cloned())
                 .collect::<Vec<_>>()
         };
@@ -970,7 +985,7 @@ impl ConsoleProgram {
             let rest: Vec<_> = spans.iter().map(|&span| paint(span, 0)).collect();
             self.write_context(&self.seeded.base.paints_for(&rest))?;
         }
-        if old.iter().any(|(vma, flow)| new.get(vma).is_none_or(|other| other.paints != flow.paints)) {
+        if old.iter().any(|(vma, flow)| new.get(vma).is_none_or(|other| !Rc::ptr_eq(other, flow))) {
             self.seeded.base.retain_covered(&seeds);
         }
         self.seeded.list = seeds;

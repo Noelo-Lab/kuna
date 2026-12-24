@@ -66,7 +66,7 @@ struct Step {
 /// The code the image's own functions decode.
 #[derive(Default)]
 pub struct CodeCover {
-    /// The image's own context runs, by variable.
+    /// The context the steps were decoded in, by variable.
     modes: BTreeMap<String, Vec<Run>>,
     steps: FxHashMap<u64, Step>,
     spans: Vec<(u64, u64)>,
@@ -295,7 +295,7 @@ impl CodeCover {
         in_spans(&self.spans, vma)
     }
 
-    /// The value the image itself gives `var` at `vma`.
+    /// The value of `var` that `vma` was decoded in.
     fn mode(&self, var: &str, vma: u64) -> Option<u32> {
         let runs = self.modes.get(var)?;
         let after = runs.partition_point(|&(lo, ..)| lo <= vma);
@@ -317,17 +317,18 @@ impl CodeCover {
 /// Walk from `entry` in `context` over the code of `image` that `cover` does not
 /// hold, and that `taken`, the functions of other seeds ordered as
 /// [`SeedFlow::paints`], does not state in another context. `cover` knows every
-/// variable of `context`. An entry it holds in the same context adds nothing.
+/// variable of `context`. An entry it holds adds nothing when it is `known`: the
+/// image has it in `context` now, which a decompile since `cover` may have changed.
 pub fn seed_flow(
     image: &SeedImage<'_>,
     cover: &CodeCover,
     memo: &mut DecodeMemo,
     entry: u64,
     context: &BTreeMap<String, u32>,
+    known: bool,
     taken: &[&ContextPaint],
 ) -> KunaResult<SeedFlow> {
     let covered = cover.contains(entry);
-    let known = covered && context.iter().all(|(var, value)| cover.mode(var, entry) == Some(*value));
     let next = cover.next_start(entry);
     let own = if covered || in_spans(&cover.open, entry) { entry..next } else { 0..0 };
     let vars: Vec<&str> = context.keys().map(String::as_str).collect();
@@ -364,7 +365,7 @@ pub fn seed_flow(
     walk.pending.insert(context.values().copied().collect(), vec![entry]);
     walk.run()?;
     let flow = walk.finish(entry, next);
-    Ok(if known { SeedFlow { body: flow.body, ..SeedFlow::default() } } else { flow })
+    Ok(if covered && known { SeedFlow { body: flow.body, ..SeedFlow::default() } } else { flow })
 }
 
 /// The values of the seed's variables, in the order of [`SeedWalk::vars`].
@@ -411,8 +412,8 @@ impl SeedWalk<'_> {
         taken
     }
 
-    /// Whether the image decodes the function at `vma` in another mode than
-    /// `mode`, so that its decode says nothing about the function.
+    /// Whether `cover` decoded the function at `vma` in another mode than `mode`,
+    /// so that its steps say nothing about the function.
     fn misread(&self, vma: u64, mode: &Mode) -> bool {
         !self.free(vma)
             && self.vars.iter().zip(mode).any(|(var, value)| {

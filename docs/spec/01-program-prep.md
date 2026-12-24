@@ -10650,6 +10650,11 @@ decoded its function in another context (`SeedFlow::meets`) or were turned back 
 (`DecodeMemo`). The listing follows the walks: after a removal it holds what the
 remaining seeds call, apart from the removed function itself.
 
+A decompile can write the modes its calls commit over functions nobody decompiled yet.
+Whether the image already has a seed's function in the stated context is therefore read
+from the live context when the seed comes, and a seed that is stated again is painted
+again.
+
 One case is left. When the image misreads a callee that never returns, a walk cannot
 tell and runs on into the function behind the call, which then counts as part of the
 seeded one. Another seed that calls that function in its real mode does not enter it.
