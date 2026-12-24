@@ -335,13 +335,15 @@ fn the_kept_syntax_of_corpus_functions_is_their_printed_c() {
     );
 }
 
-/// Two x86-64 functions whose keys are easy to get wrong.
+/// Three x86-64 functions whose keys are easy to get wrong.
 ///
 /// `chain` reads its parameter from RDI once, then walks in RDI a list that comes
 /// in R10, which passes no parameter: `mov rax, [rdi]; test r10, r10; je out;
 /// mov rdi, r10; loop: add rax, [rdi + 8]; mov rdi, [rdi]; test rdi, rdi; jne
 /// loop; out: ret`. `buffer` hands a buffer it reaches only by its address to its
 /// second parameter: `sub rsp, 0x48; mov rdi, rsp; call rsi; add rsp, 0x48; ret`.
+/// `product` takes two doubles, in registers the specification spells in mixed
+/// case (`XMM0_Qa`): `mulsd xmm0, xmm1; ret`.
 const KEYS: &str = r#"<decompilertest><binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x100000" readonly="true">
 488b074d85d2740f4c89d748034708488b3f4885ff75f4c3
@@ -349,15 +351,19 @@ const KEYS: &str = r#"<decompilertest><binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x100020" readonly="true">
 4883ec484889e7ffd64883c448c3
 </bytechunk>
+<bytechunk space="ram" offset="0x100040" readonly="true">
+f20f59c1c3
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="chain"/>
 <symbol space="ram" offset="0x100020" name="buffer"/>
+<symbol space="ram" offset="0x100040" name="product"/>
 </binaryimage></decompilertest>"#;
 
 #[test]
 fn a_key_names_the_declared_variable_and_no_other() {
     let dt = parse_image("keys", KEYS.as_bytes()).expect("parse the image");
     let kept = kept_syntax("keys", &dt);
-    let [(_, chain), (_, buffer)] = &kept[..] else { panic!("both functions decompile") };
+    let [(_, chain), (_, buffer), (_, product)] = &kept[..] else { panic!("the three functions decompile") };
     let register = |name: &str| Home::Register(name.to_string());
     let declared = |doc: &Document, home: Home, param: bool| {
         let mut found = doc.declared.iter().filter(|d| d.param.is_some() == param && d.homes.contains(&home));
@@ -371,6 +377,8 @@ fn a_key_names_the_declared_variable_and_no_other() {
     let undefined = |storage| -> Result<VariableKey, String> { Ok(VariableKey { storage, defined_at: None }) };
     assert_eq!(declared(buffer, register("rsi"), true), undefined(KeyStorage::Register("rsi".to_string())));
     assert_eq!(declared(buffer, Home::Stack(-0x48), false), undefined(KeyStorage::Stack(-0x48)));
+    let factor = declared(product, register("xmm1_qa"), true);
+    assert_eq!(factor, undefined(KeyStorage::Register("xmm1_qa".to_string())));
 }
 
 /// The operands of node `index`, in order.

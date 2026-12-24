@@ -13,18 +13,20 @@
 //! Nothing here feeds the IR or the emitted C.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype::IPTR_SPACEBASE;
-use kuna_base::space::AddrSpace;
+use kuna_base::space::{AddrSpace, VarnodeStorage};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
 use crate::context::{HighVariableId, OpId};
 use crate::database::{symbol_category, SymbolId};
+use crate::engine_translate::EngineTranslate;
 use crate::fspec::ProtoParameter;
 use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::FxHashMap;
@@ -85,6 +87,29 @@ enum Keyed {
     High(HighVariableId),
 }
 
+/// The registers `name` can mean: the one spelled exactly so, else every one
+/// spelled so in another case (`xmm0_qa` is x86's `XMM0_Qa`). A back end that
+/// lists no registers is asked for the two one-case spellings.
+fn registers_named(translate: &dyn EngineTranslate, name: &str) -> Vec<VarnodeStorage> {
+    if let Some(found) = translate.probe_register(name) {
+        return vec![found];
+    }
+    let mut all = BTreeMap::new();
+    translate.get_all_registers(&mut all);
+    let mut spelled: Vec<String> =
+        all.into_values().filter(|register| register.eq_ignore_ascii_case(name)).collect();
+    if spelled.is_empty() {
+        spelled = vec![name.to_ascii_uppercase(), name.to_ascii_lowercase()];
+    }
+    let mut found: Vec<VarnodeStorage> = Vec::new();
+    for storage in spelled.iter().filter_map(|register| translate.probe_register(register)) {
+        if !found.contains(&storage) {
+            found.push(storage);
+        }
+    }
+    found
+}
+
 /// The storage a key's variable must occupy.
 struct KeyPlace {
     space: Rc<AddrSpace>,
@@ -126,27 +151,10 @@ impl KeyPlace {
     fn find(fd: &Funcdata, arch: &Architecture, storage: &KeyStorage) -> Result<Self, String> {
         match storage {
             KeyStorage::Register(name) => {
-                let lookup = arch.translate();
-                let found = match lookup.probe_register(name) {
-                    Some(found) => vec![found],
-                    None => {
-                        let mut found = Vec::new();
-                        for other in [name.to_ascii_uppercase(), name.to_ascii_lowercase()] {
-                            if &other == name {
-                                continue;
-                            }
-                            if let Some(storage) = lookup.probe_register(&other) {
-                                if !found.contains(&storage) {
-                                    found.push(storage);
-                                }
-                            }
-                        }
-                        found
-                    }
-                };
+                let found = registers_named(arch.translate(), name);
                 let [register] = &found[..] else {
                     return Err(format!(
-                        "the processor specification has {} register named {name} in upper or lower case",
+                        "the processor specification has {} register named {name} in any case",
                         if found.is_empty() { "no" } else { "more than one" }
                     ));
                 };
