@@ -815,6 +815,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `isolate [<func>::]<symbol>` | this local is its own variable: it is not merged with another |
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
+| `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
@@ -841,6 +842,16 @@ including a `typedef` you asserted earlier in the same run.
 A `data` declaration replaces inferred strings that overlap its byte range,
 including one that runs past either end. Interior named data and previous
 explicit declarations retain their mappings.
+
+A `data-name` states a name alone. A global that starts at the address keeps its type,
+its extent and its locks under the new name; where no symbol is, the name is printed in
+place of `dat_<addr>` and the accesses there stay as they are. It is rejected, with why,
+for an address the image has no byte at, a function's code, an import's slot, or the
+inside of a larger object, and for a name that is not a C identifier, names a type or an
+enumeration's constant, or is something else's. A later `data-name` for the address, or a
+`data`, `import` or `function` at or over it, replaces the name, and the outcome's detail
+says so; a global that starts inside a `data` object keeps its name. A later `data`,
+`import` or `function` that gives something else the name is rejected.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The

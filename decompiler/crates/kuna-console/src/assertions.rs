@@ -25,6 +25,7 @@
 //!   isolate [<func>::]<symbol>             isolate              P6 merge-aggressiveness
 //!   typedef <C declaration>                parse line           P5
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
+//!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
@@ -59,7 +60,7 @@
 //!   in-process surface — where the loader's symbols are
 //!   already mapped by the time a caller can say anything — re-applies the
 //!   property to the symbols the range covers.
-//! * **Program-scoped** (`function`, `typedef`, `prototype`, `data`, `import`) is applied
+//! * **Program-scoped** (`function`, `typedef`, `prototype`, `data`, `data-name`, `import`) is applied
 //!   by [`apply_program_scoped`] right after the analysis commit, so a declared
 //!   fact outranks whatever discovery decided.
 //! * **Function-scoped** (`param`, `return`, `comment`, `flow`, `callee`, `callproto`) is turned into
@@ -121,6 +122,9 @@ pub enum Body {
     Prototype { func: String, decl: String },
     /// `data <addr|[space,addr]> <C typedeclaration>` — a named, typed global.
     Data { addr: u64, space: Option<String>, decl: String },
+    /// `data-name <addr> <name>` — the name of the data at `addr`, and nothing
+    /// else of it: no type, no size and no lock.
+    DataName { addr: u64, name: String },
     /// `import <slot> <name>` — the pointer word at `slot` holds the address of
     /// the external function `name`, as an import table entry would say.
     Import { addr: u64, name: String },
@@ -199,6 +203,7 @@ impl Body {
             Body::Typedef { .. } => ("typedef", "P5", "type-propagation"),
             Body::Prototype { .. } => ("prototype", "P4", "prototype-source"),
             Body::Data { .. } => ("data", "P5", "const-pointer"),
+            Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
@@ -541,6 +546,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
         };
         prog.set_assertion_outcome(i, outcome);
     }
+    crate::kuna_dataname::settle(prog);
 }
 
 pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
@@ -561,6 +567,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::Prototype { func, decl } => apply_prototype(prog, func, decl, slot),
         Body::JumpTable { addr, targets } => crate::jump_targets::install(prog, *addr, targets),
         Body::Data { addr, space, decl } => apply_data(prog, space.as_deref(), *addr, decl),
+        Body::DataName { addr, name } => crate::kuna_dataname::apply(prog, *addr, name),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
@@ -1020,6 +1027,7 @@ pub(crate) fn apply_data(
     if name.is_empty() {
         return Err("a data declaration must name the symbol".into());
     }
+    crate::kuna_dataname::check_unstated(prog.arch(), &addr, &name)?;
     let size = ct.get_size();
     let inherit = prog.arch().symboltab.get_property(&addr);
     let flags = varnode_flags::namelock
@@ -1038,6 +1046,9 @@ pub(crate) fn apply_data(
         .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
         .map_err(|e| e.explain().to_string())?;
     arch.symboltab.set_attribute(sym, flags);
+    // The declaration's name replaces one a `data-name` stated before it.
+    crate::kuna_dataname::replaced(arch, &addr);
+    crate::kuna_dataname::forget_under(prog, &addr, size.max(0) as u64, true);
     if volatile && size > 0 {
         paint_property(prog, addr, size, varnode_flags::volatil)?;
     }

@@ -1,0 +1,27 @@
+<decompilertest>
+<!-- kuna `map data-name`: add_tick(int n) { return ticks += n; } over a word that no
+     symbol covers. The word lies below the function, so no function's extent holds it. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x0f00">05000000</bytechunk>
+<bytechunk space="ram" offset="0x1000" readonly="true">8b05fafeffff01f88905f2feffffc3</bytechunk>
+<symbol space="ram" offset="0x1000" name="add_tick"/>
+</binaryimage>
+<script>
+  <com>parse line extern int add_tick(int n);</com>
+  <com>lo fu add_tick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map data-name 0xf00 ticks</com>
+  <com>lo fu add_tick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map data-name 0xf00 n</com>
+  <com>lo fu add_tick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="data-name #1: without the directive the word has its address's name" min="1" max="1">^ *dat_f00 = </stringmatch>
+<stringmatch name="data-name #2: the stated name is printed in its place" min="1" max="1">^ *ticks = </stringmatch>
+<stringmatch name="data-name #3: a parameter of the same name leaves the data qualified" min="1" max="1">^ *::n = </stringmatch>
+</decompilertest>

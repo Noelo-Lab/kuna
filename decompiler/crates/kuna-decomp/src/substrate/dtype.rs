@@ -6627,6 +6627,16 @@ impl TypeFactoryImpl {
         Ok(b)
     }
 
+    /// (kuna) Whether an enumeration names one of its values `name`. The project
+    /// header declares an enumerator beside the functions and the globals, and
+    /// neither `find_by_name` nor the symbol table sees it.
+    pub fn has_enumerator(&self, name: &str) -> bool {
+        self.store.borrow().tree.iter().any(|key| match &key.0.kind {
+            DatatypeKind::Enum { namemap } => namemap.values().any(|value| value == name),
+            _ => false,
+        })
+    }
+
     // -- Dependency ordering (type.cc:3745-3773) ------------------------------
 
     /// Place all interned data-types in dependency order (C++

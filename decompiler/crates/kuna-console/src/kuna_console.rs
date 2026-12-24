@@ -1704,6 +1704,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     );
     // (kuna) Nor this: an import a packer stripped from the import table.
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMapDataName), &["map", "data-name"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 

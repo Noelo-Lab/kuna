@@ -1359,14 +1359,15 @@ fn usage() {
          exclusive end bounds its flow so it stops swallowing its neighbours.\n\
          \n\
          --assert <directive | @file> (repeatable) states a fact the engine could not\n\
-         derive.  The vocabulary is function, typedef, prototype, data, import, param,\n\
-         return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
+         derive.  The vocabulary is function, typedef, prototype, data, data-name,\n\
+         import, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
          readonly, volatile, mmio-mask, bytes -- for instance `prototype login int login(char *user,char *pw)`,\n\
          `type v2 char[16]`,\n\
          `name v2 credbuf`, `readonly 0x404028+8`, `flow 0x1405 return`.\n\
          `format <addr> hex|dec|oct|bin|char [<value>]` sets the form the constant\n\
          read at <addr> is printed in; `isolate <symbol>` keeps a local from being\n\
          merged with another.\n\
+         `data-name <addr> <name>` names the data at <addr> and states no type for it.\n\
          `import <slot> <name>` says the pointer word at <slot> holds the address of\n\
          the external function <name>, so a call through it is a call to <name>.\n\
          `bytes <addr> <hex|@FILE>` overlays recovered plaintext -- what a packer\n\

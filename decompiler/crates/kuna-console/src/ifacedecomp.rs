@@ -1563,6 +1563,7 @@ decomp_command!(
         let (ct, name, volatile) =
             crate::grammar::parse_type_with_volatile(&typetext, prog.arch().types(), org)
                 .map_err(|e| IfaceError::parse(e.explain().to_string()))?;
+        crate::kuna_dataname::check_unstated(prog.arch(), &addr, &name).map_err(IfaceError::execution)?;
         // Global branch: build the flags, resolve/create the scope, add the mapped
         // symbol, set the locks, and (for a namespace scope) register its range.
         use kuna_decomp::varnode::varnode_flags;
@@ -1582,6 +1583,8 @@ decomp_command!(
             .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         arch.symboltab.set_attribute(sym, flags);
+        // (kuna) As `apply_data`: the declaration's name replaces a stated one.
+        crate::kuna_dataname::replaced(arch, &addr);
         if volatile && size > 0 {
             let last = &addr + size as i64;
             arch.symboltab.set_property_range(varnode_flags::volatil, &addr, &last);
@@ -1596,6 +1599,7 @@ decomp_command!(
             let last = entry.get_last();
             arch.symboltab.add_range(scope, spc, first, last);
         }
+        crate::kuna_dataname::forget_under(prog, &addr, size.max(0) as u64, true);
         Ok(())
     }
 );
@@ -4136,16 +4140,30 @@ decomp_command!(
     }
 );
 
+/// Runs the rest of `s` as the program-scoped directive `keyword`.
+fn apply_directive(status: &mut IfaceStatus, s: &mut CommandStream, keyword: &str) -> IfaceResult<()> {
+    let directive = crate::assertsyntax::parse_directive(&format!("{keyword} {}", s.rest()))
+        .map_err(IfaceError::parse)?;
+    let prog = dcp_mut(status)?.conf.as_mut()
+        .ok_or_else(|| IfaceError::execution("No load image present"))?;
+    crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
+        .map_err(IfaceError::execution)
+}
+
 decomp_command!(
     /// Import a symbolic mask for one memory-mapped register.
     IfcMmioMask,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
-        let directive = crate::assertsyntax::parse_directive(&format!("mmio-mask {}", s.rest()))
-            .map_err(IfaceError::parse)?;
-        let prog = dcp_mut(status)?.conf.as_mut()
-            .ok_or_else(|| IfaceError::execution("No load image present"))?;
-        crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
-            .map_err(IfaceError::execution)
+        apply_directive(status, s, "mmio-mask")
+    }
+);
+
+decomp_command!(
+    /// (kuna) `map data-name <addr> <name>`: name the data at `<addr>`
+    /// ([`crate::kuna_dataname`]). Not a C++ command.
+    IfcMapDataName,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        apply_directive(status, s, "data-name")
     }
 );
 

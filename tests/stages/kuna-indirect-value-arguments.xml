@@ -31,6 +31,10 @@
 <symbol space="ram" offset="0x1700" name="stack_cursor"/>
 <bytechunk space="ram" offset="0x1740" readonly="true">9de3bfa0b4102000b6102002f2062004b4068019f0060000b6a6e00112bffffc01000000b010001a81c7e00881e80000</bytechunk>
 <symbol space="ram" offset="0x1740" name="collision_cursor"/>
+<bytechunk space="ram" offset="0x1780" readonly="true">9de3bfa0b4102000b6102002f2062004b4068019f0060000b6a6e00112bffffc01000000b010001a81c7e00881e80000</bytechunk>
+<symbol space="ram" offset="0x1780" name="stated_cursor"/>
+<!-- Data below every function, which a data-name states a name for. -->
+<bytechunk space="ram" offset="0x0f00">00000000</bytechunk>
 </binaryimage>
 <script>
   <com>parse line typedef struct Pair { int a; int b; } Pair;</com>
@@ -54,6 +58,8 @@
   <com>parse line extern void stack_pointer_reverse(int a,int b);</com>
   <com>parse line extern int stack_cursor(int a,int b,int c,int d,int e,int f,Link value);</com>
   <com>parse line extern int collision_cursor(Link value,int value_addr);</com>
+  <com>parse line extern int stated_cursor(Link node);</com>
+  <com>map data-name 0xf00 node_addr</com>
   <com>lo fu stack_value</com>
   <com>decompile</com>
   <com>print C</com>
@@ -96,6 +102,9 @@
   <com>lo fu collision_cursor</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu stated_cursor</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="local aggregate is passed by value" min="1" max="1">value_sink\(v[0-9]+\);</stringmatch>
@@ -113,6 +122,7 @@
 <stringmatch name="mutable ABI pointer advances through its local" min="2" max="2">value_addr = value_addr-&gt;next;</stringmatch>
 <stringmatch name="by-value parameter never used as pointer" min="0" max="0">value-&gt;</stringmatch>
 <stringmatch name="unused parameter name is reserved for pointer alias" min="1" max="1">Link \*value_addr_1 = &amp;value;</stringmatch>
+<stringmatch name="a name stated for data is reserved for pointer alias" min="1" max="1">Link \*node_addr_1 = &amp;node;</stringmatch>
 <stringmatch name="the call never passes the ABI pointer" min="0" max="0">value_sink\(&amp;v[0-9]+\);</stringmatch>
 <stringmatch name="the indirect call never passes the ABI pointer" min="0" max="0">\(\*fn\)\(&amp;v[0-9]+\);</stringmatch>
 <stringmatch name="the function pointer signature never keeps the ABI pointer" min="0" max="0">void \(\*fn\)\(Pair \*\)</stringmatch>
