@@ -1,0 +1,5 @@
+LIBRARY pe_dataexport_x86_64
+EXPORTS
+    exported_counter DATA
+    exported_name DATA
+    counter_alias = exported_counter DATA

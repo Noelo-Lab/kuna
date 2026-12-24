@@ -369,6 +369,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "itaniumrtti" => if !conf.analysis_itaniumrtti { "off" } else if conf.itaniumrtti_types { "on" } else { "names" },
         "armframes" => if !conf.analysis_armframes { "off" }
             else if conf.analysis_armframes_full { "on" } else { "inventory" },
+        "regoffset" => if conf.analysis_regoffset_all { "all" } else { "pic" },
         "x86listingswitch" => on_off(conf.analysis_x86listingswitch),
         "addrtakenentry" => on_off(conf.analysis_addrtakenentry),
         // (kuna `flowmode`) Valued `on|aftercall|off`, so it reports its own token.
@@ -1496,7 +1497,7 @@ impl IfaceCommandAction for IfcKunaFunctionBounds {
             .ok_or_else(|| IfaceError::execution("No default code space"))?;
         let addr = kuna_base::address::Address::new(space, start);
         let name = prog
-            .declare_function(addr, name.as_deref(), size)
+            .declare_function(addr, name.as_deref(), size, crate::engine::NameSource::Declared)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         let unmapped = prog.declaration_note(start);
         status.out(&format!(

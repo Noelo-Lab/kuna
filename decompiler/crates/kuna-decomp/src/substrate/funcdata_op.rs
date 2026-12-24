@@ -119,6 +119,7 @@ impl Funcdata {
             }
         }
         self.obank_mut().change_opcode(op, t_op);
+        self.bump_cse_root(op);
     }
     /// `data.opSetOpcode(op, opc)` taking a bare [`OpCode`] and resolving it
     /// through the W6 `inst[]` boundary (`w6_type_op`).  Convenience for in-crate
@@ -273,6 +274,10 @@ impl Funcdata {
     /// Statement order is load-bearing: `op->setOutput(0)` MUST come before
     /// `vbank.makeFree(vn)`.
     pub fn op_unset_output(&mut self, op: OpId) {
+        self.op_unset_output_impl(op, true);
+    }
+
+    fn op_unset_output_impl(&mut self, op: OpId, bump_root: bool) {
         self.kuna_preserve_extension_storage(op);
         let vn = match self.obank().get(op).expect("op_unset_output: stale op").get_out() {
             Some(v) => v,
@@ -281,6 +286,25 @@ impl Funcdata {
         self.obank_mut().get_mut(op).expect("op_unset_output: stale op").set_output(None);
         self.vbank_mut().make_free(vn);
         self.vbank_mut().get_mut(vn).expect("op_unset_output: stale vn").clear_cover();
+        if bump_root {
+            self.bump_cse_root(op);
+        }
+    }
+
+    /// Bump the dirty generation of the CSE group rooted at `op`'s in0.  One
+    /// call per hash-affecting mutation; the descend hooks already cover slot-0
+    /// membership moves, so callers use this for content changes (non-root
+    /// inputs, opcode, output).  With those hooks it counts every change to an
+    /// op, which the `rulecache` declines rely on too.  Nothing is remembered
+    /// before a pool run is long, so nothing is counted there.
+    #[inline]
+    pub(crate) fn bump_cse_root(&mut self, op: OpId) {
+        if self.long_rule_run() == 0 {
+            return;
+        }
+        if let Some(vn0) = self.obank().get(op).and_then(|o| o.get_in(0)) {
+            self.vbank_mut().bump_dirty_gen(vn0);
+        }
     }
 
     /// Set the output Varnode of the given op (C++ `Funcdata::opSetOutput`,
@@ -320,8 +344,12 @@ impl Funcdata {
         if self.obank().get(op).expect("op_set_output: stale op").get_out() == Some(vn) {
             return Ok(());
         }
+        // The CSE hash includes the output size and the heritage predicate the
+        // output address, so re-attaching an output invalidates this op's group.
+        // Counted first: the attachment can fail once the old output is gone.
+        self.bump_cse_root(op);
         if self.obank().get(op).expect("op_set_output: stale op").get_out().is_some() {
-            self.op_unset_output(op);
+            self.op_unset_output_impl(op, false);
         }
         if let Some(defop) = self.vbank().get(vn).expect("op_set_output: stale vn").get_def() {
             self.op_unset_output(defop);
@@ -358,6 +386,10 @@ impl Funcdata {
     /// `op->clearInput(slot)` (the C++ comment: "Must be called AFTER
     /// descend_erase").
     pub fn op_unset_input(&mut self, op: OpId, slot: int4) {
+        self.op_unset_input_impl(op, slot, true);
+    }
+
+    fn op_unset_input_impl(&mut self, op: OpId, slot: int4, bump_root: bool) {
         let vn = self
             .obank()
             .get(op)
@@ -366,6 +398,12 @@ impl Funcdata {
             .expect("op_unset_input: null input (C++ UB)");
         self.vbank_mut().erase_descend(vn, op);
         self.obank_mut().get_mut(op).expect("op_unset_input: stale op").clear_input(slot);
+        // Slot 0 clears in0 itself (so this is a no-op there; the old root was
+        // already bumped by erase_descend); any other slot leaves in0 intact and
+        // only the hash changed, so bump the group root.
+        if bump_root {
+            self.bump_cse_root(op);
+        }
     }
 
     /// C++ `Varnode::copySymbol` (varnode.cc:512): copy any bound dynamic
@@ -489,8 +527,17 @@ impl Funcdata {
             }
         }
 
+        // A non-root input change alters the hash but not the in0 membership;
+        // slot 0 moves the root and is already bumped by the descend hooks.
+        // Counted first: linking the new input can fail once the old one is gone.
+        if slot != 0 {
+            self.bump_cse_root(op);
+        }
         if self.obank().get(op).expect("op_set_input: stale op").get_in(slot).is_some() {
-            self.op_unset_input(op, slot);
+            // Erase the old link without its root content bump; the single bump
+            // above covers the hash change (slot 0 is already covered by the
+            // descend erase/add of the two roots).
+            self.op_unset_input_impl(op, slot, false);
         }
         // Add this op to list of vn's descendants.
         self.vbank_mut().add_descend(vn, op)?;
@@ -503,6 +550,7 @@ impl Funcdata {
     /// `funcdata_op.cc:131`).  More efficient than two `opSetInput` calls and
     /// does not disturb the descend lists (the C++ uses raw `setInput`).
     pub fn op_swap_input(&mut self, op: OpId, slot1: int4, slot2: int4) {
+        let before_in0 = self.obank().get(op).and_then(|o| o.get_in(0));
         let o = self.obank_mut().get_mut(op).expect("op_swap_input: stale op");
         // Varnode *tmp = op->getIn(slot1);
         let tmp = o.get_in(slot1);
@@ -511,6 +559,17 @@ impl Funcdata {
         o.set_input(in2, slot1);
         // op->setInput(tmp,slot2);
         o.set_input(tmp, slot2);
+        let after_in0 = self.obank().get(op).and_then(|o| o.get_in(0));
+        // Raw swap moves no descend links, so invalidate the root the op leaves
+        // and the one it joins (a no-op when in0 is unchanged).
+        if let Some(root) = before_in0 {
+            self.vbank_mut().bump_dirty_gen(root);
+        }
+        if after_in0 != before_in0 {
+            if let Some(root) = after_in0 {
+                self.vbank_mut().bump_dirty_gen(root);
+            }
+        }
     }
 
     /// Replace all input Varnodes from the given array
@@ -536,13 +595,23 @@ impl Funcdata {
     /// Remove the input Varnode in the given slot; later inputs renumber down
     /// (C++ `Funcdata::opRemoveInput`, `funcdata_op.cc:291`).
     pub fn op_remove_input(&mut self, op: OpId, slot: int4) {
+        // The unset already invalidates the root for slot != 0 (hash change)
+        // and, for slot 0, the old root via its descend erase.
         self.op_unset_input(op, slot);
         self.obank_mut().get_mut(op).expect("op_remove_input: stale op").remove_input(slot);
+        // Removing slot 0 shifts the old slot 1 into in0: invalidate that new
+        // group root (the op's descend link to it never moved, so no hook did).
+        if slot == 0 {
+            self.bump_cse_root(op);
+        }
     }
 
     /// Insert space for a new input Varnode before the given slot, then set it
     /// (C++ `Funcdata::opInsertInput`, `funcdata_op.cc:308`).
     pub fn op_insert_input(&mut self, op: OpId, vn: VarnodeId, slot: int4) -> KunaResult<()> {
+        // Inserting at slot 0 moves the current in0 to slot 1, and the insertion
+        // stands even if `vn` cannot be linked, so its group is counted first.
+        self.bump_cse_root(op);
         self.obank_mut().get_mut(op).expect("op_insert_input: stale op").insert_input(slot);
         self.op_set_input(op, vn, slot)
     }
@@ -1783,35 +1852,52 @@ impl Funcdata {
         if list.is_empty() {
             return Ok(());
         }
-        // Sort by hash (.first).
+        // Sort by hash (.first); the sort is stable, so equal hashes keep their
+        // original descend-list order and the adjacent-pair sequence matches the
+        // upstream scan exactly.  A single in-place sort is cheaper than
+        // hash-bucketing for the large, hash-diverse sibling sets the VM builds.
         list.sort_by(|a, b| a.0.cmp(&b.0));
         let mut idx = 1;
         while idx < list.len() {
             let (h1, op1) = list[idx - 1];
             let (h2, op2) = list[idx];
             if h1 == h2 {
-                let dead1 = self.obank().get(op1).expect("cse_eliminate_list: stale op1").is_dead();
-                let dead2 = self.obank().get(op2).expect("cse_eliminate_list: stale op2").is_dead();
-                if !dead1 && !dead2 && self.op_is_cse_match(op1, op2) {
-                    let outvn1 = self.obank().get(op1).expect("cse_eliminate_list").get_out();
-                    let outvn2 = self.obank().get(op2).expect("cse_eliminate_list").get_out();
-                    let h1ok = match outvn1 {
-                        None => true,
-                        Some(v) => is_heritaged(self, v),
-                    };
-                    let h2ok = match outvn2 {
-                        None => true,
-                        Some(v) => is_heritaged(self, v),
-                    };
-                    if h1ok && h2ok {
-                        let resop = self.cse_elimination(op1, op2)?;
-                        let resout = self.obank().get(resop).expect("cse_eliminate_list: stale resop")
-                            .get_out().expect("cseEliminateList: resop has no output (C++ UB)");
-                        outlist.push(resout);
-                    }
-                }
+                self.cse_eliminate_pair(op1, op2, outlist, &mut is_heritaged)?;
             }
             idx += 1;
+        }
+        Ok(())
+    }
+
+    /// One adjacent equal-hash candidate pair from
+    /// [`Funcdata::cse_eliminate_list`]: dead/CSE-match/heritaged gates then
+    /// the elimination.  Order of checks is unchanged from the inline loop.
+    fn cse_eliminate_pair(
+        &mut self,
+        op1: OpId,
+        op2: OpId,
+        outlist: &mut Vec<VarnodeId>,
+        is_heritaged: &mut dyn FnMut(&Funcdata, VarnodeId) -> bool,
+    ) -> KunaResult<()> {
+        let dead1 = self.obank().get(op1).expect("cse_eliminate_list: stale op1").is_dead();
+        let dead2 = self.obank().get(op2).expect("cse_eliminate_list: stale op2").is_dead();
+        if !dead1 && !dead2 && self.op_is_cse_match(op1, op2) {
+            let outvn1 = self.obank().get(op1).expect("cse_eliminate_list").get_out();
+            let outvn2 = self.obank().get(op2).expect("cse_eliminate_list").get_out();
+            let h1ok = match outvn1 {
+                None => true,
+                Some(v) => is_heritaged(self, v),
+            };
+            let h2ok = match outvn2 {
+                None => true,
+                Some(v) => is_heritaged(self, v),
+            };
+            if h1ok && h2ok {
+                let resop = self.cse_elimination(op1, op2)?;
+                let resout = self.obank().get(resop).expect("cse_eliminate_list: stale resop")
+                    .get_out().expect("cseEliminateList: resop has no output (C++ UB)");
+                outlist.push(resout);
+            }
         }
         Ok(())
     }

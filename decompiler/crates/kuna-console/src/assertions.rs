@@ -547,7 +547,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
     match body {
         Body::Function { start, end, name } => {
             let (addr, size) = function_bounds(prog, *start, *end)?;
-            prog.declare_function(addr, name.as_deref(), size)
+            prog.declare_function(addr, name.as_deref(), size, crate::engine::NameSource::Declared)
                 .map(|_| ())
                 .map_err(|e| e.explain().to_string())
         }
@@ -563,7 +563,9 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::Data { addr, space, decl } => apply_data(prog, space.as_deref(), *addr, decl),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
-            prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
+            prog.declare_import(slot, name, crate::engine::NameSource::Declared)
+                .map(|_| ())
+                .map_err(|e| e.explain().to_string())
         }
         Body::MmioMask { addr, size, mask, name } => {
             let offset = data_addr(prog, *addr)?.get_offset();
@@ -819,6 +821,9 @@ pub(crate) fn park_prototype(
 fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usize) -> Result<(), String> {
     use std::cell::RefCell;
     let org = data_org(prog);
+    if decl.contains("KUNA_ANY_ARGS") {
+        return Err("KUNA_ANY_ARGS stands for parameters kuna does not know: state them, or `void` for none".into());
+    }
     let text = format!("extern {}", with_semicolon(decl));
     let captured: RefCell<Option<(PrototypePieces, String)>> = RefCell::new(None);
     let models = model_names(prog);

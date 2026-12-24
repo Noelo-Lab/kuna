@@ -1,0 +1,69 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<!--
+    Cross-architecture libctypes ABI profiles on a real AArch64 Android
+    (bionic) shared object, built with the NDK from
+    decompiler/crates/kuna-analysis/tests/fixtures/libctypes_bionic_arm64.c
+    (recipe in that file's header). The fixture carries
+    `.note.android.ident` and NEEDED libc.so, so the family detector names
+    Bionic; the default `glibc` option resolves to LibcNaming::BionicAArch64.
+
+    Two passes over the same bytes:
+
+      * `off` is the control: every NamedPtr degrades to void *. The
+        getaddrinfo result is `void *pai` and the bionic field slots are read
+        as raw pointer-word indices. Those indices also pin the bionic
+        ordering: ai_canonname is at 0x18 (`((long *)pai)[3]`) and ai_addr at
+        0x20 (`((unsigned short **)pai)[4]`), the reverse of glibc/musl;
+        ai_next is at 0x28 (`((void **)v5)[5]`). recvmsg's msghdr is an
+        unsigned long word, not a record.
+      * the default names the portable LP64 records (msghdr) and installs the
+        measured bionic addrinfo overlay, so the same accesses print as
+        pai->ai_canonname / pai->ai_addr / v5->ai_next and the recvmsg buffer
+        is `msghdr message` with its members.
+
+    The exact offset-to-name mapping of the bionic addrinfo overlay is locked
+    by the Rust witness `bionic_aarch64_addrinfo_uses_bionic_pointer_order`;
+    this stage locks the end-to-end two-pass naming on a real bionic image.
+-->
+<script>
+  <com>option libctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_bionic_arm64.so</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function bionic_ai_walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function bionic_msg_recv</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes glibc</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_bionic_arm64.so</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function bionic_ai_walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function bionic_msg_recv</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="LIBCTYPES-A64 #1: off, the getaddrinfo result is a void pointer and ai_addr is read at bionic offset 0x20 (word index 4)" min="1" max="1">v1 = \*\(\(uint2 \*\*\)pai\)\[4\];</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #2: off, ai_canonname is read at bionic offset 0x18 (word index 3), opposite the glibc order" min="1" max="1">if \(\(\(int8 \*\)pai\)\[3\]\)</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #3: off, ai_next is read at offset 0x28 (word index 5)" min="1" max="1">\(\(void \*\*\)v5\)\[5\]</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #4: off, recvmsg's msghdr is an unsigned long word, not a record" min="1" max="1">^  unsigned long message; // </stringmatch>
+<stringmatch name="LIBCTYPES-A64 #5: default bionic, the getaddrinfo result is the named addrinfo record" min="1" max="1">^  addrinfo \*pai; // </stringmatch>
+<stringmatch name="LIBCTYPES-A64 #6: default bionic, ai_addr is a named member" min="1" max="1">v1 = \*\(uint2 \*\)pai-&gt;ai_addr;</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #7: default bionic, ai_canonname is a named member" min="1" max="1">if \(pai-&gt;ai_canonname\)</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #8: default bionic, the ai_next self-pointer is a named member" min="1" max="1">v5 = v5-&gt;ai_next</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #9: default, recvmsg's buffer is the portable msghdr record" min="1" max="1">^  msghdr message; // </stringmatch>
+<stringmatch name="LIBCTYPES-A64 #10: default, the msg_flags test is a named member" min="1" max="1">message\.msg_flags &amp; 1</stringmatch>
+<stringmatch name="LIBCTYPES-A64 #11: default, msg_iov is a named member cast to the portable iovec" min="1" max="1">message\.msg_iov = \(iovec \*\)&amp;v1;</stringmatch>
+</decompilertest>

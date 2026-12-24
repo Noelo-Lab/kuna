@@ -48,7 +48,9 @@ pub mod kuna_rawdiscover;
 mod kuna_rawarmdiscover;
 pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
+pub mod kuna_sizedend;
 pub mod kuna_falseentry;
+pub(crate) mod kuna_foreignframe;
 pub mod kuna_thunkentry;
 mod kuna_walkcontext;
 mod kuna_fingerprintcontext;
@@ -63,6 +65,7 @@ mod kuna_tocreach;
 mod kuna_picpool;
 mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
+pub(crate) mod kuna_ptrrange;
 mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_mipspage;
@@ -194,6 +197,10 @@ pub struct Listing {
     /// The no-return seeds that name no discovered function: an import's GOT
     /// slot, which a memory-indirect call reads its target from.
     noreturn_slots: BTreeSet<u64>,
+    /// (kuna `aiflinear`) The addresses decoded code names as data: what it
+    /// reads, or forms as a value (a switch's table base among them). Set on
+    /// the gap walk's partition Listing only.
+    named_data: BTreeSet<u64>,
     /// The functions a fingerprint named (see [`Self::with_library_names`]).
     library_names: Vec<(u64, String)>,
 }
@@ -353,6 +360,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
     }
@@ -561,6 +569,7 @@ impl Listing {
                     x86_switch_rebuild: false,
                     mips_transfers: Vec::new(),
                     noreturn_slots: BTreeSet::new(),
+                    named_data: BTreeSet::new(),
                     library_names: Vec::new(),
                 };
             }
@@ -661,6 +670,7 @@ impl Listing {
             x86_switch_rebuild: x86_tables.is_some(),
             mips_transfers,
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
     }
@@ -754,6 +764,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
     }
@@ -777,6 +788,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
     }
@@ -801,6 +813,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
     }
@@ -860,6 +873,17 @@ impl Listing {
     /// [`Self::with_noreturn_seeds`]).
     pub fn noreturn_slots(&self) -> &BTreeSet<u64> {
         &self.noreturn_slots
+    }
+
+    /// (kuna `aiflinear`) Name `named` as the addresses decoded code reads or
+    /// forms as a value: the gap walk's linear decode stops at one.
+    pub(crate) fn set_named_data(&mut self, named: BTreeSet<u64>) {
+        self.named_data = named;
+    }
+
+    /// Whether decoded code names an address in `[start, end)` as data.
+    pub(crate) fn names_data_in(&self, start: u64, end: u64) -> bool {
+        self.named_data.range(start..end).next().is_some()
     }
 
     // ---- instruction model ----
@@ -1189,6 +1213,7 @@ mod tests {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            named_data: BTreeSet::new(),
             library_names: Vec::new(),
         };
         let addrs = |start, end| {

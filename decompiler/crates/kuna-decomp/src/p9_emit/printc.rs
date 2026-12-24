@@ -1614,6 +1614,8 @@ pub struct PrintC {
     /// (kuna `storesink`) The stores printed in both arms of the select they
     /// follow, planned per function before its declarations.
     store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
+    /// (kuna `stackguard fold`) The TLS base variables printed as their register.
+    tls_folds: std::collections::BTreeSet<crate::context::HighVariableId>,
     /// (kuna `storesink`) The store being printed in place of an arm's
     /// assignment, and that assignment, whose value the store prints.
     sink_value: Option<(OpId, OpId)>,
@@ -1799,6 +1801,7 @@ impl PrintC {
             tailform_skip: None,
             select_skip: Vec::new(),
             store_sinks: Vec::new(),
+            tls_folds: Default::default(),
             sink_value: None,
             void_tail_default: None,
             loop_breaks: Vec::new(),
@@ -2221,6 +2224,7 @@ impl PrintC {
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.store_sinks.clear();
+        self.tls_folds.clear();
         self.sink_value = None;
         self.stmt_op = None;
         self.label_names.clear();
@@ -3082,6 +3086,11 @@ impl PrintC {
             self.emit_comment_group(fd, None);
         } else {
             self.store_sinks = self.plan_store_sinks(fd, arch);
+            self.tls_folds = if self.out_lang == crate::kuna_lang::OutLang::C {
+                crate::p9_emit::kuna_tlsfold::plan(fd, arch)
+            } else {
+                Default::default()
+            };
             // (kuna forstep) plan the loops first: a temporary the `for` update absorbs
             // is no longer declared.
             let plans = fd.sblocks_ref().root.map(|root| self.loop_plans(fd, arch, root));
@@ -3117,6 +3126,7 @@ impl PrintC {
                 self.record_warning(crate::kuna_functionwarnings::Warning::new(None, &warning), &text);
             }
             self.store_sinks.clear();
+            self.tls_folds.clear();
         }
         // (kuna warnstyle, DIV-39) drain any slug still pending from a
         // construct with no closer flush point onto the last body line, so no
@@ -3731,6 +3741,10 @@ impl PrintC {
                 None => continue,
             };
             seen.insert(high);
+            // (kuna stackguard fold) A TLS base printed as its register is not declared.
+            if self.tls_folds.contains(&high) {
+                continue;
+            }
             // (kuna storesink) A select printed as stores in its arms is no longer read.
             if self.store_sinks.iter().any(|sink| sink.high == high) || self.for_dead_temps.contains(&high) {
                 continue;
@@ -7025,6 +7039,10 @@ impl PrintC {
                 {
                     continue;
                 }
+                // (kuna stackguard fold) nor is it assigned.
+                if crate::p9_emit::kuna_tlsfold::folds_vn(fd, &self.tls_folds, out) {
+                    continue;
+                }
             }
             if separator {
                 if self.context.is_set(modifiers::COMMA_SEPARATE) {
@@ -7080,6 +7098,11 @@ impl PrintC {
 
     /// C++ `PrintC::emitStatement` (printc.cc:2361).
     fn emit_statement(&mut self, fd: &Funcdata, arch: &Architecture, inst: OpId) {
+        if let Some(out) = fd.obank().get(inst).and_then(|o| o.get_out()) {
+            if crate::p9_emit::kuna_tlsfold::folds_vn(fd, &self.tls_folds, out) {
+                return;
+            }
+        }
         if crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst) {
             let name = self.stack_scope_array_name(fd, inst);
             let markup = self.op_markup(fd, inst);
@@ -10504,6 +10527,23 @@ impl PrintC {
     }
 
     pub(crate) fn push_vn_ir_body(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) {
+        // (kuna stackguard fold) A TLS base prints as its register at every use.
+        if let Some(target) = crate::p9_emit::kuna_tlsfold::target_for_vn(fd, arch, &self.tls_folds, vn) {
+            match target {
+                crate::p9_emit::kuna_tlsfold::FoldTarget::Annotation(annot) => {
+                    self.push_vn_explicit_ir(fd, arch, annot, op);
+                }
+                crate::p9_emit::kuna_tlsfold::FoldTarget::Name(name) => {
+                    self.push_atom(&Atom::with_op(
+                        name.to_string(),
+                        TagType::VarToken,
+                        crate::printlanguage::SyntaxHighlight::special_color,
+                        op_key(op),
+                    ));
+                }
+            }
+            return;
+        }
         let (implied, has_field, def) = {
             let v = match fd.vbank().get(vn) {
                 Some(v) => v,
@@ -12312,11 +12352,14 @@ impl PrintC {
     }
 
     /// (kuna `partialaccess`) A plain store or copy of a width C has no scalar
-    /// for, into bytes no member names, as `memset`/`memcpy` of exactly those
-    /// bytes. The source is a constant whose bytes are all equal, the same kind
-    /// of piece, or a variable; a whole array variable takes a copy out of such a
-    /// piece the same way. Anything else (an intrinsic, an expression) declines
-    /// and the statement keeps its assignment.
+    /// for, into bytes no member names, as the compiler's `__builtin_memset` or
+    /// `__builtin_memcpy` of exactly those bytes. Like the printer's other copies
+    /// they need no declaration: a program that never calls `memset` or `memcpy`
+    /// imports neither, so a unit would declare neither. The source is a
+    /// constant whose bytes are all equal, the same kind of piece, or a variable;
+    /// a whole array variable takes a copy out of such a piece the same way.
+    /// Anything else (an intrinsic, an expression) declines and the statement
+    /// keeps its assignment.
     fn emit_wide_copy(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
         use crate::dtype::type_metatype;
         use crate::kuna_partialaccess::is_scalar_width;
@@ -12367,7 +12410,7 @@ impl PrintC {
         let key = Some(op_key(op));
         let filled = fill.flatten();
         self.push_op(&tokens::FUNCTION_CALL, key);
-        let callee = if filled.is_some() { "memset" } else { "memcpy" };
+        let callee = if filled.is_some() { "__builtin_memset" } else { "__builtin_memcpy" };
         self.push_atom(&Atom::syntax(callee, TagType::FuncToken, crate::printlanguage::SyntaxHighlight::funcname_color));
         self.push_op(&tokens::COMMA, key);
         self.push_op(&tokens::COMMA, key);

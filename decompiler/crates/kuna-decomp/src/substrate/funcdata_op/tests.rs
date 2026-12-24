@@ -874,7 +874,194 @@ fn cse_eliminate_list_respects_heritaged_predicate() {
     assert!(!fd.obank().get(op2).unwrap().is_dead(), "duplicate survives");
 }
 
+#[test]
+fn cse_eliminate_list_stable_order_pairs_disjoint_after_elimination() {
+    // One hash group of 70 identical ops in one block, kept in descend order by
+    // the stable hash sort.  The scan pairs consecutive positions
+    // (0,1),(1,2),...; after (0,1) destroys op1, the (1,2) pair sees a dead op
+    // and skips, so the effective merges are the disjoint pairs (0,1),(2,3),
+    // ...: every odd-indexed op is destroyed and every even-indexed op keeps
+    // its output.  The stable ordering must reproduce this exactly.
+    let mut fd = build_fd();
+    let bl = mk_block(&mut fd);
+    let x = mk_input(&mut fd, 0x10);
+    let bin = pcodeop_flags::binary;
+    let n = 70usize;
+    let c1 = fd.new_constant(4, 1);
+    let mut ops = Vec::with_capacity(n);
+    let mut outs = Vec::with_capacity(n);
+    for i in 0..n {
+        let op = mk_op_flags(
+            &mut fd,
+            2,
+            0x100 + (i as u64) * 4,
+            OpCode::CPUI_INT_ADD,
+            bin,
+        );
+        fd.op_set_input(op, x, 0).unwrap();
+        fd.op_set_input(op, c1, 1).unwrap();
+        let out = give_out(&mut fd, op, 0x40 + (i as u64) * 8);
+        fd.op_insert(op, bl, None);
+        ops.push(op);
+        outs.push(out);
+    }
+    let h = crate::op::get_cse_hash(fd.obank().get(ops[0]).unwrap(), fd.vbank());
+    let mut list: Vec<(kuna_base::types::uintm, OpId)> = ops.iter().map(|o| (h, *o)).collect();
+    let mut outlist: Vec<VarnodeId> = Vec::new();
+    fd.cse_eliminate_list(&mut list, &mut outlist, |_, _| true).unwrap();
+
+    assert_eq!(outlist.len(), n / 2, "one merge per disjoint pair");
+    for i in 0..n {
+        let dead = fd.obank().get(ops[i]).unwrap().is_dead();
+        if i % 2 == 1 {
+            assert!(dead, "odd op {i} is the duplicate destroyed by its even predecessor");
+        } else {
+            assert!(!dead, "even op {i} survives as the pair representative");
+            assert_eq!(outlist[i / 2], outs[i]);
+        }
+    }
+}
+
 // --- op_is_moveable (for-loop reroll support; PcodeOp::isMoveable, op.cc:201) ---
+
+#[test]
+fn cse_dirty_generation_tracks_group_content() {
+    // RuleSelectCse memoizes each (in0, opcode) sibling group by the root
+    // varnode's dirty_gen.  The generation must move on every change that can
+    // alter the group's hash list: descend edges, any input rewrite, and an
+    // opcode change.  Replacing in0 dirties both the old and the new root.
+    let mut fd = build_fd();
+    fd.start_rule_pass(8);
+    let root = mk_input(&mut fd, 0x10);
+    let other = mk_input(&mut fd, 0x20);
+    let op = mk_op_flags(
+        &mut fd,
+        2,
+        0x100,
+        OpCode::CPUI_SUBPIECE,
+        pcodeop_flags::binary,
+    );
+
+    let g0 = fd.vbank().dirty_gen(root);
+    fd.op_set_input(op, root, 0).unwrap();
+    assert!(fd.vbank().dirty_gen(root) > g0, "in0 edge bumps root");
+
+    let before = fd.vbank().dirty_gen(root);
+    fd.op_set_input(op, other, 1).unwrap();
+    assert!(
+        fd.vbank().dirty_gen(root) > before,
+        "non-root input change dirties the in0 group root"
+    );
+
+    let before = fd.vbank().dirty_gen(root);
+    fd.op_set_opcode_code(op, OpCode::CPUI_INT_SRIGHT);
+    assert!(fd.vbank().dirty_gen(root) > before, "opcode change dirties root");
+
+    let newroot = mk_input(&mut fd, 0x30);
+    let old_before = fd.vbank().dirty_gen(root);
+    let new_before = fd.vbank().dirty_gen(newroot);
+    fd.op_set_input(op, newroot, 0).unwrap();
+    assert!(fd.vbank().dirty_gen(root) > old_before, "old in0 loses the op");
+    assert!(fd.vbank().dirty_gen(newroot) > new_before, "new in0 gains the op");
+}
+
+#[test]
+fn every_change_to_an_op_advances_its_first_input() {
+    // A declined subvariable trace (option `rulecache`) checks an op it read by
+    // the generation of the op's first input alone.
+    let mut fd = build_fd();
+    let (a, b) = (mk_input(&mut fd, 0x10), mk_input(&mut fd, 0x20));
+    let op = mk_op_flags(&mut fd, 2, 0x100, OpCode::CPUI_INT_ADD, pcodeop_flags::binary);
+    fd.op_set_input(op, a, 0).unwrap();
+    fd.op_set_input(op, b, 1).unwrap();
+    let before = fd.vbank().dirty_gen(a);
+    fd.op_set_opcode_code(op, OpCode::CPUI_INT_AND);
+    assert_eq!(fd.vbank().dirty_gen(a), before, "a short pool run counts nothing");
+
+    fd.start_rule_pass(8);
+    fn moves(fd: &mut Funcdata, first: VarnodeId, what: &str, change: impl FnOnce(&mut Funcdata)) {
+        let before = fd.vbank().dirty_gen(first);
+        change(fd);
+        assert!(fd.vbank().dirty_gen(first) > before, "{what}");
+    }
+    moves(&mut fd, a, "new unique output", |fd| {
+        fd.new_unique_out(4, op).unwrap();
+    });
+    moves(&mut fd, a, "output removed", |fd| fd.op_unset_output(op));
+    moves(&mut fd, a, "new output", |fd| {
+        let addr = Address::new(ram_space(fd), 0x40);
+        fd.new_varnode_out(4, &addr, op).unwrap();
+    });
+    moves(&mut fd, a, "output destroyed", |fd| {
+        let out = op_out(fd, op);
+        fd.destroy_varnode(out).unwrap();
+    });
+    moves(&mut fd, a, "later input removed", |fd| fd.op_remove_input(op, 1));
+    moves(&mut fd, a, "later input inserted", |fd| fd.op_insert_input(op, b, 1).unwrap());
+    moves(&mut fd, a, "inputs swapped", |fd| fd.op_swap_input(op, 0, 1));
+    moves(&mut fd, b, "inputs swapped back", |fd| fd.op_swap_input(op, 0, 1));
+
+    // Linking an input can fail after the op has changed.
+    let free = mk_vn(&mut fd, 0x30);
+    let reader = mk_op(&mut fd, 1, 0x104, OpCode::CPUI_COPY);
+    fd.op_set_input(reader, free, 0).unwrap();
+    moves(&mut fd, a, "failed replacement", |fd| assert!(fd.op_set_input(op, free, 1).is_err()));
+    moves(&mut fd, a, "failed insertion", |fd| assert!(fd.op_insert_input(op, free, 1).is_err()));
+
+    let read = mk_op_flags(&mut fd, 2, 0x108, OpCode::CPUI_INT_ADD, pcodeop_flags::binary);
+    let later = mk_input(&mut fd, 0x50);
+    fd.op_set_input(read, a, 0).unwrap();
+    fd.op_set_input(read, later, 1).unwrap();
+    moves(&mut fd, a, "later input destroyed", |fd| fd.destroy_varnode(later).unwrap());
+}
+
+#[test]
+fn cse_dirty_generation_tracks_output_and_slot0_renumber() {
+    let mut fd = build_fd();
+    fd.start_rule_pass(8);
+    let a = mk_input(&mut fd, 0x10);
+    let b = mk_input(&mut fd, 0x20);
+    let op = mk_op_flags(
+        &mut fd,
+        2,
+        0x100,
+        OpCode::CPUI_SUBPIECE,
+        pcodeop_flags::binary,
+    );
+    fd.op_set_input(op, a, 0).unwrap();
+    fd.op_set_input(op, b, 1).unwrap();
+
+    // Attaching the output (whose size feeds the CSE hash) dirties the root.
+    let before = fd.vbank().dirty_gen(a);
+    let out = give_out(&mut fd, op, 0x40);
+    assert!(fd.vbank().dirty_gen(a) > before, "output attach bumps root");
+
+    // Replacing the output also dirties the root.
+    let before = fd.vbank().dirty_gen(a);
+    let out2 = fd.new_varnode(4, &Address::new(ram_space(&fd), 0x48), Some(dt(4)));
+    fd.op_set_output(op, out2).unwrap();
+    assert!(fd.vbank().dirty_gen(a) > before, "output replace bumps root");
+    assert_ne!(out, out2);
+
+    // Removing slot 0 shifts b into in0: both the old root a (descend erase)
+    // and the new root b (renumber) must move.
+    let a_before = fd.vbank().dirty_gen(a);
+    let b_before = fd.vbank().dirty_gen(b);
+    fd.op_remove_input(op, 0);
+    assert_eq!(fd.obank().get(op).unwrap().get_in(0), Some(b));
+    assert!(fd.vbank().dirty_gen(a) > a_before, "removed root invalidated");
+    assert!(fd.vbank().dirty_gen(b) > b_before, "shifted-in root invalidated");
+
+    // Inserting at slot 0 displaces b (now slot 1); b's group must move and the
+    // freshly inserted root is covered by its descend add.
+    let c = mk_input(&mut fd, 0x50);
+    let b_before = fd.vbank().dirty_gen(b);
+    let c_before = fd.vbank().dirty_gen(c);
+    fd.op_insert_input(op, c, 0).unwrap();
+    assert_eq!(fd.obank().get(op).unwrap().get_in(0), Some(c));
+    assert!(fd.vbank().dirty_gen(b) > b_before, "displaced root invalidated");
+    assert!(fd.vbank().dirty_gen(c) > c_before, "inserted root invalidated");
+}
 
 #[test]
 fn op_is_moveable_identity_is_true() {

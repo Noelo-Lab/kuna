@@ -282,7 +282,7 @@ fn a_known_no_return_call_has_no_missing_fallthrough() {
     let path = fixture(&[(0x10000, &[0xe8, 0x2b, 0, 0, 0], 5), (0x10030, &[0xc3], 1)]);
     let mut prog = load(&path);
     let callee = address(&prog, 0x10030);
-    prog.seed_function_inventory(&[("terminal".to_string(), callee)])
+    prog.seed_function_inventory(&[("terminal".to_string(), callee, None)])
         .unwrap();
     let sid = prog.arch().query_global_function("terminal").unwrap();
     prog.arch_mut().symboltab.set_function_no_return(sid, true);
@@ -402,7 +402,7 @@ fn a_known_function_bound_precedes_an_unmapped_fallthrough() {
     let path = fixture(&[(0x10000, &[0xb8, 7, 0, 0, 0], 5)]);
     let mut prog = load(&path);
     let next = address(&prog, 0x10005);
-    prog.seed_function_inventory(&[("next".into(), next)])
+    prog.seed_function_inventory(&[("next".into(), next, None)])
         .unwrap();
     let entry = address(&prog, 0x10000);
     let fd = build_and_follow_flow(prog.arch_mut(), "sample", entry, 0).unwrap();
@@ -546,7 +546,7 @@ fn an_inlined_callee_that_leaves_mapped_memory_stays_an_error() {
         let path = fixture(&[(0x10000, &data, data.len() as u32)]);
         let mut prog = load(&path);
         let callee = address(&prog, 0x1000b);
-        prog.seed_function_inventory(&[("callee".to_string(), callee.clone())])
+        prog.seed_function_inventory(&[("callee".to_string(), callee.clone(), None)])
             .unwrap();
         let alone = build_and_follow_flow(prog.arch_mut(), "callee", callee, 0).unwrap();
         assert!(alone.obank().iter_all().any(|(_, id)| {

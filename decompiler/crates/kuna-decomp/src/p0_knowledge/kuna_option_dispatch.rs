@@ -393,6 +393,19 @@ kuna_options! { self, p1;
         self.dead_cascade = val;
         Ok(msg)
     },
+    "rulecache" => {
+        self.rulecache = match p1.trim() {
+            "off" => false,
+            "far" => true,
+            _ => return Err(KunaError::parse("Must specify off or far")),
+        };
+        Ok(if self.rulecache {
+            "A long rule-pool run repeats a declined subvariable trace only when something it read changed"
+        } else {
+            "Every rule-pool pass repeats every subvariable trace"
+        }
+        .to_string())
+    },
     "deobfuscate" => {
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
         self.deobf_bodies.clear();
@@ -743,7 +756,12 @@ kuna_options! { self, p1;
         self.max_jumptable_size = val;
         Ok(format!("Maximum jumptable size set to {val}"))
     },
-    "stackguard" => on_off!(strip_stack_guard, "Stack-guard canary stripping"),
+    "stackguard" => {
+        let mode = crate::p7_regions::kuna_stackguard::StackGuardMode::parse(p1)?;
+        self.strip_stack_guard = mode.strips();
+        self.stack_guard_fold = mode.folds();
+        Ok(mode.message().to_owned())
+    },
     "msvcstackguard" => {
         on_off!(strip_msvc_stack_guard, "MSVC /GS frame-cookie stripping")
     },
@@ -1204,7 +1222,16 @@ kuna_options! { self, p1;
     "tailcallentry" => {
         on_off!(analysis_tailcallentry, "Tail-call function-entry recovery Listing consumer")
     },
+    "sizedend" => on_off!(analysis_sizedend, "The entry after a sized function symbol, a Listing consumer"),
     "calltable" => on_off!(analysis_calltable, "Call-table recovery and the call-table vs switch vote"),
+    "regoffset" => {
+        self.analysis_regoffset_all = match p1 {
+            "pic" => false,
+            "all" => true,
+            other => return Err(KunaError::parse(format!("regoffset takes pic or all, not {other}"))),
+        };
+        Ok(format!("Register displacements read as offsets set to {p1}"))
+    },
     "stubbinds" => on_off!(analysis_stubbinds, "Stripped Mach-O stubs named from their slot's chained bind"),
     "thunknames" => on_off!(analysis_thunknames, "Placeholder jump thunks named j_<target>"),
     "objc" => on_off!(analysis_objc, "Mach-O Objective-C metadata recovery pass"),

@@ -2202,6 +2202,14 @@ the local variable. It also applies to filtered selections, `--jobs`, and
 from the output supplies no declaration for this conversion. Standalone and
 streamed output do not perform this batch reconciliation.
 
+An import's stub, whose jump kuna cannot follow, is defined as
+`unsigned long strfry(KUNA_ANY_ARGS)`: kuna does not know what the import takes,
+and `(void)` would say it takes nothing. The header of a `decompile-project`
+export or a unit defines the macro; the text of `decompile-all` and the `code` of
+the JSON documents only name it. `kuna decompile` without `--json` prints `(void)`
+there. To state the parameters, name them:
+`--assert 'prototype strfry char *strfry(char *s)'`.
+
 ### `--option protoorder` — decompile callees first (on by default)
 
 `decompile-all` used to decompile in address order, so each function was typed
