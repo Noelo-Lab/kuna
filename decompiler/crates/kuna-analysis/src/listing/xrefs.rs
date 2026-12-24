@@ -3003,7 +3003,7 @@ fn is_predicated(translate: &dyn Translate, code_space: &Rc<AddrSpace>, vma: u64
 ///
 /// A translator panic on exotic bytes is contained to `None` — a query surface
 /// must never take the process down over one bad address.
-pub(super) fn decode(
+pub(crate) fn decode(
     translate: &dyn Translate,
     vma: u64,
     code_space: &Rc<AddrSpace>,

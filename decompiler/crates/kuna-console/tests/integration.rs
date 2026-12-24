@@ -463,6 +463,9 @@ mod verify_s1_dwarf;
 #[path = "verify_s1_entry.rs"]
 mod verify_s1_entry;
 
+#[path = "verify_startupmain.rs"]
+mod verify_startupmain;
+
 #[path = "verify_s1_formatstring.rs"]
 mod verify_s1_formatstring;
 
