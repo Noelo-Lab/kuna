@@ -9487,7 +9487,9 @@ argument when every known target takes `R`, by a declared library prototype
 (`free` takes `rdi`) or a recovered one whose body reads `R`, under the terms the
 direct case has: no variadic target, a stated list that is an arity claim, a call
 the caller did not set up as variadic, and the function's own incoming value at
-the call. The slot is refused, and the call keeps no argument, when:
+the call. The forwarding function then takes `R` itself, as one that hands it to a
+declared parameter does (`kuna_entryreads.rs (indirect_forwards)`), so its own callers
+pass it. The slot is refused, and the call keeps no argument, when:
 
 * an indexed slot's index is not masked or the mask names more than 64 entries,
   or its scale is not the pointer width;

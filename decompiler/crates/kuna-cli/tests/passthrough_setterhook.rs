@@ -36,3 +36,16 @@ fn a_hook_a_setter_may_replace_takes_the_forwarded_argument() {
         }
     }
 }
+
+/// A function whose one use of its argument is to hand it to a hook takes it, so its callers pass
+/// it, by name and through a pointer that nothing replaces (`passthrough_hookwrapper.c`).
+#[test]
+fn the_callers_of_a_function_that_forwards_to_a_hook_pass_its_argument() {
+    let fixture = common::fixture("passthrough_hookwrapper_x86_64.so");
+    let (text, stderr, code) = common::run_kuna(&["decompile-all", &fixture]);
+    assert_eq!(code, 0, "{text}\n{stderr}");
+    for (function, call) in [("call", "relay(a0);"), ("call_fixed", "(*fixed)(a0);")] {
+        let body = body(&text, function);
+        assert!(body.contains(call), "{function} has no {call}: {body}");
+    }
+}
