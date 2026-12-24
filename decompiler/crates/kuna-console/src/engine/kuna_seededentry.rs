@@ -19,12 +19,16 @@
 //! runs into the function of another seed in another context is done again
 //! without it. The seeds are kept by address, so the order they came in does not
 //! show in the result.
+//!
+//! The context and the listing follow from the seeds there are. A seed that comes
+//! or goes after the commit is walked, and only those walks are done again that
+//! met its function or were turned back by it.
 
 use super::*;
 
 use kuna_analysis::listing::kuna_seedflow::{
-    CodeCover, ContextPaint, SeedFlow, SeedImage, Switches, context_runs, merge_spans,
-    paints_disagree, seed_flow,
+    CodeCover, ContextPaint, DecodeMemo, SeedFlow, SeedImage, Switches, context_runs, merge_spans,
+    seed_flow, subtract_spans as cut_spans,
 };
 use kuna_analysis::pass::SymKind;
 
@@ -82,15 +86,20 @@ pub(super) struct SeededFunction {
     context: BTreeMap<String, u32>,
     /// Waits for the analysis commit.
     pending: bool,
-    /// The next entry seeded with a context, where this function ends at the
-    /// latest.
-    limit: u64,
+    /// The functions it calls are listed: it was there at the commit.
+    lists_callees: bool,
     /// The seed's walk, had it been the only one.
     alone: Option<Rc<SeedFlow>>,
     /// The seed's walk among the others, which the context database holds.
     flow: Rc<SeedFlow>,
-    /// The entries the seed added to the inventory.
-    added: BTreeSet<u64>,
+}
+
+/// What the walks of the seeds read of the image, kept from one seed to the next.
+struct ImageRead {
+    /// The context variables `cover` protects.
+    vars: BTreeSet<String>,
+    cover: CodeCover,
+    memo: DecodeMemo,
 }
 
 /// Everything [`ConsoleProgram::seed_function`] keeps.
@@ -109,9 +118,13 @@ pub(super) struct Seeds {
     /// them that are seeds without a context.
     image: BTreeSet<u64>,
     plain: BTreeSet<u64>,
-    /// What the functions at `image` decode, by the protected variables, kept for
-    /// the seeds that follow the commit.
-    cover: Option<(BTreeSet<String>, CodeCover)>,
+    read: Option<ImageRead>,
+    /// The functions at the seeds of `list`, in the order of [`SeedFlow::paints`].
+    bodies: Vec<ContextPaint>,
+    /// What the walks of the seeds that list their callees call.
+    called: BTreeSet<u64>,
+    /// The entries the seeds added to the inventory.
+    added: BTreeSet<u64>,
 }
 
 impl Seeds {
@@ -316,11 +329,18 @@ impl ConsoleProgram {
     /// one wins, for the function at that address. Where two seeds reach code no
     /// call names, in two contexts, the seed at the higher address decides.
     ///
+    /// The function at a seed is what its walk reaches without a call, up to the
+    /// next function start or seed. A walk that cannot tell that a call never
+    /// returns (the image misreads the callee) runs on, so the function can take
+    /// in the one behind it. Another seed's walk does not enter that one in
+    /// another context, even where it calls it: seed it too to state its context.
+    ///
     /// Seeds with a context make the commit take 1.1 to 1.7 times the instructions
     /// it takes without them (measured on nine ARM and MIPS images up to 10 MB),
     /// plus the walk of the code they add. Seeds without one cost no second walk.
     /// After the commit, the first seed with a context costs about the same, and
-    /// so does the first after a change to the image's own functions.
+    /// so does the first after a change to the image's own functions. Every other
+    /// one costs its own walk, and those of the seeds its function was in the way of.
     ///
     /// Seeded before the commit, the entry is listed by the commit. Seeded after
     /// it, the entry is listed and its context painted at once, but the
@@ -388,23 +408,21 @@ impl ConsoleProgram {
                 .unwrap_or_else(|| self.arch().name_function(&addr)));
         }
         let mut seeds = self.seeded.list.clone();
-        let at = match self.seeded.position(vma) {
+        match self.seeded.position(vma) {
             Ok(at) => {
-                seed.added = std::mem::take(&mut seeds[at].added);
+                seed.lists_callees = seeds[at].lists_callees;
                 seeds[at] = seed;
-                at
             }
-            Err(at) => {
-                seeds.insert(at, seed);
-                at
-            }
-        };
-        if !self.listed_entries().contains(&vma) {
-            seeds[at].added.insert(vma);
+            Err(at) => seeds.insert(at, seed),
         }
+        let new = !self.listed_entries().contains(&vma);
         self.walk_seeds(&mut seeds)?;
         let name = self.list_seed(vma)?;
+        if new {
+            self.seeded.added.insert(vma);
+        }
         self.paint_seeds(seeds)?;
+        self.list_callees(None)?;
         Ok(name)
     }
 
@@ -450,9 +468,9 @@ impl ConsoleProgram {
         }
         let _load = self.arch().load_scope();
         self.arch_mut().kuna_seeded_entries.clear();
-        let mut seeds = std::mem::take(&mut self.seeded.list);
+        let mut seeds = self.seeded.list.clone();
         for seed in &mut seeds {
-            seed.pending = false;
+            seed.lists_callees = std::mem::take(&mut seed.pending);
             if seed.context.is_empty() {
                 self.list_seed(seed.vma)?;
             }
@@ -461,25 +479,15 @@ impl ConsoleProgram {
         // seed is painted or listed.
         let listed = self.listed_entries();
         self.walk_seeds(&mut seeds)?;
-        self.seeded.cover = None;
-        let mut called = BTreeSet::new();
-        for seed in seeds.iter_mut().filter(|seed| !seed.context.is_empty()) {
+        self.seeded.read = None;
+        for seed in seeds.iter().filter(|seed| !seed.context.is_empty()) {
             self.list_seed(seed.vma)?;
-            let mut callees = seed.flow.callees.clone();
-            callees.retain(|vma| !listed.contains(vma));
-            self.drop_discovered_by_boundaries(&mut callees);
-            called.extend(callees.iter().copied());
-            seed.added = callees.into_iter().collect();
             if !listed.contains(&seed.vma) {
-                seed.added.insert(seed.vma);
+                self.seeded.added.insert(seed.vma);
             }
         }
         self.paint_seeds(seeds)?;
-        for vma in called {
-            if self.seeded.position(vma).is_err() {
-                self.list_callee(vma)?;
-            }
-        }
+        self.list_callees(None)?;
         self.declared_revision = next_revision();
         self.callwide_changed();
         Ok(())
@@ -490,8 +498,8 @@ impl ConsoleProgram {
     /// entry at the address, its measured raw flow end and loader size records,
     /// and what [`Self::declare_function`] and [`Self::seed_function`] recorded
     /// for it, so the function before it reaches as far as if `vma` were no
-    /// entry. A seed's context is undone where no other seed states one, and the
-    /// callees only that seed added go with it. Called before
+    /// entry. Removing a seed leaves the context and the functions, without the
+    /// one at `vma`, that the other seeds give on their own. Called before
     /// [`Self::commit_pending_analysis`], it drops any matching pending or seeded
     /// entry, though discovery from other roots may still rediscover a called
     /// target. Answers whether a function was there.
@@ -612,16 +620,8 @@ impl ConsoleProgram {
             declared_changed |= self.declared_names.remove(&odd).is_some();
         }
         found |= declared_changed;
-        if let Some(seed) = self.unseed(vma)? {
-            found = true;
-            for callee in seed.added.into_iter().filter(|&callee| callee != vma) {
-                let kept = self.declared_entries.contains(&callee)
-                    || self.seeded.list.iter().any(|other| other.added.contains(&callee));
-                if !kept {
-                    self.remove_function(callee)?;
-                }
-            }
-        }
+        self.seeded.added.remove(&vma);
+        found |= self.unseed(vma)?;
         let arch = self.arch_mut();
         if arch.func_sizes.iter().any(|&(at, _)| at & mask == vma) {
             Rc::make_mut(&mut arch.func_sizes).retain(|&(at, _)| at & mask != vma);
@@ -728,8 +728,39 @@ impl ConsoleProgram {
         Ok(())
     }
 
+    /// Make the listing hold what the seeds there at the commit call, and nothing
+    /// that only their last walks called. An entry at `except` is not listed.
+    fn list_callees(&mut self, except: Option<u64>) -> KunaResult<()> {
+        let seeds = self.seeded.list.iter().filter(|seed| seed.lists_callees);
+        let called: BTreeSet<u64> = seeds.flat_map(|seed| seed.flow.callees.iter().copied()).collect();
+        let old = std::mem::replace(&mut self.seeded.called, called.clone());
+        if old == called {
+            return Ok(());
+        }
+        for &vma in old.difference(&called) {
+            if self.seeded.position(vma).is_err() && self.seeded.added.remove(&vma)
+                && !self.declared_entries.contains(&vma)
+            {
+                self.remove_function(vma)?;
+            }
+        }
+        let listed = self.listed_entries();
+        let mut found: Vec<u64> = called
+            .difference(&old)
+            .copied()
+            .filter(|vma| !listed.contains(vma) && Some(*vma) != except)
+            .collect();
+        self.drop_discovered_by_boundaries(&mut found);
+        for vma in found {
+            self.list_callee(vma)?;
+            self.seeded.added.insert(vma);
+        }
+        Ok(())
+    }
+
     /// Walk `seeds`, ordered by address, that take the place of the list: each
-    /// over the image without any seed, and out of the function of any other.
+    /// over the image without any seed, and out of the function of any other. A
+    /// walk of the list stands unless a function that comes or goes changes it.
     fn walk_seeds(&mut self, seeds: &mut [SeededFunction]) -> KunaResult<()> {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return Ok(());
@@ -737,6 +768,7 @@ impl ConsoleProgram {
         let vars: BTreeSet<String> =
             seeds.iter().flat_map(|seed| seed.context.keys().cloned()).collect();
         if vars.is_empty() {
+            self.seeded.bodies.clear();
             return Ok(());
         }
         let ranges = self.seed_code_ranges();
@@ -750,73 +782,84 @@ impl ConsoleProgram {
         noreturn.dedup();
         let plain: BTreeSet<u64> =
             seeds.iter().filter(|seed| seed.context.is_empty()).map(|seed| seed.vma).collect();
-        let entries = self.image_entries(seeds, &plain);
+        let entries = self.image_entries(&plain);
         if plain != self.seeded.plain {
             seeds.iter_mut().for_each(|seed| seed.alone = None);
         }
         if entries != self.seeded.image {
-            self.seeded.cover = None;
-        }
-        let mut limit = u64::MAX;
-        for seed in seeds.iter_mut().rev().filter(|seed| !seed.context.is_empty()) {
-            let same = |flow: &Rc<SeedFlow>| flow.end.min(limit) == flow.end && flow.end != seed.limit;
-            if limit != seed.limit && !seed.alone.as_ref().is_some_and(same) {
-                seed.alone = None;
-            }
-            seed.limit = limit;
-            limit = seed.vma;
+            self.seeded.read = None;
         }
 
-        let mut cover = self.seeded.cover.take().filter(|(over, _)| vars.is_subset(over));
+        let mut read = self.seeded.read.take().filter(|read| vars.is_subset(&read.vars));
         let arch = self.arch.base().expect("Architecture base present after bootstrap");
         let _image_context = arch.translate().context_scope();
-        for seed in &self.seeded.list {
-            self.write_context(&self.seeded.base.paints_for(&seed.flow.paints))?;
+        // A walk states its own variables over the whole image, so the paints
+        // matter only to the cover and to the walk of another variable.
+        let mut held = self.seeded.list.iter().flat_map(|seed| seed.context.keys());
+        if read.is_none() || vars.len() > 1 || held.any(|var| !vars.contains(var)) {
+            for seed in &self.seeded.list {
+                self.write_context(&self.seeded.base.paints_for(&seed.flow.paints))?;
+            }
         }
         let image =
             SeedImage { arch, code_space: &code_space, ranges: &ranges, noreturn: &noreturn };
         let mut walk = |seed: &SeededFunction, taken: &[&ContextPaint]| {
-            if cover.is_none() {
+            if read.is_none() {
                 let starts: Vec<u64> = entries.iter().copied().collect();
                 let over: Vec<&str> = vars.iter().map(String::as_str).collect();
                 let walked = &self.seeded.walked;
                 let switches =
                     if walked.is_empty() { self.image_switches(&starts) } else { Switches::default() };
-                cover = Some((vars.clone(), CodeCover::build(&image, &starts, &over, walked, &switches)?));
+                let cover = CodeCover::build(&image, &starts, &over, walked, &switches)?;
+                read = Some(ImageRead { vars: vars.clone(), cover, memo: DecodeMemo::default() });
             }
-            let (_, cover) = cover.as_ref().expect("the cover was just built");
-            seed_flow(&image, cover, seed.vma, seed.limit, &seed.context, taken).map(Rc::new)
+            let ImageRead { cover, memo, .. } = read.as_mut().expect("the image was just read");
+            seed_flow(&image, cover, memo, seed.vma, &seed.context, taken).map(Rc::new)
         };
-        for seed in seeds.iter_mut().filter(|seed| !seed.context.is_empty()) {
-            if seed.alone.is_none() {
-                seed.alone = Some(walk(seed, &[])?);
-            }
-        }
-        let alone: Vec<Rc<SeedFlow>> =
-            seeds.iter().map(|seed| seed.alone.clone().unwrap_or_default()).collect();
-        let mut bodies: Vec<&ContextPaint> = alone.iter().flat_map(|flow| &flow.body).collect();
-        bodies.sort_unstable();
-        for (seed, alone) in seeds.iter_mut().zip(&alone) {
-            seed.flow = if paints_disagree(&alone.paints, &bodies) {
-                let own = seed.vma..alone.end;
-                let taken: Vec<_> =
-                    bodies.iter().copied().filter(|body| !own.contains(&body.addr)).collect();
-                walk(seed, &taken)?
-            } else {
-                Rc::clone(alone)
+        let mut bodies = Vec::new();
+        let mut walks = Vec::new();
+        let mut limit = u64::MAX;
+        for seed in seeds.iter_mut().rev().filter(|seed| !seed.context.is_empty()) {
+            let new = seed.alone.is_none();
+            let alone = match seed.alone.take() {
+                Some(alone) => alone,
+                None => walk(seed, &[])?,
             };
+            let own = alone.body.iter().filter(|body| body.addr < limit);
+            bodies.extend(own.map(|body| ContextPaint { end: body.end.min(limit), ..body.clone() }));
+            let end = std::mem::replace(&mut limit, seed.vma);
+            walks.push((seed, alone, end, new));
         }
-        self.seeded.cover = cover;
+        bodies.sort_unstable();
+        let without = |some: &[ContextPaint], all: &[ContextPaint]| -> Vec<ContextPaint> {
+            some.iter().filter(|body| all.binary_search(body).is_err()).cloned().collect()
+        };
+        let come = without(&bodies, &self.seeded.bodies);
+        let gone = without(&self.seeded.bodies, &bodies);
+        for (seed, alone, end, new) in walks {
+            let own = seed.vma..end;
+            let others = |body: &&ContextPaint| !own.contains(&body.addr);
+            if new || seed.flow.turned_back(&gone) || seed.flow.meets(come.iter().filter(others)) {
+                seed.flow = if alone.meets(bodies.iter().filter(others)) {
+                    walk(seed, &bodies.iter().filter(others).collect::<Vec<_>>())?
+                } else {
+                    Rc::clone(&alone)
+                };
+            }
+            seed.alone = Some(alone);
+        }
+        self.seeded.read = read;
         self.seeded.image = entries;
         self.seeded.plain = plain;
+        self.seeded.bodies = bodies;
         Ok(())
     }
 
     /// The entries of the image's own functions: the seeds without a context
     /// (`plain`), and the listed ones no seed added or painted before they were
     /// declared.
-    fn image_entries(&self, seeds: &[SeededFunction], plain: &BTreeSet<u64>) -> BTreeSet<u64> {
-        let added: BTreeSet<u64> = seeds.iter().flat_map(|seed| seed.added.iter().copied()).collect();
+    fn image_entries(&self, plain: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let added = &self.seeded.added;
         let mut painted: Vec<(u64, u64)> = self
             .seeded
             .list
@@ -901,41 +944,55 @@ impl ConsoleProgram {
                 context_runs(arch, &code_space, var.as_bytes(), lo, hi).unwrap_or_default()
             });
         }
-        self.write_context(&self.seeded.base.paints_for(&paints))?;
         let mut touched: BTreeMap<&str, Vec<(u64, u64)>> = BTreeMap::new();
         for paint in &paints {
             touched.entry(&paint.var).or_default().push((paint.addr, paint.end));
         }
         touched.values_mut().for_each(merge_spans);
-        for seed in &seeds {
-            for paint in &seed.flow.paints {
-                let Some(spans) = touched.get(paint.var.as_str()) else { continue };
-                let first = spans.partition_point(|&(_, hi)| hi <= paint.addr);
-                for &(lo, hi) in spans[first..].iter().take_while(|&&(lo, _)| lo < paint.end) {
-                    let (addr, end) = (lo.max(paint.addr), hi.min(paint.end));
-                    self.write_context(&[ContextPaint { addr, end, ..paint.clone() }])?;
+        for (&var, spans) in &mut touched {
+            let paint = |(addr, end), value| ContextPaint { var: var.to_string(), addr, end, value };
+            for seed in seeds.iter().rev() {
+                if spans.is_empty() {
+                    break;
+                }
+                let mut held: BTreeMap<u32, Vec<(u64, u64)>> = BTreeMap::new();
+                for own in seed.flow.paints.iter().filter(|own| own.var == var) {
+                    held.entry(own.value).or_default().push((own.addr, own.end));
+                }
+                for (value, held) in held {
+                    let left = cut_spans(spans, &held);
+                    for span in cut_spans(spans, &left) {
+                        self.write_context(&[paint(span, value)])?;
+                    }
+                    *spans = left;
                 }
             }
+            let rest: Vec<_> = spans.iter().map(|&span| paint(span, 0)).collect();
+            self.write_context(&self.seeded.base.paints_for(&rest))?;
         }
-        self.seeded.base.retain_covered(&seeds);
+        if old.iter().any(|(vma, flow)| new.get(vma).is_none_or(|other| other.paints != flow.paints)) {
+            self.seeded.base.retain_covered(&seeds);
+        }
         self.seeded.list = seeds;
         Ok(())
     }
 
-    /// Forget the seed at `vma`, putting back the image's context under its
-    /// paints and walking the seeds it was in the way of.
-    fn unseed(&mut self, vma: u64) -> KunaResult<Option<SeededFunction>> {
+    /// Forget the seed at `vma`, and answer whether there was one. The context and
+    /// the listing become those of the seeds that are left, `vma` itself aside.
+    fn unseed(&mut self, vma: u64) -> KunaResult<bool> {
         let Ok(at) = self.seeded.position(vma) else {
-            return Ok(None);
+            return Ok(false);
         };
         if self.seeded.list[at].pending {
-            return Ok(Some(self.seeded.list.remove(at)));
+            self.seeded.list.remove(at);
+            return Ok(true);
         }
         let mut seeds = self.seeded.list.clone();
-        let seed = seeds.remove(at);
+        seeds.remove(at);
         self.walk_seeds(&mut seeds)?;
         self.paint_seeds(seeds)?;
-        Ok(Some(seed))
+        self.list_callees(Some(vma))?;
+        Ok(true)
     }
 
     /// Write bounded `paints` to the context database.

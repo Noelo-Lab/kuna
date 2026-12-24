@@ -11,6 +11,11 @@
 //! takes that function over, up to the next function start. Nor does it enter,
 //! in another mode, the function of another seed.
 //!
+//! A walk depends on the image and on the functions of other seeds it meets, and
+//! on nothing else: [`SeedFlow::meets`] and [`SeedFlow::turned_back`] tell whether
+//! another set of them gives another walk. [`DecodeMemo`] lets the walks share
+//! their decodes.
+//!
 //! Both decode in a private [`kuna_sleigh::kuna_contextscope::ContextScope`]
 //! that is dropped, with the seeded variables protected from decode-time writes,
 //! since a commit fills the database up to the next change point.
@@ -32,7 +37,7 @@ use kuna_sleigh::translate::ContextCommitRecord;
 use smallvec::SmallVec;
 
 use super::classify::Classified;
-use super::decode::decode_flow;
+use super::decode::{decode_flow, decode_flow_keyed};
 use super::kuna_armwalkmode::{ReturnSearch, return_evidence};
 use super::xrefs::{self, XrefKind};
 use crate::kuna_imageview::ImageView;
@@ -61,12 +66,47 @@ struct Step {
 /// The code the image's own functions decode.
 #[derive(Default)]
 pub struct CodeCover {
+    /// The image's own context runs, by variable.
+    modes: BTreeMap<String, Vec<Run>>,
     steps: FxHashMap<u64, Step>,
     spans: Vec<(u64, u64)>,
     starts: Vec<u64>,
     /// The functions with a jump table nothing read, up to the next start: their
     /// cases can be anywhere in there.
     open: Vec<(u64, u64)>,
+}
+
+/// The decodes the walks of one image share. Only those that a context key
+/// certifies are kept: the others write context, or read that of a delay slot.
+#[derive(Default)]
+pub struct DecodeMemo {
+    kept: FxHashMap<u64, SmallVec<[(Vec<u32>, u64, Classified); 1]>>,
+}
+
+impl DecodeMemo {
+    /// [`SeedImage::decode`], with the context the instruction commits.
+    fn decode(
+        &mut self,
+        image: &SeedImage<'_>,
+        vma: u64,
+    ) -> Option<(u64, Classified, Vec<ContextCommitRecord>)> {
+        let translate = image.arch.translate();
+        let kept = self.kept.get(&vma).and_then(|kept| {
+            let at = image.at(vma);
+            kept.iter().find(|(key, ..)| translate.matches_decode_context(&at, key))
+        });
+        if let Some((_, end, classified)) = kept {
+            return Some((*end, classified.clone(), Vec::new()));
+        }
+        let mut key = None;
+        let (end, classified) =
+            image.bounded(vma, || decode_flow_keyed(translate, vma, image.code_space, &mut key).ok())?;
+        if let Some(key) = key {
+            self.kept.entry(vma).or_default().push((key, end, classified.clone()));
+            return Some((end, classified, Vec::new()));
+        }
+        Some((end, classified, translate.last_context_commits()))
+    }
 }
 
 /// The switches of an image, for one whose discovery kept no walk that knows
@@ -109,6 +149,9 @@ pub struct ContextPaint {
     pub value: u32,
 }
 
+/// One value of a context variable over `[start, end)`.
+type Run = (u64, u64, u32);
+
 /// What a seed's walk adds to the image.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SeedFlow {
@@ -121,21 +164,33 @@ pub struct SeedFlow {
     /// reaches without a call, up to the next function start. Kept for a seed
     /// that adds nothing too, since the caller stated its context all the same.
     pub body: Vec<ContextPaint>,
-    /// Where the seeded function ends at the latest: the next function start or
-    /// the limit the walk was given.
-    pub end: u64,
+    /// Every span the walk decoded, by variable and value.
+    pub read: BTreeMap<(String, u32), Vec<(u64, u64)>>,
+    /// Where another seed's function turned the walk back.
+    pub turned: Vec<u64>,
 }
 
-/// Whether one of `paints` gives a byte another value than one of `bodies`,
-/// which are ordered as [`SeedFlow::paints`].
-pub fn paints_disagree(paints: &[ContextPaint], bodies: &[&ContextPaint]) -> bool {
-    paints.iter().any(|paint| {
-        let first = bodies.partition_point(|body| (&body.var, body.end) <= (&paint.var, paint.addr));
-        bodies[first..]
-            .iter()
-            .take_while(|body| body.var == paint.var && body.addr < paint.end)
-            .any(|body| body.value != paint.value)
-    })
+impl SeedFlow {
+    /// Whether the walk decoded a byte of one of `bodies`, functions of other
+    /// seeds, in another context.
+    pub fn meets<'a>(&self, bodies: impl IntoIterator<Item = &'a ContextPaint>) -> bool {
+        bodies.into_iter().any(|body| {
+            self.read.iter().any(|((var, value), spans)| {
+                *var == body.var && *value != body.value && {
+                    let first = spans.partition_point(|&(_, hi)| hi <= body.addr);
+                    spans.get(first).is_some_and(|&(lo, _)| lo < body.end)
+                }
+            })
+        })
+    }
+
+    /// Whether one of `bodies` turned the walk back.
+    pub fn turned_back<'a>(&self, bodies: impl IntoIterator<Item = &'a ContextPaint>) -> bool {
+        bodies.into_iter().any(|body| {
+            let first = self.turned.partition_point(|&at| at < body.addr);
+            self.turned.get(first).is_some_and(|&at| at < body.end)
+        })
+    }
 }
 
 impl SeedImage<'_> {
@@ -151,9 +206,18 @@ impl SeedImage<'_> {
 
     /// The instruction at `vma`, ending inside its executable range.
     fn decode(&self, vma: u64) -> Option<(u64, Classified)> {
+        self.bounded(vma, || decode_flow(self.arch.translate(), vma, self.code_space).ok())
+    }
+
+    /// What `decode` answers for `vma`, when it ends inside its executable range.
+    fn bounded(
+        &self,
+        vma: u64,
+        decode: impl FnOnce() -> Option<(u32, Classified)>,
+    ) -> Option<(u64, Classified)> {
         let after = self.ranges.partition_point(|&(lo, _)| lo <= vma);
         let &(_, range_end) = self.ranges[..after].last().filter(|&&(_, hi)| vma < hi)?;
-        let (len, classified) = decode_flow(self.arch.translate(), vma, self.code_space).ok()?;
+        let (len, classified) = decode()?;
         let end = vma.checked_add(u64::from(len)).filter(|&end| len != 0 && end <= range_end)?;
         Some((end, classified))
     }
@@ -184,6 +248,11 @@ impl CodeCover {
         let _scope = private_context(image, vars)?;
         let mask = image.isa_mask();
         let mut cover = CodeCover::default();
+        let hull = image.ranges.first().map_or(0, |r| r.0)..image.ranges.last().map_or(0, |r| r.1);
+        for var in vars {
+            let runs = context_runs(image.arch, image.code_space, var.as_bytes(), hull.start, hull.end);
+            cover.modes.insert(var.to_string(), runs.unwrap_or_default());
+        }
         cover.starts = entries.iter().map(|vma| vma & mask).collect();
         cover.starts.sort_unstable();
         cover.starts.dedup();
@@ -226,6 +295,13 @@ impl CodeCover {
         in_spans(&self.spans, vma)
     }
 
+    /// The value the image itself gives `var` at `vma`.
+    fn mode(&self, var: &str, vma: u64) -> Option<u32> {
+        let runs = self.modes.get(var)?;
+        let after = runs.partition_point(|&(lo, ..)| lo <= vma);
+        runs[..after].last().filter(|&&(_, hi, _)| vma < hi).map(|&(.., value)| value)
+    }
+
     /// The function start at or below `vma`, or `vma` itself, and the next one.
     fn function(&self, vma: u64) -> (u64, u64) {
         let after = self.starts.partition_point(|&start| start <= vma);
@@ -240,35 +316,21 @@ impl CodeCover {
 
 /// Walk from `entry` in `context` over the code of `image` that `cover` does not
 /// hold, and that `taken`, the functions of other seeds ordered as
-/// [`SeedFlow::paints`], does not state in another context. The function at
-/// `entry` ends at `limit`, the next seeded entry, if at no function start
-/// before. An entry `cover` holds in the same context adds nothing.
+/// [`SeedFlow::paints`], does not state in another context. `cover` knows every
+/// variable of `context`. An entry it holds in the same context adds nothing.
 pub fn seed_flow(
     image: &SeedImage<'_>,
     cover: &CodeCover,
+    memo: &mut DecodeMemo,
     entry: u64,
-    limit: u64,
     context: &BTreeMap<String, u32>,
     taken: &[&ContextPaint],
 ) -> KunaResult<SeedFlow> {
     let covered = cover.contains(entry);
-    let at = image.at(entry);
-    let known = covered && image.arch.with_context_db(|db| {
-        context.iter().all(|(var, value)| {
-            db.get_variable_value(var.as_bytes(), &at).is_ok_and(|now| now == *value)
-        })
-    });
-    let next = cover.next_start(entry).min(limit);
+    let known = covered && context.iter().all(|(var, value)| cover.mode(var, entry) == Some(*value));
+    let next = cover.next_start(entry);
     let own = if covered || in_spans(&cover.open, entry) { entry..next } else { 0..0 };
     let vars: Vec<&str> = context.keys().map(String::as_str).collect();
-    let hull = image.ranges.first().map_or(0, |r| r.0)..image.ranges.last().map_or(0, |r| r.1);
-    let modes = vars
-        .iter()
-        .map(|var| {
-            context_runs(image.arch, image.code_space, var.as_bytes(), hull.start, hull.end)
-                .unwrap_or_default()
-        })
-        .collect();
     let taken = vars
         .iter()
         .map(|var| {
@@ -284,9 +346,10 @@ pub fn seed_flow(
     let mut walk = SeedWalk {
         image,
         cover,
+        memo,
         own,
-        modes,
         taken,
+        turned: BTreeSet::new(),
         vars: &vars,
         bits,
         mask: image.isa_mask(),
@@ -301,7 +364,7 @@ pub fn seed_flow(
     walk.pending.insert(context.values().copied().collect(), vec![entry]);
     walk.run()?;
     let flow = walk.finish(entry, next);
-    Ok(if known { SeedFlow { body: flow.body, end: next, ..SeedFlow::default() } } else { flow })
+    Ok(if known { SeedFlow { body: flow.body, ..SeedFlow::default() } } else { flow })
 }
 
 /// The values of the seed's variables, in the order of [`SeedWalk::vars`].
@@ -310,12 +373,13 @@ type Mode = SmallVec<[u32; 2]>;
 struct SeedWalk<'a> {
     image: &'a SeedImage<'a>,
     cover: &'a CodeCover,
+    memo: &'a mut DecodeMemo,
     /// The covered function the seed takes over.
     own: std::ops::Range<u64>,
-    /// The image's own context runs, by variable.
-    modes: Vec<Vec<(u64, u64, u32)>>,
-    /// What other seeds state for their own functions, by variable.
-    taken: Vec<Vec<(u64, u64, u32)>>,
+    /// What other seeds state for their own functions, by variable, and where
+    /// that turned the walk back.
+    taken: Vec<Vec<Run>>,
+    turned: BTreeSet<u64>,
     vars: &'a [&'a str],
     bits: Vec<ContextBitRange>,
     mask: u64,
@@ -336,20 +400,23 @@ impl SeedWalk<'_> {
     }
 
     /// Whether another seed's function holds `vma` in another mode than `mode`.
-    fn taken(&self, vma: u64, mode: &Mode) -> bool {
-        self.taken.iter().zip(mode).any(|(runs, value)| {
+    fn taken(&mut self, vma: u64, mode: &Mode) -> bool {
+        let taken = self.taken.iter().zip(mode).any(|(runs, value)| {
             let after = runs.partition_point(|&(lo, ..)| lo <= vma);
             after > 0 && vma < runs[after - 1].1 && runs[after - 1].2 != *value
-        })
+        });
+        if taken {
+            self.turned.insert(vma);
+        }
+        taken
     }
 
     /// Whether the image decodes the function at `vma` in another mode than
     /// `mode`, so that its decode says nothing about the function.
     fn misread(&self, vma: u64, mode: &Mode) -> bool {
         !self.free(vma)
-            && self.modes.iter().zip(mode).any(|(runs, value)| {
-                let after = runs.partition_point(|&(lo, ..)| lo <= vma);
-                after > 0 && runs[after - 1].2 != *value
+            && self.vars.iter().zip(mode).any(|(var, value)| {
+                self.cover.mode(var, vma).is_some_and(|own| own != *value)
             })
     }
 
@@ -385,12 +452,15 @@ impl SeedWalk<'_> {
             {
                 continue;
             }
-            let Some((end, classified)) = self.image.decode(vma) else { continue };
-            if !self.free(end - 1) || self.taken(end - 1, mode) {
+            let Some((end, classified, commits)) = self.memo.decode(self.image, vma) else { continue };
+            if !self.free(end - 1) {
+                continue;
+            }
+            if self.taken(end - 1, mode) {
+                self.turned.insert(vma);
                 continue;
             }
             self.spans.entry(mode.clone()).or_default().push((vma, end));
-            let commits = self.image.arch.translate().last_context_commits();
             let mut step = Step { leaves: return_evidence(classified.flow, true), ..Step::default() };
             for &target in classified.branches() {
                 step.successors.push(target & self.mask);
@@ -446,10 +516,11 @@ impl SeedWalk<'_> {
     }
 
     /// Queue the fall-through of every held call whose callee returns. A callee
-    /// nothing decodes, one the image misreads (never held), and one that reaches
-    /// a held call of itself are taken to.
+    /// nothing decodes, one the image misreads (never held), one that runs into the
+    /// function of another seed, and one that reaches a held call of itself are
+    /// taken to.
     fn release(&mut self) -> bool {
-        let (steps, held, cover) = (&self.steps, &self.held, self.cover);
+        let (steps, held, cover, turned) = (&self.steps, &self.held, self.cover, &self.turned);
         let (returns, budget) = (&mut self.returns, &mut self.budget);
         let mut verdicts: FxHashMap<u64, bool> = FxHashMap::default();
         let step_at = |at: u64| steps.get(&at).or_else(|| cover.steps.get(&at));
@@ -459,7 +530,9 @@ impl SeedWalk<'_> {
                 *verdicts.entry(callee).or_insert_with(|| {
                     step_at(callee).is_none()
                         || returns.find(callee, budget, true, |at, next| {
-                            let Some(step) = step_at(at) else { return cover.contains(at) };
+                            let Some(step) = step_at(at) else {
+                                return cover.contains(at) || turned.contains(&at);
+                            };
                             next.extend(&step.successors);
                             step.leaves || held.get(&at).is_some_and(|&(inner, ..)| inner == callee)
                         })
@@ -499,6 +572,7 @@ impl SeedWalk<'_> {
             }
         }
         let (mut paints, mut body) = (Vec::new(), Vec::new());
+        let mut read: BTreeMap<(String, u32), Vec<(u64, u64)>> = BTreeMap::new();
         // Where two modes decoded one byte, the higher one holds it.
         let mut over: Vec<(u64, u64)> = Vec::new();
         for (mode, mut spans) in std::mem::take(&mut self.spans).into_iter().rev() {
@@ -518,15 +592,19 @@ impl SeedWalk<'_> {
                     }));
                 }
             }
+            for (var, &value) in self.vars.iter().zip(&mode) {
+                read.entry((var.to_string(), value)).or_default().extend_from_slice(&spans);
+            }
             over.extend(spans);
             merge_spans(&mut over);
         }
+        read.values_mut().for_each(merge_spans);
         paints.sort_unstable();
         body.sort_unstable();
         self.callees.sort_unstable();
         self.callees.dedup();
         self.callees.retain(|vma| *vma != entry && self.steps.contains_key(vma));
-        SeedFlow { paints, callees: self.callees, body, end: next }
+        SeedFlow { paints, callees: self.callees, body, read, turned: self.turned.into_iter().collect() }
     }
 }
 
@@ -553,7 +631,7 @@ fn in_spans(spans: &[(u64, u64)], vma: u64) -> bool {
 }
 
 /// Merged `spans` without the bytes of merged `over`.
-fn subtract_spans(spans: &[(u64, u64)], over: &[(u64, u64)]) -> Vec<(u64, u64)> {
+pub fn subtract_spans(spans: &[(u64, u64)], over: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut out = Vec::with_capacity(spans.len());
     for &(mut lo, hi) in spans {
         let first = over.partition_point(|&(_, end)| end <= lo);
@@ -616,20 +694,26 @@ mod tests {
     }
 
     #[test]
-    fn paints_disagree_only_where_one_variable_has_two_values() {
-        let bodies = [paint("TMode", 0, 8, 1), paint("TMode", 0x10, 0x40, 0), paint("vle", 0, 4, 1)];
-        let bodies: Vec<_> = bodies.iter().collect();
+    fn a_walk_meets_only_a_body_that_has_another_value() {
+        let read = BTreeMap::from([
+            (("TMode".to_string(), 0), vec![(0x10, 0x40)]),
+            (("TMode".to_string(), 1), vec![(0, 8), (0x50, 0x54)]),
+            (("vle".to_string(), 1), vec![(0, 4)]),
+        ]);
+        let flow = SeedFlow { read, turned: vec![0x60, 0x62], ..SeedFlow::default() };
         for same in [
             paint("TMode", 0, 8, 1),
             paint("TMode", 8, 0x10, 0),
             paint("vle", 4, 8, 0),
             paint("LRset", 0, 8, 0),
         ] {
-            assert!(!paints_disagree(std::slice::from_ref(&same), &bodies), "{same:?}");
+            assert!(!flow.meets([&same]) && !flow.turned_back([&same]), "{same:?}");
         }
         for other in [paint("TMode", 6, 8, 0), paint("TMode", 0, 0x40, 1), paint("vle", 2, 8, 0)] {
-            assert!(paints_disagree(std::slice::from_ref(&other), &bodies), "{other:?}");
+            assert!(flow.meets([&other]), "{other:?}");
         }
+        assert!(flow.turned_back([&paint("TMode", 0x5e, 0x61, 1)]));
+        assert!(!flow.turned_back([&paint("TMode", 0x61, 0x62, 1)]));
     }
 
     #[test]

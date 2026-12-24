@@ -843,6 +843,90 @@ fn a_seed_keeps_its_mode_from_the_other_seeds_in_any_order() {
     }
 }
 
+/// After a removal the listing and the modes are those the seeds that are left
+/// give on their own, the removed function aside.
+#[test]
+fn removing_a_seed_gives_back_what_the_others_find() {
+    // The A32 seed at 0x10c runs through the Thumb function at 0x110, which the
+    // Thumb caller at 0x100 calls.
+    let image = arm_image_with_thumb();
+    let (caller, wrong) = ((0x100, ArmIsa::Thumb), (0x10c, ArmIsa::Arm));
+    let alone = seeded_in_order(&image, &[caller], 1);
+    assert!(listed(&alone, 0x110) && thumb_at(&alone, 0x110));
+    for (order, before) in [([caller, wrong], 2), ([wrong, caller], 2), ([caller, wrong], 1)] {
+        let mut prog = seeded_in_order(&image, &order, before);
+        let case = format!("{order:x?} before={before}");
+        assert!(!thumb_at(&prog, 0x110), "{case}");
+        assert!(prog.remove_function(wrong.0).unwrap(), "{case}");
+        assert_eq!(functions(&prog), functions(&alone), "{case}");
+        assert_eq!(modes(&prog), modes(&alone), "{case}");
+    }
+    // A seed that comes after the commit lists no callee, then or later.
+    for order in [[caller, wrong], [wrong, caller]] {
+        let mut prog = seeded_in_order(&image, &order, 0);
+        prog.remove_function(wrong.0).unwrap();
+        assert!(listed(&prog, 0x100) && !listed(&prog, 0x110), "{order:x?}");
+        assert_eq!(modes(&prog), modes(&alone), "{order:x?}");
+    }
+    // What was removed by its own address stays away.
+    let called = (0x110, ArmIsa::Thumb);
+    let mut prog = seeded_in_order(&image, &[caller, called], 2);
+    prog.remove_function(called.0).unwrap();
+    assert!(listed(&prog, 0x100) && !listed(&prog, 0x110));
+}
+
+/// A callee that runs into the function of another seed may return, so the rest
+/// of its caller stays part of the seeded function.
+#[test]
+fn a_seed_in_the_way_of_a_callee_does_not_cut_its_caller_short() {
+    // The Thumb caller at 0x100 calls 0x110. Its `b 0x118` leads to a Thumb
+    // `bx lr` seeded as A32, or its `nop; mov.w r0,#0; bx lr` has the A32 seed at
+    // 0x114, in the middle of the `mov.w`.
+    for (callee, wrong) in [
+        (vec![(0x110, 0xe002u16), (0x118, 0x4770)], 0x118),
+        (vec![(0x110, 0xbf00), (0x112, 0xf04f), (0x114, 0), (0x116, 0x4770)], 0x114),
+    ] {
+        let mut image = arm_image_with_thumb();
+        for (at, h) in callee {
+            image[at..at + 2].copy_from_slice(&h.to_le_bytes());
+        }
+        for before in 0..=2 {
+            let seeds = [(0x100, ArmIsa::Thumb), (wrong, ArmIsa::Arm)];
+            let prog = seeded_in_order(&image, &seeds, before);
+            let case = format!("{wrong:#x} before={before}");
+            assert!(thumb_at(&prog, 0x106) && thumb_at(&prog, 0x110), "{case}");
+            assert!(!thumb_at(&prog, wrong), "{case}");
+        }
+    }
+}
+
+/// A seed inside the function of another one, in the same mode, leaves the rest
+/// of that function to it.
+#[test]
+fn a_seed_inside_a_seeded_function_leaves_the_rest_of_it_alone() {
+    // A32 `bl 0x20; bx lr` at 0, and at 0x20 the Thumb `cbz r0, 0x26; movs r0,#1;
+    // bx lr; movs r0,#2; bx lr`, which the image reads as A32.
+    let mut image = vec![0u8; 0x130];
+    image[0..4].copy_from_slice(&0xeb00_0006u32.to_le_bytes());
+    image[4..8].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+    for (i, h) in [0xb108u16, 0x2001, 0x4770, 0x2002, 0x4770].iter().enumerate() {
+        image[0x20 + 2 * i..0x22 + 2 * i].copy_from_slice(&h.to_le_bytes());
+    }
+    let (outer, inner) = ((0x20, ArmIsa::Thumb), (0x22, ArmIsa::Thumb));
+    assert!(!thumb_at(&seeded_in_order(&image, &[], 0), 0x26));
+    let alone = seeded_in_order(&image, &[outer], 1);
+    for order in [[outer, inner], [inner, outer]] {
+        for before in 0..=2 {
+            let case = format!("{order:x?} before={before}");
+            let mut prog = seeded_in_order(&image, &order, before);
+            assert_eq!(modes(&prog), modes(&alone), "{case}");
+            assert!(thumb_at(&prog, 0x26), "{case}");
+            let c = decompile(&mut prog, 0x20);
+            assert!(decodes(&c) && c.contains("return 2;"), "{case}: {c}");
+        }
+    }
+}
+
 /// A seed without a context reads as the image does, whichever comes first.
 #[test]
 fn a_seed_without_a_context_keeps_the_images_mode_from_the_other_seeds() {

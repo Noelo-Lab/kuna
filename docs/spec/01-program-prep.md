@@ -10634,13 +10634,26 @@ The function at a seed (what the walk reaches from it without a call, up to the 
 function start or seed) is as final as the image's own. Every seed is first walked
 on its own over the image without any seed, which gives those functions. A walk
 that reads bytes of another seed's function in another context is done again, and
-stops there. The order the seeds were given in therefore changes nothing, on either
-side of the commit: a seed that comes after it has the earlier ones walked again
-where it is in their way, and so does the removal of one. Of two seeds at one
+stops there. The next seed ends only what the others must leave alone: the walk
+itself goes on past it, up to the next function start, so a seed inside another
+one's function in the same context changes nothing. The order the seeds were given
+in changes nothing either, on either side of the commit. Of two seeds at one
 address the later replaces the earlier. Where two walks read a function no seed
 names in two contexts, the one from the higher address decides. A seed without a
 context counts as a function of the image. What runs before the commit
 (`pending_raw_listing_for_fid`, `raw_mode_scope`) ignores the seeds with a context.
+
+A walk depends only on the image and the seeds' functions it meets. A seed that comes
+or goes after the commit is therefore walked alone, and with it only the walks that
+decoded its function in another context (`SeedFlow::meets`) or were turned back by it
+(`SeedFlow::turned_back`). The walks share the decodes that a context key certifies
+(`DecodeMemo`). The listing follows the walks: after a removal it holds what the
+remaining seeds call, apart from the removed function itself.
+
+One case is left. When the image misreads a callee that never returns, a walk cannot
+tell and runs on into the function behind the call, which then counts as part of the
+seeded one. Another seed that calls that function in its real mode does not enter it.
+Seeding the function too settles it.
 
 The walk follows no jump table, and the commit's other facts about a function, such as
 signature names, do not cover the functions only a seed adds. Decoding the image's
