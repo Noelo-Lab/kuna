@@ -28,6 +28,15 @@
     callers that catch it, run and run_drain, go on with code the compiler
     also placed after the call (#7, #8). Both loops stay returning, and their C
     says why (#3). spin has no such caller, so idle ends at its call (#9).
+
+    noreturn_caughtwrap_* (recipe in noreturn_caughtwrap.cpp) puts such a loop
+    behind two wrappers, the inner of which can also exit: the exit does not
+    hide the loop, so run and run_seh keep `return seen + 7` and `+ 9` after
+    the outer wrapper, on ELF (#10) and PE x64 (#12, #13). 32-bit x86 PE
+    registers one handler for a whole function, so any call in one that
+    registers a frame counts: C++ (#14, #15) and SEH (#16, #17). keyed is a loop left
+    through a Linux static key, a NOP that __jump_table names (#11). alone
+    still ends at spins, a loop with an exit that nobody catches (#18).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -71,6 +80,51 @@
   <com>lo fu idle</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_caughtwrap_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu run_key</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu alone</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_caughtwrap_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu run_seh</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu alone</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_caughtwrap_x86.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu _run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu _run_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu _run_seh</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu _run_seh_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu _alone</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="noreturn pads #1: use_caught returns after caught" min="1" max="1">^  return 3;$</stringmatch>
@@ -79,8 +133,27 @@
 <stringmatch name="noreturn pads #4: use_caught_self returns after caught_self" min="1" max="1">^  return 4;$</stringmatch>
 <stringmatch name="noreturn pads #5: guarded still does not return, at its call in _start" min="1" max="1">^ +guarded\(.*\); // no-return$</stringmatch>
 <stringmatch name="noreturn pads #6: use_caught_loop returns after caught_loop" min="1" max="1">^  return 5;$</stringmatch>
-<stringmatch name="noreturn pads #7: run goes on after the loop its catch block ends" min="1" max="1">^  return seen \+ 7;$</stringmatch>
+<stringmatch name="noreturn pads #7: run goes on after the loop its catch block ends" min="1" max="1">^  pump\(.*\);$
+^  return seen \+ 7;$</stringmatch>
 <stringmatch name="noreturn pads #8: so does run_drain, whose loop has a cleanup pad" min="1" max="1">^  return seen \+ 8;$</stringmatch>
 <stringmatch name="noreturn pads #9: idle ends at a loop nothing catches" min="1" max="1">^  spin\(.*\); // no-return$
+^\}$</stringmatch>
+<stringmatch name="noreturn pads #10: run keeps its code behind two wrappers with an exit" min="1" max="1">^  outer\(a0\);$
+^  return seen \+ 7;$</stringmatch>
+<stringmatch name="noreturn pads #11: run_key goes on where the static key jumps" min="1" max="1">^  keyed\(a0\);$
+^  return seen \+ 0xb;$</stringmatch>
+<stringmatch name="noreturn pads #12: PE x64: run, C++" min="1" max="1">^  outer\(a0\);$
+^  return dat_140003000 \+ 7;$</stringmatch>
+<stringmatch name="noreturn pads #13: PE x64: run_seh, __except" min="1" max="1">^  outer\(a0\);$
+^  return dat_140003000 \+ 9;$</stringmatch>
+<stringmatch name="noreturn pads #14: PE x86: _run, C++ behind the wrappers" min="1" max="1">^  _outer\(a0\);$
+^  return dat_40300c \+ 7;$</stringmatch>
+<stringmatch name="noreturn pads #15: PE x86: _run_loop, C++" min="1" max="1">^  _loop\(a0\);$
+^  return dat_40300c \+ 8;$</stringmatch>
+<stringmatch name="noreturn pads #16: PE x86: _run_seh, __except behind the wrappers" min="1" max="1">^  _outer\(a0\);$
+^  v1 = dat_40300c \+ 9;$</stringmatch>
+<stringmatch name="noreturn pads #17: PE x86: _run_seh_loop, __except" min="1" max="1">^  _loop\(a0\);$
+^  v1 = dat_40300c \+ 10;$</stringmatch>
+<stringmatch name="noreturn pads #18: alone ends at a loop with an exit that nobody catches" min="3" max="3">^  _?spins\(.*\); // no-return$
 ^\}$</stringmatch>
 </decompilertest>

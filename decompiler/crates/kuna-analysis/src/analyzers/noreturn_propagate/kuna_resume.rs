@@ -256,6 +256,15 @@ impl Resumption {
         Ok(())
     }
 
+    /// Does the function around `vma` register an x86 SEH frame? One handler then
+    /// serves the whole function, at an address the frame's own record holds.
+    pub(crate) fn registers_frame(&self, listing: &Listing, vma: u64) -> bool {
+        let Some(seh) = &self.seh else { return false };
+        let Some(from) = listing.function_containing(vma).map(|f| f.entry) else { return true };
+        let next = listing.next_function_after(from).map(|f| f.entry);
+        listing.instructions_in_range(from, next).any(|(_, insn)| seh.registers(insn).is_some())
+    }
+
     /// One line for `KUNA_NORETURN_TRACE`: what the image's tables gave.
     pub(crate) fn describe(&self) -> String {
         let (mut never, mut sited) = (0usize, 0usize);
@@ -442,9 +451,39 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
         }
     }
 
+    if let Some(keys) = file.section_by_name("__jump_table") {
+        static_keys(file, relocatable, keys.uncompressed_data().as_deref().unwrap_or(&[]), keys.address(), &mut tables);
+    }
+
     let mut resumption = tables.finish(&mem);
     resumption.seh = seh;
     resumption
+}
+
+/// The Linux kernel's static keys (`asm goto`). An entry of `__jump_table` names
+/// a NOP and the address it jumps to once the key is on, each relative to its own
+/// field, so the NOP is one more point the function goes on from. The entry's
+/// size varies, and a pair of words that is no entry names no code.
+fn static_keys(file: &object::File, relocatable: bool, words: &[u8], base: u64, tables: &mut Tables) {
+    if relocatable {
+        tables.refuse("the object's static keys are not relocated");
+        return;
+    }
+    let code: Vec<(u64, u64)> = file.sections()
+        .filter(|s| s.kind() == object::SectionKind::Text)
+        .map(|s| (s.address(), s.address().saturating_add(s.size())))
+        .collect();
+    let at = |i: usize| {
+        let word: [u8; 4] = words.get(i..i + 4)?.try_into().ok()?;
+        let offset = if file.is_little_endian() { i32::from_le_bytes(word) } else { i32::from_be_bytes(word) };
+        let to = base.wrapping_add(i as u64).wrapping_add_signed(i64::from(offset));
+        code.iter().any(|&(start, end)| start <= to && to < end).then_some(to)
+    };
+    for i in (0..words.len()).step_by(4) {
+        if let (Some(start), Some(target)) = (at(i), at(i + 4)) {
+            tables.extra.push(Site { start, end: start + 1, at: target });
+        }
+    }
 }
 
 /// Read the image's platform table into `tables`. A table the reader rejects is

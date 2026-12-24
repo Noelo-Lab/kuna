@@ -13945,15 +13945,31 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   function ending in `call exit` — used to run past the call into alignment
   padding and the next function with a funcboundflow warning. The walk proves the
   loop closed: no edge or conditional tail call leaves it, no unresolved indirect
-  jump sits in it, and no landing pad of it may return. The verdict is then
-  `Endless`, and it spreads to a caller whose paths end only at such loops.
+  jump sits in it, and no landing pad of it may return. The verdict is `Endless`
+  whenever the proof rests on a loop: some instruction the walk reaches has no path
+  to a call that ends the program, the thread or the frame, or a path ends at a call
+  to a function already found `Endless`. So `if (bad(x)) abort(); pump(x);` is
+  `Endless` as well, however many wrappers down the loop is. `for (;;) if (bad(x))
+  abort();` is not: every instruction of it can reach the `abort`.
 
   An exception is still a way out of a loop, and `try { pump(); } catch (Done&) {}
   rest();` runs `rest()`, which the compiler often places right after the call. So
   an endless function keeps the default while a call to it is covered by a landing
   pad from which a walk of the caller finds a way on
   (`Rules::unless_caught`; "a caller can go on after an exception from its endless
-  loop"). A pad that only cleans up and resumes the unwind does not count.
+  loop"). A pad that only cleans up and resumes the unwind does not count. Every
+  function found `Endless` is asked this, a wrapper about its own callers, so the
+  answer holds at any depth. A call from a 32-bit x86 PE function that registers an
+  exception frame counts as covered wherever it sits: the function has one handler,
+  in a table kuna does not decode.
+
+  Known limits. These leave a loop in ways no table states, so the code after the
+  call is lost: `__builtin_setjmp` in the caller, whose receiver is an address only
+  the jump buffer holds (`setjmp` and `sigsetjmp` return a second time at their call
+  and are followed); hand-written assembly that pops its own return address inside
+  the loop; the fallback address of a TSX transaction (`xbegin`); the restart jump of
+  the old i386 vdso `sysenter` sequence; and a loop whose exit is written into its
+  own code at run time.
 
   A branch to itself with no fall-through is SLEIGH's spelling of a wait for an
   interrupt (x86 `HLT` is `goto inst_start`), which ends the wait, so the walk goes
@@ -14031,7 +14047,8 @@ catch (int v) { return v + 1; } }` never returns, and every caller then loses it
 code after the call. So no rule above states that a function does not return unless
 it has walked, as further roots, every point the image's exception tables say an
 exception resumes the function at. A point it cannot walk refuses the function.
-Tables that do not say where the points are refuse an endless loop only: a function
+Tables that do not say where the points are refuse a proof that rests on an endless
+loop only: a function
 whose paths end at `abort` or a throw helper stands without them, as before this
 rule (`HOLDS`, `closed`). Over 120 Windows programs every such function with an
 undecoded handler was one that does not return (`terminate`, `_inconsistency`,
@@ -14064,6 +14081,12 @@ come from the tables the image's own unwinder reads:
 - 32-bit x86 PE: a function that writes `fs:[0]`, or calls the `_SEH_prolog` or
   `_EH_prolog` helper (by name, or the one function that stores `fs:[0]` and
   returns), registers a frame-based handler and is refused.
+- Linux static keys: an entry of `__jump_table` names a NOP and the address it is
+  patched to jump to (`asm goto`), so the NOP is one more point the function goes on
+  from. Every pair of words in the section that names two code addresses, each
+  relative to its own word, is taken for an entry, since the entry's size varies. A
+  relocatable object with such a section (a kernel module) is refused: its words are
+  relocations.
 - Go: a function whose `_func.deferreturn` is nonzero resumes at that offset when
   a deferred call recovers a panic; the point adds to the unwind tables'. An
   unreadable `pclntab` refuses every function.

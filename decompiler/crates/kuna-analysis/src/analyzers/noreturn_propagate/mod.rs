@@ -112,15 +112,17 @@ pub(crate) enum Verdict {
     /// No path returns, from the entry or from any point an exception resumes
     /// the function at, and one ends at a call that does not come back.
     NoReturn,
-    /// No path returns, and none ends at such a call: the function loops for
-    /// ever, or calls one that does.
+    /// No path returns, and one loops, here or in a callee, whatever the other
+    /// paths end at. An exception is a way out of a loop, so the callers decide
+    /// ([`Rules::unless_caught`]).
     Endless,
     /// No path the rule walked returns, but the image's tables do not say where
     /// an exception resumes the function, for this reason: the default stands.
     Refused(&'static str),
 }
 
-/// The functions known not to return, and those of them that only loop.
+/// The functions known not to return, and those of them whose proof rests on a
+/// loop ([`Verdict::Endless`]).
 #[derive(Clone, Copy)]
 struct Ends<'a> {
     all: &'a BTreeSet<u64>,
@@ -133,25 +135,65 @@ impl<'a> Ends<'a> {
     fn known(all: &'a BTreeSet<u64>) -> Self {
         Ends { all, endless: &NO_LOOPS }
     }
+}
 
-    /// Does `callee` end the program, the thread or the frame, and not only loop?
-    fn stops(&self, callee: u64) -> bool {
-        self.all.contains(&callee) && !self.endless.contains(&callee)
+/// Where the paths of a function go, none of them to a return.
+#[derive(Default)]
+struct Paths {
+    /// Each step from one instruction to the next.
+    steps: Vec<(u64, u64)>,
+    /// The instructions a path ends at, in a call that ends the program, the
+    /// thread or the frame.
+    stops: Vec<u64>,
+    /// One ends at a call to a function that loops.
+    looped: bool,
+}
+
+impl Paths {
+    /// The path at `from` ends at the no-return function `callee`.
+    fn end_at(&mut self, ends: Ends, from: u64, callee: u64) {
+        if ends.endless.contains(&callee) {
+            self.looped = true;
+        } else if ends.all.contains(&callee) {
+            self.stops.push(from);
+        }
+    }
+
+    /// Does the proof rest on a loop: a callee's, or one of the instructions
+    /// `visited` from which no path stops?
+    fn loops(&self, visited: &BTreeSet<u64>) -> bool {
+        if self.looped || self.stops.is_empty() {
+            return true;
+        }
+        let mut into: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for &(from, to) in &self.steps {
+            into.entry(to).or_default().push(from);
+        }
+        let mut stopping: BTreeSet<u64> = self.stops.iter().copied().collect();
+        let mut todo = self.stops.clone();
+        while let Some(at) = todo.pop() {
+            for &from in into.get(&at).into_iter().flatten() {
+                if stopping.insert(from) {
+                    todo.push(from);
+                }
+            }
+        }
+        !visited.is_subset(&stopping)
     }
 }
 
-/// The verdict when no path returns: `ended` when one ends at a call that does
-/// not come back, `refused` when something about the function is unknown.
+/// The verdict when no path returns: `looped` when the proof rests on a loop,
+/// `refused` when something about the function is unknown.
 ///
-/// What the tables do not say holds back an endless loop only. A function whose
+/// What the tables do not say holds back such a proof only. A function whose
 /// paths end at `abort` or a throw helper and whose handler kuna cannot decode
 /// almost always is what it looks like (`terminate`, `_inconsistency`, Delphi's
 /// `_Halt0`), so the plain proof stands unless the unknown is a catch block.
-fn closed(ended: bool, refused: Option<&'static str>) -> Verdict {
+fn closed(looped: bool, refused: Option<&'static str>) -> Verdict {
     match refused {
-        Some(reason) if !ended || goes_on(reason) => Verdict::Refused(reason),
-        _ if ended => Verdict::NoReturn,
-        _ => Verdict::Endless,
+        Some(reason) if looped || goes_on(reason) => Verdict::Refused(reason),
+        _ if looped => Verdict::Endless,
+        _ => Verdict::NoReturn,
     }
 }
 
@@ -735,7 +777,8 @@ fn function_is_no_return(
     if !last_is_terminal_transfer && !last_is_terminal_error {
         return Verdict::MayReturn;
     }
-    let ended = last_is_terminal_error || slot_sites.contains(&last_vma) || last.flows.iter().any(|&t| ends.stops(t));
+    // A loop of its own beside such a call is the walk's to find.
+    let mut looped = false;
 
     // Rules 2–6 over the reachable body (up to and including the last real
     // instruction; the padding tail past `last_vma` is unreachable, so it is not
@@ -754,6 +797,8 @@ fn function_is_no_return(
         }
         if insn.flow.is_call && !calls_only_noreturn(insn, terminal) {
             assumed.push((vma, insn));
+        } else if insn.flow.is_call {
+            looped |= insn.calls().iter().any(|t| ends.endless.contains(t));
         }
         // Rule 3: a computed/indirect JUMP is control we cannot reason about
         // (a computed CALL is fine — calls are return-modeled).
@@ -770,6 +815,7 @@ fn function_is_no_return(
                 if !in_body && !terminal.contains(&t) {
                     return Verdict::MayReturn;
                 }
+                looped |= !in_body && ends.endless.contains(&t);
             }
         }
         // Rule 5: where an exception from this instruction resumes the function.
@@ -794,7 +840,7 @@ fn function_is_no_return(
     if assumed.iter().any(|&(vma, insn)| returns.leaves(vma, insn)) {
         return Verdict::MayReturn;
     }
-    closed(ended, refused)
+    closed(looped, refused)
 }
 
 fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
@@ -907,7 +953,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
 
     let mut visited: BTreeSet<u64> = BTreeSet::new();
     let mut todo: Vec<u64> = vec![start];
-    // Landing pads, walked last: `ended` is about the code before an exception.
+    // Landing pads, walked last: `before_pads` is about the code before an exception.
     let mut pads: Vec<u64> = Vec::new();
     // Code the Listing has not read, and the computed jumps it has no case of.
     // Both cost a decode, so they wait until nothing else on the walk returns.
@@ -916,9 +962,9 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     // The proven tables' check-to-jump chains, and every branch target taken.
     let mut chains: Vec<(u64, u64)> = Vec::new();
     let mut entered: Vec<u64> = Vec::new();
-    // A path ends at a call that does not come back. A cleanup pad's
-    // `_Unwind_Resume` does not count: it hands the exception to the caller.
-    let mut ended = false;
+    let mut paths = Paths::default();
+    // Did a path stop before any pad? A cleanup pad's `_Unwind_Resume` does not
+    // tell: it hands the exception to the caller.
     let mut before_pads = None;
     let mut landing_pads: BTreeSet<u64> = BTreeSet::new();
     // The instructions after a wait for an interrupt (see below).
@@ -981,14 +1027,17 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
             for case in cases {
                 entered.push(case);
                 match classify(case) {
-                    Succ::Follow(v) => todo.push(v),
-                    Succ::NoReturn => ended |= ends.stops(case),
+                    Succ::Follow(v) => {
+                        paths.steps.push((vma, v));
+                        todo.push(v);
+                    }
+                    Succ::NoReturn => paths.end_at(ends, vma, case),
                     Succ::Escape => return Verdict::MayReturn,
                 }
             }
             continue;
         } else if !pads.is_empty() {
-            before_pads.get_or_insert(ended);
+            before_pads.get_or_insert(!paths.stops.is_empty());
             todo.append(&mut pads);
             continue;
         } else {
@@ -1017,7 +1066,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                                 pads.push(v);
                             }
                         }
-                        Succ::NoReturn => {}
+                        Succ::NoReturn => paths.looped |= ends.endless.contains(&pad),
                         Succ::Escape => return Verdict::MayReturn,
                     }
                 }
@@ -1034,7 +1083,11 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                 && (calls_only_noreturn(insn, terminal)
                     || error_recog.call_is_terminal_error(body, vma, insn)))
         {
-            ended |= !calls_only_noreturn(insn, terminal) || insn.calls().iter().any(|&t| ends.stops(t));
+            if calls_only_noreturn(insn, terminal) {
+                insn.calls().iter().for_each(|&t| paths.end_at(ends, vma, t));
+            } else {
+                paths.stops.push(vma);
+            }
             continue;
         }
         if insn.flow.is_call {
@@ -1064,8 +1117,11 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
             for &target in insn.branches() {
                 entered.push(target);
                 match classify(target) {
-                    Succ::Follow(v) => todo.push(v),
-                    Succ::NoReturn => ended |= ends.stops(target),
+                    Succ::Follow(v) => {
+                        paths.steps.push((vma, v));
+                        todo.push(v);
+                    }
+                    Succ::NoReturn => paths.end_at(ends, vma, target),
                     Succ::Escape => return Verdict::MayReturn,
                 }
             }
@@ -1081,9 +1137,10 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                     match classify(after) {
                         Succ::Follow(v) => {
                             after_waits.insert(v);
+                            paths.steps.push((vma, v));
                             todo.push(v);
                         }
-                        Succ::NoReturn => ended |= ends.stops(after),
+                        Succ::NoReturn => paths.end_at(ends, vma, after),
                         Succ::Escape => return Verdict::MayReturn,
                     }
                 }
@@ -1096,6 +1153,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
         // `__cxa_call_unexpected` end in calls to each other this way, so
         // neither can be proven first.
         if before_pads == Some(true) && insn.flow.is_call && ends_function(body, resume, insn.fall_through) {
+            paths.stops.push(vma);
             continue;
         }
 
@@ -1103,8 +1161,11 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
         // or conditional branch.
         match insn.fall_through {
             Some(ft) => match classify(ft) {
-                Succ::Follow(v) => todo.push(v),
-                Succ::NoReturn => ended |= ends.stops(ft),
+                Succ::Follow(v) => {
+                    paths.steps.push((vma, v));
+                    todo.push(v);
+                }
+                Succ::NoReturn => paths.end_at(ends, vma, ft),
                 Succ::Escape => return Verdict::MayReturn,
             },
             // No fall-through and not terminal: end of the reachable stream with no
@@ -1130,7 +1191,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
 
     // Every reachable path ends at a no-return transfer or runs in a loop with no
     // way out: no path returns.
-    closed(before_pads.unwrap_or(ended), refused)
+    closed(before_pads == Some(false) || paths.loops(&visited), refused)
 }
 
 /// The refusal when the code after a branch to itself is not decoded. SLEIGH
@@ -1187,20 +1248,15 @@ impl Rules<'_> {
         let strict = function_is_no_return(
             listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
         );
-        let concluded = matches!(strict, Verdict::NoReturn | Verdict::Endless);
-        // The call that closes a body can be its cleanup pad's `_Unwind_Resume`,
-        // with nothing but a loop before it. Only the walk tells the two apart.
-        let padded = strict == Verdict::NoReturn && self.reach && {
-            let next = listing.next_function_after(entry).map(|f| f.entry);
-            self.resume.any_in(listing, entry, next).is_some()
-        };
-        if !self.reach || (concluded && !padded) {
+        if !self.reach || strict == Verdict::Endless {
             return (self.unless_caught(listing, entry, ends, strict), "strict");
         }
         let walk = function_reaches_only_noreturn(
             listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
         );
-        if concluded && walk != Verdict::Endless {
+        // Only the walk tells a loop beside the call that closes the body, or
+        // before its cleanup pad's `_Unwind_Resume`.
+        if strict == Verdict::NoReturn && walk != Verdict::Endless {
             return (strict, "strict");
         }
         (self.unless_caught(listing, entry, ends, walk), "walk")
@@ -1220,7 +1276,8 @@ impl Rules<'_> {
         for site in listing.refs_to(entry).iter().filter(|r| r.kind == RefKind::Call) {
             let Some(call) = listing.instruction_at(site.from) else { continue };
             points.clear();
-            if self.resume.points(site.from, call, &mut points).is_err() {
+            let framed = self.resume.registers_frame(listing, site.from);
+            if framed || self.resume.points(site.from, call, &mut points).is_err() {
                 return Verdict::Refused(CAUGHT);
             }
             pads.extend(points.iter().copied());
@@ -2038,7 +2095,24 @@ mod tests {
         let mixed = [test, call(0x101, THUNK), straight(0x102), jump(0x103, 0x102), call(0x110, ABORT)];
         assert_eq!(walk_past(&mixed, &none, &leaving), Verdict::MayReturn);
         // Only the callee that leaves is one: the same body around another callee.
-        assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[(0x101, 0x400)])), Verdict::NoReturn);
+        assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[(0x101, 0x400)])), Verdict::Endless);
+    }
+
+    /// `if (..) abort(); for (;;);` rests on its loop, `for (;;) if (..) abort();`
+    /// does not: every pass of that loop can reach the abort.
+    #[test]
+    fn a_loop_with_no_way_to_the_exit_beside_it_is_endless() {
+        let test = |addr| {
+            let mut test = rinsn(addr, Some(addr + 1), vec![0x110], false, true, false, false, false, true);
+            test.flow.is_conditional = true;
+            test
+        };
+        let abort = rinsn(0x110, Some(0x111), vec![ABORT], true, false, false, false, false, true);
+        let none = Resumption::none();
+        let before = [test(0x100), straight(0x101), jump(0x102, 0x101), abort.clone()];
+        assert_eq!(walk_with(&before, &none), Verdict::Endless);
+        let inside = [straight(0x100), test(0x101), jump(0x102, 0x100), abort];
+        assert_eq!(walk_with(&inside, &none), Verdict::NoReturn);
     }
 
     /// `call 1f; 1: pop %ebx` drops its return address, but control goes on there.
@@ -2143,6 +2217,46 @@ mod tests {
         };
         assert_eq!(concluded(vec![jump(0x210, 0x201)]), (vec![], vec![(0x100, CAUGHT)]));
         assert_eq!(concluded(vec![call(0x210, ABORT)]), (vec![0x100, 0x200], vec![]));
+    }
+
+    /// The same loop behind two wrappers, the inner of which also ends a path at
+    /// `abort`: the exception still comes out of both, so the outer one keeps
+    /// returning for the caller that catches it, and the inner ones do not return.
+    #[test]
+    fn an_exit_beside_the_loop_does_not_hide_it_from_a_catch() {
+        use crate::listing::model::{DiscoveredFunction, RefKind, Reference};
+        use kuna_resume::{Cover, Region, Site};
+        let func = |entry: u64, has_no_return: bool| DiscoveredFunction {
+            entry, name: None, from_symbol: true, has_no_return, call_fixup: None,
+        };
+        let call = |addr, to| rinsn(addr, Some(addr + 1), vec![to], true, false, false, false, false, true);
+        let concluded = |pad: Insn, stop_last: bool| {
+            // 0x100: the loop. 0x120: `if (..) abort(); loop();`. 0x140: calls
+            // 0x120. 0x200: calls 0x140, its pad at 0x210.
+            let mut test = rinsn(0x120, Some(0x121), vec![0x123], false, true, false, false, false, true);
+            test.flow.is_conditional = true;
+            let (first, last) = if stop_last { (0x100, ABORT) } else { (ABORT, 0x100) };
+            let insns = vec![
+                ret(ABORT), straight(0x100), jump(0x101, 0x100), test, call(0x121, first), jump(0x122, 0x122), call(0x123, last),
+                call(0x140, 0x120), ret(0x141), call(0x200, 0x140), ret(0x201), pad,
+            ];
+            let funcs = [ABORT, 0x100, 0x120, 0x140, 0x200, 0x300].map(|at| func(at, at == ABORT)).to_vec();
+            let refs = [(0x121, first), (0x123, last), (0x140, 0x120), (0x200, 0x140)]
+                .map(|(from, to)| Reference { from, to, kind: RefKind::Call, op_index: None }).to_vec();
+            let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(0, 0x400)]).with_refs_for_test(refs);
+            let cover = Cover::Sites(vec![Site { start: 0x200, end: 0x201, at: 0x210 }]);
+            let resume = Resumption::from_regions(vec![Region { start: 0x200, end: 0x240, cover }], vec![], None);
+            let (none, recog, returns) = (BTreeSet::new(), ErrorRecognizer::disabled(), ReturnSites::none());
+            let rules = Rules {
+                error_recog: &recog, reach: true, excluded: &none, resuming_entry: None, slot_sites: &none, resume: &resume, returns: &returns,
+            };
+            let got = propagate_noreturn(&listing, &rules);
+            (got.facts.iter().map(|f| f.addr).collect::<Vec<_>>(), got.refusals.iter().map(|r| (r.addr, r.reason)).collect::<Vec<_>>())
+        };
+        for stop_last in [false, true] {
+            assert_eq!(concluded(jump(0x210, 0x201), stop_last), (vec![0x100, 0x120], vec![(0x140, CAUGHT)]));
+            assert_eq!(concluded(call(0x210, ABORT), stop_last), (vec![0x100, 0x120, 0x140, 0x200], vec![]));
+        }
     }
 
     #[test]
