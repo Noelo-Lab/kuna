@@ -4964,7 +4964,9 @@ moves.
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
   come from a table. An entry whose prototype something states keeps it: a
   `prototype` directive, debug information, or the table for the import the loader
-  binds at a stub, since a new name does not change what the stub reaches.
+  binds at a stub, since a new name does not change what the stub reaches. For the
+  same reason such a stub returns or not by the import's name
+  (`kuna_calleenoreturn.rs`).
 - **(kuna) What states a prototype** (`PrototypeSource`,
   `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (state_prototype_source)`):
   the analysis commit and a `prototype` directive name the source of the prototype

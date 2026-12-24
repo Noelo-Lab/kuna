@@ -587,7 +587,7 @@ version binds `free` to glibc (`free@GLIBC_2.0` from `libc.so.6` or
 do when a console declaration names the stub `free`. An unversioned `free`, one
 versioned by another library or by `GLIBC_PRIVATE`, and a caller's
 `void free(void)` declaration pass nothing. A console declaration naming the
-stub `exit` prints `exit(a0);`: the loader still binds `free` there. The same glibc image keeps
+stub `exit` prints `exit(a0);` and does not end the flow: the loader still binds `free` there. The same glibc image keeps
 `strlen(a0) + 1`, and `sincos`, which no table declares on MIPS, keeps today's
 recovery.
 
