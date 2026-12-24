@@ -109,7 +109,19 @@ fn stepped_latch_tests_round_trip_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("teststep_gcc_O2_x86_64");
     for value in ["step", "on"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "testsink", value];
+        // forstep wide would print the stepped loops as for; the spellings pin the binary's order
+        let args = [
+            "decompile-all",
+            path.as_str(),
+            "--functions",
+            funcs.as_str(),
+            "--option",
+            "testsink",
+            value,
+            "--option",
+            "forstep",
+            "mid",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "testsink {value}: {err}");
         for &(values, name, line) in SPELLED {

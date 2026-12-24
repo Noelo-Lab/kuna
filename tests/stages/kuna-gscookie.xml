@@ -21,8 +21,9 @@
     (#1), so only the path that stored the thread handle in the lowest local
     reaches the check, and the handle became a second argument. total
     (0x4010c0) keeps a result in its lowest local on its only path, so the
-    check took it with no throw involved; msvcstackguard is turned off from
-    here on so each check stays printed. The walk ends the path at the jump
+    check took it with no throw involved. msvcstackguard is off so each check
+    stays printed: with the pops of launch's runtime calls exact, it folds
+    launch's check. The walk ends the path at the jump
     to the report, so both checks take only the cookie (#2, #3). total_ilt
     (0x401240) calls a copy of the check through an incremental-link `jmp`
     stub (0x401280), and that check reaches the report through another; the
@@ -30,6 +31,8 @@
     (0x4012a0), the check's bytes jumping to a function that reads [esp+4],
     so the 7 user stores there is an argument: only a jump to a CRT's
     __report_gsfailure ends the path (#5).
+
+    crtnames is off so the checks keep their placeholder names.
 
     Main fails #1 to #4; with the throwers listed but no cookie-check shape,
     #2 to #4 fail; with the shape matched only at the walk's entry and any
@@ -43,12 +46,13 @@ c3
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gscookie_pe_i386.exe</com>
+  <com>option crtnames off</com>
   <com>read symbols</com>
+  <com>option msvcstackguard off</com>
   <com>function bounds 0x401000 as launch</com>
   <com>load function launch</com>
   <com>decompile</com>
   <com>print C</com>
-  <com>option msvcstackguard off</com>
   <com>function bounds 0x4010c0 as total</com>
   <com>load function total</com>
   <com>decompile</com>

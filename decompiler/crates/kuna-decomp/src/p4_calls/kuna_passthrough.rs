@@ -1989,7 +1989,7 @@ pub fn returns_tail_result(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
 }
 
 /// The operation producing a return trial, through incidental self-copies.
-fn result_definition(data: &Funcdata, mut value: VarnodeId, allow_low_piece: bool) -> Option<OpId> {
+pub(crate) fn result_definition(data: &Funcdata, mut value: VarnodeId, allow_low_piece: bool) -> Option<OpId> {
     loop {
         let def = data.vbank().get(value)?.get_def()?;
         if !is_injected_noop(data, def) && !(allow_low_piece && is_low_piece(data, def)) {

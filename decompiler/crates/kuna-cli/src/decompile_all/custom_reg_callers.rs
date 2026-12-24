@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::{ConsoleProgram, EntrySelector};
-use kuna_decomp::kuna_calleereginputs::{CUSTOM, USERCALL};
+use kuna_decomp::kuna_calleereginputs::{PrintedCall, CUSTOM, USERCALL};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::kuna_mappedimage::MappedBytes;
@@ -140,6 +140,51 @@ pub(crate) fn install(prog: &mut ConsoleProgram, keys: &BTreeMap<u64, u16>) {
     prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
 }
 
+/// The calls `callers` print now, by `(caller, call instruction)`.
+pub(crate) fn printed_calls(prog: &ConsoleProgram, callers: &BTreeSet<u64>) -> BTreeMap<(u64, u64), PrintedCall> {
+    let printed = &prog.arch().kuna_custom_reg_args;
+    callers.iter().flat_map(|&c| printed.of(c).map(move |(site, call)| ((c, site), call))).collect()
+}
+
+/// The functions of `callers` the decision `fresh` (the keys of one round,
+/// `installed` those of every round) cost an argument: a call prints fewer than
+/// it did `before` and the registers its callee was given, leaving out the junk
+/// of a slot the caller reserved, and fewer than its callee takes. That is the
+/// parameters the callee recovered, or the stack slots its returns or the caller
+/// take off after the call where it pops more than it reads or has no body (an
+/// import, a pointer); where neither shows, every argument counts. Where the
+/// stack solver guessed a callee's pop, a register reloaded from the frame can
+/// come from a slot another call's argument was pushed to, and reading it there
+/// takes that argument from its call.
+pub(crate) fn lost_arguments(
+    prog: &ConsoleProgram,
+    callers: &BTreeSet<u64>,
+    before: &BTreeMap<(u64, u64), PrintedCall>,
+    fresh: &BTreeMap<u64, u16>,
+    installed: &BTreeMap<u64, u16>,
+) -> BTreeSet<u64> {
+    use kuna_decomp::kuna_calleereginputs::{key_registers, pushed_slots};
+    let printed = &prog.arch().kuna_custom_reg_args;
+    let registers = |keys: &BTreeMap<u64, u16>, callee: Option<u64>| {
+        callee.and_then(|c| keys.get(&c)).map_or(0, |&k| key_registers(k).0.len())
+    };
+    let lost = |(caller, site): (u64, u64), now: PrintedCall| {
+        let Some(was) = before.get(&(caller, site)) else { return false };
+        let given = registers(fresh, now.callee);
+        let real = |call: PrintedCall| call.arguments - call.junk;
+        if now.arguments >= was.arguments + given || real(now) >= real(*was) + given {
+            return false;
+        }
+        let params = now.callee.and_then(|c| printed.params(c));
+        params.is_some_and(|p| now.arguments < p)
+            || match pushed_slots(prog.arch(), now.callee.filter(|_| params.is_some()), site) {
+                None => params.is_none(),
+                Some(slots) => now.arguments < slots + registers(installed, now.callee),
+            }
+    };
+    callers.iter().copied().filter(|&c| printed.of(c).any(|(site, now)| lost((c, site), now))).collect()
+}
+
 #[derive(Default)]
 struct Collect(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>);
 
@@ -209,7 +254,7 @@ const SELECTION_CALLEES_MAX: usize = 64;
 /// (kuna `calleereginputs custom`, `usercall`) Decide, on a run that decompiles
 /// only `targets` and has already decompiled them once, the custom registers
 /// the selected functions and their direct callees take, and install them;
-/// `true` when anything was decided. Each direct callee of a selected function
+/// returns each decided callee's key. Each direct callee of a selected function
 /// that `plan` lists (at most [`SELECTION_CALLEES_MAX`]) is decompiled first,
 /// so its own reads are known; the caller half is the whole-binary one over
 /// every call site the call graph lists, except that a call to a function this
@@ -217,7 +262,11 @@ const SELECTION_CALLEES_MAX: usize = 64;
 /// reads one is unknown. There is no redo budget; under `usercall` the run's
 /// functions are decompiled again under the first decision and decided once
 /// more ([`SELECTION_ROUNDS`]).
-pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPlan, targets: &[FunctionEntry]) -> bool {
+pub(crate) fn decide_selection(
+    prog: &mut ConsoleProgram,
+    mut plan: CustomRegPlan,
+    targets: &[FunctionEntry],
+) -> BTreeMap<u64, u16> {
     let selected: BTreeSet<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
     let callees = selection_callees(&prog.arch().kuna_custom_reg_calls, &selected, |callee| {
         plan.sites.contains_key(&callee)
@@ -248,7 +297,7 @@ pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPla
         }
         install(prog, &keys);
     }
-    !keys.is_empty()
+    keys
 }
 
 /// (a selection) The direct callees of the `selected` functions their printed
@@ -281,7 +330,7 @@ const SELECTION_ROUNDS: usize = 2;
 /// only the callers of callees that read a custom register.
 pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
     use kuna_decomp::kuna_calleereginputs::{
-        ecx_edx_key, mask_key, KEY_ECX, KEY_EDX, READS_ECX_EDX, SCRATCH_STACK_ARGUMENT,
+        ecx_edx_key, ecx_edx_key_past_helper, mask_key, KEY_ECX, KEY_EDX, READS_ECX_EDX, SCRATCH_STACK_ARGUMENT,
     };
     let mut decision =
         Decision { keys: BTreeMap::new(), callers: BTreeMap::new(), near: BTreeSet::new(), first: BTreeSet::new() };
@@ -333,7 +382,8 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
         let mut user_mask = 0;
         if usercall {
             // A callee `on` already gives `__thiscall` or `__fastcall` keeps that
-            // model; one whose opening line also reads ECX or EDX carries them;
+            // model; one whose opening line also reads ECX or EDX, past a stack
+            // probe or frame prologue too, carries them;
             // an SEH helper (it reads or writes `fs:[0]`), and a callee that
             // hands a scratch register's entry value to a call only as a stack
             // argument, take nothing beyond what `custom` gives them.
@@ -343,10 +393,11 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
                 && !frame_helper(prog, &code, entry, extent)
             {
                 user_mask = callee_mask;
-                if walk & KEY_ECX != 0 {
+                let opening = ecx_edx_key_past_helper(prog.arch(), &addr);
+                if opening & KEY_ECX != 0 {
                     user_mask |= 1 << 5;
                 }
-                if walk & KEY_EDX != 0 {
+                if opening & KEY_EDX != 0 {
                     user_mask |= 1 << 6;
                 }
                 if user_mask & USERCALL_MASK == 0 {

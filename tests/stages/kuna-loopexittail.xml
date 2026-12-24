@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P9 emission, option loopexitcond (default tail). gcc 11 -O0 -fno-inline,
+<!-- P9 emission, option loopexitcond (default calltail). gcc 11 -O0 -fno-inline,
      x86-64, polled built with optimize("O2"); the functions of
      decompiler/crates/kuna-analysis/tests/fixtures/loopexittail.c:
 

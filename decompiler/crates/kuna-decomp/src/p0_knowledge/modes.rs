@@ -674,6 +674,11 @@ mod tests {
             // Allocation recovery selects the ordinary function-lifetime stack
             // model; arbitrary stack switching remains outside that model.
             "stackalloc",
+            // (kuna `vftableshape`) Names the vftables of a PE built without
+            // RTTI. No kept table was wrong on the measured images, but it
+            // ships opt-in without the aggressive-mode PE sweep and speed
+            // measurement a preset flip needs.
+            "vftableshape",
         ];
 
         let agg = mode_overrides("aggressive").unwrap();

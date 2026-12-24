@@ -570,7 +570,12 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // sub_2620 279 -> 305 and sub_3ad0 91 -> 102 with `typemerge evident` by
 // default: values the upstream merge joined only because they share a type
 // print as locals of their own, and each new local adds a declaration line.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 34, 102];
+// sub_3ad0 102 -> 101 with `threadguard` on by default: the `--root` scan's
+// `argc <= 0` guard goes, and the loop prints as `while (i < argc)`.
+// sub_3320 34 -> 33: the 32-byte `struct faillog` that `fread`, `fwrite` and
+// `__explicit_bzero_chk` state is one buffer, so the `short` field the
+// function compares and sets is read through it instead of a local of its own.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 33, 101];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports

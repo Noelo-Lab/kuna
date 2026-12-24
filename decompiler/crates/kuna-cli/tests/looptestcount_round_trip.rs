@@ -114,7 +114,19 @@ fn guard_pinned_counts_round_trip_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("looptestcount_gcc_O2_x86_64");
     for value in ["binary", "proven"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "looptest", value];
+        // forstep wide would print the counted loops as for; the spellings pin the binary's order
+        let args = [
+            "decompile-all",
+            path.as_str(),
+            "--functions",
+            funcs.as_str(),
+            "--option",
+            "looptest",
+            value,
+            "--option",
+            "forstep",
+            "mid",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "looptest {value}: {err}");
         for &(values, name, line) in SPELLED {

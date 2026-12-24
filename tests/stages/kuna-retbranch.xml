@@ -1,0 +1,38 @@
+<decompilertest>
+<!-- P3 block-graph cleanup, option retbranch (default on). gcc 11 -O0, x86-64;
+     the functions of decompiler/crates/kuna-analysis/tests/fixtures/retbranch.c:
+
+       if (probe(x))
+           return 7;
+       return 7;
+
+     At -O0 gcc keeps the branch; its two arms load the same constant, so
+     both edges reach one exit. By default the branch keeps its if and the
+     call prints once, in the condition. Under retbranch off the branch is
+     removed and the call prints as a statement. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1149" readonly="true">f30f1efa554889e5897dfc8b05ba2e000083c0018905b12e00008b45fc83e0015dc3f30f1efa554889e54883ec10897dfc8b45fc89c7e8c5ffffff85c07407b807000000eb05b807000000c9c3</bytechunk>
+<bytechunk space="ram" offset="0x4010">0000000000000000</bytechunk>
+<symbol space="ram" offset="0x1149" name="probe"/>
+<symbol space="ram" offset="0x116b" name="check"/>
+</binaryimage>
+<script>
+<com>parse line extern int probe(int x);</com>
+<com>lo fu check</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option retbranch off</com>
+<com>lo fu check</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="retbranch #1: by default the branch keeps its if" min="1" max="1">  if \(probe\([a-z0-9_]+\)\)
+    return 7;
+  return 7;
+\}</stringmatch>
+<stringmatch name="retbranch #2: off, the call prints as a statement" min="1" max="1">  probe\([a-z0-9_]+\);
+  return 7;
+\}</stringmatch>
+<stringmatch name="retbranch #3: the call prints once per pass" min="2" max="2">probe\(</stringmatch>
+</decompilertest>

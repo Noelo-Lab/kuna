@@ -1332,6 +1332,15 @@ impl MergeContext for Funcdata {
             let order = self.op_order(op);
             op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, rewalk: rewalk_calls });
         }
+        // (kuna `repstring frame`) A fill or copy builtin that replaced a rep
+        // loop writing the frame affects the frame as the loop's STORE did, so
+        // it is a call-like op here: a register is not joined to a frame
+        // variable across it.
+        for op in crate::kuna_repstring::frame_builtins(self) {
+            let (block_index, point) = self.op_cover_point(op);
+            let order = self.op_order(op);
+            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, rewalk: true });
+        }
 
         // store-guard arm: every store-guard whose op is still a live STORE
         // (`(*iter).isValid(CPUI_STORE)`), plus snapshot its guard range so the

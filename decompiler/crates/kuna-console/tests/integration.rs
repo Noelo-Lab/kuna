@@ -191,6 +191,9 @@ mod verify_entry_selectors;
 #[path = "verify_entrymainproto.rs"]
 mod verify_entrymainproto;
 
+#[path = "verify_guimain.rs"]
+mod verify_guimain;
+
 #[path = "verify_entrythumbflow_pe.rs"]
 mod verify_entrythumbflow_pe;
 

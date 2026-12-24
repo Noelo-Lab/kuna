@@ -174,6 +174,12 @@ blocks are the ones a map with one entry per block would hold, including the
 empty block a merge creates for a block only the other Cover has; that
 function's peak memory goes from 2.7 GB to 1.4 GB with identical output.
 
+A MULTIEQUAL read contributes one predecessor for each matching input slot,
+including repeated inputs, in slot order. `substrate/op.rs
+(PcodeOp::visit_input_slots)` checks the two inline inputs and walks the
+remaining slice once. `PcodeOp::get_slot` uses the same layout and stops at
+the first match, returning the input count on a miss.
+
 A Cover is built from *two* kinds of point and is only correct when both are
 supplied. `cover.rs (Cover::add_def_point)` resets it to the single point where
 the Varnode is written; `cover.rs (Cover::add_ref_point_for)` then extends it
@@ -344,9 +350,12 @@ list, so the first input of the result already passed the check on one
 side. Input flags stay fixed throughout this loop.
 
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
-are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
-symmetric map keyed on the id pair) because the phalanx asks the same question
-many times; a cover-dirty high purges its cached edges first
+are cached per HighVariable pair (`variable.rs (HighIntersectTest)`). The
+cache indexes each row directly by the first id and keeps the second ids
+in sorted order. `kuna_intersectionrow.rs` stores the first two neighbors
+inline and switches long rows to an ordered tree. Mark callbacks still visit
+neighbors in id order. Both directions hold the same verdict. A cover-dirty high
+purges its cached edges first
 (`variable.rs (HighIntersectTest::purge_high)`), and a successful merge
 *translates* the loser's cached tests onto the winner instead of discarding
 them (`variable.rs (HighIntersectTest::move_intersect_tests)` — only
@@ -494,6 +503,13 @@ and replaced with a single COPY hoisted to the common dominator block
 (`funcdata_merge.rs (MergeContext::build_dominant_copy)`) — one assignment
 instead of one per predecessor.
 
+For the interference test, Kuna rebuilds each member's live range on
+the current graph, skipping copies of the common source and its shadows.
+`cover.rs (Cover::from_rebuilt)` merges these ranges in batches of at
+most 256 members, starting a new batch once the inputs reach 16,384
+runs. Each partial union comes first in the next batch to preserve
+the original merge order at every block.
+
 *(kuna perf)* A merge pass edits ops but never blocks, so while one runs
 every Cover walk shares a single block-index table built on first use
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (Funcdata::cover_blocks)`,
@@ -562,6 +578,13 @@ stripping. A later union can reuse that type and combine the two member
 flag words, preserving the high’s own mark. Mixed types, locks and pending
 member cover updates retain the full representative search. The pass
 drops this information on either success or error.
+
+When a high of up to eight members absorbs at least 64 during this pass,
+the members can share their high id and a common merge-class shift
+(`varnode.rs (SharedHigh)`). Each stores its own class relative to the shift
+when it joined. If the next merge moves this whole set, one update advances
+all its back-pointers. Sharing excludes pieces and class counts above 32,767.
+A direct assignment detaches a member, and cloning a Varnode takes a snapshot.
 
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
@@ -1154,7 +1177,11 @@ the printer folds into the statement (`x = (T)call()`, `call((T)x)`) and
 through nothing else, so a value used inside an expression (`malloc(len + 1)`)
 names nothing. The local must be one the walk numbered: not an input, a
 global, a constant or a structure piece, and not a speculative merge of
-several classes. A clash takes `_2`, `_3`, ... in the order of the evidence
+several classes. (kuna `wintypes`) A `GetProcAddress` result typed as a
+pointer to an API (chapter 05) is result evidence under the API's name
+(`EnumProcesses = GetProcAddress(h,"EnumProcesses")`), in place of the
+result name its own declaration carries, and so may be a frame slot that some
+path reads before the call writes it (`kuna_libcnames.rs (pointer_local)`). A clash takes `_2`, `_3`, ... in the order of the evidence
 (`fd`, `fd_2` for two `open`s), and no spelling repeats a name any variable of
 the function prints, any global the program names (`GlobalQuery::has_symbol_name`,
 whether or not the function reads it), the scope holds, a callee or the
@@ -1366,7 +1393,8 @@ next decompile the isolation kept that one definition out of the merge, so a
 variable kuna had merged from several registers came back split, the rest of it
 under a new `vN`; the merge around it could change; and the lock fixed the
 representative's type in place of the declared one. In the
-`kuna-analysis/tests/fixtures/stablenames_x86_64` fixture, `name v5 hash` turned
+`kuna-analysis/tests/fixtures/stablenames_x86_64` fixture (locations as
+`option varhomes all` lists them), `name v5 hash` turned
 `long v5; // r9 | rax | rdi | rsi` into `unsigned long hash; // r9 | rdi | rsi`
 plus a new `unsigned long v14; // rax`. A `name` that
 states no type is now carried as a name, not as a Symbol: the batch still maps
@@ -1801,9 +1829,9 @@ section,
 printed name a parameter or frame row already carries and every one that is
 stack storage. That is a HighVariable bound to a stack Symbol, with only the
 address constants of a frame object, or with a stack instance inside a
-reported frame row; and a declaration whose storage
-comment lists only stack homes (`kuna_varsources.rs (high_homes)`, over the
-declared high and every high declared through it), such as a temporary the
+reported frame row; and a declaration whose storage locations, all those
+`option varhomes all` lists, are stack homes (`kuna_varsources.rs (high_homes)`,
+over the declared high and every high declared through it), such as a temporary the
 printer declares as the copy of a frame slot (`unsigned long *v3; // stack -
 0x18` beside the frame row `local_18`). A declaration whose storage merges a
 register with a stack piece no frame row covers (a callee-saved spill, the
@@ -1856,17 +1884,17 @@ filler row (the third section) is a slot an
 earlier restructure pass recovered and the final one no longer binds to a
 stack Symbol, so it is spelled by width: `local_c undefined4`. At -O0 the value
 in such a slot is usually a printed local that merged a register with its
-spill, declared `char *v1; // r0 | stack - 0xc`. The filler row keeps its frame name, offset and size and takes the
+spill, `char *v1; // r0 | stack - 0xc` under `option varhomes all`. The filler row keeps its frame name, offset and size and takes the
 type the C declares there, from
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_slotreport.rs
 (covering_type)`. The candidates are the printer's declarations for the
 function (the same `DeclaredLocal` list and naming check `reglocals` uses)
 whose declared type is as wide as the slot and one of whose storage homes
-starts at the slot's offset with that width. The homes are exactly those the
-declaration's storage comment lists (`kuna_varsources.rs (high_homes)`, through
+starts at the slot's offset with that width. The homes are exactly those
+`option varhomes all` lists (`kuna_varsources.rs (high_homes)`, through
 `high_stack_homes`, which keeps each stack home's width), over the declared
-high and every high declared through it, so a row never takes a type for
-storage the C does not show the local in; `DeclaredSlots` indexes them once per
+high and every high declared through it, whatever the storage comment prints:
+a slot a local only spills to is still that local's storage; `DeclaredSlots` indexes them once per
 function. One candidate types the slot. Several type it only when they all
 spell the same type, which is one source value the recovery split into
 several declarations (`int v1; // eax | stack - 0x38` beside `int v2; // eax |
@@ -2057,7 +2085,10 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 Fixed hints, record flow and symbol synchronization read the stack space's
 contiguous run in the location tree. The run matches the space index, covers
 both offset zero and the maximum offset, and preserves location order within
-each group of Varnodes at the same address and size.
+each group of Varnodes at the same address and size. Fixed hints compare
+marker inputs at their borrowed addresses. The active-read test walks
+the Varnode's readers directly and stops at the first active use, skipping
+same-storage markers, same-storage PIECE inputs and SUBPIECE operations.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)
@@ -2186,11 +2217,15 @@ only fills it (the `stat` family, `getrlimit`, `gettimeofday`, `getrusage`,
 `uname`, `localtime_r`'s result, `sigaction`'s `oact`): it overwrites what the
 slot held, so it ties nothing that reaches it. Then each of the function's own
 reads and writes of a frame value that overlaps the slot must be tied to such
-a call through the frame's values (`MapState::libc_seen`, built in
-`gather_varnodes` by `libc_flow`: each frame Varnode is a call's or a store's
-indirect effect on what the slot held before, a join, a write with the values
-it updates, or an input; a value of the function's own that copy propagation
-moved into a join is a write on that edge, `libc_join_input`). A read is tied
+a call through the frame's values. Once all frame hints have been gathered,
+`MapState::libc_wants_flow` requires both a typed claim and an unlocked
+hint for a libc record with members or an array of such records. The check
+excludes records that a previous pass released at the same offset, just
+as `release_shared` does. Only then does `libc_flow` build the value graph
+in `MapState::libc_seen`. Each frame Varnode is a
+call's or a store's indirect effect on what the slot held before, a join, a
+write with the values it updates, or an input. A value of the function's own that copy propagation
+moved into a join is a write on that edge (`libc_join_input`). A read is tied
 when the value read came from such a call's effect, filling or reading, past
 only calls that take no address of those bytes, or from a tied write; when it
 goes on to a call that reads the record (`sscanf` fills members of a `tm` the
@@ -2202,8 +2237,10 @@ a loop's back edge (`back_edges`, a depth-first walk from the entry block,
 recorded per join as `Evidence::carried`) counts only for a read outside that
 loop (`components`, the blocks' strongly connected components, so a loop
 nested in another counts as the outer one), and a value read reaches no call
-in a loop whose back edge it took. A write is tied when it updates a tied
-value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+in a loop whose back edge it took. `record_carried` checks one join at
+a time. Any forward arrival excludes that value from the carried list.
+The join retains all inputs in predecessor order for the flow walks.
+A write is tied when it updates a tied value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
 u0x1000005b [] call`, included), when the effect of a call that reads the
 record takes it in, or when its value reaches such a call before any other
 call that takes an address of those bytes (`sigaction` takes the record a
@@ -2252,6 +2289,24 @@ states is the record seen through the callee when each of its members sits
 on the record's (`lays_on`: gnulib's `mktime_z` hands its `tm` to
 `save_abbr`, which the callee's decompile types as a struct of its own), and
 claims nothing, though it is a hand-off for the rule above.
+
+Two things the rules above read are not the program's. Where two calls that fill
+the record join (`h ? FindNextFileA(h, &fd) : FindFirstFileA(dir, &fd)`) and the
+function reads members after the join, the merge copies a member's value out to a
+temporary and back into the slot (`u = s0x120; ... s0x120 = u`), and may give a
+call's effect the copied-out value as what the slot held. The copy back is no
+write of the function's own (`gather_varnodes` skips a COPY that
+`libc_copied_back` traces to the same bytes, as `libc_flow` already did), and a
+call's effect whose input is the slot's value copied out holds that value
+(`Def::Call` names the frame values it came from, through a join when there are
+several). And a call that takes the record by its name takes it whole, so another
+of its parameters that points inside the record is handed the record, not an
+object the function built for it (`VirtualQuery(&mbi, &mbi, sizeof mbi)` after the
+members are cleared). Before, the find loop printed `char FindFileData [320]` read
+through casts (`FindFileData[0x2c] == '.'`) and `(WIN32_FIND_DATAA *)FindFileData`
+at each call, and the cleared region printed as eight scalars; both are now one
+record read by member. Both corrections hold for every table's records; the ELF
+programs swept print the same. `tests/stages/kuna-sdkrecord.xml`.
 
 A hint sits on the members when it starts where a member starts: a pointer on a pointer member of its own width, a float on a float, a
 struct on a struct member of its width whatever the two spellings
@@ -2311,6 +2366,37 @@ convert to the record's in C. `ActionSetCasts` asks
 `kuna_libcslot::stated_record_cast` for such an argument and casts it to the
 stated pointer, so e2fsck prints `ext2fs_fstat(fd,(struct stat64 *)(utsname
 *)name)` and the export compiles where it did before.
+
+**A Windows record keeps its slot on a little more (`wintypes`).** A record of the
+Windows API table (chapter 01) is held to the rules above, with what C programs do
+to such records admitted as theirs. A `memset` or `rep stos` of a constant length
+from inside the record is a store of those bytes, not a hand-off of the address
+(`kuna_repstring::access_through`). A store is the record's initializer when it
+reaches a call that takes the record with nothing reading it on the way, though the
+call only fills it (`STARTUPINFOW si = {0}; GetStartupInfoW(&si)`), or when nothing
+reads it and no other call takes it before another store replaces it
+(`WNDCLASSEXA wc = {0}; wc.hCursor = ...`) (`Flow::initializes`), or when it meets
+the filled record at a join (`if (w) GetWindowRect(w, &rc); else rc = work;`)
+(`Flow::joins_a_fill`). An address sits on an integer member declared as wide as a
+pointer (`ULONG_PTR`, `LPARAM`, a `CONTEXT` register), and an integer of a pointer's
+width on a handle. The address of a record kept in a member of another that points at
+such a record is that record's by name, as a call's argument is
+(`ExceptionInfo.ExceptionRecord = &record`, `kuna_libcslot::kept_in`); one pushed for a
+later call is taken as that call declares it (`pushed`); and one XORed into the frame
+cookie is no escape. On the other side, an integer as wide as the whole record gives the slot back: a `FILETIME` a 64-bit
+program uses as one number stays that number, and the call casts its address.
+
+**One object, not a few (`kuna_arraysize::single`).** An open range runs to the next
+hint, so a `RECT` with twelve spare bytes behind it was `RECT [2]`. Where the range's
+type is a Windows record or typedef, no index, stated count or access reaches past the
+first element, no loop advances its address (`for (p = rcs; ..; p++) GetWindowRect(*h++,
+p)` keeps the gap; `gather` traces where a Windows object's address goes even where no
+call states a count), and the gap holds fewer than five, the object is one element; and the
+zero stored at an address the function takes too (`DWORD64 base = 0, frame = 0;`) is
+not the first object's next element (`varmap.rs windows_object_apart`). A
+`DWORD [1024]` buffer, whose gap holds many, stays an array. Byte and character
+types are left alone. Both rules ask only about types of the Windows table, so no
+other output changes. `tests/stages/kuna-wintypes.xml`.
 
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then
@@ -2493,9 +2579,10 @@ frame, in `kuna_arrayextent.rs (extend_unbounded)`, which runs after the
 symbol hints are gathered. It applies to the open hint of every indexed base
 the alias checker found with no bound and of every guard with a step but no
 locked range (`Funcdata::add_guard` returns those), unless a locked guard
-covers the base. An array takes at most 256 slots past the length its layout
-pass starts it with, counted once per start and element size however many
-alias bases and guards share them. The hint takes the next slot of its element size while that
+covers the base. No count limits how far it grows: one pass over the hints in
+start order checks every slot, so a local table of 270 string pointers that a
+loop walks to its null entry is one `char *[270]`, not 260 elements followed by
+ten scalars the loop reads through its subscript. The hint takes the next slot of its element size while that
 slot starts exactly where its elements end, below the frame's endpoint; no
 fixed hint inside the array runs past it; every hint starting in it is an
 unlocked fixed hint exactly one element wide whose type keeps the array's
@@ -2722,6 +2809,97 @@ the result was capped by a comparison (`if (n >= sizeof buf) return -1; buf[n]
 memset(a, 0, 34)` keeps its gap, but a fill length into a buffer the range
 types as `char` is taken as is (`long a[6]; read(fd, a, 44)` is `char[44]`).
 `off` keeps upstream's gap.
+
+A count may also say the buffer reaches past its gap, and then a slot there
+is the buffer's whatever the option says: `int a[8]; a[5] = x + 1; memset(a,
+0, 32); return a[5];` laid out `a` to the gap below `a[5]` and printed `a[5]`
+as a local of its own, so the read after the call took `x + 1`, which the
+binary's call cleared. `gather` records, for every count of a call that may
+write the buffer (any but a read-only length), the frame ranges inside the
+count past the start whose value one of the call's guard INDIRECTs carries to
+a later read, directly or through other INDIRECTs and MULTIEQUALs
+(`kuna_arraysize.rs (read_through)`). `ScopeLocal::restructure` lets an open
+range at that start absorb the hints below the end of the last such range
+(`kuna_arraysize.rs (stated_end)`), so the slot is an element and the read
+goes through the buffer (`return *(unsigned int *)&v1[0x14];`); hints of
+another width make the array one of bytes. The end is asked again after each
+hint at the range's own start merges into it, since a byte read at the start
+can make the range a fixed hint that only the escaped address beside it opens
+(`char name[64]; memset(name, 0, 64); fetch(name); return name[1] == '.';`
+printed `name[1]` as a local nothing wrote). One past the count keeps its own
+local (`memset(a, 0, 16)` leaves `a[5]`) (`tests/stages/kuna-statedwrite.xml`).
+A call that states no count (`memset(a, 0, n)`, `strcpy` without
+`_FORTIFY_SOURCE`) extends nothing.
+
+With the option on, the whole length a library function writes or reads
+exactly at the start (`memset`, `bzero`, either side of `memcpy` or `memmove`,
+`memcmp`, `write`, `send`, `fwrite`) or a `__*_chk` object size ends the range
+the same way (`kuna_arraysize.rs (exact_end)`): the call takes that many
+bytes of one object, so a slot below its end is part of it even when no read
+after the call takes the value. The address must be the start on every path
+(`kuna_arraysize.rs (only_start)`); a string's `p = small ? buf : heap` passed
+to `memcmp` says nothing about the frame. `char root[260]; memset(root, 0, 260); saved =
+root[0]; strcpy(root + 1, ":\\");` printed `char v1; char dest[259];` with
+`memset(&v1,0,0x104)`, and a record cleared before its fields are set
+(`memset(&h, 0, sizeof h); h.ver = 10; put(&h, sizeof h);`) printed each field
+as a local assigned once and never read; they print `char v1 [260];` with
+`strcpy(&v1[1],..)` and `*(unsigned short *)&v1[4] = 10;`. A range that took
+a hint only the count joins, one that `RangeHint::attempt_join` refuses so
+upstream ends the range there, takes no join with a hint at or past the count,
+which is another object the constant stores before it only border
+(`ScopeLocal::past_count`). An index such a hint carries, or one merged into
+the range after it, still reaches past the count: a hint that index joins
+(`RangeHint::attempt_join`) joins the buffer as well, since
+`RangeHint::absorb` drops an index of another element size (`int t[64];
+memset(t, 0, 8); t[3] = 9;` and a loop over `t[i + 1]` print one array). A
+hint at which a call states an exact length of its own starts another object
+and stays apart (a hash context and the digest behind it, each cleared with
+`explicit_bzero`, an index into the context's block reaching one element past
+it). A range whose hints all join without the
+count keeps upstream's joins past it, since a count is only a lower bound:
+`unsigned char pkt[128]; memset(pkt, 0, 8); memcpy(pkt + 8, body, 32);` and a
+loop over the first 40 bytes still print one `[128]` array. `off` keeps one
+local per slot there, as before (`tests/stages/kuna-arraysize-fill.xml`).
+
+A string initializer of several steps does not split its buffer. `char s[260] =
+"text";` compiles to a copy of the literal and a zero fill of the bytes behind
+it, and `char s[260] = "";` to a store of the first byte and a fill; the fill
+takes an address of its own, so the open ranges gathered from it ended the
+buffer there, and `use(s)` printed as `use(&v2)` of a 4-byte `v2`. With the
+option on,
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_splitinit.rs (coalesce)`
+runs before `gather` and lays the steps out as one array of bytes. The fill
+(`memset`, or the fill builtin of an inlined `rep stos`) has a constant length,
+and constant stores or copies from a fixed address that run straight into it end
+exactly where it starts (`kuna_splitinit.rs (start_of)`). Two facts tell the
+buffer from a variable with a zeroed array behind it. The address the steps
+start at has another use and the fill's own address has none: a second object
+would be used by its address or its slots. An address a call held in an argument
+register and its recovered argument list dropped counts as a use
+(`kuna_splitinit.rs (note_dropped)`): gcc copies `rsi`, the address of `b` in
+`use(a, b)`, to `rdi` for the fill of `b`, and the trial of a register with a
+second use is inactive, so `use(a)` is what the frame layout sees
+(`tests/stages/kuna-splitinit-regs.xml`). And the steps hold bytes
+(`kuna_splitinit.rs (element)`): the start address points to a byte type, or
+nothing types it and the steps are printable text with zeros behind it, read
+from the load image for a copy, or one zero byte. A word in front of a fill
+(`int n = 5;`, a zeroed record) is neither. An inlined fill of 16 bytes or more
+at an address that is not a multiple of four may have other uses when they only
+subtract or compare it (`kuna_splitinit.rs (starts_inside)`): an inlined
+`strlen(s)` subtracts `s + 1`. An array can start at such an address, since
+`gcc -Os` packs `char` arrays at any byte and clears one with `rep stosb`, so a
+call, a store, a pointer walk or a dropped argument that takes the address keeps
+the second array (`tests/stages/kuna-splitinit-apart.xml`). Zeros stored right behind the fill, fewer than 8
+bytes and read by nothing, are the bytes a fill by words leaves over
+(`kuna_splitinit.rs (end_of_tail)`). *Bounds/failure:* a locked type, a slot
+accessed on its own inside the filled bytes, even one byte (unoptimized code
+keeps a zeroed array behind a text and reads `b[5]` in place), and a range that
+leaves the buffer keep the layout (`kuna_splitinit.rs (is_part)`). A zeroed array
+nothing uses, which unoptimized code can leave right behind a text, reads as the
+rest of that text. The array has
+the bytes the initializer writes, which C says are all of it; a gap up to the
+next object is alignment padding (`tests/stages/kuna-splitinit.xml`).
+
 **A pointer walk's buffer and its end bound (kuna `endptrbound`, default on).**
 A loop that walks a stack buffer with a pointer stops on the address one past
 the buffer's last element, and nothing in the hint sources above says that
@@ -3068,7 +3246,10 @@ copies and PIECEs into the range, and SUBPIECEs above the low end, which print
 as the bytes (`v1._6_2_`), do not. `decompile_drive.rs
 (decompile_func_full_with_override_dyn_prefollowed)` analyzes a spoiled
 function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
-with the guard off for it, not by a restart in place, so nothing the guarded
+with the guard off for it, not by a restart in place (when the guard kept a
+slot only an unbounded store's whole window reaches, the first such copy keeps
+the guard with that window cut to four elements, chapter 03, and only a second
+spoil turns it off), so nothing the guarded
 analysis recovered (its pending comments, its Override entries) seeds the
 second. The second analysis therefore prints
 the unguarded analysis. Another example is a buffer written only by a walk through a
@@ -4010,7 +4191,18 @@ every spacebase reference — one variable per reference — whose solution
 rewrites the INDIRECT survivors into explicit `INT_ADD SP, #c`; an
 underdetermined call contributes the guessed equation `extrapop = 4`). Once the
 solve succeeds the action latches (`analysis_finished`) until the next restart
-resets it. (kuna) In ghidra mode a call whose pop only the host stated
+resets it. (kuna) A clog is traced from the entry stack pointer, so one behind a
+call of unknown pop is not repairable until the solve has settled that call: an
+x86 entry point calls `__security_init_cookie` and then opens an `_SEH_prolog4`
+frame, whose size is loaded back from the stack. Upstream's latch leaves the
+stack pointer unknown from there on. Where a solve that rewrote something leaves
+such a load (`coreaction_stackptr.rs (clog_remains)`), kuna runs the repair and
+the solve once more. (kuna) A variable's input may also be a temporary that holds
+another variable plus a constant (`coreaction_stackptr.rs
+(StackSolver::variable)`). Term collection splits off such a temporary while the
+amount is still a load, and an `_EH_prolog3` frame of size 0 leaves it as the stack
+pointer. Upstream counts the variable as having no equation and solves nothing
+behind it. (kuna) In ghidra mode a call whose pop only the host stated
 (`kuna_hostpop`, chapter [04](04-calls-and-prototypes.md)) contributes that pop
 as a guess, or the pop a fixed-frame caller re-reserves right after it
 (`kuna_calleepopframe`) where the two differ; these go before every other guess,

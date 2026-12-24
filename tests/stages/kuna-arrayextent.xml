@@ -92,8 +92,10 @@
     indexed arrays stay two arrays, in every pass.  #11 to #13 are negative
     cases for the constant flag the array takes at -O0: its constant store
     must not let the array grow over the loop counters, the sum or the read
-    unsigned that follow it.  #14 is the other side: when upstream's constant
-    absorption already reaches past the slots taken (a[3] and a[4] hold
+    unsigned that follow it.  The unbounded loop store may write the flag, so
+    its read after the loop goes through the array (gcc in every pass).  #14
+    is the other side: when upstream's constant absorption already reaches
+    past the slots taken (a[3] and a[4] hold
     constants), the array keeps the element it reaches (a[5], read on its own).
     #15 is the same with clang -O1 merging the first constants into one wider
     store (an 8-byte store over a[0..3] of ws, a 4-byte one over h3's).
@@ -281,24 +283,27 @@ c74424fa01020304c64424fe0540887424ff85ff7e1c89f831d231c90f1f4000
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="ARRAYEXTENT #1: by default the clang -O1 loop array is one int4 [6]" min="1" max="1">int4 v5 \[6\]; // ecx \| edi \| edx \| esi \| r8d \| r9d \|</stringmatch>
+<stringmatch name="ARRAYEXTENT #1: by default the clang -O1 loop array is one int4 [6]" min="1" max="1">int4 v5 \[6\]; // stack - 0x18$</stringmatch>
 <stringmatch name="ARRAYEXTENT #2: by default its last element is written through the array" min="1" max="1">v5\[5\] = a5;</stringmatch>
-<stringmatch name="ARRAYEXTENT #3: bound and off keep the four-element array and the split scalar v[5]" min="2" max="2">int4 v5 \[4\]; // ecx \| edi \| edx \| esi \| stack - 0x10 \| stack - 0x14 \| stack - 0x18 \| stack - 0xc
-unsigned int v6; // r8d \| stack - 0x8
-unsigned int v7; // r9d \| stack - 0x4</stringmatch>
+<stringmatch name="ARRAYEXTENT #3: bound and off keep the four-element array and the split scalar v[5]" min="2" max="2">int4 v5 \[4\]; // stack - 0x18
+unsigned int v6; // stack - 0x8
+unsigned int v7; // stack - 0x4</stringmatch>
 <stringmatch name="ARRAYEXTENT #4: by default the gcc -O2 loop (guard hint) writes v[5] through the array" min="1" max="1">v3\[5\] = a5;</stringmatch>
-<stringmatch name="ARRAYEXTENT #5: bound and off split the gcc -O2 v[5] into a scalar" min="2" max="2">int4 v3 \[5\]; // ecx \| edx \| esi \| r10d \| r8d \| stack - 0x18</stringmatch>
+<stringmatch name="ARRAYEXTENT #5: bound and off split the gcc -O2 v[5] into a scalar" min="2" max="2">int4 v3 \[5\]; // stack - 0x28$</stringmatch>
 <stringmatch name="ARRAYEXTENT #6: on and bound size the masked index's array to eight elements, both compilers" min="4" max="4">v1\[7\] = a7;</stringmatch>
-<stringmatch name="ARRAYEXTENT #7: off splits the masked array's last four elements, both compilers" min="2" max="2">int4 v1 \[4\]; // ecx \| edi \| edx \| esi \| (r10d \| )?stack - 0x1c</stringmatch>
-<stringmatch name="ARRAYEXTENT #8: struct fields read after the array escapes stay scalars, both compilers, every pass" min="12" max="12">int4 v[45]; // (r8d \| stack - 0x10|eax \| r9d \| stack - 0xc|eax \| r8d \| stack - 0x28|r9d \| stack - 0x24)$</stringmatch>
-<stringmatch name="ARRAYEXTENT #9: two adjacent indexed arrays stay two arrays in every pass" min="3" max="3">uint4 v3 \[4\]; // ebx \| 
-int4 v4 \[4\]; // ecx \| edi \| edx \| esi \| stack - 0x10 \| stack - 0x14 \| stack - 0x18 \| stack - 0xc</stringmatch>
+<stringmatch name="ARRAYEXTENT #7: off splits the masked array's last four elements, both compilers" min="2" max="2">^int4 m_(clang|gcc)\(.*\)$
+^\{$
+^  int4 v1 \[4\]; // stack - 0x28$</stringmatch>
+<stringmatch name="ARRAYEXTENT #8: struct fields read after the array escapes stay scalars, both compilers, every pass" min="6" max="6">int4 v4; // (stack - 0x10|stack - 0x28)$
+^  int4 v5; // (stack - 0xc|stack - 0x24)$</stringmatch>
+<stringmatch name="ARRAYEXTENT #9: two adjacent indexed arrays stay two arrays in every pass" min="3" max="3">uint4 v3 \[4\]; // stack - 0x28
+int4 v4 \[4\]; // stack - 0x18</stringmatch>
 <stringmatch name="ARRAYEXTENT #10: the clang -O1 loop reads through the array in every pass" min="3" max="3">v1 = &amp;v5\[v4\];</stringmatch>
-<stringmatch name="ARRAYEXTENT #11: by default the -O0 arrays take the write-only flag and nothing after it, both compilers" min="2" max="2">int4 v1 \[5\]; // stack - 0x18 \| stack - 0x28$</stringmatch>
+<stringmatch name="ARRAYEXTENT #11: the -O0 arrays take the flag their loop may overwrite and nothing after it (by default both compilers, gcc in every pass)" min="4" max="4">int4 v1 \[5\]; // stack - 0x28$</stringmatch>
 <stringmatch name="ARRAYEXTENT #12: the -O0 loop counters stay scalars in every pass, both compilers" min="15" max="15">for \(v\d = 0; v\d &lt; a0; v\d = v\d \+ 1\) \{</stringmatch>
 <stringmatch name="ARRAYEXTENT #13: the clang -O0 unsigned read on its own stays a scalar in every pass" min="3" max="3">\}
   v\d = a1;
   v\d = 0;</stringmatch>
-<stringmatch name="ARRAYEXTENT #14: the gcc -O0 constant-initialised array keeps its sixth element in every pass" min="3" max="3">  int8 v1 \[6\]; // rax \| rsi \| stack - 0x20 \| stack - 0x28</stringmatch>
+<stringmatch name="ARRAYEXTENT #14: the gcc -O0 constant-initialised array keeps its sixth element in every pass" min="3" max="3">  int8 v1 \[6\]; // stack - 0x48$</stringmatch>
 <stringmatch name="ARRAYEXTENT #15: the clang -O1 arrays whose first constants are one wide store keep their sixth element in every pass" min="6" max="6">^  v3\[5\] = (\(char\))?a1;$</stringmatch>
 </decompilertest>

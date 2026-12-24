@@ -297,7 +297,7 @@ fn mixed_width_identities_survive_a_decompile_boundary() {
             !transcript.contains("error:") && !transcript.contains("overlaps"),
             "{transcript}"
         );
-        assert!(transcript.contains("char *text; // rax"), "{transcript}");
+        assert!(transcript.contains("char *text; // rdi"), "{transcript}");
         assert!(transcript.contains("uint4 flag; // eax"), "{transcript}");
         assert!(
             transcript.contains("flag = probe(text) != 0;"),

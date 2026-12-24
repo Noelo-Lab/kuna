@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A return tail that taildup copied to each of its gotos is not printed again
+    after the component before it returned.
+
+    Stage / sub-stage: P8 structure, after ActionFinalStructure
+    (`kuna_taildup.rs`, `kuna_gotoreduce.rs`, `kuna_gotolabel.rs
+    (drop_unreached_targets)`).
+
+    deadtail_gcc_O2_x86_64 is built from decompiler/crates/kuna-analysis/tests/
+    fixtures/deadtail.c by gcc 11.4 -O2 (recipe in the source).  scan_groups
+    frees its map and returns on every exit; the breaks out of its loop reach
+    that free-and-return tail by gotos.  taildup put a copy of the tail at each
+    goto and released the tail's label, but the original stayed in the root
+    graph after the success path's own `return`, so the function ended
+    `map_free(v1); return v3; map_free(v1); return v3; }`.  Nothing reaches
+    the second copy, so it is no longer printed.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/deadtail_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu scan_groups</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="deadtail #1: the free-and-return tail is copied to the gotos and the paths that fall into it" min="5" max="5">^ +map_free\(v\d+\);</stringmatch>
+<stringmatch name="deadtail #2: nothing is printed after the function's last return" min="1" max="1">^  return v\d+;
+}</stringmatch>
+<stringmatch name="deadtail #3: no statement follows a return at the function level" min="0" max="0">^  return [^;]*;
+^  [a-z]</stringmatch>
+</decompilertest>

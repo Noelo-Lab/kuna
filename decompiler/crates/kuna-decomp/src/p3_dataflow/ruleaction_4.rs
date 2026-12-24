@@ -448,6 +448,7 @@ impl Rule for RuleSubExtComm {
         let outsize = size_of(data, outvn);
         let invn_size = size_of(data, invn);
         if outsize + subcut <= invn_size {
+            crate::kuna_varhomes::note_read(data, op, base, invn);
             data.op_set_input(op, invn, 0).expect("RuleSubExtComm: opSetInput");
             if invn_size == outsize {
                 data.op_remove_input(op, 1);

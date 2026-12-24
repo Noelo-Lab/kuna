@@ -5166,3 +5166,19 @@ deletes a real call and the stack-overflow fault its page touches can raise.
 Through an arm64e `__auth_ptr` slot (`adrp x16; ldr x16,[x16,#off]; blraaz x16`,
 named by `authptrcall`) the same walk matches, since the slot carries the
 import's function symbol. `off` keeps the call.
+
+## x86 stack probes of a run-time size
+
+The x86 `_chkstk` and `_alloca_probe_16` lower ESP by EAX, and the compiler
+specification's `alloca_probe` call-fixup says so. Where a prologue calls one after
+`mov eax,0x2004`, the fixup gives the frame its size. `_alloca` calls the same
+function with a computed size. ESP is then unknown to the end of the function, and
+every argument pushed after it prints as a store through a pointer. For a probe
+`crtnames` (chapter [01](01-program-prep.md)) named, or a jump thunk to one, the
+flow follower therefore asks
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_stackprobecall.rs (size_is_constant)`
+whether the straight-line code before the call sets EAX to a constant: at most 32
+p-code operations back, stopping at a call, a branch or a partial write. If it does
+not, the call keeps the prototype `void (unsigned int size)` with the size in EAX
+and pops its return address alone, so the frame keeps its offsets and the size is
+printed. A probe a symbol names takes the fixup at every call.

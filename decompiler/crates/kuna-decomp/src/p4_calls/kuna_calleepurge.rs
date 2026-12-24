@@ -732,7 +732,7 @@ fn past_link_stubs<const N: usize>(arch: &Architecture, at: &Address) -> Option<
 /// MSVC's CRTs may emit, reached directly or through incremental-link stubs.
 /// MSVC declares that report `__declspec(noreturn)` with no stack parameter
 /// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
-fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
+pub fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
     let (check, b) = past_link_stubs::<17>(arch, entry)?;
     if b[..2] != [0x3b, 0x0d] {
         return None;

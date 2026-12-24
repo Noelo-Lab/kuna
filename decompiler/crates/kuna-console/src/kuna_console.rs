@@ -212,6 +212,9 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "boolbranch" => if conf.bool_ret_tree { "tree" } else if conf.bool_ret { "return" } else if conf.bool_branch_keep { "keep" } else { "fold" },
         "passthrough" => if !conf.pass_through { "off" } else if conf.pass_through_imports { "on" } else { "bodies" },
         "memsetrecover" => on_off(conf.memset_recover),
+        // (kuna `repstring`) Three-valued (off|on|frame), so it reports its own token.
+        "repstring" => if conf.rep_string_frame { "frame" } else { on_off(conf.rep_string) },
+        "stringcalls" => conf.string_calls.name(),
         "rodatastring" => on_off(conf.rodata_string),
         "returnpair" => {
             if conf.return_single {
@@ -229,10 +232,13 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // (kuna `callbacktype`) A mode over an enum field like its two
         // neighbours, so it reports its own token rather than a `live_field`.
         "callbacktype" => conf.callbacktype.as_str(),
-        // (kuna `calleereginputs`) Four-valued (off|on|custom|usercall),
-        // reported from its three engine flags.
+        // (kuna `calleereginputs`) Five-valued (auto|off|on|custom|usercall),
+        // reported from its four engine flags. `auto` stays `auto` after a run
+        // resolves it.
         "calleereginputs" => {
-            if conf.callee_reginputs_usercall {
+            if conf.callee_reginputs_auto {
+                "auto"
+            } else if conf.callee_reginputs_usercall {
                 "usercall"
             } else if conf.callee_reginputs_custom {
                 "custom"
@@ -286,6 +292,12 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "switchmodbound" => on_off(conf.switch_modulo_bound),
         "constselectjump" => conf.const_select_jump.as_str(),
         "looptest" => conf.loop_test.as_str(),
+        // (kuna `testjoin`) Valued `off|on|entry` over two flags.
+        "testjoin" => match (conf.test_join, conf.test_join_entry) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "entry",
+        },
         "forstep" => conf.for_step.as_str(),
         "switchsharedcase" => on_off(conf.switch_shared_case),
         "realtypes" => on_off(conf.realtypes),
@@ -317,6 +329,11 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
             (false, _) => "off",
             (true, false) => "opaque",
             (true, true) => "glibc",
+        },
+        "wintypes" => match (conf.analysis_wintypes, conf.wintypes_constants) {
+            (false, _) => "off",
+            (true, false) => "sdk",
+            (true, true) => "constants",
         },
         "strings" => on_off(conf.analysis_strings),
         "blobs" => on_off(conf.analysis_blobs),
@@ -365,6 +382,11 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
             (true, true) => "lines",
         },
         "elfmain" => on_off(conf.analysis_elfmain),
+        "crtnames" => match (conf.analysis_crtnames, conf.analysis_crtbehave) {
+            (false, _) => "off",
+            (true, false) => "table",
+            (true, true) => "on",
+        },
         "fast_funcdisc" => on_off(conf.analysis_fast_funcdisc),
         // (kuna `aif`) Four-valued, so it reports its own token.
         "aif" => conf.analysis_aif.as_str(),

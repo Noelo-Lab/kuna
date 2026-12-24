@@ -1,0 +1,75 @@
+<decompilertest>
+<!-- P8 structuring, option flaghoist (default on). gcc 11 -Os
+     -fno-crossjumping -fno-inline, x86-64; the functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/flaghoist.c:
+
+       int applied = 0;
+       prep(d);
+       if (d->type == 1 &amp;&amp; d->addr == 0) { d->addr = 0x76; applied = 1; }
+       if (!probe(d) &amp;&amp; applied) d->addr = 0;
+
+     gcc clears the flag's register separately on each failed test. By default
+     the clear prints once, before one if of both tests joined by &amp;&amp;. Under
+     flaghoist off each failed test is its own arm assigning 0.
+
+     leave is the gcc 11 -O1 build of
+     decompiler/crates/kuna-analysis/tests/fixtures/flaghoist_exit.c (recipe
+     there):
+
+       int v = x;
+       s(1);
+       if (p[0] == 1 &amp;&amp; q[0] == 0) { if (t(3)) goto out; s(2); v = 1; }
+       else v = 0;
+       s(v);
+     out:
+       ...
+
+     The goto out of the last else reaches out: with v still x, so the chain
+     keeps its arms: a hoisted x = 0 would print it as 0 there. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x11d9" readonly="true">f30f1efa8b0701052f2e0000c3f30f1efa8b05242e00004531c0ffc0837f04708905152e00007e08d1e883e0014189c04489c0c3f30f1efae8c3ffffff8b1783fa01750f837f0400750dc7470476000000eb0631d2eb0231d2e8afffffff85c0750c80e2017407c7470400000000c3</bytechunk>
+<bytechunk space="ram" offset="0x4010">0000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x1129" readonly="true">8305e42e00000183ff030f9fc00fb6c0c3013dd42e0000c3415455534889fd4989f489d3bf01000000e8e3ffffff8b6d0083fd01752a41833c24007407bb00000000eb21bf03000000e8b2ffffff85c0751abf02000000e8b5ffffff89ebeb05bb0000000089dfe8a5ffffff89dfe89effffff8d7b01e896ffffff8b3d6a2e0000e88bffffff8d3c9be883ffffff89d80305552e00005b5d415cc3</bytechunk>
+<symbol space="ram" offset="0x1129" name="t"/>
+<symbol space="ram" offset="0x113a" name="s"/>
+<symbol space="ram" offset="0x1141" name="leave"/>
+<symbol space="ram" offset="0x11d9" name="prep"/>
+<symbol space="ram" offset="0x11e6" name="probe"/>
+<symbol space="ram" offset="0x120d" name="detect"/>
+<symbol space="ram" offset="0x4014" name="calls"/>
+</binaryimage>
+<script>
+<com>parse line extern void prep(int *d);</com>
+<com>parse line extern int probe(int *d);</com>
+<com>parse line extern void detect(int *d);</com>
+<com>parse line extern int t(int x);</com>
+<com>parse line extern void s(int x);</com>
+<com>parse line extern int leave(int *p, int *q, int x);</com>
+<com>lo fu detect</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu leave</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option flaghoist off</com>
+<com>lo fu detect</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="flaghoist #1: by default the flag is cleared once, before one test of both conditions" min="1" max="1">  v1 = 0;
+  prep\(d\);
+  if \(\(\*d == 1\) &amp;&amp; \(!d\[1\]\)\) \{</stringmatch>
+<stringmatch name="flaghoist #2: off, each failed test is its own arm clearing the flag" min="1" max="1">  if \(\*d != 1\) // branch-flip
+    v1 = 0;
+  else if \(d\[1\]\) // branch-flip
+    v1 = 0;
+  else \{</stringmatch>
+<stringmatch name="flaghoist #4: by default a chain whose last else leaves by a goto keeps one arm per test" min="1" max="1">  s\(1\);
+  if \(\*p != 1\) // branch-flip
+    x = 0;
+  else if \(\*q\) // branch-flip
+    x = 0;
+  else \{</stringmatch>
+<stringmatch name="flaghoist #3: three clears of the flag across both passes" min="3" max="3">v1 = 0;</stringmatch>
+</decompilertest>

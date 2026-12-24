@@ -50,9 +50,9 @@ pub const LEVEL_BOUND: int4 = 1;
 /// Also extend an unbounded indexed base over contiguous write-only slots.
 pub const LEVEL_ON: int4 = 2;
 
-/// Most slots one unbounded base takes past the elements its layout pass
-/// starts with, however many alias bases or guards share its start.
-const MAX_FOLLOW: int4 = 256;
+/// Largest byte array, in bytes, a runtime reservation's recovery keeps over
+/// its written prefix.
+const MAX_PRESERVED_BYTES: int4 = 257;
 
 /// `option arrayextent off|bound|on`.
 pub struct OptionArrayExtent;
@@ -210,12 +210,19 @@ pub(crate) fn extend_unbounded(
         let (sstart, highind, ty) = (open.sstart, open.highind, Rc::clone(&open.type_));
         let elem = base.elem as intb;
         let same = |e: &Extended| e.start == base.start && e.elem == base.elem;
-        let first = extended.iter().find(|e| same(e)).map_or(highind, |e| e.from);
         let mut reach = highind;
-        while reach < first + MAX_FOLLOW {
+        // The furthest end of a fixed hint starting in `[sstart, slot)`.
+        let (mut next, mut fixed_end) = (order.partition_point(|&(s, _)| s < sstart), intb::MIN);
+        loop {
             let slot = sstart + (reach as intb + 1) * elem;
+            while let Some(&(s, i)) = order.get(next).filter(|&&(s, _)| s < slot) {
+                if hints[i].range_type == RangeType::Fixed {
+                    fixed_end = fixed_end.max(s + hints[i].size as intb);
+                }
+                next += 1;
+            }
             if slot + elem > end
-                || crosses(hints, &order, sstart, slot)
+                || fixed_end > slot
                 || !takes_slot(fd, space, hints, &order, sstart, slot, elem, &ty)
             {
                 break;
@@ -249,7 +256,7 @@ pub(crate) fn preserve_stackalloc_bytes(
     let mut planned = Vec::new();
     for (start, array, locked) in previous {
         if *locked || array.get_metatype() != type_metatype::TYPE_ARRAY
-            || array.get_size() > MAX_FOLLOW + 1 {
+            || array.get_size() > MAX_PRESERVED_BYTES {
             continue;
         }
         let Some(byte) = array.get_array_base().filter(|ty| {
@@ -470,16 +477,6 @@ fn locked_guard_over(fd: &Funcdata, start: uintb) -> bool {
     };
     fd.get_load_guards().iter().any(|g| covers(g, OpCode::CPUI_LOAD))
         || fd.get_store_guards().iter().any(|g| covers(g, OpCode::CPUI_STORE))
-}
-
-/// Does a fixed hint starting in `[from, slot)` run past `slot`?
-fn crosses(hints: &[RangeHint], order: &[(intb, usize)], from: intb, slot: intb) -> bool {
-    let first = order.partition_point(|&(s, _)| s < from);
-    order[first..]
-        .iter()
-        .take_while(|&&(s, _)| s < slot)
-        .map(|&(_, i)| &hints[i])
-        .any(|h| h.range_type == RangeType::Fixed && h.sstart + h.size as intb > slot)
 }
 
 /// May an open range of element type `ty` starting at `start` take the
