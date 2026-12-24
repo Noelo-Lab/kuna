@@ -44,3 +44,33 @@ fn call_table_ends_at_the_next_named_table_and_uncounted_switches_stay_switches(
         assert_eq!(kinds, ["jump"], "{case} is a switch case");
     }
 }
+
+/// `calltable`: the gap walk lists what opens like a function in code the walk
+/// has not decoded, and it does not decode the cases of an i386 switch. The
+/// three case blocks of `casecode_i386` are not functions; the six functions
+/// near them, which no direct call reaches, stay.
+#[test]
+fn a_case_of_an_i386_switch_is_not_a_function() {
+    let binary = common::fixture("casecode_i386");
+    let cases = [
+        "0x11308", // a table slot holds it
+        "0x1131b", // a case jumps to it on a condition
+        "0x1136a", // a slot of a table indexed through bytes holds it
+    ];
+    let functions = [
+        "0x113a0", // a case jumps to it
+        "0x113b0", // a case jumps to it on a condition, and it follows padding
+        "0x113c0", // a table slot and a word of data hold it
+        "0x113f0", "0x11400", "0x11410", // only a table of functions holds them
+    ];
+    let list = |extra: &[&str]| {
+        let mut args = vec!["functions", binary.as_str(), "--json", "--mode", "reliable"];
+        args.extend_from_slice(extra);
+        let (out, stderr, rc) = common::run_kuna(&args);
+        assert_eq!(rc, 0, "{stderr}");
+        let listed = |at: &str| out.contains(&format!("\"{at}\""));
+        (cases.map(listed), functions.map(listed))
+    };
+    assert_eq!(list(&["--option", "calltable", "off"]), ([true; 3], [true; 6]));
+    assert_eq!(list(&[]), ([false; 3], [true; 6]));
+}

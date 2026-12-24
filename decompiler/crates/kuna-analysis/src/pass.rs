@@ -714,7 +714,8 @@ pub struct AnalysisOutput {
     /// committed on their own.
     pub signature_vetoes: Vec<FidMatch>,
     /// (kuna `calltable`) Discovered (not symbol) entries that sit on a switch
-    /// case no call reaches; the commit drops them from the entry stream.
+    /// case no call reaches, and on i386 the gap walk's entries inside a switch;
+    /// the commit drops them from the entry stream.
     pub case_entries: Vec<u64>,
     /// (kuna `falseentry`) Entries another function's own code runs into or
     /// branches to locally; the commit drops them from the entry stream.

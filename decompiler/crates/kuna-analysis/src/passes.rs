@@ -1430,7 +1430,8 @@ pub fn run_listing_consumers_replaying_observed(
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
     // entry on a switch case that nothing calls is not a function.
     if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
-        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate);
+        let listed: Vec<u64> = out.iter().flat_map(|(_, found)| found.entries.iter().copied()).collect();
+        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate, &listed);
         let mut ct_out = AnalysisOutput::default();
         ct_out.entries = tables.entries;
         ct_out.case_entries = tables.case_entries;

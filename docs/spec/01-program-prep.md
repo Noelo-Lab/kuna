@@ -10912,7 +10912,20 @@ call references of the dispatcher rather than its switch cases. The other way
 round, a discovered, non-symbol entry that sits on a case of a switch and that
 no call reaches is dropped at the commit (`AnalysisOutput::case_entries`): a
 case body that opens `push rbp; mov rbp,rsp` looks like a function to a
-prologue scan. On the fixture `calltable_x86_64` the two functions of the
+prologue scan. The Listing does not decode the cases of an i386 switch, so there
+the gap walk probes them, and a table slot that holds a case's address reads as a
+pointer to a function. On i386 the drop therefore covers the gap walk's entries
+too (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_casecode.rs
+(case_entries)`): an entry on a case of a range-checked switch, and an entry that
+a case runs into by falling through or by a conditional jump. A plain jump may be
+a tail call and is not followed. Three kinds of evidence keep an entry. A table
+whose undecoded targets all follow alignment padding may be a table of functions
+that nothing else names (`return ops[i](x)`), so it drops nothing. An entry that
+cases only branch to is kept behind padding. And an entry is kept when a near
+call's bytes reach it, or when a mapped 32-bit word outside the tables read spells
+its address, at any alignment. On the fixture `casecode_i386` three case blocks
+are no longer functions, and six functions near them stay. On the fixture
+`calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped
 case is no longer a function. On the fixture `calltable_split_x86_64` the

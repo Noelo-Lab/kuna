@@ -15,7 +15,8 @@
 //! [`scan`] reads the tables with [`super::kuna_switchtable::register_targets`]
 //! over the decoded Listing and returns both halves: the call-table targets as
 //! new entries, and the discovered (not symbol) entries that sit on a case of a
-//! switch and that no call reaches, which are not functions.
+//! switch and that no call reaches, which are not functions. On i386 it also
+//! returns the gap entries that are code of a switch ([`crate::aif::kuna_casecode`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -69,8 +70,15 @@ pub(super) fn call_table_run(mut cases: Vec<u64>, arm: bool, inside: impl Fn(u64
     cases
 }
 
-/// Read every computed jump and call's table in the Listing.
-pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, translate: &dyn Translate) -> CallTables {
+/// Read every computed jump and call's table in the Listing. `listed` holds the
+/// entries the passes before this one found, with or without the Listing.
+pub fn scan(
+    file: &object::File,
+    listing: &Listing,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    listed: &[u64],
+) -> CallTables {
     let mut out = CallTables::default();
     let Some(pool) = PoolImage::new(file) else { return out };
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else { return out };
@@ -112,6 +120,7 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
     let read_calls = pool.words().any(undecoded);
     let mut cap = FullCapture::default();
     let mut reads = Vec::new();
+    let mut switches = Vec::new();
     for (&vma, insn) in listing.instructions() {
         if !insn.flow.is_computed || !insn.flows.is_empty() || (insn.flow.is_call && !read_calls) {
             continue;
@@ -137,6 +146,7 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
     for (call, owner, read) in &reads {
         if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner)) {
             cases.extend(read.cases.iter().copied());
+            switches.push((read.table, read.cases.clone()));
         }
     }
     for (call, owner, read) in reads {
@@ -157,5 +167,12 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
         .filter(|(&e, _)| !listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call))
         .map(|(&e, _)| e)
         .collect();
+    if object::Object::architecture(file) == object::Architecture::I386 && !switches.is_empty() {
+        let gaps: Vec<u64> =
+            listed.iter().copied().filter(|&e| listing.is_undefined(e) && !calls.contains(&e)).collect();
+        out.case_entries.extend(crate::aif::kuna_casecode::case_entries(
+            file, listing, translate, Rc::clone(&code_space), &switches, &gaps,
+        ));
+    }
     out
 }
