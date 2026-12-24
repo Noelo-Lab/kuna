@@ -576,6 +576,11 @@ pub struct Varnode {
     /// Every op reading this varnode as input (C++ `list<PcodeOp *> descend`)
     descend: DescendVec,
     mapping: Option<Box<VariableMapping>>,
+    /// Monotonic structural dirty generation. Bumped whenever the descend set
+    /// changes or a reader op's opcode/inputs change in a way that alters a
+    /// `RuleSelectCse` group's hash list. Lets a cached group result be reused
+    /// until the group is actually dirty.
+    dirty_gen: u64,
     /// What parts of this varnode are used (C++ `uintb consumed`)
     consumed: uintb,
     /// Which bits are known to be zero (C++ `uintb nzm`)
@@ -665,6 +670,7 @@ impl Varnode {
             lociter: None,
             descend: SmallVec::new(),
             mapping: None,
+            dirty_gen: 0,
             consumed: u64::MAX, // ~((uintb)0)
             nzm: 0,
         };
@@ -786,21 +792,40 @@ impl Varnode {
     pub fn num_descend(&self) -> usize {
         self.descend.len()
     }
+    /// Monotonic structural dirty generation (see [`Varnode::dirty_gen`]).
+    pub fn dirty_gen(&self) -> u64 {
+        self.dirty_gen
+    }
+    /// Force a dirty-generation bump for a content change that does not move the
+    /// descend list (opcode change or a non-root input rewrite).
+    pub fn bump_dirty_gen(&mut self) {
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
+    }
     /// Get the mask of consumed bits (C++ `getConsume`).
     pub fn get_consume(&self) -> uintb {
         self.consumed
     }
-    /// Set the mask of consumed bits (C++ `setConsume`).
+    /// Set the mask of consumed bits (C++ `setConsume`).  The mask gates far
+    /// subvariable rules, so a real change advances the generation the
+    /// rulecache/CSE memos validate against.
     pub fn set_consume(&mut self, val: uintb) {
-        self.consumed = val;
+        if self.consumed != val {
+            self.consumed = val;
+            self.dirty_gen = self.dirty_gen.wrapping_add(1);
+        }
     }
     /// Get the mask of bits known to be zero (C++ `getNZMask`).
     pub fn get_nz_mask(&self) -> uintb {
         self.nzm
     }
     /// Set the non-zero mask (C++ writes `vn->nzm` directly during `calcNZMask`).
+    /// The mask gates rules such as `RuleSubvarCompZero`, so a real change
+    /// advances the generation the rulecache/CSE memos validate against.
     pub fn set_nz_mask(&mut self, nzm: uintb) {
-        self.nzm = nzm;
+        if self.nzm != nzm {
+            self.nzm = nzm;
+            self.dirty_gen = self.dirty_gen.wrapping_add(1);
+        }
     }
     /// The high-level variable id, if any (C++ `getHigh`, sans the throw).
     pub fn get_high(&self) -> Option<HighVariableId> {
@@ -1429,6 +1454,7 @@ impl Varnode {
     /// (C++ `Varnode::setDef`, `varnode.cc:413`).
     fn set_def(&mut self, op: Option<OpId>) {
         self.def = op;
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
         if op.is_none() {
             self.set_flags(varnode_flags::coverdirty);
             self.clear_flags(varnode_flags::written);
@@ -1458,6 +1484,7 @@ impl Varnode {
             return Err(KunaError::lowlevel("Free varnode has multiple descendants"));
         }
         self.descend.push(op); // push_back
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
         self.set_flags(varnode_flags::coverdirty);
         Ok(())
     }
@@ -1475,12 +1502,14 @@ impl Varnode {
             .position(|&o| o == op)
             .expect("eraseDescend: op not in descend list (C++ would walk off the end)");
         self.descend.remove(pos);
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
         self.set_flags(varnode_flags::coverdirty);
     }
 
     /// Completely clear the descendant list (C++ `Varnode::destroyDescend`).
     fn destroy_descend(&mut self) {
         self.descend.clear();
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
     }
 
     // --- Geometry / comparison (no external-type dependencies) ------------
@@ -2090,6 +2119,14 @@ impl VarnodeBank {
     /// Clear `vn`'s descend list entirely (C++ `vn->destroyDescend()`).
     pub fn destroy_descend(&mut self, vn: VarnodeId) {
         self.arena[vn].destroy_descend();
+    }
+    /// Read a varnode's structural dirty generation.
+    pub fn dirty_gen(&self, vn: VarnodeId) -> u64 {
+        self.arena[vn].dirty_gen()
+    }
+    /// Bump a varnode's structural dirty generation (content-only change).
+    pub fn bump_dirty_gen(&mut self, vn: VarnodeId) {
+        self.arena[vn].bump_dirty_gen();
     }
 
     // --- Iteration & lookup ----------------------------------------------

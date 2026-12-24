@@ -1206,6 +1206,10 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     if loader.try_borrow().is_ok_and(|l| l.is_elf_import_entry(data.get_address())) {
         return;
     }
+    // A stub bound to an export of the image is a call to that export (`kuna_pltlocal`).
+    if crate::p4_calls::kuna_pltlocal::bound_definition(arch, data.get_address()).is_some() {
+        return;
+    }
     let Some(space) = data.get_address().get_space().map(Rc::clone) else {
         return;
     };

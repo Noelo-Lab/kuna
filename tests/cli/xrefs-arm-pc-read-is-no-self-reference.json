@@ -1,0 +1,104 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "arm_timers",
+    "--kind",
+    "data",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/gotxref_arm_le32",
+    "binary_sha256": "7fd54d44cf3d1e1464abd08a9d593f59d2ac94225a50dc2f2eff311b0aaecfb2",
+    "binary_size": 71396,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/gotxref_arm_le32",
+    "selector": "arm_timers",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 6
+      },
+      {
+        "path": "xrefs[0].to_address_hex",
+        "op": "eq",
+        "value": "0x10098"
+      },
+      {
+        "path": "xrefs[0].from_address_hex",
+        "op": "eq",
+        "value": "0x10144"
+      },
+      {
+        "path": "xrefs[1].to_address_hex",
+        "op": "eq",
+        "value": "0x100a8"
+      },
+      {
+        "path": "xrefs[1].from_address_hex",
+        "op": "eq",
+        "value": "0x1010c"
+      },
+      {
+        "path": "xrefs[2].to_address_hex",
+        "op": "eq",
+        "value": "0x100b8"
+      },
+      {
+        "path": "xrefs[2].from_address_hex",
+        "op": "eq",
+        "value": "0x10128"
+      },
+      {
+        "path": "xrefs[3].to_address_hex",
+        "op": "eq",
+        "value": "0x211d0"
+      },
+      {
+        "path": "xrefs[3].from_address_hex",
+        "op": "eq",
+        "value": "0x100e4"
+      },
+      {
+        "path": "xrefs[4].to_address_hex",
+        "op": "eq",
+        "value": "0x211e0"
+      },
+      {
+        "path": "xrefs[4].from_address_hex",
+        "op": "eq",
+        "value": "0x100fc"
+      },
+      {
+        "path": "xrefs[5].to_address_hex",
+        "op": "eq",
+        "value": "0x221ec"
+      },
+      {
+        "path": "xrefs[5].from_address_hex",
+        "op": "eq",
+        "value": "0x100f0"
+      }
+    ]
+  },
+  "notes": "`arm_timers` forms four addresses with `add rN,pc,rN`. Each lifts the PC as its own address plus 8, and that address was filed as a data reference from the instruction to itself (0x100e4, 0x100f0, 0x100fc, 0x10128), four rows beside the six real ones."
+}

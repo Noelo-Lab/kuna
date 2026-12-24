@@ -231,6 +231,8 @@ mod tests {
                 }),
                 provenance: EntryProvenance::Mapped,
                 binding: None,
+                origin: None,
+                import: None,
             },
             FunctionEntry {
                 name: String::new(),
@@ -240,6 +242,8 @@ mod tests {
                 object_location: None,
                 provenance: EntryProvenance::Mapped,
                 binding: None,
+                origin: None,
+                import: None,
             },
         ];
         let limits = Json::Object(vec![

@@ -1088,6 +1088,17 @@ fn descend(
         n => n as usize,
     };
     let preserved = kuna_switchtable::preserved_registers(arch);
+    // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
+    let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
+    let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
+    // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
+    let records = translate.get_register_data("FPUInstructionPointer").ok();
+    // In position-independent MIPS code the row waits in `beside` for the walk to show what the register holds.
+    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32)
+        && super::kuna_regoffset::has_displacements_only(view, false);
+    let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
+    let displacements = displacements && !mips;
+    let mut beside: Vec<(u64, u64)> = Vec::new();
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1515,6 +1526,7 @@ fn descend(
                         fingerprint_contexts.as_ref(),
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
+                        st.refs.iter().filter(|r| matches!(r.kind, XrefKind::Data | XrefKind::Read)).map(|r| r.to).collect(),
                     );
                     if let Some(file) = view.object().filter(|_| !interior_walks) {
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
@@ -1846,7 +1858,14 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed)
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
+                let refs = data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site);
+                if pages.is_some() {
+                    let site = super::kuna_regoffset::Site { displacements: true, ..site };
+                    let offsets = refs.iter().filter(|&&(to, kind)| kind == XrefKind::Data && super::kuna_regoffset::is_offset(cap.ops(), to, &site));
+                    beside.extend(offsets.map(|&(to, _)| (vma, to)));
+                }
+                refs
             };
             if let Some((slot, _)) = proven_call {
                 super::kuna_gotcall::resolved_slot_reads(&mut drefs, slot);
@@ -2164,16 +2183,18 @@ fn descend(
             // rather than by buffering (and cloning) the whole p-code.
             if let Some((ctx, base)) = &picbase {
                 let fall_through = vma.wrapping_add(u64::from(len));
+                let mut refs = kuna_picbase::refs_through_base(cap.ops(), base, ctx, &mapped, fall_through);
+                // (kuna) `regoffset`: the instruction's own address kept for the processor.
+                if refs.contains(&(vma, XrefKind::Data)) {
+                    let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: false, records: records.as_slice() };
+                    if super::kuna_regoffset::is_offset(cap.ops(), vma, &site) {
+                        refs.retain(|&r| r != (vma, XrefKind::Data));
+                    }
+                }
                 body.push(kuna_picbase::BaseCandidate {
                     vma,
                     writes_base: kuna_picbase::writes_base(cap.ops(), base),
-                    refs: kuna_picbase::refs_through_base(
-                        cap.ops(),
-                        base,
-                        ctx,
-                        &mapped,
-                        fall_through,
-                    ),
+                    refs,
                 });
             }
         }
@@ -2266,6 +2287,14 @@ fn descend(
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
+    // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
+    if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
+        let flow = |r: &&Xref| matches!(r.kind, XrefKind::Jump | XrefKind::Call);
+        let flows: Vec<(u64, u64)> = st.refs.iter().filter(flow).map(|r| (r.from, r.to)).collect();
+        let walk = super::kuna_mipspage::Walk { decoded: &st.decoded, funcs: &st.funcs, exec: &exec_set, flows: &flows };
+        let displaced = pages.displaced(&beside, &walk);
+        st.unfile_data(&displaced);
+    }
     // A focus address that did not decode is not a function: recording it as one
     // would answer `sub_<addr>` for a byte in the middle of a string.
     for f in focused {
@@ -2366,11 +2395,15 @@ fn gap_entries(
     contexts: Option<&super::kuna_fingerprintcontext::FingerprintContexts>,
     frame: Option<&super::Listing>,
     bracket: Option<&crate::aif::kuna_aifbracket::BracketEvidence>,
+    named: BTreeSet<u64>,
 ) -> Vec<u64> {
     if funcs.len() < AIF_MIN_FUNCTIONS || partition.is_empty() {
         return Vec::new();
     }
     let mut listing = partition_listing(partition, funcs, coverage);
+    // (kuna `aiflinear`) The words decoded code reads or forms as a value are
+    // data, a switch's table among them: the linear decode stops at one.
+    listing.set_named_data(named);
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     render_fingerprints(&mut listing, funcs, arch, translate, code_space, partition, contexts);
     let poolslide = (arch.analysis_aifpoolslide && crate::loadimage_object::is_arm32_language(&arch.archid))
@@ -2570,7 +2603,7 @@ struct InteriorInsn {
 }
 
 /// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
-fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+pub(super) fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
     let mut out: Vec<(u64, u8)> = file
         .symbols()
         .filter_map(|sym| {
@@ -2980,7 +3013,7 @@ fn is_predicated(translate: &dyn Translate, code_space: &Rc<AddrSpace>, vma: u64
 ///
 /// A translator panic on exotic bytes is contained to `None` — a query surface
 /// must never take the process down over one bad address.
-pub(super) fn decode(
+pub(crate) fn decode(
     translate: &dyn Translate,
     vma: u64,
     code_space: &Rc<AddrSpace>,
@@ -3060,6 +3093,7 @@ fn assembly(translate: &dyn Translate, vma: u64, code_space: &Rc<AddrSpace>) -> 
 /// A constant below the `checkOperands` floor is still an address where the
 /// instruction computed it from its own address: `formed`, the values
 /// [`super::kuna_pcform`] recomputes from the encoding (`adr`, `lea [rip]`).
+#[allow(clippy::too_many_arguments)]
 fn data_refs(
     ops: &[FullOp],
     data_space: Option<&Rc<AddrSpace>>,
@@ -3068,6 +3102,7 @@ fn data_refs(
     pool: Option<&PoolImage>,
     formed: &Formed,
     delayed: &dyn Fn() -> bool,
+    site: &super::kuna_regoffset::Site,
 ) -> Vec<(u64, XrefKind)> {
     let mut out = Vec::new();
     let linked = links(ops);
@@ -3145,6 +3180,14 @@ fn data_refs(
             if kind == XrefKind::Data
                 && value == fall_through
                 && is_return_address(op, i, linked, &never_taken)
+            {
+                continue;
+            }
+            // (kuna) `regoffset`: a displacement from a register or from the PC.
+            // See [`super::kuna_regoffset`].
+            if kind == XrefKind::Data
+                && !formed.contains(value)
+                && super::kuna_regoffset::is_offset(ops, value, site)
             {
                 continue;
             }
@@ -3430,7 +3473,7 @@ mod tests {
     /// Run [`data_refs`] with `ram` as the default data space and a fall-through
     /// no op under test materializes.
     fn refs(ram: &Rc<AddrSpace>, ops: &[FullOp]) -> Vec<(u64, XrefKind)> {
-        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false)
+        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none())
     }
 
     /// The shape a constant-address memory operand actually lifts to: a direct
@@ -3452,11 +3495,11 @@ mod tests {
         let (ram, cst) = spaces();
         let low = [(0x300, 0x2000)];
         let copy = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x378)])];
-        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false);
+        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false, &super::super::kuna_regoffset::Site::none());
         assert_eq!(formed, vec![(0x378, XrefKind::Data)]);
-        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false).is_empty());
+        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
         let unmapped = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x200)])];
-        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false).is_empty());
+        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A branch/call target is also a data-space varnode, and it is already
@@ -3638,15 +3681,15 @@ mod tests {
         ];
         for (what, ops) in &links {
             let decoded = || panic!("{what}: a link needs no second decode");
-            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded).is_empty(), "{what}");
+            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded, &super::super::kuna_regoffset::Site::none()).is_empty(), "{what}");
         }
         let nal = [op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()])];
-        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
         let nal_movz = [
             op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()]),
             op(OpCode::CPUI_CBRANCH, None, vec![vn(&cst, 2), r(0x200)]),
         ];
-        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A delay slot behind a branch is an ordinary instruction: SuperH `rts;
@@ -3663,7 +3706,7 @@ mod tests {
         ] {
             let ops = [mova.clone(), flow];
             assert_eq!(
-                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true),
+                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3701,7 +3744,7 @@ mod tests {
         ];
         for (what, ops) in &formed {
             assert_eq!(
-                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false),
+                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3710,26 +3753,31 @@ mod tests {
 
     /// An AArch64 `bl`/`blr` lifts its link value as `x30 = inst_start + 4`: the
     /// sum is the fall-through, so neither constant is the instruction
-    /// referencing itself. A real self-reference (`adr x0,.`), a PC-relative sum
-    /// that is not the fall-through, and the same sum outside a call (Thumb-2's
-    /// `pc` read) are reported as before.
+    /// referencing itself. A real self-reference (`adr x0,.`) is reported. The
+    /// instruction's own address in a sum is the PC wherever the instruction
+    /// is known (`regoffset`), and was a self-reference without that.
     #[test]
     fn an_aarch64_link_value_is_never_a_data_reference() {
+        use super::super::kuna_regoffset::Site;
         let (ram, cst) = spaces();
         let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
         let x30 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0xf0, size: 8 };
         let x0 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0, size: 8 };
+        let here = Site { vma: 0x1100, zeros: &[], displacements: false, records: &[] };
+        let refs = |ops: &[FullOp], site: &Site| data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, site);
         let bl = [
             op(OpCode::CPUI_INT_ADD, Some(x30), vec![vn(&cst, 0x1100), vn(&cst, 4)]),
             op(OpCode::CPUI_CALL, None, vec![vn(&ram, 0x1180)]),
         ];
-        assert!(data_refs(&bl, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false).is_empty());
+        assert!(refs(&bl, &Site::none()).is_empty());
         let adr = [op(OpCode::CPUI_COPY, Some(x0.clone()), vec![vn(&cst, 0x1100)])];
-        assert_eq!(data_refs(&adr, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        assert_eq!(refs(&adr, &here), vec![(0x1100, XrefKind::Data)]);
         let add_pc = [op(OpCode::CPUI_INT_ADD, Some(x0.clone()), vec![vn(&cst, 0x1100), vn(&cst, 0x10)])];
-        assert_eq!(data_refs(&add_pc, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
         let pc_read = [op(OpCode::CPUI_INT_ADD, Some(x0), vec![vn(&cst, 0x1100), vn(&cst, 4)])];
-        assert_eq!(data_refs(&pc_read, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        for ops in [&add_pc, &pc_read] {
+            assert!(refs(ops, &here).is_empty());
+            assert_eq!(refs(ops, &Site::none()), vec![(0x1100, XrefKind::Data)]);
+        }
     }
 
     /// (kuna) `poolref`: a pointer-sized read of a read-only word files the
@@ -3748,7 +3796,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4000, XrefKind::Data), (0x4020, XrefKind::Write)]
         );
     }
@@ -3768,7 +3816,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4020, XrefKind::Write)]
         );
     }
@@ -3783,7 +3831,7 @@ mod tests {
         src.size = 4;
         let copy = op(OpCode::CPUI_COPY, None, vec![src]);
         assert_eq!(
-            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1008, XrefKind::Read), (0x4010, XrefKind::Data)]
         );
     }
