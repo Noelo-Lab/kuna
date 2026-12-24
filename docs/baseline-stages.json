@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7345,
-    7345
+    7347,
+    7347
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4025,6 +4025,8 @@
     "data:SYSCALLREGS-RISCV #9: with option syscallregs off retry tests its own fd",
     "data:Second aggregate field is published",
     "data:Second array field is published",
+    "data:Select CSE run #1: every equal truncation of the parameter is merged",
+    "data:Select CSE run #2: the parameter keeps the width the code reads",
     "data:Stack align Thumb #1: the realigned local is passed by name",
     "data:Stack align Thumb #2: the frame is not read through a masked sp",
     "data:Stack align Thumb #3: the over-aligned array is one local of its own size",

@@ -1930,3 +1930,7 @@ prints on the binary's side of that loop or call. Main merged the register
 into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
+
+`kuna-selectcse-run.xml` checks that `RuleSelectCse` merges a whole run of equal
+truncations of one register (gcc -O1 PowerPC64 LE), not only the pairs its first
+scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xffffffff`.

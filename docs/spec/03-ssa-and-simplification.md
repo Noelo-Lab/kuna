@@ -3541,19 +3541,13 @@ op's opcode, any non-root input, or its output is rewritten
 reads the opcode, every input identity/constant and the output size, and the
 heritaged predicate reads the output address, so attaching or replacing an
 output must invalidate the group too. Slot insertion/removal that renumbers a
-later input into in0 bumps both the displaced and the new root. The cached
-generation is the value the root holds *after* the group's own eliminations
-settle, so sibling offers at the same generation skip the scan, while any real
-change moves the generation and forces a rescan. The memo is cleared on
-`Rule::reset` and when the heritage pass epoch changes. A full
-`cseEliminateList` scan already visits every adjacent equal-hash pair and
-destroys its duplicates, so an unchanged group has nothing left to eliminate;
-the cache omits only provably redundant work and emitted C is byte-identical
-(the 675/675 datatest and 7331/7331 stage assertions on the rebased tree, plus
-a byte-for-byte comparison of the target function against the unmodified base,
-are unchanged). On the flattened VM interpreter the unmodified base exceeds the
-default 120 s per-function budget in `oppool1`, while this memo finishes the
-same function in about 84 s.
+later input into in0 bumps both the displaced and the new root. Only a scan that
+eliminated nothing is memoized. One scan merges a run of equal ops in disjoint
+adjacent pairs, so a run of four leaves two that the next sibling's offer
+merges, and calling the group settled after the first scan would keep both
+(`tests/stages/kuna-selectcse-run.xml`). The memo is cleared on `Rule::reset`
+and when the heritage pass epoch changes, because the heritaged test on an
+output address can then give another answer.
 
 A second, generic form of the same dependency-memory idea is the `rulecache`
 option (`decompiler/crates/kuna-decomp/src/infra/action.rs`, default `far`). The pool is pull-based: every pass
