@@ -11,9 +11,26 @@
 ; A minimal PE32+ image writer is inlined; the sections close with
 ; pe32_data_end.inc.
 ;
+; -DREFPTR=1 reaches ExitProcess through a pointer to its import slot, as MinGW's
+; `.refptr` does, after clearing the register the status came in, as the UCRT's
+; `common_exit` does; user_main is at 0x1400010a0.
+;
+; -DWRAPPED=1 is a program behind a protector: the entry point is code of the
+; protector's own and `common_main` MSVC's, which calls
+; `main(*p_argc(), *p_argv(), environment())`; user_main is at 0x1400010c0.
+;
 ; Build: nasm -f bin -I . -o startupmain_pe_x86_64.exe startupmain_pe_x86_64.asm
+;        nasm -f bin -I . -DREFPTR=1 -o startupmain_refptr_pe_x86_64.exe startupmain_pe_x86_64.asm
+;        nasm -f bin -I . -DWRAPPED=1 -o startupmain_wrapped_pe_x86_64.exe startupmain_pe_x86_64.asm
 
 bits 64
+
+%ifndef REFPTR
+%define REFPTR 0
+%endif
+%ifndef WRAPPED
+%define WRAPPED 0
+%endif
 
 %define IMAGEBASE 0x140000000
 %define RVA(x) ((x) - IMAGEBASE)
@@ -94,6 +111,12 @@ data_start:
 section .text
 
 entry:                                  ; 0x140001000
+%if WRAPPED
+    mov rax, [rel unpacked]
+    jmp rax
+
+    align 16, db 0x90
+%endif
     sub rsp, 0x28
     mov dword [rel app_type], 0
     call common_main
@@ -105,11 +128,22 @@ entry:                                  ; 0x140001000
 common_main:                            ; 0x140001020
     push rbx
     sub rsp, 0x20
+%if WRAPPED
+    call environment
+    mov rdi, rax
+    call p_argv
+    mov rbx, [rax]
+    call p_argc
+    mov r8, rdi
+    mov rdx, rbx
+    mov ecx, [rax]
+%else
     call p_initenv
     mov r8, [rel envp]
     mov ecx, [rel argc]
     mov [rax], r8
     mov rdx, [rel argv]
+%endif
     call user_main
     mov ebx, eax
     cmp dword [rel managed], 0
@@ -124,14 +158,38 @@ common_main:                            ; 0x140001020
     ret
 
     align 16, db 0x90
+%if WRAPPED
+environment:
+    mov rax, [rel envp]
+    ret
+
+    align 16, db 0x90
+p_argv:
+    lea rax, [rel argv]
+    ret
+
+    align 16, db 0x90
+p_argc:
+    lea rax, [rel argc]
+    ret
+%else
 p_initenv:
     lea rax, [rel initenv]
     ret
+%endif
 
     align 16, db 0x90
 exit_program:
     sub rsp, 0x28
+%if REFPTR
+    mov edx, ecx
+    xor ecx, ecx
+    mov ecx, edx
+    mov rax, [rel refptr]
+    call [rax]
+%else
     call [rel imp_ExitProcess]
+%endif
     int3
 
     align 16, db 0x90
@@ -172,6 +230,10 @@ hn_exitprocess: dw 0
     db 'ExitProcess', 0
     align 2, db 0
 dll_kernel32: db 'KERNEL32.dll', 0
+%if REFPTR
+    align 8, db 0
+refptr: dq imp_ExitProcess
+%endif
 
 section .data
 argc:     dd 0
@@ -180,5 +242,8 @@ argv:     dq 0
 envp:     dq 0
 initenv:  dq 0
 app_type: dd 0
+%if WRAPPED
+unpacked: dq 0
+%endif
 
 %include "pe32_data_end.inc"

@@ -3758,7 +3758,7 @@ stream written to, or a file name (`fopen`), by command. No symbols. Used by `te
 
 ## startupmain (a startup whose C runtime is linked in)
 
-Six stripped images, each one startup that calls `main` with nothing in the image naming the C
+Nine stripped images, each one startup that calls `main` with nothing in the image naming the C
 runtime. In every one but the GUI form `main` is `return argc < 2 ? 0 : length(argv[1]);`. Used by
 `kuna-console/tests/verify_startupmain.rs` and `tests/stages/kuna-startupmain.xml`.
 
@@ -3767,6 +3767,9 @@ runtime. In every one but the GUI form `main` is `return argc < 2 ? 0 : length(a
 | `startupmain_pe_i386.exe` | MSVC, static UCRT: `main(*p_argc(), *p_argv(), environment())`; `main`@`0x4010b0`, called at `0x40103c` | 2048 | `e87ced7dbb0e8d7132a926353053b77661235886c73eb7aea8797c0719830d2d` |
 | `startupmain_gui_pe_i386.exe` | the same, GUI: `wWinMain(&__ImageBase, NULL, command_line(), show)`; `wWinMain`@`0x4010b0` | 2048 | `e5d04ce4eef8aeaa0e0ecc628d5f3d27a04640583be731e4f2b030f0865e3ef6` |
 | `startupmain_pe_x86_64.exe` | MinGW-w64, UCRT: `*p_initenv() = envp; main(argc, argv, envp)`; `main`@`0x140001090` | 2048 | `1311c8865240f74b5be85339c2f1673c7e83f38e531195276607dbfa3ba34e1b` |
+| `startupmain_doexit_pe_i386.exe` | the first, whose `exit` is `doexit(status, 0, 0)` with `TerminateProcess` and `ExitProcess`; `main`@`0x401100` | 2048 | `20f5921e32a9f78946e16afa799b292b8cd2fa1dc6a46d79b2fc5bf6c27fbc0d` |
+| `startupmain_refptr_pe_x86_64.exe` | the MinGW-w64 one, whose `exit` calls through a pointer to the import slot; `main`@`0x1400010a0` | 2048 | `446ff70a273fabba839f7cfc2fc2f798658ba7cec3da15fbf75fec951dd726d0` |
+| `startupmain_wrapped_pe_x86_64.exe` | MSVC, static UCRT, behind an entry point that jumps through a zero word; `main`@`0x1400010c0` | 2048 | `f9fe807075f62e809cdb5005103fbbe441fd8682d960b2a6117926425c1b3e42` |
 | `startupmain_x86_64` | glibc's `_start`, non-PIE static; `main`@`0x400100` | 512 | `2650fcd8af0a41d591186dc9e3fcbe4c0314fcda4299d7c330bd6407394fe677` |
 | `startupmain_musl_x86_64` | musl's `_start` and `_start_c`, which jumps to the runtime; `main`@`0x400100` | 512 | `55db6f93d0d8f8876963720e2d926721e094029da20ed08181ac347a94e8f1d9` |
 | `startupmain_i386` | glibc's position-independent i386 `_start`, with its PC thunk; `main`@`0x80480f0` | 488 | `e47f0146c9968f0d6e2931e6d399421717668ab322406829fead5bbb69d4e877` |
@@ -3777,7 +3780,10 @@ The PE images are assembled from this directory with nasm 3.01, the ELF ones wit
 ```bash
 nasm -f bin -I . -o startupmain_pe_i386.exe startupmain_pe_i386.asm
 nasm -f bin -I . -DGUI=1 -o startupmain_gui_pe_i386.exe startupmain_pe_i386.asm
+nasm -f bin -I . -DDOEXIT=1 -o startupmain_doexit_pe_i386.exe startupmain_pe_i386.asm
 nasm -f bin -I . -o startupmain_pe_x86_64.exe startupmain_pe_x86_64.asm
+nasm -f bin -I . -DREFPTR=1 -o startupmain_refptr_pe_x86_64.exe startupmain_pe_x86_64.asm
+nasm -f bin -I . -DWRAPPED=1 -o startupmain_wrapped_pe_x86_64.exe startupmain_pe_x86_64.asm
 F="-nostdlib -static -s -Wl,--build-id=none -Wl,-z,noseparate-code -no-pie"
 gcc $F -o startupmain_x86_64 startupmain.S
 gcc $F -DMUSL -o startupmain_musl_x86_64 startupmain.S

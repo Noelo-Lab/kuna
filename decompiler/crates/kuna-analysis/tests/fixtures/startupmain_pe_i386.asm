@@ -10,12 +10,21 @@
 ; -DGUI=1 builds `wWinMain(&__ImageBase, NULL, command line, show)` instead, with
 ; the command line skipped past its first word in 2-byte characters.
 ;
+;
+; -DDOEXIT=1 ends the program as older runtimes do: `exit_program` calls
+; `doexit(status, 0, 0)`, which keeps the status on the stack across
+; `TerminateProcess(GetCurrentProcess(), status)` and returns when asked to.
+;
 ; Build: nasm -f bin -I . -o startupmain_pe_i386.exe startupmain_pe_i386.asm
 ;        nasm -f bin -I . -DGUI=1 -o startupmain_gui_pe_i386.exe startupmain_pe_i386.asm
+;        nasm -f bin -I . -DDOEXIT=1 -o startupmain_doexit_pe_i386.exe startupmain_pe_i386.asm
 
 %define IMAGE_DLL 0
 %ifndef GUI
 %define GUI 0
+%endif
+%ifndef DOEXIT
+%define DOEXIT 0
 %endif
 %include "pe32_data.inc"
 
@@ -79,9 +88,39 @@ is_managed:
 
     align 16, db 0xcc
 exit_program:
+%if DOEXIT
+    push 0
+    push 0
+    push dword [esp+12]
+    call doexit
+    add esp, 12
+    ret
+
+    align 16, db 0xcc
+doexit:
+    push edi
+    push 1
+    pop edi
+    cmp [exiting], edi
+    jne .first
+    push dword [esp+8]
+    call [imp_GetCurrentProcess]
+    push eax
+    call [imp_TerminateProcess]
+.first:
+    cmp dword [esp+16], 0
+    mov [exiting], edi
+    jne .done
+    push dword [esp+8]
+    call [imp_ExitProcess]
+.done:
+    pop edi
+    ret
+%else
     push dword [esp+4]
     call [imp_ExitProcess]
     int3
+%endif
 
 %if GUI
     align 16, db 0xcc
@@ -172,15 +211,31 @@ import_dir_end:
 iat:
 imp_GetTickCount: dd RVA(hn_gettickcount)
 imp_ExitProcess:  dd RVA(hn_exitprocess)
+%if DOEXIT
+imp_GetCurrentProcess: dd RVA(hn_getcurrentprocess)
+imp_TerminateProcess:  dd RVA(hn_terminateprocess)
+%endif
     dd 0
 iat_end:
-ilt: dd RVA(hn_gettickcount), RVA(hn_exitprocess), 0
+ilt: dd RVA(hn_gettickcount), RVA(hn_exitprocess)
+%if DOEXIT
+    dd RVA(hn_getcurrentprocess), RVA(hn_terminateprocess)
+%endif
+    dd 0
 hn_gettickcount: dw 0
     db 'GetTickCount', 0
     align 2, db 0
 hn_exitprocess: dw 0
     db 'ExitProcess', 0
     align 2, db 0
+%if DOEXIT
+hn_getcurrentprocess: dw 0
+    db 'GetCurrentProcess', 0
+    align 2, db 0
+hn_terminateprocess: dw 0
+    db 'TerminateProcess', 0
+    align 2, db 0
+%endif
 dll_kernel32: db 'KERNEL32.dll', 0
 
 section .data
@@ -189,5 +244,8 @@ argc:             dd 0
 argv:             dd 0
 environment:      dd 0
 raw_command_line: dd 0
+%if DOEXIT
+exiting:          dd 0
+%endif
 
 %include "pe32_data_end.inc"

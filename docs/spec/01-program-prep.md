@@ -9047,17 +9047,31 @@ call whose arguments have a form the startup's source gives them:
   word the initial stack pointer points at and the address of the word after it,
   which are `argc` and `argv` as the kernel leaves them.
 
-The ELF form is complete evidence, since only the code at the entry point can pass
-that stack on. The others could be any program's call, so a PE claim also needs the
-callee to be the image's own code, called by the entry point's code or by a function
-at most three calls below it, the only such callee at the shallowest depth that has
-one, and its result to become the exit status: handed to a later call as the first
-argument (`exit(main(...))`), or, in the first and third form, returned to a caller
-that does so, as MSVC's debug `invoke_main` does. An import that takes it is `exit` or
-`ExitProcess`, and the code that makes the call passes no other function's result to
-one of those. An i386 routine that returns and releases anything but four arguments is
-no `WinMain`. A DLL and an image whose subsystem is neither the GUI nor the console one
-have no user entry and are not read.
+The ELF form is complete evidence, since only the code at the entry point can pass that
+stack on. The others could be any program's call, so a PE claim also needs the callee to
+be the image's own code, called by the entry point's code or by a function at most three
+calls below it, the only such callee at the shallowest depth that has one, and its
+result to become the exit status (`exit(main(...))`), or, in the first and third form,
+to be returned to a caller where it does, as MSVC's debug `invoke_main` returns it. It
+becomes the exit status when a later call hands it, as the first argument, to the import
+`exit` or `ExitProcess`, or to a routine of the image that hands it on to one of them,
+or to `TerminateProcess(GetCurrentProcess(), ...)`, itself or through at most four
+routines below it (`exit -> doexit -> ExitProcess`). A routine that takes the result and
+does anything else with it, or tests it first (`if (error) ExitProcess(error);`), is no
+`exit`, and neither is one the code goes on from to end the program itself
+(`Loop(CreateMain(...)); ExitProcess(0)`): the call then names nothing. The code that
+makes the call passes no other function's result to one of those imports. An i386
+routine that returns and releases anything but four arguments is no `WinMain`. A DLL and
+an image whose subsystem is neither the GUI nor the console one have no user entry and
+are not read.
+
+A program a protector wraps starts in the protector's code, which leads to no startup.
+Where none of the above holds on x86-64, `kuna_pemain.rs (static_invoke_main)` looks in
+the whole image for the code of the first form as MSVC writes it: three calls within 64
+bytes, the second's result dereferenced as a pointer and the third's as a 32-bit count,
+then a call of a fourth function. One site must have it, and where the entry point does
+lead to the call, the result must not be handed to a routine that does not end the
+program with it.
 
 The name is `main`, or `wmain` where the image imports only the wide accessors; a
 static UCRT imports both kinds, so its `wmain` is called `main`. The GUI entry is

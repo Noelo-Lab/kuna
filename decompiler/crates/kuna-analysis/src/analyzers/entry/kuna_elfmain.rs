@@ -259,6 +259,7 @@ fn startup_main(ctx: &AnalysisCtx) -> Option<u64> {
         wide: file.is_64(),
         entry,
         local: &|at| in_executable_section(&execs, at),
+        slot: &|_| None,
     };
     let vma = elf_main(&startup, &pointer)?;
     (vma != entry && existing_function_addrs(file, bytes).binary_search(&vma).is_err()).then_some(vma)

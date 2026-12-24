@@ -31,11 +31,12 @@
 //! - the image base and null.
 //!
 //! Any program could pass those, so what the callee returns must also become the
-//! exit status: the startup hands it to another call as its first argument
-//! (`exit(main(...))`), which is no import other than `exit` or `ExitProcess`, and
-//! does not end the program through one of those with another function's result. In
-//! the first and the third form it may return it instead, to a caller that does
-//! (MSVC's debug runtime keeps `invoke_main` out of line).
+//! exit status: the startup hands it (`exit(main(...))`) to the import `exit` or
+//! `ExitProcess`, or to a routine of the image that hands it on to one of those
+//! ([`Reader::ends_with`]), and does not go on past that routine to end the program
+//! itself, nor end it with another function's result. In the first and the third
+//! form it may return it instead, to a caller that does (MSVC's debug runtime keeps
+//! `invoke_main` out of line).
 //!
 //! **ELF** ([`elf_main`]). The second argument is the word the initial stack pointer
 //! points at and the third the address of the word after it. Those are `argc` and
@@ -59,6 +60,11 @@ use crate::listing::xrefs::{decode, FullCapture, FullOp};
 /// `mainCRTStartup -> __scrt_common_main -> __scrt_common_main_seh -> invoke_main`.
 const MAX_DEPTH: usize = 3;
 
+/// How many calls below the startup's `exit` the program may end:
+/// `exit -> common_exit -> exit_or_terminate_process`, or `exit -> doexit ->
+/// __crtExitProcess`, with a jump thunk or a wrapper between.
+const MAX_EXIT_DEPTH: usize = 4;
+
 /// The most instructions read in one function, or after one call.
 const MAX_FUNCTION_INSNS: usize = 2048;
 
@@ -81,6 +87,21 @@ pub(super) struct Startup<'a> {
     pub(super) entry: u64,
     /// Accepts an address in the image's own code.
     pub(super) local: &'a dyn Fn(u64) -> bool,
+    /// The import slot that the pointer at this image address leads to (MinGW's
+    /// `.refptr`).
+    pub(super) slot: &'a dyn Fn(u64) -> Option<u64>,
+}
+
+/// What an import does with the program, as far as the exit status is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Import {
+    /// Ends it with its first argument.
+    Exit,
+    /// `GetCurrentProcess`.
+    CurrentProcess,
+    /// Ends the process that is its first argument with its second.
+    Terminate,
+    Other,
 }
 
 /// Which function a PE startup calls.
@@ -134,6 +155,8 @@ struct Step {
     falls: bool,
     branches: Vec<u64>,
     call: Option<Callee>,
+    /// Where an indirect jump out of the function leads.
+    tail: Option<Callee>,
     returns: bool,
 }
 
@@ -166,6 +189,8 @@ struct Abi {
     args: Vec<Cell>,
     /// Registers a call leaves unknown.
     clobbered: Vec<Cell>,
+    /// The i386 frame pointer.
+    frame: Option<Cell>,
 }
 
 impl Abi {
@@ -185,7 +210,8 @@ impl Abi {
         };
         let args = cells(args)?;
         let clobbered = args.iter().copied().chain(cells(clobbered)?).collect();
-        Some(Abi { ptr, sp: cell(sp)?, result: cell(result)?, args, clobbered })
+        let frame = if startup.wide { None } else { Some(cell("EBP")?) };
+        Some(Abi { ptr, sp: cell(sp)?, result: cell(result)?, args, clobbered, frame })
     }
 }
 
@@ -198,6 +224,10 @@ struct Reader<'a> {
     /// The widths of the reads through a pointer, other than of a stack slot the
     /// code has written, for [`Self::reads_wide_characters`].
     through: BTreeSet<u32>,
+    /// The exit status [`Self::ends_with`] follows, and whether the code computes
+    /// with it rather than only passing it on.
+    status: Option<Val>,
+    computed: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -209,6 +239,8 @@ impl<'a> Reader<'a> {
             unknowns: 0,
             budget: MAX_INSNS,
             through: BTreeSet::new(),
+            status: None,
+            computed: false,
         })
     }
 
@@ -291,6 +323,10 @@ impl<'a> Reader<'a> {
                 state.stack.insert((id, at), val);
                 val
             }
+            Val::Global(at, width) if width == self.abi.ptr => match (self.startup.slot)(at) {
+                Some(slot) => Val::Global(slot, size),
+                None => self.unknown(),
+            },
             Val::Global(..) | Val::Through(..) => self.unknown(),
         }
     }
@@ -301,6 +337,13 @@ impl<'a> Reader<'a> {
         let same = op.ins.get(1) == Some(first);
         let a = self.read(state, first);
         let b = op.ins.get(1).map(|vn| self.read(state, vn));
+        // `xor ecx,ecx` drops the old value.
+        let reads = match op.opcode {
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT | OpCode::CPUI_SUBPIECE => false,
+            OpCode::CPUI_INT_XOR | OpCode::CPUI_INT_SUB => !same,
+            _ => true,
+        };
+        self.computed |= reads && self.status.is_some_and(|status| a == status || b == Some(status));
         // A constant operand, sign-extended from the operation's width.
         let signed = |v: u64| {
             let bits = 64 - 8 * first.size.clamp(1, 8);
@@ -330,7 +373,7 @@ impl<'a> Reader<'a> {
         let mut cap = std::mem::take(&mut self.cap);
         let len = decode(self.startup.translate, at, self.startup.code_space, &mut cap)?;
         let next = at.wrapping_add(u64::from(len));
-        let mut step = Step { next, falls: true, branches: Vec::new(), call: None, returns: false };
+        let mut step = Step { next, falls: true, branches: Vec::new(), call: None, tail: None, returns: false };
         // Past a branch inside the instruction (a `cmov`, a `rep`) a write may not
         // happen.
         let mut maybe = false;
@@ -347,19 +390,16 @@ impl<'a> Reader<'a> {
                     }
                     None => maybe = true,
                 },
-                OpCode::CPUI_BRANCHIND => step.falls = false,
+                OpCode::CPUI_BRANCHIND => {
+                    step.falls = false;
+                    step.tail = Some(self.through_slot(state, op));
+                }
                 OpCode::CPUI_RETURN => {
                     step.falls = false;
                     step.returns = true;
                 }
                 OpCode::CPUI_CALL => step.call = Some(target.map_or(Callee::Unknown, Callee::Code)),
-                OpCode::CPUI_CALLIND => {
-                    let ptr = self.abi.ptr;
-                    step.call = Some(match op.ins.first().map(|vn| self.read(state, vn)) {
-                        Some(Val::Global(slot, width)) if width == ptr => Callee::Slot(slot),
-                        _ => Callee::Unknown,
-                    });
-                }
+                OpCode::CPUI_CALLIND => step.call = Some(self.through_slot(state, op)),
                 OpCode::CPUI_STORE => {
                     let (Some(ptr), Some(val)) = (op.ins.get(1), op.ins.get(2)) else { continue };
                     match (self.read(state, ptr), self.read(state, val)) {
@@ -390,11 +430,36 @@ impl<'a> Reader<'a> {
         Some(step)
     }
 
+    /// What the indirect call or jump `op` reaches.
+    fn through_slot(&mut self, state: &mut State, op: &FullOp) -> Callee {
+        match op.ins.first().map(|vn| self.read(state, vn)) {
+            Some(Val::Global(slot, width)) if width == self.abi.ptr => Callee::Slot(slot),
+            _ => Callee::Unknown,
+        }
+    }
+
+    /// Whether the call whose callee starts with `state` is an i386 function's first
+    /// act and builds its frame (`push size; push table; call __SEH_prolog4`).
+    /// Returns the frame.
+    fn builds_frame(&mut self, state: &mut State) -> Option<(Cell, Val)> {
+        let frame = self.abi.frame.filter(|cell| !state.cells.contains_key(cell))?;
+        let Val::Unknown(id, -12) = self.read_cell(state, self.abi.sp, 4) else { return None };
+        match (state.stack.get(&(id, -8)), state.stack.get(&(id, -4))) {
+            (Some(Val::Const(table)), Some(Val::Const(size))) if size < table => Some((frame, Val::Unknown(id, -4))),
+            _ => None,
+        }
+    }
+
     /// What the code holds when the call at `site` returns, from what its callee
     /// started with.
     fn return_from(&mut self, site: u64, state: &mut State) {
         let ptr = self.abi.ptr;
-        if let Val::Unknown(id, at) = self.read_cell(state, self.abi.sp, ptr) {
+        if let Some((frame, base)) = self.builds_frame(state) {
+            // The locals are below it, and the stack pointer below those.
+            let top = self.unknown();
+            state.cells.insert(frame, (ptr, base));
+            state.cells.insert(self.abi.sp, (ptr, top));
+        } else if let Val::Unknown(id, at) = self.read_cell(state, self.abi.sp, ptr) {
             state.cells.insert(self.abi.sp, (ptr, Val::Unknown(id, at.wrapping_add(i64::from(ptr)))));
             state.stack.remove(&(id, at));
         }
@@ -432,7 +497,7 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let Some(step) = self.step(at, &mut state) else { continue };
-            if let Some(callee) = step.call {
+            if let Some(callee) = step.call.or(step.tail) {
                 let args = self.arguments(&mut state);
                 self.return_from(at, &mut state);
                 if !on_call(Call { site: at, callee, args, next: step.next, after: state.clone() }) {
@@ -449,6 +514,63 @@ impl<'a> Reader<'a> {
             }
         }
         returned
+    }
+
+    /// What a function called with `args` starts with.
+    fn entered(&mut self, args: [Val; 4]) -> State {
+        let ptr = self.abi.ptr;
+        let mut state = State::default();
+        for (&cell, val) in self.abi.args.iter().zip(args) {
+            state.cells.insert(cell, (ptr, val));
+        }
+        self.unknowns += 1;
+        let stack = self.unknowns;
+        state.cells.insert(self.abi.sp, (ptr, Val::Unknown(stack, 0)));
+        if self.abi.args.is_empty() {
+            state.stack.extend((1..).zip(args).map(|(n, val)| ((stack, n * i64::from(ptr)), val)));
+        }
+        state
+    }
+
+    /// Whether `routine`, called with `args`, hands `status` to an import that ends
+    /// the program with it, itself or through the routines it hands it on to. One
+    /// that tests it first (`if (error) ExitProcess(error);`) is no `exit`.
+    fn ends_with(
+        &mut self,
+        routine: u64,
+        args: [Val; 4],
+        status: Val,
+        ends: &dyn Fn(Callee) -> Option<Import>,
+        depth: usize,
+    ) -> bool {
+        let state = self.entered(args);
+        let mut ended = false;
+        let mut inner = Vec::new();
+        let mut itself = BTreeSet::new();
+        (self.status, self.computed) = (Some(status), false);
+        self.follow(routine, state, &mut |call| {
+            match (ends(call.callee), call.args) {
+                (Some(Import::Exit), [code, ..]) => ended |= code == status,
+                (Some(Import::Terminate), [Val::Result(process), code, ..]) => {
+                    ended |= code == status && itself.contains(&process);
+                }
+                (Some(Import::CurrentProcess), _) => {
+                    itself.insert(call.site);
+                }
+                (None, args) if args.contains(&status) => inner.extend(call.target().map(|t| (t, args))),
+                _ => {}
+            }
+            !ended
+        });
+        self.status = None;
+        if self.computed {
+            return false;
+        }
+        ended
+            || depth > 0
+                && inner.into_iter().any(|(target, args)| {
+                    (self.startup.local)(target) && self.ends_with(target, args, status, ends, depth - 1)
+                })
     }
 
     /// Whether the routine at `entry`, or the first routine below it that reads
@@ -499,18 +621,21 @@ struct Reached {
 
 /// The user entry function a PE's startup calls, and which one it is. `data`
 /// accepts an address in the image's data; `image_base` is `&__ImageBase`; `ends`
-/// tells whether an import ends the program with the status it is passed, `None`
-/// for the image's own code and for what is not known.
+/// tells what an import does, `None` for the image's own code and for what is not
+/// known. Where no call qualifies, `by_shape` offers a `main` found another way, taken
+/// unless code the search has read hands its result to a routine that goes on.
 pub(super) fn pe_user_entry(
     startup: &Startup,
     image_base: u64,
     data: &dyn Fn(u64) -> bool,
-    ends: &dyn Fn(Callee) -> Option<bool>,
+    ends: &dyn Fn(Callee) -> Option<Import>,
+    by_shape: &dyn Fn() -> Option<u64>,
 ) -> Option<(u64, UserEntry)> {
     let mut reader = Reader::new(startup, false)?;
     let ptr = reader.abi.ptr;
     let mut reached = vec![Reached { start: startup.entry, from: None }];
     let mut known = BTreeSet::from([startup.entry]);
+    let mut handed: Vec<(u64, Callee, [Val; 4])> = Vec::new();
     let mut level = 0..1;
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<(u64, UserEntry)> = Vec::new();
@@ -524,6 +649,10 @@ pub(super) fn pe_user_entry(
             let distinct = |[a, b, c]: [Option<u64>; 3]| {
                 a.is_some() && b.is_some() && c.is_some() && a != b && b != c && a != c
             };
+            handed.extend(calls.iter().filter_map(|call| match call.args[0] {
+                Val::Result(site) => Some((callee(site)?, call.callee, call.args)),
+                _ => None,
+            }));
             for call in &calls {
                 let Some(target) = call.target().filter(|&t| (startup.local)(t)) else { continue };
                 // Which function the arguments say it is, the routine that fetches
@@ -552,7 +681,7 @@ pub(super) fn pe_user_entry(
                 let other_status = calls.iter().any(|end| {
                     let Val::Result(site) = end.args[0] else { return false };
                     site != call.site
-                        && ends(end.callee) == Some(true)
+                        && ends(end.callee) == Some(Import::Exit)
                         && callee(site).is_some_and(|t| t != target && (startup.local)(t))
                 });
                 if other_status || !exits_with(&mut reader, &reached, (index, call), may_return, ends) {
@@ -579,34 +708,62 @@ pub(super) fn pe_user_entry(
         match found[..] {
             [] => {}
             [hit] => return Some(hit),
-            _ => return None,
+            _ => break,
         }
         level = level.end..reached.len();
     }
-    None
+    let main = by_shape()?;
+    reader.budget = MAX_INSNS;
+    let goes_on = handed.into_iter().filter(|&(from, ..)| from == main).any(|(_, to, args)| match (ends(to), to) {
+        (Some(import), _) => import != Import::Exit,
+        (None, Callee::Code(to)) if (startup.local)(to) => !reader.ends_with(to, args, args[0], ends, MAX_EXIT_DEPTH),
+        _ => false,
+    });
+    (!goes_on).then_some((main, UserEntry::Main))
 }
 
 /// Whether the result of `call`, made by the function at an index of `reached`,
-/// becomes the program's exit status: some path hands it to another call as its
-/// first argument, not an import that goes on, or, where `may_return`, returns it to
-/// a caller for which the same holds.
+/// becomes the program's exit status: some path hands it, as the first argument, to
+/// an import that ends the program with it or to a routine that does the same and
+/// after which the code does not end the program itself; or, where `may_return`,
+/// returns it to a caller for which the same holds.
 fn exits_with(
     reader: &mut Reader,
     reached: &[Reached],
     call: (usize, &Call),
     may_return: bool,
-    ends: &dyn Fn(Callee) -> Option<bool>,
+    ends: &dyn Fn(Callee) -> Option<Import>,
 ) -> bool {
     let mut next = Some(call);
     while let Some((index, call)) = next {
         let result = Val::Result(call.site);
-        let mut passed = false;
+        let mut ended = false;
+        let mut handed = Vec::new();
         let returned = reader.follow(call.next, call.after.clone(), &mut |later| {
-            passed = later.args[0] == result && ends(later.callee) != Some(false);
-            !passed
+            if later.args[0] == result {
+                match ends(later.callee) {
+                    Some(import) => ended |= import == Import::Exit,
+                    None => handed.push(later),
+                }
+            }
+            !ended
         });
-        if passed {
+        if ended {
             return true;
+        }
+        for later in handed {
+            let Some(target) = later.target().filter(|&t| (reader.startup.local)(t)) else { continue };
+            if !reader.ends_with(target, later.args, result, ends, MAX_EXIT_DEPTH) {
+                continue;
+            }
+            let mut goes_on = false;
+            reader.follow(later.next, later.after, &mut |past| {
+                goes_on = ends(past.callee) == Some(Import::Exit);
+                !goes_on
+            });
+            if !goes_on {
+                return true;
+            }
         }
         if !may_return || !returned.contains(&result) {
             return false;

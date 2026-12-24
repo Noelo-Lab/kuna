@@ -110,6 +110,52 @@ fn a_callee_whose_result_the_program_goes_on_from_is_not_main() {
     assert_eq!(user_entry(program, &[another]), None, "ExitProcess(is_managed(result))");
 }
 
+/// The runtime's `exit` is known by the import it ends in: past a routine that keeps
+/// the status on the stack (`doexit`), and through a pointer to the import slot.
+#[test]
+fn follows_the_status_to_the_import_that_ends_the_program() {
+    assert_eq!(user_entry("startupmain_doexit_pe_i386.exe", &[]), Some((0x401100, "main")));
+    assert_eq!(user_entry("startupmain_refptr_pe_x86_64.exe", &[]), Some((0x1400010a0, "main")));
+}
+
+/// A program may call a function of its own with `main`'s or `WinMain`'s arguments and
+/// hand what it returns to another that is not `exit`: `Apply(Parse(argc, argv, envp))`,
+/// `Loop(CreateMain(&__ImageBase, NULL, ...)); ExitProcess(0)`.
+#[test]
+fn a_result_handed_to_a_routine_that_does_not_end_the_program_with_it_is_not_mains() {
+    // push [esp+4]; call [ExitProcess]  ->  mov eax,[esp+4]; ret
+    let returns: (&[u8], &[u8]) = (&[0xff, 0x74, 0x24, 0x04, 0xff, 0x15], &[0x8b, 0x44, 0x24, 0x04, 0xc3, 0xcc]);
+    // push [esp+4]  ->  push 0
+    let another: (&[u8], &[u8]) = (&[0xff, 0x74, 0x24, 0x04, 0xff, 0x15], &[0x6a, 0x00, 0x90, 0x90, 0xff, 0x15]);
+    for program in ["startupmain_pe_i386.exe", "startupmain_gui_pe_i386.exe"] {
+        assert_eq!(user_entry(program, &[returns]), None, "{program}: Apply(result)");
+        assert_eq!(user_entry(program, &[another]), None, "{program}: ExitProcess(0)");
+    }
+    // the same  ->  mov eax,[esp+4]; test eax,eax; jz .out; push eax; call [ExitProcess]; .out: ret
+    let check: (&[u8], &[u8]) = (
+        &[0xff, 0x74, 0x24, 0x04, 0xff, 0x15, 0x2c, 0x20, 0x40, 0, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc],
+        &[0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x07, 0x50, 0xff, 0x15, 0x2c, 0x20, 0x40, 0, 0xc3],
+    );
+    assert_eq!(user_entry("startupmain_pe_i386.exe", &[check]), None, "Check(result)");
+    // sub rsp,28h; call [ExitProcess]  ->  mov eax,ecx; ret
+    let returns: (&[u8], &[u8]) = (&[0x48, 0x83, 0xec, 0x28, 0xff, 0x15], &[0x89, 0xc8, 0xc3, 0x90, 0xff, 0x15]);
+    assert_eq!(user_entry("startupmain_pe_x86_64.exe", &[returns]), None, "Apply(result)");
+}
+
+/// The entry point of a protected program leads to no startup. The call that has the
+/// shape of MSVC's `invoke_main` still names `main`, but not where the entry point
+/// leads to it and its result is not the exit status.
+#[test]
+fn finds_main_behind_an_entry_point_that_leads_nowhere() {
+    let program = "startupmain_wrapped_pe_x86_64.exe";
+    assert_eq!(user_entry(program, &[]), Some((0x1400010c0, "main")));
+    // mov rax,[unpacked]; jmp rax  ->  jmp common_main
+    let jump: (&[u8], &[u8]) = (&[0x48, 0x8b, 0x05, 0x1d, 0x20, 0x00, 0x00, 0xff, 0xe0], &[0xeb, 0x2e]);
+    assert_eq!(user_entry(program, &[jump]), Some((0x1400010c0, "main")));
+    let returns: (&[u8], &[u8]) = (&[0x48, 0x83, 0xec, 0x28, 0xff, 0x15], &[0x89, 0xc8, 0xc3, 0x90, 0xff, 0x15]);
+    assert_eq!(user_entry(program, &[jump, returns]), None, "Apply(result)");
+}
+
 /// An i386 `WinMain` is `__stdcall` and releases its four arguments.
 #[test]
 fn a_callee_that_releases_other_arguments_is_not_winmain() {

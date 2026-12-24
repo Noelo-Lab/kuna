@@ -25,6 +25,12 @@
 //!   of MinGW-w64 its `__initenv`. The startup is then decoded from the entry
 //!   point and the user entry is the callee whose arguments are `argc`, `argv`
 //!   and `envp`, or the image base and null ([`super::kuna_startupargs`]).
+//! - **A startup the entry point does not lead to (x86-64).** In a program a
+//!   protector wraps, the entry point is the protector's. The `invoke_main` shape
+//!   of a static MSVC CRT is then looked for in the whole image: three calls whose
+//!   results are consumed as a pointer, a dereferenced pointer and a dereferenced
+//!   32-bit count, then the call. Exactly one site must have it, and no code the
+//!   entry point does lead to may hand the result to a routine that goes on.
 //!
 //! An incremental-link `jmp` thunk at the call target is followed to the body.
 //!
@@ -52,7 +58,7 @@ use object::{FileKind, LittleEndian as LE};
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
 use super::kuna_guimain::{released_bytes, takes_exit_status};
-use super::kuna_startupargs::{pe_user_entry, Callee, Startup, UserEntry};
+use super::kuna_startupargs::{pe_user_entry, Callee, Import, Startup, UserEntry};
 use super::{executable_sections, existing_function_addrs, in_executable_section};
 
 /// (kuna) The PE user-entry naming pass (`pemain`).
@@ -155,16 +161,32 @@ fn startup_call(
         !in_executable_section(execs, at)
             && file.sections().any(|s| s.address() <= at && at < s.address().saturating_add(s.size()))
     };
-    let startup = Startup { translate, code_space, wide: file.is_64(), entry: file.entry(), local };
+    // The word at an image address, when it is the address of an import slot.
+    let slot = |at: u64| {
+        let width = if file.is_64() { 8 } else { 4 };
+        let word = file.sections().find_map(|s| s.data_range(at, width).ok().flatten())?;
+        let held = word.iter().rev().fold(0, |held, &byte| held << 8 | u64::from(byte));
+        imports.iter().any(|(slot, _)| *slot == held).then_some(held)
+    };
+    let startup = Startup { translate, code_space, wide: file.is_64(), entry: file.entry(), local, slot: &slot };
     let ends = |callee: Callee| {
         let at = match callee {
             Callee::Code(at) => import_thunk(execs, at, file.is_64()).unwrap_or(at),
             Callee::Slot(at) => at,
             Callee::Unknown => return None,
         };
-        imports.iter().find(|(slot, _)| *slot == at).map(|(_, name)| takes_exit_status(name))
+        imports.iter().find(|(slot, _)| *slot == at).map(|(_, name)| match name.as_str() {
+            "GetCurrentProcess" => Import::CurrentProcess,
+            "TerminateProcess" => Import::Terminate,
+            name if takes_exit_status(name) => Import::Exit,
+            _ => Import::Other,
+        })
     };
-    let (target, entry) = pe_user_entry(&startup, file.relative_address_base(), &data, &ends)?;
+    let by_shape = || match file.architecture() {
+        object::Architecture::X86_64 => static_invoke_main(execs, local),
+        _ => None,
+    };
+    let (target, entry) = pe_user_entry(&startup, file.relative_address_base(), &data, &ends, &by_shape)?;
     // `__stdcall`: the callee releases its four arguments, unless it never returns
     // or only jumps on (`jmp AfxWinMain`).
     if matches!(entry, UserEntry::WinMain { .. })
@@ -392,6 +414,37 @@ fn refptrs(file: &object::File, slots: &[u64], ptr: usize) -> Vec<u64> {
         }
     }
     out
+}
+
+/// MSVC static CRT on x86-64: `call envp; call argv; mov r,[rax]; call argc;
+/// mov r32,[rax]; call main` within 64 bytes, unique in the image.
+fn static_invoke_main(execs: &[(u64, u64, Vec<u8>)], local: &dyn Fn(u64) -> bool) -> Option<u64> {
+    let all = calls(execs);
+    let qword_deref_rax = |b: &[u8]| {
+        b.windows(3).any(|w| (w[0] == 0x48 || w[0] == 0x4C) && w[1] == 0x8B && w[2] & 0xC7 == 0)
+    };
+    let dword_deref_rax = |b: &[u8]| {
+        (0..b.len().saturating_sub(1)).any(|i| {
+            b[i] == 0x8B && b[i + 1] & 0xC7 == 0 && (i == 0 || b[i - 1] & 0xF8 != 0x48)
+        })
+    };
+    let hits = all.windows(4).filter_map(|w| {
+        let [(c1, t1), (c2, t2), (c3, t3), (x, m)] = [w[0], w[1], w[2], w[3]];
+        if x - c1 > 64 || c2 < c1 + 5 || c3 < c2 + 5 || x < c3 + 5 {
+            return None;
+        }
+        let targets = [t1, t2, t3, m];
+        if !targets.iter().all(|t| local(*t)) {
+            return None;
+        }
+        if (1..4).any(|i| targets[..i].contains(&targets[i])) {
+            return None;
+        }
+        let argv = span(execs, c2 + 5, c3)?;
+        let argc = span(execs, c3 + 5, x)?;
+        (argv.len() <= 16 && qword_deref_rax(argv) && dword_deref_rax(argc)).then_some(m)
+    });
+    unique(hits)
 }
 
 /// Follow up to four `E9 rel32` incremental-link thunks from `vma`.
