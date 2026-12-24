@@ -3977,7 +3977,13 @@ moves.
   width is not fixed by the data model. With `float` and `double` in the
   vocabulary (4- and 8-byte IEEE on every target the tables apply to) the same
   rule admits `strtod`, `strtof`, `sqrt`, `pow`, `ceil`, `log2` and `modf`, and
-  still rejects `strtold` (`long double` has no fixed width). `strtod_l` is
+  still rejects `strtold` (`long double` has no fixed width). The rows are
+  glibc's, and `ext_rows` gives a file the ones its platform declares: macOS's
+  `getxattr` family takes a position, options or both, and its `strerror_r`
+  returns `int`; on Windows a `long` result and the count `read` or `recv`
+  returns are 4 bytes, and `socket` returns a pointer-wide `SOCKET`; and
+  `strerror_r` has no row where the file names neither glibc nor macOS, since
+  musl's returns `int`. `strtod_l` is
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
@@ -4289,9 +4295,9 @@ moves.
   stream slots named `FILE *`
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
   the slots of the signature the shipped tables already give each import, whose
-  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
-  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
-  the named table applies there. Under `glibc` the record carries the eight
+  `size_t` spellings are kept and whose `long` result has 4 bytes, plus `fgetc`,
+  `freopen`, `rewind`, `setbuf` and `vfprintf`, which only the named table
+  declared. Nothing else of the named table applies there. Under `glibc` the record carries the eight
   members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
   `struct _iobuf`, that the image's debug info already holds at that width is
   used as it is; a different type under either name declines. `formatstring
@@ -4647,7 +4653,8 @@ moves.
   `VariantChangeType` and `WSAStartup` are absent because each takes a by-value
   `VARTYPE`/`USHORT`/`WORD`. The reduction rule is the one above, with the
   Windows spellings named — handles and `LPVOID` are `void *`, `DWORD`/`UINT`/`LCID` are unsigned
-  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` pointer-width, `LPCSTR` a `char *`,
+  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` pointer-width, `LRESULT` signed
+  pointer-width, `LPCSTR` a `char *`,
   `LPCWSTR` a `wchar_t *` at the compiler spec's `wchar_size`, `LPDWORD` an
   `unsigned int *` — and a declaration with a slot that has no honest spelling is
   rejected, which is why `SetFilePointerEx` and the `RtlVirtualUnwind` family are
