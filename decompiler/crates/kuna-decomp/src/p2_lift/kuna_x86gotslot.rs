@@ -73,20 +73,61 @@ pub(crate) fn can_bind_import(data: &Funcdata, op: OpId, slot: &Address) -> bool
     }
 }
 
-/// Does the x86-64 instruction `bytes` spell `value` in a 32-bit immediate or
-/// displacement? A RIP-relative operand spells the distance to its address, not the
-/// address, and a 64-bit field can take a load-time relocation.
-fn spells_imm32(bytes: &[u8], value: u64) -> bool {
-    let (wide, opcode) = match bytes {
+/// The 32-bit displacement of the x86-64 memory operand whose ModR/M byte starts
+/// `operand`. A RIP-relative one is left out: it is the distance to an address.
+fn displacement32(operand: &[u8]) -> Option<&[u8; 4]> {
+    match operand {
+        [modrm, _, field @ ..] if modrm & 0xc7 == 0x84 => field,
+        [modrm, sib, field @ ..] if modrm & 0xc7 == 4 && sib & 7 == 5 => field,
+        [modrm, field @ ..] if modrm & 0xc0 == 0x80 => field,
+        _ => return None,
+    }
+    .first_chunk()
+}
+
+/// The displacement and the immediate the x86-64 instruction `bytes` spells in 32
+/// bits, each at the place its encoding gives it. Left out: a RIP-relative operand
+/// and a branch, which spell a distance, a 64-bit field, which can take a load-time
+/// relocation, and the operand of an opcode not listed here.
+fn fields32(bytes: &[u8]) -> [Option<&[u8; 4]>; 2] {
+    let legacy = |b: &&u8| matches!(**b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3);
+    let (prefixes, rest) = bytes.split_at(bytes.iter().take_while(legacy).count());
+    let (wide, opcode) = match rest {
         [rex @ 0x40..=0x4f, rest @ ..] => (rex & 8 != 0, rest),
         rest => (false, rest),
     };
-    let field64 = matches!(opcode, [0xa0..=0xa3, ..]) || (wide && matches!(opcode, [0xb8..=0xbf, ..]));
-    !field64
-        && opcode.windows(4).skip(1).any(|field| {
-            let field = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
-            value == u64::from(field) || value == field as i32 as i64 as u64
-        })
+    let operand = match opcode {
+        [0x0f, 0x80..=0x8f, ..] => None,
+        // The three-byte opcodes, and the two-byte, three-byte and EVEX vector prefixes.
+        [0x0f, 0x38 | 0x3a, _, operand @ ..]
+        | [0x0f, _, operand @ ..]
+        | [0xc5, _, _, operand @ ..]
+        | [0xc4, _, _, _, operand @ ..]
+        | [0x62, _, _, _, _, operand @ ..] => Some(operand),
+        [op @ 0..=0x3f, operand @ ..] if op & 7 < 4 => Some(operand),
+        [0x63 | 0x69 | 0x6b | 0x80..=0x8e | 0xc0 | 0xc1 | 0xc6 | 0xc7 | 0xd0..=0xd3 | 0xd8..=0xdf | 0xf6 | 0xf7 | 0xfe | 0xff, operand @ ..] => {
+            Some(operand)
+        }
+        _ => None,
+    };
+    let immediate = !prefixes.contains(&0x66)
+        && match opcode {
+            [op @ 0..=0x3f, ..] => op & 7 == 5,
+            [0x68 | 0x69 | 0x81 | 0xa9, ..] => true,
+            [0xb8..=0xbf, ..] => !wide,
+            [0xc7 | 0xf7, modrm, ..] => modrm & 0x30 == 0,
+            _ => false,
+        };
+    [operand.and_then(displacement32), opcode.last_chunk().filter(|_| immediate)]
+}
+
+/// Does the x86-64 instruction `bytes` spell `value` in a 32-bit immediate or
+/// displacement ([`fields32`])?
+fn spells_imm32(bytes: &[u8], value: u64) -> bool {
+    fields32(bytes).into_iter().flatten().any(|field| {
+        let field = i32::from_le_bytes(*field);
+        value == u64::from(field as u32) || value == field as i64 as u64
+    })
 }
 
 /// Mark each constant an x86-64 instruction spells in 32 bits as a plain number, so
@@ -147,6 +188,21 @@ mod tests {
         assert!(!spells_imm32(&[0x48, 0xbe, 0, 0, 1, 0, 0, 0, 0, 0], 0x10000)); // movabs $0x10000,%rsi
         assert!(!spells_imm32(&[0x48, 0x8d, 0x35, 0x79, 0xfe, 0xff, 0xff], 0x10000)); // lea -0x187(%rip),%rsi
         assert!(!spells_imm32(&[0xe8, 0x4d, 0xfe, 0xff, 0xff], 0x101d3)); // call, its return address
+    }
+
+    /// Bytes of two fields read as one number are no number: the `lea` lies at 0xff2e
+    /// and forms 0x10035, which its ModR/M byte and three of its displacement spell too.
+    #[test]
+    fn only_a_field_of_the_encoding_spells_a_number() {
+        assert!(!spells_imm32(&[0x48, 0x8d, 0x35, 0, 1, 0, 0], 0x10035)); // lea 0x100(%rip),%rsi
+        assert!(!spells_imm32(&[0x81, 0x3d, 0, 0x10, 0, 0, 0, 0x20, 0, 0], 0x1000)); // cmpl $0x2000,0x1000(%rip)
+        assert!(spells_imm32(&[0x81, 0x3d, 0, 0x10, 0, 0, 0, 0x20, 0, 0], 0x2000));
+        assert!(!spells_imm32(&[0x0f, 0x84, 0, 0x10, 0, 0], 0x1000)); // je
+        assert!(spells_imm32(&[0x8b, 0x84, 0x24, 0, 0x10, 0, 0], 0x1000)); // mov 0x1000(%rsp),%eax
+        assert!(spells_imm32(&[0x8b, 4, 0x25, 0, 0x10, 0, 0], 0x1000)); // mov 0x1000,%eax
+        assert!(spells_imm32(&[0x66, 0x81, 0xb8, 0, 0x10, 0, 0, 0, 0x20], 0x1000)); // cmpw $0x2000,0x1000(%rax)
+        assert!(spells_imm32(&[0xc5, 0xf8, 0x10, 0x80, 0, 0x10, 0, 0], 0x1000)); // vmovups 0x1000(%rax),%xmm0
+        assert!(spells_imm32(&[0x3d, 0, 0x10, 0, 0], 0x1000)); // cmp $0x1000,%eax
     }
 
     #[test]

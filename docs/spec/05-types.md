@@ -2163,8 +2163,10 @@ Three (kuna) escapes hook exactly here; the first two are always on:
   ld often puts `_init`). A RIP-relative operand spells the distance to its address
   and never the address, and SLEIGH folds `lea rsi,[rip+d]` into the same constant,
   so `decompiler/crates/kuna-decomp/src/p2_lift/kuna_x86gotslot.rs
-  (mark_plain_immediate)` reads the instruction as flow lifts it and sets the
-  per-varnode literal marker of chapter 01, which `ActionConstantPtr` and the
+  (mark_plain_immediate)` reads the instruction as flow lifts it, takes the
+  immediate and the displacement from where its encoding puts them (`fields32`; a
+  four-byte window across two fields can spell the address the `lea` forms), and
+  sets the per-varnode literal marker of chapter 01, which `ActionConstantPtr` and the
   printer honour and a copy of the constant keeps. It marks nothing when the
   image's load-time fixups are not all known, when one lies in the instruction,
   or in an i386 image, whose text relocations can fill the same field. A value

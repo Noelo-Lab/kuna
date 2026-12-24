@@ -961,13 +961,16 @@ fn a_plain_number_equal_to_a_function_address_prints_as_a_number() {
 }
 
 /// The same for a number an addition or a displacement states: `page_end` protects
-/// the page after the one it maps, 0x1000 bytes on, where `_init` starts.
+/// the page after the one it maps, 0x1000 bytes on, where `_init` starts, and hands
+/// the page's size as the length.
 #[test]
 fn a_page_size_is_not_the_init_function() {
+    let next_page = regex::Regex::new(r"^mprotect\(v[0-9]+ \+ (0x1000|4096),(0x1000|4096),0\);$").unwrap();
     for fixture in ["narrowload_clang_O0_x86_64", "narrowload_clang_O2_x86_64"] {
         let (code, err, status) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
         assert_eq!(status, 0, "{err}");
-        assert!(code.contains("mprotect(") && !code.contains("&_init["), "{fixture}:\n{code}");
+        let calls: Vec<_> = code.lines().map(str::trim).filter(|line| line.starts_with("mprotect(")).collect();
+        assert!(!calls.is_empty() && calls.iter().all(|call| next_page.is_match(call)), "{fixture}: {calls:?}\n{code}");
     }
 }
 
