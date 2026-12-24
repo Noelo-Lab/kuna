@@ -10950,7 +10950,10 @@ at known entries, never reaches back into the symbol (an out-of-line block); its
 straight-line code does not restore a stack frame before building one (the symbol's
 own epilogue after a call that returns, under a size that is short); the flow
 closes within 16,384 instructions; the fill holds no zero bytes on x86, where they
-align a constant table that hand-written assembly keeps in `.text`; the
+align a constant table that hand-written assembly keeps in `.text`, and on ARM and
+AArch64 no `$d` mapping symbol covers the candidate and no PC-relative load of the
+symbol reads the fill, the candidate or its flow, which would be the literal pool armcc
+and hand-written assembly leave out of the size (`kuna_sizedend.rs (reads_as_pool)`); the
 candidate is no AArch64 `b` over a whole number of 4 KiB, with which GNU ld opens the
 stubs of its Cortex-A53 843419 fix; no code but the candidate's own enters it by a
 conditional branch, or by a jump made while the frame of the function that jumps is

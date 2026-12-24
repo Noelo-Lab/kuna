@@ -1433,7 +1433,13 @@ pub fn run_listing_consumers_replaying_observed(
     // first one ends; this starts a function past its end and padding, reading the
     // completed walk and emitting entries only. See `listing/kuna_sizedend.rs`.
     if arch.analysis_listing && arch.analysis_sizedend {
-        let entries = crate::listing::kuna_sizedend::sized_end_entries(&file, &listing);
+        let mode = arch
+            .manage()
+            .get_default_code_space()
+            .map(|space| crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(space) });
+        let entries = crate::listing::kuna_sizedend::sized_end_entries(&file, &listing, &|at, operands| {
+            crate::aif::kuna_poolentry::literal_target(at, operands, mode.as_ref()?)
+        });
         out.push(("sizedend", AnalysisOutput { entries, ..Default::default() }));
     }
 

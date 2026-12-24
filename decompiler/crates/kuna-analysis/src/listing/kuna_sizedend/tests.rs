@@ -69,9 +69,14 @@ fn body() -> Vec<Insn> {
     ]
 }
 
+fn image<'a>(known: &'a BTreeSet<u64>, bodies: &'a [(u64, u64)], markers: &'a [(u64, u8)]) -> Image<'a> {
+    let literal = &|_: u64, operands: &str| crate::aif::kuna_poolentry::absolute_literal_target(operands);
+    Image { known, bodies, wide: true, markers, literal }
+}
+
 fn run(insns: Vec<Insn>, entries: &[u64]) -> Result<u64, Guard> {
     let known: BTreeSet<u64> = [START, 0x400].into_iter().chain(entries.iter().copied()).collect();
-    probe(&listing(insns, &[START, 0x400]), &known, &[(START, END)], START, END, true)
+    probe(&listing(insns, &[START, 0x400]), &image(&known, &[(START, END)], &[]), START, END)
 }
 
 /// The function after a symbol that ends in a call is an entry, also past padding.
@@ -97,6 +102,35 @@ fn an_undecoded_x86_branch_refuses_its_target() {
     let inside = listing(vec![Insn { len: 7, ..op(0x200) }], &[]);
     assert!(undecoded_x86_branches(&inside, 0x200, &jge, &starts).is_empty());
     assert!(undecoded_x86_branches(&none, 0x201, &jge, &starts).is_empty(), "another target");
+}
+
+/// The literal pool of the symbol, outside its size, is no entry: a `$d` mapping
+/// symbol covers it, or a PC-relative load of the symbol reads it.
+#[test]
+fn the_literal_pool_of_the_symbol_is_no_entry() {
+    let after = || vec![nop(0x110), op(0x114), op(0x118), ret(0x11c)];
+    let known = BTreeSet::from([START, 0x400]);
+    let marked = |markers: &[(u64, u8)]| {
+        let l = listing(body().into_iter().chain(after()).collect(), &[START, 0x400]);
+        probe(&l, &image(&known, &[(START, END)], markers), START, END)
+    };
+    assert_eq!(marked(&[(START, b't')]), Ok(0x114));
+    assert_eq!(marked(&[(START, b't'), (0x110, b'd'), (0x11c, b't')]), Err(Guard::Data));
+    assert_eq!(marked(&[(START, b'x'), (0x110, b'd'), (0x114, b'x')]), Ok(0x114), "code after a pool");
+    assert_eq!(marked(&[(START, b'a'), (0x114, b'a'), (0x114, b'd')]), Ok(0x114), "an empty data run");
+    let loads = |mnemonic: &str, operands: &str| {
+        let mut code = body();
+        code[1] = text(op(0x104), mnemonic, operands);
+        run(code.into_iter().chain(after()).collect(), &[])
+    };
+    assert_eq!(loads("ldr", "r0,[0x110]"), Err(Guard::Data), "the fill");
+    assert_eq!(loads("ldr", "r0,[0x114]"), Err(Guard::Data), "the candidate");
+    assert_eq!(loads("vldr.64", "d0,[0x118]"), Err(Guard::Data), "its flow");
+    assert_eq!(loads("ldr", "x0,0x114"), Err(Guard::Data), "AArch64");
+    assert_eq!(loads("ldr", "x0,0x11a"), Err(Guard::Data), "inside an instruction");
+    assert_eq!(loads("ldr", "r0,[0x120]"), Ok(0x114), "past it");
+    assert_eq!(loads("ldr", "r0,[r1,#0x114]"), Ok(0x114), "a register base");
+    assert_eq!(loads("adr", "x0,0x114"), Ok(0x114), "its address, not its bytes");
 }
 
 /// Code another function branches to is that function's out-of-line block; a loop
@@ -140,7 +174,8 @@ fn undecoded_or_known_code_is_left_alone() {
     let after = [op(0x110), ret(0x114)];
     assert_eq!(run(body().into_iter().chain(after.clone()).collect(), &[0x110]), Err(Guard::Known));
     let l = listing(body().into_iter().chain(after).collect(), &[START]);
-    let inside = probe(&l, &BTreeSet::from([START]), &[(START, END), (0x10c, 0x118)], START, END, true);
+    let known = BTreeSet::from([START]);
+    let inside = probe(&l, &image(&known, &[(START, END), (0x10c, 0x118)], &[]), START, END);
     assert_eq!(inside, Err(Guard::Known), "inside another sized symbol");
 }
 
@@ -242,7 +277,8 @@ fn code_that_reads_a_register_it_never_saved_is_no_entry() {
     let args = [text(op(0x110), "SUB", "ESP,0xc"), text(op(0x114), "MOV", "EBX,EDI"), ret(0x118)];
     let narrow = listing(body().into_iter().chain(args).collect(), &[START, 0x400]);
     let known = BTreeSet::from([START, 0x400]);
-    assert_eq!(probe(&narrow, &known, &[(START, END)], START, END, false), Err(Guard::Inherits), "room for an argument");
+    let i386 = Image { wide: false, ..image(&known, &[(START, END)], &[]) };
+    assert_eq!(probe(&narrow, &i386, START, END), Err(Guard::Inherits), "room for an argument");
     let stored = [text(op(0x110), "SUB", "RSP,0x18"), text(op(0x114), "MOV", "qword ptr [RSP + 0x10],RBX"), ret(0x118)];
     assert_eq!(run(body().into_iter().chain(stored).collect(), &[]), Ok(0x110));
     let saved = [text(op(0x110), "PUSH", "RBX"), text(op(0x114), "MOV", "RBX,RDI"), ret(0x118)];

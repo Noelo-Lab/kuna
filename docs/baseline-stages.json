@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7700,
-    7700
+    7701,
+    7701
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3836,6 +3836,7 @@
     "data:SIZEDEND #4: short_size keeps the code its branch lands in",
     "data:SIZEDEND #5: runs_back keeps the code that branches back into it",
     "data:SIZEDEND #6: falls_in keeps the code it runs on into",
+    "data:SIZEDEND #7: the literal pool after start_app is no function",
     "data:SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration",
     "data:SLOTDEINDIRECT #2: x86-64 WriteFile through RBX keeps its stack argument",
     "data:SLOTDEINDIRECT #3: an undeclared import through RBX keeps its recovered argument",

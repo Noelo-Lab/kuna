@@ -20,6 +20,11 @@
     both values: short_size's cbz lands inside it (#4), the code after runs_back
     branches back into it (#5), and falls_in's last instruction runs on past its
     end (#6).
+
+    sizedend_pool_arm.so (sizedend_pool_arm.s) is a stripped Thumb object whose
+    start_app ends in `bl fatal_reset` and leaves its literal pool out of its
+    size. The pool is no function: the call stops at start_app's own pool (#7),
+    not at a next entry, which would be a third match of #3.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c0035fd6
@@ -66,6 +71,13 @@ c0035fd6
   <com>load function falls_in</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sizedend_pool_arm.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function start_app</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="SIZEDEND #1: off: ends_in_call runs on into the loop after it" min="1" max="1">  v1 = fail\(\);</stringmatch>
 <stringmatch name="SIZEDEND #2: off: padded runs on into the shift after it" min="1" max="1">return fail\(\) &lt;&lt; 2;</stringmatch>
@@ -73,4 +85,5 @@ c0035fd6
 <stringmatch name="SIZEDEND #4: short_size keeps the code its branch lands in" min="2" max="2">  return 7;</stringmatch>
 <stringmatch name="SIZEDEND #5: runs_back keeps the code that branches back into it" min="2" max="2">  return 3;</stringmatch>
 <stringmatch name="SIZEDEND #6: falls_in keeps the code it runs on into" min="2" max="2">  return a0 \+ 0xb;</stringmatch>
+<stringmatch name="SIZEDEND #7: the literal pool after start_app is no function" min="1" max="1">// warn: funcboundflow: the call's fall-through is this function's literal pool</stringmatch>
 </decompilertest>

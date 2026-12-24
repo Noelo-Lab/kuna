@@ -44,7 +44,10 @@
 //! 6. [`Guard::Unbounded`]: the flow from `c` closes within [`MAX_REGION_INSNS`].
 //! 7. [`Guard::Data`]: the fill holds no zero bytes on x86, whose assemblers pad
 //!    code with `nop`s. What follows them is a constant table that hand-written
-//!    assembly keeps in `.text`, which the walk decoded because it ran on.
+//!    assembly keeps in `.text`, which the walk decoded because it ran on. On ARM
+//!    and AArch64 `c` is not the function's literal pool, which armcc and
+//!    hand-written assembly leave out of the symbol's size: no `$d` mapping symbol
+//!    covers it, and no PC-relative load of the symbol reads the fill, `c` or its flow.
 //! 8. [`Guard::Stubs`]: `c` is no AArch64 `b` over a whole number of 4 KiB. GNU ld
 //!    opens the stubs of its Cortex-A53 843419 fix with one, padded to 4 KiB.
 //! 9. [`Guard::Entered`]: no code but `c`'s own enters `c` by a conditional branch,
@@ -96,7 +99,8 @@ pub enum Guard {
     Epilogue,
     /// The code that follows does not close within the instruction cap.
     Unbounded,
-    /// The zero bytes an assembler aligns an x86 table with precede it.
+    /// The zero bytes an assembler aligns an x86 table with precede it, or it is
+    /// the literal pool of the symbol before it.
     Data,
     /// The jump over a page of linker stubs.
     Stubs,
@@ -106,13 +110,31 @@ pub enum Guard {
     Inherits,
 }
 
+/// What [`probe`] knows of the image besides the Listing.
+pub struct Image<'a> {
+    /// Every function entry and sized symbol start.
+    pub known: &'a BTreeSet<u64>,
+    /// The merged extents of the sized symbols.
+    pub bodies: &'a [(u64, u64)],
+    /// A 64-bit image.
+    pub wide: bool,
+    /// The ARM and AArch64 mapping symbols, address-sorted.
+    pub markers: &'a [(u64, u8)],
+    /// The word an ARM instruction at an address loads, from its operand text.
+    pub literal: &'a dyn Fn(u64, &str) -> Option<u64>,
+}
+
 /// The new entries, address-sorted: one after each sized function symbol whose
 /// following code the walk reached and every [`Guard`] accepts.
 ///
 /// A no-op on a Listing built without disassembly text or without the reference
 /// model, since fill and frames are read from the text and the [`Guard::Overrun`]
-/// test needs every reference.
-pub fn sized_end_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
+/// test needs every reference. `literal` is [`Image::literal`].
+pub fn sized_end_entries(
+    file: &object::File,
+    listing: &Listing,
+    literal: &dyn Fn(u64, &str) -> Option<u64>,
+) -> Vec<u64> {
     if !listing.has_assembly() || !listing.has_refs() {
         return Vec::new();
     }
@@ -120,14 +142,18 @@ pub fn sized_end_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
     let bodies = crate::entry::sized_function_bodies(file);
     let mut known: BTreeSet<u64> = listing.functions().map(|(&vma, _)| vma).collect();
     known.extend(symbols.iter().map(|&(start, _)| start));
+    let architecture = object::Object::architecture(file);
+    let marked = matches!(architecture, Architecture::Arm | Architecture::Aarch64 | Architecture::Aarch64_Ilp32);
+    let markers = if marked { super::xrefs::code_markers(file) } else { Vec::new() };
     let wide = object::Object::is_64(file);
+    let image = Image { known: &known, bodies: &bodies, wide, markers: &markers, literal };
     let mut out: BTreeSet<u64> = BTreeSet::new();
     for &(start, end) in &symbols {
-        if let Ok(c) = probe(listing, &known, &bodies, start, end, wide) {
+        if let Ok(c) = probe(listing, &image, start, end) {
             out.insert(c);
         }
     }
-    if !out.is_empty() && matches!(object::Object::architecture(file), Architecture::I386 | Architecture::X86_64) {
+    if !out.is_empty() && matches!(architecture, Architecture::I386 | Architecture::X86_64) {
         for sec in object::Object::sections(file).filter(|s| s.kind() == object::SectionKind::Text) {
             for t in undecoded_x86_branches(listing, sec.address(), sec.data().unwrap_or(&[]), &out) {
                 out.remove(&t);
@@ -162,20 +188,17 @@ fn undecoded_x86_branches(listing: &Listing, base: u64, code: &[u8], starts: &BT
 
 /// The acceptance predicate for the code after `[start, end)`: the entry, or the
 /// [`Guard`] that rejected it.
-pub fn probe(
-    listing: &Listing,
-    known: &BTreeSet<u64>,
-    bodies: &[(u64, u64)],
-    start: u64,
-    end: u64,
-    wide: bool,
-) -> Result<u64, Guard> {
+pub fn probe(listing: &Listing, image: &Image, start: u64, end: u64) -> Result<u64, Guard> {
+    let &Image { known, bodies, wide, .. } = image;
     let c = past_fill(listing, known, end, wide)?;
     if known.contains(&c) || crate::entry::inside_body(bodies, c) {
         return Err(Guard::Known);
     }
     if listing.instruction_at(c).is_some_and(|i| jumps_linker_stubs(i, wide)) {
         return Err(Guard::Stubs);
+    }
+    if under_data(image.markers, c) {
+        return Err(Guard::Data);
     }
     if let Some((at, last)) = listing.instruction_entry_before(end) {
         let falls_in = at.wrapping_add(u64::from(last.len)) == end && last.fall_through == Some(end);
@@ -184,6 +207,9 @@ pub fn probe(
         }
     }
     let region = region(listing, known, start, end, c)?;
+    if reads_as_pool(listing, image, start..end, c, &region) {
+        return Err(Guard::Data);
+    }
     let into = |t: u64| t != c && ((end..c).contains(&t) || region.contains(&t));
     let branches = listing
         .instructions_in_range(start, Some(end))
@@ -204,6 +230,44 @@ pub fn probe(
         return Err(Guard::Inherits);
     }
     Ok(c)
+}
+
+/// Whether the mapping symbol that covers `at` is a `$d`. A code symbol at the
+/// address of a `$d` wins: the data run is empty.
+fn under_data(markers: &[(u64, u8)], at: u64) -> bool {
+    let below = &markers[..markers.partition_point(|&(m, _)| m <= at)];
+    below.last().is_some_and(|&(last, _)| below.iter().rev().take_while(|m| m.0 == last).all(|m| m.1 == b'd'))
+}
+
+/// True iff a PC-relative load in the symbol's `body` reads the fill after it, `c`,
+/// or an instruction of `c`'s flow `region`: the code there is a literal pool.
+fn reads_as_pool(
+    listing: &Listing,
+    image: &Image,
+    body: std::ops::Range<u64>,
+    c: u64,
+    region: &BTreeSet<u64>,
+) -> bool {
+    let decoded = |word: u64| {
+        let at = region.range(..=word).next_back();
+        at.and_then(|&at| listing.instruction_at(at)).is_some_and(|i| word - i.addr < u64::from(i.len))
+    };
+    listing
+        .instructions_in_range(body.start, Some(body.end))
+        .filter_map(|(_, insn)| literal_word(insn, image.literal))
+        .any(|word| (body.end..=c).contains(&word) || decoded(word))
+}
+
+/// The address a PC-relative ARM (`ldr r0,[0x1b0]`, `vldr d0,[pc,#8]`) or AArch64
+/// (`ldr x0,0x288`) load reads.
+fn literal_word(insn: &Insn, arm: &dyn Fn(u64, &str) -> Option<u64>) -> Option<u64> {
+    let m = insn.mnemonic.to_ascii_lowercase();
+    if !(m.starts_with("ldr") || m.starts_with("vldr")) {
+        return None;
+    }
+    let last = insn.operands.rsplit(',').next().map(str::trim)?;
+    let a64 = last.strip_prefix("0x").and_then(|hex| u64::from_str_radix(hex, 16).ok());
+    a64.or_else(|| arm(insn.addr, &insn.operands))
 }
 
 /// The first decoded instruction at or after `end` that is not fill: padding or a
