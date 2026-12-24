@@ -1033,8 +1033,8 @@ pub fn decompile_pulled(
                 // (`is_forwarding_stub`).
                 let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
                     && !fd.get_func_proto().is_input_locked()
-                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd)
-                    && (is_jump_stub(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address));
+                    && (is_jump_stub(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address))
+                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd);
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);

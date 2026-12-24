@@ -228,35 +228,26 @@ pub fn unknown_stub_params(proto: &mut Option<String>, code: &mut Option<String>
     Some(void..void + "void".len())
 }
 
-/// What `gottailcall` says at a PLT stub's tail call to the export its image
-/// binds it to, where nothing proved the call's arguments
-/// (`kuna_gottailcall::note_unproven`).
-const UNPROVEN_TAIL_CALL: &str = "gottailcall: arguments of this tail call are unknown";
-
 /// Does the decompile `data` of a jump stub leave unknown what the stub
 /// forwards, so that a `(void)` kuna recovered for it says nothing? It does
 /// where kuna could not follow the stub's jump: the flow treated the jump as a
 /// call through the slot (a call whose jump table failed, `Treating indirect
 /// jump as call`), as at an import's PLT stub. It does too where the stub took
 /// a tail call to the export its image binds it to whose arguments nothing
-/// proved (`gottailcall`'s note at the call). It does not where kuna resolved
+/// proved ([`crate::kuna_gottailcall::left_unproven`]). It does not where kuna resolved
 /// the jump: the flow followed a one-destination table into the destination's
 /// body, whose reads the recovered prototype states, or `gottailcall` took a
 /// tail call to a function a callee-first run filed as taking and returning
 /// nothing, or whose statement it checked against this decompile. A `(void)`
 /// there is what kuna proved: `void tick(void)`, which tail-calls `bump`
-/// through its GOT slot in an `-fno-plt` build.
+/// through its GOT slot in an `-fno-plt` build. It reads every comment of the
+/// program, so ask it of a stub only.
 pub fn stub_forwards_unknown(arch: &Architecture, data: &Funcdata) -> bool {
     let unfollowed = (0..data.num_calls()).any(|i| {
         let call = data.get_call_specs(i);
         call.is_bad_jump_table() && data.obank().get(call.get_op()).is_some_and(|op| !op.is_dead())
     });
-    unfollowed
-        || arch
-            .commentdb
-            .comments()
-            .iter()
-            .any(|c| &c.func_addr == data.get_address() && c.text.ends_with(UNPROVEN_TAIL_CALL))
+    unfollowed || crate::kuna_gottailcall::left_unproven(arch, data)
 }
 
 /// Does the decompile `data` do nothing but jump where kuna could not follow:

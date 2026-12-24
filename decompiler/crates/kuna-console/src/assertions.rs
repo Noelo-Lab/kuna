@@ -819,6 +819,9 @@ pub(crate) fn park_prototype(
 fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usize) -> Result<(), String> {
     use std::cell::RefCell;
     let org = data_org(prog);
+    if decl.contains("KUNA_ANY_ARGS") {
+        return Err("KUNA_ANY_ARGS stands for parameters kuna does not know: state them, or `void` for none".into());
+    }
     let text = format!("extern {}", with_semicolon(decl));
     let captured: RefCell<Option<(PrototypePieces, String)>> = RefCell::new(None);
     let models = model_names(prog);

@@ -500,6 +500,17 @@ fn decompile_all_states_a_jump_stub_as_the_export_does() {
         let tokens = record["tokens"].as_array().unwrap();
         let macro_token = tokens.iter().find(|token| token["text"] == "KUNA_ANY_ARGS");
         assert_eq!(macro_token.is_some(), open, "{fixture}: {tokens:?}");
+        // The printed signature is no statement of the parameters, so it says why
+        // it is not taken as one; the caller's argument is still passed.
+        if fixture == "plt_import_x86_64" {
+            let pasted = format!("prototype {stub} {}", declared.trim_end_matches(';'));
+            let (main, stderr, code) = common::run_kuna(&[
+                "decompile", &common::fixture(fixture), "main", "--json", "--assert", &pasted, "--sleighpath", specs.to_str().unwrap(),
+            ]);
+            assert_eq!(code, 0, "{stderr}");
+            assert!(main.contains("KUNA_ANY_ARGS stands for parameters kuna does not know"), "{main}{stderr}");
+            assert!(main.contains("strfry(&v1)"), "{main}");
+        }
         if let Some(token) = macro_token {
             assert_eq!(token["kind"], "punctuation", "{token}");
             assert!(token.get("type").is_none() && token.get("decl").is_none(), "{token}");

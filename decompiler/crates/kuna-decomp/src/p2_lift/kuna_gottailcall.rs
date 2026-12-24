@@ -211,6 +211,12 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     }
 }
 
+/// Did [`note_unproven`] warn at a tail call of the function `data`, so that what
+/// the stub hands its export is unknown?
+pub fn left_unproven(arch: &Architecture, data: &Funcdata) -> bool {
+    arch.commentdb.comments().iter().any(|c| &c.func_addr == data.get_address() && c.text.contains(UNPROVEN))
+}
+
 /// Has the flow so far reached a return that is no tail call: a RETURN with
 /// no call at its instruction?
 fn returns_on_its_own(data: &Funcdata) -> bool {
