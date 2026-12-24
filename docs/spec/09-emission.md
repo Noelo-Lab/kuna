@@ -2868,7 +2868,16 @@ these address uses; direct storage loads/stores do not acquire this attribute.
 Named parameters and locals retain their symbol expressions. Return-address
 offsets below eight, negative local offsets, other compiler specs, calling
 models, architectures, and non-C output retain their existing handling; their
-ABI is not inferred from AMD64. Native GCC and Clang O0/O2 checks in
+ABI is not inferred from AMD64. AArch64 has its own rule: a function is entered
+with nothing pushed, so an address above its entry stack pointer is the
+caller's, and renders as `((char *)KUNA_ENTRY_SP + offset)` (the `argv` a
+startup function passes). The project header defines the macro
+(`kuna_callerstack.rs (ENTRY_SP_DEFINE)`): `__builtin_dwarf_cfa()`, which is the
+entry stack pointer under GCC, and `__builtin_sponentry()` under Clang, whose
+AArch64 lowering of the CFA builtin returns the frame pointer instead. The entry
+stack pointer itself, offset 0, keeps its storage name: it is both the end of
+the locals and the start of the caller's area, and which one the code means is
+not known. Native GCC and Clang O0/O2 checks in
 `decompiler/crates/kuna-cli/tests/caller_stack_cli.rs` compare actual entry
 addresses and sixteen-byte pipe payloads from adjacent caller storage, using
 both single-function and project output and direct same-translation-unit calls.

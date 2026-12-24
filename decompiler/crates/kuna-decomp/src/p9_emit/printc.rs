@@ -13243,7 +13243,7 @@ impl PrintC {
 
     /// CFA references must retain their own call frame when the C is rebuilt.
     fn caller_stack_function(&self, fd: &Funcdata, arch: &Architecture) -> bool {
-        if arch.archid != "x86:LE:64:default:gcc" {
+        if arch.archid != "x86:LE:64:default:gcc" && !crate::kuna_callerstack::is_aarch64(arch) {
             return false;
         }
         fd.obank().iter_alive().any(|op| {

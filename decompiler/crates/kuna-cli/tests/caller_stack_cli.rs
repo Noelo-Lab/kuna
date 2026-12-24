@@ -234,3 +234,36 @@ fn typed_object_pointers_keep_the_caller_address() {
         }
     }
 }
+
+/// AArch64 enters a function with its stack pointer at the caller's area: the
+/// startup code passes `argv` as the entry stack pointer plus 8, and the
+/// project that prints it compiles.
+#[test]
+fn an_aarch64_incoming_address_reads_the_entry_stack_pointer() {
+    let project = common::scratch_file("caller-stack-aarch64", "dir");
+    let (text, err, rc) =
+        common::run_kuna(&["decompile-project", &common::fixture("entrymain_aarch64"), "-o", project.to_str().unwrap()]);
+    assert_eq!(rc, 0, "{text}\n{err}");
+    let c = project.join("entrymain_aarch64.c");
+    let code = std::fs::read_to_string(&c).unwrap();
+    let start = code.split("// Function: ").find(|f| f.contains("@ 0x600\n")).unwrap_or(&code);
+    assert!(start.contains("__attribute__((noinline)) void "), "{start}");
+    assert!(start.contains(",((char *)KUNA_ENTRY_SP + 0x8),0,0,a0);"), "{start}");
+    let output = Command::new("cc")
+        .args(["-std=gnu11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
+        .args(common::CC_GCC15_DEMOTE)
+        .arg(&c)
+        .capped_output()
+        .expect("compile the AArch64 project");
+    assert!(output.status.success(), "{}\n{code}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// The entry stack pointer itself ends an AArch64 function's locals and starts
+/// the caller's area, so the address keeps its storage name.
+#[test]
+fn an_ambiguous_aarch64_stack_address_keeps_its_storage_name() {
+    let (text, err, rc) =
+        common::run_kuna(&["decompile-all", &common::fixture("varargsave_leftover_a64"), "--mode", "aggressive"]);
+    assert_eq!(rc, 0, "{text}\n{err}");
+    assert!(text.contains("&Stack0000000000000000") && !text.contains("KUNA_ENTRY_SP"), "{text}");
+}
