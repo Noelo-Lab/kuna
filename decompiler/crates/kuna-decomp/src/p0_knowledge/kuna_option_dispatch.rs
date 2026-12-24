@@ -756,7 +756,12 @@ kuna_options! { self, p1;
         self.max_jumptable_size = val;
         Ok(format!("Maximum jumptable size set to {val}"))
     },
-    "stackguard" => on_off!(strip_stack_guard, "Stack-guard canary stripping"),
+    "stackguard" => {
+        let mode = crate::p7_regions::kuna_stackguard::StackGuardMode::parse(p1)?;
+        self.strip_stack_guard = mode.strips();
+        self.stack_guard_fold = mode.folds();
+        Ok(mode.message().to_owned())
+    },
     "msvcstackguard" => {
         on_off!(strip_msvc_stack_guard, "MSVC /GS frame-cookie stripping")
     },
