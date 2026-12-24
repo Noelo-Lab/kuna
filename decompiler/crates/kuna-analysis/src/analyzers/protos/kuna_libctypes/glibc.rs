@@ -61,7 +61,7 @@ use kuna_base::types::{int4, uint4};
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 use std::rc::Rc;
 
-use super::{named_aggregate, Layout};
+use super::named_aggregate;
 
 /// The type of one field of a published layout. Spelled in C terms rather than
 /// in glibc's `__dev_t`/`__off_t` typedefs, which carry no more information than
@@ -110,7 +110,7 @@ pub(super) struct GlibcField {
 }
 
 /// Shorthand for a row.
-const fn f(off: int4, name: &'static str, ty: FTy) -> GlibcField {
+pub(super) const fn f(off: int4, name: &'static str, ty: FTy) -> GlibcField {
     GlibcField { off, name, ty }
 }
 
@@ -411,6 +411,7 @@ fn field_type(
     types: &dyn TypeFactory,
     word_size: uint4,
     this: Option<&Rc<Datatype>>,
+    naming: super::super::LibcNaming,
 ) -> KunaResult<Rc<Datatype>> {
     let ptr = types.get_size_of_pointer();
     match ty {
@@ -440,15 +441,15 @@ fn field_type(
             types.get_type_pointer(ptr, v, word_size)
         }
         FTy::Arr(elem, count) => {
-            let e = field_type(elem, types, word_size, this)?;
+            let e = field_type(elem, types, word_size, this, naming)?;
             types.get_type_array(*count, e)
         }
         // One level deep by construction (`stat` holds `timespec`s and nothing
         // else nests), so this recursion has no cycle to fall into; the unit
         // test `glibc_layouts_nest_at_most_one_level` is what keeps it that way.
-        FTy::Named(n) => named_aggregate(n, types, word_size, Layout::Glibc),
+        FTy::Named(n) => named_aggregate(n, types, word_size, naming),
         FTy::NamedPtr(n) => {
-            let s = named_aggregate(n, types, word_size, Layout::Glibc)?;
+            let s = named_aggregate(n, types, word_size, naming)?;
             types.get_type_pointer(ptr, s, word_size)
         }
         FTy::SelfPtr => {
@@ -473,10 +474,11 @@ pub(super) fn build_fields(
     types: &dyn TypeFactory,
     word_size: uint4,
     this: Option<&Rc<Datatype>>,
+    naming: super::super::LibcNaming,
 ) -> KunaResult<Vec<TypeField>> {
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
-        let ty = field_type(&field.ty, types, word_size, this)?;
+        let ty = field_type(&field.ty, types, word_size, this, naming)?;
         out.push(TypeField::new(field.off, field.off, field.name, ty));
     }
     Ok(out)
@@ -501,7 +503,7 @@ pub(super) fn build_fields(
 /// place. Everything refused here keeps the sized opaque shells, which is the
 /// `opaque` value's behaviour exactly.
 pub(crate) fn target_is_glibc_x86_64(file: &object::File) -> bool {
-    x86_64_elf(file) && dynstr(file).is_some_and(names_glibc)
+    is_x86_64(file) && dynstr(file).is_some_and(names_glibc)
 }
 
 /// Is this image one the WIDTHS in [`super::NAMED_AGGREGATES`] are true of?
@@ -522,13 +524,79 @@ pub(crate) fn target_is_glibc_x86_64(file: &object::File) -> bool {
 /// i386, ARM, AArch64 (whose `stat` is 128 bytes and `pthread_mutex_t` 48), PE
 /// and Mach-O are all refused, and keep the width-stable `void *` signatures.
 pub(crate) fn target_takes_the_widths(file: &object::File) -> bool {
-    x86_64_elf(file) && dynstr(file).is_none_or(names_glibc)
+    is_x86_64(file) && dynstr(file).is_none_or(names_glibc)
 }
 
-fn x86_64_elf(file: &object::File) -> bool {
+pub(crate) fn is_x86_64(file: &object::File) -> bool {
     use object::Object;
     file.format() == object::BinaryFormat::Elf
         && file.architecture() == object::Architecture::X86_64
+}
+
+/// Which C library an ELF image targets, from structural evidence only.
+///
+/// The layout tables are keyed by `(architecture, libc family)` because the
+/// same architecture ships different records under different libcs (AArch64
+/// `pthread_mutex_t` is 48 bytes on glibc but 40 on bionic; `sigaction` is
+/// 152 vs 32). Each family is named only by a mark no other system's libc leaves;
+/// an image without one is [`super::super::LibcFamily::Unknown`]. Three names that
+/// look like marks are not: `libc.so` is the soname of musl, bionic and Fuchsia,
+/// `libc.so.6` is QNX's as well as glibc's, and `.note.GNU-stack` is what clang
+/// writes for bare metal and the BSDs too.
+pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
+    use super::super::LibcFamily;
+    use object::{Object, ObjectSection};
+    if file.format() != object::BinaryFormat::Elf {
+        return LibcFamily::Unknown;
+    }
+    let section = |name: &str| file.section_by_name(name).and_then(|s| s.data().ok());
+    let interp = section(".interp").unwrap_or_default();
+    let strings = dynstr(file).unwrap_or_default();
+    if needs_version(file, |v| v.starts_with(b"GLIBC_"))
+        || section(".note.ABI-tag").is_some_and(is_gnu_linux_tag)
+        || file.kind() == object::ObjectKind::Relocatable && calls_glibc_only(file)
+    {
+        LibcFamily::Glibc
+    } else if section(".note.android.ident").is_some()
+        || interp.starts_with(b"/system/bin/linker")
+        || needs_version(file, |v| v == b"LIBC")
+    {
+        LibcFamily::Bionic
+    } else if interp.windows(8).any(|w| w == b"/ld-musl") || names_musl(strings) {
+        LibcFamily::Musl
+    } else {
+        LibcFamily::Unknown
+    }
+}
+
+/// Does the image require a symbol version that `accepts` takes? A symbol of the
+/// same name does not count.
+fn needs_version(file: &object::File, accepts: impl Fn(&[u8]) -> bool) -> bool {
+    let object::File::Elf64(elf) = file else { return false };
+    let (endian, data, table) = (elf.endian(), elf.data(), elf.elf_section_table());
+    let Ok(Some((needs, link))) = table.gnu_verneed(endian, data) else { return false };
+    let Ok(strings) = table.strings(endian, data, link) else { return false };
+    needs
+        .flatten()
+        .flat_map(|(_, versions)| versions.flatten())
+        .any(|v| v.name(endian, strings).is_ok_and(&accepts))
+}
+
+/// Is this `.note.ABI-tag` GNU's, for Linux (OS 0)? FreeBSD's has its own owner.
+pub(super) fn is_gnu_linux_tag(note: &[u8]) -> bool {
+    note.get(12..20) == Some(b"GNU\0\0\0\0\0".as_slice())
+}
+
+/// Does an object file call a name that only glibc's headers put in a program?
+/// `__errno_location` and `__libc_start_main` are not such names: musl and
+/// Fuchsia have them.
+fn calls_glibc_only(file: &object::File) -> bool {
+    use object::{Object, ObjectSymbol};
+    file.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok()).any(|n| {
+        n.starts_with("__isoc99_")
+            || n.starts_with("__isoc23_")
+            || matches!(n, "__ctype_b_loc" | "__printf_chk" | "__fprintf_chk" | "gnu_get_libc_version")
+    })
 }
 
 fn dynstr<'d>(file: &object::File<'d>) -> Option<&'d [u8]> {
@@ -539,4 +607,10 @@ fn dynstr<'d>(file: &object::File<'d>) -> Option<&'d [u8]> {
 fn names_glibc(data: &[u8]) -> bool {
     data.split(|b| *b == 0)
         .any(|s| s == b"libc.so.6" || s.starts_with(b"GLIBC_"))
+}
+
+/// Alpine renames musl's soname `libc.musl-ARCH.so.1`.
+fn names_musl(data: &[u8]) -> bool {
+    data.split(|b| *b == 0)
+        .any(|s| s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
 }

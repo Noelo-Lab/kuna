@@ -4194,8 +4194,10 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
-  takes its stdio from `msvcrt.dll`, inert on every other target,
+  default glibc; an x86-64 ELF against glibc gets the whole table, a Linux ELF
+  for AArch64, RISC-V 64, PPC64, S390X or MIPS64 a narrow portable set of it, a
+  PE that takes its stdio from `msvcrt.dll` the stream record, and every other
+  target nothing,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4273,7 +4275,7 @@ moves.
   addresses `&act.sa_mask` of one record; the further slots were not re-measured
   under that layout and stay out.
 
-  Nine decisions shape the pass.
+  These decisions shape the pass.
 
   *The retarget is enumerated slot by slot, never applied in bulk.* The last
   `void *` of `vasprintf`, `vsnprintf`, `__vasprintf_chk`, `__vfprintf_chk`,
@@ -4310,29 +4312,74 @@ moves.
   a return slot, and no `rethidden` appears in either arm — but the table does
   not forbid the wider case; the width is what would answer it correctly.
 
-  *The widths are glibc's x86-64 ones, so nothing is named on another ABI.* A
-  width is a claim about the caller's frame too, not only about offsets inside
-  the shell. A named pointer handed the address of a frame object gives that
-  object the aggregate's width, so the object grows to the declared width
-  wherever frame recovery had seen less of it. On x86-64 against glibc the growth
-  is right, and it does happen: `char v1 [12]` becomes `termios v1` when the
-  program touched only twelve bytes of the 60-byte struct `tcgetattr` fills. On
-  another ABI the same growth runs past the real object and folds the caller's
+  *The widths are the ABI's.* A width is a claim about the caller's frame too, not only about
+  offsets inside the shell. A named pointer handed the address of a frame object
+  gives that object the aggregate's width, so the object grows to the declared
+  width wherever frame recovery had seen less of it. On x86-64 against glibc the
+  growth is right, and it does happen: `char v1 [12]` becomes `termios v1` when
+  the program touched only twelve bytes of the 60-byte struct `tcgetattr` fills.
+  On another ABI the same growth runs past the real object and folds the caller's
   neighbouring locals into it. An i386 `struct timespec` is 8 bytes; handed to
   `clock_getres` as a 16-byte one, it swallowed the two `int` locals above it
   (`v1._12_4_ = a0 + 2`), and an `int k[12]` beside an i386 obstack became a
-  field of an 88-byte one. So the pass runs only where the widths are the ABI's:
-  an ELF for x86-64 that is not dynamically linked against another C library —
-  no `.dynstr` at all (a relocatable object, a static link), or one naming glibc
+  field of an 88-byte one. So `LibcNaming::resolve`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/abi.rs`) decides once
+  per image which names the target's ABI supports:
+
+  | Image | Names |
+  | --- | --- |
+  | x86-64 ELF naming glibc in `.dynstr` | the whole table, with fields |
+  | x86-64 ELF without a `.dynstr` (object, static link) | the whole table, as sized shells |
+  | AArch64, RISC-V 64, PPC64, S390X, MIPS64 ELF showing a Linux libc | the portable set, with fields |
+  | the same on AArch64 showing bionic | the portable set and bionic's `addrinfo` |
+  | anything else | none: the shipped `void *` tables, as `libctypes off` gives |
+
+  The third and fourth rows require the target's pointer and `long` to be 8 bytes
+  each (the type factory's widths, not an architecture name), which refuses MIPS
+  N32. An explicit `opaque` keeps their names and widths and installs no fields.
+  `formatstring static` resolves the same decision, and the declared-name path
+  below is handed it as a fact about the image. The PE's one record is described
+  next.
+
+  *The portable set is what every Linux libc lays out alike.* It is two closed
+  lists: records the kernel fixes, `iovec` (16), `msghdr` (56), `timeval` and
+  `timespec` (16), `pollfd` (8), `fd_set` (128), `rlimit` (16), `itimerval`
+  (32), `utimbuf` (16), `rusage` (144), `utsname` (390), `dirent` (280) and the
+  fieldless `sockaddr` (16); and POSIX records glibc, musl and bionic agree on,
+  `tm` (56), `passwd` (48), `group` (32), `option` (32), `hostent` (32),
+  `servent` (32) and the fieldless `lconv` (96). Every width and offset was
+  compared with the target's own headers
+  (`docs/features/libctypes/abi-profiles.md`), and
+  `lp64_uapi_mints_verified_layouts` pins them. Any other name is refused where
+  the type would be minted (`resolve_named_aggregate`) and prints as `void *`:
+  `stat` is 128 bytes on AArch64, `pthread_mutex_t` 48 there on glibc and 40 on
+  bionic, `sigaction` 32 on bionic.
+
+  *Being LP64 is not enough.* SPARC64's `tv_usec` is 4 bytes, so `timeval` would
+  read its padding. FreeBSD's `passwd` holds `pw_dir` where Linux's ends, and its
+  `d_name` is at 24, so `pw->pw_dir` would print as `pw[1].pw_name`. The libc is
+  therefore read from the image
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs
-  (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
-  `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
-  and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives — save the one PE record described next. `formatstring static` reads the same decision
-  (`effective_libctypes_layout`), and the declared-name path below is handed it as
-  a fact about the image. Scaling the table per architecture would need a
-  measured width for every row on every ABI, and is not attempted.
-  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+  (libc_family)`): glibc by a `GLIBC_` symbol version (`libc.so.6` is QNX's soname too)
+  or, in a static link, GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
+  `/system/bin/linker` loader or a `LIBC` symbol version; musl by the `ld-musl-*` loader or
+  the soname `libc.musl-*`. An object file counts only when it calls a name that
+  glibc's headers alone produce (`__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`,
+  `__printf_chk`): clang writes `.note.GNU-stack` for bare metal and the BSDs too,
+  and `__errno_location` is also Fuchsia's. An image that shows none of these (a
+  BSD's `libc.so.7`, Fuchsia's `libc.so`, most object files) gets no names. Neither
+  does a big-endian musl image, where `msghdr`'s two 4-byte lengths sit at 28 and 44.
+
+  *bionic's `addrinfo` has its own rows.* The record is 48 bytes everywhere, but
+  bionic puts `ai_canonname` at 0x18 and `ai_addr` at 0x20, the reverse of glibc
+  and musl. `kuna_libctypes::bionic_arm64` holds widths and rows that replace the
+  shared table's for an image that shows bionic; elsewhere off x86-64 `addrinfo`
+  stays unnamed. `libc.so` and `liblog.so` do not select these rows: the first is
+  also musl's and Fuchsia's soname, and a vendor may ship the second.
+
+  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness, and
+  `tests/stages/kuna-libctypes-aarch64.xml` the bionic one (`addrinfo` and
+  `msghdr`).
 
   *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
   width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
@@ -4546,17 +4593,22 @@ moves.
   A name the operator declares by hand (`--define-function 0x…=fopen`) arrives
   long after load, with the image out of reach, so it cannot re-run that target
   gate — and it does not re-derive one either. The gate's own answer is carried
-  forward as a fact about the image (`AnalysisOutput::libctypes_glibc`, kept by
-  the console across the load), and the declared-name path is simply told: the
-  gate accepted this target, or it did not. Nothing about the program stands in
-  for that. The member names the kernel ABI fixes are shared by every libc and
-  every architecture — `st_dev` is at offset 0 of a 32-bit MIPS `stat` and a musl
-  `stat` alike — so a program that looks glibc-shaped from the inside is not
-  evidence that its `FILE` is 216 bytes with `_fileno` at `0x70`. An image the
-  gate refused gets the opaque shell for a declared name too, whatever it holds
-  and whatever the run asked for. The width gate travels the same way
-  (`AnalysisOutput::libctypes_refused`): on an image it refused, a declared
-  `fopen` gets the width-stable `void *` signature, as an imported one does.
+  forward as facts about the image (`AnalysisOutput::libctypes_glibc`,
+  `libctypes_refused`, `libctypes_lp64_portable` and
+  `libctypes_lp64_opaque`, kept by the console across the load), and the
+  declared-name path rebuilds the same `LibcNaming` from them: refused →
+  `off`, LP64 opaque → `lp64-opaque`, LP64 portable → `lp64-portable`,
+  glibc → `glibc`, otherwise `opaque`. It is then simply told which profile
+  the target resolved to.
+  Nothing about the program stands in for that. The member names the kernel ABI
+  fixes are shared by every libc and every architecture — `st_dev` is at offset
+  0 of a 32-bit MIPS `stat` and a musl `stat` alike — so a program that looks
+  glibc-shaped from the inside is not evidence that its `FILE` is 216 bytes with
+  `_fileno` at `0x70`. An image the gate refused gets the opaque shell for a
+  declared name too, whatever it holds and whatever the run asked for. The width
+  gate travels the same way (`AnalysisOutput::libctypes_refused`): on an image
+  it refused, a declared `fopen` gets the width-stable `void *` signature, as an
+  imported one does.
 
   The default is `glibc`. No datatest loads a file, so the 675 assertions
   cannot see this tier either way; the stage corpus can, and
