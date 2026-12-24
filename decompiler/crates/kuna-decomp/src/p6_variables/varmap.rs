@@ -305,7 +305,7 @@ impl RangeHint {
         }
 
         // Prefer the more specific.
-        Ok(0 > self.type_.type_order(&b.type_)?)
+        Ok(self.type_.kuna_preferred_to(&b.type_, false))
     }
 
     fn integer_storage(&self) -> bool {
@@ -1838,15 +1838,30 @@ impl ScopeLocal {
         let mut stated = Self::stated_end(&cur, cur_end, state);
         let mut stated_joined = false;
         let mut stated_mixed = false;
+        // (kuna `arraysize`) The count joined a hint upstream would have
+        // ended the range at (`past_count`).
+        let mut count_only = false;
+        // (kuna `arraysize`) Of the hints the range took since then, the one
+        // whose index reaches furthest: absorbing an index of another element
+        // size drops it.
+        let mut count_index: Option<RangeHint> = None;
         while state.get_next() {
             let next: RangeHint = state.next().clone();
             let next_end = next.sstart.wrapping_add(next.size as int8);
             let absorbing = state.absorbing_bases.binary_search(&cur.sstart).is_ok();
             // (kuna) A call states more bytes at an open range than the gap
-            // to the next hint: the hints below that end are the buffer's.
-            let stated_reach = stated.is_some_and(|end| next.sstart < end);
+            // to the next hint: the hints below that end are the buffer's, and
+            // so are those past it that an index the count joined takes, unless
+            // a call states an exact length at that hint too, which starts an
+            // object of its own there.
+            let stated_reach = stated.is_some_and(|end| next.sstart < end)
+                || (count_index.as_ref().is_some_and(|index| index.clone().attempt_join(&next))
+                    && !crate::p6_variables::kuna_arraysize::starts_exact(next.sstart, state));
             if next.sstart < cur.sstart.wrapping_add(cur.size as int8) {
                 // Do the ranges intersect — union them.
+                if count_only {
+                    Self::keep_index(&mut count_index, &next);
+                }
                 let was_open = cur.range_type == RangeType::Open;
                 if cur.merge(&next, &self.space, types)? {
                     overlap_problems = true;
@@ -1859,6 +1874,8 @@ impl ScopeLocal {
                 if absorbing && was_open && !cur.is_type_lock() && !aggregate {
                     cur.range_type = RangeType::Open;
                 }
+                // (kuna) A hint at the same start may have opened the range.
+                stated = Self::stated_end(&cur, cur_end, state);
             } else if cur.range_type == RangeType::Open
                 && ((absorbing && next.sstart < cur_end) || stated_reach)
                 && next.range_type != RangeType::Endpoint
@@ -1867,10 +1884,17 @@ impl ScopeLocal {
                 if stated_reach && next.sstart >= cur_end {
                     stated_joined = true;
                     stated_mixed |= next.type_.get_align_size() != cur.type_.get_align_size();
+                    count_only |= Self::windows_object_apart(&cur, &next, state) || !cur.clone().attempt_join(&next);
+                }
+                if count_only {
+                    Self::keep_index(&mut count_index, &next);
                 }
                 cur.absorb(&next);
                 cur_end = cur_end.max(next_end);
-            } else if cur.attempt_join(&next) {
+            } else if !Self::past_count(&cur, &next, count_only, state)
+                && !Self::windows_object_apart(&cur, &next, state)
+                && cur.attempt_join(&next)
+            {
                 cur_end = cur_end.max(next_end);
             } else {
                 if let Some(closed) = crate::p6_variables::kuna_nulterminator::close_at_terminator(
@@ -1902,9 +1926,9 @@ impl ScopeLocal {
                 }
                 if self.adjust_fit(&mut cur) {
                     if open {
-                        if let Some(size) =
-                            crate::p6_variables::kuna_arraysize::fit(&cur, cur_end, cur.size as intb, state)
-                        {
+                        use crate::p6_variables::kuna_arraysize::{fit, single};
+                        let gap = cur.size as intb;
+                        if let Some(size) = fit(&cur, cur_end, gap, state).or_else(|| single(&cur, cur_end, gap, state)) {
                             cur.size = size;
                         }
                     }
@@ -1915,11 +1939,44 @@ impl ScopeLocal {
                 stated = Self::stated_end(&cur, cur_end, state);
                 stated_joined = false;
                 stated_mixed = false;
+                count_only = false;
+                count_index = None;
             }
         }
         // The last range is artificial so we don't build an entry for it.
         self.overlap_problems = overlap_problems;
         Ok(overlap_problems)
+    }
+
+    /// (kuna `wintypes`) Does `next` start an object of its own after the
+    /// Windows object `cur`: one whose address the function takes too
+    /// (`DWORD64 base = 0, frame = 0; f(&base, &frame)`)?
+    fn windows_object_apart(cur: &RangeHint, next: &RangeHint, state: &MapState) -> bool {
+        cur.highind < 0 && cur.type_.kuna_is_windows_object() && state.address_taken_ahead(next.sstart)
+    }
+
+    /// (kuna `arraysize`) Does `next` start at or past the length a library
+    /// call writes or reads exactly at `cur`, which absorbed a hint upstream
+    /// would have ended it at? Only the count vouches for that hint, so the
+    /// count bounds what joins it: the elements constant stores below the end
+    /// add do not take `next`. A range whose hints all join without the count
+    /// keeps upstream's joins past it (`t[i + 5]` after `memset(t, 0, 16)`).
+    fn past_count(cur: &RangeHint, next: &RangeHint, joined: bool, state: &MapState) -> bool {
+        joined
+            && cur.range_type == RangeType::Open
+            && crate::p6_variables::kuna_arraysize::exact_end(cur, state).is_some_and(|end| next.sstart >= end)
+    }
+
+    /// (kuna `arraysize`) Keep in `index` whichever of it and the hint `h`
+    /// carries the index whose elements reach further.
+    fn keep_index(index: &mut Option<RangeHint>, h: &RangeHint) {
+        let reach = |h: &RangeHint| {
+            (h.range_type == RangeType::Open && h.highind >= 0)
+                .then(|| h.sstart + (h.highind as intb + 1) * h.type_.get_align_size() as intb)
+        };
+        if reach(h).is_some_and(|end| index.as_ref().and_then(reach).is_none_or(|have| end > have)) {
+            *index = Some(h.clone());
+        }
     }
 
     /// (kuna) The end of the bytes a call states for the open range `cur`
@@ -3163,7 +3220,7 @@ impl MapState {
                 && cur_hint.flags == start_hint_flags
             {
                 let cur_datatype = Rc::clone(&cur_hint.type_);
-                if cur_datatype.type_order(&start_datatype)? < 0 {
+                if cur_datatype.kuna_preferred_to(&start_datatype, false) {
                     // Take the most specific variant of data-type
                     start_datatype = cur_datatype;
                 }
@@ -3269,6 +3326,18 @@ impl MapState {
     /// (kuna `nulterminator`) The hint sorted immediately after the current one.
     pub fn peek_after_next(&self) -> Option<&RangeHint> {
         self.maplist.get(self.iter + 1)
+    }
+
+    /// (kuna `wintypes`) Does an open hint with no index start at `at`, the
+    /// current hint or one sorted after it?
+    fn address_taken_ahead(&self, at: intb) -> bool {
+        let ahead = self.maplist.iter().skip(self.iter).take_while(|h| h.sstart == at);
+        ahead.into_iter().any(|h| h.range_type == RangeType::Open && h.highind < 0)
+    }
+
+    /// (kuna `wintypes`) Does a hint of a type of the Windows table start at `at`?
+    pub(crate) fn windows_object_at(&self, at: intb) -> bool {
+        self.maplist.iter().any(|h| h.sstart == at && h.type_.kuna_is_windows_object())
     }
 
     /// (kuna `nulterminator`) Does an open hint with no index evidence (a plain
@@ -3432,7 +3501,7 @@ impl MapState {
         carried: Vec<(u32, u32, u32)>,
     ) {
         use crate::p6_variables::kuna_libcslot::{Def, Node};
-        let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        let mut users = vec![super::kuna_libcslot::Users::new(); nodes.len()];
         let mut out = Vec::with_capacity(nodes.len());
         for (i, (st, size, def)) in nodes.into_iter().enumerate() {
             let from: &[u32] = match &def {

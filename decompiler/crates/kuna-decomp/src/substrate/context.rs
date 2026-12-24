@@ -1087,6 +1087,12 @@ pub struct ArchContext {
     /// read by [`kuna_libcfit`](crate::p5_types::kuna_libcfit), which holds a
     /// named libc pointer vote to what the caller does through it.
     pub libctypes: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table, whose
+    /// records answer to the same rules as the laid-out libc records.
+    pub sdk_types: bool,
+    /// (kuna `wintypes`) The Windows API table, for the pointer a
+    /// `GetProcAddress` of a tabled name returns ([`crate::kuna_procaddress`]).
+    pub sdk_api: Option<Rc<crate::kuna_procaddress::SdkApi>>,
     /// (kuna) reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`, default-on).  Read by the
     /// [`crate::kuna_loweredswitch`] detect/install actions.
@@ -1273,6 +1279,12 @@ pub struct ArchContext {
     pub rep_string: bool,
     /// (kuna) `repstring frame` — also one into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna) `stringcalls` — print an inlined string or memory routine as the
+    /// library call, resolved against the compiler model.
+    pub string_calls: bool,
+    /// (kuna) `stringcalls` — the C runtime is Microsoft's, whose `strcmp`
+    /// returns exactly -1, 0 or 1.
+    pub string_calls_exact: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1824,6 +1836,10 @@ pub struct ArchContext {
     /// to it does the same at the call site.
     pub bound_proto_models:
         Rc<std::collections::BTreeMap<(int4, kuna_base::types::uintb), Rc<crate::fspec::ProtoModel>>>,
+    /// (kuna `entrymainproto`) The functions whose prototype states what the
+    /// platform passes, by entry `(space index, offset)`
+    /// ([`crate::Architecture::set_stated_entry_prototype_at`]).
+    pub stated_entries: Rc<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
@@ -1871,6 +1887,7 @@ impl ArchContext {
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
             bound_proto_models: Rc::default(),
+            stated_entries: Rc::default(),
             swift_abi: None,
             swift_enum_cases: Rc::default(),
             virtual_this: None,
@@ -1992,6 +2009,8 @@ impl ArchContext {
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr
             section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
+            sdk_types: false, // (kuna) wintypes, copied from Architecture
+            sdk_api: None,
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
             // endptrbound only re-expresses an address the walk already compares
@@ -2052,6 +2071,8 @@ impl ArchContext {
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)
+            string_calls: false, // stringcalls (live value copied from the Architecture)
+            string_calls_exact: false,
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
@@ -2367,6 +2388,29 @@ impl ArchContext {
     pub fn bound_proto_model(&self, addr: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
         let key = (addr.get_space()?.get_index(), addr.get_offset());
         self.bound_proto_models.get(&key).cloned()
+    }
+
+    /// Is the prototype parked on the callee at `addr` what the platform passes
+    /// it ([`Self::stated_entries`])?
+    pub fn is_stated_entry(&self, addr: &Address) -> bool {
+        !self.stated_entries.is_empty()
+            && addr.get_space().is_some_and(|s| self.stated_entries.contains(&(s.get_index(), addr.get_offset())))
+    }
+
+    /// (kuna `wintypes`) The table name and parameter count of the library
+    /// declaration parked on the callee at `addr`, without copying it.
+    pub fn callee_library_declaration(&self, addr: &Address) -> Option<(&str, usize)> {
+        if self.remote_scope.is_some() {
+            return None;
+        }
+        let space_index = addr.get_space()?.get_index();
+        let offset = addr.get_offset();
+        self.callee_protos
+            .iter()
+            .find(|(si, off, _)| *si == space_index && *off == offset)
+            .map(|(_, _, pieces)| pieces)
+            .filter(|pieces| pieces.kuna_library_table && !pieces.name.is_empty())
+            .map(|pieces| (pieces.name.as_str(), pieces.intypes.len()))
     }
 
     /// (kuna `libcnames`) The library names the prototype parked on the

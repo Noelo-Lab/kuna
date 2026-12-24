@@ -1,6 +1,7 @@
 // stack-frame.js — a diagram of one function's stack frame, drawn from the
-// prologue and the names the code shows: each local at every stack location its
-// declaration's comment gives, and each parameter the engine keeps on the stack,
+// prologue and the names the code shows: each local at every stack location the
+// engine lists for it (`stack_homes`, which its declaration's comment need not
+// show), and each parameter the engine keeps on the stack,
 // beside the return address, the registers the prologue saves and the stack
 // canary. Offsets are measured from the stack pointer at the function's entry,
 // where it points at the return address (after `PUSH RBP; MOV RBP,RSP`,
@@ -127,8 +128,9 @@ export function frameModel(fnData, arch = { family: 'x86', bits: 64 }) {
   const sizeOf = (d, off) => (rust ? rustTypeSize : typeSize)(d.type, { bits, known })
     || slotAt(d.name, off) || fnData.variables?.find((v) => v.name === d.name)?.size || slotAt(null, off) || 1;
   const isArray = (type) => (rust ? /^\[.+;\s*\d+\]$/ : /\[\d*\]/).test(type || '');
+  const homes = fnData.stack_homes && new Map(fnData.stack_homes.map((h) => [h.name, h.offsets]));
   for (const d of localDecls(fnData.code)) {
-    const pieces = stackPieces(d.storage, fnData.frame).sort((a, b) => a - b);
+    const pieces = [...(homes ? homes.get(d.name) || [] : stackPieces(d.storage, fnData.frame))].sort((a, b) => a - b);
     if (!pieces.length) continue;
     const home = fnData.variables?.find((v) => v.name === d.name && v.kind !== 'arg' && pieces.includes(v.stack_offset))?.stack_offset;
     const anchor = home ?? pieces[0];

@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna `libctypes`/`wintypes`: a Windows record on the stack keeps its type
+    when the merge copies its value or the call that fills it is also handed
+    its address as a `void *`.
+
+    Stage / sub-stage: P6 "restructure" (`kuna_libcslot::release_shared` and the
+    frame evidence `funcdata_spacebase` gathers for it).
+
+    The fixtures are
+    decompiler/crates/kuna-analysis/tests/fixtures/sdkrecord_find_i386.exe
+    (assembly, sdkrecord_find_i386.s) and sdkrecord_mbi_x86_64.exe (clang 14
+    -O0, sdkrecord_mbi.c); recipes in their header comments. No symbols.
+
+    Pass 1: `walk` zeroes a WIN32_FIND_DATAA, has FindFirstFileA or
+    FindNextFileA fill it on each turn of a loop, reads cFileName and
+    dwFileAttributes and hands the record to a helper. The merge copies the
+    members it reads out and back where the two calls join; those copies are
+    no writes of the function's own, so the record keeps its slot.
+    Pass 2: `stack_base` clears a MEMORY_BASIC_INFORMATION member by member
+    and calls VirtualQuery(&r,&r,sizeof r): the `void *` the call takes is the
+    record the same call takes by name.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sdkrecord_find_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x40101c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sdkrecord_mbi_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SDKRECORD #1: the find record is one record" min="1" max="1">^  WIN32_FIND_DATAA FindFileData; // stack - 0x148$</stringmatch>
+<stringmatch name="SDKRECORD #2: no piece of it is a local of its own" min="0" max="0">^  char v[0-9]+; // stack - 0x11[abc]$</stringmatch>
+<stringmatch name="SDKRECORD #3: both calls take its address" min="1" max="1">^      v1 = \(HANDLE\)FindNextFileA\(hFindFile,&amp;FindFileData\);$</stringmatch>
+<stringmatch name="SDKRECORD #4: the first one too" min="1" max="1">^      hFindFile = FindFirstFileA\(s,&amp;FindFileData\);$</stringmatch>
+<stringmatch name="SDKRECORD #5: the name is read by member" min="1" max="1">^        if \(\(FindFileData\.cFileName\[1\] == '\.'\) &amp;&amp; \(!FindFileData\.cFileName\[2\]\)\) goto label_4010bb;$</stringmatch>
+<stringmatch name="SDKRECORD #6: and appended whole" min="1" max="1">^      strcat\(s,FindFileData\.cFileName\);$</stringmatch>
+<stringmatch name="SDKRECORD #7: the attributes are tested by member" min="1" max="1">^      if \(!\(FindFileData\.dwFileAttributes &amp; 0x10\)\) \{$</stringmatch>
+<stringmatch name="SDKRECORD #8: the helper is handed the record" min="1" max="1">^        sub_401000\(s,&amp;FindFileData\);$</stringmatch>
+<stringmatch name="SDKRECORD #9: the region record is one record" min="1" max="1">^  MEMORY_BASIC_INFORMATION Address; // stack - 0x40$</stringmatch>
+<stringmatch name="SDKRECORD #10: cleared by member" min="1" max="1">^  Address\.PartitionId = 0;$</stringmatch>
+<stringmatch name="SDKRECORD #11: the call takes it twice without a cast" min="1" max="1">^  if \(VirtualQuery\(&amp;Address,&amp;Address,0x30\) != 0x30\) // branch-flip$</stringmatch>
+<stringmatch name="SDKRECORD #12: the member the function returns is read by name" min="1" max="1">^    \*v2 = \(unsigned long long\)Address\.AllocationBase;$</stringmatch>
+</decompilertest>
