@@ -2416,6 +2416,9 @@ impl Funcdata {
     /// `type_` is the [`flow_type`](crate::overrides::flow_type) constant
     /// (BRANCH/CALL/CALL_RETURN/RETURN).  Errors `"Could not apply flowoverride"`
     /// when no matching primary branch exists (or it is not dead), matching the C++.
+    ///
+    /// (kuna) RETURN at a return, which the C++ refuses, holds as it is: the caller
+    /// states that no rule may read that return as a jump.
     pub fn override_flow(&mut self, addr: &kuna_base::address::Address, type_: uint4) -> KunaResult<()> {
         use crate::overrides::flow_type;
         let ops: Vec<OpId> = self.obank().iter_at(addr).map(|(_, id)| id).collect();
@@ -2423,10 +2426,8 @@ impl Funcdata {
             self.find_primary_branch(&ops, false, true, true)
         } else if type_ == flow_type::CALL {
             self.find_primary_branch(&ops, true, false, true)
-        } else if type_ == flow_type::CALL_RETURN {
+        } else if type_ == flow_type::CALL_RETURN || type_ == flow_type::RETURN {
             self.find_primary_branch(&ops, true, true, true)
-        } else if type_ == flow_type::RETURN {
-            self.find_primary_branch(&ops, true, true, false)
         } else {
             None
         };
