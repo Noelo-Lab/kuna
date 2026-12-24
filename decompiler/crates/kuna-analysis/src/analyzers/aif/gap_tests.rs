@@ -129,8 +129,13 @@ fn legacy_walk(
     }
     let mut entries = BTreeSet::new();
     let mut claimed = BTreeSet::new();
+    let mut linear = kuna_aiflinear::LinearDecode::default();
     let mut cursor = listing.first_undefined_after(0);
     while let Some(start) = cursor {
+        if kuna_aifstrict::is_hole_start(listing, start) {
+            linear.restart_at_hole(start);
+        }
+        linear.reach(decoder, listing, None, start);
         let hi = listing
             .next_instruction_start_after(start)
             .unwrap_or(u64::MAX);
@@ -141,7 +146,12 @@ fn legacy_walk(
         };
         if (!strict || kuna_aifstrict::probe_allowed(listing, start)) && !claimed.contains(&start) {
             decoder.linear_run = None;
-            let body = match probe_gap_start(decoder, listing, &hist, start, hi, corroborate, None) {
+            let probe = if linear.splits(decoder, listing, None, start) {
+                Probe::Reject
+            } else {
+                probe_gap_start(decoder, listing, &hist, start, hi, corroborate, None)
+            };
+            let body = match probe {
                 Probe::Accept(body) => {
                     entries.insert(start);
                     Some(body)
@@ -151,6 +161,9 @@ fn legacy_walk(
             };
             if let Some(body) = body {
                 advanced = body.last().copied().unwrap_or(start).saturating_add(1);
+                if let Some(&last) = body.last() {
+                    linear.restart(last);
+                }
                 claimed.extend(body);
             }
         }
@@ -862,4 +875,199 @@ fn padding_in_front_of_decoded_code_is_not_a_function() {
             }
         }
     }
+}
+
+fn x86_64(bytes: Vec<u8>) -> (Sleigh, Rc<AddrSpace>) {
+    sleigh("x86/data/languages/x86-64.sla", bytes, &[("addrsize", 2), ("opsize", 1), ("longMode", 1)])
+}
+
+/// The padding and prologue in front of a stripped static musl `pthread_create`:
+/// three `nopw cs:[rax+rax]`, a `nop`, then `push r15; pxor xmm0,xmm0;
+/// mov eax,0x26; push r14; push r13; ret`.
+fn pthread_create_hole() -> Vec<u8> {
+    let mut bytes = [0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0].repeat(3);
+    bytes.push(0x90);
+    bytes.extend([0x41, 0x57, 0x66, 0x0f, 0xef, 0xc0, 0xb8, 0x26, 0, 0, 0, 0x41, 0x56, 0x41, 0x55, 0xc3]);
+    bytes
+}
+
+#[test]
+fn linear_decode_refuses_an_entry_inside_an_instruction() {
+    let bytes = pthread_create_hole();
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = x86_64(bytes);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart(BASE);
+    // `push r14` is at +0x2a: its second byte opens `push rsi; push r13`.
+    for (offset, inside) in [(0x1f, false), (0x20, true), (0x2a, false), (0x2b, true), (0x2c, false)] {
+        assert_eq!(chain.splits(&mut decoder, &listing, None, BASE + offset), inside, "+{offset:#x}");
+    }
+    // The decode keeps its instructions past the cursor and drops those behind it.
+    chain.reach(&mut decoder, &listing, None, BASE + 0x2b);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 0x2b));
+}
+
+#[test]
+fn linear_decode_refuses_nothing_past_zero_fill() {
+    let mut bytes = vec![0; 3];
+    bytes.extend(pthread_create_hole());
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = x86_64(bytes);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart(BASE);
+    // Zero fill need not end on an instruction boundary: no evidence until a restart.
+    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 3 + 0x2b));
+    chain.restart(BASE + 3);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 3 + 0x2b));
+}
+
+/// `sethi %hi(0xfffdc00),%g1; call .+8; save %sp,1,%sp; nop`: the `save` is the
+/// call's delay slot, which `one_instruction` folds into the call's length.
+#[test]
+fn linear_decode_keeps_an_entry_in_a_delay_slot() {
+    let bytes: Vec<u8> = [0x033f_fff7_u32, 0x4000_0002, 0x9de3_8001, 0x0100_0000]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = sleigh("Sparc/data/languages/SparcV9_32.sla", bytes, &[]);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    assert_eq!(decoder.probe(BASE + 4).map(|call| (call.len, call.encoded_len)), Some((8, 4)));
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart(BASE);
+    for (offset, inside) in [(2, true), (4, false), (6, true), (8, false), (0xa, true)] {
+        assert_eq!(chain.splits(&mut decoder, &listing, None, BASE + offset), inside, "+{offset:#x}");
+    }
+}
+
+/// Twenty functions and a switch function `S` at +0x140, each `push ebp; mov
+/// ebp,esp; mov eax,[ebp+8]; pop ebp; ret` (i386), padded with int3; `table`
+/// follows S's `ret` at +0x148, where MSVC puts a switch's jump table, and an
+/// unreferenced function with the same body sits at the 16-aligned +0x150.
+fn jump_table_hole(table: &[u32]) -> (Sleigh, Rc<AddrSpace>, Listing, u64) {
+    let body = [0x55u8, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x5d, 0xc3];
+    let mut bytes = vec![0xccu8; 0x160];
+    let mut funcs = Vec::new();
+    for i in 0..21 {
+        bytes[i * 0x10..i * 0x10 + 8].copy_from_slice(&body);
+        funcs.push(DiscoveredFunction {
+            entry: BASE + (i * 0x10) as u64, name: None, from_symbol: true, has_no_return: false, call_fixup: None,
+        });
+    }
+    for (i, word) in table.iter().enumerate() {
+        bytes[0x148 + 4 * i..0x14c + 4 * i].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes[0x150..0x158].copy_from_slice(&body);
+    let (engine, space) = sleigh("x86/data/languages/x86.sla", bytes, &[("addrsize", 1), ("opsize", 1)]);
+    let insns = funcs
+        .iter()
+        .flat_map(|f| [0, 1, 3, 6, 7].map(|off| f.entry + off))
+        .map(|addr| {
+            let d = decode_one(&engine, addr, &space, true, false).unwrap();
+            let c = crate::listing::classify::classify(&d.ops, addr, d.len);
+            Insn {
+                addr, len: d.len, fall_through: c.fall_through, flow: c.flow, call_count: c.calls().len() as u32,
+                flows: c.flows, mnemonic: d.mnemonic.into(), operands: d.operands, pcode: None,
+            }
+        })
+        .collect();
+    let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(BASE, BASE + 0x160)]);
+    (engine, space, listing, BASE + 0x150)
+}
+
+/// The table's last word ends in `00`, which decodes as `add r/m8, r8` and takes
+/// the next function's `55 8b` as its operand bytes, so a decode seeded at the
+/// hole's first byte splits that function's first instruction.
+#[test]
+fn a_jump_table_at_a_hole_start_hides_no_function() {
+    // 0x4012cc's low byte is `int3`, and 0x401f0f's word is `nop dword [eax+0]`:
+    // padding only where the code after it starts 16-aligned.
+    let tables = [
+        vec![],
+        vec![0x0040_1234, 0x0040_123c],
+        vec![0x0040_12cc, 0x0040_123c],
+        vec![0x0040_1f0f, 0x0040_123c],
+    ];
+    for table in tables {
+        for strict in [true, false] {
+            let (engine, space, listing, entry) = jump_table_hole(&table);
+            let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+            let entries = run_aif_with_decoder(&listing, &mut decoder, strict, false, None);
+            assert!(entries.contains(&entry), "table {table:x?}, strict {strict}: {entries:x?}");
+        }
+    }
+}
+
+/// A hole's first byte follows a return or a jump, so it need not be code: the
+/// decode refuses inside instructions only after padding that aligns code.
+#[test]
+fn linear_decode_at_a_hole_refuses_only_after_padding_that_aligns_code() {
+    // The hole opens at +1, so `pthread_create` starts 16-aligned, as in the gate.
+    let mut bytes = vec![0xc3];
+    bytes.extend(pthread_create_hole());
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = x86_64(bytes);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    // Three `nopw cs:[rax+rax]` align `pthread_create`.
+    chain.restart_at_hole(BASE + 1);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
+    // A one-byte `nop` alone is no evidence: MSVC's `npad 1` aligns jump tables.
+    chain.restart_at_hole(BASE + 1 + 0x1e);
+    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
+    // From the `ret` itself, known code, the decode waits for padding again past
+    // it, and the same `nopw` run is that padding.
+    chain.restart(BASE);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
+}
+
+/// A table the Listing read is data, wherever it sits: here its first word,
+/// `0f 1f 40 00`, is a 4-byte `nop` that ends 16-aligned, so the alignment
+/// rule alone takes the second word, `3c 12 40 00`, for code, and its `00`
+/// swallows the next function's `55 8b`. Named as data, the table stops the
+/// decode at its first byte.
+#[test]
+fn linear_decode_stops_at_a_table_decoded_code_names() {
+    let mut bytes = vec![0xcc; 0xc];
+    bytes.extend(0x0040_1f0f_u32.to_le_bytes());
+    bytes.extend(0x0040_123c_u32.to_le_bytes());
+    bytes.extend([0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x5d, 0xc3]);
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = sleigh("x86/data/languages/x86.sla", bytes, &[("addrsize", 1), ("opsize", 1)]);
+    let mut listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let ranges = listing.exec_ranges().to_vec();
+    let mut decoder = GapDecoder::new(&engine, space, &ranges);
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart_at_hole(BASE + 0xc);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 0x14), "unnamed, the table reads as code");
+    listing.set_named_data([BASE + 0xc].into());
+    chain.restart_at_hole(BASE + 0xc);
+    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 0x14));
+}
+
+/// A literal pool is data, and the code resumes right after it: the pool's end
+/// is a boundary the decode restarts at, with no padding in between.
+#[test]
+fn linear_decode_restarts_at_a_literal_pool_end() {
+    let mut bytes = vec![0; 8];
+    bytes.extend([0x41, 0x57, 0x66, 0x0f, 0xef, 0xc0, 0xb8, 0x26, 0, 0, 0, 0x41, 0x56, 0x41, 0x55, 0xc3]);
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = x86_64(bytes.clone());
+    let (arch_engine, arch_space) = x86_64(bytes);
+    let arch = kuna_decomp::architecture::Architecture::new("x86:LE:64:default:gcc", arch_engine);
+    let mode = super::kuna_poolentry::DecodeMode { arch: &arch, code_space: arch_space };
+    let words = super::kuna_aifpoolslide::LiteralWords::with_words(mode, [BASE, BASE + 4]);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart_at_hole(BASE);
+    // The code after the two pool words opens like `pthread_create`: `push r14`
+    // at +8+0xb, whose second byte opens `push rsi; push r13`.
+    assert!(chain.splits(&mut decoder, &listing, Some(&words), BASE + 8 + 0xc));
 }

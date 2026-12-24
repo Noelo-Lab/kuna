@@ -152,13 +152,18 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // name on every GUI or console PE; the commit applies each to the function
         // that carries the name, whichever source named it.
         Box::new(crate::entry::kuna_entrymainproto::EntryMainProtoPass),
-        // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype: the load
-        // command whose `entryoff` field is documented as the offset of `main()`
-        // names that routine `main` and declares it `int main(int, char **)`, so a
-        // stripped Mach-O stops reporting its program entry as one more `sub_<addr>`
-        // in an inventory of them. Registered always (the pass self-gates on a
-        // Mach-O `MH_EXECUTE` carrying `LC_MAIN` whose entry is unnamed, so it emits
-        // nothing anywhere else). After EntryDiscoveryPass, whose commit
+        // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype:
+        // `LC_MAIN`'s `entryoff` is the linker's entry symbol, which Apple's `ld`,
+        // LLVM's `ld64.lld` and Zig's default to `_main`. Where the image's version
+        // command is one of theirs and no Go marker is present, the pass
+        // names that routine `main` and declares it `int main(int, char **, ...)` as
+        // far as its body reads or hands on the arguments, so a stripped Mach-O
+        // stops reporting its program entry as one more `sub_<addr>` in an
+        // inventory of them. The image does not record `-e`, so an entry
+        // linked with it is named `main` all the same (the module doc's limit).
+        // Registered always (the pass self-gates on a Mach-O `MH_EXECUTE` carrying
+        // `LC_MAIN` whose entry is unnamed and whose linker is one of those, so it
+        // emits nothing anywhere else). After EntryDiscoveryPass, whose commit
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.
         Box::new(crate::entry::kuna_machomain::MachoMainPass),
@@ -1496,6 +1501,22 @@ pub fn run_listing_consumers_replaying_observed(
         out.push(("tailcallentry", tce_out));
     }
 
+    // (kuna `sizedend`) A function that ends in a call the walk does not know to be
+    // no-return runs on, in the walk, into the code after it, and a function there
+    // that nothing calls directly is absorbed. The symbol table states where the
+    // first one ends; this starts a function past its end and padding, reading the
+    // completed walk and emitting entries only. See `listing/kuna_sizedend.rs`.
+    if arch.analysis_listing && arch.analysis_sizedend {
+        let mode = arch
+            .manage()
+            .get_default_code_space()
+            .map(|space| crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(space) });
+        let entries = crate::listing::kuna_sizedend::sized_end_entries(&file, &listing, &|at, operands| {
+            crate::aif::kuna_poolentry::literal_target(at, operands, mode.as_ref()?)
+        });
+        out.push(("sizedend", AnalysisOutput { entries, ..Default::default() }));
+    }
+
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
     // entry on a switch case that nothing calls is not a function.
     if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
@@ -1602,7 +1623,7 @@ pub fn run_listing_consumers_replaying_observed(
                 candidates.extend(o.entries.iter().copied());
                 no_return.extend(o.noreturn.iter().map(|f| f.addr));
                 pools.extend(o.arm_pool_extents.iter().copied());
-                if matches!(*id, "ptrentry" | "calltable") {
+                if matches!(*id, "ptrentry" | "calltable" | "sizedend") {
                     vouched.extend(o.entries.iter().copied());
                 }
             }

@@ -193,6 +193,9 @@ fn a_target_takes_only_what_it_stated() {
     let stated = crate::kuna_protoorder::RecoveredTypes {
         inputs: vec![(rdi.clone(), 8, Rc::clone(&long)), (rsi.clone(), 8, long)],
         arity_sound: true,
+        takes_nothing: false,
+        takes_nothing_else: false,
+        no_stack_argument: false,
         output: None,
         result: None,
         vararg_tail: vec![rsi],
@@ -532,7 +535,7 @@ fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
     };
     let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
     let paths = (Pushed::default(), Stored::default(), FlagPath::default());
-    let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None)
+    let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
         .expect("the walk goes on");
     let written = |f: &Frame| (0x38..0x40).all(|b| f.written.contains(&(3, b)));
     assert_eq!(next.len(), 2, "the branch target and the fall-through");
@@ -565,10 +568,49 @@ fn a_write_past_an_internal_skip_always_runs() {
         let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1), 0x1000);
         let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
         let paths = (Pushed::default(), Stored::default(), FlagPath::default());
-        let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None)
+        let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
             .expect("the walk goes on");
         next.iter().all(|f| (0x28..0x30).all(|b| f.written.contains(&(3, b))))
     };
     assert!(walk(2), "the skip ends in front of the write");
     assert!(!walk(3), "the skip leaves the instruction");
+}
+
+/// A processor space at manager index `index`, for hand-built summaries.
+fn processor_space(name: &str, index: int4) -> Rc<kuna_base::space::AddrSpace> {
+    Rc::new(kuna_base::space::AddrSpace::new(
+        spacetype::IPTR_PROCESSOR,
+        name,
+        false,
+        8,
+        1,
+        index,
+        kuna_base::space::addrspace_flags::hasphysical,
+        1,
+        1,
+    ))
+}
+
+#[test]
+fn a_jump_the_image_binds_hands_the_register_on_to_its_definition() {
+    // A tail jump to a PLT stub is followed into the stub, whose `jmp *GOT` is an indirect jump:
+    // where the image binds the stub to a definition, the register goes on to that definition.
+    let (reg, ram) = (processor_space("register", 3), processor_space("ram", 4));
+    let rsi = Address::new(Rc::clone(&reg), 0x30);
+    let stub = Address::new(Rc::clone(&ram), 0x1400);
+    let def = Address::new(Rc::clone(&ram), 0x13b0);
+    let bound = |at: &Address| (*at == stub).then(|| def.clone());
+    let jumps = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true).with_jump_cut(stub.clone(), Vec::new());
+    assert_eq!(jumps.never_takes_but_handed(&rsi, 8), None, "an indirect jump names nothing by itself");
+    assert_eq!(jumps.never_takes_but_handed_bound(&rsi, 8, &bound), Some(vec![(def.clone(), false)]));
+    let calls = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true).with_handed(def.clone(), Vec::new());
+    assert_eq!(calls.never_takes_but_handed_bound(&rsi, 8, &bound), Some(vec![(def.clone(), true)]), "a call returns");
+    let elsewhere = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true)
+        .with_jump_cut(Address::new(Rc::clone(&ram), 0x2000), Vec::new());
+    assert_eq!(elsewhere.never_takes_but_handed_bound(&rsi, 8, &bound), None, "a jump bound nowhere refuses");
+    let writes = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true)
+        .with_jump_cut(stub.clone(), (0x30..0x38).map(|b| (3, b)).collect());
+    assert_eq!(writes.never_takes_but_handed_bound(&rsi, 8, &bound), Some(Vec::new()), "its own value goes on");
+    let indirect_call = CalleeEntryDead::from_parts(3, Vec::new(), vec![Vec::new()], true).with_opaque_cut(Vec::new());
+    assert_eq!(indirect_call.never_takes_but_handed_bound(&rsi, 8, &bound), None, "an indirect call names nothing");
 }

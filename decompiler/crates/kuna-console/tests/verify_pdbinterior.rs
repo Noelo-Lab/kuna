@@ -97,7 +97,7 @@ fn bootstrap_image(
             .get_default_code_space()
             .cloned()
             .expect("code space");
-        prog.declare_function(Address::new(space, vma), Some(name), 0)
+        prog.declare_function(Address::new(space, vma), Some(name), 0, kuna_console::engine::NameSource::Declared)
             .expect("the declaration installs");
     }
     prog.commit_pending_analysis()
