@@ -1547,6 +1547,11 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
     let mut contract_root: Option<Box<dyn Action>> = None;
     let mut contract_budget = MAX_CONTRACT_CALLEES;
     let seeded_store = fd.get_func_proto().has_store();
+    // (kuna) What a re-flowed pass starts from: the structures the first pass
+    // found minted. The discarded pass's own structures would otherwise answer
+    // the next pass's lookups, so a restarted function would type and number
+    // its structures otherwise than a decompile that needs no restart.
+    let mint_mark = crate::kuna_structsynth::shard::MintMark::take(arch);
     loop {
         let res = {
             let deadline = arch.kuna_fn_deadline;
@@ -1658,6 +1663,7 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
         // re-perform.  `clear()` resets the restart flag, so a fresh request must
         // come from the re-flowed pass to loop again.
         let armed = fd.kuna_callee_contract_armed();
+        crate::kuna_structsynth::shard::discard_since(arch, &mint_mark);
         refollow_flow(arch, fd)?;
         fd.kuna_set_callee_contract_armed(armed);
         if !seeded_store {
