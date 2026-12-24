@@ -2457,7 +2457,7 @@ impl<'a> CParse<'a> {
     fn parameter_list(&mut self) -> KunaResult<Vec<Option<TypeDeclarator>>> {
         let mut v: Vec<Option<TypeDeclarator>> = Vec::new();
         // parameter_list: parameter_declaration (',' parameter_declaration)*
-        v.push(Some(self.parameter_declaration()?));
+        v.push(Some(Self::array_parameter(self.parameter_declaration()?)));
         loop {
             if !matches!(self.peek()?, PToken::Punct(b',')) {
                 break;
@@ -2468,9 +2468,27 @@ impl<'a> CParse<'a> {
                 v.push(None); // varargs marker
                 break;
             }
-            v.push(Some(self.parameter_declaration()?));
+            v.push(Some(Self::array_parameter(self.parameter_declaration()?)));
         }
         Ok(v)
+    }
+
+    /// (kuna) A parameter declared as an array of unknown size (`char *argv[]`,
+    /// `int m[][4]`) is a pointer to its element type, qualified by what stands
+    /// inside the brackets (C11 6.7.6.3p7).  A sized array keeps its array type,
+    /// and an array of `void` or of functions stays invalid.
+    fn array_parameter(mut dec: TypeDeclarator) -> TypeDeclarator {
+        let Some(&TypeModifier::Array { flags, flexible: true, .. }) = dec.mods.first() else {
+            return dec;
+        };
+        let element = match dec.mods.get(1) {
+            Some(inner) => inner.get_type() != ModifierKind::Function,
+            None => dec.basetype.as_ref().is_some_and(|b| b.get_metatype() != type_metatype::TYPE_VOID),
+        };
+        if element {
+            dec.mods[0] = TypeModifier::Pointer { flags };
+        }
+        dec
     }
 
     /// `parameter_declaration` (`grammar.y:194-198`):
@@ -2485,7 +2503,10 @@ impl<'a> CParse<'a> {
                 // pointer, then optional direct_(abstract_)declarator.
                 let ptr = self.pointer()?;
                 match self.peek()? {
-                    PToken::Identifier(_) | PToken::TypeName(_) | PToken::Punct(b'(') => {
+                    PToken::Identifier(_)
+                    | PToken::TypeName(_)
+                    | PToken::Punct(b'(')
+                    | PToken::Punct(b'[') => {
                         // Could be a (possibly abstract) declarator continuation.
                         let inner = self.declarator_or_abstract_after_pointer()?;
                         let dec = Self::merge_pointer(&ptr, inner);

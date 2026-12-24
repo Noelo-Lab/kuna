@@ -716,9 +716,61 @@ fn decode_arm(
     for (i, code) in data.windows(12).step_by(4).enumerate() {
         let entry = vma.wrapping_add(i as u64 * 4);
         if let Some(slot) = arm_slot(entry, code, true) {
+            let named = out.len();
             record(entry, slot, map, out, named_got);
+            if out.len() > named && arm_thumb_entry(data, i * 4) {
+                let name = out[named].name.clone();
+                out.push(PltSym { addr: entry.wrapping_sub(4), name, slot: Some(slot) });
+            }
         }
     }
+}
+
+/// Every Thumb entry among an ARM image's named PLT stubs, as `(entry, stub)`,
+/// both even and ascending. Taken from the names ([`resolve_plt_imports`]), so
+/// an entry is paired exactly where it is named.
+pub(crate) fn arm_thumb_entries(file: &object::File) -> Vec<(u64, u64)> {
+    let object::File::Elf32(elf) = file else { return Vec::new() };
+    if file.architecture() != Architecture::Arm {
+        return Vec::new();
+    }
+    arm_thumb_pairs(&resolve_plt_imports(file, elf.data()))
+}
+
+/// The `(entry, stub)` pairs among the ARM stubs `syms`: [`decode_arm`] names
+/// a Thumb entry four bytes before its stub, through the stub's slot.
+pub(crate) fn arm_thumb_pairs(syms: &[PltSym]) -> Vec<(u64, u64)> {
+    let slots: HashMap<u64, u64> = syms.iter().filter_map(|s| Some((s.addr, s.slot?))).collect();
+    let mut out: Vec<(u64, u64)> = syms
+        .iter()
+        .filter_map(|entry| {
+            let stub = entry.addr.wrapping_add(4);
+            (slots.get(&stub) == Some(&entry.slot?)).then_some((entry.addr, stub))
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether `at` is beside one of the Thumb `entries` ([`arm_thumb_entries`]):
+/// in the halfword the entry's `bx pc` skips, or in the word in front of the
+/// entry, which ends the PLT header or the stub before. No function starts at
+/// either, though both decode into the entry.
+pub(crate) fn beside_arm_thumb_entry(entries: &[(u64, u64)], at: u64) -> bool {
+    let i = entries.partition_point(|&(entry, _)| entry < at);
+    i.checked_sub(1).is_some_and(|before| at < entries[before].1)
+        || entries.get(i).is_some_and(|&(entry, _)| at < entry && entry - at <= 4)
+}
+
+/// Whether the four bytes before the ARM stub at `stub` in `data` are the
+/// Thumb entry GNU ld puts there for a Thumb caller's `b.w`, which cannot
+/// change mode: `bx pc` and the halfword it skips, `b .-2` or a `nop`. PLT
+/// code is read as little-endian, as [`decode_arm`] reads the stub.
+fn arm_thumb_entry(data: &[u8], stub: usize) -> bool {
+    let half = |off: usize| Some(u16::from_le_bytes(data.get(off..off + 2)?.try_into().ok()?));
+    let Some(at) = stub.checked_sub(4) else { return false };
+    half(at) == Some(0x4778) && matches!(half(at + 2), Some(0xe7fd | 0x46c0))
 }
 
 fn arm_slot(entry: u64, code: &[u8], little: bool) -> Option<u64> {
@@ -1366,6 +1418,42 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].addr, entry);
         assert_eq!(out[0].name, b"read".to_vec());
+    }
+
+    /// GNU ld's Thumb entry, `bx pc` and the halfword it skips, is four bytes
+    /// in front of the stub and takes the stub's name. Anything else there
+    /// names nothing more.
+    #[test]
+    fn arm_plt_thumb_entry_is_named_with_its_stub() {
+        let veneer: [u8; 12] = [0x06, 0xc6, 0x8f, 0xe2, 0x03, 0xca, 0x8c, 0xe2, 0xf8, 0xff, 0xbc, 0xe5];
+        let vma = 0x10000u64;
+        let stub = vma + 20;
+        let named = |before: [u8; 4]| {
+            let mut data = vec![0u8; 16];
+            data.extend_from_slice(&before);
+            data.extend_from_slice(&veneer);
+            let map = HashMap::from([(stub + 8 + 0x600000 + 0x3000 + 0xff8, b"read".to_vec())]);
+            let (mut out, mut seen) = (Vec::new(), HashSet::new());
+            decode_arm(vma, &data, &map, &mut out, &mut seen);
+            assert!(out.iter().all(|s| s.name == b"read" && s.slot == out[0].slot));
+            out.iter().map(|s| s.addr).collect::<Vec<u64>>()
+        };
+        assert_eq!(named([0x78, 0x47, 0xfd, 0xe7]), [stub, stub - 4], "bx pc; b .");
+        assert_eq!(named([0x78, 0x47, 0xc0, 0x46]), [stub, stub - 4], "bx pc; nop");
+        assert_eq!(named([0x78, 0x47, 0x00, 0xbf]), [stub], "bx pc and another halfword");
+        assert_eq!(named([0xc0, 0x46, 0xfd, 0xe7]), [stub], "no bx pc");
+        assert_eq!(named([0, 0, 0, 0]), [stub], "padding");
+    }
+
+    /// The word before an entry and the halfword it skips are beside it; the
+    /// entry, its stub and everything else are not.
+    #[test]
+    fn beside_a_thumb_entry_is_no_function_start() {
+        let entries = [(0x1ac, 0x1b0), (0x1bc, 0x1c0)];
+        let beside: Vec<u64> =
+            (0x198..0x1d0).step_by(2).filter(|&at| beside_arm_thumb_entry(&entries, at)).collect();
+        assert_eq!(beside, [0x1a8, 0x1aa, 0x1ae, 0x1b8, 0x1ba, 0x1be]);
+        assert!(!beside_arm_thumb_entry(&[], 0x1ae));
     }
 
     fn ppc64_words(words: &[u32], little: bool) -> Vec<u8> {

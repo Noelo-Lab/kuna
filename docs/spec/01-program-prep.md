@@ -2268,6 +2268,38 @@ funcsym stream:
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
   32 for ELF64, whatever the word's offset from the start of the scanned window.
+  (kuna) An ARM stub can have a second entry: a Thumb caller's tail call is a
+  `b.w`, which cannot change mode, so GNU ld puts a four-byte Thumb entry in
+  front of the stub (`bx pc`, then the `b .` or `nop` it skips) and sends the
+  branch there. A named stub with those four bytes before it is named at both
+  addresses
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_entry)`),
+  and the entry is bound to the stub, or to the definition the stub is bound
+  to, as a stub is to a function the image defines
+  (`decompiler/crates/kuna-analysis/src/loader/kuna_pltlocal.rs (bind_thumb_entries)`):
+  a call through it takes the callee's prototype, and a project prints the
+  entry as `<name>_plt`, before the stub in address order. The bytes state both
+  instruction sets, Thumb over the entry and A32 over the stub, which a
+  stripped image says nowhere else
+  (`decompiler/crates/kuna-analysis/src/loader/arm_markers.rs (scan_arm_markers)`).
+  A name selector that matches a stub and its Thumb entry takes the stub
+  (`decompiler/crates/kuna-console/src/engine.rs (drop_thumb_stub_entries)`),
+  and the reference index answers for both whichever is asked for
+  (`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (stub_peer)`); a
+  row the entry itself files is no reference to its callee. The entries are
+  paired from the named stubs, so one is bound, painted and joined exactly
+  where it is named, in an image without a section table too
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_pairs)`).
+  The halfword the entry skips and the word in front of it decode into the
+  entry, so a data word that reads as a pointer to either is not taken as a
+  function start
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (beside_arm_thumb_entry)`).
+  The entry's jump to its stub is a tail call of the stub's callee; an import
+  that declares nothing has no statement to prove it by, and the call is
+  taken as proven where it forwards every input the entry takes
+  (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_gottailcall.rs (note_unproven)`).
+  LLD reaches the stub from Thumb through a thunk in `.text`
+  instead, which is not read.
   `option ifuncfpret` (on by default, x86-64) adds a second pass that DOES name those
   IRELATIVE IFUNC stubs — `ifunc_<resolver>`, keyed off the `R_X86_64_IRELATIVE`
   resolver-address map — so a tail `jmp` to a glibc math/mem/str dispatcher's stub
@@ -9384,7 +9416,14 @@ pointer that does not validate stays as it is and the executable-section check d
 it. On PowerPC64 an array element is the value its dynamic relocation leaves, an
 `R_PPC64_RELATIVE` addend at kuna's zero load bias, and not the word stored in the
 file, which a linker may leave zero or stale; an element that any other relocation
-writes is left out.
+writes is left out. (kuna) On x86-64, AArch64, RISC-V and PowerPC32 an element with one
+relative relocation that states its addend is that addend
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_arrayrelocs.rs (relocated)`):
+LLD leaves the stored word zero, as GNU ld does on PowerPC32 and RISC-V, and the
+element used to be dropped as a null pointer, so the constructors and destructors
+of such an image were neither seeded nor named. Every other element keeps its
+stored word: one with no relocation, one a symbolic relocation fills, and one on
+ARM or i386, whose relocations leave the addend in the word.
 
 **Address tables** (`addrtable`,
 `decompiler/crates/kuna-analysis/src/analyzers/addrtable/mod.rs (AddrTablePass)`)

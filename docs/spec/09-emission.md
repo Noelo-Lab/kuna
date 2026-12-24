@@ -6135,7 +6135,8 @@ carries the definition's name, so its definition and prototype take
 `<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
 definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
-and its stub keeps the name its callers print. Calls through the
+and its stub keeps the name its callers print; the Thumb entry in front of an
+ARM stub then still takes the `_plt` name, since the stub holds the plain one. Calls through the
 stub keep the definition's name, so the unit defines the export once. Output
 with no project header (`decompile-all`, a server's single function, and
 `kuna decompile`'s `print C` in `ifacedecomp.rs`) gives such a
