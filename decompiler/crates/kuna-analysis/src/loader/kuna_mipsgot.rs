@@ -69,6 +69,17 @@ impl<'a> Got<'a> {
         Some(uint(self.bytes.get(at..at.checked_add(self.ptr as usize)?)?, self.little_endian))
     }
 
+    /// Does a secondary GOT follow? The dynamic linker relocates its entries by
+    /// `R_MIPS_REL32` records, which the primary GOT has none of.
+    fn is_followed(&self, file: &object::File) -> bool {
+        const R_MIPS_REL32: u32 = 3;
+        let globals = self.layout.symtabno.unwrap_or(self.layout.gotsym).saturating_sub(self.layout.gotsym);
+        let start = self.layout.local.saturating_add(globals).saturating_mul(self.ptr).saturating_add(self.layout.base);
+        let end = self.layout.base.saturating_add(self.bytes.len() as u64);
+        let relative = |flags| matches!(flags, object::RelocationFlags::Elf { r_type } if r_type & 0xff == R_MIPS_REL32);
+        file.dynamic_relocations().is_some_and(|mut relocs| relocs.any(|(at, r)| (start..end).contains(&at) && relative(r.flags())))
+    }
+
     /// The local entries that hold a link-time address, as `(index, word)`.
     fn local_entries(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         let module_ptr = self.word(1).is_some_and(|w| w >> (self.ptr * 8 - 1) != 0);
@@ -125,13 +136,28 @@ const GP_BIAS: i64 = 0x7ff0;
 
 /// The `$gp` displacements of the local entries that hold page 0, the page of
 /// every address below 0x8000: code that loads one and adds `%lo(f)` adds the
-/// whole address of `f`. Empty for every image [`const_ranges`] is.
-pub(crate) fn zero_page_displacements(file: &object::File) -> Vec<i16> {
-    let Some(got) = Got::read(file) else { return Vec::new() };
-    got.local_entries()
-        .filter(|&(_, word)| word == 0)
-        .map_while(|(i, _)| i16::try_from(i64::try_from(i * got.ptr).ok()? - GP_BIAS).ok())
-        .collect()
+/// whole address of `f`. `None` where [`const_ranges`] finds no GOT, where a
+/// second GOT follows the primary one, and where a displacement does not fit
+/// one instruction.
+pub(crate) fn zero_page_displacements(file: &object::File) -> Option<Vec<i16>> {
+    let got = Got::read(file)?;
+    if got.is_followed(file) {
+        return None;
+    }
+    let zero = got.local_entries().filter(|&(_, word)| word == 0);
+    zero.map(|(i, _)| i16::try_from(i64::try_from(i.checked_mul(got.ptr)?).ok()? - GP_BIAS).ok()).collect()
+}
+
+/// Is the code of a linked image plain MIPS I to MIPS64r5, by its ELF flags: no
+/// release 6 (branches without delay slots), no MIPS16 or microMIPS, and no
+/// processor's own instructions?
+pub(crate) fn is_plain_mips(file: &object::File) -> bool {
+    const EF_MIPS_ARCH_32R6: u32 = 0x9000_0000;
+    const EF_MIPS_MACH: u32 = 0x00ff_0000;
+    const EF_MIPS_ARCH_ASE_M16: u32 = 0x0400_0000;
+    const EF_MIPS_MICROMIPS: u32 = 0x0200_0000;
+    matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+        if e_flags < EF_MIPS_ARCH_32R6 && e_flags & (EF_MIPS_MACH | EF_MIPS_ARCH_ASE_M16 | EF_MIPS_MICROMIPS) == 0)
 }
 
 /// `DT_PLTGOT`, `DT_MIPS_LOCAL_GOTNO`, `DT_MIPS_GOTSYM` and `DT_MIPS_SYMTABNO`

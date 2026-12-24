@@ -38,6 +38,8 @@
 //!    a table's address beside an index, and so may `lwz r3,0x3268(r4)` in
 //!    firmware linked at 0, where one instruction does not tell a table from a
 //!    field: a fixed-address image keeps those rows.
+//!    MIPS needs more than the instruction, since the register may hold page 0
+//!    of the GOT; [`super::kuna_mipspage`] decides there after the walk.
 //!
 //! A constant is an offset only if every use the instruction makes of it is
 //! one: the flag ops beside the sum, and arithmetic on the constant alone
