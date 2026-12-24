@@ -1807,8 +1807,9 @@ pub fn build_header_with_names(
         .map(name_of)
         .collect();
     let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    // (kuna `wintypes constants`) The SDK names the bodies print for constants,
-    // which the functions' declarations carry as `#define NAME VALUE`.
+    // (kuna `wintypes constants`, `kernlog`) The SDK names the bodies print for
+    // constants and a kernel module's log-level macros, which the functions'
+    // declarations carry as `#define NAME VALUE`.
     let mut constants: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for declaration in results.iter().flat_map(|r| &r.call_declarations) {
         if let Some((name, value)) = declaration.strip_prefix("#define ").and_then(|d| d.split_once(' ')) {
@@ -1893,7 +1894,11 @@ pub fn build_header_with_names(
         }
     }
     if !constants.is_empty() {
-        out.push_str("\n/* the Windows SDK's names for constants the code uses */\n");
+        out.push_str(if constants.keys().all(|name| kuna_decomp::kuna_kernlog::is_level_macro(name)) {
+            "\n/* the Linux kernel's log-level prefixes the code uses */\n"
+        } else {
+            "\n/* the Windows SDK's names for constants the code uses */\n"
+        });
     }
     for (name, values) in &constants {
         let value = values.iter().next().copied().unwrap_or_default();

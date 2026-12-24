@@ -168,7 +168,7 @@ pub fn in_exec_section(file: &object::File, addr: u64) -> bool {
 /// [`object::read::Object::dynamic_relocations`]; we only need the slot *offsets*
 /// here, not the target names. No `HashMap` (per the engine convention): a sorted
 /// `Vec` + binary search.
-fn relocated_slots(file: &object::File) -> Vec<u64> {
+pub(crate) fn relocated_slots(file: &object::File) -> Vec<u64> {
     let mut slots = Vec::new();
     if let Some(relocs) = file.dynamic_relocations() {
         // Any dynamic relocation (symbol, absolute, or base-RELATIVE) pins a real

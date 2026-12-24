@@ -340,6 +340,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) The 4-byte width of the string-literal markup -- read at the
         // commit boundary like `widestrings`. Default-off (aggressive on).
         "widestrings32",
+        // (kuna) The log-level prefix of a kernel module's message literals --
+        // read by the string-literal pass. Default-on, kernel modules only.
+        "kernlog",
         "entry_disc",
         // (kuna) `.eh_frame` LSDA landing-pad discovery sub-feature of entry_disc
         // (GccExceptionAnalyzer), default-off; analysis-tier, no codegen live reader.
@@ -419,6 +422,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
         // (kuna) Call tables: an analysis-pass gate read console-side, like
         // `tailcallentry` above. Default-on.
         "calltable",
+        // (kuna) The images whose register displacements the reference walk
+        // reads as offsets: valued `pic|all`, read console-side.
+        "regoffset",
         // (kuna) Stripped Mach-O stub naming: an analysis-pass gate read
         // console-side, like `calltable` above. Default-on.
         "stubbinds",

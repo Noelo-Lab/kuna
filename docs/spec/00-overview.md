@@ -4772,6 +4772,13 @@ a partial clone beside it. The root label is set where the variant is selected
 point: it changes nothing the engine emits, and with the variable unset it costs
 one cached read per `apply`.
 
+**What the semantic check reads** (kuna). The developer tool
+`decompiler/crates/kuna-semcheck` runs a function's final IR against its machine code. The
+`semcheck-hooks` cargo feature, which only that tool turns on, compiles
+`decompiler/crates/kuna-decomp/src/infra/kuna_semcheck_hooks.rs`: a cap on how often
+one rule may apply, a record of the stores `varargsave` folds, and the stack alignment
+assumed at entry. Without the feature none of it exists in a build.
+
 ## 0.7 Feedback edges
 
 The pipeline is a fixpoint machine wearing a pipeline's clothes. Beyond the
