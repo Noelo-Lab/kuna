@@ -183,11 +183,16 @@
 //! can precede any of the calls that produce it, the register reaches each as
 //! the function's own input, and each gets a read of the whole register and its
 //! trial with the RETURN's read ([`whole_register`]), as it has when the callee
-//! returns eight bytes. The call's result is then found among its output
-//! trials wherever it stands ([`claimed_result_trial`]). Heritage does not
-//! split one byte of a four-byte register from the rest, and the RETURN is
-//! then given the call's result in place of the copy of it that is left
-//! ([`return_result_directly`]).
+//! returns eight bytes. Heritage does not split one byte of a four-byte
+//! register from the rest, and the RETURN is then given the call's result in
+//! place of the copy of it that is left ([`return_result_directly`]). Where a
+//! callee takes the register as its argument the call reads it already and is
+//! given nothing.
+//!
+//! A claimed result is found among its call's output trials wherever it stands
+//! ([`claimed_result_trial`]), and a copy of it into the same storage, which
+//! is what a RETURN reads where the register was not split, hands on the
+//! callee's return type ([`copied_result_type`]).
 
 use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
@@ -2179,35 +2184,89 @@ fn is_zero(data: &Funcdata, vn: VarnodeId, depth: u32) -> bool {
 
 /// The type a tail call this pass claimed hands back: the callee's own
 /// recovered return type, offered as the CALL output's local type.
+///
+/// `bool` is handed back only where every producer of the claim states it. It
+/// is the one type that says more than the result's width, and it outranks
+/// the others when the paths meet: a function returning `_Bool same()` on one
+/// path and `unsigned char uc()` on the other would be declared `bool` and
+/// print `return (bool)uc(a0);`. A producer on a path since removed as
+/// unreachable is no longer a call of the function and has no say
+/// ([`live_producers`]).
 pub fn tail_return_type(data: &Funcdata, op: OpId, size: int4) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
     if !data.get_arch().pass_through {
         return None;
     }
-    if !data.kuna_passthrough_claims().iter().any(|c| c.ret_owners.contains(&op)) {
-        return None;
+    let claims = data.kuna_passthrough_claims();
+    let mut mine = claims.iter().filter(|c| c.ret_owners.contains(&op)).peekable();
+    mine.peek()?;
+    let stated = |fc: &FuncCallSpecs| {
+        let (_, osize, ct) = data.kuna_stated_output(fc.get_entry_address())?;
+        (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
+    };
+    let is_bool = |t: &std::rc::Rc<crate::dtype::Datatype>| t.get_metatype() == crate::dtype::type_metatype::TYPE_BOOL;
+    let ty = stated((0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|fc| fc.get_op() == op)?)?;
+    if !is_bool(&ty) {
+        return Some(ty);
     }
-    let fc = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|fc| fc.get_op() == op)?;
-    let (_, osize, ct) = data.kuna_stated_output(fc.get_entry_address())?;
-    (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
+    let owners: std::collections::HashSet<OpId> = mine.flat_map(|c| c.ret_owners.iter().copied()).collect();
+    let agreed = live_producers(data, &owners).all(|fc| stated(fc).is_some_and(|t| is_bool(&t)));
+    agreed.then_some(ty)
+}
+
+/// The call specs of the `owners` that are still calls of the function, found
+/// in one pass over the function's calls.
+///
+/// A call spec outlives a CALL that dead-code removal destroyed until
+/// `delete_call_specs` prunes it (`ActionActiveParam` guards the same way), so
+/// the op itself is asked.
+fn live_producers<'a>(data: &'a Funcdata, owners: &'a std::collections::HashSet<OpId>) -> impl Iterator<Item = &'a FuncCallSpecs> {
+    (0..data.num_calls()).map(|i| data.get_call_specs(i)).filter(move |fc| {
+        owners.contains(&fc.get_op())
+            && data
+                .obank()
+                .get(fc.get_op())
+                .is_some_and(|o| !o.is_dead() && matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+    })
+}
+
+/// The type a COPY of a claimed tail call's result into the same storage hands
+/// on: the callee's own return type ([`tail_return_type`]), or `None` for any
+/// other op.
+///
+/// A call kills the whole register it read, and where heritage did not split
+/// the result from the rest `RulePullsubIndirect` leaves such a COPY for the
+/// RETURN to read. `bool` does not propagate across a COPY, so the function
+/// would return `char` where its callee states `bool`. The COPY stays, and the
+/// call still prints inside the `return` statement. A `bool` is handed on only
+/// where every producer of the claim states it, as for the CALL's own output.
+pub fn copied_result_type(data: &Funcdata, copy: OpId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+    let (producer, size) = copied_producer(data, copy)?;
+    tail_return_type(data, producer, size)
+}
+
+/// The op whose output the COPY `copy` writes back to the storage it read it
+/// from, and that output's size.
+fn copied_producer(data: &Funcdata, copy: OpId) -> Option<(OpId, int4)> {
+    let o = data.obank().get(copy).filter(|o| o.code() == OpCode::CPUI_COPY)?;
+    let out = data.vbank().get(o.get_out()?)?;
+    let result = data.vbank().get(o.get_in(0)?)?;
+    (result.get_addr() == out.get_addr()).then_some((result.get_def()?, out.get_size()))
 }
 
 /// The output trial of the claimed call `call` that stands on exactly
 /// `[addr, addr+size)`, or -1: the lookup `collectOutputTrialVarnodes` falls
 /// back on for a range `ParamActive::which_trial` finds no trial for.
 ///
-/// Heritage splits a register read whole and in part into the part and the
-/// rest and gives the call an output trial for each in address order. Upstream's
-/// `whichTrial` compares a one-byte range with the first trial only, so on a
-/// big-endian target, where the rest of the register stands before the result
-/// byte, the result matched no trial and the call lost its output. Only a
-/// claim whose producing calls were given the whole register
-/// ([`whole_register`]) is looked up here: other code relies on the upstream
-/// lookup as it is (`kuna_callretpair`).
+/// Upstream's `whichTrial` compares a one-byte range with the first trial only.
+/// Where heritage has split a register the call reads into the result byte and
+/// the rest, the rest stands first on a big-endian target and the call would
+/// lose its output. Only a result this pass claimed for the call is looked up:
+/// `kuna_callretpair` relies on the upstream lookup as it is.
 pub fn claimed_result_trial(data: &Funcdata, call: OpId, active: &crate::fspec::ParamActive, addr: &Address, size: int4) -> int4 {
     if !data
         .kuna_passthrough_claims()
         .iter()
-        .any(|c| c.whole && c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
+        .any(|c| c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
     {
         return -1;
     }
@@ -2223,9 +2282,11 @@ pub fn claimed_result_trial(data: &Funcdata, call: OpId, active: &crate::fspec::
 /// call kills the whole register it was given a read of ([`whole_register`]),
 /// the RETURN reads the result through a SUBPIECE, and `RulePullsubIndirect`
 /// leaves a COPY of the call's output in the same storage. Copy propagation
-/// never enters a RETURN and `bool` does not propagate across a COPY, so the
-/// function would return `char` where its callee states `bool`. The COPY must
-/// be the output's only reader and write the same storage.
+/// never enters a RETURN, so the COPY would stay. Taking it away changes only
+/// how the statement is laid out: the function returns its callee's type
+/// either way, handed on by the CALL's output ([`tail_return_type`]) or by the
+/// COPY ([`copied_result_type`]). The COPY must be the output's only reader
+/// and write the same storage.
 pub fn return_result_directly(data: &mut Funcdata, call: OpId) {
     let Some(out) = data.obank().get(call).and_then(|o| o.get_out()) else { return };
     let Some((addr, size)) = data.vbank().get(out).map(|v| (v.get_addr().clone(), v.get_size())) else { return };

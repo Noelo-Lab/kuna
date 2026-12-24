@@ -326,7 +326,52 @@ fn a_call_without_an_output_is_left_alone() {
 }
 
 #[test]
-fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
+fn only_a_copy_back_to_the_same_storage_hands_on_its_producer() {
+    let producer = |opc, off, size| {
+        let (data, call, mid, _) = copied_result(opc, off, size, 0, |_| {});
+        (copied_producer(&data, mid), call)
+    };
+    let (found, call) = producer(OpCode::CPUI_COPY, RAX, 1);
+    assert_eq!(found, Some((call, 1)));
+    assert_eq!(producer(OpCode::CPUI_INT_NEGATE, RAX, 1).0, None, "the op is not a COPY");
+    assert_eq!(producer(OpCode::CPUI_COPY, RDI, 1).0, None, "the COPY moves the result elsewhere");
+    let (data, call, _, ret) = copied_result(OpCode::CPUI_COPY, RAX, 1, 0, |_| {});
+    assert_eq!(copied_producer(&data, call), None, "a call copies nothing");
+    assert_eq!(copied_producer(&data, ret), None, "nor does a RETURN");
+}
+
+#[test]
+fn a_destroyed_call_is_no_producer_though_its_call_spec_remains() {
+    use crate::context::TypeOp;
+
+    let mut data = empty_function();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let entry = data.get_address().clone();
+    let calls: Vec<OpId> = (0..3)
+        .map(|_| {
+            let call = data.new_op(1, entry.clone());
+            data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+            let target = data.new_constant(8, 0x2000);
+            data.op_set_input(call, target, 0).unwrap();
+            data.op_insert(call, block, None);
+            data.push_call_specs(FuncCallSpecs::new(call, entry.clone()));
+            call
+        })
+        .collect();
+    let owners: std::collections::HashSet<OpId> = calls[..2].iter().copied().collect();
+    fn live(data: &Funcdata, owners: &std::collections::HashSet<OpId>) -> Vec<OpId> {
+        live_producers(data, owners).map(|fc| fc.get_op()).collect()
+    }
+    assert_eq!(live(&data, &owners), calls[..2], "the claim's calls, and no other call of the function");
+
+    data.op_destroy(calls[1]);
+    assert_eq!(data.num_calls(), 3, "the destroyed call's spec is still there");
+    assert_eq!(live(&data, &owners), calls[..1], "a destroyed call has no say");
+}
+
+#[test]
+fn a_claimed_result_finds_its_trial_behind_the_rest_of_the_register() {
     use crate::fspec::ParamActive;
     let sp = reg_space();
     let at = |off: u64| Address::new(Rc::clone(&sp), off);
@@ -334,8 +379,7 @@ fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
     active.register_trial(&at(RAX), 7);
     active.register_trial(&at(RAX + 7), 1);
     assert_eq!(active.which_trial(&at(RAX + 7), 1), -1, "the upstream lookup stops at the first trial");
-    let mut c = claim(&sp, RAX + 7, 1, &[], &[5]);
-    c.whole = true;
+    let c = claim(&sp, RAX + 7, 1, &[], &[5]);
     let find = |c: &PassThroughClaim, call: u64, off: u64, size: int4| {
         let mut data = empty_function();
         data.kuna_set_passthrough_claims(vec![c.clone()]);
@@ -345,9 +389,12 @@ fn a_claimed_whole_register_result_finds_its_trial_behind_the_rest() {
     assert_eq!(find(&c, 6, RAX + 7, 1), -1, "another call's claim");
     assert_eq!(find(&c, 5, RAX, 7), -1, "the rest of the register is not the claimed range");
     assert_eq!(find(&c, 5, RAX + 7, 2), -1, "nor is a range of another width");
-    let mut narrow = c.clone();
-    narrow.whole = false;
-    assert_eq!(find(&narrow, 5, RAX + 7, 1), -1, "no whole-register read was planted for the claim");
+    let mut given = c.clone();
+    given.whole = true;
+    assert_eq!(find(&given, 5, RAX + 7, 1), 1, "whether or not the call was given a read of the whole register");
+    let mut arg = c.clone();
+    arg.arg_owners = std::mem::take(&mut arg.ret_owners);
+    assert_eq!(find(&arg, 5, RAX + 7, 1), -1, "a range claimed for the call's argument, not its result");
     let mut wide = c.clone();
     wide.addr = at(RAX + 6);
     wide.size = 2;
