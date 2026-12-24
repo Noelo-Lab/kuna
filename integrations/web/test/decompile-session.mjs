@@ -91,6 +91,8 @@ const names = new Map([[MAIN, 'main'], [SUM, 'sum_to']]);
   main.params[1].type = 'char *[4]';
   assert.equal(buildPrototype(main), 'int main(int argc, char *argv[4])');
   assert.equal(buildPrototype(parseSignature('void f(void)')), 'void f(void)');
+  // An import's stub: the macro names no parameter, and kuna takes no declaration that has it.
+  assert.equal(buildPrototype(parseSignature('unsigned long strfry(KUNA_ANY_ARGS)')), 'unsigned long strfry(void)');
   assert.equal(buildPrototype(parseSignature('char *strdup(const char *s)')), 'char *strdup(const char *s)');
   assert.equal(buildPrototype(parseSignature('int printf(char *fmt, ...)')), 'int printf(char *fmt, ...)');
   assert.equal(buildPrototype(parseSignature('int g(int (*cb)(int), char buf[16])')), 'int g(int (*cb)(int), char buf[16])');

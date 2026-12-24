@@ -1290,6 +1290,7 @@ writeup, not here.
 | `kuna-noreturnloop.xml` | a function whose only way on is an endless loop, musl's `_Exit`, was read as returning, so `exit` and each function ending in `call exit` ran past the call into padding and the next function with a funcboundflow warning (assembly, the fixture `noreturn_loop_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate`: the reachability walk concludes no-return when no path returns; `hlt; ret`, a loop exit, a conditional tail call out of the loop, an unresolved indirect jump and `ud2` are the controls) | none: a strict fix |
 | `kuna-noreturnpads.xml` | a C++ function that calls a throwing function inside `try` and returns from its `catch` was stated no-return, so its caller and the program's `_start` lost their code after the call (authored C++, clang -O2, the fixture `noreturn_landingpad_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate/kuna_resume.rs`: each FDE's LSDA landing pads are walked as roots; a pad no flow decoded is read from the image; a cleanup pad that resumes unwinding keeps its function no-return; an endless loop whose exception a caller catches keeps returning, on the fixture `noreturn_caughtloop_x86_64`, and behind wrappers with an exit, on PE x64 and 32-bit x86 PE, and past a static key, on `noreturn_caughtwrap_*`) | none: a strict fix |
 | `kuna-retpoline.xml` | a retpoline thunk (`call 2f; 1: pause; lfence; jmp 1b; 2: mov %r11,(%rsp); ret`) was stated no-return, because the walk followed its call to the loop only speculation runs, so every caller lost its code after the call (assembly, the fixture `retpoline_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate/kuna_returnsite.rs`: a callee that replaces or drops the return address its call pushed does not come back, so the code after the call proves nothing; a loop after an ordinary callee, or after one that reads its return address, writes the same value over it, or carries it in a register across a branch, is the control) | none: a strict fix |
+| `kuna-aiflinear.xml` | the gap walk stated a function at the 4-aligned byte inside a `push r14` of a function nothing calls, where `56 41 55` reads as the common pair `push rsi; push r13`, and its body swallowed the rest of the function (assembly, the fixture `aif_inside_insn_x86_64` loaded whole, after musl's `pthread_create`) | P1 code/data partition, AIF candidate filter (`aif/kuna_aiflinear.rs`: no candidate inside an instruction of the linear decode from the hole's last known boundary; the unreferenced function at an instruction boundary is the control) | none: a strict fix, so `aif strict` and `aif on` both list no entry inside the instruction |
 
 | `gh1243-8051-addc.xml` | [GH-1243](https://github.com/NationalSecurityAgency/ghidra/issues/1243) | S2 pcode-lift (8051 spec-fix, no option) | SLEIGH ADDC carry-in computed in a 2-byte temp (`do_addc`) so the carry-out survives |
 
@@ -1596,6 +1597,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-importslotvalues.xml` | `-fPIC` code that stores an import's address loads it from the import's ELF `GLOB_DAT` slot, and the slot's own value printed as the slot (`g_read = dat_2530`) | P9 emission (`p9_emit/printc.rs` `import_slot_address` prints the value of a slot whose symbol `elfgotimports` found typed a function as the import and one typed data as `&import`; an untyped weak import keeps its slot and is the control) | `option importdata off` = the bug, the default = the fix |
 | `kuna-vcallthis.xml` | a virtual call loads its target from a slot of a table the object's first word points to and passes the object in rdi; rdi is read by that load too, so only_op_use rejected its trial and `obj->vfn(obj)` printed with no arguments | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs` activates the first argument register's trial at a CALLIND whose target is two loads rooted at the value it holds; a first register holding another value and a one-load call are controls) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-vcallthis-a64.xml` | the AArch64 twin of `kuna-vcallthis.xml`, with the object in x0 | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs`) | `option vcallthis off` = the bug, the default = the fix |
+| `kuna-restart-mints.xml` | a function restarted to recover a lowered switch typed its first parameter with the structure the restarted pass minted after the one the discarded pass left (`struct_1 *`), where a decompile with no restart typed it `struct_0 *` | P5 structure synthesis across a restart (`p5_types/kuna_structsynth/shard.rs (discard_since)` destroys the discarded pass's structures before the re-flow, `infra/decompile_drive.rs (run_pipeline)`) | the first decompile before the fix = the bug; `option loweredswitch off`, which needs no restart, gives `struct_0 *` |
 
 `kuna-storecopyeffects.xml` pins the AArch64 address-spill store across calls,
 repeated stores, a load between calls, and a truly dead-store control. The
@@ -2037,6 +2039,10 @@ into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
 
+`kuna-selectcse-run.xml` checks that `RuleSelectCse` merges a whole run of equal
+truncations of one register (gcc -O1 PowerPC64 LE), not only the pairs its first
+scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xffffffff`.
+
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
 
@@ -2049,6 +2055,15 @@ itself has its name (#5), and a function that compares another global the same
 way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of a
 computed size, through a jump thunk, stays and prints the size (#8), so the call
 after it has its arguments (#9). Main has no such option and fails all but #1.
+
+`kuna-sizedend.xml` checks option `sizedend` (default `on`) on a stripped AArch64
+shared object whose exported functions are sized. Two end in a call nothing proves
+no-return, each followed by a function with no symbol and no direct caller: off,
+their C runs on into the function after them; by default it stops at the call, where
+that function begins. Three near misses keep the code after their stated end as
+their own under both values: a branch of the symbol lands in it, it branches back
+into the symbol, or the symbol's last instruction runs on into it. A Thumb function's
+literal pool, left out of its size, does not become a function.
 
 `kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
 files, whose string and memory routines are of their own writing, so no fingerprint

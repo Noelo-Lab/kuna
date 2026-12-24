@@ -847,7 +847,7 @@ impl AnalysisPass for GoPclntabPass {
             if end > f.addr {
                 out.fde_bodies.push((f.addr, end));
             }
-            out.symbols.push(SymFact { addr: f.addr, name: f.name, kind: SymKind::Function });
+            out.symbols.push(SymFact { addr: f.addr, name: f.name, kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo) });
         }
         out
     }
