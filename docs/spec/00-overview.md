@@ -3765,14 +3765,21 @@ name (`ConsoleProgram::lookup_data_alias`) finds the address. The last name
 stated is the one the address has. A `data`, `import` or `function` directive
 after it that is declared at or over the address (`kuna_dataname::forget_under`),
 or a function whose extent covers it, removes the name, and a symbol there takes
-back its earlier one when it is code or an import that is declared. Data with a
+back the name it had before the first `data-name` (`StatedDataName::before`)
+when it is code or an import that is declared. Data with a
 symbol of its own keeps its name inside a `data` object. The `data-name`'s
 outcome stays `applied` and its detail says that it no longer holds
 (`kuna_dataname::settle`). A later directive of those three that gives something
-else the name is rejected, as the name is in the other order.
+else the name is rejected, as the name is in the other order, and so is a C
+declaration that gives it to a type or an enumeration's constant
+(`grammar.rs (CParse::check_not_data)`). `kuna decompile` runs the directives as a
+console script and keeps no program, so it reads the detail off the directives
+(`assertions.rs (note_replaced_data_names)`): a later one at the address, or a
+function whose stated range has it, but not a wider object that starts before it.
 Rejected, each with why: an address with no byte of the image, in a function's
 code, in an import's slot, or inside a larger object; a name that is no C
-identifier, names a type or an enumeration's constant, or is something else's in
+identifier, names a type or an enumeration's constant, is a macro of the
+exported header (`kuna_callprototypes::header_macros`), or is something else's in
 the program; and a target whose data is in a space of its own or is addressed by
 words. A function's parameter or local may still have the name. Its C then
 qualifies the data's (`::name`) or gives the local a suffix (`v1_1`), as it does

@@ -512,6 +512,7 @@ fn assertion_outcomes(
     for i in kuna_console::assertions::restated_call_prototypes(directives, |i| applied[i], binds) {
         outcomes[i] = kuna_console::assertions::restated(&directives[i]);
     }
+    kuna_console::assertions::note_replaced_data_names(directives, &mut outcomes);
     outcomes
 }
 
@@ -2324,6 +2325,34 @@ Execution error: Syntax error
         let report = super::assertion_outcomes(transcript, &directives, Some("report"));
         assert_eq!(report[0].status, "applied");
         assert_eq!(report[1].status, "rejected");
+    }
+
+    /// A `data-name` stays applied when a later directive takes its address, and
+    /// its detail says so, as an in-process run's does. A later one the console
+    /// refused, and one that gives the same name, replace nothing.
+    #[test]
+    fn a_data_name_a_later_directive_replaces_says_so() {
+        let first = "data-name 0x601040 one";
+        let report = |later: &str, echo: &str| {
+            let directives: Vec<_> =
+                [first, later].iter().map(|spec| crate::assertdecl::parse_one(spec).expect("parses")).collect();
+            let transcript = format!("[decomp]> map data-name 0x601040 one\n[decomp]> {echo}\n");
+            let report = super::assertion_outcomes(&transcript, &directives, Some("main"));
+            assert_eq!(report[0].status, "applied", "{later}");
+            assert_eq!(report[1].detail.is_none(), report[1].status == "applied", "{later}");
+            report[0].detail.clone()
+        };
+        let declared = "a later declaration at or over 0x601040 replaces this name";
+        for (later, echo, detail) in [
+            ("data-name 0x601040 two", "map data-name 0x601040 two", Some("a later statement names the data at 0x601040 `two`")),
+            ("data 0x601040 int two", "map address 0x601040 int two", Some(declared)),
+            ("function 0x601000-0x601080", "function bounds 0x601000 0x601080", Some(declared)),
+            ("data 0x601040 int one", "map address 0x601040 int one", None),
+            ("data-name 0x601048 two", "map data-name 0x601048 two", None),
+            ("data-name 0x601040 int", "map data-name 0x601040 int\nExecution error: `int` is not a C identifier", None),
+        ] {
+            assert_eq!(report(later, echo).as_deref(), detail, "{later}");
+        }
     }
 
     /// A script that never reached a directive did not apply it, and saying so is

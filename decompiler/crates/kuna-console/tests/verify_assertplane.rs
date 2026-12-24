@@ -28,7 +28,8 @@ use kuna_console::ifacedecomp::{execute, register_decomp_commands, IfaceDecompDa
 use kuna_console::ifaceterm::ConsoleCommands;
 use kuna_console::kuna_console::register_kuna_commands;
 use kuna_console::project::decompile_targets;
-use kuna_console::project_stream::render_data_tail;
+use kuna_console::kuna_asmscope::TailScope;
+use kuna_console::project_stream::{render_data_tail, render_selection_data_tail};
 
 const TARGET: &str = "authenticate";
 
@@ -1158,6 +1159,7 @@ fn a_data_name_changes_a_named_global_s_name_alone() {
 #[test]
 fn a_data_name_replaces_the_placeholder_of_unnamed_data() {
     const WRAPPER: u64 = 0x140001030;
+    const LIST: u64 = 0x140002100;
     let (_, plain) = render_fixture("pe_rexthunk_x86_64.exe", WRAPPER, &[]);
     assert!(plain.contains("&dat_140002100"), "{plain}");
     let specs = ["data-name 0x140002100 first", "data-name 0x140002100 thread_list"];
@@ -1166,7 +1168,13 @@ fn a_data_name_replaces_the_placeholder_of_unnamed_data() {
     assert_eq!(named, plain.replace("dat_140002100", "thread_list"));
     assert!(!prog.has_symbol_named("thread_list"), "a symbol would have a size");
     let tail = render_data_tail(&prog, &Default::default());
-    assert!(tail.contains("\nthread_list:  ; 0x140002100\n"), "the assembly labels it too: {tail}");
+    let label = "\nthread_list:  ; 0x140002100\n";
+    assert!(tail.contains(label), "the assembly labels it too: {tail}");
+    // A narrowed export's assembly does where its C names it or its code points at it.
+    let narrowed = |scope: TailScope| render_selection_data_tail(&prog, &Default::default(), &scope).contains(label);
+    assert!(narrowed(TailScope { names: ["thread_list".to_string()].into(), ..TailScope::default() }));
+    assert!(narrowed(TailScope { operands: [LIST].into(), ..TailScope::default() }));
+    assert!(!narrowed(TailScope { names: ["main".to_string()].into(), operands: [LIST + 8].into() }));
 }
 
 /// A stated name that the function gives a parameter or a local too stands for
@@ -1196,6 +1204,7 @@ fn a_data_name_that_cannot_be_stated_is_rejected_with_why() {
         ("data-name 0x4028 undefined4", "`undefined4` names a type"),
         ("data-name 0x4028 PAIR_ONE", "`PAIR_ONE` names an enumeration's constant"),
         ("data-name 0x4028 asm", "`asm` is not a C identifier"),
+        ("data-name 0x4028 NULL", "`NULL` is a macro of the exported C's header"),
         ("data-name 0x4028 g_total", "`g_total` is the name of something else"),
         ("data-name 0x4028 bump", "`bump` is the name of something else"),
         ("data-name 0x4028 dat_4020", "`dat_4020` is the name of something else"),
@@ -1237,7 +1246,16 @@ fn a_later_declaration_replaces_a_data_name_or_is_rejected_for_it() {
         assert_eq!(prog.lookup_data_alias("ticks"), None, "{later}");
     }
 
-    for later in ["function 0x1160=ticks", "data 0x4020 long ticks", "import 0x4020 ticks"] {
+    for later in [
+        "function 0x1160=ticks",
+        "data 0x4020 long ticks",
+        "import 0x4020 ticks",
+        "typedef int ticks;",
+        "typedef struct { int a; } ticks;",
+        "typedef struct ticks { int a; };",
+        "typedef enum { ticks = 1 } count;",
+        "prototype bump int bump(struct ticks *n)",
+    ] {
         let (prog, code) = render_fixture("dwarf_globals_x86_64", BUMP, &["data-name 0x4028 ticks", later]);
         let (status, why) = detail(&prog, 1);
         assert_eq!(status, "rejected", "{later}");
@@ -1245,11 +1263,27 @@ fn a_later_declaration_replaces_a_data_name_or_is_rejected_for_it() {
         assert_eq!(detail(&prog, 0), ("applied", String::new()), "{later}");
         assert!(code.contains("ticks"), "{later}: {code}");
     }
+    // A member has a scope of its own.
+    let specs = ["data-name 0x4028 ticks", "typedef struct count { int ticks; };"];
+    all_applied(&render_fixture("dwarf_globals_x86_64", BUMP, &specs).0.assertion_outcomes());
     // The name is free again once nothing has it.
     let specs = ["data-name 0x4028 ticks", "data-name 0x4028 hits", "data-name 0x4020 ticks"];
     let (prog, _) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
     all_applied(&prog.assertion_outcomes());
     assert!(detail(&prog, 0).1.contains("names the data at 0x4028 `hits`"));
+}
+
+/// A symbol that only a typed `data` made has its own name again once an import
+/// is declared at its address, however often it was renamed.
+#[test]
+fn an_import_over_renamed_data_gives_it_its_own_name_back() {
+    let specs = ["data 0x4028 int hits", "data-name 0x4028 one", "data-name 0x4028 ticks", "import 0x4028 foo"];
+    let (prog, _) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    all_applied(&prog.assertion_outcomes());
+    assert!(prog.has_symbol_named("hits"));
+    assert!(!prog.has_symbol_named("one") && !prog.has_symbol_named("ticks"));
+    let why = prog.assertion_outcomes()[2].detail.clone().unwrap_or_default();
+    assert!(why.contains("a later declaration at or over 0x4028"), "{why}");
 }
 
 /// A name the image gives a renamed object stays that object's: other data

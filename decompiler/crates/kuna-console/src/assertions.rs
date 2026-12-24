@@ -95,6 +95,7 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
+use kuna_decomp::database::{EntryRef, ScopeId};
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::{ParameterPieces, ProtoModel, PrototypePieces};
 use kuna_decomp::funcdata::Funcdata;
@@ -1020,7 +1021,6 @@ pub(crate) fn apply_data(
     units: u64,
     decl: &str,
 ) -> Result<(), String> {
-    use kuna_decomp::varnode::varnode_flags;
     let addr = match space {
         Some(name) => named_data_addr(prog, name, units)?,
         None => data_addr(prog, units)?,
@@ -1032,9 +1032,22 @@ pub(crate) fn apply_data(
     if name.is_empty() {
         return Err("a data declaration must name the symbol".into());
     }
-    crate::kuna_dataname::check_unstated(prog.arch(), &addr, &name)?;
+    declare_global(prog, &addr, ct, &name, volatile).map(|_| ())
+}
+
+/// Declares the global `name` of type `ct` at `addr`, its name and type locked,
+/// in place of what a `data-name` stated there. Returns its scope and mapping.
+pub(crate) fn declare_global(
+    prog: &mut ConsoleProgram,
+    addr: &Address,
+    ct: Rc<Datatype>,
+    name: &str,
+    volatile: bool,
+) -> Result<(ScopeId, EntryRef), String> {
+    use kuna_decomp::varnode::varnode_flags;
+    crate::kuna_dataname::check_unstated(prog.arch(), addr, name)?;
     let size = ct.get_size();
-    let inherit = prog.arch().symboltab.get_property(&addr);
+    let inherit = prog.arch().symboltab.get_property(addr);
     let flags = varnode_flags::namelock
         | varnode_flags::typelock
         | inherit
@@ -1043,21 +1056,21 @@ pub(crate) fn apply_data(
     let arch = prog.arch_mut();
     let (scope, basename) = arch
         .symboltab
-        .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)
+        .find_create_scope_from_symbol_name(name, "::", None, num_spaces)
         .map_err(|e| e.explain().to_string())?;
     let invalid = Address::new_invalid();
-    let (sym, _) = arch
+    let (sym, entry) = arch
         .symboltab
-        .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
+        .upsert_data_mapped(scope, &basename, ct, addr, &invalid)
         .map_err(|e| e.explain().to_string())?;
     arch.symboltab.set_attribute(sym, flags);
     // The declaration's name replaces one a `data-name` stated before it.
-    crate::kuna_dataname::replaced(arch, &addr);
-    crate::kuna_dataname::forget_under(prog, &addr, size.max(0) as u64, true);
+    crate::kuna_dataname::replaced(arch, addr);
+    crate::kuna_dataname::forget_under(prog, addr, size.max(0) as u64, true);
     if volatile && size > 0 {
-        paint_property(prog, addr, size, varnode_flags::volatil)?;
+        paint_property(prog, addr.clone(), size, varnode_flags::volatil)?;
     }
-    Ok(())
+    Ok((scope, entry))
 }
 
 /// The function-scoped facts a decompile of `name` must be seeded with.
@@ -1162,6 +1175,32 @@ fn restated_sites<'a>(
     }
     replaced.sort_unstable();
     replaced
+}
+
+/// Says in the outcome of each applied `data-name` that a later applied
+/// directive names or declares the data at its address instead. This is what
+/// the directives alone show, for a run that keeps no program: not a `data` or
+/// an `import` that starts before the address, nor a function with no stated end
+/// that does.
+pub fn note_replaced_data_names(directives: &[Directive], outcomes: &mut [Outcome]) {
+    for (slot, directive) in directives.iter().enumerate() {
+        let Body::DataName { addr, name } = &directive.body else { continue };
+        let later = (slot + 1..directives.len()).rev().map(|later| (later, &directives[later].body));
+        let last = later.filter(|&(later, _)| outcomes[later].status == "applied").find_map(|(_, body)| match body {
+            Body::DataName { addr: at, name } if at == addr => Some(Some(name)),
+            Body::Import { addr: at, .. } if at == addr => Some(None),
+            Body::Function { start, end, .. } if start == addr || end.is_some_and(|end| (*start..end).contains(addr)) => Some(None),
+            // A declaration of the same name keeps it.
+            Body::Data { addr: at, space: None, decl } if at == addr => {
+                let mut words = decl.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+                Some(words.find(|word| word == name).map(|_| name))
+            }
+            _ => None,
+        });
+        if let Some(now) = last.filter(|now| *now != Some(name) && outcomes[slot].status == "applied") {
+            outcomes[slot].detail = Some(crate::kuna_dataname::replaced_by(*addr, now));
+        }
+    }
 }
 
 /// The outcome of a `callproto` a later one for the same call replaced.

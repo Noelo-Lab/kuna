@@ -1563,32 +1563,10 @@ decomp_command!(
         let (ct, name, volatile) =
             crate::grammar::parse_type_with_volatile(&typetext, prog.arch().types(), org)
                 .map_err(|e| IfaceError::parse(e.explain().to_string()))?;
-        crate::kuna_dataname::check_unstated(prog.arch(), &addr, &name).map_err(IfaceError::execution)?;
-        // Global branch: build the flags, resolve/create the scope, add the mapped
-        // symbol, set the locks, and (for a namespace scope) register its range.
-        use kuna_decomp::varnode::varnode_flags;
-        let inherit = prog.arch().symboltab.get_property(&addr);
-        let flags = varnode_flags::namelock | varnode_flags::typelock | inherit
-            | if volatile { varnode_flags::volatil } else { 0 };
-        let size = ct.get_size();
-        let num_spaces = prog.arch().manage().num_spaces() as int4;
+        // Global branch: declare the symbol, and (for a namespace scope) register its range.
+        let (scope, eref) = crate::assertions::declare_global(prog, &addr, ct, &name, volatile)
+            .map_err(IfaceError::execution)?;
         let arch = prog.arch_mut();
-        let (scope, basename) = arch
-            .symboltab
-            .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)
-            .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
-        let invalid = kuna_base::address::Address::new_invalid();
-        let (sym, eref) = arch
-            .symboltab
-            .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
-            .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
-        arch.symboltab.set_attribute(sym, flags);
-        // (kuna) As `apply_data`: the declaration's name replaces a stated one.
-        crate::kuna_dataname::replaced(arch, &addr);
-        if volatile && size > 0 {
-            let last = &addr + size as i64;
-            arch.symboltab.set_property_range(varnode_flags::volatil, &addr, &last);
-        }
         // C++ ifacedecomp.cc:573-576: if this is a (global) namespace scope (it has
         // a parent), register the symbol's whole-map address range on that scope so
         // address->symbol resolution descends into the namespace.
@@ -1599,7 +1577,6 @@ decomp_command!(
             let last = entry.get_last();
             arch.symboltab.add_range(scope, spc, first, last);
         }
-        crate::kuna_dataname::forget_under(prog, &addr, size.max(0) as u64, true);
         Ok(())
     }
 );

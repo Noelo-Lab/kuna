@@ -848,10 +848,11 @@ its extent and its locks under the new name; where no symbol is, the name is pri
 place of `dat_<addr>` and the accesses there stay as they are. It is rejected, with why,
 for an address the image has no byte at, a function's code, an import's slot, or the
 inside of a larger object, and for a name that is not a C identifier, names a type or an
-enumeration's constant, or is something else's. A later `data-name` for the address, or a
+enumeration's constant, is a macro of the exported C's header (`NULL`), or is something else's. A later `data-name` for the address, or a
 `data`, `import` or `function` at or over it, replaces the name, and the outcome's detail
 says so; a global that starts inside a `data` object keeps its name. A later `data`,
-`import` or `function` that gives something else the name is rejected.
+`import` or `function` that gives something else the name is rejected, and so is a C
+declaration that gives it to a type or an enumeration's constant.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The

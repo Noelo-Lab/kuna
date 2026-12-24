@@ -40,9 +40,11 @@ pub(crate) fn apply(prog: &mut ConsoleProgram, units: u64, name: &str) -> Result
         respell(&mut arch.symboltab, symbol, global, name).map_err(|e| e.explain().to_string())?;
     }
     if let Some(earlier) = arch.stated_data_names.remove(&vma) {
+        arch.types_impl().kuna_free_data_name(&earlier.name);
         before = earlier.before;
     }
     arch.stated_data_names.insert(vma, StatedDataName { name: name.to_string(), before });
+    arch.types_impl().kuna_take_data_name(name, vma);
     Ok(())
 }
 
@@ -53,7 +55,9 @@ pub(crate) fn replaced(arch: &mut Architecture, addr: &Address) -> Option<Stated
     if addr.get_space().map(|space| space.get_index()) != data {
         return None;
     }
-    arch.stated_data_names.remove(&addr.get_offset())
+    let stated = arch.stated_data_names.remove(&addr.get_offset())?;
+    arch.types_impl().kuna_free_data_name(&stated.name);
+    Some(stated)
 }
 
 /// Removes the name stated for the data at `addr`, where code or an import is
@@ -122,19 +126,27 @@ pub(crate) fn settle(prog: &mut ConsoleProgram) {
         if outcome.status != "applied" || now == Some(name) || kept {
             continue;
         }
-        outcome.detail = Some(match now {
-            Some(now) => format!("a later statement names the data at {vma:#x} `{now}`"),
-            None => format!("a later declaration at or over {vma:#x} replaces this name"),
-        });
+        outcome.detail = Some(replaced_by(vma, now));
         prog.set_assertion_outcome(slot, outcome);
     }
 }
 
+/// Why a name stated for the data at `vma` no longer holds: its name is `now`,
+/// or a declaration has the address.
+pub(crate) fn replaced_by(vma: u64, now: Option<&String>) -> String {
+    match now {
+        Some(now) => format!("a later statement names the data at {vma:#x} `{now}`"),
+        None => format!("a later declaration at or over {vma:#x} replaces this name"),
+    }
+}
+
 /// Puts `symbol`, data mapped at one place, in `scope` under the name `name`,
-/// with the type and the locks it has.
+/// with the type and the locks it has. A symbol that cannot be put there is an
+/// error before it is removed.
 pub(crate) fn respell(db: &mut Database, symbol: SymbolId, scope: ScopeId, name: &str) -> KunaResult<()> {
     let data = db.symbol(symbol);
-    let ([entry], Some(ty)) = (data.mapentry.as_slice(), data.dtype.clone()) else {
+    let sized = data.dtype.clone().filter(|ty| ty.get_size() > 0);
+    let ([entry], Some(ty)) = (data.mapentry.as_slice(), sized) else {
         return Err(KunaError::lowlevel("the symbol there has no type or is mapped at more than one place"));
     };
     let addr = db.entry(data.scope, *entry).get_addr().clone();
@@ -162,10 +174,14 @@ fn plain_data_addr(prog: &ConsoleProgram, units: u64) -> Result<Address, String>
 }
 
 /// Refuses a name C could not read as the data's: no identifier, a keyword, a
-/// type (`undefined<N>` too, which the header declares) or an enumerator.
+/// macro of the exported header, a type (`undefined<N>` too, which the header
+/// declares) or an enumerator.
 fn check_name(prog: &ConsoleProgram, name: &str) -> Result<(), String> {
     if !crate::kuna_projectfunctionnames::identifier(name) || crate::kuna_hightarget::C_KEYWORDS.contains(&name) {
         return Err(format!("`{name}` is not a C identifier"));
+    }
+    if kuna_decomp::kuna_callprototypes::header_macros(prog.arch()).contains(name) {
+        return Err(format!("`{name}` is a macro of the exported C's header"));
     }
     let undefined = name.strip_prefix("undefined").is_some_and(|width| width.bytes().all(|c| c.is_ascii_digit()));
     if undefined || prog.arch().types().find_by_name(name).ok().flatten().is_some() {
