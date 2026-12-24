@@ -5261,10 +5261,11 @@ moves.
   GCC states the call frame address, whose place is a constant per architecture;
   in DWARF 2 it gives that address as a location list instead, a register plus an
   offset for each stretch of code. A variable has one `fbreg` in all of them, so
-  the base is the same in each, and the first, which must start at the function's
-  entry and use the stack pointer there, gives it (GCC states that start as an
-  address, not an offset from the unit's, in strict DWARF 2 where a unit has code
-  in more than one section);
+  the base must have one place in all of them: the first stretch starts at the
+  function's entry, each stretch has code and lies in the function's unwind record,
+  and at every row of that record it meets, its register plus its offset is the same
+  place (GCC states a stretch by addresses, not by offsets from the unit's start, in
+  strict DWARF 2 where a unit has code in more than one section);
   clang adds a constant to it where a call's arguments are pushed. Otherwise clang
   and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
   record places. The record gives the call frame address as a register plus an

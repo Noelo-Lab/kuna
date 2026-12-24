@@ -12,6 +12,7 @@
 
 use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use gimli::{Reader as _, UnwindOffset, UnwindSection};
 use object::{Object, ObjectSection};
@@ -56,40 +57,22 @@ pub(super) enum FrameBase {
     CallFrame(i64),
     /// A register's value plus a constant: `DW_OP_reg6`, `DW_OP_breg6 16`.
     Register(gimli::Register, i64),
-    /// The same, with the value the register has at the function's entry.
-    AtEntry(gimli::Register, i64),
+    /// A location list, one base for each stretch of code, as GCC writes in DWARF 2.
+    List(gimli::LocationListsOffset),
 }
 
 impl FrameBase {
-    /// The base `die` states for the function at `entry`. `None` without one, and
-    /// for any other expression.
-    ///
-    /// A location list, as GCC writes in DWARF 2, states one base for each stretch
-    /// of code. A variable keeps one `fbreg` and one address in all of them, so they
-    /// are the same base, and the first entry gives it where no instruction has
-    /// moved a register yet.
+    /// The base `die` states. `None` without one, and for any other expression.
     pub(super) fn stated(
         dwarf: &gimli::Dwarf<Reader<'_>>,
         unit: &gimli::Unit<Reader<'_>>,
         die: &gimli::DebuggingInformationEntry<Reader<'_>>,
-        entry: u64,
     ) -> Option<FrameBase> {
         let stated = die.attr_value(gimli::DW_AT_frame_base)?;
         if let Some(expression) = stated.exprloc_value() {
             return Self::read(expression, unit.encoding());
         }
-        let list = dwarf.attr_locations_offset(unit, stated).ok()??;
-        let first = dwarf.raw_locations(unit, list).ok()?.next().ok()??;
-        let gimli::RawLocListEntry::AddressOrOffsetPair { begin, data, .. } = first else { return None };
-        // In strict DWARF 2 GCC writes addresses, not offsets from the unit's start,
-        // where the unit has code in more than one section.
-        if unit.low_pc.wrapping_add(begin) != entry && begin != entry {
-            return None;
-        }
-        match Self::read(data, unit.encoding())? {
-            FrameBase::Register(register, constant) => Some(FrameBase::AtEntry(register, constant)),
-            base => Some(base),
-        }
+        dwarf.attr_locations_offset(unit, stated).ok()?.map(FrameBase::List)
     }
 
     fn read(expression: gimli::Expression<Reader<'_>>, encoding: gimli::Encoding) -> Option<FrameBase> {
@@ -114,29 +97,91 @@ impl FrameBase {
     /// The offset of this base from the stack pointer at `entry`, the address the
     /// function starts at. `cfa` is that of the call frame address. `tables` and
     /// `bodies` ([`body_starts`] of the function's unit) are read only for a
-    /// register. `None` when the unwind table does not prove a place.
+    /// register, and `stretches` reads a list of so many entries at most. `None` when
+    /// the unwind table does not prove a place.
     pub(super) fn offset<'a>(
         self,
         cfa: i64,
         entry: u64,
         tables: &LazyCell<Tables<'a>, impl FnOnce() -> Tables<'a>>,
         bodies: &LazyCell<Vec<u64>, impl FnOnce() -> Vec<u64>>,
+        stretches: impl FnOnce(gimli::LocationListsOffset, usize) -> Option<Vec<Stretch>>,
     ) -> Option<i64> {
-        let (register, constant) = match self {
-            FrameBase::CallFrame(constant) => return cfa.checked_add(constant),
-            FrameBase::AtEntry(register, constant) => {
-                return (Some(register) == tables.stack).then_some(constant);
+        match self {
+            FrameBase::CallFrame(constant) => cfa.checked_add(constant),
+            FrameBase::Register(register, constant) => {
+                let (rows, at_entry) = tables.rows(entry)?;
+                let in_body = if Some(register) == tables.stack {
+                    stack_pointer_distance(&rows, register, bodies)?
+                } else {
+                    agreed(rows.iter().filter_map(|row| row.cfa).filter(|&(by, _)| by == register))?.1
+                };
+                at_entry.checked_sub(in_body)?.checked_add(constant)
             }
-            FrameBase::Register(register, constant) => (register, constant),
-        };
-        let (rows, at_entry) = tables.rows(entry)?;
-        let in_body = if Some(register) == tables.stack {
-            stack_pointer_distance(&rows, register, bodies)?
-        } else {
-            agreed(rows.iter().filter_map(|row| row.cfa).filter(|&(by, _)| by == register))?.1
-        };
-        at_entry.checked_sub(in_body)?.checked_add(constant)
+            FrameBase::List(list) => {
+                let (rows, at_entry) = tables.rows(entry)?;
+                listed_place(&rows, at_entry, &stretches(list, rows.len())?)
+            }
+        }
     }
+
+    /// The offset of this base from the stack pointer at the entry, in the code of
+    /// `row`. A register must be the one `row` finds the call frame address from.
+    fn in_row(self, row: &Row, at_entry: i64) -> Option<i64> {
+        let (below, constant) = match self {
+            FrameBase::CallFrame(constant) => (0, constant),
+            FrameBase::Register(register, constant) => (row.cfa.filter(|&(by, _)| by == register)?.1, constant),
+            FrameBase::List(_) => return None,
+        };
+        at_entry.checked_sub(below)?.checked_add(constant)
+    }
+}
+
+/// A stretch of code and the base a location list states for it.
+pub(super) type Stretch = (Range<u64>, FrameBase);
+
+/// The stretches of the location list at `list`, which `unit` states for the function
+/// at `entry`. `None` when the list cannot be read whole, and when it has more than
+/// `most` entries: GCC starts one where the call frame address changes, as a row does.
+pub(super) fn stretches(
+    dwarf: &gimli::Dwarf<Reader<'_>>,
+    unit: &gimli::Unit<Reader<'_>>,
+    entry: u64,
+    list: gimli::LocationListsOffset,
+    most: usize,
+) -> Option<Vec<Stretch>> {
+    let mut entries = dwarf.raw_locations(unit, list).ok()?;
+    let mut stretches = Vec::new();
+    let mut from = None;
+    while let Some(stated) = entries.next().ok()? {
+        let gimli::RawLocListEntry::AddressOrOffsetPair { begin, end, data } = stated else { return None };
+        // In strict DWARF 2 GCC writes addresses, not offsets from the unit's start,
+        // where the unit has code in more than one section.
+        let from = *from.get_or_insert(if begin == entry { 0 } else { unit.low_pc });
+        if stretches.len() == most {
+            return None;
+        }
+        stretches.push((from.checked_add(begin)?..from.checked_add(end)?, FrameBase::read(data, unit.encoding())?));
+    }
+    Some(stretches)
+}
+
+/// The one place the bases of a list have, from the stack pointer at the entry. A
+/// variable keeps one `fbreg` and one address in all of them, so they must be the
+/// same base. The first stretch starts at the entry, each has code and lies in
+/// `rows`, and each row it meets proves the place.
+fn listed_place(rows: &[Row], at_entry: i64, stretches: &[Stretch]) -> Option<i64> {
+    let code = rows.first()?.start..rows.last()?.end;
+    if stretches.first()?.0.start != code.start {
+        return None;
+    }
+    agreed(stretches.iter().map(|(stretch, base)| {
+        if stretch.is_empty() || stretch.start < code.start || stretch.end > code.end {
+            return None;
+        }
+        let met = rows.iter().filter(|row| row.start < stretch.end && stretch.start < row.end);
+        agreed(met.map(|row| base.in_row(row, at_entry))).flatten()
+    }))?
 }
 
 /// The addresses at which the line table of `unit` says a prologue has ended. None
@@ -430,6 +475,37 @@ mod tests {
         assert_eq!(stack_pointer_distance(&framed, SP, &[0x1020]), None);
     }
 
+    #[test]
+    fn a_list_has_a_place_only_where_every_stretch_gives_it() {
+        // Two pushes, `mov rbp, rsp` and the epilogue.
+        let rows = rows(&[Some((SP, 8)), Some((SP, 16)), Some((FP, 16)), Some((SP, 8))]);
+        let sp = |constant| FrameBase::Register(SP, constant);
+        let good = [
+            (0x1000..0x1010, sp(8)),
+            (0x1010..0x1020, sp(16)),
+            (0x1020..0x1030, FrameBase::Register(FP, 16)),
+            (0x1030..0x1040, sp(8)),
+        ];
+        let with = |k: usize, stretch: Stretch| {
+            let mut list = good.to_vec();
+            list[k] = stretch;
+            listed_place(&rows, 8, &list)
+        };
+        assert_eq!(listed_place(&rows, 8, &good), Some(8));
+        assert_eq!(listed_place(&rows, 8, &[]), None);
+        assert_eq!(with(3, (0x1030..0x1040, FrameBase::CallFrame(0))), Some(8));
+        for (k, stretch, why) in [
+            (0, 0x1000..0x1000, "no code at the entry"),
+            (0, 0x1001..0x1010, "a start behind the entry"),
+            (0, 0x1000..0x1011, "a stretch that meets a row with another offset"),
+            (3, 0x1030..0x1041, "an end behind the record's"),
+        ] {
+            assert_eq!(with(k, (stretch, good[k].1)), None, "{why}");
+        }
+        assert_eq!(with(1, (0x1010..0x1020, sp(24))), None, "a later base elsewhere");
+        assert_eq!(with(2, (0x1020..0x1030, sp(16))), None, "a register no row proves");
+    }
+
     fn record(body: &[u8]) -> Vec<u8> {
         [&(body.len() as u32).to_le_bytes()[..], body].concat()
     }
@@ -477,7 +553,7 @@ mod tests {
     /// Where the frame pointer of the function at `entry` is.
     fn frame_pointer(sections: &Sections, entry: u64) -> Option<i64> {
         let tables = LazyCell::new(|| sections.tables());
-        FrameBase::Register(FP, 0).offset(8, entry, &tables, &LazyCell::new(Vec::new))
+        FrameBase::Register(FP, 0).offset(8, entry, &tables, &LazyCell::new(Vec::new), |_, _| None)
     }
 
     #[test]
@@ -511,13 +587,12 @@ mod tests {
             (FrameBase::Register(FP, 0), 0x4000, None),
             (FrameBase::Register(SP, 8), 0x5000, None),
             (FrameBase::Register(SP, 8), 0x6000, None),
-            (FrameBase::AtEntry(SP, 8), 0x6000, Some(8)),
-            (FrameBase::AtEntry(FP, 8), 0x1000, None),
         ] {
-            assert_eq!(base.offset(8, entry, &tables, &bodies), expected, "{base:?} at {entry:#x}");
+            assert_eq!(base.offset(8, entry, &tables, &bodies, |_, _| None), expected, "{base:?} at {entry:#x}");
         }
         // Subprograms that share an address stop reading its record.
-        let again = std::iter::repeat_with(|| FrameBase::Register(FP, 0).offset(8, 0x1000, &tables, &bodies));
+        let place = || FrameBase::Register(FP, 0).offset(8, 0x1000, &tables, &bodies, |_, _| None);
+        let again = std::iter::repeat_with(place);
         let places: Vec<_> = again.take(1 << 12).collect();
         let read = places.iter().take_while(|&&place| place == Some(-8)).count();
         assert!(read > 0 && read < places.len());

@@ -104,25 +104,51 @@ fn a_dwarf_2_image_of_gcc_keeps_its_places() {
     assert_eq!(stack_variables("gcc_O2_dwarf2_x86_64", "leaf"), leaf.map(|(name, at)| (name.to_string(), at)));
 }
 
-/// A list starts at the function's entry, given as an offset from the unit's start or,
-/// as GCC does in strict DWARF 2, as an address. Anywhere else the stack pointer may
-/// have moved, so a list that starts there names nothing.
-#[test]
-fn a_list_places_the_locals_only_from_the_entry() {
+/// The C of `function` in a copy of `dwarfframebase_<build>.so` whose `section` `edit`
+/// changes. `edit` gets the address of `function` too.
+fn code_with(build: &str, function: &str, section: &str, edit: impl FnOnce(&mut [u8], u64)) -> String {
     use object::{Object, ObjectSection, ObjectSymbol};
-    let mut image = std::fs::read(common::fixture("dwarfframebase_gcc_O2_dwarf2_x86_64.so")).unwrap();
+    let mut image = std::fs::read(common::fixture(&format!("dwarfframebase_{build}.so"))).unwrap();
     let file = object::File::parse(&*image).unwrap();
-    let late = file.symbols().find(|symbol| symbol.name() == Ok("late")).unwrap().address();
-    // `late`'s list is the first of the section, and its start is the first field.
-    let start = file.section_by_name(".debug_loc").unwrap().file_range().unwrap().0 as usize;
-    for (address, named) in [(late, true), (late + 1, false)] {
-        image[start..start + 8].copy_from_slice(&address.to_le_bytes());
-        let changed = common::scratch_file("dwarf-frame-base", "so");
-        std::fs::write(&changed, &image).unwrap();
-        let (out, err, status) = common::run_kuna(&["decompile", changed.to_str().unwrap(), "late"]);
-        std::fs::remove_file(&changed).unwrap();
-        assert_eq!(status, 0, "{err}");
-        assert_eq!(out.contains("kept"), named, "a list from {address:#x}:\n{out}");
+    let address = file.symbols().find(|symbol| symbol.name() == Ok(function)).unwrap().address();
+    let (start, size) = file.section_by_name(section).unwrap().file_range().unwrap();
+    edit(&mut image[start as usize..][..size as usize], address);
+    let changed = common::scratch_file("dwarf-frame-base", "so");
+    std::fs::write(&changed, &image).unwrap();
+    let (out, err, status) = common::run_kuna(&["decompile", changed.to_str().unwrap(), function]);
+    std::fs::remove_file(&changed).unwrap();
+    assert_eq!(status, 0, "{build} {function}: {err}");
+    out
+}
+
+/// `late`'s list has five entries and is the first of its section. It places `kept`
+/// where it starts at the entry, given as an offset from the unit's start or, as GCC
+/// does in strict DWARF 2, as an address, and where every entry gives the same place.
+#[test]
+fn a_list_places_the_locals_only_where_all_of_it_agrees() {
+    // Start, end, the expression's length, and `DW_OP_breg7` with its offset.
+    const ENTRY: usize = 8 + 8 + 2 + 2;
+    type Edit = fn(&mut [u8], u64);
+    let edits: [(&str, Edit, bool); 5] = [
+        ("as built", |_, _| {}, true),
+        (
+            "addresses",
+            |list, late| {
+                let start = late - u64::from_le_bytes(list[..8].try_into().unwrap());
+                for field in list[..5 * ENTRY].chunks_mut(ENTRY).flat_map(|entry| entry[..16].chunks_mut(8)) {
+                    let address = start + u64::from_le_bytes((&*field).try_into().unwrap());
+                    field.copy_from_slice(&address.to_le_bytes());
+                }
+            },
+            true,
+        ),
+        ("a late start", |list, _| list[0] += 1, false),
+        ("no code at the entry", |list, _| list.copy_within(..8, 8), false),
+        ("another place at the end", |list, _| list[5 * ENTRY - 1] += 8, false),
+    ];
+    for (name, edit, named) in edits {
+        let out = code_with("gcc_O2_dwarf2_x86_64", "late", ".debug_loc", edit);
+        assert_eq!(out.contains("kept"), named, "{name}:\n{out}");
     }
 }
 

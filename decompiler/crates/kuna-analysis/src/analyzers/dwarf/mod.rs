@@ -581,8 +581,7 @@ fn snapshot_unit_with_go(
             _ => false,
         };
         if snap.tag == gimli::DW_TAG_subprogram {
-            snap.frame_base = snap.low_pc.and_then(|low_pc|
-                kuna_dwarfframebase::FrameBase::stated(dwarf, unit, entry, low_pc));
+            snap.frame_base = kuna_dwarfframebase::FrameBase::stated(dwarf, unit, entry);
             snap.result_origin = match entry.attr_value(gimli::DW_AT_specification)
                 .or_else(|| entry.attr_value(gimli::DW_AT_abstract_origin)) {
                 None => ResultOrigin::Direct,
@@ -1346,8 +1345,11 @@ impl DwarfPass {
                         if snap.declaration {
                             continue;
                         }
-                        let frame_base = snap.frame_base.zip(cfa)
-                            .and_then(|(base, cfa)| base.offset(cfa, low_pc, &unwind, &bodies));
+                        let frame_base = snap.frame_base.zip(cfa).and_then(|(base, cfa)| {
+                            let listed =
+                                |list, most| kuna_dwarfframebase::stretches(&dwarf, &unit, low_pc, list, most);
+                            base.offset(cfa, low_pc, &unwind, &bodies, listed)
+                        });
                         if !snap.name.is_empty() {
                             let name = if signatures {
                                 snap.name.clone()
