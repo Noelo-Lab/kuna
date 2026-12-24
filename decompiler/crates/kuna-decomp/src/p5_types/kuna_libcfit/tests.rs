@@ -234,3 +234,48 @@ fn an_access_from_inside_a_string_spanning_its_elements_is_another_objects() {
     f.kuna_mark_libc_layout("termios");
     assert!(asked_record(&dp, Some(&f)).is_some(), "the table's own termios");
 }
+
+/// The legacy Microsoft runtime's stream record at its x64 offsets.
+fn iobuf(f: &TypeFactoryImpl) -> Rc<Datatype> {
+    let byte = f.get_base(1, type_metatype::TYPE_INT).unwrap();
+    let ptr = f.get_type_pointer(8, byte, 1).unwrap();
+    let int4 = f.get_base(4, type_metatype::TYPE_INT).unwrap();
+    f.kuna_mark_libc_layout("FILE");
+    let shell = f.get_type_struct("FILE").unwrap();
+    let fields = vec![
+        crate::dtype::TypeField::new(0, 0, "_ptr", Rc::clone(&ptr)),
+        crate::dtype::TypeField::new(1, 8, "_cnt", Rc::clone(&int4)),
+        crate::dtype::TypeField::new(2, 16, "_base", ptr),
+        crate::dtype::TypeField::new(3, 24, "_flag", int4),
+    ];
+    f.set_fields_struct_raw(&shell, fields, Vec::new(), 48, 8, 0).unwrap()
+}
+
+/// mingw's printf core indexes its `dest` bytewise where `fputc` calls it a
+/// `FILE *`: the record holds no array, so the index is no member access. A
+/// record with an array keeps the snap to it (`&entry->d_name[len - 5]`).
+#[test]
+fn an_unknown_index_meets_only_a_record_with_an_array() {
+    let f = factory();
+    let file = iobuf(&f);
+    assert!(laid_out(&file, &f));
+    assert!(holds_no_array(&file), "_ptr is a pointer, not a buffer");
+    assert!(!holds_no_array(&utsname(&f)), "sysname[i]");
+    assert!(!holds_no_array(&sigaction_head(&f)), "sa_mask");
+}
+
+/// A byte of a pointer member is no member's value; four bytes of one are the
+/// low half a narrowed pointer difference reads.
+#[test]
+fn a_byte_of_a_pointer_member_is_not_the_member() {
+    let f = factory();
+    let file = iobuf(&f);
+    assert!(pointer_split(&file, 0, Some(1)), "mingw's scanf core reading a string byte");
+    assert!(pointer_split(&file, 1, None), "a pointer stepped one byte");
+    assert!(pointer_split(&file, 17, None), "inside _base");
+    assert!(!pointer_split(&file, 0, Some(4)), "(int)(f->_ptr - f->_base)");
+    assert!(!pointer_split(&file, 0, Some(8)), "the member itself");
+    assert!(!pointer_split(&file, 16, None), "the start of _base");
+    assert!(!pointer_split(&file, 24, Some(1)), "a byte test of _flag");
+    assert!(!pointer_split(&file, 25, None), "inside an integer member");
+}
