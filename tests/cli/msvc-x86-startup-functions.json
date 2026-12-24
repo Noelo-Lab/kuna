@@ -1,0 +1,52 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "timeout_s": 60,
+  "cmd": [
+    "{{KUNA}}",
+    "functions",
+    "{{BIN}}"
+  ],
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^0x4012ce\\b",
+      "^0x4012f1\\b",
+      "^0x4012f9\\b",
+      "^0x401305\\b",
+      "^0x401480\\b",
+      "^0x4014b8\\b",
+      "^0x4014d8\\b",
+      "^0x401510\\b",
+      "^0x401540\\b",
+      "^0x401580\\b",
+      "^0x4015a0\\b",
+      "^0x4015b0\\b"
+    ],
+    "stdout_absent": [
+      "^0x4012e0\\b",
+      "^0x401354\\b",
+      "^0x40121b\\b",
+      "^0x401240\\b",
+      "^0x4013b6\\b",
+      "^0x40147c\\b",
+      "^0x401490\\b",
+      "^0x4014b0\\b",
+      "^0x4014d0\\b",
+      "^0x4014ff\\b",
+      "^0x401537\\b",
+      "^0x401572\\b",
+      "^0x40159b\\b"
+    ]
+  },
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe",
+    "binary_sha256": "6b995d1c96c22d2ef4ef082ef23b0f922807619a39ffbd56013b68e25d06bac7",
+    "binary_size": 3072,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe"
+  },
+  "notes": "The functions around a 32-bit MSVC program's startup code. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240, 0x4013b6 and 0x401490 are lookalikes that are blocks of other functions; 0x401480 and the starts from 0x4014b8 on stand right behind data that decodes as code. Only the exception filter around 0x401354, a block of common_main, calls 0x4015b0."
+}

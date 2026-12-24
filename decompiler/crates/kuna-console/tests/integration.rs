@@ -463,6 +463,9 @@ mod verify_s1_dwarf;
 #[path = "verify_s1_entry.rs"]
 mod verify_s1_entry;
 
+#[path = "verify_startupmain.rs"]
+mod verify_startupmain;
+
 #[path = "verify_s1_formatstring.rs"]
 mod verify_s1_formatstring;
 
@@ -617,3 +620,6 @@ mod verify_xref_walkmode;
 
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;
+
+#[path = "verify_operandpieces.rs"]
+mod verify_operandpieces;
