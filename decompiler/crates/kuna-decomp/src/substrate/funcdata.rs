@@ -5300,6 +5300,7 @@ impl Funcdata {
         if self.funcp.has_store() {
             if let Some(types) = glb.types() {
                 let _ = self.funcp.clear_unlocked_output(types);
+                let _ = self.funcp.reset_size_locked_inputs(types);
             }
             self.funcp.clear_unlocked_input();
         }

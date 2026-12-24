@@ -2189,9 +2189,39 @@ impl Action for ActionInputPrototype {
                 update_input_no_types(data, &triallist, &mut active);
             }
             crate::kuna_varargsave::mark_variadic(data);
+        } else if recoverable && data.is_high_on() {
+            refine_size_locked_inputs(data);
         }
         let _ = data.clear_dead_varnodes();
         0
+    }
+}
+
+/// (kuna) Give each parameter whose size alone is declared the type inference
+/// found for it. Such a parameter's Varnode is left unlocked, so the body is
+/// already typed by its uses; without this the header would still state the
+/// declared `undefined` word, and disagree with the body. C++ does this in
+/// `ActionNameVars::linkSymbols` through `Scope::overrideSizeLockType`; the port
+/// keeps parameters in the prototype's own store, not as Symbols.
+fn refine_size_locked_inputs(data: &mut Funcdata) {
+    for i in 0..data.get_func_proto().num_params() {
+        let Some((size, addr)) = data
+            .get_func_proto()
+            .get_param(i)
+            .filter(|p| p.is_size_type_locked())
+            .map(|p| (p.get_size(), p.get_address()))
+        else {
+            continue;
+        };
+        let Some(vn) = data.find_varnode_input(size, &addr) else { continue };
+        let Some(ty) = data.high_get_type(vn).filter(|ty| {
+            ty.get_size() == size
+                && ty.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN
+                && !crate::kuna_calleevote::is_go_typedesc_pointer(ty)
+        }) else {
+            continue;
+        };
+        let _ = data.get_func_proto_mut().refine_size_locked_input(i, ty);
     }
 }
 
