@@ -617,3 +617,6 @@ mod verify_xref_walkmode;
 
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;
+
+#[path = "verify_operandpieces.rs"]
+mod verify_operandpieces;
