@@ -42,6 +42,11 @@
 //!    frame before it builds one. A function does not tear down a frame it never
 //!    built; code that does is the symbol's own epilogue after a call that returns.
 //! 6. [`Guard::Unbounded`]: the flow from `c` closes within [`MAX_REGION_INSNS`].
+//! 7. [`Guard::Data`]: the fill holds no zero bytes on x86, whose assemblers pad
+//!    code with `nop`s. What follows them is a constant table that hand-written
+//!    assembly keeps in `.text`, which the walk decoded because it ran on.
+//! 8. [`Guard::Stubs`]: `c` is no AArch64 `b` over a whole number of 4 KiB. GNU ld
+//!    opens the stubs of its Cortex-A53 843419 fix with one, padded to 4 KiB.
 //!
 //! The pass only adds entries and never rebuilds the Listing, so no entry another
 //! oracle found can be lost. The decompiler's `funcboundflow` then stops the
@@ -78,6 +83,10 @@ pub enum Guard {
     Epilogue,
     /// The code that follows does not close within the instruction cap.
     Unbounded,
+    /// The zero bytes an assembler aligns an x86 table with precede it.
+    Data,
+    /// The jump over a page of linker stubs.
+    Stubs,
 }
 
 /// The new entries, address-sorted: one after each sized function symbol whose
@@ -118,6 +127,9 @@ pub fn probe(
     if known.contains(&c) || crate::entry::inside_body(bodies, c) {
         return Err(Guard::Known);
     }
+    if listing.instruction_at(c).is_some_and(|i| jumps_linker_stubs(i, wide)) {
+        return Err(Guard::Stubs);
+    }
     if let Some((at, last)) = listing.instruction_entry_before(end) {
         let falls_in = at.wrapping_add(u64::from(last.len)) == end && last.fall_through == Some(end);
         if falls_in && !last.flow.is_call {
@@ -144,11 +156,14 @@ pub fn probe(
 /// The first decoded instruction at or after `end` that is not fill: padding or a
 /// zero word that nothing but the instruction before it reaches, or a short jump
 /// over such fill. A known entry is never fill. [`Guard::Overrun`] when something
-/// else reaches the fill.
+/// else reaches the fill, [`Guard::Data`] at zero bytes on x86.
 fn past_fill(listing: &Listing, known: &BTreeSet<u64>, end: u64, wide: bool) -> Result<u64, Guard> {
     let mut at = end;
     loop {
         let insn = listing.instruction_at(at).ok_or(Guard::NotDecoded)?;
+        if x86_zeros(insn) {
+            return Err(Guard::Data);
+        }
         let next = if known.contains(&at) {
             None
         } else if filler(insn, wide) {
@@ -174,6 +189,12 @@ fn reached_otherwise(listing: &Listing, at: u64) -> bool {
     listing.refs_to(at).iter().any(|r| Some(r.from) != before || r.kind != RefKind::Code)
 }
 
+/// Two zero bytes as x86 decodes them, `ADD byte ptr [RAX],AL`.
+fn x86_zeros(insn: &Insn) -> bool {
+    insn.mnemonic.as_str().eq_ignore_ascii_case("add")
+        && crate::aif::kuna_aifnoppad::is_zero_fill_text(insn.mnemonic.as_str(), &insn.operands)
+}
+
 /// Alignment padding and zero words, over the disassembly text.
 fn filler(insn: &Insn, wide: bool) -> bool {
     use crate::aif::kuna_aifnoppad::{is_ori_fill, is_padding_text, is_zero_fill_text};
@@ -193,6 +214,14 @@ fn fill_jump(listing: &Listing, insn: &Insn, wide: bool) -> Option<u64> {
     let short = target >= after && target - insn.addr <= MAX_FILL_JUMP;
     let over_fill = listing.instructions_in_range(after, Some(target)).all(|(_, i)| filler(i, wide));
     (short && over_fill).then_some(target)
+}
+
+/// Whether `insn` is the `b` GNU ld opens its Cortex-A53 843419 stubs with: it
+/// jumps over them, and their size is a whole number of 4 KiB pages.
+fn jumps_linker_stubs(insn: &Insn, wide: bool) -> bool {
+    let &[target] = insn.branches() else { return false };
+    let over = target.wrapping_sub(insn.addr);
+    wide && insn.mnemonic.as_str() == "b" && target > insn.addr && over % 0x1000 == 0
 }
 
 /// The instructions the flow from `c` reaches without entering a callee or

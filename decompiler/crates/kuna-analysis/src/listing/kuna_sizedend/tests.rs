@@ -119,6 +119,21 @@ fn zero_words_and_jumps_over_fill_are_fill() {
     assert_eq!(run(body().into_iter().chain(far).collect(), &[0x200]), Ok(0x110), "a long jump is code");
 }
 
+/// Zero bytes on x86 align a table, not code.
+#[test]
+fn a_table_after_zero_bytes_is_no_entry() {
+    let table = [nop(0x110), text(op(0x114), "ADD", "byte ptr [RAX],AL"), op(0x118), ret(0x11c)];
+    assert_eq!(run(body().into_iter().chain(table).collect(), &[]), Err(Guard::Data));
+}
+
+/// GNU ld's jump over a page of its own stubs is no function.
+#[test]
+fn a_jump_over_linker_stubs_is_no_entry() {
+    let jump = |to| [text(insn(0x110, FlowKind::UnconditionalBranch, &[to]), "b", ""), ret(to)];
+    assert_eq!(run(body().into_iter().chain(jump(0x1110)).collect(), &[0x1110]), Err(Guard::Stubs));
+    assert_eq!(run(body().into_iter().chain(jump(0x1114)).collect(), &[0x1114]), Ok(0x110), "a thunk");
+}
+
 /// Code that tears down a frame it never built is the symbol's own epilogue.
 #[test]
 fn an_epilogue_after_a_returning_call_is_no_entry() {

@@ -10941,15 +10941,18 @@ exported function keeps its `.dynsym` `st_size` in a stripped image. From
 `st_value + st_size` the pass steps over fill (padding, a zero word, an `ori` of a
 register into itself, or a jump of at most 32 bytes over such fill) that only the
 instruction before each reaches and that is no known entry, and takes the first other
-instruction the walk decoded as an entry when six guards hold: it is not already an
+instruction the walk decoded as an entry when eight guards hold: it is not already an
 entry, a sized symbol's start or inside one; the symbol's last instruction does not
 fall through into its end unless it is a call; no branch or non-call reference of the
 symbol lands in the fill or in the candidate's flow other than on the candidate (a
 switch case or a branch into the code after a size that is short); that flow, stopping
 at known entries, never reaches back into the symbol (an out-of-line block); its
 straight-line code does not restore a stack frame before building one (the symbol's
-own epilogue after a call that returns, under a size that is short); and the flow
-closes within 16,384 instructions. Like `tailcallentry` it reads the completed walk,
+own epilogue after a call that returns, under a size that is short); the flow
+closes within 16,384 instructions; the fill holds no zero bytes on x86, where they
+align a constant table that hand-written assembly keeps in `.text`; and the
+candidate is no AArch64 `b` over a whole number of 4 KiB, with which GNU ld opens the
+stubs of its Cortex-A53 843419 fix. Like `tailcallentry` it reads the completed walk,
 emits entries only, and never rebuilds the Listing, so no entry can be lost; the
 `falseentry` consumer treats them as attested, as it does `ptrentry`'s, and
 `funcboundflow` then stops the neighbour's flow at the new entry. It needs the
