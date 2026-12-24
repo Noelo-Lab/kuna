@@ -3578,6 +3578,66 @@ passes only the pointer. `hand_off` jumps through a pointer the entry walk canno
 untouched, so its call refuses `x8` with a warning. Used by
 `tests/cli/passthrough-drops-an-x8-its-callee-hands-only-to-calls-that-never-read-it-aarch64.json`.
 
+### `callargs_unprovenlist_aarch64.so` — a recovered list that is no sound claim of arity
+
+`callargs_unprovenlist_aarch64.c`, 2616 bytes, SHA-256
+`ebce1e2885fb42d098f0d34b527626d90ba402194953bdf6ce9709f14c7add0c`:
+the recipe is its first comment. `report(error, lex, code, fmt, ...)` passes its own variadic tail to
+`vsnprintf`'s stand-in, and its recovered list carries a double in front. `check`'s two calls pass none,
+and keep their integers. Used by
+`tests/cli/passthrough-keeps-the-arguments-an-unproven-list-names-aarch64.json`.
+
+### `callargs_slots_pe_x86_64.exe` — one Windows x64 slot, two registers
+
+`callargs_slots_pe_x86_64.c`, 3584 bytes, SHA-256
+`e664d670c41b72cb6184c26c07c4235013861d5af52e04ac3e511301f6338894`:
+the recipe is its first comment. `wrap(double x, int m, int n)` hands `x` on untouched and is recovered
+taking it in `rcx`, the integer register of `xmm0`'s slot. Used by
+`tests/cli/passthrough-binds-both-registers-of-a-windows-x64-slot.json`.
+
+### `callargs_words_i386` — one stack double where the callee reads two words
+
+`callargs_words_i386.c`, 8664 bytes, SHA-256
+`eb568648a5cac16c0c5b2218c5333cf71db99336e34626e93abb5d09f76fe1f3`:
+the recipe is its first comment. `take` reads its double as two 4-byte words, and three more arguments
+follow it. Used by
+`tests/cli/passthrough-binds-stack-arguments-by-their-bytes.json`.
+
+### `callargs_countedxmm_x86_64.so` — a double moved into a whole `xmm0` for a variadic call
+
+`callargs_countedxmm_x86_64.c`, 13368 bytes, SHA-256
+`c460daf13dcf3c31c266448269519204401723e72444bb7ca3ea2ff7cdd5ae69`:
+the recipe is its first comment. `caller` counts two vector registers in `al` and loads the first with
+`movq %rcx,%xmm0`, a 16-byte write. Used by
+`tests/cli/floatcalls-passes-the-double-a-variadic-call-counts-in-a-whole-xmm0.json`.
+
+### `callargs_unreadarg_x86_64.so` — an unread argument computed for the call, and one that is not
+
+`callargs_unreadarg_x86_64.c`, 13608 bytes, SHA-256
+`e1c69f507c84db11fdab6346b34697fd7453ba0211f28c6533c35ecf3a26a85a`:
+the recipe is its first comment. `drop` passes a `0` that `hash_remove` never reads; `rem` leaves the
+remainder of its `idiv` in `edx` at a call of the two-parameter `half`. Used by
+`tests/cli/passthrough-keeps-an-unread-argument-computed-for-the-call.json`. `callargs_unreadarg_plt_x86_64.so` (13904 bytes, SHA-256
+`bff715a1fe2290ce2364ca062502c2b67ce9edef3729963b95bacfdb24e7991e`) is the same source linked without
+`-Bsymbolic`: `rem` calls `half` through its PLT stub and keeps the remainder,
+`tests/cli/passthrough-keeps-a-leftover-register-where-another-object-can-interpose.json`.
+
+### `callargs_ite_arm.so` — two moves on opposite conditions
+
+`callargs_ite_arm.c`, 5340 bytes, SHA-256
+`2283ac94b9bc3fd265c5ecde8872b2e30bce3913c13fccc1446dfe3d74e5a69d`:
+the recipe is its first comment. `set` fills `r3` with `ite ne; movne r3, #1; moveq r3, #0`, so no run
+reads the caller's `r3`. Used by
+`tests/cli/calleedeadarg-follows-no-path-that-skips-both-moves-of-an-ite-arm.json`.
+
+### `callargs_mrs_arm` — a register an instruction clears before it branches
+
+`callargs_mrs_arm.s`, 4784 bytes, SHA-256
+`a29c14f4d5094ed3a42fe887e8661eacba86d7e347723708573a6293e08cabc1`:
+the recipe is its first comment. `ticks` opens with `mrs r0, IPSR`, which lifts to a write of `r0`, a
+branch on the mode, and an `or` into `r0`. Used by
+`tests/cli/calleedeadarg-credits-the-write-an-instruction-makes-before-it-branches-arm.json`.
+
 ### `callargs_interpose_x86_64.so`, `callargs_interpose_aarch64.so` — an unread argument at calls another object can interpose
 
 `callargs_interpose_<arch>.s` built as `passthrough_storeonly`, 2416 and 2448 bytes, SHA-256
@@ -3586,10 +3646,10 @@ untouched, so its call refuses `x8` with a warning. Used by
 body that never reads the third argument register. `sum_pub` is a default-visibility export,
 `sum_prot` a protected one. `via_plt` reaches `sum_pub` through its PLT stub, `via_got` and
 `call_got` through its GOT slot (`jmp`/`call *sum_pub@GOTPCREL(%rip)`; AArch64 `adrp; ldr; br`/`blr
-x16`), and those keep the `5` they pass there: another object's `sum_pub` may read it. `direct`
-branches to `sum_prot`, and `via_alias` straight to `sum_pub` through the local alias gcc's
-`-fno-semantic-interposition` emits, so both run the body kuna reads, and the `5` is dropped. Used
-by `tests/cli/passthrough-keeps-an-unread-argument-where-another-object-can-interpose.json` and its
+x16`), where another object's `sum_pub` may read it. `direct` branches to `sum_prot`, and
+`via_alias` straight to `sum_pub` through the local alias gcc's `-fno-semantic-interposition` emits,
+so both run the body kuna reads. Each caller computes a `5` into that register for its call alone,
+and every call keeps it. Used by `tests/cli/passthrough-keeps-an-unread-argument-where-another-object-can-interpose.json` and its
 `-aarch64` twin.
 
 ### `callargs_vecpiece_x86_64.so` — a `double` handed on as the low half of whole `xmm` registers

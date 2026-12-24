@@ -17,11 +17,9 @@
     `ccw_intshelper` is `ldr w0,[x0]; ret`: it never reads the q0 `ccw_ints`
     loads, so q0 is no argument, and the call passes only the pointer (it
     printed `ccw_intshelper(*a0,a1 + 1)`, binding the q0 load to the pointer
-    parameter).  `ccw_phi` also moves its x2 into x1 before the tail call;
-    `ccw_helper` hands x1 unwritten to `ccw_formatter`, which never reads it,
-    so once `ccw_helper` has been decompiled the call drops it as no argument
-    (`passthrough`'s handed-on proof): `ccw_helper(v1,a0)`, where it printed
-    `ccw_helper(v1,a0,a2)`.
+    parameter).  `ccw_phi` also moves its x2 into x1 before the tail call:
+    `ccw_helper` never reads x1, and the move is there for the call, so the
+    call keeps the argument: `ccw_helper(v1,a0,a2)`.
   -->
   <binaryimage arch="x86:LE:64:default:gcc">
     <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
@@ -58,7 +56,7 @@
   <stringmatch name="the mixed record keeps its short field" min="1" max="1">a0->field_0x16</stringmatch>
   <stringmatch name="a dynamic double array is a double access" min="1" max="1">^(double|float8) ccw_array\((double|float8) \*a0,</stringmatch>
   <stringmatch name="a non-dominated split value is typed float8" min="1" max="1">float8 v1; // d0</stringmatch>
-  <stringmatch name="the non-dominated value reaches the split callee" min="1" max="1">ccw_helper\(v1,a0\);</stringmatch>
+  <stringmatch name="the non-dominated value reaches the split callee" min="1" max="1">ccw_helper\(v1,a0,a2\);</stringmatch>
   <stringmatch name="a non-dominated split value is not left untyped" min="0" max="0">unsigned long v1; // d0</stringmatch>
   <stringmatch name="an integer call beside a q touch passes only the integer its callee reads" min="1" max="1">ccw_intshelper\(\(unsigned int \*\)\(a1 \+ 1\)\);</stringmatch>
 </decompilertest>

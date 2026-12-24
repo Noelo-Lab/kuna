@@ -3104,8 +3104,8 @@ classified:
   The return-write, callee-memory, wide-return and `swiftself` probes skip
   the slot the same way. An
   instruction whose p-code branches inside itself is scored against the set it
-  was entered with and credits none of its writes, so a conditionally-executed
-  write cannot hide a later read. ARM's conditional execution, a Thumb IT
+  was entered with and its writes before that branch, and credits no other, so
+  a conditionally-executed write cannot hide a later read. ARM's conditional execution, a Thumb IT
   block and x86's `cmov` branch to the next instruction instead (`CBRANCH
   inst_next`, then the write), and the path that takes that branch starts from
   the registers written before it, so the write counts only on the path that
@@ -3117,7 +3117,16 @@ classified:
   the walk once credited the write on both paths, proved the register dead and
   dropped it, and a use-after-free test's call lost all three arguments. With
   `armfloatargs` on, a VFP range that some path writes that way before any
-  instruction that always runs is not proven dead firmly either. AArch64's
+  instruction that always runs is not proven dead firmly either. Each side of
+  a conditional branch also knows the condition from there on, as the values of
+  the one-byte flags it was computed from that it allows, until one of them is
+  written
+  (`kuna_calleedeadarg/flagpaths.rs (FlagPath)`): Thumb's `ite ne; movne r3,#1;
+  moveq r3,#0` always writes `r3`, and no path skips both moves (jansson armhf's
+  `json_real_set(json, value)`, whose call lost its `json_t *` to an `r3` the
+  callee never reads; fixture `callargs_ite_arm`). A write an instruction makes
+  before its own first branch does count: `mrs r0,IPSR` clears `r0` and then
+  ors the mode into it (fixture `callargs_mrs_arm`). AArch64's
   `csel` branches inside itself, and was scored against the set it was entered
   with all along. With `armfloatargs` on, the paths that
   skip a conditional return are also walked, separately, for that option's leaf
@@ -3559,7 +3568,10 @@ classified:
   %rax,%xmm0` all write the whole `xmm0`, and libtiff `L16fromY` printed
   `LogL16fromY(em)` against `int LogL16fromY(double a0,int a1)`, the `em`
   bound to the `double`; libpng's `png_set_cHRM` passed none of its eight
-  doubles to `png_fixed`. Two other gates
+  doubles to `png_fixed`. A SysV variadic callee, which states no float slot,
+  answers for as many of them as the call counts in `al` (`kuna_calleefloatreads.rs
+  (counted_slot_width)`): gcc -O0 passes a variadic `double` with `movq
+  %rcx,%xmm0` (fixture `callargs_countedxmm_x86_64`). Two other gates
   take the same evidence. The ARM hard-float model refuses a `d`-register call
   trial without a callee contract (`kuna_armfloatreturn.rs (call_input_allowed)`),
   and a body that reads the whole `d` register is one, so `twocalls` passes the
@@ -8857,9 +8869,17 @@ arguments the stated list does not name, one the model's fill order puts after
 every argument kept, once the whole stated list is kept, follows it; the
 others, and every argument past the end of the kept run, are refused, except
 that one past the whole stated list the callee's entry walk proves it never
-reads is dropped without a word: it is no argument (gcc's IPA-RA sets `rdi`
-and `esi` for the next call before calling `fscale(float)`, which never reads
-them). A path may also hand the register unwritten to a direct call: it is
+reads is dropped without a word where the register only happens to hold a value
+(`kuna_passthrough.rs (leftover_register)`): something past the call reads it
+(gcc's IPA-RA sets `rdi` and `esi` for the next call before calling
+`fscale(float)`, which leaves them alone), it is the second result of an
+instruction run for its first (`idiv` leaves a remainder in `edx` beside the
+quotient a caller passes), or the function neither writes nor reads it and hands
+it to no callee that reads it, so passing it on would give the function a
+parameter too. Any other value is the caller's argument as far as
+the caller shows, and the call keeps it: bash's `hash_remove(name, functions,
+0)` ignores its flags, and u-boot's `ubifs_debugging_init(c)` its `c` (fixture
+`callargs_unreadarg_x86_64`). A path may also hand the register unwritten to a direct call: it is
 dropped there only where the walk continued through that call's target, and
 every target it reaches in turn, shows no read of it (the forward summary
 `argclobber` reads, `ForwardTransfer::transfer_free`, in which a recursive
@@ -8882,20 +8902,33 @@ A protected or hidden function, and an executable's own, binds where it is
 defined, and a direct branch runs the body it names: a linker branches
 straight to a symbol another object can interpose only through a PLT entry,
 so a direct call to the definition (`-Bsymbolic-functions`, as Ubuntu links
-libjansson, or gcc's `-fno-semantic-interposition` alias) still drops (fixture
-`callargs_interpose_<arch>`). Only a trailing run of them is dropped, since dropping one moves every
+libjansson, or gcc's `-fno-semantic-interposition` alias) still drops (fixtures
+`callargs_unreadarg_x86_64`, whose `rem` keeps the remainder where it is linked to call `half`
+through its PLT stub, and `callargs_interpose_<arch>`). Only a trailing run of them is dropped, since dropping one moves every
 argument after it a slot forward: `count(seed, kind, id)` never reads `seed`,
 and `count(2, id)` would bind the `2` to it. libpng 1.6.43's `png_write_tEXt`
 (a hidden symbol) reassigns `text_len` before reading it (`pngwutil.c`
-1543-1547), so `png_write_zTXt`'s `png_write_tEXt(png_ptr, key, text, 0)`
-drops the `0`. A forwarded register past a stated
+1543-1547), and `png_write_zTXt`'s `png_write_tEXt(png_ptr, key, text, 0)` keeps the
+`0` it computes for it. A forwarded register past a stated
 register the call neither passes nor forwards is refused at the call with a
 warning, as the call's own arguments are (`kuna-passthrough-filegap.xml`). An insertion in front of the call's own arguments moves them, so it is made only
 where the model assigns the kept list (the settled list included) to exactly
 its stated storage at the callee's stated types. Where a float slot also
 consumes a core one, the register sits elsewhere once a gap is removed, and the
-insertion is not made: Windows x64 groups `xmm0` with `rcx`, and MIPS o32 rules
-make a leading float consume `a0`/`a1`. A register file is the type class of
+insertion is not made: MIPS o32 rules make a leading float consume `a0`/`a1`.
+Windows x64 groups `xmm0` with `rcx`, so either register is the callee's first
+argument (`kuna_passthrough.rs (model_rank)`): a wrapper recovered taking its
+untouched `double` in `rcx` passes it to a callee that states `xmm0` (fixture
+`callargs_slots_pe_x86_64`).
+
+A stated list may name a parameter its callee does not have. Where the list is
+no sound claim of arity (`RecoveredTypes::arity_sound`), it orders a call's
+arguments, but a plan that would refuse one the list names, for a parameter in
+front of it that the call does not pass, is not applied, and the call keeps the
+list its own scoring gave it (`kuna_passthrough.rs (refuses_stated)`). clang's
+AArch64 prologue of a variadic function stores `q0`, which jansson's
+`error_set` recovers as a first `double`; each `error_set(error, lex, code,
+msg)` keeps its four arguments (fixture `callargs_unprovenlist_aarch64`). A register file is the type class of
 the model input entries the register overlaps, with grouped entries one file,
 as upstream's resource sections count them.
 
@@ -8931,11 +8964,13 @@ registers is left alone, since position says nothing about its pieces. A
 stack argument binds to the stated parameter at its position too
 (`bound_plan`): the registers in front of it are planned as above against the
 stated list's registers, and a stack argument is kept where every stated
-register is kept and the stated parameter at its position is the same stack
-slot (a callee may state a narrower parameter in the slot, as libtiff's
-`TIFFWriteDirectoryTagData` states a `uint32` at `stack:8`), or where it is
-past the whole stated list. From the first stack argument that is not, it and
-every one after it are refused and named (`argument in stack slot 0x8 not
+register is kept, the call passes each stated stack parameter in front of it,
+and it holds part of a stated one (a callee may state a narrower parameter in
+the slot, as libtiff's `TIFFWriteDirectoryTagData` states a `uint32` at
+`stack:8`) or lies past the whole stated list. The bytes decide, not the count:
+a 32-bit callee may read a `double` as two words, which its caller passes as
+one, and every argument behind it still follows in the stated order (fixture
+`callargs_words_i386`). Any other stack argument is refused and named (`argument in stack slot 0x8 not
 printed: ...`), and a register past the stated registers is refused where a
 stated stack parameter follows them, since it would bind to that one. Nothing
 is dropped from such a list. Both paths skipped a call with a stack argument
@@ -10411,15 +10446,23 @@ save area the list stands as a fixed list stands for its callee: an argument of
 that file holds its place where nothing in the call contradicts it, named or
 variadic (`v_sum(3, a, a + 1, a + 2)` on AArch64, whose body reads no float
 `va_arg`, binds).
-Otherwise every argument past the list is refused and named at the call
+Where some argument's place is not proven, the ones in front of it that hold
+theirs whatever the list lacks are kept: with no `double` in the call and no
+vector register proven named, the general registers in their order and then,
+once all of them are passed, the stack slots. OpenSSH's `sshlog(file, func,
+line, showfunc, level, suffix, fmt, ...)` has `fmt` on the stack and prints
+`(...)`, and its calls keep every argument. Every one from the first in doubt on
+is refused and named at the call
 (`argument in XMM0_Qa not printed: sub_12b0's recovered named parameters are
 not all of them, so nothing places it`), and listed among the call's
 incomplete arguments. `f7(q, 2, 3, 4, 5, 6, 7, 2.5, 9L)` printed
 `f7(a0,2,3,4,5,6,dat_400120,7,9)`, the `2.5` in `g`'s place; it prints
-`f7(a0,2,3,4,5,6)` and refuses the rest. jansson's `jsonp_error_set` prints
+`f7(a0,2,3,4,5,6,7)`, the first stack slot being the named argument, and
+refuses the `2.5` and the `9`. jansson's `jsonp_error_set` prints
 `(...)`: a call that passes its six named integers in the general registers
-binds them, since they hold their places named or variadic, while one that
-also passes a `double` refuses every argument (fixture `varargsave_gap_x86_64`'s
+binds them, since they hold their places named or variadic, and one that
+also passes a `double` keeps those the prologue proves named and refuses the
+`double` (fixture `varargsave_gap_x86_64`'s
 `eset`). `vfd(double d, int n, ...)`, whose body never reads `n`, prints
 `(double a0,...)`, and `vfd(1.0, 5, 2.5)` printed `2.5` in `n`'s place; it
 refuses the `5` and the `2.5`; clang does not even set the `5` its callee

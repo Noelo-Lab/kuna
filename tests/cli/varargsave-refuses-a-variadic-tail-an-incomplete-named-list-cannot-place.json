@@ -27,7 +27,7 @@
       "eq": 0
     },
     "stdout_matches": [
-      "  sub_17a0\\(\\); // warn: argument in XMM0_Qa not printed: sub_17a0's recovered named parameters are not all of them, so nothing places it, warn: argument in RDI not printed: sub_17a0's recovered named parameters are not all of them, so nothing places it",
+      "  sub_17a0\\(a0,1,2,3,4,0x428\\); // warn: argument in XMM0_Qa not printed: sub_17a0's recovered named parameters are not all of them, so nothing places it\\n",
       "  sub_1810\\(dat_418\\); // warn: argument in XMM1_Qa not printed: sub_1810's recovered named parameters are not all of them, so nothing places it\n",
       "  sub_17a0\\(a0,1,2,3,4,0x42b,7\\);\n",
       "  sub_1710\\(1,0x428,dat_420\\);\n",
@@ -38,6 +38,6 @@
       "sub_1810\\(dat_418,dat_420"
     ]
   },
-  "notes": "eset prints (...) and vfd (double a0,...): calle_d's double printed in front of eset's six named integers (sub_17a0(dat_420,a0,1,...)), and callb's 2.5 in vfd's n slot, its 5 dropped. Both refuse every argument past the list now; calle_i's integers, which hold their places named or variadic, and callb_i's named n still bind.",
-  "probe_id": "p-b2a25e545d83"
+  "notes": "eset prints (...) and vfd (double a0,...): calle_d's double printed in front of eset's six named integers (sub_17a0(dat_420,a0,1,...)), and callb's 2.5 in vfd's n slot, its 5 dropped. The prologue proves eset's six integers named, so calle_d keeps them and refuses the double; callb refuses its 2.5. calle_i's integers, which hold their places named or variadic, and callb_i's named n still bind.",
+  "probe_id": "p-a923c5894da3"
 }

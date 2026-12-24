@@ -6,12 +6,12 @@
 // so a call that reaches it through the dynamic linker -- its PLT stub
 // (via_plt), or its GOT slot as -fno-plt builds do (via_got's `jmp
 // *sum_pub@GOTPCREL(%rip)`, call_got's `call *...`) -- may run another
-// object's sum_pub, whose body may read rdx: those calls keep the 5. direct
-// calls sum_prot, a protected symbol the linker binds here, so the body read is
-// the one that runs, and the 5 is dropped as no argument. via_alias branches
-// straight to sum_pub through the local alias gcc's -fno-semantic-interposition
-// emits (`sum_pub.localalias`), as -Bsymbolic-functions links libjansson's
-// calls: a direct branch always runs the body it names, so it drops the 5 too.
+// object's sum_pub, whose body may read rdx. direct calls sum_prot, a protected
+// symbol the linker binds here, so the body read is the one that runs. via_alias
+// branches straight to sum_pub through the local alias gcc's
+// -fno-semantic-interposition emits (`sum_pub.localalias`), as
+// -Bsymbolic-functions links libjansson's calls. Each caller computes the 5 for
+// its call alone, so every call keeps it.
 	.text
 	.globl	sum_pub
 	.type	sum_pub,@function

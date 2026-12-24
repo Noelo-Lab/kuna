@@ -101,8 +101,12 @@
 //!   positive one: the callee demonstrably CLOBBERS the register, so the value
 //!   the caller left there cannot be reaching it.
 //! * An instruction whose p-code contains an internal (constant-space) branch is
-//!   scored against the set it was ENTERED with and credits none of its writes:
-//!   a conditionally-executed write must not hide a later read.
+//!   scored against the set it was ENTERED with plus its writes before that
+//!   branch, and credits no other: a conditionally-executed write must not hide
+//!   a later read.
+//! * A predicated instruction branches to the next one, and the walk goes on
+//!   down both paths. Each side of a conditional branch knows the condition, so
+//!   of two moves on opposite conditions no path skips both ([`flagpaths`]).
 //! * A walk that records NO terminator at all proves nothing either, and this
 //!   one is easy to read the wrong way round: the "written before every
 //!   terminator" test is a conjunction, so over an empty list it holds for every
@@ -146,11 +150,17 @@ const MAX_PROBE_INSTRUCTIONS: u32 = 192;
 /// declares itself incomplete.
 const MAX_WRITTEN_BYTES: usize = 4096;
 
+/// How often the walk takes one instruction for different flag values
+/// ([`flagpaths`]) before it stops telling them apart there.
+const MAX_FLAG_VISITS: usize = 4;
+
 /// How many cuts one summary keeps before declaring itself incomplete.
 const MAX_CUTS: usize = 64;
 
 mod byteset;
 use byteset::ByteSet;
+mod flagpaths;
+use flagpaths::FlagPath;
 mod stackargs;
 use stackargs::{FirstStackArg, Stored, Temps};
 
@@ -1376,11 +1386,19 @@ struct Frame {
     written: ByteSet,
     pushed: Pushed,
     stored: Stored,
+    flags: FlagPath,
+}
+
+/// What a path had done when the walk took an instruction.
+struct Visit {
+    written: ByteSet,
+    flags: FlagPath,
+    pushed: Pushed,
 }
 
 /// The stack slots a path has pushed registers into, and which register bytes
 /// it never wrote went there, while nothing has read the slot back.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Pushed {
     /// The stack pointer the pushes moved, `(offset, size)` in the register space.
     sp: Option<(u64, u32)>,
@@ -1627,6 +1645,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         written: ByteSet::new(),
         pushed: Pushed::default(),
         stored: Stored::default(),
+        flags: FlagPath::default(),
     }];
     let mut skips = Vec::new();
     let skip_to = if follow { Skips::Aside(&mut skips) } else { Skips::Dropped };
@@ -1685,7 +1704,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     first: Option<&FirstStackArg>,
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
 ) {
-    let mut visited: HashMap<(int4, u64), ByteSet> = HashMap::new();
+    let mut visited: HashMap<(int4, u64), Vec<Visit>> = HashMap::new();
     let mut budget = MAX_PROBE_INSTRUCTIONS;
     let follow = !matches!(skips, Skips::Dropped);
     let mut found = Vec::new();
@@ -1705,19 +1724,27 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         let key = (sp.get_index(), offset);
         // A revisit whose incoming written set is a SUPERSET of one already
         // processed adds nothing: the earlier, more conservative pass recorded
-        // at least every read-before-write this one would.
-        if let Some(prev) = visited.get(&key) {
-            if prev.is_subset(&frame.written) {
-                frame.pushed.flush(res);
-                continue;
-            }
+        // at least every read-before-write this one would, where it allowed
+        // every flag value this one does.
+        let seen = visited.entry(key).or_default();
+        if seen.len() >= MAX_FLAG_VISITS {
+            frame.flags = FlagPath::default();
         }
-        visited.insert(key, frame.written.clone());
-        if budget == 0 || res.cuts.len() > MAX_CUTS || frame.written.len() > MAX_WRITTEN_BYTES {
+        if let Some(prev) = seen.iter().find(|v| v.written.is_subset(&frame.written) && v.flags.covers(&frame.flags)) {
+            // That pass also finds what reads back the same pushes.
+            if prev.pushed != frame.pushed {
+                frame.pushed.flush(res);
+            }
+            continue;
+        }
+        // Walked again for its flags alone, an instruction costs no budget.
+        let again = seen.iter().any(|v| v.written.is_subset(&frame.written));
+        seen.push(Visit { written: frame.written.clone(), flags: frame.flags.clone(), pushed: frame.pushed.clone() });
+        if (budget == 0 && !again) || res.cuts.len() > MAX_CUTS || frame.written.len() > MAX_WRITTEN_BYTES {
             res.complete = false;
             break;
         }
-        budget -= 1;
+        budget -= u32::from(!again);
         let mut emit = EntryEmit::default();
         let len = match tr.one_instruction(&mut emit, &frame.at) {
             Ok(n) if n > 0 => n,
@@ -1734,9 +1761,17 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
             continue;
         }
         let skip = if follow { Some(&mut found) } else { None };
-        let paths = (frame.pushed, frame.stored);
+        let paths = (frame.pushed, frame.stored, frame.flags);
         match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first) {
-            Some(next) => todo.extend(next),
+            // The path that skips a predicated write goes first: it has the
+            // smaller written set, so the one that ran it is a superset where
+            // the two meet, and costs no second walk of what follows.
+            Some(mut next) => {
+                if next.len() == 2 && next[0].at == next[1].at {
+                    next.reverse();
+                }
+                todo.extend(next)
+            }
             None => break,
         }
         match &mut skips {
@@ -1798,6 +1833,7 @@ fn end_at_return(
                     written: w.clone(),
                     pushed: Pushed::default(),
                     stored: Stored::default(),
+                    flags: FlagPath::default(),
                 }),
         ),
         _ => res.lost |= !targets.is_empty(),
@@ -1871,7 +1907,7 @@ fn step_instruction(
     res: &mut CalleeEntryDead,
     emit: &EntryEmit,
     written: ByteSet,
-    (mut pushed, mut stored): (Pushed, Stored),
+    (mut pushed, mut stored, mut flags): (Pushed, Stored, FlagPath),
     at: &Address,
     len: i32,
     skip: Option<&mut Vec<Frame>>,
@@ -1879,10 +1915,11 @@ fn step_instruction(
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
 ) -> Option<Vec<Frame>> {
-    let incoming = written.clone();
     let mut cur = written;
+    let mut branched = false;
     let mut targets: Vec<Address> = Vec::new();
     let mut before: Vec<ByteSet> = Vec::new();
+    let mut taken: Vec<FlagPath> = Vec::new();
     let mut ends_flow = false;
     let multi_store = emit
         .ops
@@ -1921,10 +1958,9 @@ fn step_instruction(
     let mut moved = 0;
     for (k, op) in emit.ops.iter().enumerate() {
         let pushing = push.as_ref().is_some_and(|(_, ks)| ks.contains(&k));
-        // Reads. An instruction that branches inside itself is scored against
-        // the set it was entered with, since a conditionally-executed write
-        // earlier in the same instruction may not have run.
-        let base = if emit.internal_flow { &incoming } else { &cur };
+        // Reads. `cur` holds no write an instruction that branches inside itself
+        // may have skipped (see the writes below).
+        let base = &cur;
         let value_erasing = is_value_erasing(op);
         let formal = value_erasing || compares_with_itself(op);
         for (i, v) in op.ins.iter().enumerate() {
@@ -2070,7 +2106,18 @@ fn step_instruction(
                     // whole instruction is being read anyway.
                     Some(sp) if sp.get_type() == spacetype::IPTR_CONSTANT => {}
                     Some(sp) => {
-                        targets.push(Address::new(Rc::clone(sp), op.ins[0].offset));
+                        let target = Address::new(Rc::clone(sp), op.ins[0].offset);
+                        // Each side of a conditional branch, a predicated
+                        // instruction's included, knows the condition from here on.
+                        let cond = op.ins.get(1).filter(|_| op.opc == OpCode::CPUI_CBRANCH && !emit.internal_flow);
+                        let on = |value: bool| match cond {
+                            Some(c) => flags.assume(&emit.ops[..k], c, value, res.reg_idx),
+                            None => Some(flags.clone()),
+                        };
+                        let (jump, fall) = (on(true), on(false));
+                        let Some(jump) = jump else { continue };
+                        taken.push(jump);
+                        targets.push(target);
                         // The path that takes the branch has run only the ops
                         // before it: x86 `cmovnz %rsi,%rdi` is `CBRANCH
                         // inst_next` and then the write of `rdi`, so on the
@@ -2078,6 +2125,13 @@ fn step_instruction(
                         before.push(cur.clone());
                         if op.opc == OpCode::CPUI_BRANCH {
                             ends_flow = true;
+                        }
+                        match fall {
+                            Some(fall) => flags = fall,
+                            None => {
+                                ends_flow = true;
+                                break;
+                            }
                         }
                     }
                     None => {
@@ -2091,8 +2145,14 @@ fn step_instruction(
             }
             _ => {}
         }
-        // Writes, credited only for an instruction with no internal branching.
-        if !emit.internal_flow {
+        if let Some(o) = op.out.as_ref().filter(|o| o.space.as_ref().is_some_and(|s| s.get_index() == res.reg_idx)) {
+            flags.wrote(o.offset, o.size as u64);
+        }
+        // Writes. In an instruction that branches inside itself, only those
+        // before its first branch always run: Thumb's `mrs r1, IPSR` clears
+        // `r1`, and then ors a value into it where the mode is privileged.
+        branched |= matches!(op.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH);
+        if !emit.internal_flow || !branched {
             if let Some(o) = &op.out {
                 if let Some(sp) = o.space.as_ref() {
                     if sp.get_index() == res.reg_idx {
@@ -2117,15 +2177,17 @@ fn step_instruction(
     let mut before = before.into_iter();
     let mut next: Vec<Frame> = targets
         .into_iter()
-        .map(|t| Frame {
+        .zip(taken)
+        .map(|(t, flags)| Frame {
             at: t,
             written: before.next().unwrap_or_else(|| cur.clone()),
             pushed: pushed.clone(),
             stored: stored.clone(),
+            flags,
         })
         .collect();
     if !ends_flow {
-        next.push(Frame { at: at + len as i64, written: cur, pushed, stored });
+        next.push(Frame { at: at + len as i64, written: cur, pushed, stored, flags });
     }
     Some(next)
 }

@@ -678,6 +678,34 @@ fn a_narrower_stated_stack_parameter_is_the_slot_the_call_fills() {
 }
 
 #[test]
+fn a_list_that_is_no_arity_claim_removes_no_argument_it_names() {
+    let sp = reg_space();
+    let proto = crate::fspec::FuncProto::new();
+    let (have, stated) = (regs(&sp, &[RDI, RSI]), regs(&sp, &[XMM0, RDI, RSI]));
+    let lost = plan(&[RDI, RSI], &[XMM0, RDI, RSI], &[], true);
+    assert_eq!(lost.refused, vec![0, 1]);
+    assert!(refuses_stated(&proto, &lost, &have, &stated), "error_set(e, l) against (double, e, l)");
+    let (have, stated) = (regs(&sp, &[XMM0, RDI]), regs(&sp, &[RDI]));
+    let extra = plan(&[XMM0, RDI], &[RDI], &[], true);
+    assert_eq!(extra.refused, vec![0]);
+    assert!(!refuses_stated(&proto, &extra, &have, &stated), "the list never named xmm0");
+}
+
+#[test]
+fn a_stack_double_the_callee_reads_as_two_words_holds_both() {
+    let st = stack_space();
+    let at = |o: u64, n: int4| (Address::new(Rc::clone(&st), o), n);
+    let (have, stated) = ([at(4, 8), at(12, 4)], [at(4, 4), at(8, 4), at(12, 4)]);
+    let got = bound_plan(&have, &stated, &[], false, rank, |_| true, |_| false).unwrap();
+    assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "take(d, 1): take states two words for d");
+    assert!(got.refused.is_empty());
+    let got = bound_plan(&stated, &have, &[], false, rank, |_| true, |_| false).unwrap();
+    assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1), Pick::Have(2)], "take(lo, hi, 1): take states the double");
+    let got = bound_plan(&[at(4, 8), at(16, 4)], &[at(4, 4), at(8, 4), at(12, 4), at(16, 4)], &[], false, rank, |_| true, |_| false);
+    assert_eq!(got.unwrap().refused, vec![1], "the word at stack:12 is not passed");
+}
+
+#[test]
 fn stack_arguments_past_the_whole_stated_list_follow_it() {
     let got = stack_plan((&[RDI, RSI], &[8]), (&[RDI], &[]), &[], false);
     assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1), Pick::Have(2)]);

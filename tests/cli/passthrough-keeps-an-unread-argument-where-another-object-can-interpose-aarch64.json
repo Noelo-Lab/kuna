@@ -30,14 +30,14 @@
       "// Function: via_plt @ 0x[0-9a-f]+\\n[^\\n]*\\n\\{\\n  return sum_pub\\(a0,a1,5\\); // tail-call",
       "// Function: via_got @ 0x[0-9a-f]+\\n[^\\n]*\\n\\{\\n  return sum_pub\\(a0,a1,5\\); // tail-call",
       "  sum_pub\\(a0,a1,5\\);",
-      "  return sum_prot\\(a0,a1\\); // tail-call",
-      "// Function: via_alias @ 0x[0-9a-f]+\\n[^\\n]*\\n\\{\\n  return sum_pub\\(a0,a1\\); // tail-call"
+      "  return sum_prot\\(a0,a1,5\\); // tail-call",
+      "// Function: via_alias @ 0x[0-9a-f]+\\n[^\\n]*\\n\\{\\n  return sum_pub\\(a0,a1,5\\); // tail-call"
     ],
     "stdout_absent": [
       "not printed",
       "argument in x2"
     ]
   },
-  "notes": "The AAPCS64 twin of passthrough-keeps-an-unread-argument-where-another-object-can-interpose: the PLT stub and the GOT slot (adrp; ldr; br/blr x16) keep the 5 in x2, a branch to the protected sum_prot or straight to sum_pub's definition drops it.",
-  "probe_id": "p-eb97fd6a1317"
+  "notes": "The AAPCS64 twin of passthrough-keeps-an-unread-argument-where-another-object-can-interpose: every call keeps the 5 its caller computes into x2 for it, through the PLT stub, the GOT slot (adrp; ldr; br/blr x16) or a direct branch.",
+  "probe_id": "p-e0f61f311ea3"
 }

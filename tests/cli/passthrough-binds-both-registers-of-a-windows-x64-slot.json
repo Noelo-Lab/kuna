@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_slots_pe_x86_64.exe",
+    "binary_sha256": "e664d670c41b72cb6184c26c07c4235013861d5af52e04ac3e511301f6338894",
+    "binary_size": 3584,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_slots_pe_x86_64.exe",
+    "selector": "sub_14000101c",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int sub_14000101c\\(unsigned long long a0,unsigned int a1,unsigned long long a2\\)",
+      "  sub_140001000\\(a0,0x412,a2,a1\\);"
+    ],
+    "stdout_absent": [
+      "sub_140001000\\(\\)",
+      "not printed"
+    ]
+  },
+  "notes": "wrap(double x, int m, int n) hands x on untouched, recovered in rcx; scale states it in xmm0. The two are one slot, so the call passes its first argument; it was refused with the three behind it, and wrap lost its parameters.",
+  "probe_id": "p-c219ce6993cf"
+}

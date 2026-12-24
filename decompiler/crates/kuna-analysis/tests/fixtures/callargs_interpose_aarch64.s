@@ -1,9 +1,9 @@
 // callargs_interpose_aarch64: the AAPCS64 twin of callargs_interpose_x86_64.
 // sum_pub and sum_prot are `add x0, x0, x1; ret`, which never reads x2.
 // via_plt reaches the default-visibility sum_pub through its PLT stub, via_got
-// and call_got through its GOT slot (`adrp; ldr; br`/`blr`), and those keep the
-// 5 in x2; direct calls the protected sum_prot, and the 5 is dropped, as it is
-// at via_alias, which branches straight to sum_pub through its local alias.
+// and call_got through its GOT slot (`adrp; ldr; br`/`blr`); direct calls the
+// protected sum_prot, and via_alias branches straight to sum_pub through its
+// local alias. Each computes the 5 in x2 for its call alone and keeps it.
 	.text
 	.globl	sum_pub
 	.type	sum_pub,%function

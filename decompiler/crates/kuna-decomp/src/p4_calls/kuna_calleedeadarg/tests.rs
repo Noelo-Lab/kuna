@@ -531,7 +531,7 @@ fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
         internal_flow: false,
     };
     let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
-    let paths = (Pushed::default(), Stored::default());
+    let paths = (Pushed::default(), Stored::default(), FlagPath::default());
     let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None)
         .expect("the walk goes on");
     let written = |f: &Frame| (0x38..0x40).all(|b| f.written.contains(&(3, b)));
