@@ -19,6 +19,9 @@
 //!   than `max` lines becomes `if (!c) return K; S1 .. Sk; return K;`.
 //! * **merge** -- in a valued function, an arm of that last `if` that ends in
 //!   the `return K;` the function ends with drops it and falls through.
+//! * **else** (`tailelse`) -- in a valued function, `if (c) { A; return K; }
+//!   B..; return K;` with `A` straight-line and `B..` plain statements becomes
+//!   `if (c) { A } else { B.. } return K;`.
 //! * **no-return** -- when the top-level statements end in a call that does
 //!   not return, `if (c) { X } T..; f();` with `X` leaving becomes
 //!   `if (!c) { T..; f(); } X`, for any `X` and any size (`noreturn.rs`);
@@ -87,6 +90,8 @@ pub struct TailFormPolicy {
     pub value_max: u32,
     /// `voidtailreturn` is on: a void path's final bare `return;` is elided.
     pub elide_void: bool,
+    /// `tailelse` is on: see [`Edit::Else`].
+    pub tail_else: bool,
     /// The `looptest` mode, whose plan owns the guard `if`s it drops.
     pub loop_test: LoopTestMode,
 }
@@ -106,6 +111,7 @@ impl Default for TailFormPolicy {
             void_max: DEFAULT_MAX_LINES,
             value_max: DEFAULT_MAX_LINES,
             elide_void: true,
+            tail_else: false,
             loop_test: LoopTestMode::Binary,
         }
     }
@@ -227,6 +233,9 @@ enum Edit {
     /// Drop the returns of this value from the ends of the arms of the `if` at
     /// this index, which the final return repeats.
     Merge(usize, RetKey),
+    /// (kuna `tailelse`) `if (c) { A; return K; } B..; return K;` -> `if (c) {
+    /// A } else { B.. } return K;` for the `if` at this index.
+    Else(usize, RetKey),
 }
 
 /// The function's top-level statements with every print-neutral container
@@ -296,6 +305,7 @@ fn run(data: &mut Funcdata, policy: &TailFormPolicy) -> usize {
                 mark_terminal_returns(data, clause, key, true);
                 true
             }
+            Edit::Else(i, key) => else_arm(data, &mut cx, &list, i, key),
         };
         if !done {
             break;
@@ -473,6 +483,11 @@ fn next_edit(data: &Funcdata, cx: &Ctx, list: &[BlockId], conds: &[(BlockId, Blo
         Final::Bare(_, k) | Final::Embedded(_, k) => Some(k),
         Final::Open => None,
     };
+    if let (true, false, Some(key)) = (cx.policy.tail_else, cx.void, fin_key) {
+        if let Some(i) = else_site(data, cx, list, body_end, fin, key) {
+            return Some(Edit::Else(i, key));
+        }
+    }
     for i in (0..body_end.saturating_sub(1)).rev() {
         let Some(key) = guard_key(data, list[i]) else {
             continue;
@@ -988,6 +1003,96 @@ fn wrap(data: &mut Funcdata, cx: &mut Ctx, list: &[BlockId], i: usize) -> bool {
     if cx.elide {
         mark_terminal_returns(data, clause, RetKey::Void, true);
     }
+    cx.ours.push(g);
+    true
+}
+
+/// (kuna `tailelse`) In a valued function, the index of `if (c) { A }` in
+/// `if (c) { A } B..; return K;` when `A` is straight-line code ending in the
+/// `return K` the function ends with and `B..` are one or more plain
+/// statements (leaves without a label, a return other than the final one's, or
+/// a truncated flow).  A recorded O0 return is left alone.
+fn else_site(data: &Funcdata, cx: &Ctx, list: &[BlockId], body_end: usize, fin: Final, key: RetKey) -> Option<usize> {
+    if crate::p8_structure::kuna_o0returns::decided(data) {
+        return None;
+    }
+    let mut i = body_end;
+    while i > 0 && is_leaf(data, list[i - 1]) {
+        i -= 1;
+    }
+    let ifb = *list.get(i.checked_sub(1)?)?;
+    let tail = &list[i..];
+    let rest = &list[i..body_end];
+    if tail.is_empty() || (rest.is_empty() && matches!(fin, Final::Bare(..))) {
+        return None;
+    }
+    if !plain_if(data, ifb) || cx.ours.contains(&ifb) || cx.claimed.contains(&ifb) {
+        return None;
+    }
+    let embedded = |t: BlockId| matches!(fin, Final::Embedded(e, _) if e == t);
+    if tail.iter().any(|&t| labelled(data, t) || truncated(data, t) || cx.claimed.contains(&t) || has_return(data, t, embedded(t))) {
+        return None;
+    }
+    let clause = data.sblocks_ref().block(ifb).get_block(1);
+    if bare_return(data, clause).is_some()
+        || labelled(data, clause)
+        || falls_through(data, clause)
+        || truncated(data, clause)
+        || noreturn::noreturn_end(data, clause)
+        || !straight_line(data, clause)
+        || terminal_returns(data, clause, key, true) == 0
+    {
+        return None;
+    }
+    Some(i - 1)
+}
+
+/// Whether `b` is leaves only (through `Ls`/`Graph` lists), none of them
+/// labelled, with no `RETURN` but its last leaf's.
+fn straight_line(data: &Funcdata, b: BlockId) -> bool {
+    fn leaves(data: &Funcdata, b: BlockId, out: &mut Vec<BlockId>) -> bool {
+        let g = data.sblocks_ref();
+        match g.block(b).get_type() {
+            BlockType::Ls | BlockType::Graph => g.block(b).get_list().iter().all(|&c| leaves(data, c, out)),
+            _ if is_leaf(data, b) && !labelled(data, b) => {
+                out.push(b);
+                true
+            }
+            _ => false,
+        }
+    }
+    let mut out = Vec::new();
+    leaves(data, b, &mut out) && out.split_last().is_some_and(|(_, init)| !init.iter().any(|&l| has_return(data, l, false)))
+}
+
+/// `if (c) { A; return K; } B..; return K;` -> `if (c) { A } else { B.. }
+/// return K;`: `B..` moves into a new `else` arm and the `return K`s ending
+/// `A` are left out, so both arms fall through to the final return.  Every
+/// path runs the same statements in the same order and returns the same value.
+fn else_arm(data: &mut Funcdata, cx: &mut Ctx, list: &[BlockId], i: usize, key: RetKey) -> bool {
+    let n = list.len();
+    let g = list[i];
+    let (body, after): (Vec<BlockId>, Vec<BlockId>) = match final_return(data, list[n - 1], cx.void) {
+        Final::Bare(r, _) => (list[i + 1..n - 1].to_vec(), vec![r]),
+        Final::Embedded(e, _) => {
+            let Some(bb) = data.sblocks_ref().block(e).get_copy() else { return false };
+            data.sblocks_mut().block_mut(e).set_flag(F_RET_SKIP);
+            let only = new_leaf(data, bb, F_RET_ONLY);
+            (list[i + 1..n].to_vec(), vec![only])
+        }
+        Final::Open => return false,
+    };
+    if body.is_empty() {
+        return false;
+    }
+    let cond = data.sblocks_ref().block(g).get_block(0);
+    let clause = data.sblocks_ref().block(g).get_block(1);
+    mark_terminal_returns(data, clause, key, true);
+    let other = new_list(data, body);
+    data.sblocks_mut().kuna_set_components(g, vec![cond, clause, other]);
+    let mut top = list[..=i].to_vec();
+    top.extend(after);
+    data.sblocks_mut().kuna_set_components(cx.top, top);
     cx.ours.push(g);
     true
 }

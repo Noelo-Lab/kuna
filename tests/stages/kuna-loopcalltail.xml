@@ -1,0 +1,45 @@
+<decompilertest>
+<!-- P9 emission, option loopexitcond (default calltail). gcc 11 -O0 -fno-inline,
+     x86-64, polled and drained built with optimize("O2"); the functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/loopexittail.c:
+
+       int polled(int k)  { ... do { n += next(k); if (n &gt; 300) break; } while (next(k + 1) &gt; 0); ... }
+       int drained(int k) { ... do { n++; c = next(k); if (c == k + 'a') break; } while (c &gt; 0); ... }
+
+     gcc rotates drained's loop so that the test c &gt; 0 ends the body and
+     c != k + 'a' is the bottom test. Both functions are optimized code. By
+     default (calltail) drained's exit test, which directly follows the call
+     c = next(k), joins the bottom test; polled's exit test follows an
+     addition and stays in the body. Under loopexitcond tail both keep
+     their break. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1170" readonly="true">f30f1efa554889e5897dfc8b05bf2f000083f83f7f268b05b42f00008d50018915ab2f00004898488d0c8500000000488d159a2e00008b45fc890411488b05952f00000fb60084c07507b8ffffffffeb18488b05802f0000488d5001488915752f00000fb6000fbec05dc30f1f440000f30f1efa554889e54883ec18897deceb01908b45ec89c7e874ffffff8945fc837dfc0a7406837dfcff75e68b45fcc9c3f30f1efa554889e548897df8488975f048836df001488b45f0483b45f8720b488b45f00fb6003c2074e6488b45f0482b45f85dc366662e0f1f84000000000090f30f1efa554889e54883ec18897dec8b45ec89c7e807ffffff8945fc837dfc78740c837dfc797406837dfc007fe18b45fcc9c366662e0f1f8400000000006690f30f1efa554889e54883ec18897decc745fc000000008345fc01837dfc037f108b45ec89c7e8b6feffff85c07fe8eb01908b45fcc9c3662e0f1f840000000000f30f1efa554889e54883ec18897decc745f8000000008b45ec89c7e880feffff8945fc837dfc20740c8345f801837dfc2e740beb0190837dfcff75daeb01908b45f8c1e00889c28b45fc01d0c9c36690f30f1efa554889e54883ec18897dec8b45ec89c7e837feffff8945fc837dfc6174178b45fc8905052e0000837dfc62740b837dfcff75d8eb0490eb01908b45fcc9c366662e0f1f8400000000000f1f00f30f1efa4155448d6f0141544531e45389fbeb100f1f40004489efe8e0fdffff85c07e1389dfe8d5fdffff4101c44181fc2c0100007ee18d7b024489259f2d0000e8bafdffff4489e05b415c415dc390f30f1efa4156448d776141554189fd41545331dbeb0f662e0f1f8400000000004439f074124489ef83c301e880fdffff4189c485c07fe9418d7d02891d4f2d0000e86afdffff5b4489e0415c415d415ec3</bytechunk>
+<bytechunk space="ram" offset="0x4040">00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1170" name="next"/>
+<symbol space="ram" offset="0x1370" name="polled"/>
+<symbol space="ram" offset="0x13c0" name="drained"/>
+<symbol space="ram" offset="0x4040" name="order"/>
+<symbol space="ram" offset="0x4140" name="norder"/>
+<symbol space="ram" offset="0x4148" name="feed"/>
+<symbol space="ram" offset="0x4150" name="seen"/>
+</binaryimage>
+<script>
+<com>parse line extern int next(int k);</com>
+<com>parse line extern int polled(int k);</com>
+<com>parse line extern int drained(int k);</com>
+<com>lo fu drained</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu polled</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option loopexitcond tail</com>
+<com>lo fu drained</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="LOOPCALLTAIL #1: the exit test after a call joins the bottom test by default" min="1" max="1">^  \} while \(v1 &gt; 0 &amp;&amp; v1 != k \+ 0x61\);$</stringmatch>
+<stringmatch name="LOOPCALLTAIL #2: an exit test after an addition stays in the body" min="1" max="1">^    if \(0x12d &lt;= v1\) break;$</stringmatch>
+<stringmatch name="LOOPCALLTAIL #3: tail keeps the exit test after the call in the body" min="1" max="1">^    if \(v1 &lt;= 0\) break;$</stringmatch>
+</decompilertest>

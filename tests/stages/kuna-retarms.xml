@@ -1,0 +1,54 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue `kuna-retarms` (P8, sub-stage goto-quality), option `retarms`.
+
+    gcc -O2 with a stack protector sends every return through one epilogue,
+    so the three source returns of matchday reach one return block whose
+    value is a phi.  `returndup auto` gives each arm its own return only when
+    every in-edge ends an arm entered from one place; the last return,
+    `p || q`, compiles to a two-way block and the one block it branches to,
+    which kept the whole return merged.  With retarms the two early returns
+    split and that one-block if keeps the shared return.
+
+    matchday (gcc -O2 -fstack-protector-strong x86-64):
+      int matchday(struct ent *e)
+      { struct tmx t;
+        now(&t);
+        if (e->flags & 8)
+          return e->dom[(t.mday - 1) >> 3] & (1 << ((t.mday - 1) & 7));
+        if (e->flags & 4)
+          return e->dow[t.wday >> 3] & (1 << (t.wday & 7));
+        return (e->dom[(t.mday - 1) >> 3] & (1 << ((t.mday - 1) & 7)))
+            || (e->dow[t.wday >> 3] & (1 << (t.wday & 7))); }
+
+    Pass 1 (default, retarms on): the two early arms return their own
+    values (#1) and the one-block if returns v1 inside the remaining branch (#2).
+    Pass 2 (option retarms off): one else-if chain assigns v1 (#3) and a
+    single return ends the function (#4).
+-->
+<bytechunk space="ram" offset="0x401000">
+f30f1efa48b80100000002000000488907c366662e0f1f8400000000000f1f00f30f1efa0f1f4000ebfe660f1f440000f30f1efa534889fb4883ec30
+64488b042528000000488944242831c04889e7e8acffffff8b4308a8087575a80475518b04248d48ff89c883e107c1f80348980fb60403d3f883e001
+75188b4c240489c883e107c1f80348980fb6440304d3f883e001488b54242864482b142528000000754d4883c4305bc30f1f8400000000008b4c2404
+ba0100000089c883e107c1f803d3e248980fb644030421d0ebc466908b0424ba010000008d48ff89c883e107c1f803d3e248980fb6040321d0eba3e8
+2cffffff
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="now"/>
+<symbol space="ram" offset="0x401020" name="__stack_chk_fail"/>
+<symbol space="ram" offset="0x401030" name="matchday"/>
+</binaryimage>
+<script>
+  <com>lo fu matchday</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option retarms off</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="retarms #1: the two early arms return their own values (pass 1 only)" min="2" max="2">^    return \(</stringmatch>
+<stringmatch name="retarms #2: the one-block if keeps the shared return inside the last branch (pass 1 only)" min="1" max="1">^    return v1;</stringmatch>
+<stringmatch name="retarms #3: off, the arms assign one variable in an else-if chain (pass 2 only)" min="1" max="1">else if \(</stringmatch>
+<stringmatch name="retarms #4: off, one return ends the function (pass 2 only)" min="1" max="1">^  return v1;</stringmatch>
+</decompilertest>

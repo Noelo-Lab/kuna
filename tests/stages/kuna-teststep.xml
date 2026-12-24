@@ -29,6 +29,8 @@
 <symbol space="ram" offset="0x13b0" name="spin"/>
 </binaryimage>
 <script>
+<!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+<com>option forstep mid</com>
 <com>parse line extern void emit(long v);</com>
 <com>parse line extern int ready(void);</com>
 <com>parse line extern void bits(unsigned int c);</com>

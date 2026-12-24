@@ -1,0 +1,142 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A string buffer its initializer writes in several steps is one array.  A
+    copy of the literal, or a store of the first byte, precedes a zero fill that
+    takes an address of its own, and the frame layout ended the buffer there:
+    the callee that gets all 260 bytes was passed the address of a 4-byte
+    variable.  Stage: P6 stack-frame layout (kuna_splitinit.rs), option
+    arraysize off|on|calls.  Each function is decompiled with the option off,
+    then on, and empty once more with use declared; the assertion counts span
+    all passes.
+
+    gcc 11 -m32 -O1 -fno-stack-protector -fno-pic -mno-sse
+    -mstringop-strategy=rep_4byte, linked at 0x401000; use, use2 and use_int
+    read through their arguments, memset is a stub:
+
+        int text(void)   { char s[260] = "sky and sea"; return use(s); }
+        int empty(void)  { char s[260] = ""; return use(s); }
+        int two(void)    { char a[16] = "sky and sea 123"; char b[64];
+                           __builtin_memset(b, 0, 64); return use2(a, b); }
+        int table(int i) { int n = 5; int t[16] = {0}; t[i &amp; 15] = 1;
+                           return use_int(&amp;n) + t[(i + 1) &amp; 15]; }
+        int slot(int x)  { struct { int n; int t[16]; } v = {5}; v.t[3] = x;
+                           int r = use_int(&amp;v.n); return r + v.t[3]; }
+
+    Hand-written i386 in the shape of other compilers:
+        tail     s[0] = 0; rep stosd of 0x40 words from s + 1; stosw; stosb;
+                 use(s); then an inlined strlen, which subtracts s + 1
+        called   char s[255] = ""; as s[0] = 0; memset(s + 1, 0, 254); use(s)
+        pad      int n = 5; int pad[16] = {0}; use_int(&amp;n); pad is unused
+
+    text, tail and called print one char array of the bytes the initializer
+    writes.  empty starts with a word of zeros, which a record or an int array
+    does too, so it joins only when its address is known to point to bytes.
+    The controls stay as they are: two's fill clears a second buffer the call
+    also gets, table indexes the filled array, slot reads one of its elements,
+    and the 5 in front of pad is no text.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5781ec18010000c744240c736b7920c7442410616e6420c7442414736561008d
+7c2418b93e000000b800000000f3ab83ec0c8d44241850e80801000081c42801
+00005fc35781ec18010000c744240c000000008d7c2410b940000000b8000000
+00f3ab83ec0c8d44241850e8d400000081c4280100005fc35783ec58c7442440
+736b7920c7442444616e6420c744244873656120c744244c3132330089e2b910
+000000b80000000089d7f3ab83ec08528d44244c50e89200000083c4685fc357
+5383ec548b5c2460c744244c050000008d7c240cb910000000b800000000f3ab
+89d883e00fc744840c0100000083ec0c8d44245850e86300000083c30183e30f
+03449c1c83c4645b5fc35783ec588d7c2410b910000000b800000000f3abc744
+240c050000008b4424608944241c83ec0c8d44241850e8220000000344242c83
+c4685fc38b4424040fbe00c38b4424040fbe008b5424080fbe1201d0c38b4424
+048b00c35589e581ec0801000057c685fcfeffff0031c0b9400000008dbdfdfe
+fffff3ab66abaa8d85fcfeffff50e8b1ffffff83c4048d85fcfeffff8d48018a
+104084d275f929c85f89ec5dc35589e581ec00010000c68500ffffff0068fe00
+00006a008d8501ffffff50e83f00000083c40c8d8500ffffff50e865ffffff83
+c40489ec5dc35589e583ec4857c745bc050000008d7dc0b91000000031c0f3ab
+8d45bc50e854ffffff83c4045fc9c3c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="text"/>
+<symbol space="ram" offset="0x401044" name="empty"/>
+<symbol space="ram" offset="0x401078" name="two"/>
+<symbol space="ram" offset="0x4010bf" name="table"/>
+<symbol space="ram" offset="0x40110a" name="slot"/>
+<symbol space="ram" offset="0x401144" name="use"/>
+<symbol space="ram" offset="0x40114c" name="use2"/>
+<symbol space="ram" offset="0x40115d" name="use_int"/>
+<symbol space="ram" offset="0x401164" name="tail"/>
+<symbol space="ram" offset="0x4011ad" name="called"/>
+<symbol space="ram" offset="0x4011e6" name="pad"/>
+<symbol space="ram" offset="0x40120f" name="memset"/>
+</binaryimage>
+<script>
+  <com>parse line extern void *memset(void *, int4, uint4);</com>
+  <com>option arraysize off</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu empty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pad</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option arraysize on</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu empty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pad</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int4 use(char *);</com>
+  <com>lo fu empty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="splitinit #1: a literal and a fill, a byte, a fill and a tail, and a word and a fill used as bytes are one buffer each" min="3" max="3">char v[13] \[260\];</stringmatch>
+<stringmatch name="splitinit #2: the fill continues behind the literal" min="1" max="1">builtin_memset\(&amp;v1\[0xc\],0,0xf8\);</stringmatch>
+<stringmatch name="splitinit #3: the bytes a fill by words leaves over are the buffer's last" min="1" max="1">v3\[0x103\] = 0;</stringmatch>
+<stringmatch name="splitinit #4: an inlined strlen subtracts inside the buffer" min="1" max="1">return v2 - &amp;v3\[1\];</stringmatch>
+<stringmatch name="splitinit #5: a fill by a call of memset continues its buffer too" min="1" max="1">memset\(&amp;v1\[1\],0,0xfe\);</stringmatch>
+<stringmatch name="splitinit #6: a word of zeros joins once its address points to bytes" min="1" max="1">builtin_memset\(&amp;v1\[4\],0,0x100\);</stringmatch>
+<stringmatch name="splitinit #7: and stays apart while nothing says so" min="2" max="2">builtin_memset\(v1,0,0x100\);</stringmatch>
+<stringmatch name="splitinit #8: off passes the address of the first piece" min="5" max="5"> use\(&amp;v[1-4]\);</stringmatch>
+<stringmatch name="splitinit #9: a second buffer the call gets stays apart" min="2" max="2">use2\(&amp;v2,v1\);</stringmatch>
+<stringmatch name="splitinit #10: an indexed array behind a scalar stays apart" min="2" max="2">return v2 \+ v3\[v1 \+ 1 &amp; 0xf\];</stringmatch>
+<stringmatch name="splitinit #11: an array whose element is read stays apart" min="2" max="2">return use_int\(&amp;v2\) \+ v1\[3\];</stringmatch>
+<stringmatch name="splitinit #12: a zeroed array behind a number stays apart" min="2" max="2">  use_int\(&amp;v2\);</stringmatch>
+<stringmatch name="splitinit #13: the stores in front of the fill print as their text" min="1" max="1">builtin_strncpy\(v1,"sky and sea",0xc\);</stringmatch>
+</decompilertest>

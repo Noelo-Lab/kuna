@@ -923,6 +923,21 @@ accessor, is not this rule's business. The variables the spill slot itself forms
 table type: the slot's address is taken, so every value it ever holds is one
 variable, and a variable is typed by its most specific member.
 
+(kuna) **The Windows table's types (`wintypes`, chapter 01).** A record of that
+table (`Datatype::kuna_is_sdk_record`) answers every question above as a laid-out
+libc record does, whatever `libctypes` says, plus one: a 2-, 4- or 8-byte word
+over a byte array inside it is not that array (`is_a_word_of_bytes`), so the port
+and address a program stores into `SOCKADDR::sa_data` keep the slot a run of
+integers. A typedef compares equal to the type it stands for, so which of the two a
+variable is declared with was an accident of order. `Datatype::kuna_preferred_to`
+breaks exactly that tie toward the type a Windows typedef spells, or a pointer to or
+array of one, wherever one of two candidate types is chosen: propagation
+(`coreaction_infertypes.rs`), a variable's representative (`variable.rs`), the stack
+layout (`varmap.rs`) and the declaration (`kuna_declhightype.rs`). Two types that do
+not compare equal are ordered as before, and an image without such typedefs never
+meets the rule. A result the API declares `DWORD` is therefore declared `DWORD` where
+nothing else types the variable, and keeps `unsigned int` after it joins one.
+
 (kuna) **A libc record without members is an incomplete type.** A libc record
 the table names but does not lay out (`kuna_libcfit::incomplete`: `sockaddr`,
 `obstack`, `termios`, `utmp` and others under the default, and every named
@@ -943,6 +958,38 @@ rsyslog's `wallmsg`, which copies a `getutent` record in words, printed
 no option, and it applies only to the
 names `libctypes` can mint, so a laid-out record and a structure kuna
 synthesizes still name the field at an offset that falls in a gap.
+
+(kuna) **A byte path through a libc record pointer names no member.** A pointer
+can be a libc record on one path and a byte buffer on another. mingw's
+`__pformat` keeps one `void *dest` that is a `FILE *` or a `char` buffer, and its
+scanf helper one that is a `FILE *` or a string; once a stream call typed it
+`FILE *`, the byte path descended into the record's first member.
+`AddTreeState::calc_subtype` turned an unknown byte index into a `PTRSUB` to
+`_ptr`, `((char *)&a1->field_0x0->_ptr)[a1->field_0x24]`, `RuleStructOffset0`
+turned a one-byte load into `*(unsigned char *)&stream->_ptr`, and a step of one
+byte printed `(long long)&stream->_ptr + 1`. For a record the table laid out, or
+one under a name it gained (`_iobuf`, an image's own Microsoft `FILE`), three
+rules in `decompiler/crates/kuna-decomp/src/p5_types/kuna_libcfit.rs` keep the
+byte path on the pointer. An unknown index into a record that holds no array
+leaves the addition alone (`indexes_no_member`); a record with an array keeps
+the upstream snap to it, so `&entry->d_name[len - 5]` is unchanged. Neither an
+address inside a pointer member nor a load or store of fewer than four of its
+bytes at its start is moved onto it (`splits_a_pointer`); a narrow read of an
+integer member (the `_flags` test of an inlined `ferror_unlocked`) and a
+four-byte read of a pointer member (`(int)(f->_ptr - f->_base)` compiled to two
+`int` loads) are unchanged. And where the value a call reads is itself read that
+way, the call's vote declines to `void *` like any other overrun
+(`reads_bytes_of`, from `overruns`), so the scanf helper keeps
+`unsigned char *stream` and casts only the stream call, and `__pformat` keeps its
+`void *` destination. For a record that holds no array, the vote, and type
+propagation onto the pointer (`refuses`), also decline where the same value goes
+through copies to another call's declared string parameter (`named_elsewhere`).
+A file BIO's control call takes one `void *` that is a stream for one command,
+the address to write the stream to for another and a file name for a third
+(`_fileno(ptr)`, `*(FILE **)ptr = fp`, `fopen(ptr, mode)`); the `FILE *` vote
+printed the second as `ptr->_ptr = (char *)fp`, and now each call casts the
+pointer. A Windows API record and a record of an older libc name
+that the image's DWARF defines keep the upstream rules.
 
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to
@@ -4169,6 +4216,72 @@ A negated `x & c` with `c` below 0x1000 is an alignment slop, not a size
 to 64 bytes keeps the buffer's type. An address that a positive offset moves
 within or past an object keeps the object's type, as before. `option
 framepointee off` restores upstream's propagation exactly.
+
+### A pointer `GetProcAddress` returns for an API points to its declaration (`kuna_procaddress.rs`)
+
+The SDK declares `GetProcAddress` to return `FARPROC`, which the table spells
+`void *`, so the variable a program keeps the result in is a pointer to a
+function of no stated parameters, and so is every call made through it. On
+x86 the arguments pushed for such a call stay behind as stores to locals, and
+the bytes the callee pops are a guess: where the stack solver guesses wrong,
+every later stack read moves (`(*v1)(a0,0x1000,&v3); v4 = a0 >> 2;` reads the
+argument it pushed, not the count `EnumProcesses` wrote), and an `EBP` frame
+keeps the return addresses its calls pushed (`v37 = (HANDLE)0x401902`).
+
+Under `wintypes` (`sdk` or `constants`, chapter 01), on a PE whose import of
+`GetProcAddress` the table declares, a call `GetProcAddress(h,"Name")` whose
+name is a literal the table declares returns a pointer to that declaration,
+laid out under its convention (`__stdcall`, or `__cdecl` where the SDK says
+so): `call_output_type_local` (`coreaction_infertypes.rs`) asks
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_procaddress.rs (output_type)`.
+The name may be a constant or the address of a global the printer spells as
+one, and must lie in read-only memory. The type is declined, and the result
+stays `FARPROC`,
+- where the name is not a literal: an ordinal, a string the caller passes, a
+  name in writable memory, which the program may rewrite before the call (the
+  printer spells it `s_403000`, not as a string);
+- where a value or a frame location the result reaches through copies, casts
+  and joins (at most 1,024 values) also holds the result of a `GetProcAddress`
+  for another name
+  (`p = GetProcAddress(h,"lstrlenA"); if (!p) p = GetProcAddress(h,"lstrlenW");`).
+  The function's return value counts as one location, so a function that
+  returns one of two names' results returns `FARPROC`;
+- where it reaches a global, which other functions read with their own type;
+- where arithmetic is done on it (`(char *)p + 5` calls past the API's first
+  instruction); a call through the result itself is still declared;
+- where the handle is the result of `LoadLibrary`/`GetModuleHandle` of a
+  literal library that does not export the name as the metadata says
+  (`functions.z` records the libraries that export each function, and counts
+  `kernel32`, `kernelbase`, `ntdll` and the API sets as one, and `ws2_32` and
+  `wsock32`), of a library the table does not cover (a path with spaces
+  included), or of `NULL`, the program itself. A handle of any other origin is
+  taken to be the system library's.
+
+A call through the pointer takes the declaration before its arguments are
+decided: `ActionActiveParam` first asks `kuna_procaddress.rs (declare_early)`,
+which follows the call's target back through copies, casts, joins and
+`INDIRECT`s to the value a `GetProcAddress` call creates in its return
+register (the call's output is recovered only later) and, where every path
+ends at a call for one API the rules above admit, forces the declaration on
+the call while its trials are open, so its stack arguments transfer. Type
+recovery starts only after the trials close, so `ActionDeindirect`, which
+gives the same declaration from the pointer's type, finds no stack
+placeholder left, cannot add the arguments and restarts the function; it
+still does that for a target the walk does not follow (a pointer that may
+also hold a fallback address). It does not where no value the target may
+hold is such a result and one is read from memory
+(`kuna_procaddress.rs (typed_by_memory)`): a frame slot's type then types
+the reads of a table of two names' results at a computed index, and the
+call keeps the inputs it has. On x86 the `__stdcall` model leaves the pop
+unknown, so `kuna_procaddress.rs (with_purge)` resolves it from the parameter
+list first; where the stack solver had read another pop off the code at that
+call, the function restarts so the stack is laid out with the API's. Where
+the solver read none, it keeps its layout: a restart would re-type other
+indirect calls of the function. The library naming pass
+(`kuna_libcnames.rs`, chapter 06) names the local after the API
+(`EnumProcesses`), a frame slot whose first read precedes the call included,
+with `_2` where the name is taken, under the same rules as the type
+(`kuna_procaddress.rs (typed)`). `tests/stages/kuna-procaddress.xml`.
 
 ## 5.3 Ranges & consume bits
 

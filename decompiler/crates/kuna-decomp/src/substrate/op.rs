@@ -26,12 +26,10 @@
 //!
 //! ## ADR 0002 (ordered containers) realization
 //!
-//! `optree` is a `BTreeMap<SeqNum, OpId>` keyed by the op's [`SeqNum`] (the C++
-//! `PcodeOpTree = map<SeqNum,PcodeOp *>`); `SeqNum`'s `Ord` (ported in
-//! `kuna-base`) is the comparator.  `begin(addr)`/`end(addr)`/`target` become
-//! `BTreeMap::range` queries over constructed `SeqNum` bound keys mirroring the
-//! C++ `lower_bound`/`upper_bound` calls exactly.  `uniqid` is the one-up
-//! allocation counter feeding each new op's `SeqNum::uniq`; allocation order is
+//! `optree` is a paged index ordered by address and unique time, as in
+//! the C++ `PcodeOpTree = map<SeqNum,PcodeOp *>`. Its range queries preserve
+//! the lower and upper bounds of `begin(addr)`, `end(addr)`, and `target`.
+//! `uniqid` assigns each new op its `SeqNum::uniq`. Allocation order is
 //! semantics (it drives `optree` ordering, hence iteration, hence rule
 //! application), so the create paths are transcribed step for step.
 //!
@@ -52,8 +50,7 @@
 //!   need the block graph; they are boundary-noted (`// STUB(W3-block)`) and live
 //!   in `funcdata`/`funcdata_op` rather than here, or take a block accessor.
 
-use std::collections::BTreeMap;
-use std::ops::Bound;
+use super::kuna_opindex::OpIndex;
 
 use kuna_base::address::{
     calc_mask, coveringmask, leastsigbit_set, mostsigbit_set, pcode_left, pcode_right, popcount,
@@ -254,6 +251,11 @@ pub mod pcodeop_addlflags {
     /// of it, as it would for those STOREs. Set by `HeapSequence::transform_rodata`
     /// for [`crate::p5_types::kuna_heaprodatastring`].
     pub const kuna_storecopy: uint4 = 0x40000000;
+    /// (kuna `repstring frame`) This copy or fill builtin writes a constant
+    /// range of the function's own frame, so heritage guards that range across
+    /// it and the frame layout keeps the range one array. Set by
+    /// [`crate::p3_dataflow::kuna_repstring`].
+    pub const kuna_framebuiltin: uint4 = 0x80000000;
 }
 
 // ---------------------------------------------------------------------------
@@ -739,7 +741,35 @@ impl PcodeOp {
     /// Returns the first slot equal to `vn`, or `numInput()` if absent (the C++
     /// returns the loop index `i==n` on no-match — note: *not* -1).
     pub fn get_slot(&self, vn: VarnodeId) -> int4 {
-        (0..self.input_count).find(|&i| self.get_in(i) == Some(vn)).unwrap_or(self.input_count)
+        if self.first_inputs[0] == Some(vn) {
+            return 0;
+        }
+        if self.first_inputs[1] == Some(vn) {
+            return 1;
+        }
+        if self.input_count <= 2 {
+            return self.input_count;
+        }
+        let tail = &self.details.as_ref().expect("wide input tail").extra_inputs;
+        tail.iter().position(|&v| v == Some(vn)).map_or(self.input_count, |i| i as int4 + 2)
+    }
+
+    /// Visit every matching MULTIEQUAL input in predecessor order.
+    pub(crate) fn visit_input_slots(&self, vn: VarnodeId, mut visit: impl FnMut(int4)) {
+        for i in 0..2 {
+            if self.first_inputs[i] == Some(vn) {
+                visit(i as int4);
+            }
+        }
+        if self.input_count <= 2 {
+            return;
+        }
+        let tail = &self.details.as_ref().expect("wide input tail").extra_inputs;
+        for (i, &v) in tail.iter().enumerate() {
+            if v == Some(vn) {
+                visit(i as int4 + 2);
+            }
+        }
     }
 
     /// Get the evaluation type of this op (C++ `getEvalType`).
@@ -1684,8 +1714,8 @@ pub fn gather_pieces_inner(
 /// \brief Container class for PcodeOps associated with a single function
 ///
 /// Port of the C++ `class PcodeOpBank` (`op.hh:296-359`).  The op arena lives
-/// here (ADR 0001); the C++ multiple sorts become a `BTreeMap` (`optree`) plus
-/// six [`IntrusiveList`]s sharing the per-op links.  The
+/// here (ADR 0001) with a sequence index and six [`IntrusiveList`]s sharing
+/// the per-op links.  The
 /// `deadandgone` retired list keeps ids alive (the C++ keeps the heap objects
 /// until container teardown so dangling pointers stay valid); here the arena
 /// keeps the slot until [`clear`](PcodeOpBank::clear).
@@ -1695,7 +1725,7 @@ pub struct PcodeOpBank {
     /// The op arena: the bank owns the store (ADR 0001)
     arena: OpArena,
     /// The main sequence-number sort (C++ `PcodeOpTree optree`)
-    optree: BTreeMap<SeqNum, OpId>,
+    optree: OpIndex,
     /// (kuna) Bumped by every [`Self::optree`] insertion and removal, so a
     /// holder of a cached run of successors can tell in O(1) whether the tree
     /// still orders the way it did — see [`Self::optree_epoch`].
@@ -1730,7 +1760,7 @@ impl PcodeOpBank {
         PcodeOpBank {
             low_bit_input: None,
             arena: OpArena::with_key(),
-            optree: BTreeMap::new(),
+            optree: OpIndex::default(),
             optree_epoch: 0,
             deadlist: IntrusiveList::default(),
             alivelist: IntrusiveList::default(),
@@ -1876,8 +1906,7 @@ impl PcodeOpBank {
         if !self.arena[op].is_dead() {
             panic!("Deleting integrated op"); // C++ LowlevelError (internal invariant)
         }
-        let key = self.arena[op].get_seq_num().clone();
-        self.optree.remove(&key);
+        self.optree.remove(self.arena[op].get_seq_num());
         self.optree_epoch = self.optree_epoch.wrapping_add(1);
         self.deadlist.erase(&mut self.arena, ListKind::Insert, op);
         self.remove_from_code_list(op);
@@ -1964,14 +1993,14 @@ impl PcodeOpBank {
 
     /// Find a PcodeOp by sequence number (C++ `findOp`, `op.cc:1129`).
     pub fn find_op(&self, num: &SeqNum) -> Option<OpId> {
-        self.optree.get(num).copied()
+        self.optree.get(num)
     }
 
     // --- optree range queries (C++ lower_bound/upper_bound) -----------------
 
     /// Iterate all ops in sequence-number order (C++ `beginAll`..`endAll`).
     pub fn iter_all(&self) -> impl Iterator<Item = (&SeqNum, OpId)> + '_ {
-        self.optree.iter().map(|(k, &v)| (k, v))
+        self.optree.iter()
     }
 
     /// Iterate all ops at one Address (C++ `begin(addr)`..`end(addr)`,
@@ -1981,26 +2010,19 @@ impl PcodeOpBank {
     /// maximal-uniq upper bound covers every op at this addr without spilling
     /// into a strictly-greater addr.
     pub fn iter_at(&self, addr: &Address) -> impl Iterator<Item = (&SeqNum, OpId)> + '_ {
-        let lo = SeqNum::new(addr.clone(), 0);
-        let hi = SeqNum::new(addr.clone(), uintm::MAX); // ~((uintm)0)
-        self.optree
-            .range((Bound::Included(lo), Bound::Included(hi)))
-            .map(|(k, &v)| (k, v))
+        let at = addr.sort_key();
+        self.optree.at_or_after(addr).take_while(move |(sq, _)| sq.get_addr().sort_key() == at)
     }
 
     /// The op id whose SeqNum is at or after `addr` (`optree.lower_bound(
     /// SeqNum(addr,0))`), or `None` past the end.  The raw `beginOp(addr)` the
     /// `CommentSorter` uses (no `target()` backward scan).
     pub fn first_op_at_or_after(&self, addr: &Address) -> Option<OpId> {
-        let lo = SeqNum::new(addr.clone(), 0);
-        self.optree
-            .range((Bound::Included(lo), Bound::Unbounded))
-            .next()
-            .map(|(_, &v)| v)
+        self.optree.at_or_after(addr).next().map(|(_, id)| id)
     }
 
     /// The first optree entry strictly greater than `sq` (C++ `++op_state`).
-    /// O(log n) `BTreeMap::range` — the ActionPool op-cursor advance, which the
+    /// O(log n) range search — the ActionPool op-cursor advance, which the
     /// C++ does in O(1) by incrementing a `PcodeOpTree::const_iterator`.
     /// The [`OpId`] of the first optree entry strictly after `sq` (C++
     /// `++op_state` then deref), or `None` when `sq` is the last.
@@ -2028,34 +2050,25 @@ impl PcodeOpBank {
     /// search per op per rule pass in the decompiler's innermost loop.
     pub fn ops_after_seq(&self, sq: &SeqNum, n: usize, out: &mut Vec<OpId>) {
         out.clear();
-        for (_, &id) in self.optree.range((Bound::Excluded(sq), Bound::Unbounded)).take(n) {
+        for (_, id) in self.optree.after(sq).take(n) {
             out.push(id);
         }
     }
 
     pub fn first_after_seq(&self, sq: &SeqNum) -> Option<(&SeqNum, OpId)> {
-        // Borrow `sq` into the range bound (the `(Bound<&T>, Bound<&T>)`
-        // RangeBounds impl) so the per-op cursor advance does not clone the key.
-        self.optree
-            .range((Bound::Excluded(sq), Bound::Unbounded))
-            .next()
-            .map(|(k, &v)| (k, v))
+        self.optree.after(sq).next()
     }
 
     /// The op id immediately before `op` in SeqNum order (C++ `--opiter`), or
     /// `None` if `op` is already the first op (`opiter == beginOpAll()`).
     pub fn op_before(&self, op: OpId) -> Option<OpId> {
-        let sq = self.arena.get(op)?.get_seq_num().clone();
-        self.optree
-            .range((Bound::Unbounded, Bound::Excluded(sq)))
-            .next_back()
-            .map(|(_, &v)| v)
+        self.optree.before(self.arena.get(op)?.get_seq_num())
     }
 
     /// The last op id in SeqNum order (C++ `--endOpAll()` on a non-empty tree),
     /// or `None` if the bank is empty.
     pub fn last_op_all(&self) -> Option<OpId> {
-        self.optree.iter().next_back().map(|(_, &v)| v)
+        self.optree.iter().next_back().map(|(_, id)| id)
     }
 
     /// Find the first executing PcodeOp at or after `addr`, pre-block-layout
@@ -2068,11 +2081,7 @@ impl PcodeOpBank {
     /// (`funcdata_op`) runs `target()` on it.  Returns `None` when no op is at
     /// or after `addr`.
     pub fn target_lower_bound(&self, addr: &Address) -> Option<OpId> {
-        let lo = SeqNum::new(addr.clone(), 0);
-        self.optree
-            .range((Bound::Included(lo), Bound::Unbounded))
-            .next()
-            .map(|(_, &v)| v)
+        self.first_op_at_or_after(addr)
     }
 
     /// Iterate the op ids of a dedicated op-code list in list order
@@ -2623,6 +2632,45 @@ mod tests {
     }
 
     // --- PcodeOp slot / input mutation -------------------------------------
+
+    #[test]
+    fn input_slots_follow_edits_across_the_inline_boundary() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let values: Vec<_> = (0..75).map(|i| bank.create(4, ram(&m, 0x40 + 4 * i), dt(4))).collect();
+        let check = |op: &PcodeOp| {
+            for &vn in &values {
+                let expected: Vec<_> =
+                    (0..op.num_input()).filter(|&i| op.get_in(i) == Some(vn)).collect();
+                let mut actual = Vec::new();
+                op.visit_input_slots(vn, |i| actual.push(i));
+                assert_eq!(actual, expected);
+                assert_eq!(op.get_slot(vn), expected.first().copied().unwrap_or(op.num_input()));
+            }
+        };
+        let mut op = PcodeOp::new(0, SeqNum::new(ram(&m, 0x100), 0));
+        for n in [0, 1, 2, 3, 4, 63, 64, 241, 1] {
+            op.set_num_inputs(n);
+            for i in 0..n {
+                if i % 9 != 4 {
+                    op.set_input(Some(values[i as usize % 37]), i);
+                }
+            }
+            check(&op);
+            let original = op.clone();
+            for i in [0, 1, 2, 54, n].into_iter().filter(|&i| i <= n) {
+                op.insert_input(i);
+                check(&op);
+                op.set_input(Some(values[3]), i);
+                check(&op);
+                op.clear_input(i);
+                check(&op);
+                op.remove_input(i);
+                check(&op);
+            }
+            check(&original);
+        }
+    }
 
     #[test]
     fn inputs_match_a_nullable_vector_across_inline_boundary() {

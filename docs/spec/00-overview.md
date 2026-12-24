@@ -1333,6 +1333,11 @@ Runtime handle resolution borrows operand expressions and result templates from
 its immutable SLEIGH tables. It writes computed handles to the parser context;
 if evaluation fails, earlier handle updates remain in place.
 
+The SLEIGH builder appends resolved Varnodes directly to the p-code pool.
+The first dynamic input reserves space for any remaining inputs before
+emitting its load. The instruction still reads one contiguous slice, with
+each load writing to its input slot and each store reading the result.
+
 Operand-value evaluation borrows explicit defining expressions and owns the
 expressions returned by defining symbols. Its synthetic walker stores only an
 instruction offset: the referenced operand's offset when its constructor is
@@ -1792,9 +1797,10 @@ region structuring, `action activeparam`'s trial scoring, a
 store-reachability walk or a jump-table step (`jump-table value walk` for
 the loop over a table's values). A walk that recurses too often
 to read the clock at each step probes through
-`decompile_drive.rs (budget_probe)`, which reads it every 256th call and,
-once it has seen the budget spent, answers at once for the rest of the drive;
-it names no site, so the loop driving the walk names it. While a flow-time table is being recovered
+`decompile_drive.rs (budget_probe)`. The inline counter calls the clock and
+memory check every 256th probe. Once it sees the budget spent, each probe
+answers at once for the rest of the drive. The loop driving the walk names
+the site. While a flow-time table is being recovered
 (`decompile_drive.rs (JumpTableScope)`) a site from inside that recovery — an
 action of the reduced `jumptable` pipeline, say — is suffixed with the indirect
 jump's address. Each drive starts with no site and restores the enclosing
@@ -3944,6 +3950,13 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 `BlockCopy` mirror of the CFG when structuring begins
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
+The op bank keeps consecutive sequence numbers in sorted pages, splitting
+a page at 128 entries. The tree stores an inclusive upper bound for each page
+(`substrate/kuna_opindex.rs`). The key uses address order and unique time.
+Inserting a duplicate replaces its op id and preserves the stored sequence
+number, including its original order field. A range scan locates the first
+page once, then reads consecutive entries across page boundaries.
+
 Basic-block operation orders remain strictly increasing along the intrusive
 operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
@@ -3965,6 +3978,12 @@ block's operation count. Blocks of up to 255 operations step exactly as
 before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
+
+Heritage prepends MULTIEQUALs to the block. The first takes the midpoint
+before the first regular operation. Each new MULTIEQUAL prepended to the
+run takes the integer just before the previous head. These operations all
+have cover point zero. An ordinary insertion at the beginning still goes
+after the run, with the other half of the gap available.
 
 Heritage can place thousands of INDIRECT guards before one call. The first
 guard takes the midpoint, leaving room for ordinary inserts that skip back

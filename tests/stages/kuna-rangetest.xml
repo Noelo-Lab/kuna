@@ -37,6 +37,8 @@
 <symbol space="ram" offset="0x4014" name="knob"/>
 </binaryimage>
 <script>
+<!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+<com>option forstep mid</com>
 <com>parse line extern void printable(unsigned char c);</com>
 <com>parse line extern int bits(int n);</com>
 <com>parse line extern void reject(int n);</com>

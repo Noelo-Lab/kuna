@@ -1,5 +1,6 @@
-//! (kuna) `condstmts off|N` — the most statements a basic block may print ahead of
-//! its test when it is folded into a condition operand.
+//! (kuna) `condstmts off|N|nest` — the most statements a basic block may print
+//! ahead of its test when it is folded into a condition operand.  `nest` is the
+//! cap 3 plus [`crate::p8_structure::kuna_condnest`].
 //!
 //! `ruleBlockOr` and `ruleBlockWhileDo` absorb a condition block into a `&&`/`||`
 //! operand or a `while (...)` header only when `BlockBasic::isComplex` says it is
@@ -135,22 +136,29 @@ pub fn condfold_budget(cond_fold: int4, cond_stmts: int4) -> int4 {
     cond_fold.min(cond_stmts.saturating_add(1))
 }
 
-/// The `condstmts off|N` ArchOption; the parsed value is `-1` for `off`.
+/// The `condstmts off|N|nest` ArchOption: the cap (`-1` for `off`) and whether
+/// `nest` ([`crate::p8_structure::kuna_condnest`]) is on.
 pub struct OptionCondStmts;
 
 impl OptionCondStmts {
     pub const NAME: &'static str = "condstmts";
 
-    pub fn apply(&self, p1: &str) -> KunaResult<(int4, String)> {
+    pub fn apply(&self, p1: &str) -> KunaResult<((int4, bool), String)> {
         let field = p1.trim();
         if field == "off" {
-            return Ok((-1, "Condition-operand statement cap turned off".to_string()));
+            return Ok(((-1, false), "Condition-operand statement cap turned off".to_string()));
+        }
+        if field == "nest" {
+            return Ok((
+                (DEFAULT_CAP, true),
+                format!("Condition operands print at most {DEFAULT_CAP} statements before their test, and a call ahead of a nesting test prints in a nested if"),
+            ));
         }
         let val = match field.parse::<int4>() {
             Ok(v) if !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()) => v,
             _ => {
                 return Err(KunaError::parse(
-                    "Must specify off or a decimal statement count",
+                    "Must specify off, nest or a decimal statement count",
                 ))
             }
         };
@@ -160,7 +168,7 @@ impl OptionCondStmts {
             )));
         }
         Ok((
-            val,
+            (val, false),
             format!("Condition operands print at most {val} statements before their test"),
         ))
     }
@@ -178,11 +186,12 @@ mod tests {
 
     #[test]
     fn parses_off_and_counts() {
-        assert_eq!(OptionCondStmts.apply("off").unwrap().0, -1);
-        assert_eq!(OptionCondStmts.apply("0").unwrap().0, 0);
-        assert_eq!(OptionCondStmts.apply("2").unwrap().0, 2);
-        assert_eq!(OptionCondStmts.apply(" 7 ").unwrap().0, 7);
-        for bad in ["", "on", "-1", "2.5", "1001"] {
+        assert_eq!(OptionCondStmts.apply("off").unwrap().0, (-1, false));
+        assert_eq!(OptionCondStmts.apply("0").unwrap().0, (0, false));
+        assert_eq!(OptionCondStmts.apply("2").unwrap().0, (2, false));
+        assert_eq!(OptionCondStmts.apply(" 7 ").unwrap().0, (7, false));
+        assert_eq!(OptionCondStmts.apply("nest").unwrap().0, (DEFAULT_CAP, true));
+        for bad in ["", "on", "-1", "2.5", "1001", "nest2"] {
             assert!(OptionCondStmts.apply(bad).is_err(), "{bad:?} must be refused");
         }
     }

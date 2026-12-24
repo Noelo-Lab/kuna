@@ -822,6 +822,12 @@ fn detect_rich_header(bytes: &[u8]) -> RichVerdict {
     }
 }
 
+/// Does the PE image carry a valid `Rich` header, which only Microsoft's linker
+/// writes?
+pub fn has_rich_header(bytes: &[u8]) -> bool {
+    detect_rich_header(bytes) != RichVerdict::None
+}
+
 /// First-occurrence byte-substring search (returns the start index).
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {

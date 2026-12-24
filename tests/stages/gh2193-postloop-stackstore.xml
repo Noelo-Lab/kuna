@@ -80,6 +80,8 @@ c3
 <symbol space="ram" offset="0x401180" name="fill"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>lo fu f</com>
   <com>decompile</com>
   <com>print C</com>

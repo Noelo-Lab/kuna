@@ -1,0 +1,167 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option exitthread` (default `on`), P8 structuring: a loop exit gcc
+    sent past the code after the loop, or into its own copy of that code, goes
+    back through it, so the loop prints its tests as its condition or a break
+    and the code after it once (p8_structure/kuna_exitthread.rs).
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none -fno-inline
+    -fno-ipa-ra), linked with -Ttext 0x100000 -Tbss 0x101000; read_some,
+    read_error, note, next_pid, mask and handle are stubs in another object.
+    recv_pkt is built with clang 14 -O2 (-fno-pic -fno-stack-protector
+    -fcf-protection=none) and linked between them, with `short seq;` last:
+        extern unsigned insize;
+        extern unsigned long bytes_in;
+        extern unsigned char inbuf[16];
+        int read_some(unsigned char *buf, unsigned n);
+        __attribute__((noreturn)) void read_error(void);
+        void note(int k);
+        int next_pid(int *status);
+        void mask(int how);
+
+        int fill(int eof_ok)
+        {
+          int len;
+
+          insize = 0;
+          do {
+            len = read_some(inbuf + insize, 16 - insize);
+            if (len == 0)
+              break;
+            if (len == -1)
+              read_error();
+            insize += len;
+          } while (insize < 16);
+          if (insize == 0) {
+            if (eof_ok)
+              return -1;
+            note(11);
+            read_error();
+          }
+          bytes_in += insize;
+          return inbuf[0];
+        }
+
+        int reap(int *slot)
+        {
+          int pid, status = 0;
+
+          mask(0);
+          while ((pid = next_pid(&status)) != *slot && pid != -1)
+            ;
+          mask(2);
+          *slot = 0;
+          return pid == -1 ? -1 : (status & 0xff00) >> 8;
+        }
+
+        int handle(int c, char *p, void *q);
+        extern short seq;
+        int recv_pkt(char *p, void *q, int (*get)(char *, unsigned), unsigned n)
+        {
+          char c[5];
+          int r;
+          p[0x108] = 1;
+          for (int i = 1; i < 8; i++)
+            p[i] = 0;
+          seq = 0;
+          do {
+            if (!get(c, n))
+              return 0;
+            r = handle(c[0], p, q);
+          } while (!r);
+          return r == 1 && p[0x108] == 0;
+        }
+
+    fill: the `insize < 16` exit skips `if (insize == 0)`, which it cannot
+    take; it moves to that test, and `insize` there reads a new MULTIEQUAL of
+    the value the latch wrote and the one the `len == 0` exit leaves.
+    reap: the `pid == -1` exit runs its own copy of `mask(2); *slot = 0;
+    return -1;`; it moves to the shared code, whose calls and store it makes
+    one for one, and whose `pid == -1` test it decides.
+    recv_pkt: the `get` failure exit returns 0 on its own; it moves to the
+    test after the loop, which the call's zero result in the same register
+    decides. The return block's MULTIEQUAL loses the moved edge's input and
+    takes the new MULTIEQUAL's value on the input after it.
+    Pass 1 is the default, pass 2 `option exitthread off`.
+    `option loopexitcond tail` keeps reap's loop exit tests as
+    structured, so the assertions read exitthread's change alone.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+5531c089fd53bb100000004883ec08c705ff0f000000000000eb1b0f1f44000083f8ff74620305ed0f00008905e70f000083f80f773289de488db80010100029c6e85a01000085c075d68b05c80f0000
+85c0751485ed74254883c408b8ffffffff5b5dc30f1f4000480105a10f00000fb6058a0f00004883c4085b5dc3bf0b000000e839010000e8240100000f1f4000534889fb31ff4883ec20c744241c0000
+0000e839010000eb0c0f1f800000000083f8ff743b488d7c241ce811010000390375edbf020000008944240ce80f0100008b44240cc7030000000083f8ff74050fb644241d4883c4205bc30f1f440000
+bf020000008944240ce8e2000000c703000000008b44240cebdb660f1f44000055415741564155415453504189ce4989d74989f44889fbc6870801000001c7470100000000c747040000000066c705d7
+0e000000004c8d6c240331ed0f1f40004c89ef4489f641ffd785c074260fbe7c24034889de4c89e2e88300000085c074df83f801750d31ed80bb0801000000400f94c589e84883c4085b415c415d415e
+415f5dc3662e0f1f84000000000066900fb60701f0c3662e0f1f840000000000ebfe66662e0f1f8400000000000f1f0040883d3a0e0000c30f1f8400000000008b07c366662e0f1f8400000000006690
+40883d1b0e0000c30f1f8400000000000fbe0601f84883fa0183d8ffc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100090" name="reap"/>
+<symbol space="ram" offset="0x100110" name="recv_pkt"/>
+<symbol space="ram" offset="0x1001a0" name="read_some"/>
+<symbol space="ram" offset="0x1001b0" name="read_error"/>
+<symbol space="ram" offset="0x1001c0" name="note"/>
+<symbol space="ram" offset="0x1001d0" name="next_pid"/>
+<symbol space="ram" offset="0x1001e0" name="mask"/>
+<symbol space="ram" offset="0x1001f0" name="handle"/>
+<symbol space="ram" offset="0x101000" name="inbuf"/>
+<symbol space="ram" offset="0x101010" name="bytes_in"/>
+<symbol space="ram" offset="0x101018" name="insize"/>
+<symbol space="ram" offset="0x10101c" name="seq"/>
+</binaryimage>
+<script>
+  <com>option loopexitcond tail</com>
+  <com>parse line extern int read_some(uint1 *buf, uint4 n);</com>
+  <com>parse line extern void read_error(void);</com>
+  <com>parse line extern int4 fill(int4 eof_ok);</com>
+  <com>parse line extern int4 reap(int4 *slot);</com>
+  <com>option noreturn read_error</com>
+  <com>parse line extern void note(int4 k);</com>
+  <com>parse line extern int4 next_pid(int4 *status);</com>
+  <com>parse line extern void mask(int4 how);</com>
+  <com>parse line extern int4 handle(int4 c, char *p, void *q);</com>
+  <com>parse line extern int4 recv_pkt(char *p, void *q, void *get, uint4 n);</com>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu recv_pkt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option exitthread off</com>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu recv_pkt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="EXITTHREAD #1: fill's len == 0 exit is a plain break, the code after the loop prints once (pass 1)" min="1" max="1">^    if \(!v2\) break;
+^    if \(v2 == -1\) \{</stringmatch>
+<stringmatch name="EXITTHREAD #2: fill tests insize after its loop (pass 1)" min="1" max="1">^  \}
+^  if \(dat_101018\) \{
+^    dat_101010 \+= \(uint8\)dat_101018;</stringmatch>
+<stringmatch name="EXITTHREAD #3: reap's loop leaves on its two tests, the shared tail prints once (pass 1)" min="1" max="1">^    if \(\*slot == v1\) break;
+^  \} while \(v1 != -1\);
+^  mask\(2\);
+^  \*slot = 0;
+^  if \(v1 == -1\)
+^    return -1;</stringmatch>
+<stringmatch name="EXITTHREAD #4: off keeps fill's test inside the loop (pass 2)" min="1" max="1">^    if \(!v2\) \{
+^      v3 = \(uint8\)dat_101018;
+^      if \(!dat_101018\) \{</stringmatch>
+<stringmatch name="EXITTHREAD #5: off keeps reap's copy of the tail inside the loop (pass 2)" min="1" max="1">^    if \(\*slot == v1\) \{
+^      mask\(2\);</stringmatch>
+<stringmatch name="EXITTHREAD #6: mask(2) prints twice in pass 2 and once in pass 1" min="3" max="3">^ *mask\(2\);</stringmatch>
+<stringmatch name="EXITTHREAD #7: recv_pkt's get failure is a break out of the loop (pass 1)" min="1" max="1">^    if \(!v1\) break;
+^    v1 = handle\(</stringmatch>
+<stringmatch name="EXITTHREAD #8: off keeps recv_pkt's return inside the loop (pass 2)" min="1" max="1">^      return 0;
+^    v1 = handle\(</stringmatch>
+</decompilertest>

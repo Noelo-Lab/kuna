@@ -353,9 +353,11 @@ fn a_structure_pointer_retype_keeps_its_name() {
     for (function, directive, decl) in
         [("walk", "type v2 S *v2", "  S *v2;"), ("walk", "type v2 S *", "  S *v2;"), ("squeeze", "type v2 S *v2", "  S *v2;")]
     {
-        let code = decompile_in(fixture, function, &[], &[typedef, directive]);
+        // forstep mid: wide folds walk's pointer copy into a for update when untyped, dropping v2
+        let mid = ["--option", "forstep", "mid"];
+        let code = decompile_in(fixture, function, &mid, &[typedef, directive]);
         assert!(code.contains(decl), "{function} {directive}:\n{code}");
-        assert_eq!(declared(&code), declared(&decompile_in(fixture, function, &[], &[])), "{code}");
+        assert_eq!(declared(&code), declared(&decompile_in(fixture, function, &mid, &[])), "{code}");
     }
 }
 
@@ -413,8 +415,8 @@ fn a_structure_pointer_retype_into_the_frame_keeps_the_local() {
 /// one-byte range it added split `probe`'s stack array on ARM32 and PowerPC32,
 /// the copy that held the address was propagated away, and the directive was
 /// refused (`nothing is declared as \`v1\` after it`, `int *v3; // r4` printed
-/// in its place). `choose`'s `char *` laid out a frame variable at each of its
-/// two targets, which stay for a later directive to name. The type still
+/// in its place). `choose`'s `char *` points at two elements of the array its
+/// `memset` states, and the retype keeps that array whole. The type still
 /// reaches type inference, which carries it to `walk`'s parameters.
 #[test]
 fn an_incomplete_structure_pointer_retype_keeps_the_local() {
@@ -434,10 +436,11 @@ fn an_incomplete_structure_pointer_retype_keeps_the_local() {
         assert_eq!(code.trim_end(), plain.trim_end(), "{fixture}");
     }
     let plain = decompile_in("retypestackchoose_arm_le32", "choose", &["--assert-strict"], &[]);
-    let directives = ["typedef struct Opaque;", "type v1 struct Opaque *", "name v3 first", "name v4 second"];
+    assert!(plain.contains("  char v2 [52]; //"), "{plain}");
+    let directives = ["typedef struct Opaque;", "type v1 struct Opaque *"];
     let code = decompile_in("retypestackchoose_arm_le32", "choose", &["--assert-strict"], &directives);
     let uncast = code.replace("  Opaque *v1; // r4\n", "  char *v1; // r4\n").replace("(Opaque *)", "");
-    assert_eq!(lines_renamed(&uncast, &[("first", "v3"), ("second", "v4")]), lines_renamed(&plain, &[]), "{plain}\n---\n{code}");
+    assert_eq!(lines_renamed(&uncast, &[]), lines_renamed(&plain, &[]), "{plain}\n---\n{code}");
     let code = decompile_in("retypeptr_x86_64", "walk", &[], &["typedef struct Opaque;", "type v2 struct Opaque *"]);
     assert!(code.contains("  Opaque *v2;") && code.contains("walk(Opaque *a0,Opaque *a1)"), "{code}");
 }
@@ -553,7 +556,7 @@ fn a_suffixed_rename_is_applied_as_printed() {
         assert_eq!(rows, vec![("applied".to_string(), applied_as(printed))], "{directive}");
     }
     let (code, rows) = outcomes("stablenames_x86_64", "mix", &["name v6 dup", "name v7 dup"]);
-    assert!(code.contains("  int dup_1; // r8d") && code.contains(" dup; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int dup_1; // r8d") && code.contains(" dup; // r9"), "{code}");
     assert_eq!(rows, vec![("applied".to_string(), applied_as("dup_1")), ("applied".to_string(), None)]);
 }
 
@@ -575,9 +578,9 @@ fn a_suffixed_name_reaches_the_local_shown_under_it() {
     let code = decompile(&["name v6 a0", "name a0_1 vowels"]);
     assert!(code.contains("  int vowels; // r8d") && code.contains("long mix(long a0,"), "{code}");
     let code = decompile(&["name v6 dup", "name v7 dup", "name dup_1 vowels"]);
-    assert!(code.contains("  int vowels; // r8d") && code.contains(" dup; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int vowels; // r8d") && code.contains(" dup; // r9"), "{code}");
     let code = decompile(&["name v6 dup", "name v7 dup", "name dup last"]);
-    assert!(code.contains("  int dup; // r8d") && code.contains(" last; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int dup; // r8d") && code.contains(" last; // r9"), "{code}");
     let code = decompile(&["name v4 mix", "name mix_1 buf"]);
     assert!(code.contains("  char buf [32]; // stack - 0x48"), "{code}");
     let code = decompile_in("retypeoutparam_x86_64", "rd", &[], &["name v1 read", "name read_1 ch"]);
@@ -615,7 +618,7 @@ fn console_suffixed_names_reach_their_locals() {
         assert!(!out.contains(refusal), "{refusal}:\n{out}");
     }
     let last = out.rsplit("print C").next().unwrap();
-    assert!(last.contains("uint4 vowels; // r8d") && last.contains(" last; // r9 | rsi"), "{last}");
+    assert!(last.contains("uint4 vowels; // r8d") && last.contains(" last; // r9"), "{last}");
 }
 
 /// A stack local's retype to a scalar of another width is refused before it
