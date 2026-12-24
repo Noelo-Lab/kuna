@@ -16,10 +16,14 @@ use std::collections::BTreeMap;
 use gimli::{Reader as _, UnwindOffset, UnwindSection};
 use object::{Object, ObjectSection};
 
-use super::{dwarf_section_data, Reader};
+use super::{dwarf_section, Reader};
 
 /// The most bytes read of one unwind record; a longer one gives no place.
 const MAX_RECORD: usize = 1 << 14;
+
+/// The largest unwind section that is read, in bytes. A compressed one states its size
+/// itself, and that much is allocated for it.
+const MAX_SECTION: u64 = 1 << 28;
 
 /// How many times its own size a table may be read in all. A linker's output needs
 /// about one: only subprograms that share an address read a record again, and only
@@ -203,10 +207,20 @@ fn stack_register(architecture: object::Architecture) -> Option<gimli::Register>
     }))
 }
 
-/// The bytes of an image's unwind sections.
+/// The bytes of section `id`: empty when the image has none, and `None` when they
+/// cannot be read or are more than [`MAX_SECTION`].
+fn section_bytes(file: &object::File, id: gimli::SectionId) -> Option<Vec<u8>> {
+    let Some(section) = dwarf_section(file, id) else { return Some(Vec::new()) };
+    if section.compressed_data().ok()?.uncompressed_size > MAX_SECTION {
+        return None;
+    }
+    section.uncompressed_data().ok().map(|data| data.into_owned())
+}
+
+/// The bytes of an image's unwind sections, as [`section_bytes`] gives them.
 pub(super) struct Sections {
-    eh: Vec<u8>,
-    debug: Vec<u8>,
+    eh: Option<Vec<u8>>,
+    debug: Option<Vec<u8>>,
     bases: gimli::BaseAddresses,
     endian: gimli::RunTimeEndian,
     address_size: u8,
@@ -216,10 +230,9 @@ pub(super) struct Sections {
 impl Sections {
     pub(super) fn load(file: &object::File, endian: gimli::RunTimeEndian) -> Sections {
         let at = |name| file.section_by_name(name).map_or(0, |section| section.address());
-        let read = |id| dwarf_section_data(file, id).unwrap_or_default();
         Sections {
-            eh: read(gimli::SectionId::EhFrame),
-            debug: read(gimli::SectionId::DebugFrame),
+            eh: section_bytes(file, gimli::SectionId::EhFrame),
+            debug: section_bytes(file, gimli::SectionId::DebugFrame),
             bases: gimli::BaseAddresses::default().set_eh_frame(at(".eh_frame")).set_text(at(".text")),
             endian,
             address_size: if file.is_64() { 8 } else { 4 },
@@ -232,16 +245,19 @@ impl Sections {
             object::Architecture::Aarch64 => gimli::Vendor::AArch64,
             _ => gimli::Vendor::Default,
         };
-        let mut eh = gimli::EhFrame::new(&self.eh, self.endian);
+        let eh_bytes = self.eh.as_deref().unwrap_or_default();
+        let debug_bytes = self.debug.as_deref().unwrap_or_default();
+        let mut eh = gimli::EhFrame::new(eh_bytes, self.endian);
         eh.set_address_size(self.address_size);
         eh.set_vendor(vendor);
-        let mut debug = gimli::DebugFrame::new(&self.debug, self.endian);
+        let mut debug = gimli::DebugFrame::new(debug_bytes, self.endian);
         debug.set_address_size(self.address_size);
         debug.set_vendor(vendor);
         Tables {
-            eh: Table::new(eh, Reader::new(&self.eh, self.endian), &self.bases),
-            debug: Table::new(debug, Reader::new(&self.debug, self.endian), &self.bases),
-            left: Budget::new(self.eh.len() + self.debug.len()),
+            read: self.eh.is_some() && self.debug.is_some(),
+            eh: Table::new(eh, Reader::new(eh_bytes, self.endian), &self.bases),
+            debug: Table::new(debug, Reader::new(debug_bytes, self.endian), &self.bases),
+            left: Budget::new(eh_bytes.len() + debug_bytes.len()),
             stack: stack_register(self.architecture),
         }
     }
@@ -249,6 +265,8 @@ impl Sections {
 
 /// An image's unwind tables, by the address each function starts at.
 pub(super) struct Tables<'a> {
+    /// Whether the bytes of both could be read.
+    read: bool,
     eh: Table<'a, gimli::EhFrame<Reader<'a>>>,
     debug: Table<'a, gimli::DebugFrame<Reader<'a>>>,
     /// The budget of both, so that a record refused in one is not sought in the other.
@@ -262,7 +280,7 @@ impl Tables<'_> {
     /// tables is weighed: `None` unless both were read to their ends, one of them has
     /// a record for `entry`, and every record for it could be read and says the same.
     fn rows(&self, entry: u64) -> Option<(Vec<Row>, i64)> {
-        if !(self.eh.whole && self.debug.whole) {
+        if !(self.read && self.eh.whole && self.debug.whole) {
             return None;
         }
         let stated = [self.eh.rows(entry, &self.left), self.debug.rows(entry, &self.left)];
@@ -444,8 +462,8 @@ mod tests {
 
     fn sections(eh: Vec<u8>, debug: Vec<u8>) -> Sections {
         Sections {
-            eh,
-            debug,
+            eh: Some(eh),
+            debug: Some(debug),
             bases: gimli::BaseAddresses::default().set_eh_frame(0),
             endian: gimli::RunTimeEndian::Little,
             address_size: 8,
@@ -537,6 +555,8 @@ mod tests {
         let mut cut = unwind_table(false, &[(0x2000, &FRAMED), (0x3000, &FRAMED)]);
         assert_eq!(frame_pointer(&sections(eh.clone(), cut.clone()), 0x1000), Some(-8));
         cut.pop();
+        let unreadable = Sections { debug: None, ..sections(eh.clone(), Vec::new()) };
+        assert_eq!(frame_pointer(&unreadable, 0x1000), None);
         let sections = sections(eh, cut);
         assert_eq!(frame_pointer(&sections, 0x1000), None);
         assert_eq!(frame_pointer(&sections, 0x2000), None);
@@ -569,7 +589,7 @@ mod tests {
         let image = std::fs::read(image).unwrap();
         let file = object::File::parse(&*image).unwrap();
         let load = |id| {
-            let mut data = dwarf_section_data(&file, id).unwrap_or_default();
+            let mut data = section_bytes(&file, id).unwrap_or_default();
             if id == gimli::SectionId::DebugLine {
                 let length = u32::from_le_bytes(data[..4].try_into().unwrap()) - cut;
                 data[..4].copy_from_slice(&length.to_le_bytes());

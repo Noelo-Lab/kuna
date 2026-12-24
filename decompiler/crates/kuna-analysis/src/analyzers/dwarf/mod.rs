@@ -159,18 +159,20 @@ type Reader<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
 /// fallback (`.debug_info`→`__debug_info`) purely as a belt-and-suspenders guard
 /// for any `object` version whose auto-mapping misses an id — it is a no-op when
 /// the primary lookup already hit. `None` => the format has no such section.
+fn dwarf_section<'data, 'file>(
+    file: &'file object::File<'data>,
+    id: gimli::SectionId,
+) -> Option<object::Section<'data, 'file>> {
+    file.section_by_name(id.name()).or_else(|| {
+        // Mach-O `__DWARF` segment short-names: `.debug_info` → `__debug_info`.
+        let macho = file.format() == object::BinaryFormat::MachO;
+        macho.then(|| format!("__{}", id.name().trim_start_matches('.'))).and_then(|name| file.section_by_name(&name))
+    })
+}
+
+/// The bytes of [`dwarf_section`], uncompressed.
 fn dwarf_section_data(file: &object::File, id: gimli::SectionId) -> Option<Vec<u8>> {
-    if let Some(sec) = file.section_by_name(id.name()) {
-        return sec.uncompressed_data().map(|d| d.into_owned()).ok();
-    }
-    // Mach-O `__DWARF` segment short-names: `.debug_info` → `__debug_info`.
-    if file.format() == object::BinaryFormat::MachO {
-        let macho_name = format!("__{}", id.name().trim_start_matches('.'));
-        if let Some(sec) = file.section_by_name(&macho_name) {
-            return sec.uncompressed_data().map(|d| d.into_owned()).ok();
-        }
-    }
-    None
+    dwarf_section(file, id)?.uncompressed_data().map(|d| d.into_owned()).ok()
 }
 
 /// The per-architecture **static `call_frame_cfa` offset** — the constant that
@@ -1292,8 +1294,8 @@ impl DwarfPass {
         // `None` => this target's CFA is not in kuna's table; skip fbreg locals
         // (additive — the names+types from subtasks 1+2 still apply).
         let cfa = call_frame_cfa(ctx.file.architecture());
-        // Any other frame base is placed by the unwind table.
-        let unwind_sections = kuna_dwarfframebase::Sections::load(ctx.file, endian);
+        // Any other frame base is placed by the unwind table, read when one asks for it.
+        let unwind_sections = std::cell::LazyCell::new(|| kuna_dwarfframebase::Sections::load(ctx.file, endian));
         let unwind = std::cell::LazyCell::new(|| unwind_sections.tables());
         let line_bytes = kuna_dwarfframebase::Budget::new(gimli::Section::reader(&dwarf.debug_line).len());
         let complex_max =

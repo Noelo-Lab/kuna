@@ -5277,7 +5277,9 @@ moves.
   starts at the function's entry could be read and states the same rows. A record of
   more than 16 KiB is not read. A record whose format is unknown is passed over: its
   function is unknown too, and such a function's variables are left out. The length
-  of an entry that records share is checked before the entry is read.
+  of an entry that records share is checked before the entry is read. The sections
+  are loaded when a function's base first needs them, and one larger than 256 MiB
+  counts as one that cannot be read.
   Subprograms can share an address and units a line table, so the records and the
   line tables are each read for at most eight times their size in all, and a
   register that needs more has no place. Any other list or expression, an absent base
