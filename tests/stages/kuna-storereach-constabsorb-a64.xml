@@ -11,7 +11,8 @@
     starts inside the first four elements, joins a[5] to the array.
     kuna_storereach.rs (extend_over_zeros) ran the array on to the end of that
     store and dropped the hint, which left int [5] and a scalar for a[5].  It
-    now acts only where the layout would end the array inside the zeroed run.
+    now acts only where the layout would end the array inside the zeroed run, and
+    only with stackguard off.
 
     Source (gcc 12 -O2 -fno-stack-protector -ffreestanding):
       int first(const unsigned char *s, int n)
@@ -35,6 +36,7 @@
 <com>parse line extern int first(unsigned char *s,int n);</com>
 <com>parse line extern void use(int *p);</com>
 <com>parse line extern void seen(long i);</com>
+<com>option stackguard off</com>
 <com>load function first</com><com>decompile</com><com>print C</com>
 </script>
 <stringmatch name="STORE REACH CONSTANTS A64 #1: the array keeps its sixth element" min="1" max="1">int4 v[0-9]+ \[6\]; // stack - 0x18</stringmatch>

@@ -7,7 +7,7 @@
     correctness fix of the pass kuna-storereach-constabsorb.xml covers.
 
     kuna_storereach.rs (extend_over_zeros) runs a zeroed array on over the zero
-    stores after it.  In this frame a layout with such a run spoiled the guard
+    stores after it with stackguard off.  In this frame a layout with such a run spoiled the guard
     (withdraw_spoiled_guard), and the analysis without the guard forwarded the
     initial values past the stores to c and a: the return printed as
     "return &v4[1]", without c[3] and a[0].  The drive now analyzes such a
@@ -35,6 +35,7 @@
 </binaryimage>
 <script>
 <com>parse line extern char *kept(char *s,int n);</com>
+<com>option stackguard off</com>
 <com>load function kept</com><com>decompile</com><com>print C</com>
 </script>
 <stringmatch name="STORE REACH ZERO RUN #1: the return reads c[3] and a[0] after the indexed stores" min="1" max="1">return .*v[0-9]+\[3\].*v[0-9]+\[0\]</stringmatch>

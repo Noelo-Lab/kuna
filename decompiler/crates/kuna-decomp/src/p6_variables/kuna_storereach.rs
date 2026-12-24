@@ -134,12 +134,14 @@ pub(crate) fn prepare_hints(
     let Some(sb) = fd.find_spacebase_input(space) else {
         return checks;
     };
-    note_touched_slots(fd, space);
     let cut = widen_open_hints(fd, state, space, sb);
     drop_guard_only_hints(fd, state, space);
-    // Last, because `drop_guard_only_hints` reads the constant hints this drops
-    // as the end of the array below a slot.
-    extend_over_zeros(fd, state.hints_mut(), space, &cut);
+    if !fd.get_arch().strip_stack_guard {
+        // After `drop_guard_only_hints`, which reads the constant hints this
+        // drops as the end of the array below a slot.
+        note_touched_slots(fd, space);
+        extend_over_zeros(fd, state.hints_mut(), space, &cut);
+    }
     let byte_store = has_byte_store(fd);
     if !byte_store && fd.indexed_guard_stores().is_empty() {
         return checks;
@@ -447,14 +449,16 @@ fn zero_slots(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<intb, (intb, boo
 /// Run each array of `cut` (`widen_open_hints`) on over the zero stores
 /// (`zero_slots`) that follow the constant stores dropped inside it, where the
 /// layout would end it at one of them: an index with no bound reaches only the
-/// first four elements of a zeroed array. A scalar, struct or second array
-/// zeroed beside the array gives the same stores, so the run takes only slots
-/// nothing but its one zero store names (`Funcdata::note_touched`). An array
-/// whose index bounds end before the run does, or with another address the code
-/// takes between its base and the run, whose zeros may be that object's, keeps
-/// the layout it has without this pass. A run is a guess about the size, which
-/// must not weaken the guard: when the layout of a function with one spoils it,
-/// the drive analyzes the function again without runs at the same window first.
+/// first four elements of a zeroed array. Only with `stackguard off`, where the
+/// canary slot a kept check reads is what ends the array early. A scalar, struct
+/// or second array zeroed beside the array gives the same stores, so the array
+/// takes all the touching constant stores or none, and only slots nothing but
+/// their one zero store names (`Funcdata::note_touched`). An array whose index
+/// bounds end before the run does, or with another address the code takes
+/// between its base and the run, keeps the layout it has without this pass. A
+/// run is a guess about the size, which must not weaken the guard: when the
+/// layout of a function with one spoils it, the drive analyzes the function
+/// again without runs at the same window first.
 fn extend_over_zeros(fd: &Funcdata, hints: &mut Vec<RangeHint>, space: &Rc<AddrSpace>, cut: &[Cut]) {
     if cut.is_empty() || fd.zero_runs_off() || fd.is_jumptable_recovery_on() {
         return;
@@ -490,7 +494,9 @@ fn extend_over_zeros(fd: &Funcdata, hints: &mut Vec<RangeHint>, space: &Rc<AddrS
                 break;
             }
         }
-        if end > reach {
+        // A constant store that touches the run but is not in it: the zeroed
+        // memory may hold a second object, which may start anywhere in the run.
+        if end > reach || constant_at(fd, space, end) || hints.iter().any(|h| h.sstart == end && h.flags & COPY_CONSTANT != 0) {
             continue;
         }
         let Some(open) = hints.iter().position(|h| {
@@ -506,6 +512,18 @@ fn extend_over_zeros(fd: &Funcdata, hints: &mut Vec<RangeHint>, space: &Rc<AddrS
         // Absorbing a constant raises the index one past it, onto the next slot.
         hints.retain(|h| h.sstart < written || hint_end(h) > end || !constant(h));
     }
+}
+
+/// Does a constant COPY write the frame slot that starts at `lo`?
+fn constant_at(fd: &Funcdata, space: &Rc<AddrSpace>, lo: intb) -> bool {
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    fd.vbank().loc_space_ids(space).into_iter().filter_map(|vn| fd.vbank().get(vn)).any(|v| {
+        sign_extend(v.get_addr().get_offset() as intb, bits) == lo
+            && v.get_def().and_then(|d| fd.obank().get(d)).is_some_and(|op| {
+                op.code() == OpCode::CPUI_COPY
+                    && op.get_in(0).and_then(|i| fd.vbank().get(i)).is_some_and(|i| i.is_constant())
+            })
+    })
 }
 
 /// Where the layout ends the open hint `hints[open]` as the hints stand: the
