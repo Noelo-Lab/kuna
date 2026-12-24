@@ -639,3 +639,32 @@ fn an_extension_of_anything_but_a_locked_parameter_is_touched() {
     unary(&mut data, OpCode::CPUI_COPY, other, RAX, 8);
     assert!(code_touches_rax(&data), "a copy of a parameter locked elsewhere writes the register");
 }
+
+/// A prototype whose one parameter is `size` bytes at `RAX` of `reg`, type-locked or not.
+fn prototype_at_rax(reg: &Rc<AddrSpace>, size: int4, locked: bool) -> Funcdata {
+    use crate::dtype::{type_metatype, Datatype};
+    use crate::fspec::{parameter_pieces_flags, ParameterPieces, ProtoStore, ProtoStoreInternal};
+
+    let mut data = empty_function();
+    let flags = if locked { parameter_pieces_flags::TYPELOCK } else { 0 };
+    let ty = Rc::new(Datatype::new(size, type_metatype::TYPE_INT));
+    let mut store = ProtoStoreInternal::new(Rc::new(Datatype::new(0, type_metatype::TYPE_VOID)));
+    store.set_input(0, "a0", &ParameterPieces { addr: Address::new(Rc::clone(reg), RAX), type_: Some(ty), flags });
+    data.get_func_proto_mut().set_store(Box::new(store));
+    data
+}
+
+#[test]
+fn a_register_a_locked_parameter_lies_inside_carries_that_argument() {
+    let reg = reg_space();
+    let rax = Address::new(Rc::clone(&reg), RAX);
+    let data = prototype_at_rax(&reg, 1, true);
+    assert!(holds_locked_parameter(data.get_func_proto(), &rax, 8), "a read of the whole register");
+    assert!(holds_locked_parameter(data.get_func_proto(), &rax, 1), "a read of the parameter itself");
+    assert!(!holds_locked_parameter(data.get_func_proto(), &Address::new(Rc::clone(&reg), RDI), 8), "another register");
+    assert!(!holds_locked_parameter(data.get_func_proto(), &Address::new(Rc::clone(&reg), RAX + 1), 4), "bytes beside the parameter");
+
+    let data = prototype_at_rax(&reg, 1, false);
+    assert!(!holds_locked_parameter(data.get_func_proto(), &rax, 8), "a parameter nobody locked");
+    assert!(!holds_locked_parameter(empty_function().get_func_proto(), &rax, 8), "no parameters");
+}
