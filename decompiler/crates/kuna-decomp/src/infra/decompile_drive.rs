@@ -3518,6 +3518,12 @@ pub struct GlobalInfo {
     /// object the function only addresses, reads part of, or reads and writes
     /// in ways any integer of its width serves, declared at its symbol's type.
     pub integer: bool,
+    /// (kuna `globaltypes`) The declarations the batch's functions read the
+    /// global at, when the batch declared it once by its bytes and cast each
+    /// access to the type it reads: the header's comment names them. Empty
+    /// otherwise. Only the batch pass sets it, after a `--jobs` pool has
+    /// gathered its workers' results, so the result record does not carry it.
+    pub read_as: Vec<String>,
 }
 
 /// The globals the C `print_c` just rendered for `fd` names
@@ -3551,6 +3557,7 @@ pub fn extract_global_objects(arch: &Architecture) -> Vec<GlobalInfo> {
             aggregate: matches!(ty.get_metatype(), TYPE_STRUCT | TYPE_UNION),
             elem,
             integer: !array && crate::kuna_namedglobals::is_integer(ty),
+            read_as: Vec::new(),
         }
     };
     let mut out: Vec<GlobalInfo> =
@@ -3576,6 +3583,7 @@ pub fn extract_global_objects(arch: &Architecture) -> Vec<GlobalInfo> {
                 aggregate: matches!(decl_type.get_metatype(), TYPE_STRUCT | TYPE_UNION),
                 elem: false,
                 integer: crate::kuna_namedglobals::is_integer(decl_type),
+                read_as: Vec::new(),
             };
             if !out.contains(&g) { out.push(g); }
         }

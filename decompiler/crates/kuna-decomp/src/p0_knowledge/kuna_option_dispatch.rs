@@ -1,7 +1,7 @@
 //! Named kuna option handlers and the allowlist used by every frontend.
 //!
 //! Each declaration defines both the dispatch arm and its registered name.
-//! Catalog metadata remains in phases.toml and is checked against this list.
+//! Catalog metadata remains in phases.d/ and is checked against this list.
 
 use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::types::uint4;
@@ -825,6 +825,7 @@ kuna_options! { self, p1;
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
+    "signedchar" => on_off!(signed_char, "signed char reads where plain char is unsigned"),
     "castternary" => on_off!(cast_ternary, "conditional-arm cast elision"),
     "nullelse" => on_off!(null_else, "null default printed as the else arm"),
     "callrettype" => on_off!(call_ret_type, "callee-stated call return types"),
