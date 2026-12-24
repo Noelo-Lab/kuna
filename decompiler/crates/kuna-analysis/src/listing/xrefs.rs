@@ -82,6 +82,7 @@ use super::classify::{absolute_branch_target, classify};
 use super::context::ContextPainter;
 use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
+use super::kuna_ppc64toc;
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
 use super::kuna_ppcgotbase;
@@ -185,6 +186,9 @@ pub struct XrefIndex {
     /// The reverse of [`XrefIndex::veneers`]: a slot mapped to every veneer that
     /// forwards through it (normally one, but a program may emit several).
     veneers_of_slot: BTreeMap<u64, Vec<u64>>,
+    /// (kuna) The two entries of one ARM PLT stub, each to the other: the stub
+    /// and the Thumb entry in front of it.
+    stub_peers: BTreeMap<u64, u64>,
     /// How many distinct instructions the walk decoded (a coverage signal for a
     /// caller that wants to say "nothing decoded" rather than "no references").
     insns: usize,
@@ -397,14 +401,17 @@ impl XrefIndex {
         let stubs: Vec<_> = class.iter().filter_map(|m| self.export_plt.get(m)).flatten()
             .filter(|s| class.contains(&s.entry) && class.contains(&s.slot))
             .collect();
+        let thumb_entry = |m: &u64| self.stub_peers.get(m).copied().filter(|stub| stub > m);
         let bodies: Vec<(u64, u64)> = class
             .iter()
             .filter_map(|m| self.veneers.get(m).map(|v| (*m, v.end)))
             .chain(stubs.iter().map(|s| (s.entry, s.end)))
+            .chain(class.iter().filter_map(|m| Some((*m, thumb_entry(m)?))))
             .collect();
         let mut rows: Vec<&Xref> = Vec::new();
         for &member in class {
-            let stub_member = stubs.iter().any(|s| s.entry == member || s.slot == member);
+            let entry_of = thumb_entry(&member);
+            let stub_member = stubs.iter().any(|s| s.entry == member || s.slot == member || Some(s.entry) == entry_of);
             for r in self.refs_to(member) {
                 if bodies.iter().any(|&(lo, hi)| r.from >= lo && r.from < hi)
                     || (stub_member && r.kind == XrefKind::Data)
@@ -434,7 +441,8 @@ impl XrefIndex {
         while let Some(at) = queue.pop() {
             let slot = self.veneers.get(&at).map(|v| v.slot).into_iter();
             let veneers = self.veneers_of_slot.get(&at).into_iter().flatten().copied();
-            for next in slot.chain(veneers) {
+            let peer = self.stub_peers.get(&at).copied();
+            for next in slot.chain(veneers).chain(peer) {
                 if class.insert(next) {
                     queue.push(next);
                 }
@@ -452,7 +460,7 @@ impl XrefIndex {
     pub fn export_alias_class(&self, file: &object::File, entry: u64) -> BTreeSet<u64> {
         let mut class = self.alias_class(entry);
         for stub in self.export_plt.get(&entry).into_iter().flatten() {
-            class.insert(stub.entry);
+            class.extend(self.alias_class(stub.entry));
             class.extend(self.alias_class(stub.slot));
         }
         let (Some(relocs), Some(symbols)) = (file.dynamic_relocations(), file.dynamic_symbol_table())
@@ -477,6 +485,19 @@ impl XrefIndex {
     /// Whether a name query for this definition includes this ELF PLT entry.
     pub fn is_export_stub(&self, definition: u64, address: u64) -> bool {
         self.export_plt.get(&definition).is_some_and(|stubs| stubs.iter().any(|s| s.entry == address))
+    }
+
+    /// (kuna) The other entry of the ARM PLT stub `entry` is one of: the stub
+    /// for its Thumb entry, the Thumb entry for the stub.
+    pub fn stub_peer(&self, entry: u64) -> Option<u64> {
+        self.stub_peers.get(&entry).copied()
+    }
+
+    /// (kuna) Whether `entry` is either entry of a PLT stub the image binds
+    /// to a function it defines.
+    pub fn enters_export_stub(&self, entry: u64) -> bool {
+        let peer = self.stub_peers.get(&entry).copied();
+        self.export_plt.values().flatten().any(|s| s.entry == entry || Some(s.entry) == peer)
     }
 
     /// The fixed pointer slot the forwarding veneer at `entry` jumps through, or
@@ -1041,6 +1062,12 @@ fn descend(
         None
     };
     let mut pc_thunks = std::collections::HashMap::new();
+    // (kuna) `ppc64toc`: the TOC pointer of a PowerPC64 image with one TOC base.
+    // Not for a call order: an address taken through it would reorder the
+    // functions of a whole-program decompilation, whose text depends on that.
+    let toc = (ptr_width == 8 && !mapped.is_empty() && interior_walks)
+        .then(|| kuna_ppc64toc::detect(view.object()?, arch, translate))
+        .flatten();
 
     // (kuna) `poolref`: the read-only half of the image, so a read of a literal
     // pool word can be followed to what it points at. `None` (an image with no
@@ -1061,6 +1088,17 @@ fn descend(
         n => n as usize,
     };
     let preserved = kuna_switchtable::preserved_registers(arch);
+    // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
+    let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
+    let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
+    // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
+    let records = translate.get_register_data("FPUInstructionPointer").ok();
+    // In position-independent MIPS code the row waits in `beside` for the walk to show what the register holds.
+    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32)
+        && super::kuna_regoffset::has_displacements_only(view, false);
+    let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
+    let displacements = displacements && !mips;
+    let mut beside: Vec<(u64, u64)> = Vec::new();
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1122,8 +1160,8 @@ fn descend(
         kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
     });
     let mut gotbase = kuna_ppcgotbase::GotBase::default();
-    // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
-    let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
+    // (kuna) `ppc64toc`: the rows of the bodies read so far, filed after the walk.
+    let mut toc_rows = kuna_ppc64toc::Pending::default();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -1409,6 +1447,7 @@ fn descend(
                         }).collect();
                         st = State::new(&seed_set, measure || preserve_bodies);
                         gotbase.reset();
+                        toc_rows.reset();
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1623,6 +1662,10 @@ fn descend(
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
         let mut body: Vec<kuna_picbase::BaseCandidate> = Vec::new();
+        // (kuna) `ppc64toc`: this body's instructions and the addresses its
+        // branches go to, read once it drains.
+        let mut toc_body: Vec<kuna_ppc64toc::Insn> = Vec::new();
+        let mut toc_joins: Vec<u64> = Vec::new();
         // (kuna) `picpool`: the pool words this body is carrying towards the
         // `add` that turns each into an address. Per function, because the values
         // it tracks are live only inside one straight-line run.
@@ -1682,6 +1725,10 @@ fn descend(
                     let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
                     st.take_switch(vma, function, &read.cases, read.stated, max_entries, &text);
                     picpool.cases(vma, &read.cases);
+                    if toc.is_some() {
+                        toc_joins.extend(&read.cases);
+                        toc_rows.cases(vma, &read.cases);
+                    }
                     if got_machine.is_some() {
                         gotbase.cases(vma, &read.cases);
                     }
@@ -1810,7 +1857,14 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed)
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
+                let refs = data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site);
+                if pages.is_some() {
+                    let site = super::kuna_regoffset::Site { displacements: true, ..site };
+                    let offsets = refs.iter().filter(|&&(to, kind)| kind == XrefKind::Data && super::kuna_regoffset::is_offset(cap.ops(), to, &site));
+                    beside.extend(offsets.map(|&(to, _)| (vma, to)));
+                }
+                refs
             };
             if let Some((slot, _)) = proven_call {
                 super::kuna_gotcall::resolved_slot_reads(&mut drefs, slot);
@@ -2060,6 +2114,10 @@ fn descend(
                     } else if !unbounded {
                         st.take_switch(vma, function, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
+                        if toc.is_some() {
+                            toc_joins.extend(&cases);
+                            toc_rows.cases(vma, &cases);
+                        }
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
                         }
@@ -2106,21 +2164,36 @@ fn descend(
             for &(to, kind) in &drefs {
                 st.file(vma, to, kind, &text);
             }
+            // (kuna) `ppc64toc`: what the TOC pass reads of this instruction.
+            if let Some(toc) = &toc {
+                // A conditional return (`beqlr`) is a branch to its own end.
+                let end = vma.wrapping_add(u64::from(len));
+                let flow = kuna_ppc64toc::Flow {
+                    end,
+                    call: c.flow.is_call,
+                    falls: c.fall_through.is_some() || c.branches().contains(&end),
+                    branches: !c.branches().is_empty(),
+                };
+                toc_body.push(kuna_ppc64toc::summarize(toc, vma, flow, &c.flows, cap.ops()));
+                toc_joins.extend(c.branches().iter().filter(|&&to| to != end));
+            }
             // Both halves the deferred base-relative pass needs are pure
             // functions of this instruction's ops, so they are computed here
             // rather than by buffering (and cloning) the whole p-code.
             if let Some((ctx, base)) = &picbase {
                 let fall_through = vma.wrapping_add(u64::from(len));
+                let mut refs = kuna_picbase::refs_through_base(cap.ops(), base, ctx, &mapped, fall_through);
+                // (kuna) `regoffset`: the instruction's own address kept for the processor.
+                if refs.contains(&(vma, XrefKind::Data)) {
+                    let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: false, records: records.as_slice() };
+                    if super::kuna_regoffset::is_offset(cap.ops(), vma, &site) {
+                        refs.retain(|&r| r != (vma, XrefKind::Data));
+                    }
+                }
                 body.push(kuna_picbase::BaseCandidate {
                     vma,
                     writes_base: kuna_picbase::writes_base(cap.ops(), base),
-                    refs: kuna_picbase::refs_through_base(
-                        cap.ops(),
-                        base,
-                        ctx,
-                        &mapped,
-                        fall_through,
-                    ),
+                    refs,
                 });
             }
         }
@@ -2146,10 +2219,18 @@ fn descend(
         for &(vma, to, kind) in &verdict.refs {
             let text = assembly(translate, vma, &code_space);
             if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-                thumb_refs.push((vma, to, kind, text));
+                st.thumb_refs.push((vma, to, kind, text));
             } else {
                 st.file(vma, to, kind, &text);
             }
+        }
+
+        // (kuna) `ppc64toc`: the references this body forms through the TOC
+        // pointer, held until the walk ends.
+        if let Some(toc) = &toc {
+            toc_body.sort_by_key(|i| i.vma);
+            toc_joins.sort_unstable();
+            toc_rows.body(toc, &toc_body, &toc_joins, &mapped);
         }
 
         // (kuna) `picbase`: the references this body forms THROUGH the base
@@ -2187,7 +2268,7 @@ fn descend(
             .or_insert_with(|| assembly(translate, vma, &code_space))
             .clone();
         if arm && to & 1 == 1 && in_range(&exec_set, to & !1) {
-            thumb_refs.push((vma, to, kind, text));
+            st.thumb_refs.push((vma, to, kind, text));
         } else {
             st.file(vma, to, kind, &text);
         }
@@ -2197,8 +2278,22 @@ fn descend(
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
+    // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
+    if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
+        for (vma, to, kind) in toc_rows.finish(toc, &st.funcs, file) {
+            st.file(vma, to, kind, &assembly(translate, vma, &code_space));
+        }
+    }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
+    // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
+    if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
+        let flow = |r: &&Xref| matches!(r.kind, XrefKind::Jump | XrefKind::Call);
+        let flows: Vec<(u64, u64)> = st.refs.iter().filter(flow).map(|r| (r.from, r.to)).collect();
+        let walk = super::kuna_mipspage::Walk { decoded: &st.decoded, funcs: &st.funcs, exec: &exec_set, flows: &flows };
+        let displaced = pages.displaced(&beside, &walk);
+        st.unfile_data(&displaced);
+    }
     // A focus address that did not decode is not a function: recording it as one
     // would answer `sub_<addr>` for a byte in the middle of a string.
     for f in focused {
@@ -2208,6 +2303,7 @@ fn descend(
     }
     // (kuna) `picpool`: a Thumb pointer is its entry with bit 0 set. See
     // [`thumb_target`].
+    let thumb_refs = std::mem::take(&mut st.thumb_refs);
     if !thumb_refs.is_empty() {
         let markers = view.object().map(mapping_markers).unwrap_or_default();
         for (vma, to, kind, text) in thumb_refs {
@@ -2246,6 +2342,10 @@ fn descend(
     }
 
     let mut index = st.finish(veneers, preserve_bodies);
+    for (thumb, stub) in view.object().map(crate::loader::elf_plt::arm_thumb_entries).unwrap_or_default() {
+        index.stub_peers.insert(thumb, stub);
+        index.stub_peers.insert(stub, thumb);
+    }
     for stub in view.object().map(crate::loader::elf_plt::defined::stubs).unwrap_or_default() {
         index.export_plt.entry(stub.definition).or_default().push(stub);
     }
@@ -2547,6 +2647,10 @@ struct State {
     /// files a `Jump` only when `to` is then another function's entry, and only
     /// then is `from` rendered, in the `mode` the walk decoded it in.
     skips: Vec<(u64, u64, u64, Option<u32>)>,
+    /// (kuna `picpool`) Odd composed addresses `(from, to, kind, text)` held
+    /// until the walk ends, when [`thumb_target`] can say which are Thumb
+    /// pointers. Held here so a restarted or partly discarded walk drops them.
+    thumb_refs: Vec<(u64, u64, XrefKind, String)>,
     /// (kuna `switchflow`) The decoded branches and switch cases into each
     /// address, for the table reads that step back across a block boundary.
     entries: kuna_switchflow::Entries,
@@ -2612,6 +2716,7 @@ impl State {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -2684,6 +2789,7 @@ impl State {
         self.indirect_call_sites.retain(|at| !removed.contains(at));
         self.carry.discard(removed);
         self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.thumb_refs.retain(|(from, _, _, _)| !removed.contains(from));
         self.switches.retain(|table| !removed.contains(&table.dispatch));
         self.interior.retain(|at, _| !removed.contains(at));
         if let Some(flow) = &mut self.flow {
@@ -2777,6 +2883,7 @@ impl State {
             veneers,
             export_plt: BTreeMap::new(),
             veneers_of_slot,
+            stub_peers: BTreeMap::new(),
             insns,
             flow: self.flow,
             switches: self.switches,
@@ -2841,6 +2948,7 @@ fn empty() -> XrefIndex {
         veneers: BTreeMap::new(),
         export_plt: BTreeMap::new(),
         veneers_of_slot: BTreeMap::new(),
+        stub_peers: BTreeMap::new(),
         insns: 0,
         flow: None,
         switches: Vec::new(),
@@ -2900,7 +3008,7 @@ fn is_predicated(translate: &dyn Translate, code_space: &Rc<AddrSpace>, vma: u64
 ///
 /// A translator panic on exotic bytes is contained to `None` — a query surface
 /// must never take the process down over one bad address.
-pub(super) fn decode(
+pub(crate) fn decode(
     translate: &dyn Translate,
     vma: u64,
     code_space: &Rc<AddrSpace>,
@@ -2980,6 +3088,7 @@ fn assembly(translate: &dyn Translate, vma: u64, code_space: &Rc<AddrSpace>) -> 
 /// A constant below the `checkOperands` floor is still an address where the
 /// instruction computed it from its own address: `formed`, the values
 /// [`super::kuna_pcform`] recomputes from the encoding (`adr`, `lea [rip]`).
+#[allow(clippy::too_many_arguments)]
 fn data_refs(
     ops: &[FullOp],
     data_space: Option<&Rc<AddrSpace>>,
@@ -2988,6 +3097,7 @@ fn data_refs(
     pool: Option<&PoolImage>,
     formed: &Formed,
     delayed: &dyn Fn() -> bool,
+    site: &super::kuna_regoffset::Site,
 ) -> Vec<(u64, XrefKind)> {
     let mut out = Vec::new();
     let linked = links(ops);
@@ -3065,6 +3175,14 @@ fn data_refs(
             if kind == XrefKind::Data
                 && value == fall_through
                 && is_return_address(op, i, linked, &never_taken)
+            {
+                continue;
+            }
+            // (kuna) `regoffset`: a displacement from a register or from the PC.
+            // See [`super::kuna_regoffset`].
+            if kind == XrefKind::Data
+                && !formed.contains(value)
+                && super::kuna_regoffset::is_offset(ops, value, site)
             {
                 continue;
             }
@@ -3350,7 +3468,7 @@ mod tests {
     /// Run [`data_refs`] with `ram` as the default data space and a fall-through
     /// no op under test materializes.
     fn refs(ram: &Rc<AddrSpace>, ops: &[FullOp]) -> Vec<(u64, XrefKind)> {
-        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false)
+        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none())
     }
 
     /// The shape a constant-address memory operand actually lifts to: a direct
@@ -3372,11 +3490,11 @@ mod tests {
         let (ram, cst) = spaces();
         let low = [(0x300, 0x2000)];
         let copy = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x378)])];
-        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false);
+        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false, &super::super::kuna_regoffset::Site::none());
         assert_eq!(formed, vec![(0x378, XrefKind::Data)]);
-        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false).is_empty());
+        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
         let unmapped = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x200)])];
-        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false).is_empty());
+        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A branch/call target is also a data-space varnode, and it is already
@@ -3558,15 +3676,15 @@ mod tests {
         ];
         for (what, ops) in &links {
             let decoded = || panic!("{what}: a link needs no second decode");
-            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded).is_empty(), "{what}");
+            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded, &super::super::kuna_regoffset::Site::none()).is_empty(), "{what}");
         }
         let nal = [op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()])];
-        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
         let nal_movz = [
             op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()]),
             op(OpCode::CPUI_CBRANCH, None, vec![vn(&cst, 2), r(0x200)]),
         ];
-        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A delay slot behind a branch is an ordinary instruction: SuperH `rts;
@@ -3583,7 +3701,7 @@ mod tests {
         ] {
             let ops = [mova.clone(), flow];
             assert_eq!(
-                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true),
+                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3621,7 +3739,7 @@ mod tests {
         ];
         for (what, ops) in &formed {
             assert_eq!(
-                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false),
+                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3630,26 +3748,31 @@ mod tests {
 
     /// An AArch64 `bl`/`blr` lifts its link value as `x30 = inst_start + 4`: the
     /// sum is the fall-through, so neither constant is the instruction
-    /// referencing itself. A real self-reference (`adr x0,.`), a PC-relative sum
-    /// that is not the fall-through, and the same sum outside a call (Thumb-2's
-    /// `pc` read) are reported as before.
+    /// referencing itself. A real self-reference (`adr x0,.`) is reported. The
+    /// instruction's own address in a sum is the PC wherever the instruction
+    /// is known (`regoffset`), and was a self-reference without that.
     #[test]
     fn an_aarch64_link_value_is_never_a_data_reference() {
+        use super::super::kuna_regoffset::Site;
         let (ram, cst) = spaces();
         let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
         let x30 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0xf0, size: 8 };
         let x0 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0, size: 8 };
+        let here = Site { vma: 0x1100, zeros: &[], displacements: false, records: &[] };
+        let refs = |ops: &[FullOp], site: &Site| data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, site);
         let bl = [
             op(OpCode::CPUI_INT_ADD, Some(x30), vec![vn(&cst, 0x1100), vn(&cst, 4)]),
             op(OpCode::CPUI_CALL, None, vec![vn(&ram, 0x1180)]),
         ];
-        assert!(data_refs(&bl, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false).is_empty());
+        assert!(refs(&bl, &Site::none()).is_empty());
         let adr = [op(OpCode::CPUI_COPY, Some(x0.clone()), vec![vn(&cst, 0x1100)])];
-        assert_eq!(data_refs(&adr, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        assert_eq!(refs(&adr, &here), vec![(0x1100, XrefKind::Data)]);
         let add_pc = [op(OpCode::CPUI_INT_ADD, Some(x0.clone()), vec![vn(&cst, 0x1100), vn(&cst, 0x10)])];
-        assert_eq!(data_refs(&add_pc, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
         let pc_read = [op(OpCode::CPUI_INT_ADD, Some(x0), vec![vn(&cst, 0x1100), vn(&cst, 4)])];
-        assert_eq!(data_refs(&pc_read, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        for ops in [&add_pc, &pc_read] {
+            assert!(refs(ops, &here).is_empty());
+            assert_eq!(refs(ops, &Site::none()), vec![(0x1100, XrefKind::Data)]);
+        }
     }
 
     /// (kuna) `poolref`: a pointer-sized read of a read-only word files the
@@ -3668,7 +3791,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4000, XrefKind::Data), (0x4020, XrefKind::Write)]
         );
     }
@@ -3688,7 +3811,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4020, XrefKind::Write)]
         );
     }
@@ -3703,7 +3826,7 @@ mod tests {
         src.size = 4;
         let copy = op(OpCode::CPUI_COPY, None, vec![src]);
         assert_eq!(
-            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1008, XrefKind::Read), (0x4010, XrefKind::Data)]
         );
     }
@@ -3770,6 +3893,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3835,6 +3959,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -3878,6 +4003,7 @@ mod tests {
             refused: HashSet::new(),
             carry: kuna_regcarry::Tracker::default(),
             skips: Vec::new(),
+            thumb_refs: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
@@ -4001,6 +4127,30 @@ mod tests {
         let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
         assert_eq!(from, [0x1100, 0x1104]);
         assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+    }
+
+    /// A Thumb entry is part of its stub: what its own `bx pc` files is no
+    /// reference to the import, and an export's entry address in data is
+    /// dropped as its stub's is.
+    #[test]
+    fn a_thumb_entry_is_no_caller_of_its_stub() {
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        st.file(0x1ac, 0x1ac, XrefKind::Data, "bx pc");
+        st.file(0x1000, 0x1ac, XrefKind::Jump, "b.w 0x1ac");
+        st.file(0x1004, 0x1b0, XrefKind::Call, "blx 0x1b0");
+        st.file(0x1008, 0x1bc, XrefKind::Data, "");
+        st.file(0x100c, 0x1bc, XrefKind::Jump, "b.w 0x1bc");
+        let mut index = st.finish(BTreeMap::new(), false);
+        for (entry, stub) in [(0x1ac, 0x1b0), (0x1bc, 0x1c0)] {
+            index.stub_peers.insert(entry, stub);
+            index.stub_peers.insert(stub, entry);
+        }
+        let stub = crate::loader::elf_plt::defined::Stub { definition: 0x1e4, entry: 0x1c0, slot: 0x2010, end: 0x1cc };
+        index.export_plt.insert(0x1e4, vec![stub]);
+        let from = |class: BTreeSet<u64>| index.refs_to_class(&class).iter().map(|r| r.from).collect::<Vec<_>>();
+        assert_eq!(from(index.alias_class(0x1b0)), [0x1000, 0x1004]);
+        assert_eq!(from(BTreeSet::from([0x1e4, 0x1bc, 0x1c0, 0x2010])), [0x100c]);
+        assert!(index.enters_export_stub(0x1bc) && index.enters_export_stub(0x1c0) && !index.enters_export_stub(0x1ac));
     }
 
     /// `$d` covers `[0x1008, 0x1010)`: an instruction at or into it reaches data.

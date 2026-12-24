@@ -41,7 +41,7 @@ per-decompiler scheduling regime, not part of the model.
 The decompiler source is **physically organized by phase**: every module file under
 `decompiler/crates/kuna-decomp/src/` lives in a phase-named folder (the folder name carries the phase code `pN` so it greps against this doc and the registry, plus a plain word so the tree reads to a newcomer). Module *names* stay flat (`kuna_decomp::flow`) via re-exports in
 `lib.rs`, so the layout is documentation, not an API change. The live group→phase
-registry is `phases.toml`.
+registry is `phases.toml`; the option rows are `phases.d/`.
 
 | Phase | Folder | Reads as |
 |---|---|---|
