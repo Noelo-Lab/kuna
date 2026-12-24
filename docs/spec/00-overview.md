@@ -2741,7 +2741,9 @@ itself. Its definition is the lowest address of an operation writing one of
 its instances in the key's storage, a `MULTIEQUAL` and an `INDIRECT`
 excluded, or none: the register itself, or the stack bytes from the key's
 offset to the end of the widest instance that starts there (a Symbol with no
-instance there: to the end of the Symbol). Exactly one match binds; none or
+instance there: to the end of the Symbol). A register name the language does not
+spell is matched against its register names without case, and must answer to one
+register. Exactly one match binds; none or
 several rejects the directive. A key after a directive
 that recorded a retype that is not a unit retype (`retypes_as_unit`), which
 can split or merge variables in the next decompile, is rejected.

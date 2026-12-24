@@ -354,6 +354,18 @@ fn a_key_names_a_local_by_its_storage_and_first_definition() {
     );
 }
 
+/// The C prints a register in lower case and x86 spells some in both
+/// (`XMM0_Qa`): the printed name is the key's register too.
+#[test]
+fn a_key_takes_the_register_as_the_c_prints_it() {
+    for register in ["xmm0_qa", "XMM0_Qa"] {
+        let directive = format!("name %{register}@0x401319 larger");
+        let (code, rejected) = decompile_fixture("cppproto_x86_64", "probe_template_double", &[&directive]);
+        assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
+        assert!(code.contains("larger; // xmm0_qa"), "{code}");
+    }
+}
+
 /// A key that matches no variable is rejected, never read as the nearest one:
 /// a register the function does not keep a variable in, a definition that is
 /// not the variable's first, the wider register that holds it, and a stack

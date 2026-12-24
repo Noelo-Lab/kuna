@@ -895,8 +895,9 @@ from the stack pointer's value at the function's entry. The definition is
 that register, or in its stack bytes, or `none` when no instruction of the
 function does; a phi node and a call's possible write are not instructions that
 write it, and neither is a write to a copy of the local that kuna keeps in
-other storage. A register is spelled as the language spells it, or in the other
-case when only one register answers to that spelling (`%ebx` is x86's `EBX`).
+other storage. A register is spelled as the language spells it, or in another
+case when only one register answers to that spelling, so the lower-case name the
+C prints is one (`%ebx` is x86's `EBX`, `%xmm0_qa` its `XMM0_Qa`).
 The key is looked up in the decompile the directives are applied to, and binds
 only when exactly one local matches: none, or several, is `rejected`, never the
 nearest match. A key does not name a wider or narrower register (`%rbx` is not

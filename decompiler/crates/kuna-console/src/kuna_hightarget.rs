@@ -74,17 +74,19 @@
 //! `isolate` of a printed local) is rejected: which variable it names is known
 //! only in the next decompile.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype::{IPTR_CONSTANT, IPTR_INTERNAL, IPTR_JOIN, IPTR_SPACEBASE};
-use kuna_base::space::AddrSpace;
+use kuna_base::space::{AddrSpace, VarnodeStorage};
 use kuna_base::types::int4;
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::context::{HighVariableId, VarnodeId};
 use kuna_decomp::database::{symbol_category, SymbolId};
 use kuna_decomp::dtype::Datatype;
+use kuna_decomp::engine_translate::EngineTranslate;
 use kuna_decomp::funcdata::{DirectiveSymbol, Funcdata};
 use kuna_decomp::varnode::varnode_flags;
 use kuna_num::opcodes::OpCode;
@@ -876,7 +878,7 @@ pub struct VariableKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyStorage {
     /// A register, by the name the processor specification gives it, or by
-    /// that name in the other case when only one register answers to it.
+    /// that name in another case when only one register answers to it.
     Register(String),
     /// A stack slot, by its offset from the stack pointer at entry.
     Stack(i64),
@@ -985,24 +987,7 @@ impl KeyPlace {
                 let arch = arch.ok_or_else(|| {
                     format!("{key} names a register, which needs the program's processor specification")
                 })?;
-                let lookup = arch.translate();
-                let found = match lookup.probe_register(name) {
-                    Some(found) => vec![found],
-                    None => {
-                        let mut found = Vec::new();
-                        for other in [name.to_ascii_uppercase(), name.to_ascii_lowercase()] {
-                            if &other == name {
-                                continue;
-                            }
-                            if let Some(storage) = lookup.probe_register(&other) {
-                                if !found.contains(&storage) {
-                                    found.push(storage);
-                                }
-                            }
-                        }
-                        found
-                    }
-                };
+                let found = registers_named(arch.translate(), name);
                 let [storage] = &found[..] else {
                     return Err(format!(
                         "The processor specification has {} register named {name} in any case",
@@ -1044,6 +1029,30 @@ impl KeyPlace {
                 .checked_add(size.max(0) as u64) // cast: a non-negative size
                 .is_some_and(|end| end <= extent)
     }
+}
+
+/// The storage of the registers `name` answers to: the one spelled so, or every
+/// one spelled so in another case, as the C prints a register in lower case
+/// (`xmm0_qa` is x86's `XMM0_Qa`). A back end that lists no registers is asked
+/// for the two one-case spellings.
+fn registers_named(translate: &dyn EngineTranslate, name: &str) -> Vec<VarnodeStorage> {
+    if let Some(found) = translate.probe_register(name) {
+        return vec![found];
+    }
+    let mut all = BTreeMap::new();
+    translate.get_all_registers(&mut all);
+    let mut spelled: Vec<String> =
+        all.into_values().filter(|register| register.eq_ignore_ascii_case(name)).collect();
+    if spelled.is_empty() {
+        spelled = vec![name.to_ascii_uppercase(), name.to_ascii_lowercase()];
+    }
+    let mut found: Vec<VarnodeStorage> = Vec::new();
+    for storage in spelled.iter().filter_map(|register| translate.probe_register(register)) {
+        if !found.contains(&storage) {
+            found.push(storage);
+        }
+    }
+    found
 }
 
 /// The lowest address of an operation in `defs` that writes a variable: not
