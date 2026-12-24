@@ -12312,11 +12312,14 @@ impl PrintC {
     }
 
     /// (kuna `partialaccess`) A plain store or copy of a width C has no scalar
-    /// for, into bytes no member names, as `memset`/`memcpy` of exactly those
-    /// bytes. The source is a constant whose bytes are all equal, the same kind
-    /// of piece, or a variable; a whole array variable takes a copy out of such a
-    /// piece the same way. Anything else (an intrinsic, an expression) declines
-    /// and the statement keeps its assignment.
+    /// for, into bytes no member names, as the compiler's `__builtin_memset` or
+    /// `__builtin_memcpy` of exactly those bytes. Like the printer's other copies
+    /// they need no declaration: a program that never calls `memset` or `memcpy`
+    /// imports neither, so a unit would declare neither. The source is a
+    /// constant whose bytes are all equal, the same kind of piece, or a variable;
+    /// a whole array variable takes a copy out of such a piece the same way.
+    /// Anything else (an intrinsic, an expression) declines and the statement
+    /// keeps its assignment.
     fn emit_wide_copy(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
         use crate::dtype::type_metatype;
         use crate::kuna_partialaccess::is_scalar_width;
@@ -12367,7 +12370,7 @@ impl PrintC {
         let key = Some(op_key(op));
         let filled = fill.flatten();
         self.push_op(&tokens::FUNCTION_CALL, key);
-        let callee = if filled.is_some() { "memset" } else { "memcpy" };
+        let callee = if filled.is_some() { "__builtin_memset" } else { "__builtin_memcpy" };
         self.push_atom(&Atom::syntax(callee, TagType::FuncToken, crate::printlanguage::SyntaxHighlight::funcname_color));
         self.push_op(&tokens::COMMA, key);
         self.push_op(&tokens::COMMA, key);
