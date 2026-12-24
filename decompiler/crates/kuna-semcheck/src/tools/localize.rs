@@ -63,9 +63,11 @@ fn probe(src: &Source, roots: &[String], decompile: usize, mode: Mode, opts: &Op
     let mut cap = Cap { decompile, mode, result: None };
     let mut seen = 0usize;
     let mut report = None;
+    let mut roots = roots.to_vec();
     let (commands, conf, _env) = match src {
         Source::Datatest(path) => {
-            let (prog, commands, env) = session::load_datatest(path, roots)?;
+            roots = session::datatest_roots(path, &roots);
+            let (prog, commands, env) = session::load_datatest(path, &roots)?;
             (commands, Some(prog), Some(env))
         }
         Source::Binary { path, functions, options, .. } => (session::binary_script(path, functions, options), None, None),
@@ -75,7 +77,7 @@ fn probe(src: &Source, roots: &[String], decompile: usize, mode: Mode, opts: &Op
         Source::Datatest(_) => None,
     };
     let mut failure = None;
-    session::run(commands, conf, roots, true, Some(&mut cap), |prog, fd| {
+    session::run(commands, conf, &roots, true, Some(&mut cap), |prog, fd| {
         if seen == decompile {
             let contract = match source.map(|(src, name)| crate::contract::from_source(src, fd.get_name(), name, crate::abi::c_sizes(prog))) {
                 Some(Err(e)) => {

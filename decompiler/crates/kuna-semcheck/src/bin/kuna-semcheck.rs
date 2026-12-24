@@ -908,6 +908,10 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if matches!(cmd.as_str(), "--help" | "-h" | "help") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     if matches!(cmd.as_str(), "prove" | "rv64-terms") {
         let result = if cmd == "prove" { proof::run(rest) } else { proof::rv64_terms(rest) };
         return match result {

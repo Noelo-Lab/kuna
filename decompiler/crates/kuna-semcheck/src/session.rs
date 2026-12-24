@@ -292,6 +292,17 @@ impl Drop for LoadEnv {
     }
 }
 
+/// `spec_roots`, and the `specs/` beside the datatest at `path` when there is one:
+/// a corpus may supply languages of its own there, as `kuna test` reads them.
+pub fn datatest_roots(path: &str, spec_roots: &[String]) -> Vec<String> {
+    let mut roots = spec_roots.to_vec();
+    let beside = std::path::Path::new(path).with_file_name("specs");
+    if beside.is_dir() {
+        roots.push(beside.to_string_lossy().into_owned());
+    }
+    roots
+}
+
 /// A datatest's program and script, and the environment to put back once the
 /// script has run: hold the [`LoadEnv`] until then.
 pub fn load_datatest(path: &str, spec_roots: &[String]) -> Result<(ConsoleProgram, Vec<String>, LoadEnv), String> {
