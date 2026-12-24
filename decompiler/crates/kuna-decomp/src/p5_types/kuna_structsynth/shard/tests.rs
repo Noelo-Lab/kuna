@@ -530,7 +530,7 @@ fn a_discarded_drives_structures_go_unless_a_callee_statement_was_made_since() {
     let off = crate::kuna_structmerge::StructMergeMode::Off;
     let held = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
     assert_eq!(held.get_name(), "struct_0");
-    let mark = MintMark { held: held_names(&f), stated: 0, hook: None };
+    let mark = MintMark::at(&f, 0, None);
 
     let discarded = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
     assert_eq!(discarded.get_name(), "struct_1");
@@ -538,6 +538,8 @@ fn a_discarded_drives_structures_go_unless_a_callee_statement_was_made_since() {
     assert_eq!(held_names(&f), ["struct_0"], "the discarded drive's structure is gone, the held one stays");
     let again = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Uint), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
     assert_eq!(again.get_name(), "struct_1", "the replacing drive mints under the discarded name");
+    let after = MintMark::at(&f, 0, None);
+    assert!(!discard_held(&f, &after, 0, &[], None), "a drive that minted nothing can be kept");
 
     assert!(!discard_held(&f, &mark, 1, &[], None), "a statement made since the mark keeps every structure");
     assert_eq!(held_names(&f), ["struct_0", "struct_1"]);
@@ -553,7 +555,7 @@ fn a_discarded_drives_structures_stay_while_a_held_type_names_one() {
     let f = factory();
     let off = crate::kuna_structmerge::StructMergeMode::Off;
     let held = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
-    let mark = MintMark { held: held_names(&f), stated: 0, hook: None };
+    let mark = MintMark::at(&f, 0, None);
     let minted = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
     assert_eq!(minted.get_name(), "struct_1");
     let returned = f.get_type_pointer(8, Rc::clone(&minted), 1).unwrap();
@@ -576,7 +578,7 @@ fn a_recording_hook_drops_a_discarded_drives_lookups() {
     hook.borrow_mut().begin(&[]);
     let kept = fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
     assert_eq!(lookup(&hook, &f, kept.clone(), 16, &[], &[]).unwrap().get_name(), "struct_0");
-    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+    let mark = MintMark::at(&f, 0, Some(&hook));
 
     let discarded = fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]);
     assert_eq!(lookup(&hook, &f, discarded, 24, &[], &[]).unwrap().get_name(), "struct_1");
@@ -597,7 +599,7 @@ fn a_recording_hook_drops_a_discarded_drives_lookups() {
 
     // When the structures stay, so does the record.
     hook.borrow_mut().begin(&[]);
-    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+    let mark = MintMark::at(&f, 0, Some(&hook));
     let stays = fields(&f, &[(0, Ty::Long), (8, Ty::Uint)]);
     assert_eq!(ledger::lookup_or_mint(&f, stays.clone(), 16, &[], &[], off).map(|t| t.get_name().to_string()), Some("struct_2".into()));
     assert!(lookup(&hook, &f, stays.clone(), 16, &[], &[]).is_some());
@@ -618,7 +620,7 @@ fn a_forcing_hook_takes_back_a_discarded_drives_answers() {
     let b = ledger::lookup_or_mint(&f, second.clone(), 24, &[], &[], off).unwrap();
     let hook = ShardHook::forcing(at_load());
     hook.borrow_mut().begin(&[Some(a.get_name().to_string()), Some(b.get_name().to_string())]);
-    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+    let mark = MintMark::at(&f, 0, Some(&hook));
 
     // The discarded drive asks the first lookup twice and takes one answer.
     assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));

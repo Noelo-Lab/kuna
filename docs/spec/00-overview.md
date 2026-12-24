@@ -4693,8 +4693,8 @@ restarted for a lowered switch typed its parameter with the structure the
 restarted pass minted after the one the discarded pass left (`struct_1 *`),
 where the same function decompiled with no restart typed it `struct_0 *`
 (`tests/stages/kuna-restart-mints.xml`). A dropped caller-reads redo leaves
-none of its structures either, and the kept drive, whose structures went before
-the redo, is driven again in its place. A callee statement made during the
+none of its structures either, and a kept drive whose structures went before the
+redo is driven again in its place (one that asked for none stays as it is). A callee statement made during the
 replaced drive (a callee contract) may name one of its structures, so then
 nothing is destroyed. Nor is anything destroyed while a type that a callee statement
 or a recovered return (`kuna_returned_outputs`) holds is built on a structure

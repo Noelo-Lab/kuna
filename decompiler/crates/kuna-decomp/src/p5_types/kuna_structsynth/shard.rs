@@ -733,12 +733,12 @@ pub fn rename_identifiers_with(
     Some(out)
 }
 
-/// The structures minted before a drive, the callee statements made before
-/// it, and where a `--jobs` worker's hook stood, which [`discard_since`] puts
-/// the factory and the hook back to.
+/// How many structures were minted before a drive, how many callee statements
+/// were made before it, and where a `--jobs` worker's hook stood, which
+/// [`discard_since`] puts the factory and the hook back to.
 #[derive(Clone, Debug)]
 pub struct MintMark {
-    held: Vec<String>,
+    minted: usize,
     stated: usize,
     hook: Option<HookMark>,
 }
@@ -757,10 +757,14 @@ struct HookMark {
 impl MintMark {
     /// The factory, the statements and the hook of `arch` as they stand now.
     pub fn take(arch: &crate::architecture::Architecture) -> MintMark {
+        MintMark::at(arch.types(), arch.kuna_protoorder_types.len(), arch.struct_synth_shard.as_ref())
+    }
+
+    fn at(types: &dyn TypeFactory, stated: usize, hook: Option<&ShardHandle>) -> MintMark {
         MintMark {
-            held: held_names(arch.types()),
-            stated: arch.kuna_protoorder_types.len(),
-            hook: arch.struct_synth_shard.as_ref().map(|hook| hook.borrow().mark()),
+            minted: types.kuna_mint_log().map_or(0, |log| log.borrow().len()),
+            stated,
+            hook: hook.map(|hook| hook.borrow().mark()),
         }
     }
 }
@@ -777,8 +781,9 @@ impl MintMark {
 /// structure minted since `mark`: a statement that replaced an earlier one for
 /// the same callee leaves their number as it was, and a recovered return
 /// (`kuna_returned_outputs`) is no statement, yet a later drive reads both.
-/// `false` then, or when the factory refused, so the caller knows the
-/// discarded mints stay.
+/// `true` says that something of the discarded drive went, so it can not be
+/// kept any more; `false` that nothing did, because the mints stay, the factory
+/// refused, or the drive asked for no structure.
 ///
 /// A `--jobs` worker's hook goes back to the mark with the factory
 /// ([`ShardHook`]), and stays as it is when the structures stay.
@@ -804,17 +809,27 @@ fn discard_held(
     if stated != mark.stated {
         return false;
     }
-    let minted: Vec<String> = held_names(types).into_iter().filter(|name| !mark.held.contains(name)).collect();
+    let mut minted: Vec<String> =
+        types.kuna_mint_log().map(|log| log.borrow().get(mark.minted..).unwrap_or_default().to_vec()).unwrap_or_default();
+    minted.sort_unstable();
+    minted.dedup();
+    minted.retain(|name| types.find_by_name(name).ok().flatten().is_some_and(|ct| ledger::minted_number(&ct).is_some()));
     if !minted.is_empty() && held.iter().any(|ct| builds_on(ct, &minted, 0)) {
         return false;
     }
-    if forget_minted(types, &mark.held).is_err() {
+    if destroy_minted(types, &minted).is_err() {
         return false;
     }
-    if let (Some(hook), Some(at)) = (hook, &mark.hook) {
-        hook.borrow_mut().roll_back(at, types);
+    if let Some(log) = types.kuna_mint_log() {
+        log.borrow_mut().truncate(mark.minted);
     }
-    true
+    let mut asked = false;
+    if let (Some(hook), Some(at)) = (hook, &mark.hook) {
+        let mut hook = hook.borrow_mut();
+        asked = hook.record.requests.len() > at.requests;
+        hook.roll_back(at, types);
+    }
+    !minted.is_empty() || asked
 }
 
 /// The `struct_<n>` names `types` holds now.
@@ -835,15 +850,18 @@ pub fn held_names(types: &dyn TypeFactory) -> Vec<String> {
 /// pointee alive, and a header rendered from this factory would otherwise
 /// reach the old structure through it and declare a name twice.
 pub fn forget_minted(types: &TypeFactoryImpl, held: &[String]) -> Result<(), String> {
-    let mut gone: Vec<Rc<Datatype>> = Vec::new();
     let slots = held_slots(types).unwrap_or_else(|| (0..PROBED_SLOTS).collect());
-    for name in slots.into_iter().map(ledger::slot_name) {
-        if held.contains(&name) {
-            continue;
-        }
+    let names: Vec<String> = slots.into_iter().map(ledger::slot_name).filter(|name| !held.contains(name)).collect();
+    destroy_minted(types, &names)
+}
+
+/// Destroy the minted structures among `names`, and every type built on one.
+fn destroy_minted(types: &TypeFactoryImpl, names: &[String]) -> Result<(), String> {
+    let mut gone: Vec<Rc<Datatype>> = Vec::new();
+    for name in names {
         // Completing a structure leaves its incomplete shell under the same
         // name, so a name is destroyed until nothing minted answers to it.
-        while let Some(ct) = types.find_by_name(&name).ok().flatten() {
+        while let Some(ct) = types.find_by_name(name).ok().flatten() {
             if ledger::minted_number(&ct).is_none() {
                 break;
             }
