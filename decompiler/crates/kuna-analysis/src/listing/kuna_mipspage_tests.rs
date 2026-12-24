@@ -87,3 +87,13 @@ fn a_got_without_page_zero_leaves_nothing_to_prove() {
     let walk = Walk { decoded: &HashSet::new(), funcs: &BTreeSet::new(), exec: &[], flows: &[] };
     assert_eq!(pages.displaced(&[(0x1600, 0x1a20)], &walk).len(), 1);
 }
+
+#[test]
+fn a_range_stops_where_the_file_does() {
+    let bytes = [0u8; 8];
+    let pool = PoolImage::from_ranges(vec![(0x1600, 0x1608, &bytes)], 4, false).unwrap();
+    let pages = Pages { code: &pool, little_endian: false, slots: HashSet::from([-32732]) };
+    let exec = [(0x1600, u64::MAX - 8), (u64::MAX - 1, u64::MAX)];
+    let code = Code::new(&pages, &Walk { decoded: &HashSet::new(), funcs: &BTreeSet::new(), exec: &exec, flows: &[] });
+    assert_eq!(code.ranges, [(0x1600, vec![(0, 0); 2])]);
+}
