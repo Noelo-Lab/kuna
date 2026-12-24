@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7705,
-    7705
+    7710,
+    7710
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3833,6 +3833,11 @@
     "data:SIGNEDCHAR #7: an arithmetic shift and a negative constant",
     "data:SIGNEDCHAR #8: off and on Apple both compares read plain char",
     "data:SIGNEDCHAR #9: text keeps plain char",
+    "data:SIGNEDCHAR-SWITCH #1: off: labels of a signed char",
+    "data:SIGNEDCHAR-SWITCH #2: on: labels of an unsigned char",
+    "data:SIGNEDCHAR-SWITCH #3: off: the low byte as plain char",
+    "data:SIGNEDCHAR-SWITCH #4: on: one cast to the signed byte",
+    "data:SIGNEDCHAR-SWITCH #5: no read casts twice",
     "data:SIGNEDREAD #1: a sign extension of a0 - 1U goes through int",
     "data:SIGNEDREAD #2: an arithmetic shift of a0 - 1U shifts the int",
     "data:SIGNEDREAD #3: a signed compare of a0 - 1U compares the int",

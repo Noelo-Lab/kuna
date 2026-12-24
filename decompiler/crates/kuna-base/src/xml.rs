@@ -2552,7 +2552,8 @@ mod tests {
         // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
         // and kuna-signedchar / a sign-dependent byte read is signed char where plain char is unsigned (option signedchar)
-        assert_eq!(count, 1185, "corpus file count drifted");
+        // and kuna-signedchar-switch / its labels are unsigned there, its truncations take one cast
+        assert_eq!(count, 1186, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -2082,3 +2082,8 @@ plain `char` (#9), and the Apple build prints as it does with the option off (#1
 #9, #10). The test's own image is a Hexagon byte load, a target only its compiler
 spec's `<char_type signed="false"/>` marks: it returns plain `char` off and the signed
 byte by default (#11).
+
+`kuna-signedchar-switch.xml` checks the same option on two ARM functions. A `switch`
+over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
+selector is never negative there. The signed low bytes of two loaded words compare as
+`(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).

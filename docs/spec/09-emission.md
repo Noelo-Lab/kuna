@@ -1700,10 +1700,14 @@ through typedefs (`kuna_signedchar.rs (is_plain_char)`). The printer asks from
 (`printc.rs (PrintC::push_signed_char_read)`): a cast to `char` prints as a cast
 to the signed byte, a constant with the top bit set as the negative value it has
 (`'\x9b'` becomes `-0x65`), and anything else wrapped in a cast to the signed
-byte. Declarations, equality tests, stores and byte arithmetic, which C computes
+byte, which replaces a truncation's own `(char)` (`(int1)*a0` for the low byte of a
+word, not `(int1)(char)*a0`). A `switch` whose selector prints as plain `char`
+numbers its labels as unsigned bytes there, `case 0xfc:` for `case -4:`, which
+would never match (`printc.rs (PrintC::text_byte_signed)`). Declarations, equality tests, stores and byte arithmetic, which C computes
 the same under either signedness, keep plain `char`, so text still reads as text.
 The IR is not changed. Pinned by `tests/stages/kuna-signedchar.xml`, whose Apple
-build of the same functions prints as with the option off.
+build of the same functions prints as with the option off, and by
+`tests/stages/kuna-signedchar-switch.xml` for the labels and the truncation.
 
 **Casts the conditional performs (kuna `castternary`).** `iteregion` prints an
 assignment diamond as `dest = c ? a : b;`, and each arm keeps the cast the IR

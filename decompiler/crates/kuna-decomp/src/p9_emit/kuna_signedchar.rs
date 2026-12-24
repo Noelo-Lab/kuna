@@ -16,7 +16,9 @@
 //! value an arithmetic right shift shifts, and the input of an integer-to-float
 //! conversion. A cast to `char` becomes a cast to `signed char`, a constant with
 //! the top bit set prints as the negative value it is, and anything else is
-//! wrapped in `(signed char)`. The type is the core signed byte that is not
+//! wrapped in `(signed char)`, in place of a truncation's own `(char)`. A
+//! `switch` over a plain `char` numbers its labels as the unsigned bytes they
+//! are there. The type is the core signed byte that is not
 //! `char` (`int1`, `signed char` under `ctypes`). Declarations, equality tests
 //! and the byte arithmetic C computes alike either way keep plain `char`, so
 //! text still reads as text. The IR is not changed.
@@ -120,6 +122,14 @@ pub(crate) fn plan(fd: &Funcdata, vn: VarnodeId, op: OpId) -> Option<Spelling> {
         }
     }
     Some(Spelling::Wrap)
+}
+
+/// The truncation that computes `vn`, when `vn` prints as its expression at type
+/// `char`.
+pub(crate) fn char_piece(fd: &Funcdata, vn: VarnodeId) -> Option<OpId> {
+    let def = fd.vbank().get(vn).filter(|v| v.is_implied())?.get_def()?;
+    let truncates = fd.obank().get(def)?.code() == OpCode::CPUI_SUBPIECE;
+    (truncates && is_plain_char(&fd.vn_type_def_facing(vn))).then_some(def)
 }
 
 /// The type a signed read prints at: the core one-byte signed integer that is
