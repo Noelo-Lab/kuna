@@ -5,6 +5,15 @@ that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
 and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
 
+`kuna-kernlog.xml` loads a synthetic ARM object with a `.modinfo` section and
+checks that a `printk` format opening with `KERN_SOH` and a level prints as
+`KERN_WARNING "..."` by default and as its address with `kernlog off`, while an
+unprefixed format and a stray 0x01 print the same in both passes. An `int` whose
+value is 0x3401, the bytes of `KERN_WARNING`, keeps its name, the same word in a
+table stays an address, and so does the middle of a byte table that reads as a
+message. A loop over a table that ends where a message starts compares with the
+address, for words, halfwords and records.
+
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
 and a negative addend, and of a Thumb function with its state bit in the low

@@ -966,6 +966,9 @@ kuna_options! { self, p1;
     "widestrings32" => {
         on_off!(analysis_widestrings32, "UTF-32 width of the string-literal pass")
     },
+    "kernlog" => {
+        on_off!(analysis_kernlog, "Log-level prefix of a Linux kernel module's message literals")
+    },
     "entry_disc" => on_off!(analysis_entry_disc, "Entry-discovery analysis pass"),
     "x86listingswitch" => {
         on_off!(analysis_x86listingswitch, "Bounded i386 switch successors in the discovery Listing")

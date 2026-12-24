@@ -975,6 +975,10 @@ Three tiers:
 | a rust panic call passes a bare address as its last argument | [`panicloc`](#panicloc----on--off-default-on) |
 | panic_bounds_check shows a hex constant instead of a source location | [`panicloc`](#panicloc----on--off-default-on) |
 | rust unwrap_failed or expect_failed location argument is an unnamed address | [`panicloc`](#panicloc----on--off-default-on) |
+| printk(0x401748,...) prints its format string as an integer in a kernel module | [`kernlog`](#kernlog----on--off-default-on) |
+| a kernel log message is missing from the decompiled C while kuna strings lists its text | [`kernlog`](#kernlog----on--off-default-on) |
+| a string literal starts with \x01 followed by a digit | [`kernlog`](#kernlog----on--off-default-on) |
+| kuna strings reports a kernel message one byte after the address the code loads | [`kernlog`](#kernlog----on--off-default-on) |
 | comparison constant off by one versus upstream ghidra (x <= 9 vs x < 10) | [`compareform`](#compareform----canonical--original-default-original) |
 | need the analysis-canonical compare form to diff against upstream ghidra output | [`compareform`](#compareform----canonical--original-default-original) |
 | &base[index] rendering unwanted; consumer expects raw pointer arithmetic | [`arraynotation`](#arraynotation----on--off-default-on) |
@@ -3103,6 +3107,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default for Rust binaries: panic and bounds-check calls show the source position they report. Turn it off to see the raw record addresses.
 - **Where / provenance:** P1/external-refinement · kuna · type-inference · kuna-panicloc
 - **Example:** `option panicloc off`
+
+### `kernlog` -- on | off, default `on`
+
+- **Symptoms:** printk(0x401748,...) prints its format string as an integer in a kernel module; a kernel log message is missing from the decompiled C while kuna strings lists its text; a string literal starts with \x01 followed by a digit; kuna strings reports a kernel message one byte after the address the code loads.
+- **What it does:** In a Linux kernel module (an image with a .modinfo section), read a message literal from its log-level prefix: the 0x01 KERN_SOH byte and the level character that open "\0014%s: up\n" belong to the literal, so a typelocked char[N] is planted at the 0x01 and the printer spells the prefix as its macro, printk(KERN_WARNING "%s: up\n",name). The 1-byte matcher rejects 0x01 and reports the run one byte late, at the level character, an address nothing refers to; the call's argument then covers no string and prints as an integer. A prefix is 0x01 that opens a literal (the first byte of its section or the byte after a NUL), a level character 0-7, c or d, and a NUL-terminated run of string characters. A prefix with fewer than four characters after it (KERN_ERR passed on its own) is also what the integer 0x3401 looks like, so it counts only in a string-literal section or behind another literal in read-only data, and never inside an object the symbol table declares; a longer one there has to be the whole object. Where the address is compared, as in p != table + N with the message right behind the table, or used in arithmetic, it prints as an address. An exported project defines the macros it uses in its header. Every other image is untouched.
+- **When to flip:** On by default, in Linux kernel modules only. Flip OFF to see the argument as the address it is, printk(0x401748,name), or when a module's data holds 0x01 bytes that are not message prefixes.
+- **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-kernlog
+- **Example:** `option kernlog off`
 
 ## Core rendering defaults
 
