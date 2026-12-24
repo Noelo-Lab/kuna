@@ -2187,3 +2187,7 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
+locals from RBP: an array and an integer have their names and types at their own
+slots, 16 bytes below where they stood when RBP was read as the call frame address.
