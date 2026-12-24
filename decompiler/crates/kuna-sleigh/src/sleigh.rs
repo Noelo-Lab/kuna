@@ -2583,7 +2583,10 @@ impl Sleigh {
                 ));
             }
         }
-        let mut pos = self.obtain_context(baseaddr, ParseState::Disassembly)?;
+        // A disassembly-only parse records no handle steps, so ask for them
+        // here and keep a handle that will not resolve from failing the text.
+        let mut pos = self.checkout_context(baseaddr);
+        self.resolve(&mut pos, false, None, true)?;
         let length = pos.get_length();
         if self.resolve_handles(&mut pos).is_ok() {
             let table = &self.base.symtab;

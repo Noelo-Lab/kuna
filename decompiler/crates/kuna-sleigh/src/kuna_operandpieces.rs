@@ -115,6 +115,9 @@ pub enum PieceKind {
         /// (a memory varnode or enclosing memory-space subtable, such as
         /// `[0x3fc8]` in a load), `false` for flow targets and PC-relative
         /// values without an enclosing memory handle (such as `LEA` or `ADR`).
+        /// A literal load whose specification reads the address in its own
+        /// p-code (ARM `ldr r0,[0x438]`, AArch64 `ldr x0, 0x438`) has no such
+        /// handle and also answers `false`.
         deref: bool,
     },
 }
