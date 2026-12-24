@@ -159,6 +159,9 @@ Three tiers:
 | a huge function spends most of its time in oppool1 | [`deadcascade`](#deadcascade----off--on---default-32) |
 | rule pool sweep count in the thousands for one function | [`deadcascade`](#deadcascade----off--on---default-32) |
 | each pool sweep removes only a handful of dead INDIRECT or MULTIEQUAL ops | [`deadcascade`](#deadcascade----off--on---default-32) |
+| one flattened or dispatch function takes over a minute in P3 | [`rulecache`](#rulecache----off--far-default-far) |
+| a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies | [`rulecache`](#rulecache----off--far-default-far) |
+| oppool1 runs hundreds of passes that test the same extensions again | [`rulecache`](#rulecache----off--far-default-far) |
 | a stack char buffer is declared one element short, e.g. [63] where the source has [64] | [`nulterminator`](#nulterminator----on--off-default-off) |
 | the NUL terminator after strncpy renders as an assignment to a separate char local | [`nulterminator`](#nulterminator----on--off-default-off) |
 | a stack char local is assigned 0 and never read, right after the end of an array | [`nulterminator`](#nulterminator----on--off-default-off) |
@@ -979,10 +982,6 @@ Three tiers:
 | Control flow encountered bad instruction data in a DOS function that does float math | [`fpuemu`](#fpuemu----off--auto--on-default-auto) |
 | a phantom function starts inside an INT 35h instruction's operand bytes | [`fpuemu`](#fpuemu----off--auto--on-default-auto) |
 | swi(0x3d) calls where the program waits for the coprocessor | [`fpuemu`](#fpuemu----off--auto--on-default-auto) |
-| one flattened/dispatch function takes over a minute in P3 | [`rulecache`](#rulecache----off--far--all-default-far) |
-| profile shows subvar_sext or another walks_far rule with millions of calls and only a handful of applies | [`rulecache`](#rulecache----off--far--all-default-far) |
-| oppool1 runs hundreds of sweeps re-testing the same extensions | [`rulecache`](#rulecache----off--far--all-default-far) |
-| per-function latency scales with sweep count times opcode population | [`rulecache`](#rulecache----off--far--all-default-far) |
 | a value stored before an Octeon atomic add is returned instead of the reloaded memory | [`octeoneffects`](#octeoneffects----off--atomic--ordered-default-atomic) |
 | a store read only by a following ll or lld disappears | [`octeoneffects`](#octeoneffects----off--atomic--ordered-default-atomic) |
 | an Octeon fetch-and-add result or old value prints with the wrong width or behind an (int) cast | [`octeoneffects`](#octeoneffects----off--atomic--ordered-default-atomic) |
@@ -1453,6 +1452,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Leave at the default. Set `off` to get upstream's one-link-per-pass removal everywhere, `on` or a smaller N to speed up functions whose pools run tens of passes, at the price of variable assignment that can differ from upstream's.
 - **Where / provenance:** P3/simplification-quiescence · kuna · speed · GH-1034
 - **Example:** `option deadcascade off`
+
+### `rulecache` -- off | far, default `far`
+
+- **Symptoms:** one flattened or dispatch function takes over a minute in P3; a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies; oppool1 runs hundreds of passes that test the same extensions again.
+- **What it does:** From the 8th pass of one rule-pool run on, do not repeat a subvariable trace (`RuleSubvarAnd`, `RuleSubvarSubpiece`, `RuleSubvarCompZero`, `RuleSubvarShift`, `RuleSubvarZext`, `RuleSubvarSext`) that declined an op until something it read changes. Such a trace follows a value across the function before it declines, and every pass offers it every op of its opcodes, so a flattened function, whose pool runs tens or hundreds of passes, spends much of its time repeating traces whose answer cannot have changed. The trace notes each Varnode and op it reads, and the decline is kept with their change counters. The order in which rules are offered ops does not change, and a trace that rewrites always runs. The entries are dropped when the pool run ends, and a run shorter than 8 passes, which is nearly every run, keeps none. `far` (default) does this, `off` repeats every trace in every pass.
+- **When to flip:** Leave at the default. The printed C is the same with `off`, which is there to rule the cache out when a subvariable rewrite looks missing, and to measure what it saves.
+- **Where / provenance:** P3/simplification-quiescence · kuna · speed · kuna-rulecache
+- **Example:** `option rulecache off`
 
 ### `nulterminator` -- on | off, default `off`
 
@@ -3069,14 +3076,6 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** Leave auto: a DOS program linked with the 8087 emulator decompiles its float code, and every other input (no fpuEmu bit outside x86-16.sla, no emulator code in the image) is byte-identical. Use on for a raw-image or .COM program that uses the emulator but has too little float code for the evidence, off to read the interrupts as the bytes encode them.
 - **Where / provenance:** P2/decode-context · kuna · correctness-fix · kuna-1288-fpuemu
 - **Example:** `kuna decompile-all dazzle.exe --option fpuemu off`
-
-### `rulecache` -- off | far | all, default `far`
-
-- **Symptoms:** one flattened/dispatch function takes over a minute in P3; profile shows subvar_sext or another walks_far rule with millions of calls and only a handful of applies; oppool1 runs hundreds of sweeps re-testing the same extensions; per-function latency scales with sweep count times opcode population.
-- **What it does:** Memoize a rule's no-change result per (rule, op) inside an ActionPool and replay it only when the state the rule actually read is unchanged. While a rule runs, the pool records every VarnodeId read through VarnodeBank::get/get_mut (with its monotonic dirty generation, advanced by descend moves and by semantic mask rewrites such as nzm/consume) and every OpId read through PcodeOpBank::get/get_mut (with a structural generation bumped on opcode/input/output mutation), plus the heritage pass. On a later offer of the same op the cached decline is reused if all those versions and the heritage epoch match; otherwise the rule runs again. This removes the dominant cost on flattened dispatch VMs: far-walking rules such as subvar_sext are re-offered to every op of their opcode on every one of hundreds of sweeps even when their flow web never changed (a pathological 59k-instruction flattened-DM function made ~14.3M subvar_sext calls for 4 applications). Only zero-result evaluations are cached, so a rewrite and its side effects always run; the sweep order and offer sequence are untouched, which keeps the order-sensitive type/width decisions identical. `far` (default) admits only walks_far rules, whose tests are the expensive far-web traces and whose (rule, op) count is small, keeping the extra resident memory near +60MB on the pathological function; `all` also caches cheap local rules but can add ~1GB from millions of per-rule entries; `off` restores every rule test every sweep.
-- **When to flip:** Leave at the default `far`. Set `off` to reproduce the exact re-evaluation schedule for diagnosis, or `all` when profiling shows local-rule re-tests dominate and memory is ample. The cache is a pure scheduling-speed layer and does not change emitted C: 0/675 datatest and 0/7331 stage assertions move with it on the measured corpus.
-- **Where / provenance:** P3/rule-quiescence · kuna · speed · kuna-rulecache
-- **Example:** `option rulecache off`
 
 ### `octeoneffects` -- off | atomic | ordered, default `atomic`
 

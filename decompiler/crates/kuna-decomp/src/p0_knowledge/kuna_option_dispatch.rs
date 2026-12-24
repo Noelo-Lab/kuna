@@ -389,21 +389,17 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "rulecache" => {
-        let mode = match p1.trim() {
-            "off" | "0" => 0u8,
-            "far" | "1" => 1,
-            "all" | "2" => 2,
-            other => return Err(KunaError::parse(
-                format!("rulecache must be off, far or all (got {other:?})"),
-            )),
+        self.rulecache = match p1.trim() {
+            "off" => false,
+            "far" => true,
+            _ => return Err(KunaError::parse("Must specify off or far")),
         };
-        self.rulecache = mode;
-        let msg = match mode {
-            0 => "Rule-decline cache disabled; every rule test runs as upstream".to_string(),
-            1 => "Rule-decline cache replays no-change far-walking rules when their read dependencies are unchanged".to_string(),
-            _ => "Rule-decline cache applies to every rule".to_string(),
-        };
-        Ok(msg)
+        Ok(if self.rulecache {
+            "A long rule-pool run repeats a declined subvariable trace only when something it read changed"
+        } else {
+            "Every rule-pool pass repeats every subvariable trace"
+        }
+        .to_string())
     },
     "deobfuscate" => {
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;

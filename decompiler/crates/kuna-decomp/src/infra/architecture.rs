@@ -913,9 +913,10 @@ pub struct Architecture {
     /// (`None` = never), dead-op removal also removes the dead chain of joins
     /// and guards behind the removed op (`p3_dataflow/kuna_deadcascade.rs`).
     pub dead_cascade: Option<u32>,
-    /// (kuna `rulecache`) Dependency-versioned rule-decline cache scope:
-    /// `0` off, `1` walks_far rules only (default), `2` all rules.
-    pub rulecache: u8,
+    /// (kuna `rulecache`) A long rule-pool run does not repeat a subvariable
+    /// trace that declined until something it read changes
+    /// (`p3_dataflow/kuna_rulecache.rs`).
+    pub rulecache: bool,
     /// (kuna GH-8500) Hold a store-through-a-stack-pointer-alias across the
     /// deadcode race (C++ `stack_alias_deadstore`).
     pub stack_alias_deadstore: bool,
@@ -2846,7 +2847,7 @@ impl Architecture {
             unrolled_guard: false,
             jumptable_share_partial: true,
             dead_cascade: Some(crate::p3_dataflow::kuna_deadcascade::DEFAULT_PASSES),
-            rulecache: 1,
+            rulecache: true,
             stack_alias_deadstore: false,
             stack_views: false,
             stack_alloc: false,
@@ -3249,7 +3250,7 @@ impl Architecture {
         self.unrolled_guard = false; // (kuna) default: upstream byte-identical (angr opt-in)
         self.jumptable_share_partial = true; // (kuna) DIV: the upstream stageJumpTable shape
         self.dead_cascade = Some(crate::p3_dataflow::kuna_deadcascade::DEFAULT_PASSES);
-        self.rulecache = 1;
+        self.rulecache = true;
         self.stack_views = false;
         self.stack_alloc = false;
         self.libc_names = true; // (kuna) option libcnames default-on; `option libcnames off` keeps every local's `vN` name

@@ -2515,7 +2515,8 @@ mod tests {
         // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
         // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
         // and kuna-selectcse-run / a run of equal truncations merges past the first scan
-        assert_eq!(count, 1147, "corpus file count drifted");
+        // and kuna-rulecache / a flattened loop prints the same with declined subvariable traces kept (option rulecache)
+        assert_eq!(count, 1148, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

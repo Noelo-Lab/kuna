@@ -1454,6 +1454,7 @@ impl Varnode {
     /// (C++ `Varnode::setDef`, `varnode.cc:413`).
     fn set_def(&mut self, op: Option<OpId>) {
         self.def = op;
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
         if op.is_none() {
             self.set_flags(varnode_flags::coverdirty);
             self.clear_flags(varnode_flags::written);
@@ -1849,13 +1850,11 @@ impl VarnodeBank {
     /// Borrow a Varnode by id.
     #[inline(always)]
     pub fn get(&self, id: VarnodeId) -> Option<&Varnode> {
-        rc_read_note(id);
         self.arena.get(id)
     }
     /// Mutably borrow a Varnode by id.
     #[inline(always)]
     pub fn get_mut(&mut self, id: VarnodeId) -> Option<&mut Varnode> {
-        rc_read_note(id);
         self.low_bit_input = None;
         self.arena.get_mut(id)
     }
@@ -3741,60 +3740,4 @@ mod tests {
         assert!(!a.intersects(&other));
         assert_eq!(a.characterize_overlap(&other), 0);
     }
-}
-
-// (kuna rulecache) Rule dependency observation for the versioned rule-decline
-// cache.  While a single `Rule::apply_op` runs the pool turns collection on;
-// every `VarnodeBank::get`/`get_mut` records the id read.  Inactive it is one
-// cheap `Cell` check on the hot path.  Thread-local because `get(&self)` cannot
-// reach the pool; each decompile job owns its Funcdata on its own thread, and
-// collection is strictly nested per rule call.
-thread_local! {
-    static RC_READ_ACTIVE: std::cell::Cell<bool> = std::cell::Cell::new(false);
-    static RC_READ_VNS: std::cell::RefCell<crate::kuna_fasthash::FxHashSet<VarnodeId>> =
-        std::cell::RefCell::new(crate::kuna_fasthash::FxHashSet::default());
-    static RC_READ_OPS: std::cell::RefCell<crate::kuna_fasthash::FxHashSet<OpId>> =
-        std::cell::RefCell::new(crate::kuna_fasthash::FxHashSet::default());
-}
-
-#[inline(always)]
-pub(crate) fn rc_read_note(id: VarnodeId) {
-    if RC_READ_ACTIVE.with(|a| a.get()) {
-        RC_READ_VNS.with(|s| s.borrow_mut().insert(id));
-    }
-}
-
-#[inline(always)]
-pub(crate) fn rc_read_note_op(id: OpId) {
-    if RC_READ_ACTIVE.with(|a| a.get()) {
-        RC_READ_OPS.with(|s| s.borrow_mut().insert(id));
-    }
-}
-
-/// Keeps the read collector active for one `apply_op` call.  Deactivates the
-/// TLS flag on drop, so a panic inside the rule cannot leave collection turned
-/// on for a later call.
-pub(crate) struct RcReadGuard;
-
-impl Drop for RcReadGuard {
-    fn drop(&mut self) {
-        RC_READ_ACTIVE.with(|a| a.set(false));
-    }
-}
-
-pub(crate) fn rc_read_begin() -> RcReadGuard {
-    RC_READ_VNS.with(|s| s.borrow_mut().clear());
-    RC_READ_OPS.with(|s| s.borrow_mut().clear());
-    RC_READ_ACTIVE.with(|a| a.set(true));
-    RcReadGuard
-}
-
-pub(crate) fn rc_read_end() -> (
-    crate::kuna_fasthash::FxHashSet<VarnodeId>,
-    crate::kuna_fasthash::FxHashSet<OpId>,
-) {
-    RC_READ_ACTIVE.with(|a| a.set(false));
-    let vns = RC_READ_VNS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    let ops = RC_READ_OPS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    (vns, ops)
 }

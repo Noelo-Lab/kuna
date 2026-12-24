@@ -1692,11 +1692,10 @@ pub struct ArchContext {
     /// (`None` = never), dead-op removal also removes the dead chain behind the
     /// removed op; shared from the real architecture. Read by `ActionPool`.
     pub dead_cascade: Option<u32>,
-    /// (kuna `rulecache`) Dependency-versioned rule-decline cache scope read by
-    /// `ActionPool`: `0` off, `1` only `walks_far` rules (default), `2` every
-    /// rule. A no-change result is replayed only when the varnode/op structure
-    /// versions the rule read and the heritage epoch are unchanged.
-    pub rulecache: u8,
+    /// (kuna `rulecache`) Keep the declines of a long rule-pool run's
+    /// subvariable traces; shared from the real architecture. Read by
+    /// `Funcdata::start_rule_pass`.
+    pub rulecache: bool,
     /// The program load image (C++ `Architecture::loader`), shared from the
     /// engine through `build_arch_handle`.  Read by jump-table emulation
     /// (`EmulateFunction::executeLoad` -> `get_load_image_value`) to fetch the
@@ -2141,7 +2140,7 @@ impl ArchContext {
             unrolled_guard: false, // (kuna) angr opt-in default off (upstream byte-identical)
             jumptable_share_partial: true, // (kuna) DIV: upstream stageJumpTable shape
             dead_cascade: Some(crate::p3_dataflow::kuna_deadcascade::DEFAULT_PASSES),
-            rulecache: 1,
+            rulecache: true,
             loader: None,
             // C++ Architecture default: readonlypropagate = false (resetDefaults);
             // `option readonly` flips it before the per-function build_arch_handle.

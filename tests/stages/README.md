@@ -1934,3 +1934,7 @@ after its loop.
 `kuna-selectcse-run.xml` checks that `RuleSelectCse` merges a whole run of equal
 truncations of one register (gcc -O1 PowerPC64 LE), not only the pairs its first
 scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xffffffff`.
+
+`kuna-rulecache.xml` decompiles a small flattened loop (gcc -O2 PowerPC) with
+option `rulecache` `off` and `far`: the C, the live IR and the number of ops
+created are the same.

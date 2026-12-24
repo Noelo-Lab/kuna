@@ -1791,13 +1791,11 @@ impl PcodeOpBank {
     /// Borrow a PcodeOp by id.
     #[inline(always)]
     pub fn get(&self, id: OpId) -> Option<&PcodeOp> {
-        crate::substrate::varnode::rc_read_note_op(id);
         self.arena.get(id)
     }
     /// Mutably borrow a PcodeOp by id.
     #[inline(always)]
     pub fn get_mut(&mut self, id: OpId) -> Option<&mut PcodeOp> {
-        crate::substrate::varnode::rc_read_note_op(id);
         let op = self.arena.get_mut(id)?;
         if self.low_bit_input.is_some() && op.opcode.is_some() && crate::kuna_lowbit::follows(op.code()) {
             self.low_bit_input = None;

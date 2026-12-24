@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7347,
-    7347
+    7350,
+    7350
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6566,6 +6566,9 @@
     "data:revisitcalls #5: no store reads a value from before a call",
     "data:rodatastring #1: default pipeline recovers the read-only block copy as one builtin_strncpy",
     "data:rodatastring #2: rodatastring off restores the invalid array-typed cast (the filed bug)",
+    "data:rulecache #1: both settings print the byte subtraction",
+    "data:rulecache #2: both settings leave the same live IR",
+    "data:rulecache #3: both settings create the same ops",
     "data:rust preserves shift32 extraction",
     "data:rust preserves signed_int16 extraction",
     "data:rust preserves signed_int32_wide extraction",

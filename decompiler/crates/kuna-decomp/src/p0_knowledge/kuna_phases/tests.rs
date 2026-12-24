@@ -62,7 +62,7 @@ fn settable_count_is_281() {
 }
 
 #[test]
-fn tier_counts_are_56_core_158_transform_67_analysis() {
+fn tier_counts_are_55_core_159_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_158_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 158, 67));
+    assert_eq!((core, transform, analysis), (55, 159, 67));
 }
 
 #[test]
@@ -574,8 +574,8 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `deadcascade` takes `off|on|<n>`, a pass
                             // count; its live value is `Architecture::dead_cascade`.
                             | "deadcascade"
-                            // (kuna) `rulecache` takes `off|far|all`; its scope is
-                            // `Architecture::rulecache` (a u8, not a bool live read).
+                            // (kuna) `rulecache` takes `off|far`; its live value is
+                            // `Architecture::rulecache`.
                             | "rulecache"
                             // (kuna) `retsplitlimit` takes `off|<n>`, an op count;
                             // its live value is `Architecture::ret_split_limit`.
