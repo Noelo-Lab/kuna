@@ -43,6 +43,9 @@
 //!    field: a fixed-address image keeps those rows. Option `regoffset all`
 //!    reads them as displacements in every ELF image of those machines, an
 //!    estimate that loses such addresses.
+//!    Position-independent MIPS code needs more than the instruction, since the
+//!    register may hold page 0 of the GOT; [`super::kuna_mipspage`] decides
+//!    there after the walk.
 //!
 //! A constant is an offset only if every use the instruction makes of it is
 //! one: the flag ops beside the sum, and arithmetic on the constant alone

@@ -1066,7 +1066,12 @@ fn descend(
     let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
     // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
     let records = translate.get_register_data("FPUInstructionPointer").ok();
-    let zero_pages = displacements.then(|| super::kuna_mipspage::ZeroPages::new(view, pool.as_ref())).flatten();
+    // In position-independent MIPS code the row waits in `beside` for the walk to show what the register holds.
+    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32)
+        && super::kuna_regoffset::has_displacements_only(view, false);
+    let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
+    let displacements = displacements && !mips;
+    let mut beside: Vec<(u64, u64)> = Vec::new();
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1816,13 +1821,14 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                // The low half of an address on the GOT's page 0 is the address.
-                let whole = zero_pages.as_ref().is_some_and(|pages| {
-                    let start = || extent_entries.range(..=vma).next_back().copied().unwrap_or(entry.min(vma));
-                    pages.complete(vma, len, start, |at| extent_entries.contains(&at))
-                });
-                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: displacements && !whole, records: records.as_slice() };
-                data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site)
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
+                let refs = data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site);
+                if pages.is_some() {
+                    let site = super::kuna_regoffset::Site { displacements: true, ..site };
+                    let offsets = refs.iter().filter(|&&(to, kind)| kind == XrefKind::Data && super::kuna_regoffset::is_offset(cap.ops(), to, &site));
+                    beside.extend(offsets.map(|&(to, _)| (vma, to)));
+                }
+                refs
             };
             if let Some((slot, _)) = proven_call {
                 super::kuna_gotcall::resolved_slot_reads(&mut drefs, slot);
@@ -2213,6 +2219,14 @@ fn descend(
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
+    // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
+    if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
+        let flow = |r: &&Xref| matches!(r.kind, XrefKind::Jump | XrefKind::Call);
+        let flows: Vec<(u64, u64)> = st.refs.iter().filter(flow).map(|r| (r.from, r.to)).collect();
+        let walk = super::kuna_mipspage::Walk { decoded: &st.decoded, funcs: &st.funcs, exec: &exec_set, flows: &flows };
+        let displaced = pages.displaced(&beside, &walk);
+        st.unfile_data(&displaced);
+    }
     // A focus address that did not decode is not a function: recording it as one
     // would answer `sub_<addr>` for a byte in the middle of a string.
     for f in focused {
