@@ -47,12 +47,25 @@
 //!    assembly keeps in `.text`, which the walk decoded because it ran on.
 //! 8. [`Guard::Stubs`]: `c` is no AArch64 `b` over a whole number of 4 KiB. GNU ld
 //!    opens the stubs of its Cortex-A53 843419 fix with one, padded to 4 KiB.
+//! 9. [`Guard::Entered`]: no code but `c`'s own enters `c` by a conditional branch,
+//!    or by a jump made while the frame of the function that jumps is up. A
+//!    compiler places a function's out-of-line block (glibc's MIPS syscall error
+//!    jump, a `.cold` piece) after an unrelated function, and such a branch of its
+//!    owner leads to it. A jump after the frame is gone is a tail call, but on x86
+//!    only to a 16-byte boundary, where compilers put functions and not the `.cold`
+//!    pieces they pack. On x86 a branch in bytes the walk did not decode counts too:
+//!    no frame is known there.
+//! 10. [`Guard::Inherits`]: on x86, the first instruction of `c` to name a register
+//!    its caller owns saves it. An exception cleanup placed out of line does, and
+//!    only the unwind tables lead to it.
 //!
 //! The pass only adds entries and never rebuilds the Listing, so no entry another
 //! oracle found can be lost. The decompiler's `funcboundflow` then stops the
 //! neighbour's flow at `c`, and `kuna functions` clips its extent there.
 
 use std::collections::BTreeSet;
+
+use object::{Architecture, ObjectSection};
 
 use super::{FlowKind, Insn, Listing, RefKind};
 
@@ -87,6 +100,10 @@ pub enum Guard {
     Data,
     /// The jump over a page of linker stubs.
     Stubs,
+    /// Another function branches to it: it is that function's out-of-line block.
+    Entered,
+    /// It reads a register that a function must save first.
+    Inherits,
 }
 
 /// The new entries, address-sorted: one after each sized function symbol whose
@@ -110,7 +127,37 @@ pub fn sized_end_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
             out.insert(c);
         }
     }
+    if !out.is_empty() && matches!(object::Object::architecture(file), Architecture::I386 | Architecture::X86_64) {
+        for sec in object::Object::sections(file).filter(|s| s.kind() == object::SectionKind::Text) {
+            for t in undecoded_x86_branches(listing, sec.address(), sec.data().unwrap_or(&[]), &out) {
+                out.remove(&t);
+            }
+        }
+    }
     out.into_iter().collect()
+}
+
+/// The addresses of `starts` that a 32-bit relative `JMP` or `Jcc` in `code`, loaded
+/// at `base`, branches to from bytes the walk did not decode.
+fn undecoded_x86_branches(listing: &Listing, base: u64, code: &[u8], starts: &BTreeSet<u64>) -> Vec<u64> {
+    let decoded = |at: u64| {
+        listing.instruction_at(at).is_some()
+            || listing.instruction_entry_before(at).is_some_and(|(a, i)| a + u64::from(i.len) > at)
+    };
+    let mut out = Vec::new();
+    for (i, w) in code.windows(5).enumerate() {
+        let jcc = w[0] & 0xf0 == 0x80 && i > 0 && code[i - 1] == 0x0f;
+        if w[0] != 0xe9 && !jcc {
+            continue;
+        }
+        let at = base + i as u64 - u64::from(jcc);
+        let rel = i32::from_le_bytes([w[1], w[2], w[3], w[4]]);
+        let target = (base + i as u64 + 5).wrapping_add_signed(i64::from(rel));
+        if starts.contains(&target) && !decoded(at) {
+            out.push(target);
+        }
+    }
+    out
 }
 
 /// The acceptance predicate for the code after `[start, end)`: the entry, or the
@@ -147,8 +194,14 @@ pub fn probe(
     if branches || refers {
         return Err(Guard::Overrun);
     }
+    if entered(listing, known, end, c, &region) {
+        return Err(Guard::Entered);
+    }
     if restores_before_building(listing, c) {
         return Err(Guard::Epilogue);
+    }
+    if inherits_registers(listing, c, wide) {
+        return Err(Guard::Inherits);
     }
     Ok(c)
 }
@@ -200,7 +253,8 @@ fn filler(insn: &Insn, wide: bool) -> bool {
     use crate::aif::kuna_aifnoppad::{is_ori_fill, is_padding_text, is_zero_fill_text};
     let (m, o) = (insn.mnemonic.as_str(), insn.operands.as_str());
     let zero_udf = m.eq_ignore_ascii_case("udf") && matches!(o.trim(), "0x0" | "#0x0" | "#0" | "0");
-    is_padding_text(m, o, wide) || is_zero_fill_text(m, o) || is_ori_fill(m, o) || zero_udf
+    let short_nop = m == "c.nop";
+    is_padding_text(m, o, wide) || is_zero_fill_text(m, o) || is_ori_fill(m, o) || zero_udf || short_nop
 }
 
 /// The target of `insn` when it is an unconditional jump of at most
@@ -222,6 +276,75 @@ fn jumps_linker_stubs(insn: &Insn, wide: bool) -> bool {
     let &[target] = insn.branches() else { return false };
     let over = target.wrapping_sub(insn.addr);
     wide && insn.mnemonic.as_str() == "b" && target > insn.addr && over % 0x1000 == 0
+}
+
+/// True iff code other than `c`'s own branches to `c` as to a block of its
+/// function: conditionally, by a jump that is no [`tail_jump`], or by an x86 `JMP`
+/// to an address no function is aligned to. The jump over the fill `[end, c)` is
+/// none.
+fn entered(listing: &Listing, known: &BTreeSet<u64>, end: u64, c: u64, region: &BTreeSet<u64>) -> bool {
+    let own = |from: u64| from >= c && region.contains(&from) && known.range(c + 1..=from).next().is_none();
+    listing.refs_to(c).iter().any(|r| {
+        let Some(insn) = listing.instruction_at(r.from) else { return false };
+        r.kind != RefKind::Call
+            && insn.branches().contains(&c)
+            && !(end..c).contains(&r.from)
+            && !own(r.from)
+            && (insn.fall_through.is_some()
+                || (insn.mnemonic.as_str() == "JMP" && c % 16 != 0)
+                || !tail_jump(listing, known, r.from))
+    })
+}
+
+/// Whether the function that jumps at `at` has no stack frame there: the
+/// straight-line code before the jump restores it, or runs from the function's
+/// start without building one, or the function builds none before `at`. A MIPS jump
+/// that has just loaded `t9` is a tail call too: position-independent code passes a
+/// function its own address there, and the frame goes in the jump's delay slot.
+fn tail_jump(listing: &Listing, known: &BTreeSet<u64>, at: u64) -> bool {
+    let effect = |i: &Insn| frame_effect(i.mnemonic.as_str(), &i.operands);
+    let mut cur = at;
+    let mut called = false;
+    for _ in 0..MAX_FRAME_SCAN {
+        if known.contains(&cur) {
+            return true;
+        }
+        let Some((before, insn)) = listing.instruction_entry_before(cur) else { break };
+        if insn.fall_through != Some(cur) {
+            break;
+        }
+        called |= insn.flow.is_call;
+        if !called && insn.operands.starts_with("t9,") {
+            return true;
+        }
+        match effect(insn) {
+            Some(Frame::Restore) => return true,
+            Some(Frame::Build) => return false,
+            None => cur = before,
+        }
+    }
+    let Some(&start) = known.range(..=at).next_back() else { return false };
+    listing.instructions_in_range(start, Some(at)).all(|(_, i)| effect(i) != Some(Frame::Build))
+}
+
+/// True iff the first instruction of the straight-line x86 code from `c` to name a
+/// register the System V calling conventions make a function save does not save it,
+/// by a push or a store to the stack.
+fn inherits_registers(listing: &Listing, c: u64, wide: bool) -> bool {
+    const WIDE: [&str; 6] = ["RBX", "RBP", "R12", "R13", "R14", "R15"];
+    const NARROW: [&str; 4] = ["EBX", "EBP", "ESI", "EDI"];
+    let owned: &[&str] = if wide { &WIDE } else { &NARROW };
+    let mut at = c;
+    for _ in 0..MAX_FRAME_SCAN {
+        let Some(insn) = listing.instruction_at(at) else { return false };
+        if insn.operands.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|t| owned.contains(&t)) {
+            let to_stack = insn.operands.split(',').next().is_some_and(|d| d.contains("[RSP") || d.contains("[ESP"));
+            return !(insn.mnemonic.as_str() == "PUSH" || (insn.mnemonic.as_str() == "MOV" && to_stack));
+        }
+        let Some(next) = insn.fall_through.filter(|_| !insn.flow.is_call) else { return false };
+        at = next;
+    }
+    false
 }
 
 /// The instructions the flow from `c` reaches without entering a callee or
@@ -281,7 +404,7 @@ enum Frame {
 /// stack-pointer increment restores.
 fn frame_effect(mnemonic: &str, operands: &str) -> Option<Frame> {
     let m = mnemonic.to_ascii_lowercase();
-    let m = m.split('.').next().unwrap_or("");
+    let m = m.strip_prefix("c.").unwrap_or(&m).split('.').next().unwrap_or("");
     let o: String = operands.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()).collect();
     let sp_first = ["sp,", "rsp,", "esp,", "r1,r1,", "$sp,$sp,"].iter().any(|p| o.starts_with(p));
     let negative = o.rsplit(',').next().is_some_and(|imm| imm.trim_start_matches('#').starts_with('-'));
@@ -293,7 +416,7 @@ fn frame_effect(mnemonic: &str, operands: &str) -> Option<Frame> {
         "pop" | "vpop" | "leave" | "mtlr" => Some(Frame::Restore),
         "ldmia" | "ldm" | "ldmfd" if o.starts_with("sp!") => Some(Frame::Restore),
         "ldp" | "ldr" if o.contains("[sp],#") => Some(Frame::Restore),
-        "add" | "adds" | "addi" | "addiu" | "daddiu" if sp_first => {
+        "add" | "adds" | "addi" | "addi16sp" | "addiu" | "daddiu" if sp_first => {
             Some(if negative { Frame::Build } else { Frame::Restore })
         }
         _ => None,
