@@ -1,0 +1,34 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "tests/fixtures/macho-lc-main/c-arm64-apple-stripped",
+    "binary_sha256": "4a5161210ce1105393ddba60da6b59c72c41f01556dfa040afbfa3ca43d1ac78",
+    "binary_size": 49888,
+    "binary_source": "in-repo",
+    "in_repo_path": "tests/fixtures/macho-lc-main/c-arm64-apple-stripped"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int main\\(int argc,char \\*\\*argv,char \\*\\*envp,char \\*\\*apple\\)",
+      "= \\*apple;",
+      "return printf\\(\"%s %s\\\\n\",v\\d+,v\\d+\\);"
+    ],
+    "stdout_absent": []
+  }
+}

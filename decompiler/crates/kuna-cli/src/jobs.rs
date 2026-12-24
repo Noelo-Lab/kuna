@@ -124,6 +124,11 @@ pub(crate) struct TargetSpec {
     pub(crate) object_location: Option<ObjectLocation>,
     pub(crate) provenance: EntryProvenance,
     pub(crate) binding: Option<String>,
+    /// (kuna) What states `name` ([`kuna_console::engine::FunctionEntry::origin`]).
+    pub(crate) origin: Option<kuna_console::engine::NameOrigin>,
+    /// (kuna) The import a loader-bound stub forwards to
+    /// ([`kuna_console::engine::FunctionEntry::import`]).
+    pub(crate) import: Option<String>,
     /// (kuna `structsynth`) The name each of this target's ledger lookups is
     /// answered with, in order, when a [`SynthWorker::Force`] worker runs it.
     pub(crate) synth: Option<Vec<Option<String>>>,
@@ -1705,6 +1710,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         synth: None,
         pointerargs: None,
         stdarg: false,
+        input_locked: None,
         warnings: Vec::new(),
         detail: None,
     }
@@ -2231,6 +2237,7 @@ mod tests {
                 aggregate: true,
                 elem: true,
                 integer: true,
+                read_as: Vec::new(),
             }],
             field_calls: vec![
                 kuna_decomp::kuna_calltargettype::FieldDecl {
@@ -2287,6 +2294,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: true,
+            input_locked: Some(true),
             warnings: Vec::new(),
             // (`--tokens`) A token map, so the codec's detail block is exercised.
             detail: Some(Box::new(kuna_console::inspect::FuncDetail {
@@ -2350,6 +2358,7 @@ mod tests {
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
+            && a.input_locked == b.input_locked
             && same_detail(a.detail.as_deref(), b.detail.as_deref())
             && a.warnings == b.warnings
             && a.synth == b.synth
@@ -2477,6 +2486,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         };
@@ -2508,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_eighteen_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_one_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2538,11 +2548,12 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES20\x01\x60\0\0\0".as_slice(),
+            b"KUNAJOBRES21\x01\x61\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2564,6 +2575,7 @@ mod tests {
             b"\0\0\0\0", // callwide prototypes
             b"\0", // token map
             b"\0", // stdarg
+            b"\0", // input locked: not rendered
         ]
         .concat();
         ResultWriter::create(&path).unwrap().push(&result).unwrap();
@@ -2717,6 +2729,8 @@ mod tests {
             object_location: None,
             provenance: EntryProvenance::Mapped,
             binding: None,
+            origin: None,
+            import: None,
             synth: None,
         }
     }
@@ -2733,6 +2747,10 @@ mod tests {
                 object_location: None,
                 provenance: EntryProvenance::UndefinedExternal,
                 binding: Some("weak".into()),
+                origin: Some(kuna_console::engine::NameOrigin::new(
+                    kuna_console::engine::NameSource::Placeholder,
+                )),
+                import: Some("puts".into()),
                 synth: Some(vec![Some("struct_3".into()), None]),
             },
             TargetSpec {
@@ -2748,20 +2766,39 @@ mod tests {
                 }),
                 provenance: EntryProvenance::DefinedObject,
                 binding: Some("global".into()),
+                origin: Some(kuna_console::engine::NameOrigin::spelled(
+                    kuna_console::engine::NameSource::SymbolTable,
+                    "main",
+                    "_main",
+                )),
+                import: None,
                 synth: None,
             },
         ];
         assert_eq!(decode_spec(&encode_spec(&targets)).unwrap(), targets);
-        assert!(decode_spec(b"KUNAJOBSPEC3\xff\xff\xff\xff").is_none());
+        assert!(decode_spec(b"KUNAJOBSPEC4\xff\xff\xff\xff").is_none());
+        let mut unknown_source = encode_spec(&targets[..1]);
+        // The origin's source code follows the binding (`Some("weak")`).
+        let at = unknown_source.windows(8).position(|w| w == b"\x04\0\0\0weak").unwrap() + 8;
+        assert_eq!(unknown_source[at], 8, "the placeholder source's code");
+        // 10, the last code, is the LC_MAIN convention's; 11 is no source's.
+        unknown_source[at] = 10;
+        let convention = decode_spec(&unknown_source).unwrap();
+        assert_eq!(
+            convention[0].origin.as_ref().map(|origin| origin.source),
+            Some(kuna_console::engine::NameSource::LcMainConvention)
+        );
+        unknown_source[at] = 11;
+        assert!(decode_spec(&unknown_source).is_none());
     }
 
     #[test]
-    fn spec_encoding_matches_the_version_three_wire_layout() {
-        let expected = b"KUNAJOBSPEC3\x01\0\0\0\
+    fn spec_encoding_matches_the_version_four_wire_layout() {
+        let expected = b"KUNAJOBSPEC4\x01\0\0\0\
             \0\x10\0\0\0\0\0\0\
             \x03\0\0\0ram\x08\0\0\0sub_1000\
             \0\0\0\0\x20\0\0\0\0\0\0\0\
-            \0\0\0\0";
+            \0\0\0\0\0\0";
         assert_eq!(encode_spec(&[target(0x1000)]), expected);
         assert_eq!(decode_spec(expected).unwrap(), vec![target(0x1000)]);
     }
@@ -3105,6 +3142,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         };

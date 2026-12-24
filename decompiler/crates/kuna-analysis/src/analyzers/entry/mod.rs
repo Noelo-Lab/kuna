@@ -88,18 +88,21 @@ use object::{SectionKind, SymbolKind};
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ContextPaint, Phase};
 use crate::loader::format::FormatKind;
 
+mod kuna_arrayrelocs;
 pub mod kuna_entrymainproto;
 pub mod kuna_armlibcmain;
 pub mod kuna_elfmain;
 pub mod kuna_machomain;
 pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
+mod kuna_startupargs;
 pub mod kuna_cortexmvectors;
 pub mod kuna_mapvectors;
 pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
 pub mod kuna_pereloccode;
+pub mod kuna_guimain;
 mod macho_entry;
 pub mod patterns;
 mod pe_entry;
@@ -124,8 +127,13 @@ mod pe_entry;
 /// file that names no function (`0x1ce0` where `main` is at `0x100001ce0`).
 ///
 /// A `0` entry is reported as `None` — a relocatable declares no entry, and `0` is
-/// a real address there.
+/// a real address there. A PE states none with an `AddressOfEntryPoint` of `0`,
+/// as a resource-only DLL does; `object` adds the image base to that field, so
+/// the header's own field is read instead.
 pub fn image_entry_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
+    if crate::loader::pe_headers::declared_entry_rva(bytes) == Some(0) {
+        return None;
+    }
     macho_entry::macho_main_entry_vma(bytes).or(match file.entry() {
         0 => None,
         vma => Some(vma),
@@ -405,7 +413,7 @@ pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
 
 /// The `[start, end)` extent of each sized function symbol, sorted and unmerged
 /// ([`sized_function_bodies`] merges them).
-fn sized_function_symbols(file: &object::File) -> Vec<(u64, u64)> {
+pub(crate) fn sized_function_symbols(file: &object::File) -> Vec<(u64, u64)> {
     let descriptors = crate::loader::elfv1::Descriptors::read(file);
     let opd = file.section_by_name(".opd").map(|s| s.index());
     let sized = || {
@@ -1073,6 +1081,9 @@ fn dynamic_pointers_named(file: &object::File) -> Vec<(u64, Option<String>)> {
 /// their original array index, which we mirror).
 /// On PowerPC64 an element is the value its dynamic relocation leaves at zero load
 /// bias, and an element that any other relocation writes is left out.
+/// On x86-64, AArch64, RISC-V and PowerPC32 an element with a relative relocation
+/// that states its addend is that addend ([`kuna_arrayrelocs`]); every other
+/// machine keeps the stored word.
 fn read_pointer_table(
     file: &object::File,
     base: u64,
@@ -1098,7 +1109,7 @@ fn read_pointer_table(
     let values = if file.architecture() == object::Architecture::PowerPc64 && ptr == 8 {
         crate::loader::elfv1::relocated_words(file, base, &stored)
     } else {
-        stored.into_iter().map(Some).collect()
+        kuna_arrayrelocs::relocated(file, base, ptr, stored).into_iter().map(Some).collect()
     };
     for (i, p) in values.into_iter().enumerate() {
         if let Some(p) = p.filter(|&p| p != 0) {
@@ -2822,10 +2833,26 @@ mod tests {
     /// `AddressOfEntryPoint` are passed through byte-for-byte.
     #[test]
     fn image_entry_vma_passes_through_a_vma_entry() {
-        for name in ["cet_pie_x86_64", "entrymain_arm", "fauxware"] {
+        for name in ["cet_pie_x86_64", "entrymain_arm", "fauxware", "fmtzu_pe_x86_64.exe", "cdecllocal_pe_i386.exe"] {
             let bytes = fixture(name);
             let file = object::File::parse(bytes.as_slice()).expect("parse");
             assert_eq!(image_entry_vma(&file, &bytes), Some(file.entry()), "{name}");
+        }
+    }
+
+    /// A PE states no entry with an `AddressOfEntryPoint` of 0, as these
+    /// resource-only DLLs do. `object` reports the image base for it, which is
+    /// the `MZ` header and no code.
+    #[test]
+    fn image_entry_vma_reports_a_pe_without_an_entry_as_none() {
+        for (name, base) in [("resonly_dll_x86_64.dll", 0x1_8000_0000), ("resonly_dll_i386.dll", 0x1000_0000)] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse");
+            assert_eq!(file.entry(), base, "{name}: object adds the image base to 0");
+            assert_eq!(image_entry_vma(&file, &bytes), None, "{name}");
+            assert_eq!(image_code_entry(&file, &bytes), None, "{name}");
+            let execs = executable_sections(&file);
+            assert!(!pe_entry::pe_entry_candidates(&file, &bytes, &execs).contains(&base), "{name}");
         }
     }
 
@@ -3568,6 +3595,74 @@ mod tests {
         assert_eq!(rel.get(&0x2030).copied(), Some(0x608), "RELATIVE @0x2030 → main");
         let main = libc_start_main_target(&file, file.entry());
         assert_eq!(main, Some(0x608), "riscv idiom should recover main at 0x608");
+    }
+
+    /// These builds' array words are zero in the file: each constructor and
+    /// destructor is the addend of its relative relocation. The PPC32 one has
+    /// four-byte elements.
+    #[test]
+    fn array_elements_come_from_their_relative_addends() {
+        for (name, init, fini) in [
+            ("entrymain_riscv64", 0x606, 0x5cc),
+            ("initarray_aarch64_lld", 0x10278, 0x1028c),
+            ("initarray_ppc_gcc", 0x190, 0x1d4),
+            ("swift_icf_elf", 0x23a0, 0x2360),
+        ] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse fixture");
+            let named = dynamic_pointers_named(&file);
+            assert!(named.contains(&(init, Some("_INIT_0".to_string()))), "{name}: {named:x?}");
+            assert!(named.contains(&(fini, Some("_FINI_0".to_string()))), "{name}: {named:x?}");
+        }
+    }
+
+    /// The `_INIT_0` element of `initarray_aarch64_lld` after `patch` rewrote
+    /// the 24-byte relocation entries of its `.rela.dyn`: the constructor's
+    /// first, the destructor's second.
+    fn patched_constructor(patch: impl Fn(&mut [u8])) -> Option<u64> {
+        let mut bytes = fixture("initarray_aarch64_lld");
+        let (offset, size) = {
+            let file = object::File::parse(bytes.as_slice()).expect("parse fixture");
+            let rela = file.section_by_name(".rela.dyn").expect(".rela.dyn");
+            rela.file_range().expect("file range")
+        };
+        patch(&mut bytes[offset as usize..(offset + size) as usize]);
+        let file = object::File::parse(bytes.as_slice()).expect("parse patched fixture");
+        dynamic_pointers_named(&file).into_iter().find(|(_, n)| n.as_deref() == Some("_INIT_0")).map(|(at, _)| at)
+    }
+
+    /// The fixture's stored words are zero, so an element that keeps its
+    /// stored word is dropped.
+    #[test]
+    fn only_one_relative_relocation_on_the_element_supplies_it() {
+        assert_eq!(patched_constructor(|_| {}), Some(0x10278));
+        // A different addend is the element, whatever the file stores.
+        assert_eq!(patched_constructor(|rela| rela[16..24].copy_from_slice(&0x1028c_u64.to_le_bytes())), Some(0x1028c));
+        // The destructor's relocation moved onto the constructor's slot: two there.
+        assert_eq!(patched_constructor(|rela| rela.copy_within(0..8, 24)), None);
+        // R_AARCH64_GLOB_DAT against symbol 1 instead of R_AARCH64_RELATIVE.
+        assert_eq!(patched_constructor(|rela| rela[8..16].copy_from_slice(&((1_u64 << 32) | 1025).to_le_bytes())), None);
+        // A relative relocation of another machine's number.
+        assert_eq!(patched_constructor(|rela| rela[8..16].copy_from_slice(&8_u64.to_le_bytes())), None);
+    }
+
+    /// GNU ld stores the AArch64 addend in the word as well, and an ARM
+    /// relocation states no addend: both keep the elements they had.
+    #[test]
+    fn array_elements_stored_in_the_file_are_unchanged() {
+        for (name, init, fini) in [("entrymain_aarch64", 0x710, 0x6c0), ("entrymain_arm", 0x4d5, 0x495)] {
+            let bytes = fixture(name);
+            let file = object::File::parse(bytes.as_slice()).expect("parse fixture");
+            let arrays: Vec<_> = dynamic_pointers_named(&file)
+                .into_iter()
+                .filter(|(_, n)| n.as_deref().is_some_and(|n| n.starts_with("_INIT_") || n.starts_with("_FINI_")))
+                .collect();
+            assert_eq!(
+                arrays,
+                [(init, Some("_INIT_0".to_string())), (fini, Some("_FINI_0".to_string()))],
+                "{name}"
+            );
+        }
     }
 
     /// The fused core proves oracle 4 SPECIFICALLY contributes `main` on each

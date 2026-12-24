@@ -164,6 +164,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }

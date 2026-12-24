@@ -1,0 +1,42 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_thumb.so",
+    "binary_sha256": "499e7c6f3626db4c77e1252ec7ea44f047b122e11bbbb20b8cf159d65327784c",
+    "binary_size": 4148,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_thumb.so",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned char pick\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(a1\\)\\n    return uc\\(a0\\); // tail-call\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick2\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(a1\\)\\n    return same\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick_fw\\(void \\*a0,int a1\\)\\n\\{\\n  return pick\\(a0,a1\\); // tail-call\\n\\}",
+      "return 10 <= pick\\(a0,a1\\);",
+      "unsigned char pick3\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  if \\(a1 != 1\\)\\n    return flagged\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "\\(bool\\)",
+      "bool pick(2|_fw|_sc)?\\("
+    ]
+  },
+  "notes": "pick returns `uc(base)` on one path and `same(base)` on the other, around `unsigned char uc` and `_Bool same`; pick2 swaps the arms. On Thumb the copy that took the `bool` was pick2's. pick3 returns `same`, `uc` and `flagged` from a switch, three producers of two types, and is as it was. `bool` is handed on only where every producer of the claimed result states it."
+}

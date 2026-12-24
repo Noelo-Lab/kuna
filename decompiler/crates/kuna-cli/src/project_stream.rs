@@ -1147,10 +1147,11 @@ fn export(
     let coverage = whole.then(|| kuna_console::kuna_coverage::Code::of(&prog).measure_results(&writer.records));
     Ok(crate::decompile_project::ProjectCompletion {
         summary: format!(
-            "wrote {}: {files}; functions: {} ok, {} failed{}\n",
+            "wrote {}: {files}; functions: {} ok, {} failed{}{}\n",
             layout.out_dir.display(),
             counts.ok,
             counts.failed,
+            crate::decompile_project::bad_instruction_clause(&writer.records),
             crate::decompile_project::coverage_clause(coverage.as_ref())
         ),
         error: BatchOutcome::new(counts.total, writer.bodies).all_failed_error(&args.binary),
@@ -1450,6 +1451,8 @@ mod tests {
             object_location: None,
             provenance: EntryProvenance::Mapped,
             binding: None,
+            origin: None,
+            import: None,
             synth: None,
         }
     }
@@ -1482,6 +1485,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }
@@ -1492,6 +1496,7 @@ mod tests {
         let string = |name: &str, address, size| kuna_decomp::decompile_drive::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         for shadowed in [false, true] {
             for reverse in [false, true] {

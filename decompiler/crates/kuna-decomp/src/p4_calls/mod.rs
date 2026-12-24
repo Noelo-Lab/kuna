@@ -47,6 +47,7 @@ pub mod kuna_exclusivearguse; // (kuna) a dereference on the other arm of a bran
 pub mod kuna_exclusivecallret; // (kuna) a call and a return on mutually exclusive arms do not compete
 pub mod kuna_sharedpush; // (kuna) a push above a branch is the argument of the call on each arm
 pub mod kuna_noreturnretuse;
+pub mod kuna_mainargs; // (kuna) what a Mach-O main's calls take of the arguments it was passed
 pub mod kuna_returnpair;
 pub mod kuna_retinputhalf;
 pub mod kuna_retcallhalf; // (kuna) a call's result handed back beside a computed second return register

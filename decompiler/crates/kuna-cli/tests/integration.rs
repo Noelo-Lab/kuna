@@ -63,6 +63,8 @@ mod archive_members_cli;
 
 #[path = "assert_callee.rs"]
 mod assert_callee;
+#[path = "varhomes_copied_back.rs"]
+mod varhomes_copied_back;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -302,6 +304,9 @@ mod elf_symbol_aliases;
 
 #[path = "elfv1_entries.rs"]
 mod elfv1_entries;
+
+#[path = "pe_without_entry.rs"]
+mod pe_without_entry;
 
 #[path = "elfv1_imports.rs"]
 mod elfv1_imports;
@@ -790,6 +795,8 @@ mod xrefs_got_call;
 
 #[path = "xrefs_got_slots.rs"]
 mod xrefs_got_slots;
+#[path = "xrefs_ppc64_toc.rs"]
+mod xrefs_ppc64_toc;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -1195,3 +1202,5 @@ mod memstated_round_trip;
 mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
+#[path = "thumb_plt_entry.rs"]
+mod thumb_plt_entry;

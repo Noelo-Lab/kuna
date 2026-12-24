@@ -93,6 +93,18 @@
 //! `connect_to_helper` keeps `v3->ai_flags`). The element rule also asks about
 //! a record under a name the tables gained (`utsname`, `addrinfo`), whoever
 //! defined it: no prototype typed a frame address with one before.
+//!
+//! A pointer can be a libc record on one path and a byte buffer on another.
+//! mingw's `__pformat` keeps one `void *dest` that is a `FILE *` or a `char`
+//! buffer, and `fputc` types it; an unknown byte index from the record's start
+//! then descended into the first member, `((char *)&dest->_ptr)[i]`
+//! ([`indexes_no_member`]). Its scanf helper reads a byte through such a
+//! pointer and steps it by one, `*(unsigned char *)&stream->_ptr` and
+//! `(long long)&stream->_ptr + 1` ([`splits_a_pointer`]). Both keep the byte
+//! access on the pointer itself, for a record the table laid out or one under a
+//! name it gained. Where the call's own argument is read that way, the vote
+//! declines too ([`reads_bytes_of`]), and so it does where the argument also
+//! goes to another call's declared string parameter ([`named_elsewhere`]).
 
 use std::rc::Rc;
 
@@ -121,9 +133,95 @@ pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> 
     if !in_force(data) {
         return false;
     }
-    let Some(size) = libc_pointee_size(ct, data.get_arch().types()) else { return false };
     let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
+    if reads_bytes_of(data, vn, ct) || named_elsewhere(data, Some(op), vn, ct) {
+        return true;
+    }
+    let Some(size) = libc_pointee_size(ct, data.get_arch().types()) else { return false };
     outgrows_frame(data, vn, size) || reached_outside(data, vn, size) || reaches_across_elements(data, vn, ct)
+}
+
+/// Does the caller read what `vn` points at as bytes where the record `ct`
+/// points at has none: a byte of the pointer member at its start, or an
+/// unknown byte index into a record that holds no array? mingw's scanf core
+/// reads a string through the pointer it hands `getc`; on that path the
+/// pointer is a byte buffer, and the vote declines to `void *`.
+fn reads_bytes_of(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
+    let Some(record) = ct.get_ptr_to().filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT) else {
+        return false;
+    };
+    if !member_record(data, &record) {
+        return false;
+    }
+    let Some((accesses, _, _)) = crate::kuna_protoorder::accesses_through(data, &[vn]) else { return false };
+    let size = record.get_size() as i64;
+    accesses.iter().any(|a| match a.stride.abs() {
+        0 => (0..size).contains(&a.at) && pointer_split(&record, a.at, Some(a.size)),
+        1 => a.size == 1 && holds_no_array(&record),
+        _ => false,
+    })
+}
+
+/// Does the value call `op` hands a record slot also go, through copies, to
+/// another call's declared string parameter? A file BIO's control call takes
+/// one `void *` that is a stream for one command, the address to write the
+/// stream to for another and a file name for a third (`_fileno(ptr)`,
+/// `*(FILE **)ptr = fp`, `fopen(ptr, mode)`). Two declarations disagree about
+/// the pointer, and the record's vote declines, for a record that holds no
+/// array (as [`reads_bytes_of`] asks of an unknown byte index). [`refuses`]
+/// asks it too, with no call of its own, of a record that would reach the
+/// pointer through a store into a member that holds the stream.
+fn named_elsewhere(data: &Funcdata, op: Option<OpId>, vn: VarnodeId, ct: &Datatype) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let Some(record) = ct.get_ptr_to().filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT) else {
+        return false;
+    };
+    if !member_record(data, &record) || !holds_no_array(&record) {
+        return false;
+    }
+    let mut root = vn;
+    for _ in 0..16 {
+        let def = data.vbank().get(root).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d));
+        match def {
+            Some(d) if matches!(d.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT) => match d.get_in(0) {
+                Some(up) => root = up,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![root];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) || seen.len() > 64 {
+            continue;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        for r in node.descend_iter() {
+            let Some(d) = data.obank().get(r) else { continue };
+            match d.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => work.extend(d.get_out()),
+                OpCode::CPUI_INDIRECT if d.get_in(0) == Some(v) => work.extend(d.get_out()),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if Some(r) != op => {
+                    let Some(fc) = data.get_call_specs_index(r).map(|i| data.get_call_specs(i)) else { continue };
+                    let named = (1..d.num_input()).filter(|&i| d.get_in(i) == Some(v)).any(|i| {
+                        fc.proto().get_param(i - 1).is_some_and(|p| {
+                            p.is_type_locked()
+                                && p.get_type().is_some_and(|t| {
+                                    t.get_metatype() == type_metatype::TYPE_PTR
+                                        && t.get_ptr_to().is_some_and(|e| e.is_char_print())
+                                })
+                        })
+                    });
+                    if named {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Does a constant-offset access through `vn` start inside an array member of
@@ -247,6 +345,9 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     let asked = asked_record(ct, types);
     if size.is_none() && asked.is_none() {
         return false;
+    }
+    if asked.is_some() && named_elsewhere(data, None, vn, ct) {
+        return true;
     }
     if size.is_some_and(|size| outgrows_frame(data, vn, size)) {
         return true;
@@ -475,6 +576,53 @@ pub(crate) fn tests_a_member(data: &Funcdata, record: &Rc<Datatype>, mut at: i64
     at == 0
         && matches!(cur.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT)
         && (size as i64) < cur.get_size() as i64
+}
+
+/// Is `record` a libc record held to its members here: one the table laid
+/// out, or one under a name the tables gained with their layouts, whoever
+/// defined it (`_iobuf`, an image's own Microsoft `FILE`)? Not a Windows API
+/// record.
+fn member_record(data: &Funcdata, record: &Datatype) -> bool {
+    in_force(data) && !record.kuna_is_sdk_record() && asked(record, data.get_arch().types())
+}
+
+/// Is an unknown index into `record` no member access, because the record
+/// holds no array at all? Its members are read at constant offsets, so such an
+/// index addresses something else the pointer holds, and the pointer
+/// arithmetic is left as it is rather than descending into the member at the
+/// constant part of the offset. A record with an array keeps the upstream
+/// snap to it (`&entry->d_name[len - 5]`).
+pub(crate) fn indexes_no_member(data: &Funcdata, record: &Rc<Datatype>) -> bool {
+    member_record(data, record) && holds_no_array(record)
+}
+
+/// Does no member of `record`, at any depth, have an array type?
+fn holds_no_array(record: &Datatype) -> bool {
+    (0..record.num_depend()).all(|i| {
+        record.get_field(i as int4).is_none_or(|f| match f.field_type.get_metatype() {
+            type_metatype::TYPE_ARRAY => false,
+            type_metatype::TYPE_STRUCT => holds_no_array(&f.field_type),
+            _ => true,
+        })
+    })
+}
+
+/// Is `at` bytes into `record` inside a pointer member rather than at its
+/// start, or, for an access `width` bytes wide at its start, fewer than four
+/// of its bytes? A byte of a pointer is no member's value.
+pub(crate) fn splits_a_pointer(data: &Funcdata, record: &Rc<Datatype>, at: i64, width: Option<int4>) -> bool {
+    member_record(data, record) && pointer_split(record, at, width)
+}
+
+fn pointer_split(record: &Rc<Datatype>, mut at: i64, width: Option<int4>) -> bool {
+    let mut cur = Rc::clone(record);
+    while cur.get_metatype() == type_metatype::TYPE_STRUCT {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        cur = next;
+        at = rest;
+    }
+    cur.get_metatype() == type_metatype::TYPE_PTR
+        && (at != 0 || width.is_some_and(|w| w < 4 && w < cur.get_size()))
 }
 
 /// Is `t` a libc record `libctypes` names but gives no members (an incomplete type)?

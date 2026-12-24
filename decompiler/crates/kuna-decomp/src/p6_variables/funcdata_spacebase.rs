@@ -971,7 +971,9 @@ impl Funcdata {
                 state.add_fixed_type_pub(offset, vtype, 0, types);
                 continue;
             };
-            if state.libc_records.is_some() && self.writes_the_frame(op, space) {
+            // The merge's copy of a slot's own value back into it writes nothing.
+            let copied_back = || def.code() == OpCode::CPUI_COPY && !self.libc_copied_back(op, space).is_empty();
+            if state.libc_records.is_some() && self.writes_the_frame(op, space) && !copied_back() {
                 state.add_libc_write(offset, v.get_size(), self.libc_op_at(op));
             }
             match def.code() {
@@ -1195,6 +1197,26 @@ impl Funcdata {
                                     && o.get_in(0).is_some_and(|i| self.libc_copied_from(i, v, space).is_empty()) =>
                                 {
                                     Def::Write(self.libc_op_at(c), true, updated(o))
+                                }
+                                // The slot's own value, which the merge copied
+                                // out before the call and back in its effect.
+                                None if !o.is_indirect_creation() => {
+                                    let back: Vec<u32> = o
+                                        .get_in(0)
+                                        .map(|i| self.libc_copied_from(i, v, space))
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter_map(|x| node(Some(x)))
+                                        .collect();
+                                    let before = match back.len() {
+                                        0 => None,
+                                        1 => Some(back[0]),
+                                        _ => {
+                                            extra.push((v.get_offset(), v.get_size(), Def::Join(back)));
+                                            Some((live.len() + extra.len() - 1) as u32)
+                                        }
+                                    };
+                                    Def::Call(self.libc_op_at(c), before)
                                 }
                                 before => Def::Call(self.libc_op_at(c), before),
                             },
@@ -1523,15 +1545,21 @@ impl Funcdata {
             super::kuna_wrappedstackaggregate::map(self, space, offset, index.is_some(), ct.as_ref());
             // If there is an index Varnode, assume at least the 4 values [0,3].
             let mut min_items = if index.is_some() { 3 } else { -1 };
-            if index.is_some() && extent >= super::kuna_arrayextent::LEVEL_BOUND {
+            if index.is_some() {
                 let elem = ct.as_ref().map(|c| c.get_align_size()).filter(|&s| s > 0).unwrap_or(1);
                 let next = super::kuna_arrayextent::next_base(space, &base_offsets, offset);
-                match super::kuna_arrayextent::bounded_items(self, space, base, offset, next, elem) {
-                    Some(items) => min_items = min_items.max(items - 1),
-                    None if extent >= super::kuna_arrayextent::LEVEL_ON => {
-                        unbounded.push(super::kuna_arrayextent::OpenBase { start: offset, elem });
-                    }
-                    None => {}
+                let bounded = (extent >= super::kuna_arrayextent::LEVEL_BOUND)
+                    .then(|| super::kuna_arrayextent::bounded_items(self, space, base, offset, next, elem))
+                    .flatten();
+                if bounded.is_none() && extent >= super::kuna_arrayextent::LEVEL_ON {
+                    unbounded.push(super::kuna_arrayextent::OpenBase { start: offset, elem });
+                }
+                // (kuna `countedwalk`) A base that starts a pointer walk a counter ends.
+                // The walk may stop short of the array, so it only adds room.
+                let items = bounded
+                    .or_else(|| super::kuna_countedwalk::walk_items(self, space, base, offset, next, elem));
+                if let Some(items) = items {
+                    min_items = min_items.max(items - 1);
                 }
             }
             state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, min_items);

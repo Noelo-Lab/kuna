@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "binary_sha256": "25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82",
+    "binary_size": 4468,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned char pick\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick2\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return uc\\(a0\\); // tail-call\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "unsigned char pick_fw\\(void \\*a0,int a1\\)\\n\\{\\n  return pick\\(a0,a1\\); // tail-call\\n\\}",
+      "return 10 <= pick\\(a0,a1\\);"
+    ],
+    "stdout_absent": [
+      "\\(bool\\)",
+      "bool pick(2|_fw|_sc)?\\("
+    ]
+  },
+  "notes": "pick returns `uc(base)` on one path and `same(base)` on the other, around `unsigned char uc` and `_Bool same`; pick2 swaps the arms. Handing the callee's `bool` across the copy of `same`'s result declared pick `bool`, printed `return (bool)uc(a0);`, made pick_fw `bool` and compared a `bool` with 9 in pick_big. `bool` is handed on only where every producer of the claimed result states it."
+}

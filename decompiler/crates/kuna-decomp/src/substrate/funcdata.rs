@@ -187,6 +187,9 @@ pub struct Funcdata {
     /// (kuna `flagwidth`) The zero tests each instruction performs, read from
     /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
     pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
+    /// (kuna `rulecache`) The subvariable traces that declined in this rule-pool
+    /// run (`p3_dataflow/kuna_rulecache.rs`).
+    pub(crate) rule_cache: crate::p3_dataflow::kuna_rulecache::RuleCache,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
@@ -220,6 +223,9 @@ pub struct Funcdata {
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// ([`crate::kuna_flowgraph::capture`]).
     pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
+    /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
+    /// loaded the canary through.
+    pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -375,12 +381,21 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Every signed stack range a layout pass found
     /// only the guard keeps (`p6_variables/kuna_storereach.rs`).
     guard_only_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
+    /// (kuna `stackstoreguard`) Every signed stack range a layout pass saw the
+    /// code use by name (`p6_variables/kuna_storereach.rs`).
+    touched_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
     /// (kuna `stackstoreguard`) Set when the guard is off for this function.
     /// Survives `clear()`.
     stack_store_guard_withdrawn: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
+    /// zero stores after it (`p6_variables/kuna_storereach.rs`).
+    zero_run_seen: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when no pass may (the drive's try after such
+    /// a layout spoiled the guard). Survives `clear()`.
+    zero_runs_off: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE guards only
     /// four elements from its base (the drive's second try). Survives `clear()`.
     stack_store_guard_narrow: std::cell::Cell<bool>,
@@ -854,6 +869,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `machomain`) What this `main`'s calls take of the arguments it was
+    /// passed. See [`crate::kuna_mainargs`].
+    kuna_main_handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>,
     /// (kuna `entrymainproto`) This function's locked prototype states what the
     /// platform passes it, not what its body reads.
     pub(crate) kuna_stated_entry: bool,
@@ -998,6 +1016,7 @@ impl Funcdata {
             kuna_stack_alloc_settled: false,
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
+            rule_cache: Default::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
@@ -1009,6 +1028,7 @@ impl Funcdata {
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_flow_graph: None,
+            kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_test_joins: 0,
@@ -1052,8 +1072,11 @@ impl Funcdata {
             indexed_guard_stores: std::cell::RefCell::new(Default::default()),
             indexed_guard_indirects: std::cell::RefCell::new(Default::default()),
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
+            touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            zero_run_seen: std::cell::Cell::new(false),
+            zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
             stack_store_guard_widened: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
@@ -1181,6 +1204,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_main_handed: None,
             kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
@@ -2106,6 +2130,16 @@ impl Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration for this function.
     pub fn kuna_elfmain(&self) -> Option<&crate::kuna_elfmaindecl::Runtime> {
         self.kuna_elfmain.as_deref()
+    }
+
+    /// (kuna `machomain`) Record what this `main`'s calls take of its arguments.
+    pub fn kuna_set_main_handed(&mut self, handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>) {
+        self.kuna_main_handed = handed;
+    }
+
+    /// (kuna `machomain`) What this `main`'s calls take of its arguments.
+    pub fn kuna_main_handed(&self) -> Option<&crate::kuna_mainargs::Handed> {
+        self.kuna_main_handed.as_deref()
     }
 
     pub(crate) fn set_go_string_input(&mut self, formal: Option<crate::kuna_gostringinput::GoStringInput>) {
@@ -3153,6 +3187,19 @@ impl Funcdata {
         seen.clone()
     }
 
+    /// (kuna `stackstoreguard`) Add the stack ranges a layout pass saw the code
+    /// use by name; returns every one noted since the analysis began.
+    pub(crate) fn note_touched(
+        &self,
+        ranges: Vec<(kuna_base::types::intb, kuna_base::types::intb)>,
+    ) -> Vec<(kuna_base::types::intb, kuna_base::types::intb)> {
+        let mut seen = self.touched_seen.borrow_mut();
+        seen.extend(ranges);
+        seen.sort_unstable();
+        seen.dedup();
+        seen.clone()
+    }
+
     /// (kuna `stackstoreguard`) The STOREs heritage guarded written stack
     /// ranges against.
     pub(crate) fn indexed_guard_stores(&self) -> std::collections::BTreeSet<OpId> {
@@ -3388,6 +3435,29 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?
     pub fn stack_store_guard_spoiled(&self) -> bool {
         self.stack_store_guard_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over
+    /// the zero stores after it.
+    pub(crate) fn note_zero_run(&self) {
+        self.zero_run_seen.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Did a layout pass run an array on over the zero
+    /// stores after it?
+    pub(crate) fn zero_run_seen(&self) -> bool {
+        self.zero_run_seen.get()
+    }
+
+    /// (kuna `stackstoreguard`) Run no array on over the zero stores after it
+    /// for the rest of this function's analysis.
+    pub(crate) fn withdraw_zero_runs(&self) {
+        self.zero_runs_off.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Are those runs off for this function?
+    pub(crate) fn zero_runs_off(&self) -> bool {
+        self.zero_runs_off.get()
     }
 
     /// (kuna `stackstoreguard`) Guard only four elements from an unbounded
@@ -4727,6 +4797,13 @@ impl Funcdata {
                 bank.add_descend(newvn, op)?;
                 if let Some(o) = obank.get_mut(op) {
                     o.set_input(Some(newvn), i);
+                    // Slot 0 is the new CSE root already bumped by add_descend;
+                    // a non-root slot change alters the hash but not membership.
+                    if i != 0 {
+                        if let Some(vn0) = o.get_in(0) {
+                            bank.bump_dirty_gen(vn0);
+                        }
+                    }
                 }
             }
             Ok(())
@@ -5254,6 +5331,7 @@ impl Funcdata {
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
         self.kuna_flow_graph = None;
+        self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;
@@ -5378,6 +5456,7 @@ impl Funcdata {
         self.stack_byte_copy_ops.clear();
         self.indexed_guard_indirects.borrow_mut().clear();
         self.guard_only_seen.borrow_mut().clear();
+        self.touched_seen.borrow_mut().clear();
         self.kuna_forced_return_planted.clear();
         self.kuna_float_pair_halves.clear();
         self.kuna_vfp_core_moves.clear();

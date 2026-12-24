@@ -137,6 +137,21 @@ fn ident_folds_the_clone_suffixes_safe_leaves_alone() {
     assert_eq!(ident(b"a\nb"), "a_x0ab");
 }
 
+/// A name that is already an identifier is not reduced: collapsing `_` runs and
+/// trimming the edges would put libtiff's static `_TIFFVSetField` and its export
+/// `TIFFVSetField` under one name, which a unit then defines twice.
+#[test]
+fn ident_keeps_a_name_that_is_already_an_identifier() {
+    for name in ["_TIFFVSetField", "__libc_csu_init", "a__b", "trailing_", "_", "ns::_inner"] {
+        assert_eq!(ident(name.as_bytes()), name);
+    }
+    assert_ne!(ident(b"_TIFFVSetField"), ident(b"TIFFVSetField"));
+    // A reduced name keeps the leading `_` run of its source.
+    assert_eq!(ident(b"_TIFFVSetField.part.0"), "_TIFFVSetField_part_0");
+    assert_eq!(ident(b"TIFFVSetField.part.0"), "TIFFVSetField_part_0");
+    assert_eq!(ident(b"__x86.get_pc_thunk.bx"), "__x86_get_pc_thunk_bx");
+}
+
 /// `ident` must never DELETE a name. The identifier reduction drops empty
 /// components, so a name made only of non-identifier characters reduces to
 /// nothing — and an empty name would put every such symbol under ONE name, the

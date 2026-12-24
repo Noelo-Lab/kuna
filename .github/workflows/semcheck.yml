@@ -1,0 +1,125 @@
+name: Semcheck
+
+# kuna-semcheck (decompiler/crates/kuna-semcheck/README.md): the tool's own tests,
+# then every function of tests/datatests and tests/stages checked against its
+# machine code. A change to the engine fails this run only when the tool no longer
+# compiles or its unit tests fail. The tests that decompile fail it only for a change
+# to the tool, and the corpus step never does: a function that newly differs is an
+# error annotation, and the verdict table is uploaded.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/semcheck.yml"
+      - "decompiler/crates/kuna-semcheck/**"
+      - "decompiler/crates/kuna-decomp/**"
+      - "decompiler/crates/kuna-sleigh/**"
+      - "decompiler/crates/kuna-num/**"
+      - "decompiler/crates/kuna-base/**"
+      - "decompiler/crates/kuna-console/**"
+      - "specs/**"
+      - "tests/datatests/**"
+      - "tests/stages/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semcheck-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  semcheck:
+    name: semcheck
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+
+      - name: Does the change touch the tool?
+        id: touched
+        run: |
+          tool=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+             git diff --quiet HEAD^1 HEAD -- decompiler/crates/kuna-semcheck .github/workflows/semcheck.yml; then
+            tool=false
+          fi
+          echo "tool=$tool" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: decompiler
+          key: semcheck
+
+      - name: Install clang, lld, z3 and Unicorn
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y clang-21 lld-21 llvm-21
+          python3 -m venv "$RUNNER_TEMP/semcheck"
+          "$RUNNER_TEMP/semcheck/bin/pip" install unicorn==2.1.2 z3-solver==4.13.3.0
+          echo "$RUNNER_TEMP/semcheck/bin" >> "$GITHUB_PATH"
+
+      - name: Compile the processor specs
+        run: make specs
+
+      - name: Build and unit tests
+        run: make semcheck-unit
+
+      - name: Integration and script tests (fail the run only for a change to the tool)
+        continue-on-error: ${{ steps.touched.outputs.tool != 'true' }}
+        env:
+          KUNA_SEMCHECK_REQUIRE_Z3: "1"
+          CLANG: clang-21
+          LD_LLD: ld.lld-21
+          LLVM_NM: llvm-nm-21
+          LLVM_OBJDUMP: llvm-objdump-21
+        run: make semcheck-integration
+
+      - name: Corpus against baseline.json (does not fail the run)
+        id: corpus
+        continue-on-error: true
+        run: |
+          set +e
+          make semcheck-corpus \
+            SEMCHECK_ARGS="--save-baseline $RUNNER_TEMP/semcheck-baseline.json" \
+            2> "$RUNNER_TEMP/semcheck-changes.txt"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/semcheck-changes.txt"
+          table=decompiler/target/semcheck-corpus.md
+          grep -E '^::(error|warning|notice) ' "$table" || true
+          {
+            echo '### kuna-semcheck'
+            echo '```'
+            sed -n '/^files /,$p' "$table"
+            grep -vE '^ *(Compiling|Finished|Downloaded|Downloading) ' "$RUNNER_TEMP/semcheck-changes.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Upload the verdicts
+        if: always() && steps.corpus.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: semcheck
+          path: |
+            decompiler/target/semcheck-corpus.md
+            ${{ runner.temp }}/semcheck-changes.txt
+            ${{ runner.temp }}/semcheck-baseline.json
+          if-no-files-found: ignore

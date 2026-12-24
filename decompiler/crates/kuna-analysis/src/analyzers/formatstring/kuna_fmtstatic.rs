@@ -135,9 +135,14 @@ impl AnalysisPass for FormatStringStaticPass {
         let types = ctx.arch.types();
         let long_double = kuna_formatstring::long_double_vararg(&ctx.arch.archid, ctx.arch.image_android, types);
         let (_addr_size, word_size) = ctx.arch.data_org();
-        // The same layout decision `LibcTypesPass` makes, so an override's fixed
+        // The same ABI policy `LibcTypesPass` resolves, so an override's fixed
         // parameters carry the very `FILE *` the callee's parked prototype does.
-        let layout = crate::protos::effective_libctypes_layout(ctx.file);
+        let naming = crate::protos::LibcNaming::resolve(
+            kuna_decomp::kuna_libctypes::libctypes_layout(),
+            ctx.file,
+            types.get_size_of_pointer() as u32,
+            types.get_size_of_long() as u32,
+        );
         let mut imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
         imports.extend(listing.library_names().iter().map(|(addr, name)| (name.clone(), *addr)));
         let dbg = trace_enabled();
@@ -154,7 +159,7 @@ impl AnalysisPass for FormatStringStaticPass {
         for (name, addr) in &imports {
             let Some(slot) = gettext_msgid_slot(name) else { continue };
             let Some(pieces) =
-                crate::protos::declared_libc_prototype(name, types, word_size, layout)
+                crate::protos::declared_libc_prototype(name, types, word_size, naming)
             else {
                 continue;
             };
@@ -171,10 +176,14 @@ impl AnalysisPass for FormatStringStaticPass {
 
         for (name, addr) in &imports {
             let Some((callee, slot)) =
-                crate::protos::variadic_format_prototype(name, types, word_size, layout)
+                crate::protos::variadic_format_prototype(name, types, word_size, naming)
             else {
                 continue;
             };
+            // A PE's stream slot is its runtime's `FILE *`, as parked.
+            let callee = crate::protos::pe_stream_prototype(ctx.file, ctx.bytes, name, types, word_size)
+                .filter(|p| p.intypes.len() == callee.intypes.len())
+                .unwrap_or(callee);
             if dbg {
                 eprintln!("fmtstatic: callee {name} @ {addr:#x}, format at parameter {slot}");
             }
