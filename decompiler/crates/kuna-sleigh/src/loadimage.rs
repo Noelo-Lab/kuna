@@ -150,6 +150,14 @@ pub trait LoadImage {
     /// nothing is skipped.
     fn kuna_metadata_ranges(&self) -> Vec<(u64, u64)> { Vec::new() }
 
+    /// (kuna `passthrough`) Whether a call that reaches this code entry through the
+    /// dynamic linker (a PLT stub, a GOT slot) may run another object's body: a
+    /// shared library's function exported with default visibility, which the
+    /// first definition in the process's lookup order interposes. A protected or
+    /// hidden one, and any function of an executable, binds here. A loader that
+    /// cannot say answers `false`, as it has no definition to read either.
+    fn is_interposable_function(&self, _entry: &Address) -> bool { false }
+
     /// Whether a direct call at this address targets a loader-identified ELF import stub.
     fn is_elf_import_entry(&self, _entry: &Address) -> bool { false }
 

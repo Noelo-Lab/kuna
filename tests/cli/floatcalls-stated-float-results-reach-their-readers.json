@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-095ca9c6855c",
+  "probe_id": "p-9f2c30ef0509",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -28,15 +28,15 @@
       "eq": 0
     },
     "stdout_matches": [
-      "^double stated_arg\\(void\\)$",
-      "^  return scale\\(\\);$",
-      "^  return halfsum\\(\\);$",
+      "^double stated_arg\\(int a0\\)$",
+      "^  return scale\\(\\(double\\)a0\\);$",
+      "^  return halfsum\\(a0,v[0-9]+\\);$",
       "^  dsink = whole_result\\(",
       "^  sink = fsum\\(a0,a1\\);$",
       "^  sink = fscale\\(",
       "^  sink = i2f_div\\(a0,3\\);$",
       "^  sink = scl\\(",
-      "twice\\(\\) \\+ sink"
+      "twice\\(v[0-9]+\\[1\\]\\) \\+ sink"
     ],
     "stdout_absent": [
       "^  (scale|halfsum|whole_result|fsum|fscale|i2f_div|scl|twice)\\(",
@@ -44,5 +44,5 @@
       "^void (stores|kills)\\(float a"
     ]
   },
-  "notes": "decompile-all states each callee first. A stated float return is the call's result whether the caller reads xmm0 whole (movapd, VEX) or in part (movss), and no store after a call reads the xmm0 from before it. Before: void stated_arg(void) { scale(); }, stores/kills stored pre-call values and gained a float parameter. Stated float arguments in a whole xmm0 are still dropped."
+  "notes": "decompile-all states each callee first. A stated float return is the call's result whether the caller reads xmm0 whole (movapd, VEX) or in part (movss), and no store after a call reads the xmm0 from before it. A stated float argument in a whole xmm0 (vxorps before vcvtsi2sd) is passed too. Before: void stated_arg(void) { scale(); }, and stores/kills stored pre-call values."
 }
