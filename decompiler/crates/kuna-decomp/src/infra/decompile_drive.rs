@@ -2522,6 +2522,7 @@ fn decompile_func_full_with_objects_inner(
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
                        narrow: bool,
+                       zero_runs: bool,
                        withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
@@ -2551,6 +2552,9 @@ fn decompile_func_full_with_objects_inner(
         }
         if narrow {
             fd.narrow_stack_store_guard();
+        }
+        if !zero_runs {
+            fd.withdraw_zero_runs();
         }
         if withdrawn.is_some() {
             fd.withdraw_stack_alloc();
@@ -2792,6 +2796,9 @@ fn decompile_func_full_with_objects_inner(
     // (kuna `stackstoreguard`) Once the whole-window analysis spoiled, the
     // function's later reanalyses start from the four-element one.
     let mut wide_spoiled = false;
+    // (kuna `stackstoreguard`) Likewise without runs over the zero stores after an
+    // array, once a layout with one spoiled at that window.
+    let mut zero_runs = true;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed.
@@ -2811,7 +2818,9 @@ fn decompile_func_full_with_objects_inner(
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
                 // window cut to four elements, when the whole window reached past them,
-                // and otherwise (or when that spoils too) without the guard. (kuna
+                // and otherwise (or when that spoils too) without the guard. Before each
+                // of these steps a function with a run over the zero stores after an array
+                // is tried without runs, so a run never weakens the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
                 // but declined, keeping only the reason. (kuna `condstmts`) A function
                 // whose final structure folded a block over the cap is analyzed again
@@ -2823,7 +2832,7 @@ fn decompile_func_full_with_objects_inner(
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain, latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, narrow, zero_runs, None, &seed, elfmain, latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2832,9 +2841,12 @@ fn decompile_func_full_with_objects_inner(
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
-                            if !narrow && fd.stack_store_guard_widened() {
+                            if zero_runs && fd.zero_run_seen() {
+                                zero_runs = false;
+                            } else if !narrow && fd.stack_store_guard_widened() {
                                 narrow = true;
                                 wide_spoiled = true;
+                                zero_runs = true;
                             } else {
                                 unguarded = true;
                             }
@@ -2853,7 +2865,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, narrow, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
+                    match attempt(None, unguarded, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }

@@ -9052,7 +9052,7 @@ one.
 `AddressOfEntryPoint` is the C runtime's startup, not the program, so on a stripped
 Windows image the function the startup eventually calls is one more `sub_<addr>`.
 The runtime is inside the image, and each toolchain calls the user entry from a
-site the pass recognises by bytes, in this order:
+site the pass recognises, in this order:
 
 1. MSVC with the dynamic UCRT, console: the accessor cluster `entrymainproto`
    already scans (`__p___argc`/`__p___argv`/`_get_initial_*_environment`
@@ -9071,13 +9071,12 @@ site the pass recognises by bytes, in this order:
    slot's address, so both are markers; the next direct call into the image within
    96 bytes is `main` (`wmain`). A GUI MinGW image reaches `WinMain` through
    libmingw32's own `main`, so the name is still the honest one.
-4. MSVC with the static CRT, x86-64 only: four consecutive direct calls within 64
-   bytes, the second's result dereferenced as a qword, the third's as a dword, all
-   four targets local and distinct. That is `invoke_main` with the accessors linked
-   in. No name vouches for it, so it is tried only when shapes 1-3 found nothing and
-   used only when exactly one site in the image has it.
+4. No import to go by: MSVC with the static CRT, whose accessors are local
+   functions, and MinGW-w64 against the UCRT, whose `__p___initenv` is. The startup
+   is decoded from the entry point and the callee read out of the arguments it
+   passes, below.
 
-Shapes 2 and 3 also refuse when two different callees match. An incremental-link
+Shapes 2, 3 and 4 also refuse when two different callees match. An incremental-link
 `E9` thunk at the recovered target is followed to the body, which is how a debug
 static-CRT image resolves. The name is applied through the `entry_names` overlay
 (§1.6) together with the address as an entry. The pass refuses anything that is
@@ -9091,6 +9090,67 @@ challenge's own symbols give: `hopeanddreams.exe` (dynamic UCRT, shape 1),
 `FlareAuthenticator.exe` (shape 1) and `ntfsm.exe` (debug static CRT with
 incremental linking, shape 4 through the ILT thunk). Neither parity corpus can
 observe it, because both are symbol-less bytechunks with no PE container.
+
+(kuna) **The user entry by the arguments it is passed**
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_startupargs.rs
+(pe_user_entry)` and `(elf_main)`) is what `pemain` and `elfmain` fall back on where
+nothing names the C runtime. x86 and x86-64 only. It runs at the commit, where the
+decoder is available: from the entry point it carries what each register and stack
+slot holds (a constant, a global's value, a call's result, a value read through one,
+an offset from an unknown) from instruction to instruction, and looks for the one
+call whose arguments have a form the startup's source gives them:
+
+- `main(*__p___argc(), *__p___argv(), environment())`: a 4-byte count and a pointer
+  read through the results of two calls, then a third call's result, the three
+  callees distinct;
+- `__initenv = envp; main(argc, argv, envp)`: a 4-byte count and two pointers read
+  from three different data addresses, the third also stored somewhere else;
+- `WinMain(&__ImageBase, NULL, command_line, show)`: the image base, null and a value
+  that is not a constant;
+- `__libc_start_main(main, sp[0], &sp[1], ...)`, ELF: the address of a function, the
+  word the initial stack pointer points at and the address of the word after it,
+  which are `argc` and `argv` as the kernel leaves them.
+
+The ELF form is complete evidence, since only the code at the entry point can pass that
+stack on. The others could be any program's call, so a PE claim also needs the callee to
+be the image's own code, called by the entry point's code or by a function at most three
+calls below it, the only such callee at the shallowest depth that has one, and its
+result to become the exit status (`exit(main(...))`), or, in the first and third form,
+to be returned to a caller where it does, as MSVC's debug `invoke_main` returns it. It
+becomes the exit status when a later call hands it, as the first argument, to the import
+`exit` or `ExitProcess`, or to a routine of the image that hands it on to one of them,
+or to `TerminateProcess(GetCurrentProcess(), ...)`, itself or through at most four
+routines below it (`exit -> doexit -> ExitProcess`). A routine that takes the result and
+does anything else with it is no `exit`. Whether the result reaches the import directly
+or through a routine, the code that makes the call may not test it, and its other paths
+may only return it: where one ends the program with something else or returns a
+constant, the call names nothing (`if (error) ExitProcess(error); Run();
+ExitProcess(0);`, `Loop(CreateMain(...)); ExitProcess(0)`). The runtime's own `if
+(!managed) exit(result); return result;` passes. The code that makes the call passes no
+other function's result to one of those imports. An i386 routine that returns and
+releases anything but four arguments is no `WinMain`. A DLL and an image whose subsystem
+is neither the GUI nor the console one have no user entry and are not read.
+
+One limit is left, in programs without a C runtime: an exit that hangs on something other
+than a test of the result still counts. So a setup routine that takes the arguments of an
+entry function is named after it in `if (!ready) ExitProcess(error); return Run();`, where
+the other path returns another call's result, in `if (Failed(error)) Quit(error);
+Quit(Run());`, where `Quit` is a routine of the image, and in `Report(Load(...)); Work();
+Sleep(INFINITE);`, where `Report` exits only in a case of its own, as the runtime's
+`doexit` does. On x86-64 a DLL-style entry function in an executable is named this way too.
+
+A program a protector wraps starts in the protector's code, which leads to no startup.
+Where none of the above holds on x86-64, `kuna_pemain.rs (static_invoke_main)` looks in
+the whole image for the code of the first form as MSVC writes it: three calls within 64
+bytes, the second's result dereferenced as a pointer and the third's as a 32-bit count,
+then a call of a fourth function. One site must have it, and where the entry point does
+lead to the call, the result must not be handed to a routine that does not end the
+program with it.
+
+The name is `main`, or `wmain` where the image imports only the wide accessors; a
+static UCRT imports both kinds, so its `wmain` is called `main`. The GUI entry is
+`wWinMain` where the routine that fetches its command line reads it in 2-byte
+characters, `WinMain` otherwise.
 
 (kuna) **The Mach-O `LC_MAIN` entry** (`machomain`, always on, DIV-111;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs
@@ -9276,11 +9336,17 @@ function entry but not, on its own, to assert that the function is the C `main` 
 its x86-64 arm matches an argument-setup encoding and a following `call`, and any
 four bytes read as an address. So the pass additionally requires the image to name
 `__libc_start_main` at all, in its static or dynamic symbol names with the GNU
-version suffix stripped; that is the C runtime's own name, and a fully stripped
-static image that states neither is refused rather than guessed at. It further
-refuses a non-ELF image, a recovered address equal to `_start` or outside every
-executable section, and an address that already carries a function symbol other
-than `main`, whose name stays.
+version suffix stripped; that is the C runtime's own name. A stripped static image
+does not have it, and oracle 4 does not read an i386 `_start`. For an x86 or x86-64
+executable of either kind that names no `main`,
+`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_elfmain.rs
+(ElfStartupMainPass)` takes `main` from the arguments `_start` passes
+(`(elf_main)`, above), whatever the runtime is called and however `_start` loads
+them: glibc's and musl's, `lea`, immediate or GOT slot. Any other image that names
+no runtime is refused rather than guessed at. The pass further refuses a non-ELF
+image, a recovered address equal to `_start` or outside every executable section,
+and an address that already carries a function symbol other than `main`, whose name
+stays.
 
 An executable that keeps its symbol table names `main` itself, and that name
 stays, but the declaration does not come with it: the symbol is a name, and a
@@ -12522,6 +12588,19 @@ and 5,297 on Mach-O, most from `__stubs` and `__objc_stubs`. Every one is an
 `adrp` whose completing instruction names another address, and no other row
 changes.
 
+A RISC-V `auipc xN,0` is the same step with the instruction's own address for
+a page (`kuna_regcarry.rs (Tracker::evaluate)`): `auipc a0,0; addi a0,a0,48` is how
+an assembler reaches a label within 2 KiB, and the scan filed the `auipc` as a
+reference to itself beside the address the pair forms. The carry tracks it as
+it tracks a page, and withdraws the row when an `addi`, a load, or an indirect
+jump or call through the register (`jalr`, whose `& ~1` the evaluation follows
+for this purpose only) completes it into another address. `auipc a0,0; ret`,
+which nothing completes, is the address of the instruction and keeps its row,
+as does one used at offset 0. The limits are the page's: a register that
+leaves the run still holding the `auipc`'s own address after another was
+derived from it (`auipc a0,0; addi a1,a0,48; ret`) loses the row. The jump or
+call the pair makes is not filed by the carry.
+
 (kuna) **A call through a loaded slot** (GH #1376). x86's `call qword ptr
 [slot]` takes its destination out of a fixed slot in one instruction, and the scan
 files it as a `Call` to the slot, which is where an import's name lives. A
@@ -12625,6 +12704,90 @@ A/B over x86-64, AArch64, ARM and RISC-V C libraries and bash stays within ±1.5
 the same spread an A/A run shows. Recomputing the forms costs 6 to 24 ns per
 decoded instruction, 0.1–0.4% of the walk over the x86-64, AArch64 and ARM C
 libraries and bash. Emitted C is unchanged.
+
+(kuna) **Register offsets** (always on). The constant scan asks only whether a
+constant is large enough and lands in a mapped section, not what the instruction
+does with it, so it filed two kinds of offset as addresses
+(`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs`). PowerPC
+`lhz r3,0x3268(r3)` lifts to `u = r3 + 0x3268; r3 = *u`: a field 0x3268 bytes
+into whatever `r3` points at, filed as a reference to the address 0x3268 in an
+image that maps it (a shared object is linked at 0). A32 `ldr r0,[pc,r0]` and
+`add r0,pc,r0` lift the PC as `inst_start + 8`, and the instruction's own
+address was filed as a reference from the instruction to itself; a RISC-V
+`auipc` did the same. A constant is now an offset, and files no `Data` row,
+when every use the instruction makes of it is one of these:
+
+- it is the instruction's own address, or the value beside it, in an `INT_ADD`
+  with another value the instruction knows. Register pair carrying and PIC pool
+  composition file the address the sum goes on to form. An instruction that
+  transfers control and copies its own address into a register leaves a link
+  value (SPARC `call`), as one that copies its fall-through does;
+- it is added to, or subtracted from, a value the instruction does not know (a
+  register it did not set, a loaded word), and the sum is kept: read through,
+  or left in a register. This applies only where the constant cannot be an
+  address: in a position-independent ELF image (`ET_DYN`), whose code forms no
+  address from a link-time number, on the machines whose instructions are no
+  wider than their addresses (ARM, AArch64, PowerPC, MIPS, RISC-V, SPARC and
+  LoongArch). x86's `mov eax,[ebx*4+0x804a000]`, m68k's `jmp tbl(pc,d0.w)` and
+  a 16-bit machine's `mov tbl(r5),r6` carry a table's address beside an index
+  and keep their rows; so does x86-64's `[rdi+0x3268]`. So does every
+  fixed-address image: in firmware linked at 0, `lwz r3,0x3268(r4)` may index
+  a table at 0x3268, and `lis r9,0; lhz r3,0x3268(r9)` is how a linker spells
+  a symbol below 32 KiB, which one instruction does not tell from a field. A
+  shared object whose code the loader relocates (a dynamic relocation inside
+  an executable section, `DT_TEXTREL`) was not built position-independent and
+  keeps its rows too.
+
+On MIPS the constant beside a register can be the address. Position-independent
+MIPS code loads the 64 KiB page of a local address from the GOT and adds the low
+half (`lw t9,%got(f)(gp); addiu t9,t9,%lo(f)`), and the page of an address below
+0x8000 is 0, so there the low half is the whole address of `f`. A MIPS row is
+therefore filed first and withdrawn after the walk, only where the register is
+proven not to hold page 0
+(`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (Pages::displaced)`).
+The proof follows the base register back over every edge into the instruction,
+through delay slots, moves and sums, and wants each value to be one the function
+was entered with, a constant, `$gp` or `$sp` plus something, or a load whose
+displacement is not that of a GOT entry holding page 0. Everything else keeps
+the row: such a load on any path, a value reloaded from the stack (perhaps a
+spilled page), at an offset from `$sp` or `$fp` or through an address computed
+from them, a move out of a coprocessor, and an edge from bytes the walk did
+not decode. A call is taken to leave every register alone, and a computed jump
+with no known table to go anywhere in its function. Where no GOT entry holds
+page 0 every such row goes. Where the GOT is not found (no section headers) or a
+second one follows it (`loader/kuna_mipsgot.rs`), and in release 6, MIPS16,
+microMIPS and processor-specific code, every row stays.
+
+The flag ops beside the sum (`INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and the
+unsigned comparison that is a subtraction's borrow) and arithmetic on the
+constant alone (A32's carry out of a rotated immediate) are part of the same
+use, and a copy of the constant into a temporary is followed (Thumb-2
+`add.w r0,r0,#0x3000`). Any other use keeps the row: a constant moved whole
+into a register (`li r3,0x3268`), combined bitwise, or only compared (`cmp`
+and `cmn` keep no sum). A value PC-relative forms recomputed from the encoding
+is never withheld, and nor is one added to a zero: PowerPC `lhz r3,0x3268(0)`
+lifts to `0 + 0x3268`, MIPS `lhu v0,0x3268(zero)` and SPARC's `g0` read the
+register hard-wired to zero, and an instruction's own address plus zero
+(RISC-V `auipc a0,0`, lifted as `(0 << 12) + pc`) is that address. A sum
+handed to an operation of the processor's own (`pref`, `prfm`), or aligned
+before the read (an unpaired MIPS `lwl`), is kept like one read through. An
+instruction's own address is the PC, on any image, where the lift hands it to
+a trap (`udf`, whose processor operation yields where to go next) or copies it
+into the register that records where the processor runs (every x87 instruction
+sets the FPU's instruction pointer), and the scan of references through an
+i386 PIC base withholds it too. `mov eax,0x401003` at 0x401003 and `adr
+x0,.` move their address into an ordinary register and keep the row. In 5,386
+sampled `--from` queries over the corpus above and the in-tree fixtures these
+two rules and the `auipc` step below withdraw 572 rows, every one an
+instruction naming itself (x87 in the x86 libraries, `auipc ra,0` and `udf` in
+the fixtures), and add none. Over 213 ARM, AArch64, PowerPC and
+x86-64 system libraries and 102 BusyBox builds the rule withholds
+235,392 rows, 156,167 of them an instruction naming itself; no function
+inventory changes, and the walk executes between 1.0% fewer and 0.1% more
+instructions on eight images. The CLI probes
+`tests/cli/xrefs-*-is-no-*reference.json` fail without the rule; the stage case
+`kuna-regoffset.xml` pins the decompiled fixture, since no console command
+prints a reference row.
 
 (kuna) **PLT stubs** (always on). A GNU ld A32 PLT entry builds its GOT slot's address in
 `ip` and jumps through it: `add ip,pc,#0,12` (SLEIGH renders it `adr r12,...`),
