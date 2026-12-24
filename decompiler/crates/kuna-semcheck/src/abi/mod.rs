@@ -151,12 +151,12 @@ pub fn convert(v: u128, from: u32, signed: bool, to: u32) -> u128 {
 /// a 32-bit `int` in a 64-bit RISC-V or MIPS register arrives sign-extended.
 /// Inputs that break the promise are not inputs a conforming caller can pass,
 /// so both sides start from inputs that keep it. The rule is the one the ABI
-/// documents (`narrowext abi`), whatever the run's own `narrowext` value, so a
-/// run with the option off is checked against the real convention.
+/// documents (`narrowext abi`), which `session` sets while a finished function is
+/// checked, so a run with the option off is checked against the real convention.
 pub fn extensions(fd: &Funcdata, env: &Env, prog: &ConsoleProgram) -> Vec<Extension> {
-    use kuna_decomp::kuna_narrowext::{or_model, rules_for, NarrowExtMode};
+    use kuna_decomp::kuna_narrowext::{or_model, rules};
     let proto = fd.get_func_proto();
-    let rule = rules_for(prog.arch(), NarrowExtMode::Abi).input;
+    let rule = rules(prog.arch()).input;
     let list = proto.model().input();
     let mut out = Vec::new();
     for i in 0..proto.num_params() {
@@ -192,8 +192,8 @@ pub fn extensions(fd: &Funcdata, env: &Env, prog: &ConsoleProgram) -> Vec<Extens
 /// The extension the ABI promises for a callee's return value in a register
 /// wider than it, as `narrowext abi` documents it.
 pub fn return_extension(env: &Env, proto: &kuna_decomp::fspec::FuncProto) -> Option<Extension> {
-    use kuna_decomp::kuna_narrowext::{or_model, rules_for, NarrowExtMode};
-    let rule = rules_for(env.prog.arch(), NarrowExtMode::Abi).output;
+    use kuna_decomp::kuna_narrowext::{or_model, rules};
+    let rule = rules(env.prog.arch()).output;
     let out = proto.get_output();
     let addr = out.get_address();
     let space = addr.get_space()?;

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use kuna_verify::{check_binary, Options, Report, Verdict};
+use kuna_semcheck::{check_binary, Options, Report, Verdict};
 use object::write::{Object, Symbol, SymbolSection};
 use object::{Architecture, BinaryFormat, Endianness, FileFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
 
@@ -48,7 +48,7 @@ fn arm_object() -> PathBuf {
             flags: SymbolFlags::None,
         });
     }
-    let dir = std::env::temp_dir().join(format!("kuna-verify-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kuna-semcheck-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("zext_pair.o");
     write_whole(&path, &obj.write().unwrap());
@@ -133,7 +133,7 @@ fn calls_past_the_rerun_budget_are_not_agreement() {
 /// narrowed `ins16` does not differ, so there is nothing to localize.
 #[test]
 fn localize_uses_the_contract() {
-    use kuna_verify::localize::{localize, Finding, Source};
+    use kuna_semcheck::localize::{localize, Finding, Source};
     let path = arm_object();
     let path = path.to_string_lossy();
     let options = vec![("returnpair".to_string(), "single".to_string())];

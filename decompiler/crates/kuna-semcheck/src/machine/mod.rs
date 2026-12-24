@@ -156,7 +156,7 @@ fn decodes_in(env: &Env, target: u64, mode: Option<u128>) -> bool {
     })
 }
 
-/// C5's view of one run: what expression of the inputs each written byte
+/// Concolic view of one run: what expression of the inputs each written byte
 /// holds, with the byte's concrete value when it was written, so a later
 /// overwrite by code the view does not follow (a callee, a stub) drops it.
 #[derive(Clone, Default)]
@@ -169,7 +169,7 @@ struct Shadow {
 const PATH_BRANCHES: usize = 256;
 
 impl Machine<'_, '_, '_> {
-    /// C5: the expression `vn` holds, given its concrete value; `None` when it
+    /// The expression `vn` holds, given its concrete value; `None` when it
     /// depends on no input.
     fn sym_read(&mut self, vn: &VarnodeData, value: u128) -> Option<Rc<crate::concolic::Expr>> {
         use crate::concolic::Expr;
@@ -210,7 +210,7 @@ impl Machine<'_, '_, '_> {
         Some(if pieces.len() == 1 { pieces.pop()? } else { Rc::new(Expr::Concat(pieces)) })
     }
 
-    /// C5: `vn` now holds `value`, and the expression `e` when it has one.
+    /// `vn` now holds `value`, and the expression `e` when it has one.
     fn sym_write(&mut self, vn: &VarnodeData, value: u128, e: Option<Rc<crate::concolic::Expr>>) {
         let Some(shadow) = self.shadow.as_mut() else { return };
         let Some(spc) = vn.space.as_ref() else { return };
@@ -276,7 +276,7 @@ pub struct Outcome<'e, 'p> {
     pub narrowed: bool,
     /// System calls and traps, in order.
     pub events: Vec<crate::calls::UserEvent>,
-    /// C5: the run's path, when `Env::record_path` was on.
+    /// The run's path, when `Env::record_path` was on.
     pub path: Option<crate::concolic::Path>,
     /// Every call site the run reached, a discarded callee run's included.
     pub sites_reached: Vec<u64>,
@@ -325,7 +325,7 @@ struct Machine<'e, 'p, 'c> {
     /// Register offsets a callee run for real changed although the calling
     /// convention says the call preserves them, by call address.
     convention: Vec<(u64, u64)>,
-    /// C5: each byte's expression over the inputs, and the path so far.
+    /// Each byte's expression over the inputs, and the path so far.
     shadow: Option<Shadow>,
     sites_reached: Vec<u64>,
 }

@@ -7,9 +7,9 @@ Ethos validates the proof against the original SMT-LIB assertions and must
 derive `false` at assumption level zero.
 
 ```sh
-python3 scripts/diffverify/proof_certificate.py rv64-proof.json \
+python3 decompiler/crates/kuna-semcheck/scripts/proof_certificate.py rv64-proof.json \
   --signature "$CPC_SIGNATURE" --cvc5 "$CVC5" --ethos "$ETHOS" > certificate.json
-python3 scripts/diffverify/proof_certificate.py rv64-proof.json \
+python3 decompiler/crates/kuna-semcheck/scripts/proof_certificate.py rv64-proof.json \
   --signature "$CPC_SIGNATURE" --cvc5 "$CVC5" --ethos "$ETHOS" \
   --check-bundle certificate.json
 ```

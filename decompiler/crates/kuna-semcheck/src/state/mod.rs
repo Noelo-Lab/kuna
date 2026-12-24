@@ -153,9 +153,9 @@ pub struct Env<'p> {
     /// says it preserves, as it left them: the rerun that tells whether a
     /// violation decides a run.
     pub keep_clobbers: Cell<bool>,
-    /// C5: input bytes a z3 model sets for this run, over the random state.
+    /// Input bytes a z3 model sets for this run, over the random state.
     pub concolic_inputs: RefCell<Option<crate::concolic::Inputs>>,
-    /// C5: the machine records its path on this run.
+    /// The machine records its path on this run.
     pub record_path: Cell<bool>,
     /// ARM and AArch64 divide by zero to 0 instead of trapping.
     pub divide_by_zero_is_zero: bool,
@@ -548,9 +548,9 @@ impl<'p> Env<'p> {
             return *hit;
         }
         let found = self.fd.and_then(|fd| {
-            if let Some(f) = fd.vararg_folded() {
+            if let Some(f) = kuna_decomp::kuna_semcheck_hooks::vararg_folded(fd) {
                 let start = self.ram.wrap_offset(self.sp0.wrapping_add(f.area as u64));
-                let end = start.wrapping_add(kuna_decomp::kuna_varargsave::SAVE_AREA as u64);
+                let end = start.wrapping_add(kuna_decomp::kuna_semcheck_hooks::SAVE_AREA as u64);
                 if p >= start && p < end {
                     return Some((start, end));
                 }
@@ -582,7 +582,7 @@ impl<'p> Env<'p> {
         self.clobbered_byte(run, call + 1, &self.register, off)
     }
 
-    /// C5: where an input byte is, when the run's random state chooses the
+    /// Where an input byte is, when the run's random state chooses the
     /// byte at `off`: not a tracked register, the stack pointer, the extended
     /// part of an argument, the image, the frame below the entry stack
     /// pointer, or a temporary.
@@ -905,7 +905,7 @@ impl<'e, 'p> State<'e, 'p> {
         space.get_index() == self.env.register.get_index() && off < DENSE_REGISTERS
     }
 
-    /// C5: whether the byte at `off` still holds the run's initial value: this
+    /// Whether the byte at `off` still holds the run's initial value: this
     /// side has not written it, and for memory, no call has run yet.
     pub fn untouched(&self, space: &AddrSpace, off: u64) -> bool {
         if self.is_register(space, off) {

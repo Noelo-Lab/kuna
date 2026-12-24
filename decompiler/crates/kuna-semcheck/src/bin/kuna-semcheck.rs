@@ -1,13 +1,13 @@
-//! `kuna-verify`: differential semantic checking (diffverify, Tier C).
+//! `kuna-semcheck`: does the final IR compute what the machine code does?
 //!
 //! ```text
-//! kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-//! kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
-//! kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-//! kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
-//! kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
-//! kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
-//! kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
+//! kuna-semcheck check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
+//! kuna-semcheck corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
+//! kuna-semcheck localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
+//! kuna-semcheck step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+//! kuna-semcheck oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
+//! kuna-semcheck abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
+//! kuna-semcheck mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N]
 //! common: [--runs N] [--seed S] [--budget OPS] [--concolic QUERIES] [--json] [--sleighpath DIR]
 //! ```
 //!
@@ -33,22 +33,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-use kuna_verify::{baseline, check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
+use kuna_semcheck::{baseline, check_binary_each, check_datatest, localize, session, Options, Report, Row, Verdict};
 use serde_json::{json, Value};
 
 mod proof;
 
 const USAGE: &str = "usage:
-  kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-  kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
-  kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-  kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
-  kuna-verify oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
-  kuna-verify prove <x86-64-elf> <function|0xaddr> (--stop-at ADDR | --whole-function) --return REG:BYTES
+  kuna-semcheck check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
+  kuna-semcheck corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
+  kuna-semcheck localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
+  kuna-semcheck step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+  kuna-semcheck oracle-case <x86-64-elf> <function|0xaddr> [--input-reg NAME HEX]... [--external-entry ADDR ARITY]... [--seed S] [--budget OPS] [--sleighpath DIR]
+  kuna-semcheck prove <x86-64-elf> <function|0xaddr> (--stop-at ADDR | --whole-function) --return REG:BYTES
     [--loop-bound N | --induct] [--input REG]... [--bind REG HEX]... [--range REG LOW HIGH]... [--memory ADDRESS:BYTES]... [--timeout-ms N] [--sleighpath DIR]
-  kuna-verify rv64-terms <rv64-elf> <function|0xaddr> [--sleighpath DIR]
-  kuna-verify abi-model <binary> <function>... [--decl \"C DECLARATION\"]... [--option NAME VALUE]... [--sleighpath DIR]
-  kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
+  kuna-semcheck rv64-terms <rv64-elf> <function|0xaddr> [--sleighpath DIR]
+  kuna-semcheck abi-model <binary> <function>... [--decl \"C DECLARATION\"]... [--option NAME VALUE]... [--sleighpath DIR]
+  kuna-semcheck mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N (6)] [--jobs N] [--file-seconds S]
 options: --runs N (256)  --seed S  --budget OPS (200000)  --concolic QUERIES (0)  --call-reruns N (4)  --json  --trace  --sleighpath DIR";
 
 struct Args {
@@ -274,7 +274,7 @@ fn run_check(a: &Args) -> Result<ExitCode, String> {
     };
     let roots = spec_roots(a.sleighpath.as_deref());
     let cannot = |e: String| {
-        eprintln!("kuna-verify: {binary}: {e}");
+        eprintln!("kuna-semcheck: {binary}: {e}");
         Ok(ExitCode::from(3))
     };
     let (functions, chunks) = if a.all {
@@ -743,7 +743,7 @@ fn run_corpus(a: &Args) -> Result<ExitCode, String> {
         .collect();
     if let Some(f) = &a.save_baseline {
         std::fs::write(f, baseline::render(&now)).map_err(|e| format!("{f}: {e}"))?;
-        eprintln!("kuna-verify: baseline saved to {f}");
+        eprintln!("kuna-semcheck: baseline saved to {f}");
         if base.is_none() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -771,7 +771,7 @@ fn report_baseline(c: &baseline::Changes, file: &str) -> ExitCode {
         for l in lines.iter() {
             eprintln!("  {l}");
             if actions {
-                println!("::{level} title=diffverify::{l}");
+                println!("::{level} title=kuna-semcheck::{l}");
             }
         }
     }
@@ -813,7 +813,7 @@ fn run_localize(a: &Args) -> Result<ExitCode, String> {
     })
 }
 
-/// Tier L's kuna side: one JSON line per instruction and state.
+/// The lift check's kuna side: one JSON line per instruction and state.
 fn run_step(a: &Args) -> Result<ExitCode, String> {
     let [binary] = a.positional.as_slice() else {
         return Err(USAGE.to_string());
@@ -823,11 +823,11 @@ fn run_step(a: &Args) -> Result<ExitCode, String> {
     }
     let roots = spec_roots(a.sleighpath.as_deref());
     let opts =
-        kuna_verify::step::Options { seed: a.opts.seed, states: a.states, per_form: a.per_form, limit: a.limit, sweep: 4096, canonical: a.canonical };
+        kuna_semcheck::step::Options { seed: a.opts.seed, states: a.states, per_form: a.per_form, limit: a.limit, sweep: 4096, canonical: a.canonical };
     session::with_program(binary, &a.options, &roots, |prog| {
-        let regs = kuna_verify::step::registers(prog, &a.regs, &a.flags)?;
+        let regs = kuna_semcheck::step::registers(prog, &a.regs, &a.flags)?;
         let mut out = std::io::stdout().lock();
-        kuna_verify::step::run(prog, &regs, &opts, |v| {
+        kuna_semcheck::step::run(prog, &regs, &opts, |v| {
             let _ = writeln!(out, "{v}");
         })
     })??;
@@ -886,7 +886,7 @@ fn main() -> ExitCode {
         return match result {
             Ok(code) => code,
             Err(error) => {
-                eprintln!("kuna-verify: {error}");
+                eprintln!("kuna-semcheck: {error}");
                 ExitCode::from(2)
             }
         };
@@ -908,7 +908,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("kuna-verify: {e}");
+            eprintln!("kuna-semcheck: {e}");
             ExitCode::from(2)
         }
     }
@@ -923,7 +923,7 @@ fn run_abi_model(a: &Args) -> Result<ExitCode, String> {
         return Err(USAGE.to_string());
     }
     let roots = spec_roots(a.sleighpath.as_deref());
-    for v in kuna_verify::abi_model::describe(binary, functions, &a.decls, &a.options, &roots)? {
+    for v in kuna_semcheck::abi_model::describe(binary, functions, &a.decls, &a.options, &roots)? {
         println!("{v}");
     }
     Ok(ExitCode::SUCCESS)
@@ -934,18 +934,18 @@ fn run_oracle_case(a: &Args) -> Result<ExitCode, String> {
         return Err("oracle-case needs an ELF and a function".into());
     };
     let roots = spec_roots(a.sleighpath.as_deref());
-    let config = kuna_verify::oracle::RunConfig {
+    let config = kuna_semcheck::oracle::RunConfig {
         seed: a.opts.seed, budget: a.opts.budget, input_regs: &a.input_regs,
         external_entries: &a.external_entries,
         opcode_mutant: a.opcode_mutant,
         memory: &a.initial_memory,
     };
-    let case = kuna_verify::oracle::capture(path, function, &a.options, &roots, config)?;
+    let case = kuna_semcheck::oracle::capture(path, function, &a.options, &roots, config)?;
     println!("{case}");
     Ok(ExitCode::SUCCESS)
 }
 
-fn mutant_json(o: &kuna_verify::mutate::Outcome) -> Value {
+fn mutant_json(o: &kuna_semcheck::mutate::Outcome) -> Value {
     json!({
         "function": o.function,
         "operator": o.operator.name(),
@@ -977,7 +977,7 @@ fn run_mutate(a: &Args) -> Result<ExitCode, String> {
             let extents = match session::function_extents(first, &a.options, &roots) {
                 Ok(extents) => extents,
                 Err(e) => {
-                    eprintln!("kuna-verify: {first}: {e}");
+                    eprintln!("kuna-semcheck: {first}: {e}");
                     return Ok(ExitCode::from(3));
                 }
             };
@@ -994,7 +994,7 @@ fn run_mutate(a: &Args) -> Result<ExitCode, String> {
     let failed = std::sync::atomic::AtomicBool::new(false);
     let fail = |path: &str, error: &dyn std::fmt::Display| {
         failed.store(true, std::sync::atomic::Ordering::Relaxed);
-        eprintln!("kuna-verify: {path}: {error}");
+        eprintln!("kuna-semcheck: {path}: {error}");
     };
     let rows: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
     let print = |v: Value| {
@@ -1005,11 +1005,11 @@ fn run_mutate(a: &Args) -> Result<ExitCode, String> {
     };
     if jobs == 1 && !a.timed {
         for t in &tasks {
-            let emit = |o: kuna_verify::mutate::Outcome| print(mutant_json(&o));
+            let emit = |o: kuna_semcheck::mutate::Outcome| print(mutant_json(&o));
             let result = if datatests {
-                kuna_verify::mutate_datatest(&t[0], &roots, &a.opts, a.per_function, emit)
+                kuna_semcheck::mutate_datatest(&t[0], &roots, &a.opts, a.per_function, emit)
             } else {
-                kuna_verify::mutate_binary(&t[0], &t[1..], &a.options, &roots, &a.opts, a.per_function, emit)
+                kuna_semcheck::mutate_binary(&t[0], &t[1..], &a.options, &roots, &a.opts, a.per_function, emit)
             };
             if let Err(e) = result {
                 fail(&t[0], &e);

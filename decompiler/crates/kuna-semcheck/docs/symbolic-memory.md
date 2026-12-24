@@ -1,6 +1,6 @@
 # Symbolic memory and acyclic functions
 
-`kuna-verify prove --whole-function` checks an x86-64 ELF function over the
+`kuna-semcheck prove --whole-function` checks an x86-64 ELF function over the
 extent of its text symbol. It explores raw machine instruction targets
 and Kuna IR successors independently. The IR encoder selects SSA join
 inputs by predecessor. Whole-function observations include the chosen
@@ -8,7 +8,7 @@ integer return, arithmetic definedness, and final bytes in observed
 memory windows.
 
 ```sh
-K=decompiler/target/release/kuna-verify
+K=decompiler/target/release/kuna-semcheck
 "$K" prove fixture.elf store_if --whole-function --return RAX:8 \
   --input RDI --input RSI --sleighpath specs \
   --memory 0x60000100:16 --range RDI 0x60000100 0x60000108 > memory-proof.json
@@ -50,7 +50,7 @@ observables.
 ```sh
 "$K" prove fixture.elf caller_write --whole-function --return RAX:8 \
   --input RDI --sleighpath specs --memory 0x70003000:8 > store-counterexample.json
-python3 scripts/diffverify/proof_replay.py store-counterexample.json fixture.elf --sleighpath specs
+python3 decompiler/crates/kuna-semcheck/scripts/proof_replay.py store-counterexample.json fixture.elf --sleighpath specs
 ```
 
 The witness carries its initial register and memory bytes. Replay verifies

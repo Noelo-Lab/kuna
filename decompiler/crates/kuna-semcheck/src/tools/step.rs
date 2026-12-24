@@ -1,9 +1,9 @@
-//! diffverify Tier L, kuna's side: one instruction's p-code, run from a
+//! The lift check's kuna side: one instruction's p-code, run from a
 //! random state of the named registers, with what it read from and wrote to
 //! memory and where it goes next. A driver runs the same instruction from the
-//! same state under Unicorn (`scripts/diffverify/tier_l.py`) and compares.
+//! same state under Unicorn (`decompiler/crates/kuna-semcheck/scripts/lift_check.py`) and compares.
 //!
-//! The instruction's p-code and each op's semantics are the ones Tier C's
+//! The instruction's p-code and each op's semantics are the ones the function check's
 //! machine side runs (`machine::lift`, `value::eval`), so a difference here is
 //! a difference in what the check believes the machine does.
 //!

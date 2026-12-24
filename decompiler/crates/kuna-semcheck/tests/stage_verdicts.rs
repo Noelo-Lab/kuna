@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use kuna_verify::{check_datatest, Options};
+use kuna_semcheck::{check_datatest, Options};
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -157,7 +157,7 @@ fn the_stack_guard_survives_a_call() {
     let specs = repo().join("specs").to_string_lossy().into_owned();
     let path = repo().join("decompiler/crates/kuna-analysis/tests/fixtures/katavm_level1_x86_64");
     let reports =
-        kuna_verify::check_binary(&path.to_string_lossy(), &["sub_12d0".into()], &[], &[specs], None, &Options::default()).unwrap();
+        kuna_semcheck::check_binary(&path.to_string_lossy(), &["sub_12d0".into()], &[], &[specs], None, &Options::default()).unwrap();
     let labels: Vec<String> = reports.iter().map(|r| r.verdict.label()).collect();
     assert_eq!(labels, ["AGREES(256)"]);
 }
@@ -213,11 +213,11 @@ fn an_indirect_jump_out_of_the_image_is_not_a_return() {
     assert!(of(&v, &["notfn"]).iter().all(|l| l.contains("indirect jump") && l.contains("out of the image")), "{v:?}");
 }
 
-/// C3 names the rule application after which `csc` differs with `narrowext`
+/// `localize` names the rule application after which `csc` differs with `narrowext`
 /// off: the `propagatecopy` at 0x10036 that carries the unextended byte on.
 #[test]
 fn localize_names_the_copy_rule() {
-    use kuna_verify::localize::{localize, Finding, Source};
+    use kuna_semcheck::localize::{localize, Finding, Source};
     let specs = repo().join("specs").to_string_lossy().into_owned();
     let path = repo().join("tests/stages/kuna-narrowext.xml").to_string_lossy().into_owned();
     let found = localize(&Source::Datatest(&path), &[specs], "csc", None, &Options::default()).unwrap();

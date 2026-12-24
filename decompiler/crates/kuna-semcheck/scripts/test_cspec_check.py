@@ -6,8 +6,8 @@ from unittest import mock
 
 import cspec_check as c
 
-ROOT = Path(__file__).resolve().parents[2]
-VERIFY = Path(os.environ.get("KUNA_VERIFY", ROOT / "decompiler/target/release/kuna-verify"))
+ROOT = Path(__file__).resolve().parents[4]
+SEMCHECK = Path(os.environ.get("KUNA_SEMCHECK", ROOT / "decompiler/target/release/kuna-semcheck"))
 
 
 def kinds(findings, kind):
@@ -67,13 +67,13 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(len(c.marker(c.ARCHES["x86"], "struct S_ld", 0)[1]), 12)
 
 
-@unittest.skipUnless(VERIFY.exists(), "build the release kuna-verify")
+@unittest.skipUnless(SEMCHECK.exists(), "build the release kuna-semcheck")
 class X86_64Tests(unittest.TestCase):
     """The x86-64 System V model agrees with clang, and a fault planted in kuna's
     model of each kind is reported."""
 
     def run_x86(self, plant=None):
-        return c.check_arch(c.ARCHES["x86-64"], VERIFY, None, plant=plant)[1]
+        return c.check_arch(c.ARCHES["x86-64"], SEMCHECK, None, plant=plant)[1]
 
     def test_kunas_model_agrees_with_the_compiler(self):
         findings = self.run_x86()
@@ -145,10 +145,10 @@ class X86_64Tests(unittest.TestCase):
         self.assertIn("sink_ints stack cleanup", [w for w, _ in kinds(findings, "unsupported")])
 
 
-@unittest.skipUnless(VERIFY.exists(), "build the release kuna-verify")
+@unittest.skipUnless(SEMCHECK.exists(), "build the release kuna-semcheck")
 class AllArchitecturesTests(unittest.TestCase):
     def test_every_model_matches_the_compiler_or_is_a_triaged_gap(self):
-        self.assertEqual(c.main(["--verify", str(VERIFY)]), 0)
+        self.assertEqual(c.main(["--semcheck", str(SEMCHECK)]), 0)
 
 
 if __name__ == "__main__":

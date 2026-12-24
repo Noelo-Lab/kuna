@@ -15,20 +15,20 @@ at 0 after the CPU model is chosen, which traps every SSE instruction; the backe
 test-diffverify-tools` runs these scripts' tests, as CI does with `z3` installed.
 
 ```sh
-(cd decompiler && cargo build --release -p kuna-verify)
-python3 scripts/diffverify/test_function_oracle.py
-python3 scripts/diffverify/test_function_oracle_integration.py
+(cd decompiler && cargo build --release -p kuna-semcheck)
+python3 decompiler/crates/kuna-semcheck/scripts/test_function_oracle.py
+python3 decompiler/crates/kuna-semcheck/scripts/test_function_oracle_integration.py
 ```
 
 To save a case and run it separately:
 
 ```sh
 clang --target=x86_64-linux-gnu -O2 -g -ffreestanding -fno-pic \
-  -fno-stack-protector -c scripts/diffverify/fixtures/function_oracle_x86_64.c -o fixture.o
+  -fno-stack-protector -c decompiler/crates/kuna-semcheck/scripts/fixtures/function_oracle_x86_64.c -o fixture.o
 ld.lld -static -z separate-loadable-segments -e add fixture.o -o fixture.elf
-decompiler/target/release/kuna-verify oracle-case fixture.elf store_loop \
+decompiler/target/release/kuna-semcheck oracle-case fixture.elf store_loop \
   --sleighpath specs --seed 0x6b756e61 > case.json
-python3 scripts/diffverify/function_oracle.py case.json > unicorn.json
+python3 decompiler/crates/kuna-semcheck/scripts/function_oracle.py case.json > unicorn.json
 ```
 
 The JSON envelope holds the reusable `case`, the explicit decompiler options
@@ -55,7 +55,7 @@ after removing timings.
 ## Compare observations
 
 ```sh
-python3 scripts/diffverify/oracle_compare.py case.json unicorn.json --return RAX:8
+python3 decompiler/crates/kuna-semcheck/scripts/oracle_compare.py case.json unicorn.json --return RAX:8
 ```
 
 Declare the observed return storage explicitly as `REGISTER:BYTES` or
@@ -67,7 +67,7 @@ covering the input registers, bytes, memory map and declared machine limits.
 The evidence also records the ELF and loaded SLEIGH image digests.
 
 ```sh
-python3 scripts/diffverify/oracle_replay.py case.json fixture.elf --return RAX:8
+python3 decompiler/crates/kuna-semcheck/scripts/oracle_replay.py case.json fixture.elf --return RAX:8
 ```
 
 Replay takes the same ELF and spec root, regenerates the input and both

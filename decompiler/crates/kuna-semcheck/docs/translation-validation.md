@@ -1,6 +1,6 @@
 # Integer translation validation
 
-`kuna-verify prove` compares a straight-line x86-64 raw p-code interval with
+`kuna-semcheck prove` compares a straight-line x86-64 raw p-code interval with
 final-IR paths to the selected return. It gives the raw interpreter
 byte-addressed register and temporary storage. The IR interpreter binds its
 own SSA slots to terms. They share the user-declared input bytes and the
@@ -13,12 +13,12 @@ instructions, use [whole-function validation](symbolic-memory.md).
 
 Build a fixed-address x86-64 ELF as shown in the
 [function oracle guide](function-oracle.md). The example below uses its
-`add` fixture. Install Z3 and build `kuna-verify`.
+`add` fixture. Install Z3 and build `kuna-semcheck`.
 
 ```sh
 set -- $(llvm-nm --format=posix --print-size fixture.elf | awk '$1 == "add" { print $3, $4 }')
 ret=$(printf '0x%x' "$((0x$1 + 0x$2 - 1))")
-K=decompiler/target/release/kuna-verify
+K=decompiler/target/release/kuna-semcheck
 "$K" prove fixture.elf add --stop-at "$ret" --input RDI --input RSI \
   --return RAX:8 --sleighpath specs > proof.json
 ```
@@ -60,7 +60,7 @@ subtraction while the raw p-code and ELF stay the same.
 ```sh
 "$K" prove fixture.elf add --stop-at "$ret" --input RDI --input RSI \
   --return RAX:8 --sleighpath specs --opcode-mutant 0 > counterexample.json
-python3 scripts/diffverify/proof_replay.py counterexample.json fixture.elf --sleighpath specs
+python3 decompiler/crates/kuna-semcheck/scripts/proof_replay.py counterexample.json fixture.elf --sleighpath specs
 ```
 
 `prove` exits 1 for a model counterexample and records the witness register

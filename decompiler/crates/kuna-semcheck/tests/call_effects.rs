@@ -1,4 +1,4 @@
-//! Calls and memory (slice C2) on x86-64, from clang -O2 -fno-pic:
+//! Calls and memory on x86-64, from clang -O2 -fno-pic:
 //!
 //! ```c
 //! int counter = 5;
@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-use kuna_verify::{check_binary, Options, Verdict};
+use kuna_semcheck::{check_binary, Options, Verdict};
 use object::write::{Object, Relocation, Symbol, SymbolSection};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
@@ -48,7 +48,7 @@ fn object() -> PathBuf {
         obj.add_relocation(code, Relocation { offset, symbol, addend: -4, flags: RelocationFlags::Elf { r_type } })
             .unwrap();
     }
-    let dir = std::env::temp_dir().join(format!("kuna-verify-calls-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kuna-semcheck-calls-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("callmem.o");
     crate::zext_pair::write_whole(&path, &obj.write().unwrap());

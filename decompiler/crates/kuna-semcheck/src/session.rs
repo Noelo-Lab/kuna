@@ -9,10 +9,11 @@ use kuna_console::ifacedecomp::{
     execute, register_console_commands, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
 use kuna_console::ifaceterm::ConsoleCommands;
-use kuna_console::interface::{quote_filename, IfaceStatus};
+use kuna_console::interface::IfaceStatus;
 use kuna_console::kuna_console::register_kuna_commands;
 use kuna_decomp::funcdata::Funcdata;
 use kuna_decomp::kuna_loadoptions::EnvSnapshot;
+use kuna_decomp::kuna_narrowext::NarrowExtMode;
 
 fn dcp(console: &IfaceStatus) -> Option<&IfaceDecompData> {
     console
@@ -26,6 +27,22 @@ fn dcp_mut(console: &mut IfaceStatus) -> Option<&mut IfaceDecompData> {
         .and_then(|d| d.as_any_mut().downcast_mut::<IfaceDecompData>())
 }
 
+/// Set the loaded program's `narrowext` and return what it was: a check reads
+/// the documented rules from the program, whatever value its decompile ran under.
+fn set_narrow_ext(console: &mut IfaceStatus, mode: NarrowExtMode) -> Option<NarrowExtMode> {
+    let prog = dcp_mut(console)?.conf.as_mut()?;
+    Some(std::mem::replace(&mut prog.arch_mut().narrow_ext, mode))
+}
+
+/// A filename as the console's `load file` reads it.
+fn quote_filename(path: &str) -> String {
+    if path.bytes().any(|b| b.is_ascii_whitespace() || b == b'"') {
+        format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        path.to_string()
+    }
+}
+
 /// A command that failed in a script that keeps going: its index and message.
 pub type Failure = (usize, String);
 
@@ -34,11 +51,11 @@ pub type Failure = (usize, String);
 const CAPPED_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Rule applications counted, or one rule's limited, in one decompile: the
-/// `decompile`-th one [`run`] reports (`kuna_rulecap`). The run stops after it.
+/// `decompile`-th one [`run`] reports (`kuna_semcheck_hooks`). The run stops after it.
 pub struct Cap {
     pub decompile: usize,
-    pub mode: kuna_decomp::kuna_rulecap::Mode,
-    pub result: Option<kuna_decomp::kuna_rulecap::Record>,
+    pub mode: kuna_decomp::kuna_semcheck_hooks::Mode,
+    pub result: Option<kuna_decomp::kuna_semcheck_hooks::Record>,
 }
 
 /// Run `commands`, calling `on_decompile` after every `decompile` that
@@ -96,18 +113,18 @@ pub fn run_steps(
         if console.is_stream_finished() {
             break Ok(());
         }
+        let line = commands.get(idx).map(|s| s.trim().to_string()).unwrap_or_default();
+        idx += 1;
+        let command = console.resolve(&line).ok().and_then(|words| words.into_iter().next()).unwrap_or_default();
         let capped = cap.as_deref().is_some_and(|c| c.decompile == decompiles);
         if let Some(c) = cap.as_deref().filter(|_| capped) {
             if let Some(prog) = dcp_mut(&mut console).and_then(|d| d.conf.as_mut()) {
                 prog.arch_mut().kuna_fn_budget = Some(CAPPED_BUDGET);
             }
-            kuna_decomp::kuna_rulecap::arm(c.mode.clone());
+            kuna_decomp::kuna_semcheck_hooks::arm(c.mode.clone());
         }
         execute(&mut console);
-        let applied = capped.then(kuna_decomp::kuna_rulecap::disarm);
-        let line = commands.get(idx).map(|s| s.trim().to_string()).unwrap_or_default();
-        idx += 1;
-        let command = console.last_command.first().cloned().unwrap_or_default();
+        let applied = capped.then(kuna_decomp::kuna_semcheck_hooks::disarm);
         if console.is_in_error() {
             if command == "load" {
                 stale = true;
@@ -139,6 +156,7 @@ pub fn run_steps(
         } else if command == "load" {
             stale = false;
         } else if command == "decompile" && !stale {
+            let own = set_narrow_ext(&mut console, NarrowExtMode::Abi);
             if let Some(d) = dcp(&console) {
                 if let (Some(prog), Some(fd)) = (d.conf.as_ref(), d.fd.as_ref()) {
                     if let (Some(c), Some(a)) = (cap.as_deref_mut(), applied) {
@@ -147,6 +165,9 @@ pub fn run_steps(
                     on_step(Step::Decompiled { line: idx - 1, prog, fd });
                     decompiles += 1;
                 }
+            }
+            if let Some(own) = own {
+                set_narrow_ext(&mut console, own);
             }
             if capped {
                 break Ok(());
@@ -157,7 +178,7 @@ pub fn run_steps(
             f.contents.clear();
         }
     };
-    kuna_decomp::kuna_rulecap::disarm();
+    kuna_decomp::kuna_semcheck_hooks::disarm();
     result.map(|()| (console, failures))
 }
 

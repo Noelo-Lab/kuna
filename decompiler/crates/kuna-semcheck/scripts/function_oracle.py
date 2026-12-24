@@ -1,6 +1,6 @@
-"""Execute an explicit DiffVerify function case with Unicorn.
+"""Execute an explicit kuna-semcheck function case with Unicorn.
 
-Run with `python3 scripts/diffverify/function_oracle.py CASE.json`.
+Run with `python3 decompiler/crates/kuna-semcheck/scripts/function_oracle.py CASE.json`.
 The request describes original bytes, a CPU model, and the full address
 space available to the guest. The runner emits one JSON observation.
 """

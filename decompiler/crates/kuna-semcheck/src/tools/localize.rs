@@ -1,7 +1,7 @@
-//! diffverify C3: the first rule application after which a function differs.
+//! The first rule application after which a function differs.
 //!
 //! The decompile that differs is rerun once per rule that applied in it, with
-//! that rule alone taken out (`kuna_rulecap`); every other rule and every
+//! that rule alone taken out (`kuna_semcheck_hooks`); every other rule and every
 //! action runs, so each rerun is a complete decompile. A rule without which the
 //! function agrees is a culprit, and a binary search over how many times it
 //! may apply finds `k` where `k - 1` applications agree and `k` differ: the
@@ -13,7 +13,7 @@
 use crate::check::check_function;
 use crate::report::{Report, Verdict};
 use crate::session::{self, Cap};
-use kuna_decomp::kuna_rulecap::{Mode, Record};
+use kuna_decomp::kuna_semcheck_hooks::{Mode, Record};
 use crate::Options;
 
 /// Where a script comes from: a datatest, or an object file and options.

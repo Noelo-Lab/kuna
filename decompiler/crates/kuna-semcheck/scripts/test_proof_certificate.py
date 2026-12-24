@@ -1,4 +1,4 @@
-"""Verify that certificates bind to complete, original DiffVerify obligations."""
+"""Verify that certificates bind to complete, original kuna-semcheck obligations."""
 
 import hashlib
 import json

@@ -12,7 +12,7 @@ from oracle_protocol import load_request
 from oracle_replay import ROOT, RUNNER
 
 
-def replay_proof(proof, binary, specs, verify):
+def replay_proof(proof, binary, specs, semcheck):
     if proof["version"] != 1 or proof["classification"] != "COUNTEREXAMPLE":
         raise ValueError("expected a version 1 symbolic counterexample")
     obligation = proof["obligation"]
@@ -42,7 +42,7 @@ def replay_proof(proof, binary, specs, verify):
     ):
         raise ValueError("witness violates the archived register ranges")
     command = [
-        verify, "oracle-case", binary, scope["raw_interval"]["start"], "--sleighpath", specs,
+        semcheck, "oracle-case", binary, scope["raw_interval"]["start"], "--sleighpath", specs,
     ]
     for name, value in proof["decompile_options"]:
         command.extend(("--option", name, value))
@@ -100,12 +100,12 @@ def main():
     parser.add_argument("proof", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--sleighpath", default=ROOT / "specs")
-    parser.add_argument("--verify", default=ROOT / "decompiler/target/release/kuna-verify")
+    parser.add_argument("--semcheck", default=ROOT / "decompiler/target/release/kuna-semcheck")
     args = parser.parse_args()
     try:
         with args.proof.open("rb") as file:
             proof = load_request(file)
-        report = replay_proof(proof, args.binary, args.sleighpath, args.verify)
+        report = replay_proof(proof, args.binary, args.sleighpath, args.semcheck)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(2, f"proof replay: {error}\n")
     print(json.dumps(report, sort_keys=True))

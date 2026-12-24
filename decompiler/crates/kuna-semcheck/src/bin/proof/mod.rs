@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kuna_verify::symbolic;
+use kuna_semcheck::symbolic;
 
 pub(super) fn run(args: &[String]) -> Result<ExitCode, String> {
     let [binary, function, flags @ ..] = args else {

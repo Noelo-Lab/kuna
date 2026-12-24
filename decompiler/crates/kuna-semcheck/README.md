@@ -1,20 +1,20 @@
 # diffverify — start here
 
-`kuna-verify` answers one question about a decompiled function: **does kuna's final IR
+`kuna-semcheck` answers one question about a decompiled function: **does kuna's final IR
 compute what the machine code computes?** It runs both from the same random machine
 state and compares what each does: the calls it makes and their arguments, the memory it
 writes outside its own frame, and the value it returns. No source code is needed. When
 they differ, it prints the input that shows it and what each side did.
 
-It is a development tool. The crate is `decompiler/crates/kuna-verify`; the release `kuna`
+It is a development tool. The crate is `decompiler/crates/kuna-semcheck`; the release `kuna`
 binary does not link it, and nothing it does changes kuna's output.
 
 ## 1. Quick start
 
 ```sh
 make binaries specs
-(cd decompiler && cargo build --release -p kuna-verify)
-K=decompiler/target/release/kuna-verify
+(cd decompiler && cargo build --release -p kuna-semcheck)
+K=decompiler/target/release/kuna-semcheck
 
 $K check ./prog main parse_args          # some functions of a binary
 $K check ./prog --all --jobs 10          # every function
@@ -168,12 +168,12 @@ error, and 0 otherwise. With `--baseline`, it is 1 only for a regression (§6).
 ## 4. Commands
 
 ```sh
-kuna-verify check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
-kuna-verify corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
-kuna-verify localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
-kuna-verify step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
-kuna-verify mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
-kuna-verify abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
+kuna-semcheck check <binary> <function|0xaddr>... | --all  [--jobs N] [--fn-seconds S] [--contract FILE.c] [--option NAME VALUE]...
+kuna-semcheck corpus <test.xml|dir>...  [--jobs N] [--file-seconds S] [--baseline FILE] [--save-baseline FILE]
+kuna-semcheck localize <test.xml|binary> <function> [--pass N] [--contract FILE.c] [--option NAME VALUE]...
+kuna-semcheck step <binary> --regs R,R.. [--flags F,F..] [--states N] [--per-form N] [--limit N] [--canonical]
+kuna-semcheck mutate <test.xml|dir>... | <binary> <function|0xaddr>... | --all  [--per-function N] [--jobs N] [--file-seconds S]
+kuna-semcheck abi-model <binary> <function>... [--decl "C DECLARATION"]... [--option NAME VALUE]...
 common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES (0)] [--call-reruns N (4)] [--json] [--trace] [--sleighpath DIR]
 ```
 
@@ -200,14 +200,14 @@ common: [--runs N (256)] [--seed S] [--budget OPS (200000)] [--concolic QUERIES 
   changes which rules apply after it, so a culprit may be one side of an interaction
   rather than the direct cause.
 - **`step`** is Tier L's kuna side: one instruction's p-code from random register values,
-  as JSON. `scripts/diffverify/tier_l.py` runs it against Unicorn.
+  as JSON. `decompiler/crates/kuna-semcheck/scripts/tier_l.py` runs it against Unicorn.
 - **`mutate`** plants faults in kuna's side and reports how many the check catches
   (`mutation.md`). A file or function that fails to load, or a worker that fails
   to finish, gives exit status 3.
 - **`abi-model`** prints, as one JSON line per function, where kuna's calling-convention
   model puts each parameter and the return value of the function's prototype (stated
   with `--decl`, a `parse line` declaration), and what it says a call preserves, kills
-  and pops. `scripts/diffverify/cspec_check.py` compares it with compiled code
+  and pops. `decompiler/crates/kuna-semcheck/scripts/cspec_check.py` compares it with compiled code
   (`cspec-check.md`).
 - **`--concolic N`** adds up to `N` z3 queries per function, for inputs that take a branch
   the random runs did not. z3 only picks inputs; the verdict still comes from running both
@@ -263,7 +263,7 @@ The crate is grouped by folder; the old module paths (`crate::check`, `crate::ca
 
 | folder | modules | role |
 |---|---|---|
-| `src/` | `lib.rs`, `bin/kuna-verify.rs`, `session.rs` | entry points, worker processes, the CLI; driving the console with the load options `kuna decompile` uses |
+| `src/` | `lib.rs`, `bin/kuna-semcheck.rs`, `session.rs` | entry points, worker processes, the CLI; driving the console with the load options `kuna decompile` uses |
 | `semantics/` | `value.rs`, `x87.rs`, `storage.rs` | p-code op semantics both sides share, x87's 80-bit format, storage names |
 | `state/` | `mod.rs`, `mem.rs` | the machine state, image and stack layout; memory by copy-on-write pages, temporaries |
 | `machine/` | `mod.rs`, `thunk.rs` | the machine side: lift, run, callees run for real, stubs; following thunks |
@@ -345,7 +345,7 @@ the same model and the same reasoning budget in every arm:
 |---|---|
 | A | an agent writes the change and an agent reviews it |
 | B | A, plus the existing tests (`make test`, `make test-stages`, `make rust-test`) |
-| C | B, plus `kuna-verify`: a corpus baseline, the changed functions, `localize` on each `DIFFERS` |
+| C | B, plus `kuna-semcheck`: a corpus baseline, the changed functions, `localize` on each `DIFFERS` |
 
 Measured per arm: regressions that reach main, defects found before merge, fixes that
 succeed, tokens spent, and fixes a maintainer has to add after merge. The tasks can be

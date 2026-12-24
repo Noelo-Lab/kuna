@@ -5,7 +5,7 @@ fact about which of them is wrong. This page is the procedure for deciding, and 
 that goes with it:
 
 > **Do not call a difference a SLEIGH spec error until the reference it was compared
-> against, kuna-verify's own evaluator and the harness have each been ruled out.**
+> against, kuna-semcheck's own evaluator and the harness have each been ruled out.**
 
 Every Tier L or Tier C difference has at least five possible causes, and this work has
 already met each of them.
@@ -16,8 +16,8 @@ already met each of them.
 |---|---|---|
 | **The SLEIGH spec** | the vendored `.sinc`/`.slaspec` turns the instruction into the wrong p-code | kuna's lift computes something the architecture manual defines otherwise |
 | **The reference emulator** | Unicorn (QEMU's TCG as a library) in Tier L, or any other emulator used as the oracle | the oracle computes something the manual or the hardware does not |
-| **kuna-verify's evaluator** | `value::eval`, `x87.rs` and the op semantics both sides of Tier C share | one p-code op evaluates differently from what the op means (NaN, division by zero, shifts past the width, `TRUNC` out of range) |
-| **The harness** | the Tier L driver (`scripts/diffverify/tier_l.py`, `kuna-verify step`) or the Tier C model (state, stubs, calls run for real, returns) | inputs the two sides did not get alike, or a run the model follows differently from a CPU |
+| **kuna-semcheck's evaluator** | `value::eval`, `x87.rs` and the op semantics both sides of Tier C share | one p-code op evaluates differently from what the op means (NaN, division by zero, shifts past the width, `TRUNC` out of range) |
+| **The harness** | the Tier L driver (`decompiler/crates/kuna-semcheck/scripts/tier_l.py`, `kuna-semcheck step`) or the Tier C model (state, stubs, calls run for real, returns) | inputs the two sides did not get alike, or a run the model follows differently from a CPU |
 | **The architecture itself** | the manual leaves the result undefined, UNPREDICTABLE or implementation-defined | two correct implementations disagree, and neither is wrong |
 
 The spec is one row of five. A report that names it has to say why the other four are
@@ -74,7 +74,7 @@ produced `DIFFERS` that were not kuna's:
   and return straight to their caller's caller: the return was taken for a context
   switch and the call got the stub;
 - a call `kuna decompile` knows does not return only through the Listing (`listing on`,
-  which the CLI turns on and kuna-verify did not), or through an `error (1, ...)`
+  which the CLI turns on and kuna-semcheck did not), or through an `error (1, ...)`
   `CALL_RETURN` override, or because the compiler left only padding after it;
 - a call whose result kuna keeps in a joined register pair (`r1:r0`), which the replay
   did not read back.
@@ -86,7 +86,7 @@ And the architecture: ARM and AArch64 integer division by zero gives 0, where C 
 
 Work through it in order, and keep the answers: the report quotes them.
 
-1. **Reduce it.** One instruction and one state for Tier L (`kuna-verify step` prints
+1. **Reduce it.** One instruction and one state for Tier L (`kuna-semcheck step` prints
    the state as JSON); for Tier C, the smallest function and input (`--seed`, `--trace`),
    and a C source compiled with `clang --target=...` when one reproduces it.
 
@@ -108,7 +108,7 @@ Work through it in order, and keep the answers: the report quotes them.
    evaluate the ops by hand from the state. Pay attention to ops whose meaning has edge
    cases: `FLOAT_*` with NaN or infinity operands, `TRUNC`, `INT_DIV`/`INT_SDIV`/`INT_REM`
    by zero, shifts by the width or more, `INT_SCARRY`/`INT_SBORROW`, `PIECE`/`SUBPIECE`
-   on non-byte boundaries. If the hand result differs from kuna-verify's, the evaluator is
+   on non-byte boundaries. If the hand result differs from kuna-semcheck's, the evaluator is
    wrong.
 
 4. **Rule out the reference emulator.**
@@ -144,7 +144,7 @@ Work through it in order, and keep the answers: the report quotes them.
 | `spec gap` | p-code cannot express what the architecture defines (fused ops, NaN payloads, out-of-range conversions) | 5 |
 | `architecture-undefined` | the manual does not define the result | 5 |
 | `emulator` | the reference disagrees with the manual or the hardware | 5, and 6 or a second reference |
-| `evaluator` | kuna-verify evaluates a p-code op wrongly | 3 |
+| `evaluator` | kuna-semcheck evaluates a p-code op wrongly | 3 |
 | `harness` | the driver or the model gave the sides different inputs or ran the code differently | 2 |
 | `kuna bug` (Tier C) | the decompiled C computes something the machine code does not | 2 and 3, and the C read by hand |
 

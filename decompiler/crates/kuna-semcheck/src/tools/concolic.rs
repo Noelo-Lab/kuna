@@ -1,4 +1,4 @@
-//! diffverify C5: concolic inputs. A machine run can record, next to each
+//! Concolic inputs. A machine run can record, next to each
 //! value, an expression over the function's input bytes, and the condition of
 //! every branch the function's own code takes. Negating one branch of a
 //! recorded path, with the path before it held, gives z3 a question whose model

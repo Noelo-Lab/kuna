@@ -1,14 +1,14 @@
 # diffverify — mutation testing of the check
 
 Tests that pass say the check does what its tests ask. They do not say how much of what
-can go wrong in a decompile it would see. `kuna-verify mutate` measures that: it plants
+can go wrong in a decompile it would see. `kuna-semcheck mutate` measures that: it plants
 one semantic fault at a time in kuna's side of a function that agrees, and counts how
 many the check reports as `DIFFERS`.
 
 ```sh
-kuna-verify mutate tests/datatests tests/stages --jobs 10            # the test corpus
-kuna-verify mutate <binary> --all --jobs 10 [--concolic 16]          # a binary
-kuna-verify mutate <binary> <function>... --per-function 6 --json    # some functions
+kuna-semcheck mutate tests/datatests tests/stages --jobs 10            # the test corpus
+kuna-semcheck mutate <binary> --all --jobs 10 [--concolic 16]          # a binary
+kuna-semcheck mutate <binary> <function>... --per-function 6 --json    # some functions
 ```
 
 ## 1. What a mutant is

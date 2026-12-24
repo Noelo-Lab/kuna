@@ -1,4 +1,4 @@
-//! Tier C: run both sides of one function and compare what they do.
+//! Run both sides of one function and compare what they do.
 //!
 //! A run compares, in order: each call (its target, kuna's arguments, and the
 //! memory the callee can read), whether the function returns at all, the return
@@ -40,7 +40,7 @@ pub struct Options {
     pub budget_runs: u32,
     /// Add both sides' calls to a `DIFFERS` report.
     pub trace: bool,
-    /// C5: z3 queries per function for concolic inputs after the random
+    /// Z3 queries per function for concolic inputs after the random
     /// runs; 0 runs none.
     pub concolic: u32,
     /// Calls per run whose callee read an argument kuna passes otherwise
@@ -114,10 +114,10 @@ impl UpperWatch {
     }
 }
 
-/// C5: the random runs whose paths are recorded for z3 to branch from.
+/// The random runs whose paths are recorded for z3 to branch from.
 const RECORDED_RUNS: u32 = 16;
 
-/// C5: z3's time per query.
+/// Z3's time per query.
 const CONCOLIC_MILLIS: u32 = 300;
 
 /// Runs that may stop on an operation the model cannot run before the
@@ -178,7 +178,7 @@ pub fn prepare<'p>(prog: &'p ConsoleProgram, fd: &'p Funcdata, opts: &Options, f
     let started = Instant::now();
     let mut env = Env::new(prog, opts.seed).map_err(|h| early(fd, started, Verdict::from_halt(&h)))?;
     env.fd = Some(fd);
-    env.sp0 = env.sp0.wrapping_sub(fd.assumed_entry_push());
+    env.sp0 = env.sp0.wrapping_sub(kuna_decomp::kuna_semcheck_hooks::assumed_entry_push(fd));
     let claim = abi::claim(prog, fd);
     if let Some(out) = claim
         .storage

@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use kuna_decomp::kuna_loadoptions::EnvSnapshot;
-use kuna_verify::{check_datatest, Options};
+use kuna_semcheck::{check_datatest, Options};
 
 fn labels(test: &str) -> Vec<(String, String)> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();

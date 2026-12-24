@@ -1,11 +1,11 @@
 """Check kuna's calling-convention models (`.cspec`) against compiled code.
 
-Both sides of diffverify read the same cspec: where arguments and return values
+Both sides of kuna-semcheck read the same cspec: where arguments and return values
 live, which registers a call preserves and how much stack it pops. A wrong entry
-there is the same on both sides and no Tier C run can see it. This script asks a
+there is the same on both sides and no run of the check can see it. This script asks a
 compiler instead. For each architecture it builds small probe functions with
 clang, runs them under Unicorn, and compares what the compiled code does with
-what `kuna-verify abi-model` says kuna's model assigns for the same prototypes:
+what `kuna-semcheck abi-model` says kuna's model assigns for the same prototypes:
 
 - arguments: a caller passes a distinct marker in every parameter and the
   callee stores each; the spots the callee reads each from (found by changing
@@ -19,11 +19,11 @@ what `kuna-verify abi-model` says kuna's model assigns for the same prototypes:
 - stack cleanup: the stack pointer after a callee returns must match kuna's
   `extrapop`.
 
-    python3 scripts/diffverify/cspec_check.py [--arch NAME]... [--json] [--keep DIR]
+    python3 decompiler/crates/kuna-semcheck/scripts/cspec_check.py [--arch NAME]... [--json] [--keep DIR]
 
 Prints one line per finding and exits 1 when any argument, return, preserved
 register or stack cleanup disagrees. Needs clang, ld.lld and llvm-nm with the
-targets' backends, Unicorn 2.1.2 and a release kuna-verify.
+targets' backends, Unicorn 2.1.2 and a release kuna-semcheck.
 """
 
 import argparse
@@ -43,14 +43,14 @@ from unicorn import arm_const as ARM
 from unicorn import riscv_const as RV
 from unicorn import x86_const as X86
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 PAGE = 0x1000
 STACK = 0x7FF00000
 STACK_SIZE = 0x100000
 EXIT = 0x7FE00000
 # The `lr`/`x30`/`pc` a cspec lists as unaffected: a call writes the link
 # register and a return the program counter, so no caller keeps a value there.
-# kuna-verify leaves them out of what it puts back (README §2).
+# kuna-semcheck leaves them out of what it puts back (README §2).
 CONTROL = {"lr", "pc", "x30", "ra"}
 
 
@@ -338,15 +338,15 @@ def build(arch, work):
     return elf, symbols, kuna_decls
 
 
-def kuna_models(elf, functions, decls, verify, sleighpath):
-    cmd = [str(verify), "abi-model", str(elf), *functions]
+def kuna_models(elf, functions, decls, semcheck, sleighpath):
+    cmd = [str(semcheck), "abi-model", str(elf), *functions]
     for d in decls:
         cmd += ["--decl", d]
     if sleighpath:
         cmd += ["--sleighpath", str(sleighpath)]
     out = subprocess.run(cmd, capture_output=True, text=True)
     if out.returncode != 0:
-        raise RuntimeError(f"kuna-verify abi-model failed: {out.stderr.strip()}")
+        raise RuntimeError(f"kuna-semcheck abi-model failed: {out.stderr.strip()}")
     models = {}
     for line in out.stdout.splitlines():
         if line.strip():
@@ -790,7 +790,7 @@ def describe(loc):
                       else f"stack[{p['offset']:#x}]" for p in loc["pieces"])
 
 
-def check_arch(arch, verify, sleighpath, keep_dir=None, plant=None):
+def check_arch(arch, semcheck, sleighpath, keep_dir=None, plant=None):
     """Every finding for one architecture. `plant`, if given, edits kuna's
     models before they are compared: the tests plant model faults with it."""
     work = Path(keep_dir) / arch.name if keep_dir else Path(tempfile.mkdtemp(prefix=f"kuna-cspec-{arch.name}-"))
@@ -798,7 +798,7 @@ def check_arch(arch, verify, sleighpath, keep_dir=None, plant=None):
     try:
         elf, symbols, decls = build(arch, work)
         functions = [f for f in symbols if f.startswith(("sink_", "ret_", "keep_"))]
-        models = kuna_models(elf, functions, decls, verify, sleighpath)
+        models = kuna_models(elf, functions, decls, semcheck, sleighpath)
         if plant:
             plant(models)
         findings = []
@@ -844,7 +844,7 @@ FAILING = ("mismatch", "unsupported", "fixed", "changed")
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--arch", action="append", choices=sorted(ARCHES))
-    ap.add_argument("--verify", default=os.environ.get("KUNA_VERIFY", ROOT / "decompiler/target/release/kuna-verify"))
+    ap.add_argument("--semcheck", default=os.environ.get("KUNA_SEMCHECK", ROOT / "decompiler/target/release/kuna-semcheck"))
     ap.add_argument("--sleighpath")
     ap.add_argument("--known", default=Path(__file__).with_name("cspec_known.json"),
                     help="triaged mismatches that do not fail the run")
@@ -855,7 +855,7 @@ def main(argv=None):
     known = load_known(args.known)
     bad = 0
     for name in args.arch or sorted(ARCHES):
-        model, findings = check_arch(ARCHES[name], args.verify, args.sleighpath, args.keep)
+        model, findings = check_arch(ARCHES[name], args.semcheck, args.sleighpath, args.keep)
         counts = {}
         for kind, where, what in classify(name, findings, known):
             counts[kind] = counts.get(kind, 0) + 1

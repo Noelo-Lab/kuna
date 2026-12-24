@@ -1,4 +1,4 @@
-//! The corpus baseline (`docs/baseline-verify.json`): each datatest file's
+//! The corpus baseline (`baseline.json`): each datatest file's
 //! verdict classes in script order, and how a run compares with it.
 //!
 //! A class leaves out what varies without the verdict changing: a `DIFFERS`

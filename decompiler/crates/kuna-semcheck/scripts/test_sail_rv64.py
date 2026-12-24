@@ -12,7 +12,7 @@ import unittest
 from sail_rv64 import import_trace, sexps
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = Path(__file__).with_name("sail_rv64.py")
 FIXTURE = Path(__file__).with_name("fixtures") / "formal_rv64.s"
 PLATFORM = "(read-reg |cur_privilege| nil |Machine|)"
@@ -62,7 +62,7 @@ class SailIntegrationTests(unittest.TestCase):
         if not all(name in os.environ for name in env):
             raise unittest.SkipTest("configure an Isla executable, Sail snapshot and RV64 config")
         cls.isla, cls.model, cls.config = (os.environ[name] for name in env)
-        cls.verify = os.environ.get("KUNA_VERIFY_ORACLE", ROOT / "decompiler/target/release/kuna-verify")
+        cls.semcheck = os.environ.get("KUNA_SEMCHECK", ROOT / "decompiler/target/release/kuna-semcheck")
         directory = tempfile.TemporaryDirectory(prefix="kuna-sail-rv64-")
         cls.addClassCleanup(directory.cleanup)
         obj = Path(directory.name) / "rv64.o"
@@ -74,7 +74,7 @@ class SailIntegrationTests(unittest.TestCase):
 
     def prove(self, name, *flags):
         command = [sys.executable, SCRIPT, self.elf, name, "--isla", self.isla, "--architecture",
-                   self.model, "--config", self.config, "--verify", self.verify, "--timeout-ms", "15000",
+                   self.model, "--config", self.config, "--semcheck", self.semcheck, "--timeout-ms", "15000",
                    *flags]
         result = subprocess.run(command, capture_output=True, timeout=20)
         return result.returncode, json.loads(result.stdout)
@@ -97,7 +97,7 @@ class SailIntegrationTests(unittest.TestCase):
             data = bytearray(self.elf.read_bytes())
             data[48] |= 0x08  # EF_RISCV_RVE in the little-endian ELF64 flags.
             binary.write_bytes(data)
-            result = subprocess.run([self.verify, "rv64-terms", binary, "rv_add", "--sleighpath", ROOT / "specs"],
+            result = subprocess.run([self.semcheck, "rv64-terms", binary, "rv_add", "--sleighpath", ROOT / "specs"],
                                     capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertIn("standard integer register file", result.stderr)

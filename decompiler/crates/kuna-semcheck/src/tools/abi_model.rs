@@ -1,6 +1,6 @@
 //! `abi-model`: where kuna's calling-convention model puts a declared
 //! prototype's parameters and return value, and what it says a call preserves,
-//! kills and pops. `scripts/diffverify/cspec_check.py` compares this with code a
+//! kills and pops. `decompiler/crates/kuna-semcheck/scripts/cspec_check.py` compares this with code a
 //! compiler generated for the same prototype, run under Unicorn, so a wrong
 //! `.cspec` (which both sides of the check otherwise trust) shows up.
 

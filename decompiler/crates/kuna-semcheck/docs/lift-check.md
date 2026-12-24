@@ -1,7 +1,7 @@
 # diffverify — Tier L results (the lift against Unicorn)
 
 Before naming a cause for any difference here, follow `triage.md`: a difference against
-Unicorn can be the spec's, Unicorn's, kuna-verify's evaluator's, the driver's or the
+Unicorn can be the spec's, Unicorn's, kuna-semcheck's evaluator's, the driver's or the
 architecture's own.
 
 Tier L checks the machine side of Tier C: one instruction's SLEIGH p-code, run with the
@@ -9,10 +9,10 @@ op semantics the check uses (`machine::lift`, `value::eval`), against Unicorn (Q
 TCG as a library) from the same state (proposal, Tier L).
 
 ```sh
-python3 scripts/diffverify/tier_l.py x86-64|aarch64|thumb BINARY [--limit N] [--states N]
+python3 decompiler/crates/kuna-semcheck/scripts/tier_l.py x86-64|aarch64|thumb BINARY [--limit N] [--states N]
 ```
 
-- **kuna side:** `kuna-verify step BINARY --regs R,R.. --flags F,F..` sweeps each
+- **kuna side:** `kuna-semcheck step BINARY --regs R,R.. --flags F,F..` sweeps each
   function and picks a few instructions of each form: the mnemonic, with every number in
   the operands replaced. It runs each instruction from random values of the named
   registers and prints one JSON line with the registers before and after, the memory

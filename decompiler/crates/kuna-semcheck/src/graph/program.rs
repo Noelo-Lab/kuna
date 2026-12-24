@@ -132,7 +132,7 @@ pub struct Program {
     pub reached: std::rc::Rc<std::cell::Cell<bool>>,
     /// The register-save stores kuna's `varargsave` folded away: what the
     /// printed `va_list` setup means by `va_start`, run at entry.
-    pub vararg: Option<kuna_decomp::kuna_varargsave::Folded>,
+    pub vararg: Option<kuna_decomp::kuna_semcheck_hooks::Folded>,
 }
 
 /// The decompiler's built-in user ops that read or write memory.
@@ -421,5 +421,5 @@ pub fn compile(prog: &ConsoleProgram, fd: &Funcdata, calls: &Calls) -> Program {
         blocks.push(Block { index: block.get_index(), start: start_of(bl), phis, ops, outs });
     }
     let starts = blocks.iter().map(|b| b.start).collect();
-    Program { blocks, slots: c.slots.len(), starts, watch: None, reached: Default::default(), vararg: fd.vararg_folded().cloned() }
+    Program { blocks, slots: c.slots.len(), starts, watch: None, reached: Default::default(), vararg: kuna_decomp::kuna_semcheck_hooks::vararg_folded(fd) }
 }

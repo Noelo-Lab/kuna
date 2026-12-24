@@ -12,7 +12,7 @@ import tempfile
 import time
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 OUTPUT_LIMIT = 4 * 1024 * 1024
 EXPRESSION_LIMIT = 65536
 VARIABLE = re.compile(r"v[0-9]+")
@@ -242,7 +242,7 @@ def replay_counterexample(kuna, paths, model):
 
 def validate(args, report):
     deadline = time.monotonic() + args.timeout_ms / 1000
-    command = [args.verify, "rv64-terms", args.elf, args.function, "--sleighpath", args.sleighpath]
+    command = [args.semcheck, "rv64-terms", args.elf, args.function, "--sleighpath", args.sleighpath]
     if args.opcode_mutant is not None:
         command.extend(("--opcode-mutant", str(args.opcode_mutant)))
     report["phase"] = "kuna-encoding"
@@ -307,7 +307,7 @@ def main():
     parser.add_argument("--isla", default="isla-footprint")
     parser.add_argument("--architecture", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--verify", type=Path, default=ROOT / "decompiler/target/release/kuna-verify")
+    parser.add_argument("--semcheck", type=Path, default=ROOT / "decompiler/target/release/kuna-semcheck")
     parser.add_argument("--sleighpath", type=Path, default=ROOT / "specs")
     parser.add_argument("--solver", default="z3")
     parser.add_argument("--timeout-ms", type=int, default=5000)

@@ -1,4 +1,4 @@
-"""Compare a saved kuna-verify oracle-case and its Unicorn observation."""
+"""Compare a saved kuna-semcheck oracle-case and its Unicorn observation."""
 
 import argparse
 import json
@@ -289,7 +289,7 @@ def compare(capture, unicorn, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("capture", help="JSON envelope from kuna-verify oracle-case")
+    parser.add_argument("capture", help="JSON envelope from kuna-semcheck oracle-case")
     parser.add_argument("unicorn", help="JSON observation from function_oracle.py")
     parser.add_argument("--return", dest="return_spec", required=True, help="void or REGISTER:BYTES")
     args = parser.parse_args()

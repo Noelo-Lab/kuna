@@ -9,9 +9,9 @@ registers and the same full-width `a0` projection.
 
 ```sh
 clang --target=riscv64-linux-gnu -march=rv64i -mabi=lp64 -c \
-  scripts/diffverify/fixtures/formal_rv64.s -o rv64.o
+  decompiler/crates/kuna-semcheck/scripts/fixtures/formal_rv64.s -o rv64.o
 ld.lld -static -z separate-loadable-segments -e rv_add rv64.o -o rv64.elf
-python3 scripts/diffverify/sail_rv64.py rv64.elf rv_add \
+python3 decompiler/crates/kuna-semcheck/scripts/sail_rv64.py rv64.elf rv_add \
   --isla "$ISLA" --architecture "$SAIL_IR" --config "$ISLA_CONFIG" > rv64-proof.json
 ```
 

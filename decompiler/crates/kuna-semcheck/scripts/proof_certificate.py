@@ -1,4 +1,4 @@
-"""Produce and independently check certificates for DiffVerify's archived SMT queries."""
+"""Produce and independently check certificates for kuna-semcheck's archived SMT queries."""
 
 import argparse
 import json

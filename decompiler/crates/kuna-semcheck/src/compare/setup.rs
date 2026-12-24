@@ -1,7 +1,7 @@
 //! The run's starting state and what it watches: tracked and boolean inputs,
 //! storage kuna never assigns, veneer registers, the input line.
 
-//! Tier C: run both sides of one function and compare what they do.
+//! Run both sides of one function and compare what they do.
 //!
 //! A run compares, in order: each call (its target, kuna's arguments, and the
 //! memory the callee can read), whether the function returns at all, the return

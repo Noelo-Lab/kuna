@@ -1,12 +1,12 @@
-"""diffverify Tier L: kuna's lift of one instruction against Unicorn.
+"""kuna-semcheck lift check: kuna's lift of one instruction against Unicorn.
 
-`kuna-verify step` runs one instruction's SLEIGH p-code from a random state of
+`kuna-semcheck step` runs one instruction's SLEIGH p-code from a random state of
 the named registers and prints what it read, wrote and where it went next.
 This driver runs the same bytes from the same state under Unicorn (QEMU's TCG
 as a library) and compares the registers, the flags the architecture defines,
 the memory written and the next address.
 
-    python3 scripts/diffverify/tier_l.py x86-64 BINARY [--limit N] [--states N]
+    python3 decompiler/crates/kuna-semcheck/scripts/lift_check.py x86-64 BINARY [--limit N] [--states N]
 
 Prints one line per instruction form that differs, and a summary. Memory the
 kuna side read is mapped for Unicorn with the same bytes; a byte Unicorn reads
@@ -26,7 +26,7 @@ from unicorn import arm_const as ARM
 from unicorn import x86_const as X86
 
 PAGE = 0x1000
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 4))
 
 
 class Arch:
@@ -192,12 +192,12 @@ def main():
     p.add_argument("--limit", type=int, default=2000)
     p.add_argument("--states", type=int, default=4)
     p.add_argument("--per-form", type=int, default=2)
-    p.add_argument("--kuna-verify", default=os.path.join(ROOT, "decompiler/target/release/kuna-verify"))
+    p.add_argument("--semcheck", default=os.path.join(ROOT, "decompiler/target/release/kuna-semcheck"))
     p.add_argument("--sleighpath", default=os.path.join(ROOT, "specs"))
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
     arch = ARCHES[a.arch]
-    cmd = [a.kuna_verify, "step", a.binary, "--regs", ",".join(arch.regs), "--flags", ",".join(arch.flags),
+    cmd = [a.semcheck, "step", a.binary, "--regs", ",".join(arch.regs), "--flags", ",".join(arch.flags),
            "--states", str(a.states), "--per-form", str(a.per_form), "--limit", str(a.limit), "--sleighpath", a.sleighpath]
     if arch.name in ("x86-64", "aarch64"):
         cmd.append("--canonical")

@@ -16,7 +16,7 @@ from oracle_compare import Return, compare
 from oracle_replay import replay
 from proof_replay import replay_proof
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = Path(__file__).with_name("fixtures") / "function_oracle_x86_64.c"
 RUNNER = Path(__file__).with_name("function_oracle.py")
 MASK64 = (1 << 64) - 1
@@ -54,7 +54,7 @@ class CrossBackendTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         object_file = Path(temp.name) / "fixture.o"
         cls.elf = Path(temp.name) / "fixture.elf"
-        cls.verify = os.environ.get("KUNA_VERIFY_ORACLE", ROOT / "decompiler/target/release/kuna-verify")
+        cls.semcheck = os.environ.get("KUNA_SEMCHECK", ROOT / "decompiler/target/release/kuna-semcheck")
         subprocess.run([
             os.environ.get("CLANG", "clang"), "--target=x86_64-linux-gnu", "-O2", "-g",
             "-ffreestanding", "-fno-pic", "-fno-stack-protector", "-c", FIXTURE, "-o", object_file,
@@ -73,7 +73,7 @@ class CrossBackendTests(unittest.TestCase):
 
     def capture(self, function, *options, specs=ROOT / "specs"):
         capture = subprocess.check_output([
-            self.verify, "oracle-case", self.elf, function, "--sleighpath", specs, *options,
+            self.semcheck, "oracle-case", self.elf, function, "--sleighpath", specs, *options,
         ])
         external = json.loads(subprocess.check_output([sys.executable, RUNNER, "-"], input=capture))
         return json.loads(capture), external
@@ -89,7 +89,7 @@ class CrossBackendTests(unittest.TestCase):
             start, size = self.symbols[name]
             stop = start + size - 1
         command = [
-            self.verify, "prove", self.elf, name, "--sleighpath", ROOT / "specs",
+            self.semcheck, "prove", self.elf, name, "--sleighpath", ROOT / "specs",
             "--return", "RAX:8", *options,
         ]
         command.extend(("--whole-function",) if whole else ("--stop-at", hex(stop)))
@@ -206,7 +206,7 @@ class CrossBackendTests(unittest.TestCase):
         report = compare(capture, oracle, expected)
         self.assertEqual(report["classification"], "INCONCLUSIVE")
         self.assertEqual(report["coverage"]["boundary"], "external-call-prefix")
-        self.assertEqual(replay(capture, self.elf, ROOT / "specs", self.verify, expected), report)
+        self.assertEqual(replay(capture, self.elf, ROOT / "specs", self.semcheck, expected), report)
 
         ir["calls"][0]["arguments"] = ["0x2a"]
         report = compare(capture, oracle, expected)
@@ -272,11 +272,11 @@ class CrossBackendTests(unittest.TestCase):
     def test_replay_regenerates_the_case_and_all_three_observations(self):
         capture, oracle = self.capture("pointer_update", "--input-reg", "RDI", "0x60000100", "--input-reg", "RSI", "0x13")
         expected = Return.parse("RAX:8")
-        report = replay(capture, self.elf, ROOT / "specs", self.verify, expected)
+        report = replay(capture, self.elf, ROOT / "specs", self.semcheck, expected)
         self.assertEqual(report, compare(capture, oracle, expected))
         capture["observations"]["ir"]["return"]["value"] = "0x14"
         with self.assertRaisesRegex(ValueError, "observations differ"):
-            replay(capture, self.elf, ROOT / "specs", self.verify, expected)
+            replay(capture, self.elf, ROOT / "specs", self.semcheck, expected)
 
     def test_memory_difference_survives_matching_returns(self):
         capture, oracle = self.capture("caller_write")
@@ -400,7 +400,7 @@ class CrossBackendTests(unittest.TestCase):
             "extend_signed", "--opcode-mutant", "0", "--bind", "RDI", "0x80000000", inputs=("RDI",),
         )
         self.assertEqual(code, 1, proof.get("reason"))
-        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
         self.assertEqual(replayed["independent_replay"], "confirmed")
         values = replayed["observation_report"]["findings"][0]["values"]
         self.assertEqual(values["unicorn"], "0xffffffff80000000")
@@ -411,7 +411,7 @@ class CrossBackendTests(unittest.TestCase):
             "extend_unsigned", "--opcode-mutant", "0", "--bind", "RDI", "0x80000000", inputs=("RDI",),
         )
         self.assertEqual(code, 1, proof.get("reason"))
-        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
         self.assertEqual(replayed["independent_replay"], "confirmed")
         values = replayed["observation_report"]["findings"][0]["values"]
         self.assertEqual(values["unicorn"], "0x80000000")
@@ -435,7 +435,7 @@ class CrossBackendTests(unittest.TestCase):
         self.assertEqual(code, 1, proof.get("reason"))
         self.assertEqual(proof["classification"], "COUNTEREXAMPLE")
         self.assertEqual(proof["witness"]["independent_replay"], "pending")
-        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+        replayed = replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
         self.assertEqual(replayed["independent_replay"], "confirmed")
         mismatch = replayed["observation_report"]["findings"][0]
         self.assertEqual(mismatch["observable"], "return")
@@ -443,7 +443,7 @@ class CrossBackendTests(unittest.TestCase):
         self.assertNotEqual(mismatch["values"]["raw-pcode"], mismatch["values"]["final-ir"])
         proof["obligation"]["difference_smt2"] += "(assert false)\n"
         with self.assertRaisesRegex(ValueError, "query digest differs"):
-            replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+            replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
 
     def test_symbolic_unsatisfiable_domain_is_inconclusive(self):
         code, proof = self.prove("add", "--bind", "RDI", "0", "--bind", "RDI", "1")
@@ -479,7 +479,7 @@ class CrossBackendTests(unittest.TestCase):
         self.assertEqual(code, 1, proof.get("reason"))
         self.assertEqual(proof["classification"], "COUNTEREXAMPLE")
         self.assertEqual(len(proof["witness"]["memory"]), 8)
-        report = replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+        report = replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
         self.assertEqual(report["independent_replay"], "confirmed")
         mismatch = report["observation_report"]["findings"][0]
         self.assertEqual(mismatch["observable"], "memory-byte")
@@ -552,10 +552,10 @@ class CrossBackendTests(unittest.TestCase):
         )
         self.assertEqual((code, proof["classification"]), (1, "COUNTEREXAMPLE"), proof.get("reason"))
         self.assertIn(int(proof["witness"]["registers"]["RDX"], 16), range(1, 5))
-        self.assertEqual(replay_proof(proof, self.elf, ROOT / "specs", self.verify)["independent_replay"], "confirmed")
+        self.assertEqual(replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)["independent_replay"], "confirmed")
         proof["obligation"]["completion_smt2"] += "(assert false)\n"
         with self.assertRaisesRegex(ValueError, "completion query digest differs"):
-            replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+            replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
 
     def test_induction_proves_a_wrapping_64_bit_loop_without_unrolling(self):
         code, proof = self.prove("count_down", "--induct", inputs=("RDI",), whole=True)
@@ -636,7 +636,7 @@ class CrossBackendTests(unittest.TestCase):
 
         code, proof = self.prove(name, "--loop-bound", "1", "--bind", "RSI", "1", *memory, whole=True)
         self.assertEqual((code, proof["classification"]), (1, "COUNTEREXAMPLE"), proof.get("reason"))
-        report = replay_proof(proof, self.elf, ROOT / "specs", self.verify)
+        report = replay_proof(proof, self.elf, ROOT / "specs", self.semcheck)
         self.assertEqual(report["independent_replay"], "confirmed")
         findings = report["observation_report"]["findings"]
         self.assertEqual({finding["observable"] for finding in findings}, {"memory-byte"})

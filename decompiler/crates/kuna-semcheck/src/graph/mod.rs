@@ -132,7 +132,7 @@ impl Run<'_, '_, '_> {
 
     /// Fill the register save area as `va_start` does: the stores kuna's
     /// `varargsave` folded, the vector ones only when the incoming `al` is set.
-    fn va_start(&mut self, env: &Env, f: &kuna_decomp::kuna_varargsave::Folded) -> Result<(), Halt> {
+    fn va_start(&mut self, env: &Env, f: &kuna_decomp::kuna_semcheck_hooks::Folded) -> Result<(), Halt> {
         let al = self.initial.read_storage(&env.register, f.al.0, f.al.1)?;
         for &(reg, size, frame, vector) in &f.stores {
             if vector && al == 0 {

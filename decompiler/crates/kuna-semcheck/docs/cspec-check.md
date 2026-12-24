@@ -4,17 +4,17 @@ Tier C runs kuna's IR and the machine code, but both sides take the calling
 convention from the same `.cspec`: which registers and stack slots hold a call's
 arguments and its return value, which registers a call leaves alone, and how many
 bytes a callee pops. An error there is the same on both sides, so no Tier C run
-can see it. Two have been found that way by accident (`kuna-verify/AGENTS.md`):
+can see it. Two have been found that way by accident (`kuna-semcheck/AGENTS.md`):
 ARM's cspec lists `lr` and `pc` as preserved, and x86-64's names only RAX, RDX and
 XMM0 as killed.
 
-`scripts/diffverify/cspec_check.py` asks a compiler instead. clang does not read a
+`decompiler/crates/kuna-semcheck/scripts/cspec_check.py` asks a compiler instead. clang does not read a
 cspec, so where its code puts things is independent evidence.
 
 ```sh
-(cd decompiler && cargo build --release -p kuna-verify)
-python3 scripts/diffverify/cspec_check.py                 # every target
-python3 scripts/diffverify/cspec_check.py --arch arm-hf --all --keep /tmp/probes
+(cd decompiler && cargo build --release -p kuna-semcheck)
+python3 decompiler/crates/kuna-semcheck/scripts/cspec_check.py                 # every target
+python3 decompiler/crates/kuna-semcheck/scripts/cspec_check.py --arch arm-hf --all --keep /tmp/probes
 ```
 
 It needs clang, ld.lld and llvm-nm with the targets' backends, and Unicorn 2.1.2.
@@ -32,7 +32,7 @@ inlining or sibling calls) and links them statically:
 | `use_<type>()` calls `ret_<type>()`, which returns a marker, and stores the result in a global | Unicorn runs to the return from `ret_<type>`, then finds where the caller reads the value | the prototype's output storage |
 | `keep_int` and `keep_fp` (where the target has an FPU) each keep 16 values, returned by calls, across a call to `touch()` | run once with sentinels in every register; then with `touch` replaced by a stub that clobbers chosen register bytes | the model's `unaffected` and `killedbycall` lists |
 
-`kuna-verify abi-model BINARY FUNCTION... --decl "C DECLARATION"...` prints kuna's
+`kuna-semcheck abi-model BINARY FUNCTION... --decl "C DECLARATION"...` prints kuna's
 side: it loads the binary, states each prototype with `parse line`, decompiles the
 function and prints the storage of each parameter and of the output (the physical
 pieces of a joined one), the `unaffected` and `killedbycall` lists and `extrapop`.
@@ -59,8 +59,8 @@ A finding is one of:
   the spots the code reads), or from the same spots in another order;
 - `control`: a link register or program counter kuna lists as preserved changed.
   A call writes the one and a return the other, so no caller keeps a value there.
-  kuna-verify leaves them out of what it puts back (README §2);
-- `known`: a finding listed in `scripts/diffverify/cspec_known.json` with its
+  kuna-semcheck leaves them out of what it puts back (README §2);
+- `known`: a finding listed in `decompiler/crates/kuna-semcheck/scripts/cspec_known.json` with its
   reason, the same kind and the same text: kuna's storage and the spots the code
   reads. The text holds nothing a compiler's register allocation leaves behind,
   so an entry holds across compiler versions. It does not fail the run. A known entry whose finding is now

@@ -23,7 +23,7 @@ JVM ?= auto
 JVM_ON = $(PYTHON) $(ROOT)/scripts/jvm_scope.py --jvm "$(JVM)"
 JVM_CRATES := kuna-jvm kuna-dex kuna-managed
 
-.PHONY: all binaries specs test test-stages test-jvm verify-corpus test-cli test-tools test-diffverify-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
+.PHONY: all binaries specs test test-stages test-jvm test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
 
 all: binaries specs
 
@@ -67,18 +67,6 @@ test-jvm:
 	set -ex; test -x $(BINDIR)/kuna || $(MAKE) $(BINDIR)/kuna; \
 	cd $(ROOT) && $(BINDIR)/kuna test --jvm
 
-# diffverify (docs/features/diffverify/): kuna-verify over both corpora, every
-# verdict compared with docs/baseline-verify.json, function by function even
-# where a file's function list changed. Fails only on a function that now
-# differs (a new one included) or a file that can no longer be checked; lost
-# coverage and other changes are listed, with the count of AGREES before/after.
-# Re-record: make verify-corpus VERIFY_ARGS='--save-baseline docs/baseline-verify.json'
-verify-corpus:
-	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-verify
-	@test -n "$$(find $(SPECS) -name '*.sla' -print -quit)" || $(MAKE) specs
-	cd $(ROOT) && $(BINDIR)/kuna-verify corpus tests/datatests tests/stages --trace \
-	  --sleighpath $(SPECS) --baseline docs/baseline-verify.json $(VERIFY_ARGS) > /dev/null
-
 $(BINDIR)/kuna:
 	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-cli
 
@@ -115,13 +103,6 @@ test-cli:
 test-tools:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py
 	PYTHONPATH=$(ROOT) $(PYTHON) -m unittest discover -s $(ROOT)/scripts/tests -p 'test_*.py'
-
-# diffverify's oracle, replay and proof scripts (scripts/diffverify/). They need
-# `unicorn==2.1.2` in $(PYTHON), `z3`, `clang`, `ld.lld` and `llvm-nm` on PATH, and
-# the release kuna-verify and slacomp; CI installs all of them (docs/features/diffverify/function-oracle.md).
-test-diffverify-tools:
-	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-verify -p kuna-slacomp
-	PYTHONPATH=$(ROOT)/scripts/diffverify $(PYTHON) -m unittest discover -s $(ROOT)/scripts/diffverify -p 'test_*.py'
 
 # Print the repo version as MAJOR.MINOR (VERSION file + release count -- the
 # scheme release CI tags with; see docs/release.md).

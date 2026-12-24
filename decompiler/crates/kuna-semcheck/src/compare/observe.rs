@@ -1,7 +1,7 @@
 //! What the two sides did, compared: calls, memory, system calls and traps,
 //! and the reruns that check whether a difference shows on the machine.
 
-//! Tier C: run both sides of one function and compare what they do.
+//! Run both sides of one function and compare what they do.
 //!
 //! A run compares, in order: each call (its target, kuna's arguments, and the
 //! memory the callee can read), whether the function returns at all, the return
