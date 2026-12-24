@@ -319,7 +319,9 @@ fn mingw_main_call(
         for (lo, _, data) in execs {
             for i in 0..data.len().saturating_sub(3) {
                 let at = lo + i as u64;
-                if !references(execs, at, at + 4, &markers, rip) {
+                if !references(execs, at, at + 4, &markers, rip)
+                    || span(execs, at + 4, at + 8).is_some_and(returns_the_pointer)
+                {
                     continue;
                 }
                 if let Some((_, t)) = next_local_call(&all, at + 4, local, &|_| true) {
@@ -332,6 +334,13 @@ fn mingw_main_call(
         }
     }
     None
+}
+
+/// Is `after` the end of `__p___initenv`, which returns the `__initenv` pointer it
+/// just loaded? The calls past it belong to other functions.
+fn returns_the_pointer(after: &[u8]) -> bool {
+    let after = after.strip_prefix(&[0x48]).unwrap_or(after);
+    after.strip_prefix(&[0x8B, 0x00]).unwrap_or(after).first() == Some(&0xC3)
 }
 
 /// The addresses of pointer-width data words holding one of `slots` — MinGW's
@@ -404,6 +413,16 @@ mod tests {
     #[test]
     fn defers_to_a_symbol_table_name() {
         assert_eq!(claim("pe_imports.exe"), None);
+    }
+
+    /// `mov rax,[rip+__initenv]; ret` is the accessor, not the startup's store.
+    #[test]
+    fn tells_the_initenv_accessor_from_the_store() {
+        assert!(returns_the_pointer(&[0xC3, 0x90, 0x90, 0x90]));
+        assert!(returns_the_pointer(&[0x48, 0x8B, 0x00, 0xC3]), "x86-64, through a .refptr word");
+        assert!(returns_the_pointer(&[0x8B, 0x00, 0xC3, 0x90]), "i386, through a .refptr word");
+        assert!(!returns_the_pointer(&[0x48, 0x8B, 0x00, 0x4C]), "then a store");
+        assert!(!returns_the_pointer(&[0x4C, 0x89, 0x00, 0x8B]));
     }
 
     /// Structurally inert off PE.

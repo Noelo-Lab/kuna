@@ -29,6 +29,7 @@ use kuna_num::pcoderaw::VarnodeData;
 use super::model::{FlowKind, FlowType, RawOp};
 
 /// The result of classifying one instruction's p-code.
+#[derive(Clone)]
 pub struct Classified {
     /// The instruction's flow type (predicate set + kind).
     pub flow: FlowType,

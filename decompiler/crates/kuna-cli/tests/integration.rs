@@ -63,6 +63,8 @@ mod archive_members_cli;
 
 #[path = "assert_callee.rs"]
 mod assert_callee;
+#[path = "varhomes_copied_back.rs"]
+mod varhomes_copied_back;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -195,6 +197,8 @@ mod selectarith_round_trip;
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
 mod repstring_round_trip;
+#[path = "stringcalls_round_trip.rs"]
+mod stringcalls_round_trip;
 #[path = "exitjoin_round_trip.rs"]
 mod exitjoin_round_trip;
 #[path = "exitthread_round_trip.rs"]
@@ -871,6 +875,8 @@ mod x87_empty_return;
 
 #[path = "windows_stack_argument_alignment.rs"]
 mod windows_stack_argument_alignment;
+#[path = "windows_types.rs"]
+mod windows_types;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
@@ -1189,3 +1195,5 @@ mod deadtail_round_trip;
 mod memstated_round_trip;
 #[path = "guardwin_round_trip.rs"]
 mod guardwin_round_trip;
+#[path = "varhomes_cli.rs"]
+mod varhomes_cli;

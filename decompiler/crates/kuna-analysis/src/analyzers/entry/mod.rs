@@ -101,6 +101,7 @@ pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
 pub mod kuna_pereloccode;
+pub mod kuna_guimain;
 mod macho_entry;
 pub mod patterns;
 mod pe_entry;

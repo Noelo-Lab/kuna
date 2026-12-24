@@ -1,0 +1,66 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna testcase: an x86 SEH frame opened after a call still has a known stack
+    pointer, so the calls in it have their arguments.
+
+    Stage:      P6 stack-pointer flow
+                (`p9_emit/coreaction_render.rs`, ActionStackPtrFlow, and
+                `p6_variables/coreaction_stackptr.rs`, `clog_remains`).
+
+    Hand-assembled, after an x86 entry point: entry (0x401000) calls init, whose
+    pop is unknown because it jumps through a pointer, then jumps to a body that
+    pushes a locals size and a scope table and calls __SEH_prolog4. That call's
+    fixup subtracts the pushed size from ESP by loading it back, and the load is
+    traced from the entry stack pointer only, so it was not recognised behind
+    the call to init. The solve that settles init's pop ran once and left every
+    later ESP, including the loop's, to the pointer: the pushes printed as
+    stores through it and take3 and take1 printed with no arguments (#3). The
+    load is now looked for again once the solve has settled a call, and both
+    calls have their arguments (#1, #2).
+
+    empty (0x401110) has an __EH_prolog3 frame of no locals. With the loaded size
+    0, the stack pointer its first call gets is a temporary holding entry ESP less a
+    constant. The solve took only the ESP register for a variable, so it placed
+    nothing after that call, and take1 printed with no argument (#2).
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+e80b000000eb19ccccccccccccccccccc7050030400001000000ff2518304000
+6a106800204000e84400000031db895dfc8b350430400053566808304000e89d
+00000039d8740c68e8030000e8af000000ebe46a07ff1514304000c745fcfeff
+ffffe859000000c3cccccccccccccccc680011400064ff35000000008b442410
+896c24108d6c241029c4535657a10c3040003145fc31e8508965e8ff75f88b45
+fcc745fcfeffffff8945f88d45f064a300000000c3cccccccccccccccccccccc
+8b4df064890d00000000595f5f5e5b89ec5d51c3cccccccccccccccccccccccc
+8b4424048b4c240889088b44240cc20c00cccccccccccccccccccccccccccccc
+8b442404a310304000c20400cccccccc6a00b800204000e824000000e8effeff
+ff68e8030000e8d5ffffffe850000000c3cccccccccccccccccccccccccccccc
+5064ff35000000008d44240c2b64240c53565789288be8a10030400033c550ff
+75fcc745fcffffffff8d45f464a300000000c3cccccccccccccccccccccccccc
+8b4df464890d00000000595f5f5e5b8be55d51c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="entry"/>
+<symbol space="ram" offset="0x401010" name="init"/>
+<symbol space="ram" offset="0x401070" name="__SEH_prolog4"/>
+<symbol space="ram" offset="0x4010e0" name="take3"/>
+<symbol space="ram" offset="0x401100" name="take1"/>
+<symbol space="ram" offset="0x401110" name="empty"/>
+<symbol space="ram" offset="0x401140" name="__EH_prolog3"/>
+<symbol space="ram" offset="0x401180" name="__EH_epilog3"/>
+</binaryimage>
+<script>
+  <com>fixup apply SEH_prolog4 __SEH_prolog4</com>
+  <com>lo fu entry</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>fixup apply EH_prolog3 __EH_prolog3</com>
+  <com>fixup apply EH_epilog3 __EH_epilog3</com>
+  <com>lo fu empty</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SEHENTRY #1: take3 has its three arguments" min="1" max="1">take3\(&amp;?[a-z0-9_]+,[a-z0-9_]+,0\)</stringmatch>
+<stringmatch name="SEHENTRY #2: take1 has its argument in both" min="2" max="2">take1\((1000|0x3e8)\);</stringmatch>
+<stringmatch name="SEHENTRY #3: no push prints as a store through the stack pointer" min="0" max="0">\*\(unsigned int \*\)&amp;v[0-9]+\[-</stringmatch>
+</decompilertest>

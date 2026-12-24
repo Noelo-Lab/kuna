@@ -189,6 +189,8 @@ pub struct Listing {
     /// The no-return seeds that name no discovered function: an import's GOT
     /// slot, which a memory-indirect call reads its target from.
     noreturn_slots: BTreeSet<u64>,
+    /// The functions a fingerprint named (see [`Self::with_library_names`]).
+    library_names: Vec<(u64, String)>,
 }
 
 /// The loaded ranges and immutable table bytes available to FID's switch proof.
@@ -346,6 +348,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -553,6 +556,7 @@ impl Listing {
                     x86_switch_rebuild: false,
                     mips_transfers: Vec::new(),
                     noreturn_slots: BTreeSet::new(),
+                    library_names: Vec::new(),
                 };
             }
         };
@@ -652,6 +656,7 @@ impl Listing {
             x86_switch_rebuild: x86_tables.is_some(),
             mips_transfers,
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -744,6 +749,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -766,6 +772,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -789,6 +796,7 @@ impl Listing {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         }
     }
 
@@ -829,6 +837,18 @@ impl Listing {
             }
         }
         self
+    }
+
+    /// Record the statically linked library functions the image has no symbol
+    /// for, sorted by entry, so a consumer can treat them like imports.
+    #[must_use]
+    pub fn with_library_names(mut self, names: Vec<(u64, String)>) -> Listing {
+        self.library_names = names;
+        self
+    }
+
+    pub fn library_names(&self) -> &[(u64, String)] {
+        &self.library_names
     }
 
     /// The no-return seeds that name no discovered function (see
@@ -1147,6 +1167,7 @@ mod tests {
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
             noreturn_slots: BTreeSet::new(),
+            library_names: Vec::new(),
         };
         let addrs = |start, end| {
             listing
