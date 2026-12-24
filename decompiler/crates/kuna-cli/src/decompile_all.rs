@@ -1445,7 +1445,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
             eprintln!(
                 "note: --jobs decompiles without the callee-first order (option protoorder, on by \
                  default), so call-argument types, which globals and tables are arrays, and \
-                 which PLT stubs are decompiled can differ from a serial run; add --option \
+                 what a PLT stub passes on can differ from a serial run; add --option \
                  protoorder off to make the two byte-identical"
             );
         }

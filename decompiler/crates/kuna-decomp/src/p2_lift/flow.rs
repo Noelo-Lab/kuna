@@ -560,6 +560,12 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The function a PLT stub at `entry` jumps to, whatever the stub declares.
+    /// See [`crate::p4_calls::kuna_pltlocal::bound_definition`].
+    fn query_stub_definition(&self, _entry: &Address) -> Option<Address> {
+        None
+    }
+
     /// The model the register inputs of the function at the direct-call `entry`
     /// select. See [`crate::p4_calls::kuna_calleereginputs`].
     fn query_call_register_model(&self, _entry: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
@@ -1922,7 +1928,8 @@ following this call as a branch"
     /// ... }`: a stub that takes nothing, where it forwards everything to the
     /// definition. A call through the stub is already a call to the definition
     /// (`query_call_definition`), lazily bound or not; this takes the stub's own
-    /// jump the same way. Of the checks a table's sole destination gets, only a
+    /// jump the same way, also where the stub declares a prototype, as every
+    /// stub of a library with debug info does (`query_stub_definition`). Of the checks a table's sole destination gets, only a
     /// declared extent covering the definition and `tailcalljump`'s table option
     /// can refuse it here: gottailcall accepts a stub's own definition outright.
     /// What the tail call passes and returns is settled later, when
@@ -1930,7 +1937,7 @@ following this call as a branch"
     /// function (`kuna_gottailcall::bound_tail_pieces`).
     fn bound_stub_dest(&self, op: OpId) -> Option<Address> {
         let jump = self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND);
-        let dest = jump.then(|| self.env.query_call_definition(self.data.get_address())).flatten()?;
+        let dest = jump.then(|| self.env.query_stub_definition(self.data.get_address())).flatten()?;
         self.tail_call_dest(op, dest)
     }
 

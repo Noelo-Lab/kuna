@@ -1673,6 +1673,14 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>,
     >,
+    /// (kuna `gottailcall`) Per-image cache of the walks carried past every call
+    /// that returns ([`crate::kuna_calleedeadarg::probe_through_calls`]), keyed
+    /// as [`Self::kuna_callee_dead_cache`]. Filled only for the definitions a PLT
+    /// stub is bound to and the callees they hand a register on to.
+    pub kuna_carried_walks: std::collections::HashMap<
+        (int4, uintb),
+        Option<std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>>,
+    >,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -3110,6 +3118,7 @@ impl Architecture {
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
+            kuna_carried_walks: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),

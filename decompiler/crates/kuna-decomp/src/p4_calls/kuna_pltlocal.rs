@@ -33,13 +33,16 @@ use crate::infra::architecture::Architecture;
 /// the stub declares no prototype of its own and the symbol table knows a
 /// function there.
 pub fn definition(arch: &Architecture, entry: &Address) -> Option<Address> {
-    if arch.plt_local.is_empty() {
-        return None;
-    }
+    let def = bound_definition(arch, entry)?;
+    arch.symboltab.function_proto_pieces_across_scopes(entry).is_none().then_some(def)
+}
+
+/// The definition the PLT stub at `entry` is bound to, in `entry`'s space, when
+/// the symbol table knows a function there, whatever the stub declares. Debug
+/// info names the stub with its export, so in a library that carries any the
+/// stub always declares a prototype; its jump reaches the export all the same.
+pub fn bound_definition(arch: &Architecture, entry: &Address) -> Option<Address> {
     let target = target_of(&arch.plt_local, entry.get_offset())?;
-    if arch.symboltab.function_proto_pieces_across_scopes(entry).is_some() {
-        return None;
-    }
     let space = entry.get_space()?;
     let def = Address::new(std::rc::Rc::clone(space), target);
     arch.symboltab.function_display_name_across_scopes(&def).map(|_| def)

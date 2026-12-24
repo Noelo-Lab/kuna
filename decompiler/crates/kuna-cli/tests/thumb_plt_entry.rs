@@ -73,9 +73,9 @@ fn both_entries_decode_without_mapping_symbols() {
     assert!(all.contains("ext(); // tail-call"), "{all}");
     assert!(all.contains("return chk(a0,a1,a2); // tail-call"), "{all}");
     assert!(!all.contains("arguments of this tail call are unknown"), "{all}");
-    // Nothing proves the list of `chk` complete, so its stub is refused, and only the stub.
+    // Nothing proves the list of `chk` complete, so its stub says so, and only the stub.
     assert_eq!(all.matches("gottailcall:").count(), 1, "{all}");
-    assert!(all.contains("// Function: chk @ 0x1c0  (error: gottailcall: the PLT stub of chk is not decompiled:"), "{all}");
+    assert!(all.contains("chk(a0,a1,a2); // tail-call, warn: gottailcall: unproven tail call:"), "{all}");
     // The export's entry reaches its definition through the stub on its own too.
     let one = kuna(&["decompile", &common::fixture("thumbplt_arm_gcc_stripped.so"), "--addr", "0x1bc"]);
     assert!(one.contains("return chk(a0,a1,a2); // tail-call"), "{one}");
@@ -106,7 +106,7 @@ fn a_project_defines_the_imports_name_once() {
     kuna(&["decompile-project", &common::fixture("thumbplt_arm_gcc.so"), "-o", dir.to_str().unwrap()]);
     let header = std::fs::read_to_string(dir.join("thumbplt_arm_gcc.so.h")).unwrap();
     assert!(!header.contains("C name conflicts"), "{header}");
-    for line in ["void ext_plt(void);", "unsigned int ext(void);", "int chk_plt(int a0,int a1,int a2);", "/* chk @ 0x1c0: decompile failed */"] {
+    for line in ["void ext_plt(void);", "unsigned int ext(void);", "int chk_plt(int a0,int a1,int a2);", "int chk_plt_1(int a0,int a1,int a2);"] {
         assert!(header.contains(line), "{line}\n{header}");
     }
 }
@@ -128,7 +128,7 @@ fn a_project_tells_the_entry_from_the_stub_of_an_aliased_export() {
     let name = format!("{}.h", image.file_name().unwrap().to_str().unwrap());
     let header = std::fs::read_to_string(dir.join(name)).unwrap();
     assert!(!header.contains("C name conflicts"), "{header}");
-    for line in ["int chk_plt(int a0,int a1,int a2);", "/* chk @ 0x1c0: decompile failed */", "int aha(int a0,int a1,int a2);"] {
+    for line in ["int chk_plt(int a0,int a1,int a2);", "int chk(int a0,int a1,int a2);", "int aha(int a0,int a1,int a2);"] {
         assert!(header.contains(line), "{line}\n{header}");
     }
 }

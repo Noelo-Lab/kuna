@@ -195,6 +195,7 @@ fn a_target_takes_only_what_it_stated() {
         arity_sound: true,
         takes_nothing: false,
         takes_nothing_else: false,
+        no_stack_argument: false,
         output: None,
         result: None,
         vararg_tail: vec![rsi],

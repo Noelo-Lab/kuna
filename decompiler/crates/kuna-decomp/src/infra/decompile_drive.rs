@@ -213,6 +213,9 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_definition(&self, entry: &Address) -> Option<Address> {
         crate::p4_calls::kuna_pltlocal::definition(self.arch(), entry)
     }
+    fn query_stub_definition(&self, entry: &Address) -> Option<Address> {
+        crate::p4_calls::kuna_pltlocal::bound_definition(self.arch(), entry)
+    }
     fn query_call_register_model(&self, entry: &Address) -> Option<Rc<crate::fspec::ProtoModel>> {
         crate::p4_calls::kuna_calleereginputs::callee_register_model(self.arch(), entry)
     }
@@ -2206,7 +2209,7 @@ fn recover_one_contract(
 /// callees' contracts and states its own tail callees first, with no
 /// instruction bound but the run's, and with the format sites the loader parked
 /// for it. Its statement is the stub's whole prototype, so the stub prints what
-/// the export decompiled alone does, and is refused where that decompile fails
+/// the export decompiled alone does, and is unproven where that decompile fails
 /// or states nothing. The drive sees only the statements made before it, and
 /// only the export's own statement and the outputs it returned are kept.
 fn recover_own_export(

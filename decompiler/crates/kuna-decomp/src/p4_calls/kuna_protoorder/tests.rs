@@ -317,6 +317,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
         arity_sound: false,
         takes_nothing: false,
         takes_nothing_else: false,
+        no_stack_argument: false,
         output: None,
         result: None,
         vararg_tail: Vec::new(),
@@ -1061,19 +1062,22 @@ mod kept_statement {
         recovered_proto(&params, int8())
     }
 
+    const HELD: crate::kuna_voidret::Held =
+        crate::kuna_voidret::Held { pointer: true, float: false, arithmetic: false, signed: false };
+
     fn park(arch: &mut Architecture, fd: &Funcdata, entry: &Address, proto: &FuncProto, mode: ProtoOrderMode) -> Result<Recovered, Decline> {
         park_recovered(arch, entry, "f", fd, proto, mode)
     }
 
-    /// What a decompile writes beside its park, as `kuna-console`'s park step and
-    /// the run's recorders do after [`park_recovered`]: its return
-    /// (`callrettype`), its narrow return (`narrowret`), whether it returns and
-    /// where, each parameter's class and a float return's bits and sources, and a
-    /// caller's read of a callee's return (`voidret`), its element pointers
-    /// (`elemptr`), whether a tail call to it loses nothing and a stub waiting on
-    /// it (`gottailcall`), a refusal of a callee's statement (`callrettype`), and
-    /// the records a round collects (`calleevote`, `callerargs`, `structflow`,
-    /// `callbacktype`, `calleereginputs`). `set` picks one of two different sets.
+    /// What a decompile writes under its own key beside its park, as
+    /// `kuna-console`'s park step and the run's recorders do after
+    /// [`park_recovered`]: its return (`callrettype`), its narrow return
+    /// (`narrowret`), whether it returns and where, each parameter's class, a float
+    /// return's bits and sources, a zero-extended word, and what it holds and hands
+    /// on of a callee's return (`voidret`), its element pointers (`elemptr`),
+    /// whether a tail call to it loses nothing (`gottailcall`), and what a round
+    /// reads of its body (`structflow`, `callbacktype`, `calleereginputs`). `set`
+    /// picks one of two different sets.
     fn record_the_rest(arch: &mut Architecture, k: (int4, uintb), set: bool) {
         let eax = at(&reg_space(), 0);
         let other = (k.0, k.1 + 0x100);
@@ -1085,18 +1089,14 @@ mod kept_statement {
             arch.kuna_voidret.float_bits.insert(k);
             arch.kuna_voidret.own_float.insert(k);
             arch.kuna_voidret.float_sources.insert(k, [other].into_iter().collect());
-            arch.kuna_voidret.read.insert(other, vec![(eax.clone(), 8)]);
+            arch.kuna_voidret.words.insert(k, (eax.clone(), 4, true));
+            arch.kuna_voidret.handed.insert(k, [other].into_iter().collect());
+            arch.kuna_voidret.held.insert((k, other), HELD);
             crate::kuna_elemptr::restore(arch, k, Some(Rc::new(crate::kuna_elemptr::Stated { params: vec![(eax.clone(), 8)], ret: true })));
             arch.kuna_gottailcall.callable.insert(k, Callee { stated: true, returns: true });
-            arch.kuna_gottailcall.waiting.entry(k).or_default().insert(other);
-            arch.kuna_gottailcall.refused.insert((other, k));
-            arch.kuna_callret_refused.insert((k, other));
-            arch.kuna_calleevote.own.insert(k, Vec::new());
-            arch.kuna_callerargs.own.insert(k.1, vec![(eax.clone(), 8, true)]);
             arch.kuna_structflow.summaries.insert(k, crate::kuna_structflow::Summary::default());
-            arch.kuna_callbacktype.own.insert(k, crate::kuna_callbacktype::OwnFacts::default());
+            arch.kuna_callbacktype.by_caller.insert(k, crate::kuna_callbacktype::CallerFacts::default());
             arch.kuna_custom_reg_reads.insert(k.1, 1);
-            arch.kuna_custom_reg_calls.insert(k.1, [(other.1, 0x1004)].into_iter().collect());
         } else {
             crate::kuna_callrettype::restore(arch, k, None);
             crate::kuna_narrowret::restore(arch, k, None);
@@ -1105,18 +1105,14 @@ mod kept_statement {
             arch.kuna_voidret.float_bits.remove(&k);
             arch.kuna_voidret.own_float.remove(&k);
             arch.kuna_voidret.float_sources.remove(&k);
-            arch.kuna_voidret.read.remove(&other);
+            arch.kuna_voidret.words.remove(&k);
+            arch.kuna_voidret.handed.remove(&k);
+            arch.kuna_voidret.held.remove(&(k, other));
             crate::kuna_elemptr::restore(arch, k, None);
             arch.kuna_gottailcall.callable.insert(k, Callee { stated: false, returns: false });
-            arch.kuna_gottailcall.waiting.remove(&k);
-            arch.kuna_gottailcall.refused.remove(&(other, k));
-            arch.kuna_callret_refused.remove(&(k, other));
-            arch.kuna_calleevote.own.remove(&k);
-            arch.kuna_callerargs.own.remove(&k.1);
             arch.kuna_structflow.summaries.remove(&k);
-            arch.kuna_callbacktype.own.remove(&k);
+            arch.kuna_callbacktype.by_caller.remove(&k);
             arch.kuna_custom_reg_reads.remove(&k.1);
-            arch.kuna_custom_reg_calls.remove(&k.1);
         }
     }
 
@@ -1134,42 +1130,18 @@ mod kept_statement {
         }
     }
 
-    /// Does every table hold exactly what `expected` read: the same statements,
-    /// not equal copies, and the same whole tables? `expected` is a second
-    /// [`Statements::of`] taken beside the one a round puts back, which the
-    /// restore consumes; a copy of a table lists its entries in the order the
-    /// table it was taken from does, so the two print alike exactly when they
-    /// hold the same entries. `voidret`'s `unsettled` and `displacing` are left
-    /// out: the put-back settles the function's return again and ends a forced
-    /// decompile's displacing on purpose ([`settles_again`]).
+    /// Does every table hold what `expected` read: the same statements, not equal
+    /// copies, and rows that print alike?
     fn holds(arch: &Architecture, entry: &Address, expected: &Statements) -> bool {
         let now = Statements::of(arch, entry);
-        let voidret = |s: &Statements| {
-            let mut v = s.voidret.clone();
-            v.unsettled.clear();
-            v.displacing.clear();
-            v
-        };
         let print = |s: &Statements| {
-            format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-                s.refused,
-                voidret(s),
-                s.elemptr,
-                s.gottailcall,
-                s.calleevote,
-                s.callerargs,
-                s.structflow,
-                s.callbacktype,
-                s.custom_reads,
-                s.custom_calls
-            )
+            format!("{:?} {:?} {:?} {:?} {:?} {:?}", s.voidret, s.elemptr, s.callable, s.flows, s.callbacks, s.custom_reads)
         };
         now.key == expected.key
             && same(&now.parked, &expected.parked)
             && same(&now.returned, &expected.returned)
             && same(&now.narrow, &expected.narrow)
-            && print(&now) == print(&expected)
+            && print(&now) == print(expected)
     }
 
     #[test]
@@ -1325,7 +1297,7 @@ mod kept_statement {
         record_the_rest(&mut arch, k, false);
         // A later decompile of another function.
         arch.kuna_voidret.params.insert(other, vec![Some(true)]);
-        before.restore_own(&mut arch);
+        before.restore(&mut arch);
         assert_eq!(statement(&arch, k).map(|s| s.inputs.len()), Some(1));
         assert!(same(&crate::kuna_callrettype::statement(&arch, k), &before.returned));
         assert!(same(&crate::kuna_narrowret::statement(&arch, k), &before.narrow));
@@ -1333,20 +1305,5 @@ mod kept_statement {
         assert!(arch.kuna_voidret.float_bits.contains(&k) && arch.kuna_voidret.own_float.contains(&k));
         assert_eq!(arch.kuna_gottailcall.callable.get(&k), Some(&Callee { stated: true, returns: true }));
         assert_eq!(arch.kuna_voidret.params.get(&other), Some(&vec![Some(true)]), "a later decompile's row was undone");
-    }
-
-    /// The caller-argument and vote rounds edit their ledgers after they drop a
-    /// redo; what the round itself wrote before the redo stays.
-    #[test]
-    fn a_dropped_redo_leaves_what_the_round_wrote_before_it() {
-        let (mut arch, (fd, entry, k)) = (program(), function());
-        let other = (k.0, k.1 + 0x100);
-        arch.kuna_calleevote.own.insert(other, Vec::new());
-        let before = Statements::of(&arch, &entry);
-        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the redo states int f(int)");
-        record_the_rest(&mut arch, k, true);
-        before.restore(&mut arch);
-        assert!(arch.kuna_calleevote.own.contains_key(&other), "a record written before the redo was lost");
-        assert!(!arch.kuna_calleevote.own.contains_key(&k), "the dropped redo's record outlived it");
     }
 }

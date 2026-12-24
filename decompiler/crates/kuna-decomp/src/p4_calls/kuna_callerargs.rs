@@ -80,7 +80,7 @@ pub struct Site {
 }
 
 /// The whole-binary run's record.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct Ledger {
     pub recording: bool,
     /// Callee entry -> the direct calls recorded to it.

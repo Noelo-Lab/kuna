@@ -497,9 +497,10 @@ impl Action for ActionDefaultParams {
         for i in 0..size {
             // (kuna `gottailcall`) A PLT stub's own tail call to the export the
             // image binds it to is a call to that function, and takes its
-            // whole prototype or refuses the stub: its arguments are the
+            // whole prototype where that is proven: its arguments are the
             // stub's, which nothing else states. The stub, a pure thunk,
-            // takes the same prototype as its own. This holds however the
+            // takes the same prototype as its own. An unproven one is left to
+            // recovery and warned about (`note_unproven`). This holds however the
             // call got its prototype: flow already gave one to a call whose
             // callee's symbol carries a locked prototype (an `--assert
             // prototype` at the export, `FlowInfo::build_call_specs`), and the
@@ -511,9 +512,9 @@ impl Action for ActionDefaultParams {
                 Ok(pieces)
             }) {
                 Ok(pieces) => pieces,
-                Err(reason) => {
-                    data.kuna_call_mechanisms.failure = Some(reason);
-                    return 0;
+                Err(why) => {
+                    data.get_call_specs_mut(i).set_bound_tail_doubt(Some(why));
+                    None
                 }
             };
             if !data.get_call_specs(i).proto().has_model() {
@@ -583,7 +584,7 @@ impl Action for ActionDefaultParams {
                     (None, None, None)
                 };
                 // (kuna `gottailcall`) A PLT stub's own tail call takes the whole
-                // prototype of the export it is bound to, or the function is refused.
+                // proven prototype of the export it is bound to.
                 let callee_pieces = bound_tail.or(callee_pieces);
                 // (kuna) An *output-only* callee pieces (no declared inputs / void
                 // outtype, but a custom locked output) is what the console
