@@ -30,10 +30,13 @@
 //!   the one the export's own decompile stated, for a stub that hands every
 //!   argument on unchanged. Any other stub keeps the arguments and the return
 //!   recovery finds, and [`note_unproven`] says at the call why they are not
-//!   proven. A callee-first run decompiles the bound stubs once each, after
-//!   every round (`callee_first.rs (decompile_bound_stubs)`): nothing reads
-//!   what a stub states, since a call through it is a call to the export, and
-//!   the export's statement is settled by then.
+//!   proven. A callee-first run applies this to the bound stubs last, once
+//!   each, after every round (`callee_first.rs (decompile_bound_stubs)`), when
+//!   the export's statement is settled. In the rounds themselves
+//!   ([`Ledger::rounds`]) a stub is decompiled as any other function is, and
+//!   its jump is a tail call only where the image's read-only slot already
+//!   names the export: what a round reads of a stub, its readers above all,
+//!   decides which ordinary functions are decompiled again.
 //!
 //! The reference walk behind decompile-all's callee-first plan does not see
 //! these jumps (a MIPS `$gp` slot is not a constant it reads), so the callee is
@@ -60,7 +63,7 @@ use kuna_num::opcodes::OpCode;
 use crate::dtype::type_metatype;
 use crate::fspec::PrototypePieces;
 use crate::funcdata::Funcdata;
-use crate::infra::architecture::Architecture;
+use crate::infra::architecture::{ArchWarning, Architecture};
 
 type Key = (int4, uintb);
 
@@ -90,6 +93,15 @@ pub struct Ledger {
     /// `(caller, callee)` tail calls [`callable`] allowed in a decompile
     /// [`record`] has not yet checked.
     pub taken: RefCell<BTreeSet<(Key, Key)>>,
+    /// Whether the run is still in its rounds, where a bound PLT stub does not
+    /// take its export's prototype yet ([`bound_export`]).
+    pub rounds: bool,
+    /// What was said of the bound PLT stubs before the rounds ([`end_rounds`]).
+    pub told: Vec<ArchWarning>,
+    /// `(stub, export)` tail calls of a PLT stub bound to its export in a
+    /// round's decompile [`record`] has not yet checked. A loss is no refusal:
+    /// the destination is certain, and refusing would copy the export's body.
+    pub bound: RefCell<BTreeSet<(Key, Key)>>,
     /// `(caller, destination)` one-destination tables a flow followed in a
     /// decompile [`record`] has not yet filed. `RuleSwitchSingle` drops such a
     /// table, so the finished function no longer shows it.
@@ -100,6 +112,25 @@ pub struct Ledger {
     pub planned: BTreeSet<Key>,
     /// The planned functions it has decompiled so far.
     pub seen: BTreeSet<Key>,
+}
+
+/// Start the ledger of a callee-first run that decompiles `planned`, in its
+/// rounds.
+pub fn start_rounds(arch: &mut Architecture, planned: BTreeSet<Key>) {
+    let bound = |at: &Address| crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, at.get_offset()).is_some();
+    let told = arch.commentdb.comments().iter().filter(|c| bound(&c.func_addr)).cloned().collect();
+    arch.kuna_gottailcall = Ledger { recording: true, rounds: true, planned, told, ..Default::default() };
+}
+
+/// End the rounds: the bound PLT stubs keyed `stubs` are decompiled next, with
+/// their exports' prototypes. What the rounds said of a stub, that its jump
+/// goes through the slot above all, and what they concluded about its return
+/// (`kuna_voidret::forget_stubs`) describe a body the run does not print.
+pub fn end_rounds(arch: &mut Architecture, stubs: &BTreeSet<Key>) {
+    arch.kuna_gottailcall.rounds = false;
+    let told = std::mem::take(&mut arch.kuna_gottailcall.told);
+    arch.commentdb.retain_comments(|c| key(&c.func_addr).is_none_or(|k| !stubs.contains(&k)) || told.contains(c));
+    crate::p4_calls::kuna_voidret::forget_stubs(arch, stubs);
 }
 
 /// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
@@ -118,6 +149,10 @@ pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
     let bound = bound_target(arch, data);
     let through = |stub| crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, stub);
     if bound.is_some_and(|b| b == dest.get_offset() || Some(b) == through(dest.get_offset())) {
+        let ledger = &arch.kuna_gottailcall;
+        if let (true, Some((space, _)), Some(own)) = (ledger.rounds, key(dest), key(data.get_address())) {
+            ledger.bound.borrow_mut().insert((own, (space, bound.unwrap_or_default())));
+        }
         return true;
     }
     let ledger = &arch.kuna_gottailcall;
@@ -158,13 +193,14 @@ fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
 
 /// The export the image binds the PLT stub `data` to ([`bound_target`]), in the
 /// stub's own space; `None` for every other function, an ARM stub's Thumb entry
-/// among them, whose jump goes to the stub. A drive with no
+/// among them, whose jump goes to the stub, and for every function while a
+/// callee-first run is in its rounds ([`Ledger::rounds`]). A drive with no
 /// callee-first run behind it decompiles that export as the export's own
 /// decompile is before the stub's pipeline runs
 /// (`decompile_drive.rs (recover_own_export)`).
 pub(crate) fn bound_export(arch: &Architecture, data: &Funcdata) -> Option<Address> {
     let entry = data.get_address();
-    let dest = bound_target(arch, data)?;
+    let dest = bound_target(arch, data).filter(|_| !arch.kuna_gottailcall.rounds)?;
     if crate::p4_calls::kuna_pltlocal::is_thumb_entry(&arch.plt_local, entry.get_offset()) {
         return None;
     }
@@ -729,12 +765,19 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Bound
             fp.get_param(j as int4).is_some_and(|p| p.get_address() == *a && p.get_size() == *s)
         })
         && stated.output.as_ref().is_none_or(|(addr, size, _)| {
-            fp.get_output().get_address() == *addr && fp.get_output().get_size() == *size
+            (is_temporary(addr) || fp.get_output().get_address() == *addr) && fp.get_output().get_size() == *size
         });
     if !placed {
         return Err("its export's parameters are not where the calling convention puts their types".to_string());
     }
     Ok(Some(BoundTail { pieces, doubt }))
+}
+
+/// Is `addr` a temporary of the decompile that stated it? A value converted as
+/// it is returned is stated there, and not in the register the calling
+/// convention returns it in.
+pub(crate) fn is_temporary(addr: &Address) -> bool {
+    addr.get_space().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_INTERNAL)
 }
 
 /// Lock the bound stub `data`'s own prototype to `pieces`, the export's
@@ -862,12 +905,19 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         t.retain(|(c, _)| *c != own);
         mine
     };
+    let bound: Vec<Key> = {
+        let mut b = arch.kuna_gottailcall.bound.borrow_mut();
+        let mine: Vec<Key> = b.iter().filter(|(c, _)| *c == own).map(|(_, k)| *k).collect();
+        b.retain(|(c, _)| *c != own);
+        mine
+    };
+    let bound_lost = bound.iter().any(|k| loses(arch, data, *k));
     let lost: Vec<Key> = taken.into_iter().filter(|k| loses(arch, data, *k)).collect();
     for k in &lost {
         arch.kuna_gottailcall.refused.insert((own, *k));
         arch.kuna_gottailcall.waiting.entry(*k).or_default().insert(own);
     }
-    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty()) {
+    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty() && !bound_lost) {
         Some(stated) => arch.kuna_gottailcall.callable.insert(own, stated),
         None => arch.kuna_gottailcall.callable.remove(&own),
     };
@@ -877,7 +927,9 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         f.retain(|(c, _)| *c != own);
         mine
     };
-    for k in followed {
+    // A bound stub decompiled before its export is filed took the tail call
+    // with nothing stated; it waits like a caller that copied a callee in.
+    for k in followed.into_iter().chain(bound) {
         if k != own && !arch.kuna_gottailcall.callable.contains_key(&k) {
             arch.kuna_gottailcall.waiting.entry(k).or_default().insert(own);
         }

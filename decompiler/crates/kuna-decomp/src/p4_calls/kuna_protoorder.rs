@@ -1731,6 +1731,16 @@ pub fn model_storage(pieces: &PrototypePieces, arch: &Architecture) -> Option<Ve
     Some(out)
 }
 
+/// Where the calling convention returns a value of type `returned`.
+pub(crate) fn model_return(returned: &Rc<Datatype>, arch: &Architecture) -> Option<(Address, int4)> {
+    let pieces = PrototypePieces { outtype: Some(Rc::clone(returned)), first_var_arg_slot: -1, ..Default::default() };
+    let mut fp = FuncProto::new();
+    let void_ty = arch.types().get_type_void().ok()?;
+    fp.seed_locked_from_pieces(&pieces, arch.default_fp()?.clone(), void_ty, arch.types(), arch.manage()).ok()?;
+    let out = fp.get_output();
+    (!out.is_indirect_storage() && !out.get_address().is_invalid()).then(|| (out.get_address(), out.get_size()))
+}
+
 /// The callee-body entry-liveness summary for `entry`, cached on the
 /// `Architecture` for the whole run.
 ///
@@ -2356,12 +2366,6 @@ impl Statements {
         put_back!(arch.kuna_structflow.summaries, k, self.flows.clone());
         put_back!(arch.kuna_callbacktype.by_caller, k, self.callbacks.clone());
         put_back!(arch.kuna_custom_reg_reads, k.1, self.custom_reads);
-    }
-
-    /// Does the function pass fewer arguments at a call than it did when this
-    /// was read (`kuna_voidret`)?
-    pub fn lost_arguments(&self, arch: &Architecture) -> bool {
-        self.key.is_some_and(|k| crate::kuna_voidret::lost_arguments(arch, k, &self.voidret))
     }
 
     /// What the function had stated about what it returns, for a round that

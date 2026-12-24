@@ -95,11 +95,8 @@ pub(crate) fn decompile_callee_first(
         *ledger = kuna_decomp::kuna_callbacktype::Ledger::default();
         ledger.recording = true;
     }
-    prog.arch_mut().kuna_gottailcall = kuna_decomp::kuna_gottailcall::Ledger {
-        recording: true,
-        planned: plan.iter().filter_map(|&(i, _)| vote_key(&targets[i])).collect(),
-        ..Default::default()
-    };
+    let planned = plan.iter().filter_map(|&(i, _)| vote_key(&targets[i])).collect();
+    kuna_decomp::kuna_gottailcall::start_rounds(prog.arch_mut(), planned);
     let callers = match &graph {
         Ok(graph) if prog.arch().narrow_args_callers => graph.arm_closed_sites(&args.binary, args.slice_pref()),
         _ => None,
@@ -131,12 +128,6 @@ pub(crate) fn decompile_callee_first(
             ledger.recording = true;
         }
     }
-    // (kuna `pltlocal`) A PLT stub states nothing another function reads: a call
-    // through it is a call to its definition. It is decompiled once, last
-    // ([`decompile_bound_stubs`]), and no round sees it.
-    let (stubs, plan): (Vec<_>, Vec<_>) = plan.into_iter().partition(|&(index, _)| {
-        kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, targets[index].addr.get_offset()).is_some()
-    });
     let mut slots = ResultStore::new(targets.len());
     kuna_decomp::kuna_elemptr::start(prog.arch_mut(), true);
     prog.arch_mut().kuna_voidret = Default::default();
@@ -147,7 +138,6 @@ pub(crate) fn decompile_callee_first(
         ..Default::default()
     };
     let mut reads = VoidReads::default();
-    let bound_definitions: BTreeSet<u64> = prog.arch().plt_local.iter().map(|&(_, definition)| definition).collect();
     for &(index, park) in &plan {
         let first = decompile_planned(prog, &targets[index], park, &base);
         landed(&first);
@@ -155,9 +145,6 @@ pub(crate) fn decompile_callee_first(
         if let Some(k) = vote_key(&targets[index]) {
             reads.decompiled(k);
             prog.arch_mut().kuna_gottailcall.seen.insert(k);
-            if bound_definitions.contains(&k.1) {
-                reads.read_early(prog, k);
-            }
         }
         reads.settle(prog, &targets, &plan, &base, &mut slots);
     }
@@ -170,7 +157,7 @@ pub(crate) fn decompile_callee_first(
     if !custom_plan.is_empty() {
         custom_reg_round(prog, &custom_plan, &targets, &plan, &base, &mut slots);
     }
-    let stated = export_statements(prog, &bound_definitions);
+    let stated = export_statements(prog);
     converge_callee_first(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_callbacktype.recording = false;
@@ -180,7 +167,7 @@ pub(crate) fn decompile_callee_first(
         }
     }
     converge_element_globals_callee_first(prog, &targets, &plan, &base, &mut slots);
-    decompile_bound_stubs(prog, &targets, &stubs, stated, &base, &mut slots, landed);
+    decompile_bound_stubs(prog, &targets, &plan, stated, &base, &mut slots);
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
@@ -207,29 +194,12 @@ struct VoidReads {
     stamp: usize,
     stamp_of: BTreeMap<(i32, u64), usize>,
     owed: kuna_decomp::kuna_voidret::Owed,
-    /// The functions [`VoidReads::read_early`] sends back.
-    early: BTreeSet<(i32, u64)>,
-    /// Those of them that pass a callee too few arguments, until [`VoidReads::settle`] takes them.
-    short: BTreeSet<(i32, u64)>,
 }
 
 impl VoidReads {
     fn decompiled(&mut self, k: (i32, u64)) {
         self.stamp += 1;
         self.stamp_of.insert(k, self.stamp);
-    }
-
-    /// (kuna `gottailcall`) `k`, which a PLT stub is bound to, was just
-    /// decompiled for the first time: send back the functions decompiled
-    /// before it that hold the `double` it returns as another type, which C
-    /// converts, or pass it fewer arguments than it states. The call graph has
-    /// no edge for a call behind a jump table, so a caller can come first. A
-    /// redo that passes a call fewer arguments is dropped: a callee's statement
-    /// can cost a call the argument the caller computes for it.
-    fn read_early(&mut self, prog: &ConsoleProgram, k: (i32, u64)) {
-        self.short.extend(kuna_decomp::kuna_voidret::short_callers(prog.arch(), k));
-        self.early.extend(self.owed.mistyped(prog.arch(), k, self.stamp, &self.stamp_of));
-        self.early.extend(&self.short);
     }
 
     /// Decompile again, in plan order, every function recovered `void` whose
@@ -257,7 +227,6 @@ impl VoidReads {
             let mut redo = kuna_decomp::kuna_voidret::due(prog.arch_mut());
             redo.extend(kuna_decomp::kuna_voidret::withdrawals(prog.arch_mut()));
             redo.extend(kuna_decomp::kuna_voidret::stale_readers(prog.arch(), &self.stamp_of, &mut self.owed));
-            redo.append(&mut self.short);
             if redo.is_empty() {
                 redo = kuna_decomp::kuna_gottailcall::due(prog.arch_mut());
             }
@@ -283,8 +252,7 @@ impl VoidReads {
             let Some(k) = vote_key(&targets[index]).filter(|k| keys.contains(k)) else { continue };
             let redo = Redo::of(prog, &targets[index], park, base);
             let before = redo.before.said();
-            let lost = self.early.remove(&k) && redo.before.lost_arguments(prog.arch());
-            if !lost && slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+            if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
                 slots.put(index, redo.again);
             } else {
                 redo.discard(prog);
@@ -1001,11 +969,29 @@ fn converge_callee_first(
         prog.arch_mut().kuna_protoorder_types.extend(protos);
         prog.arch_mut().kuna_callret_types.extend(rets);
     }
-    for &(index, park) in plan {
+    // (kuna `pltlocal`) A bound PLT stub has only its export's statement, which
+    // the forgetting above may have dropped: it is redone after every other
+    // function, once the export has stated again, and keeps its first decompile
+    // when the budget left the export out.
+    let planned: Vec<(usize, bool, Option<u64>)> = plan
+        .iter()
+        .map(|&(index, park)| {
+            let export = kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, targets[index].addr.get_offset());
+            (index, park, export)
+        })
+        .collect();
+    let naming_at: BTreeSet<u64> = naming.iter().map(|&index| targets[index].addr.get_offset()).collect();
+    let mut redone = BTreeSet::new();
+    let stubs_last = planned.iter().filter(|p| p.2.is_none()).chain(planned.iter().filter(|p| p.2.is_some()));
+    for &(index, park, export) in stubs_last {
         let key = vote_key(&targets[index]);
         if !naming.contains(&index) || key.is_some_and(|k| !admitted.contains(&k)) {
             continue;
         }
+        if export.is_some_and(|e| naming_at.contains(&e) && !redone.contains(&e)) {
+            continue;
+        }
+        redone.insert(targets[index].addr.get_offset());
         let redo = Redo::of(prog, &targets[index], park, base);
         let kept = key.is_none_or(|k| !narrow_changed(prog, k, redo.before.narrow()));
         if kept && slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
@@ -1032,42 +1018,48 @@ type Stated = Vec<((i32, u64), std::rc::Rc<kuna_decomp::kuna_protoorder::Recover
 /// The statements of the functions a PLT stub is bound to, read before the
 /// `structsynth` sweep, which forgets the statement of an export it may leave
 /// unredone with its first body.
-fn export_statements(prog: &ConsoleProgram, bound_definitions: &BTreeSet<u64>) -> Stated {
+fn export_statements(prog: &ConsoleProgram) -> Stated {
+    let bound_definitions: BTreeSet<u64> = prog.arch().plt_local.iter().map(|&(_, definition)| definition).collect();
     let stated = &prog.arch().kuna_protoorder_types;
     stated.iter().filter(|(k, _)| bound_definitions.contains(&k.1)).map(|(k, v)| (*k, v.clone())).collect()
 }
 
-/// (kuna `gottailcall`) Decompile the bound PLT stubs, once each and after every
-/// round, so that each states what its export's last decompile does. No round
-/// sees a stub: its reads of its export's result are no evidence of what the
-/// export returns, and its lines are no part of a round's budget. The entries
+/// (kuna `gottailcall`) Decompile the bound PLT stubs of `plan` once more, after
+/// every round, each with the prototype its export's last decompile states.
+/// Until then a stub is decompiled as any other function is
+/// (`kuna_gottailcall::Ledger::rounds`), so what the rounds read of it does not
+/// depend on that prototype. The rounds end here. Nothing reads a stub's last decompile. The entries
 /// that jump to another stub (Thumb's, in front of an ARM one) come last.
 /// `stated` is what the exports stated before the `structsynth` sweep, for one
 /// that has no later statement.
 fn decompile_bound_stubs(
     prog: &mut ConsoleProgram,
     targets: &[FunctionEntry],
-    stubs: &[(usize, bool)],
+    plan: &[(usize, bool)],
     stated: Stated,
     base: &kuna_console::project::DecompileOptions,
     slots: &mut ResultStore,
-    landed: &mut dyn FnMut(&FuncResult),
 ) {
-    if stubs.is_empty() {
+    let table = std::rc::Rc::clone(&prog.arch().plt_local);
+    let at = |index: usize| targets[index].addr.get_offset();
+    let bound = |index: usize| kuna_decomp::kuna_pltlocal::target_of(&table, at(index)).is_some();
+    let (entries, stubs): (Vec<_>, Vec<_>) = plan
+        .iter()
+        .filter(|&&(index, _)| bound(index))
+        .partition(|&&(index, _)| kuna_decomp::kuna_pltlocal::is_thumb_entry(&table, at(index)));
+    if entries.is_empty() && stubs.is_empty() {
         return;
     }
     for (k, types) in stated {
         prog.arch_mut().kuna_protoorder_types.entry(k).or_insert(types);
     }
-    kuna_decomp::kuna_voidret::count_passed(prog.arch_mut());
-    let table = std::rc::Rc::clone(&prog.arch().plt_local);
-    let (entries, stubs): (Vec<_>, Vec<_>) = stubs
-        .iter()
-        .partition(|&&(index, _)| kuna_decomp::kuna_pltlocal::is_thumb_entry(&table, targets[index].addr.get_offset()));
+    let keys = stubs.iter().chain(&entries).filter_map(|&&(index, _)| vote_key(&targets[index])).collect();
+    kuna_decomp::kuna_gottailcall::end_rounds(prog.arch_mut(), &keys);
     for &(index, park) in stubs.into_iter().chain(entries) {
-        let result = decompile_planned(prog, &targets[index], park, base);
-        landed(&result);
-        slots.put(index, result);
+        let last = decompile_planned(prog, &targets[index], park, base);
+        if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &last)) {
+            slots.put(index, last);
+        }
     }
 }
 

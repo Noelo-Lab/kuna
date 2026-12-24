@@ -144,19 +144,10 @@ fn a_bound_stub_of_an_export_that_returns_a_register_pair_is_unproven() {
 
 /// `big` supersedes the structure `get_ab` minted, so the `structsynth` sweep forgets
 /// `get_ab`'s statement and decompiles both again. The stub, ahead of `get_ab` in `.plt.sec`,
-/// is decompiled after the sweep and returns what it forwards. Its prototype names the structure
-/// too, but the sweep neither redoes it nor charges its lines: in mpfr, stubs used up the lines the
-/// callee of `mpfr_set_flt` needed, and `mpfr_set_flt` lost two arguments and its return.
+/// is redone after it and still returns what it forwards.
 #[test]
-fn the_struct_sweep_leaves_a_bound_stub_out_and_its_exports_return_stays() {
-    let traced = std::process::Command::new(env!("CARGO_BIN_EXE_kuna"))
-        .args(["decompile-all", &common::fixture("pltstub_sweep_x86_64.so")])
-        .env("KUNA_CALLEEVOTE_TRACE", "1")
-        .output()
-        .expect("spawn kuna");
-    let trace = String::from_utf8_lossy(&traced.stderr).into_owned();
-    assert!(trace.contains("[structsweep] 1 superseded, 2 functions name one, 2 redone, 8 lines\n"), "{trace}");
-    let out = String::from_utf8_lossy(&traced.stdout).into_owned();
+fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
+    let out = decompile_all("pltstub_sweep_x86_64.so", &[]);
     assert!(function(&out, "big", "0x600").contains("long big(struct_"), "{out}");
     let stub = function(&out, "get_ab", "0x4f0");
     assert_eq!(declared_name(&stub), "get_ab_plt", "{stub}");
@@ -653,11 +644,11 @@ fn a_project_warns_at_the_stub_of_an_export_whose_return_nothing_proves() {
 }
 
 /// `put` calls `number` in a case of a `switch`, a call the call graph does not have, so the
-/// callee-first plan decompiles `put` first, holding the result as an integer. The first decompile
-/// of `number` sends `put` back: it printed `*v1 = number(a0);` through an `unsigned long *`, which
-/// converts the `double` instead of storing its bits.
+/// callee-first plan decompiles `put` first, holding the result as an integer. It reads the stub's
+/// result, so the round that decompiles the stub again decompiles `put` again too, and `put` stores
+/// the bits of the `double` instead of converting it. A stub kept out of the rounds lost that.
 #[test]
-fn a_caller_decompiled_before_the_export_its_stub_reaches_is_decompiled_again() {
+fn a_round_sends_back_the_readers_of_a_bound_stub() {
     let out = decompile_all("pltstub_early_riscv64.so", &[]);
     let put = function(&out, "put", "0x320");
     assert!(put.contains("(union { double from; unsigned long long to; }){ .from = number(a0) }).to;"), "{put}");
@@ -676,12 +667,12 @@ fn a_bound_stub_does_not_withdraw_the_return_its_exports_callers_read() {
     assert!(stub.contains("\n  return buf_init(a0,a1); // tail-call"), "{stub}");
 }
 
-/// `down` and `up` call each other through their stubs. `down` is decompiled before `up` has stated
-/// that it returns a `double`, and is sent back once it has. That redo passes `up` one argument
-/// instead of two, so it is dropped.
+/// `tv_age` converts what `tv_diff` returns, so its statement holds the value in a temporary and
+/// names no register. Its stub was refused the prototype for that and printed `void tv_age_plt`.
 #[test]
-fn a_caller_sent_back_keeps_the_arguments_its_first_decompile_passed() {
-    let out = decompile_all("pltstub_mutual_x86_64.so", &[]);
-    let down = function(&out, "down", "0x10a0");
-    assert!(down.contains("  return (double)up(a0,a1 + -1) - "), "{down}");
+fn a_bound_stub_returns_the_value_its_export_converts() {
+    let out = decompile_all("pltstub_convert_x86_64.so", &[]);
+    let stub = function(&out, "tv_age", "0x1010");
+    assert!(stub.starts_with("long tv_age_plt(struct_0 *a0)\n"), "{stub}");
+    assert!(stub.contains("\n{\n  return tv_age(a0); // tail-call\n}"), "{stub}");
 }
