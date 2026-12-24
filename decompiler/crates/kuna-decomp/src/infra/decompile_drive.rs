@@ -2479,7 +2479,8 @@ fn decompile_func_full_with_objects_inner(
         (Some(outer), Some(requested)) => Some(outer.min(requested)),
         (outer, requested) => outer.or(requested),
     };
-    let _deadline_scope = DeadlineScope::enter(arch.kuna_fn_deadline);
+    let drive_deadline = arch.kuna_fn_deadline;
+    let _deadline_scope = DeadlineScope::enter(drive_deadline);
     // (ghidra-mode, Phase 4) Take the staged name recommendations UP FRONT so
     // an early flow failure can never leak them into a later drive.
     let staged_name_recs = std::mem::take(&mut arch.kuna_pending_name_recs);
@@ -2622,10 +2623,11 @@ fn decompile_func_full_with_objects_inner(
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
             // their own recovery goes (`kuna_elfmaindecl`).
+            // (kuna `machomain`) Except those of a Mach-O's that takes them locked.
+            let through = if image_apple { crate::kuna_mainargs::seed(arch, &mut fd, &rt.slots) } else { None };
+            let stated = through.filter(|_| !rt.is_locked()).map(|through| rt.stated(through));
+            let rt = stated.as_ref().unwrap_or(rt);
             fd.apply_locked_prototype_with_model(&rt.output, None)?;
-            if image_apple {
-                crate::kuna_mainargs::seed(arch, &mut fd, &rt.slots);
-            }
             if !rt.is_locked() {
                 fd.get_func_proto_mut().set_input_lock(false);
                 fd.kuna_set_elfmain(Some(rt.fresh()));
@@ -2795,13 +2797,16 @@ fn decompile_func_full_with_objects_inner(
     // (kuna `stackstoreguard`) Once the whole-window analysis spoiled, the
     // function's later reanalyses start from the four-element one.
     let mut wide_spoiled = false;
+    // (kuna `machomain`) What was left of the budget when the kept run ended.
+    let mut render_left = None;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed. (kuna
         // `machomain`) A Mach-O's is decompiled again with the declaration locked
-        // through the last argument it reads or hands on.
+        // through the last argument it reads, if there is time for it; the first
+        // run's result is kept where that fails, and its time to print either way.
         let mut elfmain = elfmain_rt.clone();
-        let mut settled = None;
+        let mut first_main = None;
         let result = loop {
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
@@ -2893,16 +2898,20 @@ fn decompile_func_full_with_objects_inner(
                 }
             };
             if let Some(rt) = elfmain.take() {
-                let stands = result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled);
-                if let Some(fd) = result.as_ref().ok().filter(|_| image_apple) {
-                    elfmain = crate::kuna_elfmaindecl::restated(&rt, fd);
+                if let Some(first) = first_main.take() {
+                    if result.is_err() {
+                        result = first;
+                    }
+                } else if let Some(fd) = result.as_ref().ok().filter(|_| image_apple) {
+                    let left = drive_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+                    elfmain = crate::kuna_elfmaindecl::restated(&rt, fd)
+                        .filter(|_| crate::kuna_elfmaindecl::rerun_fits(now.elapsed() + followed, left));
                     if elfmain.is_some() {
-                        settled = Some(result).filter(|_| stands);
+                        render_left = left;
+                        first_main = Some(result);
                         continue;
                     }
-                } else if let Some(first) = settled.take() {
-                    result = first;
-                } else if !stands {
+                } else if !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
                     continue;
                 }
             }
@@ -2927,7 +2936,7 @@ fn decompile_func_full_with_objects_inner(
     // (kuna decompile-all watchdog) Disarm the deadline once the drive is over so
     // no later, non-drive pipeline run (console sub-queries) consults a stale one;
     // what is left of it goes with the function to bound its rendering.
-    let left = arch.kuna_fn_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+    let left = drive_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())).max(render_left);
     arch.kuna_fn_deadline = outer_deadline;
     result.and_then(|mut fd| {
         crate::kuna_stackobjectasserts::validate(&fd).map_err(KunaError::lowlevel)?;

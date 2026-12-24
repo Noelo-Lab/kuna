@@ -56,6 +56,11 @@ fn bootstrap_path(bin: PathBuf) -> ConsoleProgram {
 }
 
 fn decompile(prog: ConsoleProgram, name: &str) -> String {
+    decompile_counted(prog, name).0
+}
+
+/// The console's output, and how many times the decompile pipeline ran for it.
+fn decompile_counted(prog: ConsoleProgram, name: &str) -> (String, u32) {
     let cmds: Vec<String> = [format!("load function {name}"), "decompile".into(), "print C".into()]
         .into_iter()
         .collect();
@@ -70,7 +75,11 @@ fn decompile(prog: ConsoleProgram, name: &str) -> String {
     for _ in 0..count {
         execute(&mut status);
     }
-    status.optr.clone()
+    let data = status.get_data_mut(DECOMPILE_MODULE).unwrap();
+    let dcp = data.as_any_mut().downcast_mut::<IfaceDecompData>().unwrap();
+    let actions = &dcp.conf.as_ref().unwrap().arch().allacts;
+    let runs = actions.get_current().unwrap().base().count_tests;
+    (status.optr.clone(), runs)
 }
 
 /// The load command's own claim is applied: the name, and the runtime's names
@@ -277,4 +286,23 @@ fn a_stated_sub_name_outranks_the_conventions_main() {
     let entry = entry_at(&prog, 0x1000005b0);
     assert_eq!(named(&entry), ("sub_cafe", Some(NameSource::SymbolTable)));
     assert!(entry.aliases.iter().any(|alias| alias == "main"), "{:?}", entry.aliases);
+}
+
+/// A `main` that hands its arguments on, or skips one, takes its declaration
+/// before the pipeline runs, not from a second run: a large one would spend
+/// twice its time, and past half the per-function budget print nothing.
+#[test]
+fn a_main_that_hands_on_or_skips_an_argument_is_decompiled_once() {
+    for (fixture, declared) in [
+        ("c-arm64-hands-on-stripped", "int4 main(int4 argc,char **argv)"),
+        ("c-arm64-takes-nothing-stripped", "int4 main(int4 argc,char **argv)"),
+        ("c-x86_64-takes-nothing-stripped", "int4 main(int4 argc,char **argv)"),
+        ("c-x86_64-argv-stripped", "int4 main(int4 argc,char **argv)"),
+        ("c-x86_64-apple-stripped", "int4 main(int4 argc,char **argv,char **envp,char **apple)"),
+        ("c-x86_64-stripped", "int4 main(int4 argc)"),
+    ] {
+        let (body, runs) = decompile_counted(bootstrap_lc_main(fixture), "main");
+        assert!(body.contains(declared), "{fixture}: {body}");
+        assert_eq!(runs, 1, "{fixture}");
+    }
 }

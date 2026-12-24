@@ -22,6 +22,16 @@ int main(int argc, char **argv) {
   puts(argv[1]);
   return 0;
 }
+#elif defined(TAKES_SIX)
+/* the callee takes all six x86-64 argument registers, as a variadic one saves them */
+int g;
+__attribute__((noinline)) int six(int c, char **v, char **e, char **a, int x, int y) {
+  g = x + y;
+  return puts(v[c]) + puts(e[0]) + puts(a[0]);
+}
+int main(int argc, char **argv, char **envp, char **apple) {
+  return six(argc, argv, envp, apple, 5, 6) + 1;
+}
 #else
 /* dyld's fourth argument */
 int main(int argc, char **argv, char **envp, char **apple) {

@@ -13,13 +13,16 @@
 //! its instructions are read, through the calls and tail calls they hand the
 //! register on to, up to a read, a write or a return.
 //!
-//! - A register some callee takes is an argument of `main`
-//!   ([`Handed::through`]), so [`crate::kuna_elfmaindecl`] declares it. A callee
-//!   the walk cannot answer for (an import with no declaration, an indirect
-//!   call) may take `argc` and `argv`; `envp` and `apple` need a callee shown to
-//!   take them. Where it is shown to, the call passes it ([`hands_on`]).
+//! - A register some callee takes is an argument of `main`, so the drive
+//!   declares it. A callee the walk cannot answer for (an import with no
+//!   declaration, an indirect call) may take `argc` and `argv`; `envp` and
+//!   `apple` need a callee shown to take them. Where it is shown to, the call
+//!   passes it ([`hands_on`]).
 //! - A register the callee is shown not to take is no argument of that call
 //!   ([`shed`]), as long as no later register is: the list has no holes.
+//!
+//! The same walk notes the registers `main`'s own instructions read, so the drive
+//! declares such a `main` before its pipeline runs, not by running it twice.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,11 +37,15 @@ use crate::architecture::Architecture;
 use crate::context::{OpId, VarnodeId};
 use crate::fspec::{FuncCallSpecs, PrototypePieces};
 use crate::funcdata::Funcdata;
-use crate::kuna_calleedeadarg::{compares_with_itself, is_value_erasing, skip_input, EntryEmit};
+use crate::kuna_calleedeadarg::{compares_with_itself, is_value_erasing, skip_input, EntryEmit, RawOp};
 use crate::kuna_elfmaindecl::Slot;
 
 /// How many instructions one question may read.
 const MAX_INSTRUCTIONS: usize = 4096;
+
+/// How many the questions of one `main` may read together, so that one that
+/// dispatches to hundreds of callees is not held up by them.
+const MAX_IN_ALL: usize = 8 * MAX_INSTRUCTIONS;
 
 /// How many of the runtime's arguments an unanswered call may take: the two a
 /// `main` is declared with.
@@ -50,9 +57,6 @@ const FORMATTED: [&str; 6] = ["syslog", "err", "errx", "warn", "warnx", "NSLog"]
 /// What the calls of one `main` take of its arguments.
 #[derive(Debug, Default)]
 pub struct Handed {
-    /// Through which runtime argument some call takes, or may take, one the
-    /// body never wrote.
-    pub through: usize,
     /// The runtime's arguments, in order.
     slots: Vec<Slot>,
     /// By a call's address, the arguments that reach it unwritten: those the
@@ -75,27 +79,33 @@ type Mask = u16;
 
 /// Find the calls that `fd`'s runtime arguments reach, and what each takes.
 ///
+/// Returns through which argument to lock the declaration, before the pipeline
+/// runs: the last one a call takes, or may take, or an instruction reads. `None`
+/// where no call does and the instructions read the first arguments or none:
+/// those the pipeline recovers, less any whose value nothing uses.
+///
 /// Runs right after the flow build, on the lifted p-code: that is the last point
 /// the translator can read a callee at. A convention that passes them on the
 /// stack leaves nothing for a call to be handed in place.
-pub fn seed(arch: &Architecture, fd: &mut Funcdata, slots: &[Slot]) {
+pub fn seed(arch: &Architecture, fd: &mut Funcdata, slots: &[Slot]) -> Option<usize> {
     if slots.iter().any(|s| s.addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)) {
         fd.kuna_set_main_handed(Some(Rc::default()));
-        return;
+        return None;
     }
-    let calls = reached_calls(fd, slots);
+    let (calls, read) = reached_calls(fd, slots);
+    let (mut through, mut left) = (0, MAX_IN_ALL);
     let mut handed = Handed { slots: slots.to_vec(), stack_variadics: stack_variadics(arch), ..Handed::default() };
     for (op, live, constants) in calls {
         let Some(site) = fd.obank().get(op).map(|o| o.get_addr().get_offset()) else { continue };
-        let takes = call_takes(arch, fd, op, slots, live, &constants);
+        let takes = call_takes(arch, fd, op, slots, live, &constants, &mut left);
         let (mut unread, mut taken) = (0, 0);
         for (i, take) in takes.into_iter().enumerate().filter(|(i, _)| live & (1 << i) != 0) {
             match take {
                 Take::Yes => {
-                    handed.through = handed.through.max(i + 1);
+                    through = through.max(i + 1);
                     taken |= 1 << i;
                 }
-                Take::Unknown if i < ASSUMED => handed.through = handed.through.max(i + 1),
+                Take::Unknown if i < ASSUMED => through = through.max(i + 1),
                 Take::Unknown => {}
                 Take::No => unread |= 1 << i,
             }
@@ -103,6 +113,8 @@ pub fn seed(arch: &Architecture, fd: &mut Funcdata, slots: &[Slot]) {
         handed.sites.push((site, unread, taken));
     }
     fd.kuna_set_main_handed(Some(Rc::new(handed)));
+    let first_ones = read & (read + 1) == 0;
+    (through > 0 || !first_ones).then(|| through.max((Mask::BITS - read.leading_zeros()) as usize))
 }
 
 /// Drop from the call `fc` the trailing arguments that are `main`'s own
@@ -235,14 +247,16 @@ fn own_argument(data: &Funcdata, vn: VarnodeId, addr: &Address, size: int4) -> b
 
 /// Each call of `fd` some path from the entry reaches with an argument register
 /// neither written nor behind another call, with the set of those registers and
-/// the constants its block loaded for it.
-fn reached_calls(fd: &Funcdata, slots: &[Slot]) -> Vec<(OpId, Mask, Constants)> {
+/// the constants its block loaded for it; and the registers some instruction
+/// reads on such a path.
+fn reached_calls(fd: &Funcdata, slots: &[Slot]) -> (Vec<(OpId, Mask, Constants)>, Mask) {
     let n = fd.bblocks_get_size();
     let index_of = |bl| fd.bblocks_ref().block(bl).get_index() as usize;
     let all: Mask = (1 << slots.len()) - 1;
     let mut into = vec![0 as Mask; n.max(0) as usize];
     let mut calls: HashMap<OpId, (Mask, Constants)> = HashMap::new();
     let mut order = Vec::new();
+    let mut read: Mask = 0;
     let mut todo = Vec::new();
     for i in 0..n {
         let b = fd.bblocks_ref().block(fd.bblocks_get_block(i));
@@ -259,6 +273,23 @@ fn reached_calls(fd: &Funcdata, slots: &[Slot]) -> Vec<(OpId, Mask, Constants)> 
         while let Some(id) = cur.filter(|_| live != 0) {
             let Some(op) = fd.obank().get(id) else { break };
             cur = op.basic_neighbours().1;
+            let place = |v: VarnodeId| {
+                fd.vbank().get(v).map(|v| VarnodeData {
+                    space: v.get_addr().get_space().cloned(),
+                    offset: v.get_offset(),
+                    size: v.get_size() as u32,
+                })
+            };
+            let ins: Vec<VarnodeData> = (0..op.num_input()).filter_map(|k| op.get_in(k).and_then(place)).collect();
+            let raw = RawOp { opc: op.code(), out: op.get_out().and_then(place), ins };
+            if !is_value_erasing(&raw) && !compares_with_itself(&raw) {
+                for (k, s) in slots.iter().enumerate().filter(|(k, _)| live & (1 << k) != 0) {
+                    let reads = |v: &VarnodeData| address_of(v).is_some_and(|a| overlaps(&a, v.size as int4, &s.addr, s.size));
+                    if raw.ins.iter().any(reads) {
+                        read |= 1 << k;
+                    }
+                }
+            }
             if matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
                 let probe = fd
                     .get_call_specs_index(id)
@@ -273,16 +304,8 @@ fn reached_calls(fd: &Funcdata, slots: &[Slot]) -> Vec<(OpId, Mask, Constants)> 
                 }
                 continue;
             }
-            let place = |v: VarnodeId| {
-                fd.vbank().get(v).map(|v| VarnodeData {
-                    space: v.get_addr().get_space().cloned(),
-                    offset: v.get_offset(),
-                    size: v.get_size() as u32,
-                })
-            };
-            if let Some(out) = op.get_out().and_then(place) {
-                let ins: Vec<VarnodeData> = (0..op.num_input()).filter_map(|k| op.get_in(k).and_then(place)).collect();
-                held.write(op.code(), &out, &ins, true);
+            if let Some(out) = raw.out {
+                held.write(raw.opc, &out, &raw.ins, true);
                 for (k, s) in slots.iter().enumerate() {
                     if address_of(&out).is_some_and(|a| overlaps(&a, out.size as int4, &s.addr, s.size)) {
                         live &= !(1 << k);
@@ -302,13 +325,15 @@ fn reached_calls(fd: &Funcdata, slots: &[Slot]) -> Vec<(OpId, Mask, Constants)> 
             }
         }
     }
-    order
+    let calls = order
         .into_iter()
         .filter_map(|op| calls.remove(&op).map(|(live, constants)| (op, live, constants)))
-        .collect()
+        .collect();
+    (calls, read)
 }
 
-/// What the call `op` of `main` takes of the arguments in `live`.
+/// What the call `op` of `main` takes of the arguments in `live`, reading at
+/// most `left` instructions.
 fn call_takes(
     arch: &Architecture,
     fd: &Funcdata,
@@ -316,6 +341,7 @@ fn call_takes(
     slots: &[Slot],
     live: Mask,
     constants: &Constants,
+    left: &mut usize,
 ) -> Vec<Take> {
     let unknown = vec![Take::Unknown; slots.len()];
     let Some(fc) = fd.get_call_specs_index(op).map(|k| fd.get_call_specs(k)) else { return unknown };
@@ -325,7 +351,7 @@ fn call_takes(
         fc.proto().get_pieces(&mut pieces);
         pieces.name = fc.get_name().to_string();
         asked.declared(&pieces, live, constants);
-        return asked.answer();
+        return asked.answer(left);
     }
     let entry = fc.get_entry_address().clone();
     let is_call = fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_CALL);
@@ -333,7 +359,7 @@ fn call_takes(
         return unknown;
     }
     asked.enter(&entry, live, constants);
-    asked.answer()
+    asked.answer(left)
 }
 
 /// Does the target pass every variable argument on the stack, as Apple's AArch64
@@ -514,9 +540,10 @@ impl<'a> Asked<'a> {
         ((1u32 << self.regs.len()) - 1) as Mask
     }
 
-    /// Read every path, and say what became of the runtime's arguments.
-    fn answer(mut self) -> Vec<Take> {
-        let mut budget = MAX_INSTRUCTIONS;
+    /// Read every path, and say what became of the runtime's arguments. Takes
+    /// the instructions read off `left`.
+    fn answer(mut self, left: &mut usize) -> Vec<Take> {
+        let mut budget = MAX_INSTRUCTIONS.min(*left);
         while let Some(mut path) = self.todo.pop() {
             if path.live == 0 {
                 continue;
@@ -537,6 +564,7 @@ impl<'a> Asked<'a> {
                 continue;
             }
             budget -= 1;
+            *left -= 1;
             self.step(path);
         }
         // A function that reads the last argument register is a variadic one saving

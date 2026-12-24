@@ -9150,15 +9150,34 @@ Two kinds of `main` do not fit that. One's reads are not the first arguments, su
 one that reads `argv` and never `argc`: it would take no name. The other leaves an
 argument in its register for a call that takes it, or may
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_mainargs.rs`, chapter 4): it reads
-nothing, and `int main(void)` would drop that call's arguments. The drive decompiles
-both again with the declaration locked through the last argument the body reads or a
-call takes (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs
-(restated)`), so they print `int main(int argc,char **argv)` with `puts(argv[1])`, and
-with `run(argc,argv)`. A `main` that reads parameter storage none of the four arrives in
-is locked through `argv` at least. Locking costs that `main` a second decompile
+nothing, and `int main(void)` would drop that call's arguments. Both take the declaration
+locked through the last argument the body reads or a call takes, so they print
+`int main(int argc,char **argv)` with `puts(argv[1])`, and with `run(argc,argv)`.
+`kuna_mainargs::seed` finds that argument in the lifted instructions, before the pipeline
+runs, so such a `main` is decompiled once
 (`decompiler/crates/kuna-console/tests/verify_machomain.rs
-(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads)`,
+(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads,
+a_main_that_hands_on_or_skips_an_argument_is_decompiled_once)`,
 `tests/cli/mach-o-main-*.json`).
+
+In two cases only the finished function says which argument is the last, and the drive
+decompiles `main` a second time
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs (restated)`), locked
+through the last argument its analysis kept, or through `argv` where it kept only parameter
+storage none of the four arrives in. The instructions can read an argument whose value
+nothing uses: unoptimized code spills every argument, so a `main` that uses only `argv`
+still reads `argc` first. And a recovered call can pass an `envp` or `apple` that the
+callee's instructions left unknown, as for a function that takes all six x86-64 argument
+registers. Both runs share the function's time budget. The second
+starts only while at least twice the time already spent is left (`rerun_fits`), the first
+result stands if the second fails, and the printer gets the time that was left when the
+first ended.
+
+Declaring `main` without a lock loses two things a locked declaration gave. Both print
+correct C. Unoptimized arm64 compiles a `switch (argc)` of few or sparse cases to compares.
+Such a `main` prints them as an `if` chain, as any other function does, where a locked
+`argc` printed a `switch`. And a program that calls its own `main` learns no type for
+`argv` from it: the caller of `main(2,&v1)` may declare `unsigned long v1` for `char *v1`.
 
 The refusals are what keep the claim honest. The pass refuses anything that is
 not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only

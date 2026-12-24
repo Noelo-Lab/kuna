@@ -6203,11 +6203,17 @@ whether the callee takes the register:
   declared function asks the same question of the target, with the registers still
   unwritten there. An indirect call or jump, a system call or an undecodable instruction
   leaves the answer unknown, as does a body that reads the last integer argument register:
-  a variadic function saves them all whatever its caller set.
+  a variadic function saves them all whatever its caller set. So does a question that needs
+  more than 4096 instructions, or that comes after the questions of this `main` have read
+  32768 together.
 
-`main` is declared through the last argument some call takes (chapter 1). An unknown answer
-counts for `argc` and `argv`, which nearly every `main` declares, and not for `envp` or
-`apple`. In the recovery of a call's arguments (`checkInputTrialUse`), a trial that holds
+The walk also notes the argument registers `main`'s own instructions read before they are
+written. `main` is declared, before its pipeline runs, through the last argument some call
+takes or an instruction reads (chapter 1). An unknown answer counts for `argc` and `argv`,
+which nearly every `main` declares, and not for `envp` or `apple`. Where no call takes one
+and the reads are the first arguments, or there are none, nothing is locked.
+
+In the recovery of a call's arguments (`checkInputTrialUse`), a trial that holds
 `main`'s own argument in a register the callee takes is active (`hands_on`). Before the
 list is laid out, `shed` drops the trailing trials that hold `main`'s own argument in a
 register the callee does not take. An untaken register ahead of a taken one stays, since a

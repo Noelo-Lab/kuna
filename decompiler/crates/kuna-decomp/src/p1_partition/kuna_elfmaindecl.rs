@@ -24,14 +24,18 @@
 //! the parameters it declares must be exactly what was typed and named, or the
 //! drive decompiles it again without the seed.
 //!
-//! The entry of a Mach-O `LC_MAIN` image (`machomain`) is the exception to that
-//! last step: nothing but the convention names it, so a `main` that reads
-//! `argv` but not `argc`, reads only `envp`, or hands an argument it does not
-//! read to a call, is decompiled again with the runtime's declaration locked
-//! through the last argument it reads or hands on ([`restated`]).
+//! The entry of a Mach-O `LC_MAIN` image (`machomain`) is the exception: nothing
+//! but the convention names it, so a `main` that reads `argv` but not `argc`,
+//! reads only `envp`, or hands an argument it does not read to a call, takes the
+//! runtime's declaration locked through the last argument it reads or hands on.
+//! Its instructions say so before the pipeline runs ([`crate::kuna_mainargs`]).
+//! Where they do not, because the value of an argument they read goes unused or
+//! a callee turns out to take one more, the drive decompiles it again
+//! ([`restated`]), if the time left allows it ([`rerun_fits`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
@@ -115,7 +119,7 @@ impl Runtime {
 
     /// The first `through` parameters of the declaration, for a drive that locks
     /// them.
-    fn stated(&self, through: usize) -> Runtime {
+    pub fn stated(&self, through: usize) -> Runtime {
         let read = &self.slots[..through.min(self.slots.len())];
         let mut output = self.output.clone();
         output.intypes = read.iter().map(|s| Rc::clone(&s.ct)).collect();
@@ -143,22 +147,24 @@ const DECLARED: usize = 2;
 /// The declaration to decompile the Mach-O `main` (`machomain`) `fd` under
 /// again, or `None` where `fd` stands.
 ///
-/// The seeded drive stands when its declaration is settled and no call takes, or
-/// may take, an argument register the body never wrote
-/// ([`crate::kuna_mainargs`]). Otherwise the declaration is locked through the
-/// last argument the body reads or such a call takes.
+/// Declared from the start ([`crate::kuna_mainargs::seed`]), it stands unless
+/// the body reads a later argument: one a recovered call passes, where the
+/// callee's instructions alone did not say it takes it. Otherwise it stands when
+/// its declaration is settled. If not, the declaration is locked through the last
+/// argument the body reads.
 pub fn restated(rt: &Runtime, fd: &Funcdata) -> Option<Runtime> {
-    if rt.is_locked() {
-        return None;
+    let read = rt.read_through(fd);
+    if fd.kuna_elfmain().is_none() {
+        return (read > fd.get_func_proto().num_params() as usize).then(|| rt.stated(read));
     }
-    let handed = fd.kuna_main_handed().map_or(0, |h| h.through);
-    if handed == 0 && settled(fd) {
-        return None;
-    }
-    Some(rt.stated(match rt.read_through(fd).max(handed) {
-        0 => DECLARED,
-        through => through,
-    }))
+    (!settled(fd)).then(|| rt.stated(if read == 0 { DECLARED } else { read }))
+}
+
+/// Is there time to decompile a function again that took `spent`, with `left` of
+/// its budget (`None` for no budget)? The rerun and the printing of either
+/// result must both fit.
+pub fn rerun_fits(spent: Duration, left: Option<Duration>) -> bool {
+    !left.is_some_and(|left| left < 2 * spent)
 }
 
 fn overlaps(a: &Address, asize: int4, b: &Address, bsize: int4) -> bool {
@@ -249,5 +255,22 @@ pub fn settled(fd: &Funcdata) -> bool {
                 && params.iter().zip(&rt.slots).all(|((a, size, n), s)| a == &s.addr && *size == s.size && n == &s.name)
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rerun starts only while twice the time spent is left, and always
+    /// without a budget.
+    #[test]
+    fn a_rerun_needs_twice_the_time_spent() {
+        let s = Duration::from_secs;
+        assert!(rerun_fits(s(3), Some(s(7))));
+        assert!(rerun_fits(s(3), Some(s(6))));
+        assert!(!rerun_fits(s(4), Some(s(6))));
+        assert!(!rerun_fits(s(1), Some(Duration::ZERO)));
+        assert!(rerun_fits(s(400), None));
     }
 }

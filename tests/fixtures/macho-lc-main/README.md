@@ -20,6 +20,7 @@ else names the entry.
 | `c-arm64-hands-on-stripped` | 49936 | `9a15815b9318bc0363ab9cbcf6705ea6dd2b141ef9f3af0dc720194f4ec54a5d` |
 | `c-arm64-takes-nothing-stripped` | 49936 | `98ebe909c15519491980353f1fd0ce6e3ef0a891b2dcc05ab158391b9b8f4487` |
 | `c-x86_64-takes-nothing-stripped` | 16596 | `9a78ff185ffd1f647a95d041c8f25e12cfe7e962aca3ffa140ac2ec160f0f2cc` |
+| `c-x86_64-takes-six-stripped` | 16548 | `0db3721c2f32dcff263927f2c0d6cbb5d0f19752f8ef1763f4d56ecf52f14ab0` |
 | `c-arm64-apple-stripped` | 49888 | `4a5161210ce1105393ddba60da6b59c72c41f01556dfa040afbfa3ca43d1ac78` |
 | `c-x86_64-apple-stripped` | 16548 | `1579ff5d587ea1786432c4c2755ceef673617c330396915199be28021ff31dd6` |
 
@@ -110,6 +111,8 @@ llvm-strip-21 --strip-all <file>
   both to `run`, at `0x100000560`.
 - **`c-arm64-takes-nothing-stripped`, `c-x86_64-takes-nothing-stripped`** (`-O2 -DTAKES_NOTHING`):
   `main` reads only `argv`, after a call of `hello(void)`.
+- **`c-x86_64-takes-six-stripped`** (`-O2 -DTAKES_SIX`): `main` reads no argument, and passes
+  all four with two constants to a function of six.
 - **`c-arm64-apple-stripped`** (`-O0 -DAPPLE`) and **`c-x86_64-apple-stripped`** (`-O2 -DAPPLE`):
   `main` reads `argv` and `dyld`'s fourth argument, `apple`.
 
