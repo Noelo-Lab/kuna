@@ -575,7 +575,10 @@ mod tests {
               "structdefs", "indirectonly", "protoorder", "stackalias", "stackviews", "bejoin",
               "mixedtailret", "varargsharedfloat", "callarrayextent",
               "armconstshift", "wrapadd", "regsigned", "x86listingswitch", "callwide", "rustprobestack", "highsliceguard", "rustarrayzero",
-              // `lazyfuncs` changes no output, but its saving is a single-function
+              // Enabling `lazyfuncs` disables `passthrough`'s indirect-call argument
+              // recovery (the function symbols it reads depend on the decompiles
+              // before), which is the trade-off that keeps it out of the presets
+              // along with this: its saving is a single-function
               // property: the whole-binary surfaces the presets drive (decompile-all,
               // the web front-end, the benchmark) materialize every target they walk
               // anyway, so preset membership would buy nothing there and has not been

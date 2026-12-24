@@ -1906,6 +1906,14 @@ zero-width bitfields at 2 and 4, so the getters print `p->c`, `p->b`, `p->u`
 and `p->z`. On main `struct X` is 12 bytes with `c` at 8, and the grammar
 refuses the unnamed bitfields.
 
+`kuna-passthroughindirect.xml` checks gcc -O2 x86-64 functions that forward an
+argument to an indirect call through an initialized table or a `.bss` hook. The
+call gets the argument when every function the slot is known to hold takes it.
+When the slot may also hold a function that is not known, its declared targets
+answer. A slot that holds a function taking nothing, one nothing fills, and one
+handed a value that is no function keep `()`. Under `option passthrough off`
+every call has none.
+
 `kuna-passthroughretcall.xml` checks gcc and clang -O2 x86-64 forwarders whose
 stack argument makes the call no tail jump: a single-function decompile
 returns `internal`'s result, while the same wrappers of a void callee, of one

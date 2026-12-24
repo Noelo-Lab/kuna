@@ -1526,6 +1526,10 @@ pub struct Architecture {
     /// import is a function (`elfgotimports`): a read of the slot's own value
     /// renders `<import>`.
     pub function_import_slots: std::collections::BTreeSet<(int4, uintb)>,
+    /// (kuna `passthrough`) The library declarations [`Self::set_function_prototype_pieces`]
+    /// found no function symbol for, by name: an import only a data word holds
+    /// (`do_free = free`) has no stub to carry one.
+    pub unplaced_prototypes: std::collections::HashMap<String, crate::fspec::PrototypePieces>,
     /// (kuna `castimplied`) Leave out a cast C's own conversion rules already
     /// perform: a value-preserving integer widening passed to a trusted
     /// parameter, assigned to or returned as exactly its type, or stacked under
@@ -1649,6 +1653,10 @@ pub struct Architecture {
     pub kuna_wide: crate::kuna_bejoin::WideCache,
     /// Immutable whole-image caller proof, published before any function renders.
     pub kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot,
+    /// (kuna `passthrough`) Per-image cache of each function's walk for indirect-call slots, keyed by `(space index, entry offset)`.
+    pub(crate) kuna_indirect_scan: std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectFacts>>,
+    /// (kuna `passthrough`) The whole image's constant stores, with the function-map generation they were taken over.
+    pub(crate) kuna_indirect_program: Option<(u64, std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectProgram>)>,
     /// (kuna `outline report`) The image's twin index, built on first use and
     /// rebuilt when the function entries or the thresholds change.
     pub kuna_outline_twins: Option<Rc<crate::p8_structure::kuna_outlinetwin::TwinIndex>>,
@@ -3057,6 +3065,7 @@ impl Architecture {
             import_data: false,
             data_import_slots: std::collections::BTreeSet::new(),
             function_import_slots: std::collections::BTreeSet::new(),
+            unplaced_prototypes: std::collections::HashMap::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
@@ -3082,6 +3091,8 @@ impl Architecture {
             kuna_callkeep: Default::default(),
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
+            kuna_indirect_scan: std::collections::HashMap::new(),
+            kuna_indirect_program: None,
             kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
@@ -3980,7 +3991,7 @@ impl Architecture {
     /// `Architecture::setPrototype`: `queryFunction(name)->getFuncProto()` is locked
     /// from the parsed declaration).  A caller's `ActionDefaultParams::apply` later
     /// `fc->copy(otherfunc->getFuncProto())` (`coreaction.cc:2385`) reads it back via
-    /// [`Database::function_proto_pieces`].  Silently no-ops when no FunctionSymbol of
+    /// [`Database::function_proto_pieces`].  Kept in `unplaced_prototypes` when no FunctionSymbol of
     /// that name exists (the kuna console re-applies the queried function's own
     /// prototype through `apply_locked_prototype`; this path is for the *callees*).
     pub fn set_function_prototype_pieces(
@@ -3993,6 +4004,8 @@ impl Architecture {
                 Rc::make_mut(&mut self.stated_entries).remove(&key);
             }
             self.symboltab.set_function_proto_pieces(sid, pieces);
+        } else {
+            self.unplaced_prototypes.insert(name.to_owned(), pieces);
         }
     }
 

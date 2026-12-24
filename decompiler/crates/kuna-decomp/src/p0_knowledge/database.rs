@@ -1231,6 +1231,10 @@ pub struct Database {
     /// every scope (a demangled C++ image has one per class). Mappings erased
     /// later stay listed; the lookup re-checks each scope.
     function_scopes: HashMap<(usize, uintb), Vec<ScopeId>>,
+    /// (kuna `passthrough`) The entry of every function symbol added so far.
+    function_entry_list: Vec<Address>,
+    /// (kuna `passthrough`) Bumped whenever a function symbol or alias changes how a branch classifies.
+    function_map_gen: u64,
 }
 
 impl Database {
@@ -1251,6 +1255,8 @@ impl Database {
             flagbase: PartMap::new(0), // C++ flagbase.defaultValue()=0
             id_by_name_hash: id_by_name,
             function_scopes: HashMap::new(),
+            function_entry_list: Vec::new(),
+            function_map_gen: 0,
         }
     }
 
@@ -2266,7 +2272,19 @@ impl Database {
         let sid = self.symbols.insert(sym);
         self.add_symbol_internal(scope, sid)?;
         self.add_map_point(scope, sid, addr, &Address::new_invalid())?;
+        self.function_entry_list.push(addr.clone());
+        self.function_map_gen += 1;
         Ok(sid)
+    }
+
+    /// (kuna `passthrough`) A counter of the function symbols and aliases added so far.
+    pub fn function_map_generation(&self) -> u64 {
+        self.function_map_gen
+    }
+
+    /// The entry of every function symbol added so far.
+    pub fn function_entries(&self) -> Vec<Address> {
+        self.function_entry_list.clone()
     }
 
     /// Map another address to the same function identity and declared prototype.
@@ -2280,6 +2298,7 @@ impl Database {
             };
         }
         self.add_map_point(scope, symbol, alias, &Address::new_invalid())?;
+        self.function_map_gen += 1;
         Ok(())
     }
 

@@ -618,6 +618,16 @@ pub struct ObjectLoadImage {
     datasyms: Vec<DataSym>,
     /// A PE or Mach-O image's data exports as `(vma, name)`; see [`ObjectLoadImage::data_exports`].
     data_exports: Vec<(u64, String)>,
+    /// (kuna `passthrough`) The addresses other modules can reach by name: the image's
+    /// exports, functions and data; `None` for a relocatable object, whose every address links.
+    externally_visible: Option<HashSet<u64>>,
+    /// (kuna `passthrough`) A shared library, whose exported objects other modules write.
+    library: bool,
+    /// (kuna `passthrough`) The executable's closed world is proven; see [`proven_closed_world`].
+    closed_world: kuna_sleigh::loadimage::ClosedWorld,
+    /// (kuna `passthrough`) Each word an absolute load-time relocation fills with an
+    /// undefined dynamic symbol plus zero, `vma -> symbol name`.
+    import_words: std::collections::BTreeMap<u64, String>,
     /// (kuna `globalref`) Sorted, merged `[start, stop]` ranges of the sections
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
@@ -670,6 +680,12 @@ pub struct ObjectLoadImage {
     /// Each code import's `GLOB_DAT` GOT slot, listed once at load
     /// ([`crate::loader::kuna_elfgotimports::function_slots`]).
     got_function_slots: Vec<(u64, Vec<u8>)>,
+    /// (kuna `passthrough`) The load-time fixups this loader read: the words it did not
+    /// apply when the list is complete, else why the bytes are no run-time value.
+    fixups: kuna_sleigh::loadimage::FixupCoverage,
+    /// (kuna `passthrough`) `(vma, size)` of the ranges the ELF's program headers and
+    /// dynamic section name as metadata.
+    metadata: Vec<(u64, u64)>,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
     /// The address space the file bytes map to (C++ `spaceid`, null until
@@ -1367,7 +1383,20 @@ impl ObjectLoadImage {
         }
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
+        let fixups = fixup_coverage_of(&file, bytes, &dynrelocs.writes.iter().map(|w| w.vma).collect());
 
+        let headers = elf_headers(&file);
+        let library = file.kind() == object::ObjectKind::Dynamic
+            && headers.as_ref().map_or(true, |h| !h.interp)
+            && !crate::loader::kuna_dynrelocs::dynamic_entries(&file)
+                .iter()
+                .any(|&(tag, val)| tag == 0x6fff_fffb && val & 0x0800_0000 != 0);
+        let closed_world = if library {
+            kuna_sleigh::loadimage::ClosedWorld::Open("a shared library's exports are written by its loaders".into())
+        } else {
+            proven_closed_world(&file)
+        };
+        let metadata = headers.as_ref().map(metadata_ranges).unwrap_or_default();
         let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
             &file,
             sections.iter().map(|s| (s.vma, s.size, s.flags)),
@@ -1381,6 +1410,8 @@ impl ObjectLoadImage {
             float_hardware: crate::loader::kuna_armfloatabi::fp_hardware(&file),
             callee_extends_returns: crate::loader::kuna_returnext::callee_extends_returns(&file),
             got_function_slots: crate::loader::kuna_elfgotimports::function_slots(&file),
+            fixups,
+            metadata,
             archtype,
             fallback_archtype,
             bytes: Arc::new(SegmentBytes { segments }),
@@ -1402,6 +1433,16 @@ impl ObjectLoadImage {
                 .chain(crate::loader::macho_stubs::data_exports(&file))
                 .map(|(addr, name)| (addr, String::from_utf8_lossy(&name).into_owned()))
                 .collect(),
+            library,
+            closed_world,
+            import_words: import_words(&file),
+            externally_visible: Some(
+                file.exports()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|e| [e.address(), e.address() & !1])
+                    .collect(),
+            ),
             data_objects: crate::loader::kuna_globalref::merged_ranges(data_object_rows),
             flash_objects,
             const_ranges,
@@ -1589,6 +1630,8 @@ impl ObjectLoadImage {
             float_hardware: crate::loader::kuna_armfloatabi::fp_hardware(&file),
             callee_extends_returns: crate::loader::kuna_returnext::callee_extends_returns(&file),
             got_function_slots: crate::loader::kuna_elfgotimports::function_slots(&file),
+            fixups: kuna_sleigh::loadimage::FixupCoverage::Unknown("a relocatable object links into other modules".into()),
+            metadata: Vec::new(),
             archtype,
             fallback_archtype,
             bytes: Arc::new(SegmentBytes { segments }),
@@ -1609,6 +1652,10 @@ impl ObjectLoadImage {
             reloc_sections,
             reloc_symbols,
             data_exports: Vec::new(),
+            externally_visible: None,
+            library: true,
+            closed_world: kuna_sleigh::loadimage::ClosedWorld::Open("a relocatable object links into other modules".into()),
+            import_words: std::collections::BTreeMap::new(),
             data_objects,
             flash_objects: Vec::new(),
             const_ranges: Vec::new(),
@@ -1932,6 +1979,30 @@ impl LoadImage for ObjectLoadImage {
         self.in_code_space(entry) && self.elf_functions.exports.contains(&entry.get_offset())
     }
 
+    fn is_externally_visible(&self, addr: &Address, writable: bool) -> bool {
+        self.in_code_space(addr)
+            && (self.library || !writable)
+            && self.externally_visible.as_ref().map_or(true, |set| {
+                set.contains(&addr.get_offset()) || self.elf_functions.exports.contains(&addr.get_offset())
+            })
+    }
+
+    fn closed_world(&self) -> kuna_sleigh::loadimage::ClosedWorld {
+        self.closed_world.clone()
+    }
+
+    fn fixup_coverage(&self) -> kuna_sleigh::loadimage::FixupCoverage {
+        self.fixups.clone()
+    }
+
+    fn kuna_metadata_ranges(&self) -> Vec<(u64, u64)> {
+        self.metadata.clone()
+    }
+
+    fn kuna_import_word(&self, addr: u64) -> Option<String> {
+        self.import_words.get(&addr).cloned()
+    }
+
     fn is_elf_import_entry(&self, entry: &Address) -> bool {
         self.in_code_space(entry) && self.elf_functions.bound_import_stubs.contains(&entry.get_offset())
     }
@@ -2185,6 +2256,17 @@ impl LoadImage for ObjectLoadImage {
         for r in self.data_objects.iter_mut().chain(self.flash_objects.iter_mut()) {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
+        }
+        for r in &mut self.metadata {
+            r.0 = r.0.wadd(badjust);
+        }
+        self.import_words = std::mem::take(&mut self.import_words).into_iter()
+            .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
+        if let Some(set) = &mut self.externally_visible {
+            *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
+        }
+        if let kuna_sleigh::loadimage::FixupCoverage::Complete(words) = &mut self.fixups {
+            *words = Arc::new(words.iter().map(|(addr, width)| (addr.wadd(badjust), *width)).collect());
         }
         // A shifted segment set may no longer be vma-sorted only if `badjust`
         // wraps a subset past the top of the space; for a real ELF every vma
@@ -3231,6 +3313,21 @@ mod tests {
         assert_eq!(img.elf_function_provenance().definitions, HashSet::from([0x402000]));
     }
 
+    /// The word at 0x3770 of the fixture holds `free`, by a relocation.
+    #[test]
+    fn adjust_vma_shifts_the_words_a_load_time_fixup_writes() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/passthrough_setterhook_x86_64.so");
+        let mut img = ObjectLoadImage::from_bytes("hooks.so", &std::fs::read(path).unwrap()).unwrap();
+        img.attach_to_space(Rc::clone(manager().get_default_code_space().unwrap()));
+        img.adjust_vma(0x1000);
+        assert_eq!(img.kuna_import_word(0x3770), None);
+        assert_eq!(img.kuna_import_word(0x4770).as_deref(), Some("free"));
+        let kuna_sleigh::loadimage::FixupCoverage::Complete(words) = img.fixup_coverage() else {
+            panic!("every relocation table is read")
+        };
+        assert!(words.contains_key(&0x4770) && !words.contains_key(&0x3770));
+    }
+
     #[test]
     fn non_elf_is_rejected() {
         let err = ObjectLoadImage::from_bytes("x", b"not an object file").unwrap_err();
@@ -4249,5 +4346,409 @@ mod tests {
             mx64.1, None,
             "Mach-O x86-64 gcc is already the default model — no fallback"
         );
+    }
+}
+
+/// The dynamic-loading entry points: an executable that imports one can load a
+/// module this analysis never sees.
+const LOADER_ENTRIES: &[&[u8]] = &[
+    b"dlopen", b"dlmopen", b"__libc_dlopen_mode", b"android_dlopen_ext",
+    b"LoadLibraryA", b"LoadLibraryW", b"LoadLibraryExA", b"LoadLibraryExW", b"LdrLoadDll",
+    b"NSAddImage",
+];
+
+/// The sonames an executable may need without opening its world, compared whole: an
+/// entry is accepted only when it equals one of these exactly. A name that merely starts
+/// with one (`libc.so.example`) is another library.
+const SYSTEM_SONAMES: &[&str] = &[
+    "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1",
+    "libresolv.so.2", "libgcc_s.so.1", "libstdc++.so.6", "libc++.so.1", "libc++abi.so.1",
+    "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", "libc.musl-armhf.so.1", "libc.musl-i386.so.1",
+    "ld-linux.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux-armhf.so.3",
+    "ld-linux-riscv64-lp64d.so.1", "ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1", "ld-musl-armhf.so.1",
+    "ld-musl-i386.so.1",
+];
+
+/// (kuna `passthrough`) The fixup words whose run-time value the image bytes do not hold,
+/// as [`kuna_sleigh::loadimage::FixupCoverage`]: `Complete` only when every relocation
+/// table was read (or an ELF has no `PT_DYNAMIC`, so no loader applies any), `Partial` when
+/// some table was not, `Unknown` when the image keeps metadata kuna does not read.
+/// `written` is the words the loader already applied.
+fn fixup_coverage_of(file: &object::File, bytes: &[u8], written: &HashSet<u64>) -> kuna_sleigh::loadimage::FixupCoverage {
+    use crate::loader::kuna_dataptrs::Coverage;
+    use crate::loader::kuna_dynrelocs::FixupKind;
+    use kuna_sleigh::loadimage::FixupCoverage;
+    let sites = crate::loader::kuna_dynrelocs::fixup_sites(file, bytes);
+    match sites.coverage {
+        Coverage::Complete(_) => FixupCoverage::Complete(std::sync::Arc::new(
+            sites
+                .sites
+                .iter()
+                .filter(|f| match f.kind {
+                    // A rebase with a known target holds it (written, or an SHT_RELR / REL addend in place).
+                    FixupKind::Rebase => f.target.is_none() && !written.contains(&f.vma),
+                    // A bind to an import holds 0 (a Mach-O bind is written as 0); an IFUNC bind is skipped.
+                    FixupKind::Bind => f.target.is_none() || !written.contains(&f.vma),
+                    FixupKind::Relocation => true,
+                })
+                .map(|f| (f.vma, f.width))
+                .collect::<std::collections::BTreeMap<u64, u8>>(),
+        )),
+        Coverage::Partial(_) => {
+            FixupCoverage::Partial(sites.reason.unwrap_or_else(|| "some relocation tables were not read".into()))
+        }
+        Coverage::None | Coverage::Unsupported => {
+            let no_dynamic = file.format() == object::BinaryFormat::Elf
+                && file.kind() != object::ObjectKind::Relocatable
+                && elf_headers(file).is_some_and(|h| matches!(h.dynamic, DynamicSegment::Absent));
+            if no_dynamic {
+                FixupCoverage::Complete(Default::default())
+            } else {
+                FixupCoverage::Unknown("the image keeps no relocation metadata kuna reads".into())
+            }
+        }
+    }
+}
+
+/// What an ELF's `PT_DYNAMIC` program header holds.
+enum DynamicSegment {
+    /// No `PT_DYNAMIC` header.
+    Absent,
+    /// A `PT_DYNAMIC` header whose entries cannot be read, or more than one.
+    Unreadable,
+    /// The `(d_tag, d_val)` entries.
+    Present(Vec<(i64, u64)>),
+}
+
+/// What an ELF's program headers say, read without its section headers.
+struct ElfHeaders {
+    interp: bool,
+    dynamic: DynamicSegment,
+    /// The `PT_NOTE`, `PT_INTERP`, `PT_GNU_EH_FRAME` and `PT_GNU_PROPERTY` ranges, `(vaddr, size)`.
+    segments: Vec<(u64, u64)>,
+    /// The `PT_LOAD` mappings `(vaddr, file offset, file size)`.
+    loads: Vec<(u64, u64, u64)>,
+    /// The `DT_NEEDED` names, `None` for one that cannot be read.
+    needed: Vec<Option<String>>,
+    /// The dynamic section's own tables `(vaddr, size)`: string and symbol tables and the
+    /// relocation tables, whose words name addresses of the image.
+    tables: Vec<(u64, u64)>,
+}
+
+fn elf_headers(file: &object::File) -> Option<ElfHeaders> {
+    match file {
+        object::File::Elf32(elf) => Some(elf_headers_of(elf, 16)),
+        object::File::Elf64(elf) => Some(elf_headers_of(elf, 24)),
+        _ => None,
+    }
+}
+
+fn elf_headers_of<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>, sym_entry: u64) -> ElfHeaders
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    use object::elf::{PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_PROPERTY, PT_INTERP, PT_LOAD, PT_NOTE};
+    use object::read::elf::{Dyn, ProgramHeader};
+    use object::Object;
+    let endian = elf.endian();
+    let mut out = ElfHeaders {
+        interp: false,
+        dynamic: DynamicSegment::Absent,
+        segments: Vec::new(),
+        loads: Vec::new(),
+        needed: Vec::new(),
+        tables: Vec::new(),
+    };
+    let mut dynamics = 0;
+    for ph in elf.elf_program_headers() {
+        let (vaddr, filesz, memsz): (u64, u64, u64) = (
+            ph.p_vaddr(endian).into(),
+            ph.p_filesz(endian).into(),
+            ph.p_memsz(endian).into(),
+        );
+        match ph.p_type(endian) {
+            PT_INTERP => {
+                out.interp = true;
+                out.segments.push((vaddr, memsz));
+            }
+            PT_NOTE | PT_GNU_EH_FRAME | PT_GNU_PROPERTY => out.segments.push((vaddr, memsz)),
+            PT_LOAD => out.loads.push((vaddr, ph.p_offset(endian).into(), filesz)),
+            PT_DYNAMIC => {
+                dynamics += 1;
+                out.segments.push((vaddr, memsz));
+                if dynamics == 1 {
+                    out.dynamic = match ph.dynamic(endian, elf.data()) {
+                        Ok(Some(entries)) => {
+                            DynamicSegment::Present(entries.iter().map(|d| (d.tag(endian), d.val(endian))).collect())
+                        }
+                        _ => DynamicSegment::Unreadable,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    if dynamics > 1 {
+        out.dynamic = DynamicSegment::Unreadable;
+    }
+    let DynamicSegment::Present(entries) = &out.dynamic else { return out };
+    let tag = |t: i64| entries.iter().find(|&&(k, _)| k == t).map(|&(_, v)| v);
+    let strtab = tag(object::elf::DT_STRTAB).zip(tag(object::elf::DT_STRSZ));
+    let table = strtab.and_then(|(addr, size)| {
+        let (va, off, fsz) = *out.loads.iter().find(|&&(va, _, fsz)| addr >= va && addr - va < fsz)?;
+        let start = off.checked_add(addr - va)?;
+        let size = size.min(fsz - (addr - va));
+        elf.data().read_bytes_at(start, size).ok()
+    });
+    out.needed = entries
+        .iter()
+        .filter(|&&(k, _)| k == i64::from(object::elf::DT_NEEDED))
+        .map(|&(_, idx)| {
+            let bytes = table?.get(usize::try_from(idx).ok()?..)?;
+            let end = bytes.iter().position(|&b| b == 0)?;
+            std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+        })
+        .collect();
+    use object::elf::*;
+    for (addr, size) in [
+        (DT_STRTAB, DT_STRSZ),
+        (DT_RELA, DT_RELASZ),
+        (DT_REL, DT_RELSZ),
+        (DT_JMPREL, DT_PLTRELSZ),
+        (DT_RELR, DT_RELRSZ),
+    ] {
+        if let (Some(a), Some(n)) = (tag(addr), tag(size)) {
+            out.tables.push((a, n));
+        }
+    }
+    if let Some(a) = tag(DT_SYMTAB) {
+        let entry = tag(DT_SYMENT).filter(|&n| n != 0).unwrap_or(sym_entry);
+        let count = elf.dynamic_symbols().count() as u64 + 1;
+        out.tables.push((a, count.saturating_mul(entry)));
+    }
+    out
+}
+
+/// (kuna `passthrough`) The ranges `(vaddr, size)` of an ELF's metadata, which the
+/// program's data words are read around: the segments that hold no program data and the
+/// dynamic section's own tables, all named by the program headers and the dynamic
+/// section. A section's name never excludes a range.
+fn metadata_ranges(headers: &ElfHeaders) -> Vec<(u64, u64)> {
+    headers.segments.iter().chain(headers.tables.iter()).copied().filter(|&(_, n)| n != 0).collect()
+}
+
+/// (kuna `passthrough`) What the loader's checks say about an ELF's modules, read from
+/// the program headers and the symbol tables. `Closed` when the image is static (no
+/// `PT_INTERP` and no `PT_DYNAMIC`), or when each of its `DT_NEEDED` entries is exactly
+/// one of [`SYSTEM_SONAMES`] and its symbol tables name no dynamic-loading entry point;
+/// else `Open` with the reason. A `PT_DYNAMIC` that cannot be read is `Open`. This does not
+/// show that a listed library never loads another module, and `LD_PRELOAD`-style
+/// interposition by the environment is outside any static analysis.
+fn proven_closed_world(file: &object::File) -> kuna_sleigh::loadimage::ClosedWorld {
+    use kuna_sleigh::loadimage::ClosedWorld::{Closed, Open};
+    use object::{Object, ObjectSymbol};
+    if file.format() != object::BinaryFormat::Elf
+        || !matches!(file.kind(), object::ObjectKind::Executable | object::ObjectKind::Dynamic)
+    {
+        return Open("only an ELF executable is checked: the soname list is an ELF one".into());
+    }
+    let loads = |name: &[u8]| {
+        let bare = name.split(|&b| b == b'@').next().unwrap_or(name);
+        LOADER_ENTRIES.contains(&bare)
+    };
+    if let Some(name) = file
+        .dynamic_symbols()
+        .chain(file.symbols())
+        .filter_map(|s| s.name_bytes().ok())
+        .find(|n| loads(n))
+    {
+        return Open(format!("it names the dynamic-loading entry point {}", String::from_utf8_lossy(name)));
+    }
+    let Some(headers) = elf_headers(file) else { return Open("its program headers cannot be read".into()) };
+    match &headers.dynamic {
+        DynamicSegment::Unreadable => Open("its PT_DYNAMIC cannot be read".into()),
+        DynamicSegment::Absent if headers.interp => Open("it has a PT_INTERP and no PT_DYNAMIC".into()),
+        DynamicSegment::Absent => Closed("static: no PT_INTERP and no PT_DYNAMIC; no dynamic-loading entry point in its symbol tables".into()),
+        DynamicSegment::Present(_) => {
+            if headers.needed.is_empty() && headers.interp {
+                return Open("it has a PT_INTERP and no DT_NEEDED entry".into());
+            }
+            let mut names = Vec::new();
+            for name in &headers.needed {
+                match name.as_deref() {
+                    Some(n) if SYSTEM_SONAMES.contains(&n) => names.push(n),
+                    Some(n) => return Open(format!("it needs {n}, which is not a known system soname")),
+                    None => return Open("a DT_NEEDED name cannot be read".into()),
+                }
+            }
+            Closed(format!(
+                "no dynamic-loading entry point in its symbol tables; every DT_NEEDED entry is a known system soname: {}",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// (kuna `passthrough`) The words an absolute relocation with a zero addend fills with an
+/// undefined, non-weak dynamic symbol (`R_X86_64_64 free`): the value the loader stores
+/// is that import's address exactly.
+fn import_words(file: &object::File) -> std::collections::BTreeMap<u64, String> {
+    use object::{Object, ObjectSymbol, ObjectSymbolTable, RelocationKind, RelocationTarget};
+    let mut out = std::collections::BTreeMap::new();
+    let Some(symbols) = file.dynamic_symbol_table() else { return out };
+    let width = if file.is_64() { 64 } else { 32 };
+    for (offset, reloc) in file.dynamic_relocations().into_iter().flatten() {
+        let RelocationTarget::Symbol(idx) = reloc.target() else { continue };
+        if reloc.kind() != RelocationKind::Absolute
+            || reloc.size() != width
+            || reloc.has_implicit_addend()
+            || reloc.addend() != 0
+        {
+            continue;
+        }
+        if let Ok(sym) = symbols.symbol_by_index(idx) {
+            if sym.is_undefined() && !sym.is_weak() {
+                if let Ok(name) = sym.name() {
+                    out.insert(offset, name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod passthrough_tests {
+    use super::*;
+    use kuna_sleigh::loadimage::{ClosedWorld, FixupCoverage};
+
+    const BASE: u64 = 0x400000;
+
+    /// A hand-built x86-64 `ET_EXEC` with no section headers: a `PT_INTERP` when
+    /// `interp`, and a `PT_DYNAMIC` (`dynamic`) whose `DT_NEEDED` entries are `needed`,
+    /// with `extra` dynamic entries; `unreadable` points the `PT_DYNAMIC` outside the file.
+    fn elf(interp: bool, dynamic: bool, unreadable: bool, needed: &[&str], extra: &[(i64, u64)]) -> Vec<u8> {
+        let phnum = 1 + usize::from(interp) + usize::from(dynamic);
+        let mut body: Vec<u8> = Vec::new();
+        let body_at = 64 + 56 * phnum as u64;
+        let interp_at = body_at;
+        body.extend_from_slice(b"/lib/ld.so\0");
+        let strtab_at = body_at + body.len() as u64;
+        let mut strtab = vec![0u8];
+        let mut idx = Vec::new();
+        for n in needed {
+            idx.push(strtab.len() as u64);
+            strtab.extend_from_slice(n.as_bytes());
+            strtab.push(0);
+        }
+        body.extend_from_slice(&strtab);
+        while body.len() % 8 != 0 {
+            body.push(0);
+        }
+        let dynamic_at = body_at + body.len() as u64;
+        let mut entries: Vec<(i64, u64)> = idx.iter().map(|&i| (1, i)).collect();
+        entries.push((5, BASE + strtab_at));
+        entries.push((10, strtab.len() as u64));
+        entries.extend_from_slice(extra);
+        entries.push((0, 0));
+        for (t, v) in &entries {
+            body.extend_from_slice(&t.to_le_bytes());
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        let total = body_at + body.len() as u64;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&62u16.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&BASE.to_le_bytes());
+        out.extend_from_slice(&64u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&64u16.to_le_bytes());
+        out.extend_from_slice(&56u16.to_le_bytes());
+        out.extend_from_slice(&(phnum as u16).to_le_bytes());
+        out.extend_from_slice(&64u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        let ph = |out: &mut Vec<u8>, kind: u32, offset: u64, size: u64| {
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&7u32.to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&(BASE + offset).to_le_bytes());
+            out.extend_from_slice(&(BASE + offset).to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&8u64.to_le_bytes());
+        };
+        if interp {
+            ph(&mut out, object::elf::PT_INTERP, interp_at, 11);
+        }
+        ph(&mut out, object::elf::PT_LOAD, 0, total);
+        if dynamic {
+            let at = if unreadable { total + 0x10000 } else { dynamic_at };
+            ph(&mut out, object::elf::PT_DYNAMIC, at, 16 * entries.len() as u64);
+        }
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn world(bytes: &[u8]) -> ClosedWorld {
+        proven_closed_world(&object::File::parse(bytes).expect("parse"))
+    }
+
+    fn is_closed(w: &ClosedWorld) -> bool {
+        matches!(w, ClosedWorld::Closed(_))
+    }
+
+    #[test]
+    fn an_image_needing_only_exact_system_sonames_is_closed() {
+        let bytes = elf(true, true, false, &["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"], &[]);
+        let w = world(&bytes);
+        assert!(is_closed(&w), "{w:?}");
+    }
+
+    #[test]
+    fn a_soname_that_only_starts_like_a_system_one_opens_the_world() {
+        for extra in ["libc.so.example", "libm.so.plugin", "libc.so.6.evil", "libvulnx-corpus-hooks.so"] {
+            let bytes = elf(true, true, false, &["libc.so.6", extra], &[]);
+            match world(&bytes) {
+                ClosedWorld::Open(why) => assert!(why.contains(extra), "{why}"),
+                w => panic!("{extra} must open the world, got {w:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_static_image_is_decided_from_its_program_headers() {
+        assert!(is_closed(&world(&elf(false, false, false, &[], &[]))), "no PT_INTERP, no PT_DYNAMIC");
+        assert!(!is_closed(&world(&elf(true, false, false, &[], &[]))), "an interpreter without PT_DYNAMIC");
+        assert!(!is_closed(&world(&elf(false, true, true, &[], &[]))), "an unreadable PT_DYNAMIC is not absent");
+        assert!(!is_closed(&world(&elf(true, true, false, &[], &[]))), "an interpreter and no DT_NEEDED");
+    }
+
+    #[test]
+    fn metadata_ranges_come_from_the_headers_and_the_dynamic_tables() {
+        let bytes = elf(true, true, false, &["libc.so.6"], &[(7, 0x403000), (8, 0x30)]);
+        let file = object::File::parse(&bytes[..]).expect("parse");
+        let headers = elf_headers(&file).expect("ELF");
+        let ranges = metadata_ranges(&headers);
+        assert!(ranges.iter().any(|&(a, n)| a == BASE + 64 + 56 * 3 && n == 11), "{ranges:x?}");
+        assert!(ranges.iter().any(|&(a, _)| a == headers.tables[0].0), "the string table: {ranges:x?}");
+        assert!(ranges.contains(&(0x403000, 0x30)), "the DT_RELA table: {ranges:x?}");
+        assert!(!ranges.iter().any(|&(a, _)| a == 0x405000), "an address no header names is data");
+    }
+
+    #[test]
+    fn coverage_is_complete_for_a_static_image_and_not_for_an_unread_table() {
+        let stat = elf(false, false, false, &[], &[]);
+        let file = object::File::parse(&stat[..]).expect("parse");
+        assert_eq!(fixup_coverage_of(&file, &stat, &HashSet::new()), FixupCoverage::Complete(Default::default()));
+        // A DT_RELA table that no section covers.
+        let cut = elf(true, true, false, &["libc.so.6"], &[(7, BASE + 0x100), (8, 24), (9, 24)]);
+        let file = object::File::parse(&cut[..]).expect("parse");
+        let coverage = fixup_coverage_of(&file, &cut, &HashSet::new());
+        assert!(!matches!(coverage, FixupCoverage::Complete(_)), "{coverage:?}");
     }
 }

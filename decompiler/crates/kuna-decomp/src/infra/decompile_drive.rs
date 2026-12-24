@@ -1688,6 +1688,8 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::p4_calls::kuna_wordreturn::seed(arch, fd);
     // (kuna `protoorder types`) And for the parameter types earlier callees stated.
     crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
+    // (kuna `passthrough`) And what the slots of its indirect calls hold.
+    crate::p4_calls::kuna_passthrough::seed_indirect(arch, fd);
     crate::p4_calls::kuna_callrettype::seed(arch, fd);
     crate::p4_calls::kuna_narrowret::seed(arch, fd);
     crate::p4_calls::kuna_voidret::seed(arch, fd);
@@ -2738,6 +2740,8 @@ fn decompile_func_full_with_objects_inner(
         }
         // (kuna `protoorder types`) The parameter types callees decompiled earlier stated.
         crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, &mut fd);
+        // (kuna `passthrough`) What the slots of its indirect calls hold.
+        crate::p4_calls::kuna_passthrough::seed_indirect(arch, &mut fd);
         // (kuna `passthrough`) And the return values returned callees stated.
         crate::p4_calls::kuna_passthrough::seed_returned_outputs(arch, &mut fd);
         // (kuna `callrettype`) And the return types they stated.
