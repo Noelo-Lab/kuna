@@ -816,7 +816,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction |
+| `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
 | `callee [<func>::]<callsite> <name\|address>` | the indirect call at this instruction goes to this function |
@@ -890,6 +890,38 @@ Saved copies, joins and later reuse of that register remain distinct. JOIN
 values, temporaries and ambiguous definition addresses use a validated
 dataflow anchor. A missing or ambiguous anchor rejects the directive rather
 than applying it to another value.
+
+**A key names a local by where it is kept and where it is first written, not by
+its printed name.** A printed name follows the output: `v2` in one run can be
+another local in the next. In place of the name, `name` and `type` take a key:
+`%<register>@<definition>` for a local in exactly that register, or
+`stack<+|->0x<offset>@<definition>` for one whose first byte is at that offset
+from the stack pointer's value at the function's entry. A parameter has a key
+too: `%edi@none` is the one that arrives in `edi`. The definition is
+`0x<address>`, the lowest address of an instruction that writes the local in
+that register, or in its stack bytes, or `none` when no instruction of the
+function does; a phi node and a call's possible write are not instructions that
+write it, and neither is a write to a copy of the local that kuna keeps in
+other storage. A register is spelled as the language spells it, or in another
+case when only one register answers to that spelling, so the lower-case name the
+C prints is one (`%ebx` is x86's `EBX`, `%xmm0_qa` its `XMM0_Qa`).
+The key is looked up in the decompile the directives are applied to, and binds
+only when exactly one local matches: none, or several, is `rejected`, never the
+nearest match. A key does not name a wider or narrower register (`%rbx` is not
+the local in `ebx`), a part of a stack object, or a value printed inside an
+expression, and it is `rejected` in a function whose code is addressed in words
+rather than bytes. A key after a directive that can split or merge variables (a
+`type` that changes a local's width or kind, or an `isolate` of a printed
+local) is `rejected`: which variable it names is known only in the next
+decompile.
+
+```bash
+kuna decompile ./localnamebatch_x86_64 two_locals \
+  --assert 'name two_locals::%ebx@0x401007 iteration' \
+  --assert 'type two_locals::%r12d@0x401009 unsigned int accumulator'
+#   unsigned int accumulator; // r12d
+#   int iteration; // ebx
+```
 
 **`format` and `isolate` change how one constant or one local is shown.**
 `format <addr> oct` prints the constant the instruction at `<addr>` reads in
