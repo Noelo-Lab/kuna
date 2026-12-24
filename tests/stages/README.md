@@ -5,6 +5,20 @@ that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
 and linker recipe are in `decompiler/crates/kuna-analysis/tests/fixtures/`.
 
+`kuna-kernlog.xml` loads a synthetic ARM object with a `.modinfo` section and
+checks that a `printk` format opening with `KERN_SOH` and a level prints as
+`KERN_WARNING "..."` by default and as its address with `kernlog off`, while an
+unprefixed format and a stray 0x01 print the same in both passes. An `int` whose
+value is 0x3401, the bytes of `KERN_WARNING`, keeps its name, the same word in a
+table stays an address, and so does the middle of a byte table that reads as a
+message. A loop over a table that ends where a message starts compares with the
+address, for words, halfwords and records.
+
+`kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
+`MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
+and a negative addend, and of a Thumb function with its state bit in the low
+half only. The assembly recipe is in the same fixtures directory.
+
 `kuna-mips-weak-data.xml` checks nullable data pointers in O32, N32 and N64
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
@@ -134,6 +148,10 @@ shares the epilogue's `return 3` prints one return, a void `if (c) return;`
 keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
+
+`kuna-exitjoin-three.xml` checks a loop three conditional returns leave, on an
+ARM object: all three bare epilogues join into one and the exit that stored
+`state + 7` before returning keeps its store.
 
 `kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
 x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
@@ -702,6 +720,39 @@ zero fill. The four-byte MIPS grid checks both direct and padding-adjusted
 entry candidates with delay slots. The fixture languages reuse the stock
 decoders and calling conventions through the stage corpus's `specs/` directory.
 
+`kuna-gapwalk-callee.xml` checks that a function called directly only from
+functions the gap walk (`aif`) finds is in the inventory too, on a stripped
+static AArch64 image without `.eh_frame` whose two callers are reached only
+through a function-pointer table.
+
+`kuna-gapwalk-switch.xml` checks that the case blocks the gap walk takes for
+functions do not turn their switch into a call table, on a stripped i386 image,
+and that the `pop` after a function's opening `call .+5` is no function.
+
+`kuna-gapwalk-loop.xml` checks the same for a switch without a stack frame, whose
+case blocks go back into the loop around it.
+
+`kuna-gapwalk-tailtable.xml` is the counterpart of both: six functions reached only
+through a range-checked table of tail calls, on a stripped x86-64 image, stay
+functions, because nothing shows that they are blocks of the dispatcher.
+
+`kuna-gapwalk-backtable.xml` checks the same for handlers that tail-call their
+dispatcher when the dispatcher is in no function list, so that the jump back looks
+like a loop of the function before it.
+
+`kuna-gapwalk-misread-thumb.xml` checks that a call spelled by a Thumb function the
+gap walk read as A32 adds no function to a stripped interworking image.
+
+`kuna-thunkentry-next-function.xml` checks that a function whose whole body is a
+call to the function right after it is a thunk and not a program-counter read.
+
+`kuna-falseentry-pic-pool.xml` checks that a number in the literal pool of a
+position-independent Thumb image is not read as a code pointer, which cost the
+function behind the address it spells its entry.
+
+`kuna-falseentry-relocated-pool.xml` checks that such a word is a code pointer
+when a dynamic relocation covers it, packed (`.relr.dyn`) or not.
+
 `kuna-sparc-call-continuation.xml` checks that raw-image discovery follows
 the continuation of a SPARC delayed call inside its caller, without adding
 it as a third function beside the caller and callee.
@@ -1133,6 +1184,12 @@ variable nothing assigns.
 trailing flexible array member the C grammar once refused, and a prototype taking
 a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
 `p->data[0]` under the declared signature.
+
+`kuna-arrayparam.xml` states three prototypes whose parameters are arrays of
+unknown size, which the C grammar once refused: `char *const v[]` through
+`map prototype`, `int4 m[][4]` and an unnamed `char *[]` through `parse line
+extern`. Each is the pointer C adjusts it to, so gcc -O2 x86-64 code reading
+`v[1]`, `m[i][2]` and the third pointer prints under the declared signatures.
 
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
@@ -2073,3 +2130,20 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 (hand-written i386) the copy's only own location is the argument pushed for a
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
+
+`kuna-signedchar.xml` checks option `signedchar` (default `on`) on the same functions
+built for AArch64 Android, whose plain `char` is unsigned, and for Apple arm64, whose
+plain `char` is signed. Off, the Android build reads each byte the binary sign-extends,
+compares signed or shifts arithmetically as plain `char`, which its own ABI
+zero-extends (#1, #8). By default each such read is a read of kuna's signed byte,
+`int1` (#2, #4 to #7, #10), `signed char` under `ctypes` (#3), and a constant with the
+top bit set prints as its negative value (#7). Bytes compared only for equality keep
+plain `char` (#9), and the Apple build prints as it does with the option off (#1, #8,
+#9, #10). The test's own image is a Hexagon byte load, a target only its compiler
+spec's `<char_type signed="false"/>` marks: it returns plain `char` off and the signed
+byte by default (#11).
+
+`kuna-signedchar-switch.xml` checks the same option on two ARM functions. A `switch`
+over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
+selector is never negative there. The signed low bytes of two loaded words compare as
+`(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
