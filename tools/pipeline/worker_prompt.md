@@ -47,7 +47,7 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
    `// (kuna)` comment.
 2. **Never modify `docs/baseline.json`.** The loop must keep `kuna test --all --baseline docs/baseline.json`
    at PARITY OK without re-pinning. (You DO regenerate `docs/baseline-stages.json` to add your new stage test.)
-3. **ElementId** in the 4000+ range — grep the existing `kuna_*.rs` sources and `phases.toml`
+3. **ElementId** in the 4000+ range — grep the existing `kuna_*.rs` sources and `phases.d/`
    for the highest id already used and pick the next free one.
 4. **Decide first whether this is a FEATURE or a FIX.** A feature is a judgement call --
    faithfulness vs readability, a speculative or destructive recovery, a speed trade, a
@@ -59,8 +59,9 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
    A feature for one target (architecture, OS, format, source language) defaults on, is
    inert elsewhere, and its row names the target first. `docs/option-surface-study.md` has
    the decision record.
-   **For a feature, the option must be LLM-discoverable.** Add a `settableTable` row in
-   `decompiler/crates/kuna-decomp/phases.toml` with EVERY field populated, especially:
+   **For a feature, the option must be LLM-discoverable.** Add a `settableTable` row as its own
+   file `decompiler/crates/kuna-decomp/phases.d/NNNN-{{SLUG}}.toml` (`NNNN` one past the highest
+   there; `phases.d/README.md`) with EVERY field populated, especially:
    `source_decompiler="angr"`, `inspiration="{{TEST_NAME}}; <angr pass/class>; {{SELECTOR}}"`,
    `change_kind` ∈ correctness-fix|presentation-default|structure-recovery|opt-in-tool, plus `summary` (WHAT), — plus `tier` (transform if it restructures/duplicates/removes/inserts code; core if near-always-better rendering; analysis for prep passes) and `symptoms` (2–5 output-shaped phrases an LLM would grep for).
    `use_when` (the angr-vs-kuna symptom = WHEN), `example` (HOW). Register the option in
@@ -87,7 +88,7 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
   `tests/stages/README.md`, and the **loweredswitch** feature as the canonical template:
   `git log --oneline | grep loweredswitch`, then read
   `decompiler/crates/kuna-decomp/src/p2_lift/kuna_loweredswitch.rs`, its anchors in `coreaction*.rs` /
-  `universalaction.rs` / `options.rs` / `architecture.rs` / `phases.toml`, and
+  `universalaction.rs` / `options.rs` / `architecture.rs` / `phases.d/`, and
   `tests/stages/ghangr-loweredswitch.xml`.
 - Reproduce the gap: `{{KUNA_PY}} -m scripts.pipeline.compare --entry {{TEST_NAME}}` (read both
   decompilations and the metrics/signals). Confirm angr really is better and pin down the *one*

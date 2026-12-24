@@ -37,10 +37,18 @@ fn github_anchor_matches_rendered_heading_text() {
     }
 }
 
-/// The lines of the registry source, `phases.toml`.
+/// The lines of the registry sources: `phases.toml` and every `phases.d/*.toml`.
 fn registry_lines() -> Vec<String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("phases.toml");
-    std::fs::read_to_string(path).unwrap().lines().map(str::to_string).collect()
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![crate_dir.join("phases.toml")];
+    for entry in std::fs::read_dir(crate_dir.join("phases.d")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|x| x == "toml") {
+            files.push(path);
+        }
+    }
+    let text: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    text.iter().flat_map(|t| t.lines()).map(str::to_string).collect()
 }
 
 fn registry_rows(table: &str) -> usize {
