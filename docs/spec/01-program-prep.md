@@ -9068,10 +9068,13 @@ other function's result to one of those imports. An i386 routine that returns an
 releases anything but four arguments is no `WinMain`. A DLL and an image whose subsystem
 is neither the GUI nor the console one have no user entry and are not read.
 
-One limit is left: a routine that exits with the result only in a case of its own (`if
-(fatal) ExitProcess(error);`) reads like the runtime's `doexit`, which can return too.
-Where the code behind it neither exits nor returns (`Report(Load(...)); Work();
-Sleep(INFINITE);`), its argument is still taken for the exit status.
+One limit is left, in programs without a C runtime: an exit that hangs on something other
+than a test of the result still counts. So a setup routine that takes the arguments of an
+entry function is named after it in `if (!ready) ExitProcess(error); return Run();`, where
+the other path returns another call's result, in `if (Failed(error)) Quit(error);
+Quit(Run());`, where `Quit` is a routine of the image, and in `Report(Load(...)); Work();
+Sleep(INFINITE);`, where `Report` exits only in a case of its own, as the runtime's
+`doexit` does. On x86-64 a DLL-style entry function in an executable is named this way too.
 
 A program a protector wraps starts in the protector's code, which leads to no startup.
 Where none of the above holds on x86-64, `kuna_pemain.rs (static_invoke_main)` looks in
