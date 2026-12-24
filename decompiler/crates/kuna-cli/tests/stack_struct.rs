@@ -218,8 +218,8 @@ fn two_escaped_addresses_stay_two_objects() {
 }
 
 /// A 16-byte store through a pointer to an array is the compiler's
-/// `__builtin_memset`, or `__builtin_memcpy` from a variable: C assigns no
-/// array. A value with no address to copy from keeps the assignment.
+/// `__builtin_memset`, or `__builtin_memmove` from a variable, which the pointer may
+/// lead into: C assigns no array. A value with no address to copy from keeps the assignment.
 #[test]
 fn wide_stores_through_a_pointer_print_as_c() {
     let fixture = common::fixture("widestore_x86_64.so");
@@ -228,7 +228,7 @@ fn wide_stores_through_a_pointer_print_as_c() {
     for want in [
         "  __builtin_memset((char (*)[16])&a0[1],0,0x10);",
         "    __builtin_memset(a0++,0,0x10);",
-        "  __builtin_memcpy(a0,&v1,0x10);\n  __builtin_memcpy(a2,&v1,0x10);",
+        "  __builtin_memmove(a0,&v1,0x10);\n  __builtin_memmove(a2,&v1,0x10);",
         "  *a0 = aesenc(*a1,v1);",
     ] {
         assert!(code.contains(want), "missing `{want}`:\n{code}");
@@ -265,7 +265,7 @@ int main(void) {{
 }
 
 /// A 16-byte piece reads through `unsigned __int128`, a plain 16-byte store or
-/// copy is the compiler's `__builtin_memset`/`__builtin_memcpy`, which need no
+/// copy is the compiler's `__builtin_memset`/`__builtin_memmove`, which need no
 /// declaration, and nothing prints an array-typed value.
 #[test]
 fn wide_pieces_print_as_c() {
@@ -274,8 +274,8 @@ fn wide_pieces_print_as_c() {
     assert_eq!(status, 0, "{stderr}");
     for want in [
         "  __builtin_memset(&v2,0,0x10);",
-        "  __builtin_memcpy(&v2,&v3[0],0x10);",
-        "  __builtin_memcpy(&v1,&v2,0x10);",
+        "  __builtin_memmove(&v2,&v3[0],0x10);",
+        "  __builtin_memmove(&v1,&v2,0x10);",
     ] {
         assert!(code.contains(want), "missing `{want}`:\n{code}");
     }

@@ -2847,9 +2847,9 @@ C has no scalar of 3, 5, 6, 7 or 9 to 15 bytes, and no form may compile to a
 different meaning, so those widths are handled by what the statement does.
 `printc.rs (PrintC::emit_wide_copy)` prints a plain `COPY` into such bytes, or
 into 16 bytes, as `__builtin_memset` when the source is a constant whose bytes
-are all equal and as `__builtin_memcpy` when it is another such piece or a
+are all equal and as `__builtin_memmove` when it is another such piece or a
 variable, with the exact byte count (`__builtin_memset(&v2,0,0x10);`,
-`__builtin_memcpy((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
+`__builtin_memmove((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
 variable that takes a copy out of such bytes is copied the same way, since an
 array cannot be assigned. They are the compiler's builtins, as the printer's
 other copies are, because they need no declaration: a program that never calls
@@ -2858,7 +2858,9 @@ unit holding such a copy did not compile. `printc.rs
 (PrintC::emit_wide_store)` prints a `STORE` through a pointer to an array of the
 stored size by the same rule, since C assigns no array either:
 `__builtin_memset((char (*)[16])&a0[1],0,0x10);` for a zeroed vector register,
-and `__builtin_memcpy(a0,&v1,0x10);` for a variable. A store through a pointer
+and `__builtin_memmove(a0,&v1,0x10);` for a variable. The copy is a memmove because
+the instruction reads all its bytes before it writes one and nothing proves that the
+pointer leads outside the source. A store through a pointer
 to a volatile array, and one of a value that has no address (an intrinsic's
 result, `*a0 = aesenc(*a1,v1);`), keep the assignment, which no compiler
 accepts. A read of 3,

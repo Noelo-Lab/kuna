@@ -2721,7 +2721,7 @@ struct PartialWalk {
     result_type: Option<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
-/// The bytes a `__builtin_memset` or `__builtin_memcpy` writes
+/// The bytes a `__builtin_memset` or `__builtin_memmove` writes
 /// ([`PrintC::wide_source`]).
 enum WideSource {
     /// One byte, repeated.
@@ -12375,7 +12375,7 @@ impl PrintC {
 
     /// (kuna `partialaccess`) A plain store or copy of a width C has no scalar
     /// for, into bytes no member names, as the compiler's `__builtin_memset` or
-    /// `__builtin_memcpy` of exactly those bytes. Like the printer's other copies
+    /// `__builtin_memmove` of exactly those bytes. Like the printer's other copies
     /// they need no declaration: a program that never calls `memset` or `memcpy`
     /// imports neither, so a unit would declare neither. The source is a
     /// constant whose bytes are all equal, the same kind of piece, or a variable;
@@ -12492,11 +12492,13 @@ impl PrintC {
     }
 
     /// (kuna `partialaccess`) Open the builtin that writes `source`; the
-    /// caller pushes the target's address, then [`Self::push_wide_source`].
+    /// caller pushes the target's address, then [`Self::push_wide_source`]. The
+    /// instruction reads all its bytes before it writes one, and nothing proves the
+    /// two places apart (a pointer may lead into the source), so a copy is a memmove.
     fn push_wide_call(&mut self, source: &WideSource, op: OpId) {
         let key = Some(op_key(op));
         self.push_op(&tokens::FUNCTION_CALL, key);
-        let callee = if matches!(source, WideSource::Fill(_)) { "__builtin_memset" } else { "__builtin_memcpy" };
+        let callee = if matches!(source, WideSource::Fill(_)) { "__builtin_memset" } else { "__builtin_memmove" };
         self.push_atom(&Atom::syntax(callee, TagType::FuncToken, crate::printlanguage::SyntaxHighlight::funcname_color));
         self.push_op(&tokens::COMMA, key);
         self.push_op(&tokens::COMMA, key);
