@@ -718,6 +718,10 @@ case blocks go back into the loop around it.
 through a range-checked table of tail calls, on a stripped x86-64 image, stay
 functions, because nothing shows that they are blocks of the dispatcher.
 
+`kuna-gapwalk-backtable.xml` checks the same for handlers that tail-call their
+dispatcher when the dispatcher is in no function list, so that the jump back looks
+like a loop of the function before it.
+
 `kuna-gapwalk-misread-thumb.xml` checks that a call spelled by a Thumb function the
 gap walk read as A32 adds no function to a stripped interworking image.
 

@@ -10910,7 +10910,12 @@ the stack pointer at the jump is off its value at the function's entry and a pat
 through the target brings it back exactly at a return, which a tail call, made
 after the frame is torn down, cannot; or a path through the target branches to an
 address between the entry and the jump that the function's own path to the jump
-runs through, the loop around the switch. The stack pointer is followed through
+runs through, the loop around the switch. That address must be shown to be the
+function's own: fall-throughs lead to it from the entry (past a call only when the
+callee can return), or branches made while the stack pointer is off its entry value.
+Any other branch, a conditional one included, can be a tail call into a dispatcher
+that is in no function list, whose handlers tail-call it back (fixture
+`callbacktable_x64`). The stack pointer is followed through
 the p-code, calls included (an i386 callee's `ret n` is read from its code).
 Everywhere else a gap-walk entry votes like any other and stays an entry. The
 proof takes eleven case blocks of coreutils `mv` (i386 without `.eh_frame`) out of
@@ -11096,7 +11101,9 @@ Thumb code pointer stored in data, in a literal pool the Listing proves, or nami
 candidate. The pools of a position-independent image (`ET_DYN`) hold offsets, which
 can equal a code address, so there only the words a dynamic relocation covers,
 packed (`SHT_RELR`) or not, are read (fixtures `poolpic_thumb`, `poolrel_thumb` and
-`poolrelr_thumb`). An entry is **attested** when a symbol, an entry oracle, a load-time
+`poolrelr_thumb`). Android's packed tables (`SHT_ANDROID_REL`, `SHT_ANDROID_RELA`) are
+not decoded, so a pool pointer only they cover is missed. An entry is **attested**
+when a symbol, an entry oracle, a load-time
 oracle other than the pattern scan, a code-pointer scan, a call table or a direct call
 (from any candidate's decoded code) names it, and an attested entry is never dropped:
 a hand-written routine can fall into a second, separately called one. Three facts make

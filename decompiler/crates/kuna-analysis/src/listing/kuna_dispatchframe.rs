@@ -12,7 +12,10 @@
 //!   leaves the stack as it found it.
 //! - **It goes back before the jump.** A path through the target branches to an
 //!   address between the entry and the jump that the function's own path to the
-//!   jump runs through: the loop around the switch.
+//!   jump runs through: the loop around the switch. The address must be shown to
+//!   be the function's own ([`Edge::own`]): a dispatcher that only tail calls
+//!   reach is in no function list, so it counts as code of the function before
+//!   it, and its handlers tail-call it as a loop's blocks go back.
 //!
 //! Neither fact holding proves nothing: a function without a frame dispatches to
 //! its blocks and to other functions in the same way.
@@ -60,6 +63,7 @@ pub(super) struct Frames<'a> {
     code_space: &'a Rc<AddrSpace>,
     exec: &'a [(u64, u64)],
     preserved: &'a [(u64, u64)],
+    continues: &'a dyn Fn(u64) -> bool,
     sp: VarnodeData,
     abi: Abi,
     purges: HashMap<u64, Option<i64>>,
@@ -75,10 +79,23 @@ struct Ran {
     is_call: bool,
     returns: bool,
     falls: bool,
+    /// It jumps to the next instruction, which `falls` covers as well.
+    jumps_next: bool,
+}
+
+/// One step of a function's code towards a table jump.
+struct Edge {
+    from: u64,
+    /// The step stays in the function. A fall-through does, unless a call before
+    /// it does not return; so does a branch made while the stack pointer is off
+    /// its value at the entry. Any other branch, conditional ones included, can
+    /// be a tail call.
+    own: bool,
 }
 
 impl<'a> Frames<'a> {
     /// `None` where the stack pointer or a call's effect on it is not modelled.
+    /// `continues` says whether the call at an address returns.
     pub(super) fn new(
         file: &object::File,
         arch: &Architecture,
@@ -86,6 +103,7 @@ impl<'a> Frames<'a> {
         code_space: &'a Rc<AddrSpace>,
         exec: &'a [(u64, u64)],
         preserved: &'a [(u64, u64)],
+        continues: &'a dyn Fn(u64) -> bool,
     ) -> Option<Self> {
         use object::{Architecture as A, Object};
         let abi = match file.architecture() {
@@ -97,33 +115,38 @@ impl<'a> Frames<'a> {
         };
         let sp = arch.manage().get_stack_space()?.get_spacebase(0).ok()?;
         let sp = VarnodeData { space: sp.space, offset: sp.offset, size: sp.size };
-        Some(Frames { translate, code_space, exec, preserved, sp, abi, purges: HashMap::new() })
+        Some(Frames { translate, code_space, exec, preserved, continues, sp, abi, purges: HashMap::new() })
     }
 
     /// Whether some target in `cases` of the table jump at `jump` is a block of
     /// the function at `entry`, which holds the jump.
     pub(super) fn shares_body(&mut self, entry: u64, jump: u64, cases: &[u64]) -> bool {
-        let Some((state, path)) = self.reach(entry, jump) else { return false };
+        let Some((state, body)) = self.reach(entry, jump) else { return false };
         let framed = matches!(self.sp_of(&state), Some(slot) if slot != Slot::At(0));
         let mut seen = HashSet::new();
         cases.iter().any(|&case| {
             seen.insert(case)
                 && self.search(case, entry, state.clone(), |ran, balanced| {
                     (framed && ran.returns && balanced)
-                        || ran.branches.iter().any(|&to| to > entry && to <= jump && path.contains(&to))
+                        || ran.branches.iter().any(|&to| to > entry && to <= jump && body.contains(&to))
                 })
         })
     }
 
     /// The state after the jump at `jump` on a static path from `entry`, and the
-    /// addresses the function runs through on the way to it.
+    /// addresses on the way to it that are shown to be the function's own.
     fn reach(&mut self, entry: u64, jump: u64) -> Option<(State, HashSet<u64>)> {
         let start = vec![(self.key(&self.sp)?, Slot::At(0))];
         let mut found = None;
-        let mut edges: HashMap<u64, Vec<u64>> = HashMap::new();
+        let mut edges: HashMap<u64, Vec<Edge>> = HashMap::new();
+        let sp = self.key(&self.sp)?;
+        let continues = self.continues;
         self.walk(entry, start, None, |at, ran, next| {
+            let framed = ran.after.iter().any(|&(k, slot)| k == sp && slot != Slot::At(0));
+            let after = at.wrapping_add(u64::from(ran.len));
             for &to in next {
-                edges.entry(to).or_default().push(at);
+                let falls = to == after && !ran.jumps_next && (!ran.is_call || continues(at));
+                edges.entry(to).or_default().push(Edge { from: at, own: framed && !ran.is_call || falls });
             }
             if at == jump {
                 found = Some(ran.after.clone());
@@ -134,13 +157,25 @@ impl<'a> Frames<'a> {
         let mut path = HashSet::from([jump]);
         let mut work = vec![jump];
         while let Some(at) = work.pop() {
-            for &from in edges.get(&at).into_iter().flatten() {
-                if path.insert(from) {
-                    work.push(from);
+            for edge in edges.get(&at).into_iter().flatten() {
+                if path.insert(edge.from) {
+                    work.push(edge.from);
                 }
             }
         }
-        Some((state, path))
+        let mut own: HashMap<u64, Vec<u64>> = HashMap::new();
+        for (&to, from) in &edges {
+            for edge in from.iter().filter(|edge| edge.own) {
+                own.entry(edge.from).or_default().push(to);
+            }
+        }
+        let mut body = HashSet::from([entry]);
+        let mut work = vec![entry];
+        while let Some(at) = work.pop() {
+            work.extend(own.get(&at).into_iter().flatten().filter(|&&to| body.insert(to)));
+        }
+        body.retain(|at| path.contains(at));
+        Some((state, body))
     }
 
     /// Whether `done(instruction, balanced)` holds for one on a static path from
@@ -287,6 +322,7 @@ impl<'a> Frames<'a> {
             is_call: false,
             returns: false,
             falls: super::kuna_switchtable::falls_through(ops),
+            jumps_next: false,
         };
         let mut skips = false;
         for op in ops {
@@ -294,7 +330,8 @@ impl<'a> Frames<'a> {
             match op.opcode {
                 OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => match target.map(|vn| vn.offset) {
                     Some(to) if to != next => ran.branches.push(to),
-                    _ => {
+                    to => {
+                        ran.jumps_next |= to.is_some() && op.opcode == OpCode::CPUI_BRANCH;
                         skips = true;
                         ran.falls = true;
                     }

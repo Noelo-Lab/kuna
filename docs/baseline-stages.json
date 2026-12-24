@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7717,
-    7717
+    7720,
+    7720
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1812,6 +1812,9 @@
     "data:GUIMAIN #4: the entry point calls DllMain by name",
     "data:GUIMAIN #5: the initializer keeps its anonymous name",
     "data:GUIMAIN #6: DllMain takes its declaration",
+    "data:Gap walk back table #1: the callers of both dispatchers are listed",
+    "data:Gap walk back table #2: the handlers of a dispatcher reached by a jump are listed",
+    "data:Gap walk back table #3: the handlers of a dispatcher reached by a conditional jump are listed",
     "data:Gap walk callee #1: the callee of the gap walk's functions is a function, only with aif on",
     "data:Gap walk callee #2: the first table-only caller is a gap-walk entry",
     "data:Gap walk callee #3: the second table-only caller is a gap-walk entry",

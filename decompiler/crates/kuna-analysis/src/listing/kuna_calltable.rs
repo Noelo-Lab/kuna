@@ -152,7 +152,13 @@ pub fn scan(
         let known = if own { attested } else { all };
         move |t: u64| known.contains(&t) && Some(t) != owner
     };
-    let mut frames = super::kuna_dispatchframe::Frames::new(file, arch, translate, &code_space, &exec, &preserved);
+    let returning = std::cell::OnceCell::new();
+    let continues = |at: u64| {
+        let returns = returning.get_or_init(|| super::kuna_poolextents::returning_entries_with(listing, true));
+        listing.instruction_at(at).is_some_and(|i| super::kuna_poolextents::falls_through_with(i, returns, true))
+    };
+    let mut frames =
+        super::kuna_dispatchframe::Frames::new(file, arch, translate, &code_space, &exec, &preserved, &continues);
     let reads: Vec<_> = reads
         .into_iter()
         .map(|(call, vma, owner, read)| {
