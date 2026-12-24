@@ -59,7 +59,7 @@
 //! Most of the mid-body entries that remain never touch decoded code (a hole that
 //! is the tail of a function, ending in its own return), which this rule cannot see.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::listing::{FlowKind, Listing};
 
@@ -85,9 +85,9 @@ pub struct BracketEvidence {
 /// What tells data in executable memory from code.
 #[derive(Default)]
 struct CodeData {
-    /// The addresses of the words, aligned or not, that hold a code address.
-    words: HashSet<u64>,
-    /// Those code addresses: what an operand or a table names.
+    /// The words, aligned or not, that hold a code address, and that address.
+    words: HashMap<u64, u64>,
+    /// The code addresses among them: what an operand or a table names.
     named: HashSet<u64>,
     /// The addresses of the bytes of a constant: what an operand a little in front
     /// reads, a string, and [`MARKS`].
@@ -185,8 +185,18 @@ impl BracketEvidence {
         (hole..end).any(|at| {
             data.constants.contains(&at)
                 || at != start && (data.named.contains(&at) || self.pointers.contains(&at))
-                || at + 4 < end && data.words.contains(&at) && data.words.contains(&(at + 4))
+                || at + 4 < end && data.words.contains_key(&at) && data.words.contains_key(&(at + 4))
         })
+    }
+
+    /// Whether `at` is a word of the switch table behind a function: the word there and
+    /// a neighbour hold addresses inside that function. False off i386, where nothing
+    /// is known.
+    pub(super) fn in_switch_table(&self, listing: &Listing, at: u64) -> bool {
+        let Some(data) = self.data.as_ref().filter(|data| data.words.contains_key(&at)) else { return false };
+        let Some(owner) = listing.function_containing(at).map(|f| f.entry) else { return false };
+        let case = |word: u64| data.words.get(&word).is_some_and(|&to| owner < to && to < at);
+        case(at) && (case(at + 4) || at.checked_sub(4).is_some_and(case))
     }
 
     /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
@@ -220,7 +230,7 @@ impl CodeData {
         for (at, word) in (address..).zip(data.windows(4)) {
             let value = u64::from(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
             if exec.iter().any(|&(lo, hi)| lo <= value && value < hi) {
-                self.words.insert(at);
+                self.words.insert(at, value);
                 self.named.insert(value);
             }
         }

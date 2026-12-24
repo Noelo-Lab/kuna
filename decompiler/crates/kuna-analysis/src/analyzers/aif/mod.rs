@@ -36,8 +36,10 @@
 //! (`engine.rs` `commit_analysis_output`: `name_function` + `add_function` +
 //! `register_symbol`), so a discovered gap function becomes `sub_<addr>`,
 //! decompilable by name. The flow-repair half ("schedule myself to run again,
-//! disassemble the body") is **inherited**: kuna's engine decompiles any
-//! registered entry on demand, so emitting the entry is the whole job here.
+//! disassemble the body") is the caller's: `passes::run_listing_consumers`
+//! resumes the Listing walk from the accepted entries, so the functions they
+//! call directly become functions too. It walks the blocks [`kuna_aifrunin`]
+//! refuses as well, for their callees alone.
 //!
 //! # Origin (upstream Ghidra, the tree kuna was ported from)
 //!
@@ -226,6 +228,8 @@ struct GapDecoder<'a> {
     /// When collected, every address an accepted AIF body runs into by
     /// fall-through or a conditional branch, and every address of a refused body.
     straight_line: Option<BTreeSet<u64>>,
+    /// (kuna, `aifrunin`) The starts of the blocks of other functions found in gaps.
+    blocks: Vec<u64>,
     scratch: Decoded,
     mnemonics: Vec<Rc<str>>,
     visited: HashSet<u64>,
@@ -311,7 +315,7 @@ impl<'a> GapDecoder<'a> {
             translate, code_space, exec_ranges, prior_partition: None, cache: BTreeMap::new(),
             measure_encoded_len: translate.translate_base().section_instruction_stride.is_some() && translate.may_have_delay_slots(),
             spare: None, frame_instructions: None, memo: None, full_capture: None, keep_ops: true,
-            frame_probe: false, prologue_starts: None, straight_line: None, scratch: Decoded::default(), mnemonics: Vec::new(),
+            frame_probe: false, prologue_starts: None, straight_line: None, blocks: Vec::new(), scratch: Decoded::default(), mnemonics: Vec::new(),
             visited: HashSet::new(), worklist: Vec::new(), linear_run: None, linear_events: VecDeque::new(),
             #[cfg(test)]
             peak_cache_len: 0,
@@ -929,10 +933,11 @@ pub fn run_aif(
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
 ) -> Vec<u64> {
     run_aif_sharing(listing, translate, code_space, exec_ranges, aifstrict, aifcorroborate, aifbracket,
-        aifpoolslide, None)
+        aifpoolslide, None, &mut Vec::new())
 }
 
-/// [`run_aif`] over decodes shared through `memo`.
+/// [`run_aif`] over decodes shared through `memo`. `blocks` receives the starts of
+/// the code found in gaps that is a block of another function.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_aif_sharing(
     listing: &Listing,
@@ -944,6 +949,7 @@ pub(crate) fn run_aif_sharing(
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
+    blocks: &mut Vec<u64>,
 ) -> Vec<u64> {
     let _probe = arm_gap_probe_scope(translate);
     let poolslide = aifpoolslide.map(|arch| (arch, Rc::clone(&code_space)));
@@ -953,7 +959,9 @@ pub(crate) fn run_aif_sharing(
         strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: true,
         poolslide,
     };
-    aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None)
+    let entries = aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None);
+    blocks.append(&mut decoder.blocks);
+    entries
 }
 
 /// Retain pre-frame validation extents while admitting starts only in current gaps.
@@ -1163,7 +1171,8 @@ fn aif_candidates(
         // A trained fingerprint can have the right total length while its first
         // instruction exceeds the slot. Check before classifying or walking the body.
         let probe_here = allowed && listing.is_undefined(gap_start) && !claimed.overlaps(gap_start, last)
-            && stride.is_none_or(|width| decoder.probe(gap_start).is_some_and(|insn| insn.encoded_len <= width.get()));
+            && stride.is_none_or(|width| decoder.probe(gap_start).is_some_and(|insn| insn.encoded_len <= width.get()))
+            && !bracket.is_some_and(|evidence| evidence.in_switch_table(listing, gap_start));
         // (kuna, `aifnoppad`) No entry starts on filler: filler in front of a known
         // function or zero fill is not probed, and an accept moves past padding.
         let filler = match &mut padding {
@@ -1220,7 +1229,10 @@ fn aif_candidates(
                     let at = padding_entry.unwrap_or(gap_start);
                     match kuna_aifrunin::run_in(listing, decoder, evidence, consumed, at, gap_hi) {
                         kuna_aifrunin::RunIn::No => Probe::Accept(body),
-                        kuna_aifrunin::RunIn::Block => Probe::Uncorroborated(body),
+                        kuna_aifrunin::RunIn::Block(start) => {
+                            decoder.blocks.push(start);
+                            Probe::Uncorroborated(body)
+                        }
                         kuna_aifrunin::RunIn::Function(start, whole) => {
                             run_in = Some(start);
                             Probe::Accept(whole)

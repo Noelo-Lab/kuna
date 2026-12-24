@@ -513,6 +513,7 @@ kuna_options! { self, p1;
     },
     "callarrayextent" => on_off!(call_array_extent, "Call-escaped frame array extent"),
     "stackstruct" => on_off!(stack_struct, "Address-taken frame record layout"),
+    "countedwalk" => on_off!(counted_walk, "Counted stack pointer-walk extent"),
     "arrayextent" => {
         let (val, msg) =
             crate::p6_variables::kuna_arrayextent::OptionArrayExtent.apply(p1)?;
@@ -965,6 +966,9 @@ kuna_options! { self, p1;
     },
     "widestrings32" => {
         on_off!(analysis_widestrings32, "UTF-32 width of the string-literal pass")
+    },
+    "kernlog" => {
+        on_off!(analysis_kernlog, "Log-level prefix of a Linux kernel module's message literals")
     },
     "entry_disc" => on_off!(analysis_entry_disc, "Entry-discovery analysis pass"),
     "x86listingswitch" => {

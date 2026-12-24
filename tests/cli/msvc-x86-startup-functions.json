@@ -22,7 +22,8 @@
       "^0x401510\\b",
       "^0x401540\\b",
       "^0x401580\\b",
-      "^0x4015a0\\b"
+      "^0x4015a0\\b",
+      "^0x4015b0\\b"
     ],
     "stdout_absent": [
       "^0x4012e0\\b",
@@ -42,10 +43,10 @@
   },
   "target": {
     "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe",
-    "binary_sha256": "5c88389855062b132f29ef3cebdb630278ab194be2367549891dc9fbb7932b25",
+    "binary_sha256": "6b995d1c96c22d2ef4ef082ef23b0f922807619a39ffbd56013b68e25d06bac7",
     "binary_size": 3072,
     "binary_source": "in-repo",
     "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe"
   },
-  "notes": "The functions around a 32-bit MSVC program's startup code. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240, 0x4013b6 and 0x401490 are lookalikes that are blocks of other functions; 0x401480 and the starts from 0x4014b8 on stand right behind data that decodes as code."
+  "notes": "The functions around a 32-bit MSVC program's startup code. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240, 0x4013b6 and 0x401490 are lookalikes that are blocks of other functions; 0x401480 and the starts from 0x4014b8 on stand right behind data that decodes as code. Only the exception filter around 0x401354, a block of common_main, calls 0x4015b0."
 }

@@ -31,6 +31,9 @@
 ; break, as code that runs into them: `mov edi,edi` and a switch table, an identifier
 ; behind an odd number of zeros, a string, and the `add eax,0` MASM aligns with.
 ;
+; Nothing but the filter calls `filter_helper`, so it is found only where the walk reads
+; the filter, which is no function.
+;
 ; Build: nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm
 %define IMAGE_DLL 0
 %define LEAVES 12
@@ -263,7 +266,7 @@ common_main:
     mov [ebp-32], eax
     push ecx
     push eax                            ; the pair again
-    call leaf8
+    call filter_helper
     pop ecx
     pop ecx
     ret
@@ -461,6 +464,13 @@ behind_fill:
     push eax
     call leaf0
     pop ecx
+    ret
+    align 16, db 0xcc
+
+filter_helper:
+    xor eax, eax
+    cmp [esp+4], eax
+    setne al
     ret
 
 section .rdata

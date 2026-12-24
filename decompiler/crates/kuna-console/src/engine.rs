@@ -78,6 +78,7 @@ use kuna_sleigh::translate::register_translate_ids;
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
+pub use kuna_sleigh::kuna_operandpieces::{OperandPiece, PieceKind, StructuredAssembly};
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -2205,6 +2206,28 @@ impl ConsoleProgram {
         );
         let addr = Address::new(code_space, vma);
         self.arch().translate().print_assembly_into(&addr, mnem, body)
+    }
+
+    /// (kuna) Disassemble the instruction at code-space VMA `vma` with typed
+    /// operand pieces: registers, constants and addresses (dereferenced fixed
+    /// locations, flow targets and PC-relative values resolved to their
+    /// target), each with its byte span in the body. Length, mnemonic and body
+    /// match [`Self::disassemble_at`].
+    ///
+    /// Like [`Self::disassemble_at`], this decodes against the current context
+    /// database: ARM32 callers relying on ELF `$t`/symbol Thumb markers should
+    /// run [`Self::commit_pending_analysis`] first (or decode unannotated
+    /// Thumb addresses under [`Self::with_thumb_pointer`]).
+    pub fn disassemble_structured_at(&self, vma: u64) -> KunaResult<StructuredAssembly> {
+        let code_space = Rc::clone(
+            self.arch()
+                .manage()
+                .get_default_code_space()
+                .ok_or_else(|| KunaError::lowlevel("no default code space"))?,
+        );
+        self.arch()
+            .translate()
+            .print_assembly_structured(&Address::new(code_space, vma))
     }
 
     /// Lift exactly one instruction, before decompiler passes or SSA construction.
@@ -7209,6 +7232,17 @@ fn commit_analysis_output(
     let wide = if prog.arch().analysis_widestrings { out.wide_strings.as_slice() } else { &[] };
     let wide32 =
         if prog.arch().analysis_widestrings32 { out.wide_strings32.as_slice() } else { &[] };
+    //    (kuna `kernlog`) A kernel module's level-prefixed literals go before the
+    //    1-byte facts, whose run starts one byte inside each; the addresses are
+    //    parked for the printer, which spells the prefix as its macro.
+    let kernlog =
+        if prog.arch().analysis_kernlog { out.kernlog_strings.as_slice() } else { &[] };
+    if !kernlog.is_empty() {
+        let mut literals: Vec<u64> = kernlog.iter().map(|fact| fact.addr).collect();
+        literals.sort_unstable();
+        literals.dedup();
+        prog.arch_mut().kernlog_literals = Rc::new(literals);
+    }
     //    The shared `len / char_size` element count stays exact for both: a
     //    terminated fact's len includes its NUL slot, a bounded fact's len IS
     //    the element count (char_size 1, no terminator byte to add).
@@ -7218,6 +7252,7 @@ fn commit_analysis_output(
         .map(|f| (f, 1u32))
         .chain(wide32.iter().map(|f| (f, 4u32)))
         .chain(wide.iter().map(|f| (f, 2u32)))
+        .chain(kernlog.iter().map(|f| (f, 1u32)))
         .chain(out.strings.iter().map(|f| (f, 1u32)))
     {
         if blob_extents.contains(fact.addr) {

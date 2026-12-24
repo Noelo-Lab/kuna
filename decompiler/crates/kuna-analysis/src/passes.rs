@@ -162,12 +162,6 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.
         Box::new(crate::entry::kuna_machomain::MachoMainPass),
-        // (kuna `pemain`) S1 PE user-entry naming: the function the in-image C
-        // runtime startup calls (MSVC `invoke_main`, MinGW `__tmainCRTStartup`) is
-        // named `main`/`wmain`/`WinMain`/`wWinMain`, so a stripped PE stops
-        // reporting its program entry as one more `sub_<addr>`. Registered always
-        // (the pass self-gates on a PE whose recovered entry is unnamed).
-        Box::new(crate::entry::kuna_pemain::PeMainPass),
         // (kuna `armlibcmain`) S1 non-PIE ARM `_start`->`main`: the arm of entry
         // oracle 4 that reads the value crt1 hands `__libc_start_main` out of the
         // image (a literal-pool word, or a statically filled `.got` slot) instead
@@ -626,6 +620,10 @@ fn listing_seeds_for_language(
 /// output-neutral: the commit boundary's entry arm is idempotent by address and
 /// resolves each name from the fully merged `entry_names`, so where a pass's
 /// entries land in the merge order does not change what is installed.
+///
+/// `coldentry`, `pemain` and the half of `elfmain` that reads `_start` are here
+/// because they decode, and the decoder has its image only after the load-time list
+/// has run.
 fn deferred_entry_passes() -> Vec<Box<dyn AnalysisPass>> {
     vec![
         // (kuna `pemain`) `WinMain`/`wWinMain`/`DllMain` read off the arguments the
@@ -633,6 +631,16 @@ fn deferred_entry_passes() -> Vec<Box<dyn AnalysisPass>> {
         Box::new(crate::entry::kuna_guimain::GuiMainPass),
         Box::new(crate::entry::FuncStartPatternPass),
         Box::new(crate::entry::kuna_coldentry::ColdEntryPass),
+        // (kuna `pemain`) S1 PE user-entry naming: the function the in-image C
+        // runtime startup calls (MSVC `invoke_main`, MinGW `__tmainCRTStartup`) is
+        // named `main`/`wmain`/`WinMain`/`wWinMain`, so a stripped PE stops
+        // reporting its program entry as one more `sub_<addr>`. Registered always
+        // (the pass self-gates on a PE whose recovered entry is unnamed). Deferred
+        // because a startup linked into the image is read through the decoder.
+        Box::new(crate::entry::kuna_pemain::PeMainPass),
+        // (kuna `elfmain`) The same for a stripped ELF whose C runtime is linked
+        // in, where the load-time half of the pass has no name to go by.
+        Box::new(crate::entry::kuna_elfmain::ElfStartupMainPass),
     ]
 }
 
@@ -1363,28 +1371,83 @@ pub fn run_listing_consumers_replaying_observed(
         }
     }
 
+    // The Aggressive Instruction Finder gap-walk (`aif`) is NOT a pure-`ctx`
+    // pass: it speculatively decodes undecoded gap bytes, so it needs the live
+    // SLEIGH decoder (the upstream builds its own `PseudoDisassembler`). Drive it
+    // here with the same `translate`/code-space the Listing build held. Its option
+    // is checked before this speculative work; the output keeps the `aif` id for
+    // the defensive commit gate. A no-op (empty `entries`) when there is no code
+    // space. Where the walk's functions are committed, its accepted entries are
+    // walked like any other root (the frame path above seeds them into its
+    // rebuild), so the functions they call join the inventory and the consumers
+    // below read their code.
+    let mut gap_walk = None;
+    let mut guessed = std::collections::BTreeSet::new();
+    if arch.analysis_listing && arch.analysis_aif.enabled() {
+        if let Some(code_space) = arch.manage().get_default_code_space() {
+            let walked = frame_aif.is_some();
+            let mut checked = frame_aif.unwrap_or_else(|| crate::aif::kuna_entrychecks::run(
+                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
+                bracket(listing.exec_ranges()), None,
+            ));
+            crate::entry::drop_inside_sized_bodies(&file, &mut checked.entries);
+            if !walked && walk_committed {
+                // A function a Go pclntab names is committed already, and so is
+                // everything it calls.
+                let named = if arch.source_lang_detected == kuna_decomp::kuna_sourcelang::SourceLang::Go {
+                    crate::pclntab::function_entries(&file)
+                } else {
+                    Vec::new()
+                };
+                let before = seeds.len();
+                guessed.extend(checked.entries.iter().copied().filter(|entry| {
+                    named.binary_search(entry).is_err() && listing.function_at(*entry).is_none()
+                }));
+                seeds.extend(guessed.iter().copied());
+                seeds.sort_unstable();
+                seeds.dedup();
+                // The code the gap walk found to be a block of another function is
+                // walked for what it calls, and is no function itself.
+                let mut blocks: std::collections::BTreeSet<u64> = checked.blocks.iter().copied()
+                    .filter(|at| seeds.binary_search(at).is_err() && listing.function_at(*at).is_none())
+                    .collect();
+                if seeds.len() != before || !blocks.is_empty() {
+                    let mut roots = seeds.clone();
+                    roots.extend(blocks.iter().copied());
+                    roots.sort_unstable();
+                    use crate::listing::kuna_armwalkmode::{misread_callees, misread_entries};
+                    let misread = if crate::loadimage_object::is_arm32_language(&arch.archid) {
+                        misread_entries(&listing, arch, code_space, guessed.iter().copied())
+                    } else {
+                        Vec::new()
+                    };
+                    listing = listing.resume(
+                        &file, arch, translate, &roots, &funcsym_seeds, &seed_names, detail, plan,
+                    );
+                    blocks.retain(|&at| !listing.is_called(at));
+                    listing.forget_functions(&blocks);
+                    if !misread.is_empty() {
+                        listing.forget_functions(&misread_callees(&listing, arch, code_space, misread, &seeds));
+                    }
+                }
+            }
+            gap_walk = Some(checked);
+        }
+    }
     // Seed the function model's no-return / call-fixup flags from the load-time
     // Known passes so the consumer skips already-modeled callees and the fixpoint
     // treats a Known-no-return callee as terminal.
     let mut listing = listing.with_noreturn_seeds(noreturn_seeds, callfixup_seeds);
     let mut out: Vec<(&'static str, AnalysisOutput)> = Vec::new();
     // (kuna `crtnames`) Name the static C runtime before the consumers run, so
-    // they read it like an import. The gap walk below may find more of it.
+    // they read it like an import.
     if arch.analysis_crtnames && crate::fid::kuna_crtnames::applies(&file) {
-        if let Some(code_space) = arch.manage().get_default_code_space().filter(|_| {
-            arch.analysis_listing && arch.analysis_aif.enabled() && frame_aif.is_none()
-        }) {
-            frame_aif = Some(crate::aif::kuna_entrychecks::run(
-                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
-                bracket(listing.exec_ranges()), None,
-            ));
-        }
         let entries = listing.functions().map(|(&entry, _)| entry).chain(committed_entries.iter().copied())
-            .chain(frame_aif.iter().flat_map(|checked| checked.entries.iter().copied()))
+            .chain(gap_walk.iter().flat_map(|checked| checked.entries.iter().copied()))
             .chain(fast_pointer_seeds.iter().copied())
             .collect();
         // Neither gap walk ran, so the functions only a pointer reaches are missing.
-        let follow = frame_aif.is_none() && !arch.analysis_fast_funcdisc;
+        let follow = gap_walk.is_none() && !arch.analysis_fast_funcdisc;
         let crt = crate::fid::kuna_crtnames::run(arch, bytes, entries, listing.exec_ranges(), follow);
         let noreturn: Vec<u64> = crt.noreturn.iter().map(|fact| fact.addr).collect();
         listing = listing.with_noreturn_seeds(&noreturn, &[]).with_library_names(crt.crt_names.clone());
@@ -1405,29 +1468,15 @@ pub fn run_listing_consumers_replaying_observed(
         }));
     }
 
-    // The Aggressive Instruction Finder gap-walk (`aif`) is NOT a pure-`ctx`
-    // pass: it speculatively decodes undecoded gap bytes, so it needs the live
-    // SLEIGH decoder (the upstream builds its own `PseudoDisassembler`). Drive it
-    // here with the same `translate`/code-space the Listing build held. Its option
-    // is checked before this speculative work; the output keeps the `aif` id for
-    // the defensive commit gate. A no-op (empty `entries`) when there is no code
-    // space.
-    if arch.analysis_listing && arch.analysis_aif.enabled() {
-        if let Some(code_space) = arch.manage().get_default_code_space() {
-            let mut aif_out = AnalysisOutput::default();
-            let checked = frame_aif.unwrap_or_else(|| crate::aif::kuna_entrychecks::run(
-                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
-                bracket(listing.exec_ranges()), None,
-            ));
-            aif_out.entries = checked.entries;
-            crate::entry::drop_inside_sized_bodies(&file, &mut aif_out.entries);
-            if !checked.pool_entries.is_empty() {
-                let mut pool_out = AnalysisOutput::default();
-                pool_out.entries = checked.pool_entries;
-                out.push(("poolentry", pool_out));
-            }
-            out.push(("aif", aif_out));
+    if let Some(checked) = gap_walk {
+        let mut aif_out = AnalysisOutput::default();
+        aif_out.entries = checked.entries;
+        if !checked.pool_entries.is_empty() {
+            let mut pool_out = AnalysisOutput::default();
+            pool_out.entries = checked.pool_entries;
+            out.push(("poolentry", pool_out));
         }
+        out.push(("aif", aif_out));
     }
 
     // (kuna, Listing-tier tail-call split) The recursive-descent walk has no notion of a
@@ -1443,14 +1492,14 @@ pub fn run_listing_consumers_replaying_observed(
     if arch.analysis_listing && arch.analysis_tailcallentry {
         let mut tce_out = AnalysisOutput::default();
         tce_out.entries =
-            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &vouched);
+            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed, &vouched);
         out.push(("tailcallentry", tce_out));
     }
 
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
     // entry on a switch case that nothing calls is not a function.
     if arch.analysis_listing && arch.analysis_calltable && listing.has_refs() {
-        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate);
+        let tables = crate::listing::kuna_calltable::scan(&file, &listing, arch, translate, &guessed);
         let mut ct_out = AnalysisOutput::default();
         ct_out.entries = tables.entries;
         ct_out.case_entries = tables.case_entries;

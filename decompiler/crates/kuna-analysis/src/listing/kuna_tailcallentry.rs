@@ -62,7 +62,8 @@
 //!
 //! - an entry bounds a region only where something vouches for it, a symbol,
 //!   another oracle or a direct call, and not where the walk was merely seeded
-//!   by a prologue pattern. Nor does a `__finally` body the function calls and
+//!   by a prologue pattern or by the gap walk's guess, even one that another
+//!   guess calls. Nor does a `__finally` body the function calls and
 //!   jumps over ([`jumped_over_funclet`]);
 //! - the target must not use or tear down a stack frame it never built
 //!   ([`super::kuna_foreignframe`]);
@@ -100,36 +101,67 @@ pub enum Guard {
 
 /// The accepted tail-call function entries, address-sorted.
 ///
-/// `vouched` holds the starts another oracle gives, which bound a region on i386.
+/// `guessed` holds the functions only the gap walk proposed. One it planted inside
+/// a body would make that body's loop branches cross a boundary, so on ARM such an
+/// entry bounds a region only when a call reaches it, or for a branch that shows it
+/// is a tail call ([`opens_frame`], [`closed_frame`]).
+///
+/// `vouched` holds the starts another oracle gives, which bound a region on i386. A
+/// guess bounds none there ([`accepted_i386`]).
 ///
 /// 32-bit ARM and i386; a strict no-op on every other architecture, and on a
 /// Listing built without the reference model or the disassembly text —
 /// [`predecessors_are_branches`] and [`restores_frame`] are satisfied by an absent
 /// model rather than by evidence, so the precondition is structural and not left to
 /// the caller's gate.
-pub fn tail_call_entries(file: &object::File, listing: &Listing, vouched: &BTreeSet<u64>) -> Vec<u64> {
+pub fn tail_call_entries(
+    file: &object::File,
+    listing: &Listing,
+    guessed: &BTreeSet<u64>,
+    vouched: &BTreeSet<u64>,
+) -> Vec<u64> {
     use object::read::Object;
-    let i386 = match file.architecture() {
-        object::Architecture::Arm => false,
-        object::Architecture::I386 => true,
-        _ => return Vec::new(),
-    };
     if !listing.has_refs() || !listing.has_assembly() {
         return Vec::new();
     }
-    let entries: Vec<u64> = listing.functions().map(|(&a, _)| a).collect();
-    let mut bounds = entries.clone();
-    if i386 {
-        bounds.retain(|&e| is_vouched_for(listing, vouched, e) && !jumped_over_funclet(listing, &entries, e));
+    match file.architecture() {
+        object::Architecture::Arm => accepted(listing, guessed),
+        object::Architecture::I386 => accepted_i386(listing, guessed, vouched),
+        _ => Vec::new(),
     }
+}
+
+fn accepted(listing: &Listing, guessed: &BTreeSet<u64>) -> Vec<u64> {
+    let entries: Vec<u64> = listing.functions().map(|(&a, _)| a).collect();
+    let bounds = listing.attested_functions(guessed);
     branch_targets(listing, &entries)
+        .into_iter()
+        .filter(|(target, srcs)| {
+            let call = opens_frame(listing, *target) || srcs.iter().all(|&src| closed_frame(listing, src));
+            probe(listing, if call { &entries } else { &bounds }, *target, srcs).is_ok()
+        })
+        .map(|(target, _)| target)
+        .collect()
+}
+
+/// [`accepted`] on i386, where neither a guess nor a function nothing vouches for
+/// bounds a region. A guess is no owner of the code behind it either: a routine that
+/// is read for its calls or its blocks is one the program names.
+fn accepted_i386(listing: &Listing, guessed: &BTreeSet<u64>, vouched: &BTreeSet<u64>) -> Vec<u64> {
+    let all: Vec<u64> = listing.functions().map(|(&a, _)| a).collect();
+    let entries: Vec<u64> = all.iter().copied().filter(|e| !guessed.contains(e)).collect();
+    let bounds: Vec<u64> = entries
+        .iter()
+        .copied()
+        .filter(|&e| is_vouched_for(listing, vouched, e) && !jumped_over_funclet(listing, &entries, e))
+        .collect();
+    branch_targets(listing, &all)
         .into_iter()
         .filter(|(target, srcs)| probe(listing, &bounds, *target, srcs).is_ok())
         .filter(|(target, srcs)| {
-            !i386
-                || !(foreign_frame(listing, *target)
-                    || reenters_caller(listing, &entries, *target, srcs)
-                    || rejoins_caller(listing, &bounds, *target, srcs))
+            !(foreign_frame(listing, *target)
+                || reenters_caller(listing, &entries, *target, srcs)
+                || rejoins_caller(listing, &bounds, *target, srcs))
         })
         .map(|(target, _)| target)
         .collect()
@@ -140,7 +172,7 @@ pub fn tail_call_entries(file: &object::File, listing: &Listing, vouched: &BTree
 fn is_vouched_for(listing: &Listing, vouched: &BTreeSet<u64>, entry: u64) -> bool {
     vouched.contains(&entry)
         || listing.function_at(entry).is_some_and(|f| f.from_symbol)
-        || listing.refs_to(entry).iter().any(|r| r.kind == RefKind::Call)
+        || listing.is_called(entry)
 }
 
 /// Every unconditional-branch target that is a decoded instruction and not
@@ -306,6 +338,31 @@ fn foreign_frame(listing: &Listing, target: u64) -> bool {
     })
 }
 
+/// How many instructions at a function's start may come before its frame push.
+const FRAME_PUSH_WINDOW: usize = 4;
+
+/// Whether the straight-line code at `target` pushes registers, as a function's
+/// first instructions do and a loop head's do not.
+fn opens_frame(listing: &Listing, target: u64) -> bool {
+    std::iter::successors(listing.instruction_at(target), |i| {
+        (i.flow.kind == FlowKind::Fallthrough).then(|| listing.instruction_at(i.fall_through?)).flatten()
+    })
+    .take(FRAME_PUSH_WINDOW)
+    .any(|i| match i.mnemonic.split('.').next().unwrap_or("") {
+        "push" => true,
+        "stmdb" | "stmfd" => i.operands.starts_with("sp!"),
+        _ => false,
+    })
+}
+
+/// Whether the instruction before the branch at `src` restores the return address
+/// into `lr`, which only a tail call or a `bx lr` follows.
+fn closed_frame(listing: &Listing, src: u64) -> bool {
+    listing.instruction_before(src).is_some_and(|i| {
+        i.fall_through == Some(src) && restores_frame(i) && i.operands.trim_end_matches('}').ends_with("lr")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +406,107 @@ mod tests {
             operands: operands.into(),
             pcode: None,
         }
+    }
+
+    /// `worker` at 0x100 loops from 0x120 back to 0x108. The gap walk's guess at
+    /// 0x118, a block of that loop, is no function boundary the loop crosses; a
+    /// function the walk found there is one.
+    #[test]
+    fn a_guessed_entry_is_no_boundary() {
+        use super::super::{DiscoveredFunction, FlowType};
+        let flow = |kind| FlowType { kind, ..Default::default() };
+        let at = |addr, kind, flows: &[u64]| {
+            let falls = kind == FlowKind::Fallthrough;
+            let i = insn("", "");
+            (addr, Insn { addr, len: 8, fall_through: falls.then_some(addr + 8), flow: flow(kind), flows: flows.to_vec(), ..i })
+        };
+        let insns = [
+            at(0x100, FlowKind::Fallthrough, &[]),
+            at(0x108, FlowKind::Fallthrough, &[]),
+            at(0x110, FlowKind::Return, &[]),
+            at(0x118, FlowKind::Fallthrough, &[]),
+            at(0x120, FlowKind::UnconditionalBranch, &[0x108]),
+        ];
+        let func = |entry| {
+            (entry, DiscoveredFunction { entry, name: None, from_symbol: false, has_no_return: false, call_fixup: None })
+        };
+        let l = Listing::from_partition(insns.into_iter().collect(), [0x100, 0x118].map(func).into(), vec![(0, u64::MAX)]);
+        assert_eq!(accepted(&l, &BTreeSet::new()), vec![0x108]);
+        assert!(accepted(&l, &BTreeSet::from([0x118])).is_empty());
+    }
+
+    /// `_vfprintf_r` at 0x100 tail-calls `__sbprintf` at 0x118, past a guess at
+    /// 0x110. Either the callee's frame push or the caller's restored `lr` says
+    /// the branch leaves the function.
+    #[test]
+    fn a_tail_call_crosses_a_guessed_entry() {
+        use super::super::{DiscoveredFunction, FlowType};
+        let flow = |kind| FlowType { kind, ..Default::default() };
+        let l = |before: (&str, &str), first: (&str, &str)| {
+            let at = |addr, text: (&str, &str), kind, flows: &[u64]| {
+                let falls = kind == FlowKind::Fallthrough;
+                let i = insn(text.0, text.1);
+                (addr, Insn { addr, len: 8, fall_through: falls.then_some(addr + 8), flow: flow(kind), flows: flows.to_vec(), ..i })
+            };
+            let insns = [
+                at(0x100, before, FlowKind::Fallthrough, &[]),
+                at(0x108, ("b.w", "0x118"), FlowKind::UnconditionalBranch, &[0x118]),
+                at(0x110, ("bx", "lr"), FlowKind::Return, &[]),
+                at(0x118, first, FlowKind::Fallthrough, &[]),
+                at(0x120, ("bx", "lr"), FlowKind::Return, &[]),
+            ];
+            let func = |entry| {
+                (entry, DiscoveredFunction { entry, name: None, from_symbol: false, has_no_return: false, call_fixup: None })
+            };
+            Listing::from_partition(insns.into_iter().collect(), [0x100, 0x110].map(func).into(), vec![(0, u64::MAX)])
+        };
+        let guessed = BTreeSet::from([0x110]);
+        let (nop, push) = (("movs", "r0,#0x0"), ("push", "{r4,r5,r6,lr}"));
+        assert_eq!(accepted(&l(nop, push), &guessed), vec![0x118]);
+        assert_eq!(accepted(&l(("pop.w", "{r4,r5,lr}"), nop), &guessed), vec![0x118]);
+        assert!(accepted(&l(("pop.w", "{r4,r5}"), nop), &guessed).is_empty());
+        assert!(accepted(&l(nop, nop), &guessed).is_empty());
+    }
+
+    /// i386: `f` at 0x100 jumps from 0x108 over 0x118 to 0x120. The jump leaves `f`
+    /// where a symbol, an oracle or a call names 0x118; the gap walk's guess there
+    /// bounds nothing, even with a call of it at 0x130.
+    #[test]
+    fn a_guess_bounds_no_i386_region() {
+        use super::super::{DiscoveredFunction, FlowType, Reference};
+        let at = |addr, kind, is_call, flows: &[u64]| {
+            let falls = matches!(kind, FlowKind::Fallthrough) || is_call;
+            let i = insn("mov", "eax,ecx");
+            let flow = FlowType { kind, is_call, ..Default::default() };
+            let call_count = usize::from(is_call) as _;
+            (addr, Insn { addr, len: 8, call_count, fall_through: falls.then_some(addr + 8), flow, flows: flows.to_vec(), ..i })
+        };
+        let listing = |called: bool| {
+            let last = if called { at(0x130, FlowKind::Call, true, &[0x118]) } else { at(0x130, FlowKind::Fallthrough, false, &[]) };
+            let insns = [
+                at(0x100, FlowKind::Fallthrough, false, &[]),
+                at(0x108, FlowKind::UnconditionalBranch, false, &[0x120]),
+                at(0x118, FlowKind::Return, false, &[]),
+                at(0x120, FlowKind::Return, false, &[]),
+                last,
+                at(0x138, FlowKind::Return, false, &[]),
+            ];
+            let edge = |from, to, kind| Reference { from, to, kind, op_index: None };
+            let mut refs = vec![edge(0x108, 0x120, RefKind::Code)];
+            if called {
+                refs.push(edge(0x130, 0x118, RefKind::Call));
+            }
+            let func = |entry| {
+                (entry, DiscoveredFunction { entry, name: None, from_symbol: false, has_no_return: false, call_fixup: None })
+            };
+            Listing::from_partition(insns.into_iter().collect(), [0x100, 0x118, 0x130].map(func).into(), vec![(0, u64::MAX)])
+                .with_refs_for_test(refs)
+        };
+        let set = |entries: &[u64]| entries.iter().copied().collect::<BTreeSet<u64>>();
+        assert!(accepted_i386(&listing(false), &set(&[]), &set(&[0x100])).is_empty(), "nothing vouches for 0x118");
+        assert_eq!(accepted_i386(&listing(false), &set(&[]), &set(&[0x100, 0x118])), vec![0x120]);
+        assert_eq!(accepted_i386(&listing(true), &set(&[]), &set(&[0x100])), vec![0x120]);
+        assert!(accepted_i386(&listing(true), &set(&[0x118, 0x130]), &set(&[0x100])).is_empty());
     }
 
     #[test]

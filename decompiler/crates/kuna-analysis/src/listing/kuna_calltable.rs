@@ -16,6 +16,12 @@
 //! over the decoded Listing and returns both halves: the call-table targets as
 //! new entries, and the discovered (not symbol) entries that sit on a case of a
 //! switch and that no call reaches, which are not functions.
+//!
+//! The gap walk's own entries are the case blocks of a switch as often as the
+//! handlers of a call table. Where [`super::kuna_dispatchframe`] proves a target
+//! is a block of the jumping function, the entries only the gap walk proposed do
+//! not vote and none of them on a case is a function; elsewhere they vote like
+//! any other, and one on a case is kept.
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -27,7 +33,7 @@ use kuna_sleigh::translate::Translate;
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchtable::{preserved_registers, register_targets, Reach, TableRead, DEFAULT_MAX_ENTRIES};
 use super::xrefs::{decode, FullCapture};
-use super::{Listing, RefKind};
+use super::Listing;
 
 /// What the scan found.
 #[derive(Debug, Default)]
@@ -69,8 +75,16 @@ pub(super) fn call_table_run(mut cases: Vec<u64>, arm: bool, inside: impl Fn(u64
     cases
 }
 
-/// Read every computed jump and call's table in the Listing.
-pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, translate: &dyn Translate) -> CallTables {
+/// Read every computed jump and call's table in the Listing. `guessed` holds the
+/// functions only the gap walk proposed, which may be the case blocks of a switch
+/// it has not read yet.
+pub fn scan(
+    file: &object::File,
+    listing: &Listing,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    guessed: &BTreeSet<u64>,
+) -> CallTables {
     let mut out = CallTables::default();
     let Some(pool) = PoolImage::new(file) else { return out };
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else { return out };
@@ -129,24 +143,48 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
         };
         let read = register_targets(translate, &code_space, data_space.as_ref(), &|a| decoded.contains(&a), vma, target, &pool, &exec, &reach);
         let owner = listing.function_containing(vma).map(|f| f.entry);
-        reads.push((insn.flow.is_call, owner, read));
+        reads.push((insn.flow.is_call, vma, owner, read));
     }
     let unchecked = |call: bool, read: &TableRead| read.unbounded || (call && read.stated.is_none());
-    let known = &entries;
-    let foreign = |owner: Option<u64>| move |t: u64| known.contains(&t) && Some(t) != owner;
-    for (call, owner, read) in &reads {
-        if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner)) {
+    let attested: BTreeSet<u64> = listing.attested_functions(guessed).into_iter().collect();
+    let (attested, all) = (&attested, &entries);
+    let foreign = |owner: Option<u64>, own: bool| {
+        let known = if own { attested } else { all };
+        move |t: u64| known.contains(&t) && Some(t) != owner
+    };
+    let returning = std::cell::OnceCell::new();
+    let continues = |at: u64| {
+        let returns = returning.get_or_init(|| super::kuna_poolextents::returning_entries_with(listing, true));
+        listing.instruction_at(at).is_some_and(|i| super::kuna_poolextents::falls_through_with(i, returns, true))
+    };
+    let mut frames =
+        super::kuna_dispatchframe::Frames::new(file, arch, translate, &code_space, &exec, &preserved, &continues);
+    let reads: Vec<_> = reads
+        .into_iter()
+        .map(|(call, vma, owner, read)| {
+            let unsure = !call && read.cases.iter().any(|t| entries.contains(t) && !attested.contains(t));
+            let own = unsure
+                && owner.zip(frames.as_mut()).is_some_and(|(owner, f)| f.shares_body(owner, vma, &read.cases));
+            (call, owner, read, own)
+        })
+        .collect();
+    let mut own_cases: BTreeSet<u64> = BTreeSet::new();
+    for (call, owner, read, own) in &reads {
+        if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner, *own)) {
             cases.extend(read.cases.iter().copied());
+            if *own {
+                own_cases.extend(read.cases.iter().copied());
+            }
         }
     }
-    for (call, owner, read) in reads {
+    for (call, owner, read, own) in reads {
         if unchecked(call, &read) {
             let inside = |t: u64| cases.contains(&t) || (decoded.contains(&t) && !entries.contains(&t));
             let run = call_table_run(read.cases, arm, inside);
-            if call || is_call_table(&run, true, foreign(owner)) {
+            if call || is_call_table(&run, true, foreign(owner, own)) {
                 calls.extend(run);
             }
-        } else if call || is_call_table(&read.cases, false, foreign(owner)) {
+        } else if call || is_call_table(&read.cases, false, foreign(owner, own)) {
             calls.extend(read.cases);
         }
     }
@@ -154,7 +192,7 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
     out.case_entries = listing
         .functions()
         .filter(|(e, f)| !f.from_symbol && cases.contains(e) && !calls.contains(e))
-        .filter(|(&e, _)| !listing.refs_to(e).iter().any(|r| r.kind == RefKind::Call))
+        .filter(|(&e, _)| !listing.is_called(e) && (!guessed.contains(&e) || own_cases.contains(&e)))
         .map(|(&e, _)| e)
         .collect();
     out

@@ -1087,6 +1087,10 @@ pub struct Architecture {
     /// of its indices, `2` = also over contiguous write-only slots. See
     /// [`crate::p6_variables::kuna_arrayextent`] (option `arrayextent`).
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: an indexed stack base that starts a pointer
+    /// walk a counter ends gets room for every element the walk may touch
+    /// (`p6_variables/kuna_countedwalk.rs`).
+    pub counted_walk: bool,
     /// (kuna) End an escaped stack buffer at the byte count its calls state:
     /// `0` = upstream's gap, `1` = library call lengths, `2` = also constant
     /// call arguments. See [`crate::p6_variables::kuna_arraysize`] (option
@@ -1851,6 +1855,10 @@ pub struct Architecture {
     /// pass (`widestrings32`); default off, on in the aggressive preset. Off
     /// drops the `wchar4[N]` facts at the commit.
     pub analysis_widestrings32: bool,
+    /// (kuna) Gate the log-level reading of a Linux kernel module's message
+    /// literals (`kernlog`); default on. Off leaves each literal starting one
+    /// byte late, at its level character.
+    pub analysis_kernlog: bool,
     /// (kuna) Gate the entry-discovery pass (`entry_disc`); default on.
     pub analysis_entry_disc: bool,
     /// (kuna) Gate the `.eh_frame` LSDA landing-pad discovery sub-feature of the
@@ -2185,6 +2193,11 @@ pub struct Architecture {
     /// (`kuna_analysis::kernelbug`); flow renders each trap as `BUG()` or
     /// `__WARN(file,line)` ([`crate::kuna_kernelbug`]). Empty on every other image.
     pub kernel_bug_sites: Vec<crate::kuna_kernelbug::KernelBugSite>,
+    /// (kuna `kernlog`) The sorted addresses of a Linux kernel module's
+    /// level-prefixed message literals (`kuna_analysis::strings::kuna_kernlog`);
+    /// the printer spells each prefix as its `KERN_*` macro. Empty on every
+    /// other image and with the option off.
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) Gate the FID fingerprint matcher (`fid`), a Listing/xref consumer;
     /// default **off**. The kuna analog of Ghidra's FID identification analyzer:
     /// over the built Listing it fingerprints each function with the byte-exact
@@ -2985,6 +2998,7 @@ impl Architecture {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0, // (kuna) option arrayextent; reset_defaults sets the shipped default
+            counted_walk: false, // (kuna) option countedwalk; reset_defaults sets the shipped default
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
@@ -3146,6 +3160,7 @@ impl Architecture {
             analysis_strings: false,
             analysis_widestrings: false,
             analysis_widestrings32: false,
+            analysis_kernlog: false,
             analysis_entry_disc: false,
             analysis_eh_frame_full: false,
             analysis_unwindstarts: false,
@@ -3194,6 +3209,7 @@ impl Architecture {
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
+            kernlog_literals: Rc::default(),
             analysis_fid: false,
             analysis_fid_strict: false,
             analysis_crtnames: false,
@@ -3394,6 +3410,7 @@ impl Architecture {
         self.index_alias_guard = crate::p3_dataflow::kuna_indexaliasguard::LEVEL_GLOBAL; // (kuna) DIV-147 restored upstream Heritage::guardLoads (heritage.cc:1570), which kuna shipped behind a hard-coded highPtrPossible == false; default `global` adds guardStores' INDIRECT on a global at each STORE into its space and a LOAD guard COPY of a global at each LOAD that may read it (0/675 datatest); `load` drops both, `off` drops all, `full` adds upstream guardStores
         self.call_array_extent = false;
         self.stack_struct = false;
+        self.counted_walk = false; // (kuna) countedwalk default-off: a count clamped to more than the array holds can take in the locals after it
         self.array_extent = crate::p6_variables::kuna_arrayextent::LEVEL_ON; // (kuna) GH-867 default-on: an indexed stack array covers the slots its known-bits bound reaches and, unbounded, the contiguous write-only slots after it (0/675 datatest)
         self.array_size = crate::p6_variables::kuna_arraysize::LEVEL_ON; // (kuna) option arraysize default-on: an escaped stack buffer ends at the byte count a library call states for it when that count lies within the alignment padding below the gap (0/675 datatest)
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
@@ -3564,6 +3581,7 @@ impl Architecture {
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;
         self.analysis_widestrings32 = false;
+        self.analysis_kernlog = true;
         self.analysis_widestrings = true; // (kuna) DIV-110: the StringsAnalyzer `allCharWidths` 2-byte width default-ON (a wide literal was read as its own first character)
         self.analysis_entry_disc = true;
         // (kuna) Unmapped-CALL-target entry suppression -- default-ON (it only ever
@@ -4100,6 +4118,7 @@ impl Architecture {
         let mut ctx = ArchContext::new_shared(manage);
         ctx.call_mechanisms = Rc::clone(&self.call_mechanisms);
         ctx.segment_ops = self.segment_defs.clone();
+        ctx.kernlog_literals = Rc::clone(&self.kernlog_literals);
         ctx.call_mechanism_effects = self.call_mechanism_mode.fires(self.image_elfv1_toc); // callmechanisms
         ctx.call_mechanism_reload_only =
             self.call_mechanism_mode == crate::kuna_callmechanisms::CallMechanismMode::Auto;
@@ -4350,6 +4369,7 @@ impl Architecture {
         ctx.call_array_extent = self.call_array_extent;
         ctx.stack_struct = self.stack_struct;
         ctx.array_extent = self.array_extent; // arrayextent
+        ctx.counted_walk = self.counted_walk; // countedwalk
         ctx.array_size = self.array_size; // arraysize
         ctx.stack_alias_deadstore = self.stack_alias_deadstore; // stackalias
         ctx.stack_views = self.stack_views;

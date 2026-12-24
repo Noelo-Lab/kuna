@@ -21,7 +21,7 @@
 //! ([`RunIn::Block`]): it is what a computed jump dispatches to, it uses a stack
 //! frame it never built ([`crate::listing::kuna_foreignframe`]), or
 //! [`super::kuna_aifbracket`] refuses it. A block is consumed, and nothing is
-//! planted.
+//! planted, but the Listing walk reads it for the functions it calls.
 //!
 //! The instruction that falls through must not be a call, which may not return,
 //! nor a user operation, padding or zero fill, as `listing::kuna_falseentry`
@@ -94,8 +94,8 @@ fn builds_frame(decoder: &mut GapDecoder, at: u64) -> bool {
 pub(super) enum RunIn {
     /// Nothing runs into it.
     No,
-    /// A block of another function runs into it.
-    Block,
+    /// A block of another function, which starts at the address, runs into it.
+    Block(u64),
     /// The function that starts at the address runs into it, over the body held.
     Function(u64, BTreeSet<u64>),
 }
@@ -165,5 +165,5 @@ pub(super) fn run_in(
             Some(FrameInsn::new(&insn.mnemonic, &insn.operands, insn.kind, insn.is_call, next))
         })
         || kuna_aifbracket::rejects(listing, decoder, evidence, start, &body);
-    if block { RunIn::Block } else { RunIn::Function(start, body) }
+    if block { RunIn::Block(start) } else { RunIn::Function(start, body) }
 }

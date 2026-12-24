@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    The user entry function of an image whose C runtime is linked in.
+
+    `startupmain_pe_i386.exe` is the startup of a static MSVC program: the entry
+    point jumps to `sub_401020`, which calls
+    `main(*__p___argc(), *__p___argv(), environment())` through accessors that no
+    import names, and hands the result to its exit routine. The callee used to be
+    one more `sub_<addr>`.
+
+    `startupmain_x86_64` is a stripped static ELF, whose `_start` hands main, argc
+    and argv to a runtime the image does not name. Under `option elfmain off` the
+    first of them is `sub_400100`; by default it is `main`, with the declaration
+    the runtime calls it by.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/startupmain_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load function sub_401020</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/startupmain_x86_64</com>
+  <com>option elfmain off</com>
+  <com>read symbols</com>
+  <com>load function sub_400100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/startupmain_x86_64</com>
+  <com>read symbols</com>
+  <com>load function main</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STARTUPMAIN #1: the startup does not call an anonymous sub with argc and argv" min="0" max="0">= sub_4010b0\(</stringmatch>
+<stringmatch name="STARTUPMAIN #2: it calls main" min="1" max="1">= main\(</stringmatch>
+<stringmatch name="STARTUPMAIN #3: elfmain off, the routine _start passes on is anonymous" min="1" max="1">sub_400100\(int4 a0,</stringmatch>
+<stringmatch name="STARTUPMAIN #4: default, it is main, declared as the runtime calls it" min="1" max="1">int4 main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
+</decompilertest>
