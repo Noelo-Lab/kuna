@@ -67,9 +67,9 @@ pub(super) struct Pages<'a> {
 
 /// The words of the executable ranges and the edges between them.
 struct Code {
-    /// Each range's start, its words (`None` where the file has no bytes) and
+    /// Each range's start, its words up to one the file has no bytes for, and
     /// what is known of them.
-    ranges: Vec<(u64, Vec<(Option<u32>, u8)>)>,
+    ranges: Vec<(u64, Vec<(u32, u8)>)>,
     /// The branches to each address.
     jumps: HashMap<u64, Vec<u64>>,
     /// The function entries nothing reaches from the code before them.
@@ -214,11 +214,11 @@ impl Code {
             Some(if pages.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
         };
         let words = |&(lo, hi): &(u64, u64)| {
-            let lo = lo.next_multiple_of(4);
-            (lo, (lo..hi).step_by(4).map(|at| (read(at), 0)).collect())
+            let lo = lo.checked_next_multiple_of(4)?;
+            Some((lo, (lo..hi).step_by(4).map_while(|at| Some((read(at)?, 0))).collect()))
         };
         let mut code = Code {
-            ranges: walk.exec.iter().map(words).collect(),
+            ranges: walk.exec.iter().filter_map(words).collect(),
             jumps: HashMap::new(),
             entries: BTreeSet::new(),
             unread: HashMap::new(),
@@ -249,10 +249,10 @@ impl Code {
         let computed = |w: u32| w >> 26 == 0 && is_branch(w) && !links(w) && field(w, 21) != 31;
         let (mut unread, mut unseen) = (Vec::new(), Vec::new());
         for (at, &(word, flags)) in code.ranges.iter().flat_map(|(lo, words)| (*lo..).step_by(4).zip(words)) {
-            match word {
-                Some(w) if flags & RAN == 0 => unseen.extend(target(w, at)),
-                Some(w) if computed(w) && !resolved.contains(&at) => unread.push(at),
-                _ => {}
+            if flags & RAN == 0 {
+                unseen.extend(target(word, at));
+            } else if computed(word) && !resolved.contains(&at) {
+                unread.push(at);
             }
         }
         for at in unread {
@@ -353,7 +353,7 @@ impl Code {
         self.entries.range(..=at).next_back().copied().unwrap_or(0)
     }
 
-    fn at(&self, at: u64) -> Option<(Option<u32>, u8)> {
+    fn at(&self, at: u64) -> Option<(u32, u8)> {
         let (lo, words) = self.ranges.iter().find(|(lo, words)| (*lo..*lo + 4 * words.len() as u64).contains(&at))?;
         (at % 4 == 0).then(|| words[((at - lo) / 4) as usize])
     }
@@ -366,7 +366,7 @@ impl Code {
     }
 
     fn word(&self, at: u64) -> Option<u32> {
-        self.at(at)?.0
+        self.at(at).map(|(w, _)| w)
     }
 
     fn flags(&self, at: u64) -> u8 {
