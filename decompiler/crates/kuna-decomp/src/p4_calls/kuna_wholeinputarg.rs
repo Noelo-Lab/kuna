@@ -12,11 +12,10 @@
 //! `(*dat_20000)((int)p)`. Once the trials are mapped, a used trial at a
 //! non-variadic call that is such a piece of a parameter the caller's locked
 //! prototype states in exactly that register is widened to the register, so
-//! the call passes `p`. A parameter stated with its size alone (`undefined8`),
-//! such as a Go channel whose element DWARF does not describe, is a word in that
-//! register like any other and is passed whole too: `runtime.chanrecv2(c,v1)` in
-//! a function returning `bool`, not `runtime.chanrecv2(byte(c),v1)`. Which
-//! trials are arguments is left as it was. A
+//! the call passes `p`. A parameter stated with its size alone (`undefined8`) is
+//! a word in that register like any other and is passed whole too:
+//! `runtime.chanrecv2(c,v1)` in a Go function returning `bool`, not
+//! `runtime.chanrecv2(byte(c),v1)`. Which trials are arguments is left as it was. A
 //! variadic call keeps the width its format gave, a recovered, narrower or
 //! aggregate parameter keeps the piece, and so does a callee whose own
 //! recovered prototype reads less of the register.

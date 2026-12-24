@@ -139,10 +139,10 @@ fn a_channel_it_cannot_describe_keeps_its_name_and_the_result() {
     let on = decompile(&binary, &names, true, &[]);
     let tested = |call: &str| format!("  return func(value byte) bool {{ return value != 0 }}({call})");
     let expected = [
-        ("func discardStatus(c uint64) {", "  runtime.chanrecv2(c,v1)".to_string()),
-        ("func otherSlot(c uint64) bool {", tested("runtime.chanrecv2(c,v1)")),
-        ("func widerElement(c uint64) bool {", tested("runtime.chanrecv2(c,v1)")),
-        ("func otherCallee(c uint64) bool {", tested("localReceive(c,v1)")),
+        ("func discardStatus(c unsafe.Pointer) {", "  runtime.chanrecv2(c,v1)".to_string()),
+        ("func otherSlot(c unsafe.Pointer) bool {", tested("runtime.chanrecv2(c,v1)")),
+        ("func widerElement(c unsafe.Pointer) bool {", tested("runtime.chanrecv2(c,v1)")),
+        ("func otherCallee(c unsafe.Pointer) bool {", tested("localReceive(c,v1)")),
     ];
     for (body, (header, call)) in on.iter().zip(&expected) {
         let lines: Vec<&str> = body.lines().collect();
@@ -150,14 +150,27 @@ fn a_channel_it_cannot_describe_keeps_its_name_and_the_result() {
     }
 }
 
-/// The body reads fields through such a parameter, so its use says it is a
-/// pointer, and the declaration says so too rather than state a bare word.
+/// A word the user states by its size alone is passed whole too, and is declared
+/// with the type its use gives it.
 #[test]
-fn a_parameter_of_known_size_alone_is_declared_with_the_type_its_uses_give_it() {
+fn a_parameter_of_stated_size_alone_is_passed_whole() {
+    let binary = root().join("tests/fixtures/go-channel-status/status-elf");
+    let code = decompile(&binary, &["main.otherSlot"], true,
+        &["map prototype main.otherSlot bool otherSlot(xunknown8 c);"]);
+    assert!(code[0].contains("func otherSlot(c uint64) bool {"), "{}", code[0]);
+    assert!(code[0].contains("(runtime.chanrecv2(c,v1))"), "{}", code[0]);
+}
+
+/// DWARF says that such a parameter is a pointer, so it is declared as one: where
+/// the body only passes it on, as `selectnbsend` does, and where a caller passes a
+/// pointer of its own, as `newTable` does to `reset`.
+#[test]
+fn a_pointer_it_cannot_describe_is_never_declared_as_an_integer() {
     let binary = root().join("tests/fixtures/go-pair-results/go1.27.3-pair");
-    let code = decompile(&binary, &["runtime.(*timer).stop"], true, &["option outlang c"]);
-    let header = code[0].lines().find(|line| line.contains("stop(")).unwrap();
-    assert!(header.starts_with("bool ") && header.contains("*t)"), "{}", code[0]);
+    let names = ["runtime.selectnbsend", "internal/runtime/maps.newTable"];
+    let code = decompile(&binary, &names, true, &["option outlang c"]);
+    assert!(code[0].contains("selectnbsend(void *c,void *elem)"), "{}", code[0]);
+    assert!(code[1].contains(".reset(t,"), "{}", code[1]);
 }
 
 #[test]

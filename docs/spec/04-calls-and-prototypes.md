@@ -4934,13 +4934,13 @@ parameters get fresh input Varnodes unless something already overlaps the
 slot; and the store is rewritten with each parameter typed from its
 HighVariable (`update_input_types`). A locked parameter list is left alone,
 except for a parameter whose size alone is declared (a locked undefined type,
-as `undefined8` in a prototype, or a Go pointer whose target its DWARF importer
-cannot describe): its Varnode was never locked to a type, so inference has typed
+as `undefined8` in a prototype): its Varnode was never locked to a type, so inference has typed
 the body by its uses, and `refine_size_locked_inputs` declares it with that same
 type. Upstream does this in `ActionNameVars::linkSymbols`, through
 `Scope::overrideSizeLockType` on the parameter's Symbol; the port keeps
 parameters in the prototype's own store, so it is done here. Its storage, size
-and lock stay, and `Funcdata::clear` takes the type back before a restart. A
+and lock stay, and `Funcdata::clear` takes the type back before a restart. A type
+a directive states for it is no longer a size alone, and stays. A
 parameter inference learned nothing about keeps the undefined type.
 **`ActionOutputPrototype`**
 (`coreaction_protos.rs (ActionOutputPrototype)`) sets the return storage and

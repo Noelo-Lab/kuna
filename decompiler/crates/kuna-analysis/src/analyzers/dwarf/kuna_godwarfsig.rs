@@ -577,7 +577,7 @@ impl Facts {
         let mut walk = TypeWalk::new();
         let mut materialize = |offset, scalar: Scalar| {
             if scalar.meta == type_metatype::TYPE_UNKNOWN {
-                return types.get_base(scalar.size, scalar.meta).ok();
+                return types.get_type_pointer(scalar.size, types.get_type_void().ok()?, 1).ok();
             }
             let ty = build_datatype(Some(offset), &self.dies, types, 1, &mut walk, false)?;
             (ty.get_size() == scalar.size && ty.get_metatype() == scalar.meta
@@ -807,9 +807,9 @@ impl Facts {
 
     /// (kuna) A pointer, map, channel or function value that [`Self::scalar`]
     /// cannot describe. Whatever it points at, it is one machine word in one
-    /// integer register, so the rest of the signature is still known: the word is
-    /// stated with its size alone (`undefined8`), and the engine types it by its
-    /// uses. A type that is not provably such a word, or whose target is missing,
+    /// integer register, so the rest of the signature is still known. It is marked
+    /// `TYPE_UNKNOWN` and declared `void *`, for DWARF states that it is a pointer
+    /// even where the body only passes it on or compares it. A type that is not provably such a word, or whose target is missing,
     /// is refused. Kind 0 states nothing: Go's linker leaves it on the pointers it
     /// makes itself, such as the `*hchan<int>` a channel is.
     fn opaque_pointer(&self, mut offset: usize) -> Option<Scalar> {

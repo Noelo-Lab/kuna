@@ -4905,12 +4905,12 @@ moves.
 
   A pointer, map or channel whose target these rules cannot describe, and a
   function value (a kind-19 subroutine type), do not refuse the signature. Each
-  is one machine word in one integer register whatever it refers to, so it is
-  imported with its size alone, as an eight-byte undefined type, and every other
+  is one machine word in one integer register whatever it refers to, and DWARF
+  states that it is a pointer, so it is imported as `void *`, and every other
   formal keeps its declared type. `runtime.selectnbsend` declares a pointer to
   `runtime.hchan` and a `bool` result: refusing the pointer would leave the
-  result to inference, which prints `void`. The engine types such a parameter by
-  its uses and declares it with that type (§4, `ActionInputPrototype`). A type
+  result to inference, which prints `void`. A body that only passes such a
+  pointer on would make an integer of it, so it is not left to inference. A type
   whose target is missing, that is wider than a word, or that a Go kind says is
   something else still refuses the whole signature
   (`kuna_godwarfsig.rs (opaque_pointer)`).
