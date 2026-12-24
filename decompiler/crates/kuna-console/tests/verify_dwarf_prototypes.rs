@@ -202,13 +202,13 @@ fn a_library_name_replaces_only_a_library_tables_prototype() {
             declare_apply(&mut prog);
         }
         let entry = prog.lookup_symbol("apply").expect("apply");
-        prog.declare_function(entry, Some("read"), 0).expect("the name lands");
+        prog.declare_function(entry, Some("read"), 0, kuna_console::engine::NameSource::Declared).expect("the name lands");
         assert_eq!(stated(&prog, "read"), Some(expected));
     }
 
     let mut prog = load(&fixture("fauxware"));
     let puts = prog.lookup_symbol("puts").expect("puts' stub");
-    prog.declare_function(puts.clone(), Some("read"), 0).expect("the name lands");
+    prog.declare_function(puts.clone(), Some("read"), 0, kuna_console::engine::NameSource::Declared).expect("the name lands");
     let pieces = prog.arch().symboltab.function_proto_pieces_across_scopes(&puts).expect("read's signature");
     assert_eq!((pieces.name.as_str(), pieces.intypes.len()), ("read", 3));
 }
