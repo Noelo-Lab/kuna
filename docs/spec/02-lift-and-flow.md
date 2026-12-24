@@ -639,7 +639,8 @@ graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
 machine instruction: an x86 `REP` prefix branches back to its own first op, and
 a conditionally executed ARM instruction branches over its own effect. So the
 graph is projected onto instructions, the steps the decoded ranges count, a step
-with delay slots being one instruction. A block starts at the entry, at an
+with delay slots being one instruction and an op a fixup replaced still being its
+instruction's first. A block starts at the entry, at an
 instruction with other than exactly one predecessor, and after an instruction
 that does more than fall into the next one; a call ends no block, and neither
 does an instruction whose p-code branches only within itself or only to the next

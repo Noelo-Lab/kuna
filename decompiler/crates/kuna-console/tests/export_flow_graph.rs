@@ -4,7 +4,7 @@
 //! with a conditional branch over a `ud1` trap; `llvm-objdump -d` (LLVM 22.1)
 //! decodes it as the instructions below.
 use kuna_base::address::Address;
-use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
+use kuna_console::engine::{bootstrap_from_object, ArmIsa, ConsoleProgram};
 use kuna_console::project::decompile_export_targets;
 use kuna_decomp::decompile_drive::build_and_follow_flow;
 use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph, Watch};
@@ -88,9 +88,10 @@ fn an_export_carries_each_functions_flow_graph_by_instruction() {
     assert_eq!(graph.blocks, [block(0x100_1240, 0x100_1255, &[], Some(Exit::Return))]);
 }
 
-/// Runs `run` on a raw x86-64 image loaded at `base`, with `entries`, and on
-/// the address of `base`.
+/// Runs `run` on a raw image of `language` loaded at `base`, with `entries`,
+/// and on the address of `base`; an ARM image is Thumb.
 fn on_raw_image<T>(
+    language: &str,
     bytes: &[u8],
     base: u64,
     entries: &[u64],
@@ -100,10 +101,10 @@ fn on_raw_image<T>(
     std::fs::write(&path, bytes).unwrap();
     let mut prog = kuna_console::engine::bootstrap_from_raw(
         path.to_str().unwrap(),
-        "x86:LE:64:default:gcc",
+        language,
         base,
         entries,
-        None,
+        language.starts_with("ARM").then_some(ArmIsa::Thumb),
         &[repo_root().join("specs").to_string_lossy().into_owned()],
     )
     .unwrap();
@@ -114,9 +115,11 @@ fn on_raw_image<T>(
     ran
 }
 
+const X86_64: &str = "x86:LE:64:default:gcc";
+
 /// Follows flow over a raw x86-64 image loaded at `base`, with `entries`.
 fn raw_flow(bytes: &[u8], base: u64, entries: &[u64]) -> kuna_decomp::funcdata::Funcdata {
-    on_raw_image(bytes, base, entries, |prog, entry| {
+    on_raw_image(X86_64, bytes, base, entries, |prog, entry| {
         build_and_follow_flow(prog.arch_mut(), "f", entry, 0).unwrap()
     })
 }
@@ -127,7 +130,7 @@ fn raw_flow(bytes: &[u8], base: u64, entries: &[u64]) -> kuna_decomp::funcdata::
 #[test]
 fn a_watch_keeps_the_flow_of_a_function_whose_funcdata_is_gone() {
     // 0x1000: push rbp; pop rbp; ret | 0x1003: ret
-    on_raw_image(&[0x55, 0x5d, 0xc3, 0xc3], 0x1000, &[0x1000, 0x1003], |prog, entry| {
+    on_raw_image(X86_64, &[0x55, 0x5d, 0xc3, 0xc3], 0x1000, &[0x1000, 0x1003], |prog, entry| {
         let space = prog.arch().manage().get_default_code_space().unwrap().clone();
         let watch = Watch::of(entry.clone());
         assert_eq!(watch.followed(), None, "no flow was followed yet");
@@ -178,4 +181,19 @@ fn a_dispatch_that_returns_to_its_caller_lists_no_instruction_inside_the_jump() 
         graph.blocks[1],
         block(0x2008, 0x200a, &[(0x200a, EdgeKind::Indirect), (0x2018, EdgeKind::Indirect)], Some(Exit::Return))
     );
+}
+
+/// `mrs r0, primask` guards its read with `isCurrentModePrivileged`, whose
+/// fixup replaces the p-code `msr primask, r0` starts with. The replaced op
+/// still starts its instruction, and the guard ends no block.
+#[test]
+fn an_instruction_whose_first_op_a_fixup_replaced_keeps_its_place() {
+    // Thumb: mrs r0, primask; cpsid i; msr primask, r0; bx lr
+    let bytes = [0xef, 0xf3, 0x10, 0x80, 0x72, 0xb6, 0x80, 0xf3, 0x10, 0x88, 0x70, 0x47];
+    let fd = on_raw_image("ARM:LE:32:Cortex:default", &bytes, 0x1000, &[0x1000], |prog, entry| {
+        build_and_follow_flow(prog.arch_mut(), "f", entry, 0).unwrap()
+    });
+    let graph = fd.flow_graph().expect("the flow reads as instructions");
+    assert_eq!(graph.instructions, [(0x1000, 4), (0x1004, 2), (0x1006, 4), (0x100a, 2)]);
+    assert_eq!(graph.blocks, [block(0x1000, 0x100c, &[], Some(Exit::Return))]);
 }

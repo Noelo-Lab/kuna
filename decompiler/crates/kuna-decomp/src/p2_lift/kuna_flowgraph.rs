@@ -222,6 +222,11 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
         .collect();
     let mut steps = BTreeMap::new();
     let mut halts = BTreeSet::new();
+    // Each instruction's first op, by the map and not by its start mark: an
+    // injection put in place of a first op (`FlowInfo::do_injection`), such as
+    // the Cortex-M `isCurrentModePrivileged` fixup, becomes the map's first op
+    // and gets no mark.
+    let mut firsts = std::collections::HashSet::new();
     for (addr, stat) in visited {
         if !same_space(addr) || stubs.contains(&addr.get_offset()) {
             continue;
@@ -232,7 +237,9 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
         let first = if stat.seqnum.get_addr().is_invalid() {
             None
         } else {
-            Some(fd.obank().find_op(&stat.seqnum).and_then(|op| fd.obank().get(op))?)
+            let id = fd.obank().find_op(&stat.seqnum)?;
+            firsts.insert(id);
+            Some(fd.obank().get(id)?)
         };
         if first.is_some_and(|op| op.get_halt_type() != 0) {
             halts.insert(addr.get_offset());
@@ -287,7 +294,7 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
                     .is_some_and(|i| fd.get_call_specs(i).is_bad_jump_table());
             ops.push(RawOp {
                 at: at.get_offset(),
-                start: op.get_flags() & pcodeop_flags::startmark != 0,
+                start: firsts.contains(&op_id),
                 code,
                 target,
                 cases,
