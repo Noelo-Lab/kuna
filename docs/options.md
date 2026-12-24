@@ -980,6 +980,10 @@ Three tiers:
 | a kernel log message is missing from the decompiled C while kuna strings lists its text | [`kernlog`](#kernlog----on--off-default-on) |
 | a string literal starts with \x01 followed by a digit | [`kernlog`](#kernlog----on--off-default-on) |
 | kuna strings reports a kernel message one byte after the address the code loads | [`kernlog`](#kernlog----on--off-default-on) |
+| a stack array is declared smaller than the loop that walks it, and the C reads past its end | [`countedwalk`](#countedwalk----on--off-default-off) |
+| a 64-byte stack block prints as an array of 8 ints plus eight int scalars | [`countedwalk`](#countedwalk----on--off-default-off) |
+| `&((unsigned char *)vN)[i]` indexes a stack array beyond its declared size | [`countedwalk`](#countedwalk----on--off-default-off) |
+| a byte loop over a stack buffer recompiles to code that reads the following locals | [`countedwalk`](#countedwalk----on--off-default-off) |
 | kuna xrefs lists lhz r3,0x3268(r3) as a reference to 0x3268 in an executable linked at fixed addresses | [`regoffset`](#regoffset----pic--all-default-pic) |
 | structure field offsets show up as data references to low addresses in a firmware image | [`regoffset`](#regoffset----pic--all-default-pic) |
 | xrefs --to a low address returns hundreds of unrelated loads and stores | [`regoffset`](#regoffset----pic--all-default-pic) |
@@ -3119,6 +3123,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default, in Linux kernel modules only. Flip OFF to see the argument as the address it is, printk(0x401748,name), or when a module's data holds 0x01 bytes that are not message prefixes.
 - **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-kernlog
 - **Example:** `option kernlog off`
+
+### `countedwalk` -- on | off, default `off`
+
+- **Symptoms:** a stack array is declared smaller than the loop that walks it, and the C reads past its end; a 64-byte stack block prints as an array of 8 ints plus eight int scalars; `&((unsigned char *)vN)[i]` indexes a stack array beyond its declared size; a byte loop over a stack buffer recompiles to code that reads the following locals.
+- **What it does:** Give an indexed stack base that starts a pointer walk a counter ends room for every element the walk may touch, instead of upstream's four. The base's every use is the entry input of a loop-header MULTIEQUAL whose back edges add one positive constant step; the entry pointer adds no value to the base's offset with a negative sign, so the walk starts at or above it, and every use of the walking pointer is a dereference at a constant offset at or above it, a step, the phi or a comparison; only a dereference every round makes counts. A counter in the same header adds one constant delta on every back edge, delta divides the step, and a loop block that dominates every back edge leaves the loop exactly when the counter, or the value its back edges carry, equals a loop-invariant value, and no other block leaves the loop. The walk's end, the entry pointer plus step times (end - count) / delta plus the widest dereference (one step less when the exit test comes first), is the stack pointer plus a linear sum of leaf values in which a value added to both the pointer and the count cancels ((buf + i) + (len - i)); each remaining leaf is bounded by a constant or by a constant the function compares it against (len < 64 ? len : 64); a width, a mask, a shift or a test for zero is no bound. The base's open range then reaches that bound (a bound past 64 KiB is none), no further than the next pointer base above it, when the function itself stores every byte up to there; a count past what it stores (n > 64 over a[8]) is a limit on the input. A walk any step of this does not prove leaves the base as before, such as glibc's _dl_runtime_profile copying framesize bytes to below its register block.
+- **When to flip:** Off by default. Turn ON when a loop subscripts a stack array past its declared size. With it off, `ldrb w13, [x11], #1 ... subs x8, x8, #1; b.ne` over a 64-byte stack block declares `int v46 [8]` plus eight scalars for the block's other half, and the printed tail loop reads past the array (`&((unsigned char *)v46)[v62]` up to 63). It is off because a count clamped to more than the array holds, but within the locals after it that the function fills too (`n > 11` over `int a[8]` and three more ints), takes those locals into the array, and over 222 stripped libraries it changes nothing.
+- **Where / provenance:** P6/stack-frame-layout · kuna · correctness-fix · kuna-countedwalk
+- **Example:** `option countedwalk on`
 
 ### `regoffset` -- pic | all, default `pic`
 

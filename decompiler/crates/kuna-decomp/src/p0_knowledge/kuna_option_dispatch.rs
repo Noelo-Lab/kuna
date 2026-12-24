@@ -513,6 +513,7 @@ kuna_options! { self, p1;
     },
     "callarrayextent" => on_off!(call_array_extent, "Call-escaped frame array extent"),
     "stackstruct" => on_off!(stack_struct, "Address-taken frame record layout"),
+    "countedwalk" => on_off!(counted_walk, "Counted stack pointer-walk extent"),
     "arrayextent" => {
         let (val, msg) =
             crate::p6_variables::kuna_arrayextent::OptionArrayExtent.apply(p1)?;
