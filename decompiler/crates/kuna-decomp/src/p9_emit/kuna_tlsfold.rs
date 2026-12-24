@@ -18,11 +18,12 @@
 //!
 //! What folds is a VARIABLE, chosen once per function by [`plan`]: every one of
 //! its instances is the same register's value, none of them is storage the
-//! program can name (a global, a stack slot, an address-taken local), the
-//! function never writes a thread-pointer register, and an `mrs` value is used
-//! up in its own block before the next call, which could write one. A read stored
-//! to a global, assigned on one arm of a branch, or kept across `msr tpidr_el0`
-//! or a call stays a variable.
+//! program can name (a global, a stack slot, an address-taken local) or part of a
+//! wider variable, the function never writes a thread-pointer register, and every
+//! statement an `mrs` value prints in, under whatever operators, is in the read's
+//! own block before the next call, which could write one. A read stored to a
+//! global, assigned on one arm of a branch, or kept across `msr tpidr_el0` or a
+//! call stays a variable.
 //! Inert unless the option is `fold` and the target is AArch64 or x86-64.
 
 use std::collections::BTreeSet;
@@ -152,13 +153,14 @@ pub(crate) fn plan(fd: &Funcdata, arch: &Architecture) -> BTreeSet<HighVariableI
     folds
 }
 
-/// Whether everything computed from the address `read` (an `mrs`) yields is
-/// computed and used in `read`'s block, before the next call.
-fn used_before_a_call(fd: &Funcdata, read: OpId) -> bool {
+/// Whether every statement the value of `read` (an `mrs`) prints in is in `read`'s
+/// block before the next call. An implied result prints inside its reader's
+/// statement, so the walk goes on through it whatever the operator.
+fn prints_before_a_call(fd: &Funcdata, read: OpId) -> bool {
     let place = |op: OpId| {
-        fd.obank().get(op).map(|o| (o.get_parent(), o.get_seq_num().get_order(), o.code(), o.get_out()))
+        fd.obank().get(op).map(|o| (o.get_parent(), o.get_seq_num().get_order(), o.get_out()))
     };
-    let Some((block, start, _, out)) = place(read) else { return false };
+    let Some((block, start, out)) = place(read) else { return false };
     let next_call = fd
         .obank()
         .iter_alive()
@@ -175,23 +177,28 @@ fn used_before_a_call(fd: &Funcdata, read: OpId) -> bool {
         }
         let Some(v) = fd.vbank().get(vn) else { return false };
         for user in v.descend_iter() {
-            let Some((parent, order, code, out)) = place(user) else { return false };
-            if parent != block || next_call.is_some_and(|call| order >= call) {
+            let Some((parent, order, out)) = place(user) else { return false };
+            if parent != block || order < start || next_call.is_some_and(|call| order >= call) {
                 return false;
             }
-            use OpCode::*;
-            if matches!(code, CPUI_COPY | CPUI_CAST | CPUI_INT_ADD | CPUI_PTRADD | CPUI_PTRSUB) {
-                work.extend(out);
-            }
+            let copies = fd
+                .obank()
+                .get(user)
+                .is_some_and(|o| matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST));
+            work.extend(out.filter(|&o| copies || fd.vbank().get(o).is_some_and(|v| v.is_implied())));
         }
     }
     true
 }
 
 /// Whether every instance of `high` is one register's value, held in storage
-/// only this function's registers and temporaries can reach.
+/// only this function's registers and temporaries can reach, and is no part of a
+/// wider variable (a 16-byte return), whose other readers need the assignment.
 fn folds_whole(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool {
     let Some(h) = fd.high_bank().get(high) else { return false };
+    if fd.high_bank().high_piece_id(high).is_some() {
+        return false;
+    }
     let mut register = None;
     (0..h.num_instances()).all(|i| {
         let vn = h.get_instance(i);
@@ -200,7 +207,7 @@ fn folds_whole(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool
         });
         let current = || {
             let read = fd.vbank().get(peel_copy_cast(fd, vn)).and_then(|v| v.get_def());
-            read.is_none_or(|op| used_before_a_call(fd, op))
+            read.is_none_or(|op| prints_before_a_call(fd, op))
         };
         private
             && base_of(fd, arch, vn).is_some_and(|(name, _)| *register.get_or_insert(name) == name)

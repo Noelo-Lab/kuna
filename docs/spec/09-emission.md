@@ -6483,11 +6483,13 @@ base's assignment and declaration are left out.
 What folds is a variable, chosen once per function by
 `decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (plan)`. Every
 instance must be the value of the same table register and sit in storage the
-program cannot name: `glob = tpidr_el0`, `v = tpidr_el0; f(&v)` and a value
-assigned on one arm of a branch are the program's own assignments and print. The
+program cannot name: `glob = tpidr_el0`, `v = tpidr_el0; f(&v)`, a value
+assigned on one arm of a branch and one half of a 16-byte return are the
+program's own assignments and print. The
 value must still be the register's where it is used: the function writes no
-thread pointer, and an `mrs` value is used up in its own block before the next
-call, so `old = tpidr_el0; set_tp(new); return old;` keeps `old`. The prologue's
+thread pointer, and every statement an `mrs` value prints in, under whatever
+operators, is in the read's own block before the next call. So
+`old = tpidr_el0; set_tp(new); return new - old;` keeps `old`. The prologue's
 cookie read has that shape once the epilogue is cut; a function that also reaches
 its own thread-locals from the same base after a call keeps the variable. The names are exact registers
 (`kuna_stackguard::stack_guard_base_register_names`), and leave out `tpidr_el1`, a
