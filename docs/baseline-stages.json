@@ -3483,6 +3483,8 @@
     "data:PTRCHAIN #7: on prints the pointer truthy between a call and an integer",
     "data:PTRCHAIN #8: on prints the negated pointer as !p",
     "data:PTRCHAIN #9: on returns the truthy chain",
+    "data:PUSHEDSLOT #1: a store into half of a parameter's slot reaches the call that gets its address",
+    "data:PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own",
     "data:PUSHIMMEDIATERET #1: the unpacker call is preserved",
     "data:PUSHIMMEDIATERET #2: the complete tail-transfer statement is emitted",
     "data:PUSHPADREAD #1: the pad push never reads as an argument the call passes on",

@@ -2044,6 +2044,10 @@ scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xfffffff
 option `rulecache` `off` and `far`: the C, the live IR and the number of ops
 created are the same.
 
+`kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
+wider write filled before, stays when that half's address goes to a call, and that a
+slot `push rax` only made room with is cut into the locals stored in it.
+
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
 

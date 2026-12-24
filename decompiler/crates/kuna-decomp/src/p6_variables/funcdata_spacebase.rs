@@ -1778,6 +1778,13 @@ impl Funcdata {
                     // Overlapping but not containing: drop typelock/namelock.
                     flags &= !(varnode_flags::typelock | varnode_flags::namelock);
                 }
+                // (kuna) The overlap found is the first one: a value over several
+                // locals is unaliased only where all of them are.
+                if (flags & varnode_flags::nolocalalias) != 0
+                    && self.get_scope_local().is_some_and(|lm| !lm.is_unaliased_throughout(&ex_addr, ex_size))
+                {
+                    flags &= !varnode_flags::nolocalalias;
+                }
                 fl = flags;
             } else {
                 // No symbol found.  C++ funcdata_varnode.cc:992-1004: if the range

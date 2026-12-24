@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A store into one half of a frame slot that a wider write filled before, and
+    whose address goes to a call (P6, kuna; funcdata_spacebase.rs
+    (sync_varnodes_with_symbols)).
+
+        upper:  push rax                  field:  sub  rsp, 24
+                mov  dword [rsp+4], n             mov  [rsp+8], rsi
+                lea  rdi, [rsp+4]                 mov  dword [rsp+12], n
+                call third                        lea  rdi, [rsp+12]
+                pop  rcx                          call third
+                ret                               add  rsp, 24
+                                                  ret
+
+    Heritage joins the two writes into one 8-byte value over two locals. Only
+    the upper one is handed out, but the value took the mark of the first, so
+    the call did not touch it and the store was removed as dead. In `upper` and in
+    `lower`, which stores into the lower half, the push only makes room for the
+    frame: `rax` holds nothing at entry, so its slot is cut where the store ends
+    (P3; kuna_pushedroom.rs) and the store is the whole value of a local.
+-->
+<bytechunk space="ram" offset="0x1001120" readonly="true">
+480fbe47024801f0c350c744240434120000488d7c2404e8e4ffffff59c350c7
+0424341200004889e7e8d2ffffff59c34883ec184889742408c744240c341200
+00488d7c240ce8b5ffffff4883c418c3534889fb31ffe8a5ffffff4801d85bc3
+</bytechunk>
+<symbol space="ram" offset="0x1001120" name="third"/>
+<symbol space="ram" offset="0x1001129" name="upper"/>
+<symbol space="ram" offset="0x100113e" name="lower"/>
+<symbol space="ram" offset="0x1001150" name="field"/>
+</binaryimage>
+<script>
+  <com>lo fu upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lower</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PUSHEDSLOT #1: a store into half of a parameter's slot reaches the call that gets its address" min="1" max="1">CONCAT44\(0x1234,</stringmatch>
+<stringmatch name="PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own" min="2" max="2">v\d+ = 0x1234;</stringmatch>
+</decompilertest>

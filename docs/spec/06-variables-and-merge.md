@@ -2134,7 +2134,12 @@ COPY ranges). Every surviving range becomes a Symbol in the local scope
 (`adjust_fit`/`create_entry`), and `funcdata_spacebase.rs
 (Funcdata::sync_varnodes_with_symbols)` paints the resulting
 `mapped`/`addrtied`/`addrforce`/`nolocalalias` flags (and, in the final sync
-only, data-types) onto the Varnodes. Unmapped locations gain `nolocalalias`
+only, data-types) onto the Varnodes. A value that several locals cover (a
+4-byte store into one half of an 8-byte slot that `push rax` wrote) gains
+`nolocalalias` only where each of them has it and no address handed out lies in
+a gap between them (`varmap.rs (ScopeLocal::is_unaliased_throughout)`):
+upstream takes the flag of the first, so a call given the address of the upper
+half did not touch the value, and the store was removed as dead. Unmapped locations gain `nolocalalias`
 only when the caller enables alias checking and the local map proves the
 location unaliased. The first restructuring pass disables this check;
 later passes and the final sync enable it. After `fullloop` exits,
