@@ -1091,6 +1091,8 @@ fn descend(
     // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
     let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
     let displacements = super::kuna_regoffset::has_displacements_only(view);
+    // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
+    let records = translate.get_register_data("FPUInstructionPointer").ok();
     // On MIPS the row waits in `beside` for the walk to show what the register holds.
     let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32);
     let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
@@ -1854,7 +1856,7 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements };
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
                 let refs = data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site);
                 if pages.is_some() {
                     let site = super::kuna_regoffset::Site { displacements: true, ..site };
@@ -2179,16 +2181,18 @@ fn descend(
             // rather than by buffering (and cloning) the whole p-code.
             if let Some((ctx, base)) = &picbase {
                 let fall_through = vma.wrapping_add(u64::from(len));
+                let mut refs = kuna_picbase::refs_through_base(cap.ops(), base, ctx, &mapped, fall_through);
+                // (kuna) `regoffset`: the instruction's own address kept for the processor.
+                if refs.contains(&(vma, XrefKind::Data)) {
+                    let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements: false, records: records.as_slice() };
+                    if super::kuna_regoffset::is_offset(cap.ops(), vma, &site) {
+                        refs.retain(|&r| r != (vma, XrefKind::Data));
+                    }
+                }
                 body.push(kuna_picbase::BaseCandidate {
                     vma,
                     writes_base: kuna_picbase::writes_base(cap.ops(), base),
-                    refs: kuna_picbase::refs_through_base(
-                        cap.ops(),
-                        base,
-                        ctx,
-                        &mapped,
-                        fall_through,
-                    ),
+                    refs,
                 });
             }
         }
@@ -3753,7 +3757,7 @@ mod tests {
         let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
         let x30 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0xf0, size: 8 };
         let x0 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0, size: 8 };
-        let here = Site { vma: 0x1100, zeros: &[], displacements: false };
+        let here = Site { vma: 0x1100, zeros: &[], displacements: false, records: &[] };
         let refs = |ops: &[FullOp], site: &Site| data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, site);
         let bl = [
             op(OpCode::CPUI_INT_ADD, Some(x30), vec![vn(&cst, 0x1100), vn(&cst, 4)]),

@@ -27,10 +27,13 @@
 //!    [`super::kuna_regcarry`] and [`super::kuna_picpool`] file the address the
 //!    sum goes on to form. An instruction that transfers control and copies
 //!    its own address into a register leaves a link value (SPARC `call`).
-//!    This holds in every image.
+//!    So is the address a trap hands the processor (`udf`), or an instruction
+//!    copies into a register that records where it runs (x87's instruction
+//!    pointer). This holds in every image.
 //!  * **A register displacement.** A constant added to, or subtracted from, a
 //!    value the instruction does not know is a distance from it, where the sum
-//!    is kept: read through, or left in a register. This holds only where the
+//!    is kept: read through, left in a register, or handed to an operation
+//!    of the processor's own (`pref`, `prfm`). This holds only where the
 //!    constant cannot be an address ([`has_displacements_only`]): in a
 //!    position-independent image, whose code forms no address from a link-time
 //!    number, on a machine whose instructions cannot carry a whole address.
@@ -104,13 +107,16 @@ pub(super) struct Site<'a> {
     pub(super) zeros: &'a [VarnodeData],
     /// [`has_displacements_only`] of the image.
     pub(super) displacements: bool,
+    /// The registers that record the address of the instruction being run
+    /// (x86's FPU instruction pointer).
+    pub(super) records: &'a [VarnodeData],
 }
 
 impl Site<'_> {
     /// A site at which nothing is an offset.
     #[cfg(test)]
     pub(super) fn none() -> Self {
-        Site { vma: 0, zeros: &[], displacements: false }
+        Site { vma: 0, zeros: &[], displacements: false, records: &[] }
     }
 }
 
@@ -179,9 +185,17 @@ fn use_of(ops: &[FullOp], at: usize, slot: usize, site: &Site) -> Use {
     if op.opcode == OpCode::CPUI_COPY {
         return match &op.out {
             Some(out) if is_temporary(out) => Use::Copied,
-            _ if op.ins.first().is_some_and(own) && links(ops) => Use::Pc,
+            _ if op.ins.first().is_some_and(own) && (links(ops) || op.out.as_ref().is_some_and(|out| site.records.iter().any(|r| within(out, r)))) => Use::Pc,
             _ => Use::Whole,
         };
+    }
+    // The address a trap is told it runs at: `udf` lifts to an operation of
+    // the processor's own that takes it and yields where to go next.
+    if op.opcode == OpCode::CPUI_CALLOTHER && op.ins.get(slot).is_some_and(own) {
+        let traps = op.out.as_ref().is_some_and(|out| {
+            ops[at + 1..].iter().any(|next| next.opcode == OpCode::CPUI_BRANCHIND && next.ins.first() == Some(out))
+        });
+        return if traps { Use::Pc } else { Use::Whole };
     }
     let [a, b] = op.ins.as_slice() else { return Use::Whole };
     let other = if slot == 0 { b } else { a };
@@ -213,8 +227,9 @@ fn use_of(ops: &[FullOp], at: usize, slot: usize, site: &Site) -> Use {
 /// Is the result of `ops[at]` kept: written to a register, or to a temporary
 /// that is read through or moved on into a register, itself or through
 /// another temporary (MIPS copies a load's address once more, and truncates it
-/// where registers are wider than addresses)? A sum only its flags read
-/// (`cmp`, `cmn`) is a comparison.
+/// where registers are wider than addresses; an unpaired `lwl` aligns it
+/// first), or handed to an operation of the processor's own (`pref`, `prfm`)?
+/// A sum only its flags read (`cmp`, `cmn`) is a comparison.
 fn is_kept(ops: &[FullOp], at: usize) -> bool {
     let wide = |vn: &VarnodeData| !is_temporary(vn) && vn.size > 1;
     let Some(out) = &ops[at].out else { return false };
@@ -226,10 +241,20 @@ fn is_kept(ops: &[FullOp], at: usize) -> bool {
     (at + 1..ops.len().min(life + 1)).any(|next| {
         let op = &ops[next];
         op.ins.contains(out)
-            && (matches!(op.opcode, OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND)
-                || op.out.as_ref().is_some_and(wide)
-                || (matches!(op.opcode, OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT)
-                    && is_kept(ops, next)))
+            && (matches!(
+                op.opcode,
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER
+            ) || op.out.as_ref().is_some_and(wide)
+                || (matches!(
+                    op.opcode,
+                    OpCode::CPUI_COPY
+                        | OpCode::CPUI_SUBPIECE
+                        | OpCode::CPUI_INT_ZEXT
+                        | OpCode::CPUI_INT_SEXT
+                        | OpCode::CPUI_INT_AND
+                        | OpCode::CPUI_INT_SUB
+                        | OpCode::CPUI_INT_ADD
+                ) && is_kept(ops, next)))
     })
 }
 

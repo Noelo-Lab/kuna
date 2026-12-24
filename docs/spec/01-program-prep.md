@@ -12588,6 +12588,19 @@ and 5,297 on Mach-O, most from `__stubs` and `__objc_stubs`. Every one is an
 `adrp` whose completing instruction names another address, and no other row
 changes.
 
+A RISC-V `auipc xN,0` is the same step with the instruction's own address for
+a page (`kuna_regcarry.rs (Tracker::evaluate)`): `auipc a0,0; addi a0,a0,48` is how
+an assembler reaches a label within 2 KiB, and the scan filed the `auipc` as a
+reference to itself beside the address the pair forms. The carry tracks it as
+it tracks a page, and withdraws the row when an `addi`, a load, or an indirect
+jump or call through the register (`jalr`, whose `& ~1` the evaluation follows
+for this purpose only) completes it into another address. `auipc a0,0; ret`,
+which nothing completes, is the address of the instruction and keeps its row,
+as does one used at offset 0. The limits are the page's: a register that
+leaves the run still holding the `auipc`'s own address after another was
+derived from it (`auipc a0,0; addi a1,a0,48; ret`) loses the row. The jump or
+call the pair makes is not filed by the carry.
+
 (kuna) **A call through a loaded slot** (GH #1376). x86's `call qword ptr
 [slot]` takes its destination out of a fixed slot in one instruction, and the scan
 files it as a `Call` to the slot, which is where an import's name lives. A
@@ -12756,9 +12769,18 @@ is never withheld, and nor is one added to a zero: PowerPC `lhz r3,0x3268(0)`
 lifts to `0 + 0x3268`, MIPS `lhu v0,0x3268(zero)` and SPARC's `g0` read the
 register hard-wired to zero, and an instruction's own address plus zero
 (RISC-V `auipc a0,0`, lifted as `(0 << 12) + pc`) is that address. A sum
-that only an operation of the processor's own takes (`pref`, `prfm`), or that
-is masked before the read (an unpaired MIPS `lwl`), is not followed and keeps
-its row, as does an own address stored for an exception (`udf`, x87 `fabs`). Over 213 ARM, AArch64, PowerPC and
+handed to an operation of the processor's own (`pref`, `prfm`), or aligned
+before the read (an unpaired MIPS `lwl`), is kept like one read through. An
+instruction's own address is the PC, on any image, where the lift hands it to
+a trap (`udf`, whose processor operation yields where to go next) or copies it
+into the register that records where the processor runs (every x87 instruction
+sets the FPU's instruction pointer), and the scan of references through an
+i386 PIC base withholds it too. `mov eax,0x401003` at 0x401003 and `adr
+x0,.` move their address into an ordinary register and keep the row. In 5,386
+sampled `--from` queries over the corpus above and the in-tree fixtures these
+two rules and the `auipc` step below withdraw 572 rows, every one an
+instruction naming itself (x87 in the x86 libraries, `auipc ra,0` and `udf` in
+the fixtures), and add none. Over 213 ARM, AArch64, PowerPC and
 x86-64 system libraries and 102 BusyBox builds the rule withholds
 235,392 rows, 156,167 of them an instruction naming itself; no function
 inventory changes, and the walk executes between 1.0% fewer and 0.1% more
