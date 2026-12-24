@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadarg_x86_64.so",
+    "binary_sha256": "e1c69f507c84db11fdab6346b34697fd7453ba0211f28c6533c35ecf3a26a85a",
+    "binary_size": 13608,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadarg_x86_64.so",
+    "selector": "drop",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  return hash_remove\\(\\(char \\*\\)\\(a0 \\+ 1\\),v1,0\\) \\+ 1;",
+      "  return half\\(\\(long\\)a0 / a1 & 0xffffffff,a2\\) \\+ 1;"
+    ],
+    "stdout_absent": [
+      "half\\([^;]*%"
+    ]
+  },
+  "notes": "hash_remove never reads its flags. The 0 drop passes there is computed for that call and nothing else reads it, so it is kept; the remainder rem's idiv leaves in edx is the second result of an instruction run for the quotient, so half's call drops it.",
+  "probe_id": "p-c2407a8537d2"
+}

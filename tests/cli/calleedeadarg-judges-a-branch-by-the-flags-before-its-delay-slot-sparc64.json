@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}",
+    "--option",
+    "protoorder",
+    "off"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_delayslot_sparc64",
+    "binary_sha256": "f362fe0e6e8a21e46d8ab941b3978b3a88a98229079ffd33c992776198e266fe",
+    "binary_size": 688,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_delayslot_sparc64",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_200120\\(\\(unsigned long long \\*\\)v1,a1\\)"
+    ],
+    "stdout_absent": [
+      "sub_200120\\(\\)"
+    ]
+  },
+  "notes": "live(p, sel) opens with cmp sel,1; be; cmp sel,2 in the delay slot. The walk judged the first branch by the flags of the second compare, left out the path that loads through p, and the call printed sub_200120().",
+  "probe_id": "p-997184007b41"
+}

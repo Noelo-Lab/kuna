@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_floattail_x86_64.so",
+    "binary_sha256": "f32cc1df6b9ac1bc1182f6b864115ad70af839a12f75b8a7d7fa0ec99ba2b463",
+    "binary_size": 2672,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_floattail_x86_64.so",
+    "selector": "dump",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int sub_1380\\(double a0,char \\*a1,unsigned long a2,int a3\\)",
+      "int dump\\(double a0,char \\*a1\\)",
+      "return sub_1380\\(a0,a1,100,3\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "sub_1380\\(a0,100,3\\)"
+    ]
+  },
+  "notes": "sub_1380 hands its double to snprintf's variadic tail with mov $1,%eax. The vararg-tail rule took that xmm0 for a value a caller may leave unset, so dump did not forward its own double and bound the buffer to it. A float register is never a tail value.",
+  "probe_id": "p-8704b35d03e5"
+}

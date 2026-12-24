@@ -148,6 +148,12 @@ pub struct Ledger {
     pub held: BTreeMap<((int4, uintb), (int4, uintb)), Held>,
     /// Per function, its live p-code ops in its last decompile.
     pub ops: BTreeMap<(int4, uintb), usize>,
+    /// Per function, the fewest arguments it passes each callee, in an image
+    /// that binds a PLT stub to a definition of its own ([`forget_stubs`]).
+    pub passed: BTreeMap<(int4, uintb), Passed>,
+    /// The fewest arguments a call in [`Self::passed`] passes each function
+    /// ([`forget_stubs`]).
+    pub fewest_passed: BTreeMap<(int4, uintb), int4>,
     /// Per function returning a float, the readers that keep its result as
     /// another type.
     pub float_refused: BTreeMap<(int4, uintb), BTreeSet<(int4, uintb)>>,
@@ -270,6 +276,9 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     }
     arch.kuna_voidret.displacing.remove(&own);
     arch.kuna_voidret.ops.insert(own, data.obank().iter_alive().count());
+    if !arch.plt_local.is_empty() {
+        arch.kuna_voidret.passed.insert(own, passed_arguments(data));
+    }
     if returns == Some(Returns::Float) && converts_its_return(data) {
         arch.kuna_voidret.float_refused.entry(own).or_default().insert(own);
     }
@@ -1334,6 +1343,120 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), returns: Option<Return
     }
 }
 
+/// The fewest arguments one function passes each function it calls.
+pub type Passed = BTreeMap<(int4, uintb), int4>;
+
+/// Lower `fewest` for `callee` to `n`.
+fn at_most(fewest: &mut Passed, callee: (int4, uintb), n: int4) {
+    let least = fewest.entry(callee).or_insert(n);
+    *least = (*least).min(n);
+}
+
+/// The fewest arguments the live calls of `data` pass each callee.
+fn passed_arguments(data: &Funcdata) -> Passed {
+    let mut fewest = Passed::new();
+    for i in 0..data.num_calls() {
+        let fc = data.get_call_specs(i);
+        let Some(op) = data.obank().get(fc.get_op()).filter(|o| !o.is_dead()) else { continue };
+        if let Some(callee) = key(fc.get_entry_address()) {
+            at_most(&mut fewest, callee, op.num_input() - 1);
+        }
+    }
+    fewest
+}
+
+/// Take, per function, the fewest arguments the run's calls pass it, once every
+/// caller is settled, and drop what the rounds concluded about the PLT stubs
+/// keyed `stubs`: a stub's calls are no evidence of what its export takes, and
+/// it returns what its export does ([`handed_back`]). What a round forced it to
+/// return for its callers stays, for an export that states no return: a C++
+/// name declares none.
+pub(crate) fn forget_stubs(arch: &mut Architecture, stubs: &BTreeSet<(int4, uintb)>) {
+    let mut fewest = Passed::new();
+    arch.kuna_voidret.passed.retain(|k, _| !stubs.contains(k));
+    arch.kuna_voidret.wide.retain(|k, _| !stubs.contains(k));
+    arch.kuna_voidret.withdrawn.retain(|k| !stubs.contains(k));
+    for (&callee, &n) in arch.kuna_voidret.passed.values().flatten() {
+        at_most(&mut fewest, callee, n);
+    }
+    arch.kuna_voidret.fewest_passed = fewest;
+}
+
+/// The ledger's rows about one function: what its last decompile returned, and
+/// how it holds and hands on what its callees return.
+#[derive(Debug, Default, Clone)]
+pub struct OwnRows {
+    /// What it was recovered to return.
+    pub returns: Option<Returns>,
+    /// The storage it returned a value in.
+    pub storage: Option<(Address, int4)>,
+    params: Option<Vec<Option<bool>>>,
+    float_sources: Option<BTreeSet<(int4, uintb)>>,
+    float_bits: bool,
+    own_float: bool,
+    word: Option<(Address, int4, bool)>,
+    handed: Option<BTreeSet<(int4, uintb)>>,
+    passed: Option<Passed>,
+    held: Vec<((int4, uintb), Held)>,
+}
+
+/// The rows of `held` the reader `k` filed, by callee.
+fn held_by(ledger: &Ledger, k: (int4, uintb)) -> Vec<((int4, uintb), Held)> {
+    ledger.held.range((k, (int4::MIN, 0))..=(k, (int4::MAX, uintb::MAX))).map(|(&(_, callee), h)| (callee, h.clone())).collect()
+}
+
+/// The ledger's rows about the function keyed `k`, for [`restore_rows`].
+pub(crate) fn own_rows(arch: &Architecture, k: (int4, uintb)) -> OwnRows {
+    let v = &arch.kuna_voidret;
+    OwnRows {
+        returns: v.returns.get(&k).copied(),
+        storage: v.storage.get(&k).cloned(),
+        params: v.params.get(&k).cloned(),
+        float_sources: v.float_sources.get(&k).cloned(),
+        float_bits: v.float_bits.contains(&k),
+        own_float: v.own_float.contains(&k),
+        word: v.words.get(&k).cloned(),
+        handed: v.handed.get(&k).cloned(),
+        passed: v.passed.get(&k).cloned(),
+        held: held_by(v, k),
+    }
+}
+
+/// Put back the rows [`own_rows`] read, before a decompile of the function keyed
+/// `k` the run then discarded, as [`restore`] does its return.
+pub(crate) fn restore_rows(arch: &mut Architecture, k: (int4, uintb), was: &OwnRows) {
+    fn row<V>(map: &mut BTreeMap<(int4, uintb), V>, k: (int4, uintb), was: Option<V>) {
+        match was {
+            Some(v) => {
+                map.insert(k, v);
+            }
+            None => {
+                map.remove(&k);
+            }
+        }
+    }
+    restore(arch, k, was.returns, was.storage.clone());
+    let v = &mut arch.kuna_voidret;
+    row(&mut v.params, k, was.params.clone());
+    row(&mut v.float_sources, k, was.float_sources.clone());
+    row(&mut v.words, k, was.word.clone());
+    row(&mut v.handed, k, was.handed.clone());
+    row(&mut v.passed, k, was.passed.clone());
+    for (set, member) in [(&mut v.float_bits, was.float_bits), (&mut v.own_float, was.own_float)] {
+        if member {
+            set.insert(k);
+        } else {
+            set.remove(&k);
+        }
+    }
+    for (callee, _) in held_by(v, k) {
+        v.held.remove(&(k, callee));
+    }
+    for (callee, h) in &was.held {
+        v.held.insert((k, *callee), h.clone());
+    }
+}
+
 /// Copy onto `data` what each of its callees was last recovered to return, and
 /// the return storage its callers read when it is due: the register pieces of a
 /// joined return (a `struct timespec` in `rax:rdx`), or the one register.
@@ -1362,7 +1485,9 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_wide_return(own.and_then(|k| arch.kuna_voidret.wide.get(&k).cloned()));
     let withdrawn = own.is_some_and(|k| arch.kuna_voidret.withdrawn.contains(&k));
     data.kuna_set_float_return_withdrawn(withdrawn);
-    let Some((addr, size)) = own.filter(|_| !withdrawn).and_then(|k| arch.kuna_voidret.forced.get(&k).cloned()) else {
+    let Some((addr, size)) =
+        own.filter(|_| !withdrawn).and_then(|k| handed_back(arch, k).or_else(|| arch.kuna_voidret.forced.get(&k).cloned()))
+    else {
         data.kuna_set_forced_return(Vec::new());
         return;
     };
@@ -1381,6 +1506,26 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
         }
     };
     data.kuna_set_forced_return(pieces);
+}
+
+/// Where the bound PLT stub keyed `stub` hands back its export's return value
+/// in a callee-first run, which decompiles the stub last (`callee_first.rs
+/// (decompile_bound_stubs)`): where the export's last decompile returned it, or
+/// where the calling convention does for a value it converted as it returned it.
+/// `None` for an export that returned nothing and for any other function.
+fn handed_back(arch: &Architecture, stub: (int4, uintb)) -> Option<(Address, int4)> {
+    if !arch.kuna_gottailcall.recording || arch.kuna_gottailcall.rounds {
+        return None;
+    }
+    let export = (stub.0, crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, stub.1)?);
+    let ledger = &arch.kuna_voidret;
+    ledger.returns.get(&export).filter(|r| **r != Returns::Void)?;
+    let (addr, size) = ledger.storage.get(&export)?;
+    if !crate::p2_lift::kuna_gottailcall::is_temporary(addr) {
+        return Some((addr.clone(), *size));
+    }
+    let (_, _, returned) = arch.kuna_protoorder_types.get(&export)?.output.as_ref()?;
+    crate::p4_calls::kuna_protoorder::model_return(returned, arch).filter(|(_, placed)| placed == size)
 }
 
 /// Give every live RETURN a read of the storage the function's callers read,
