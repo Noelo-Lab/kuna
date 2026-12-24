@@ -4871,7 +4871,7 @@ moves.
   - `LibraryTable`: a built-in signature parked by address. Three are left out:
     `ptrace`'s, which glibc declares variadic and the table does not; one at a PLT
     stub bound to a function the image defines (`Architecture::plt_local`); and one
-    of an ELF import that requires no symbol version where another import does
+    of an ELF import that requires no symbol version where glibc's functions do
     (`ConsoleProgram::is_unversioned_import`), since nothing ties it to a library.
   - `Declared`: a `prototype` directive that resolves to an entry.
 

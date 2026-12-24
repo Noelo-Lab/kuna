@@ -903,7 +903,7 @@ impl ConsoleProgram {
     }
 
     /// (kuna) Whether the ELF file gives its import `name` no symbol version
-    /// although other imports have one, so that nothing ties it to a library.
+    /// although its glibc functions have one, so that nothing ties it to a library.
     pub fn is_unversioned_import(&self, name: &str) -> bool {
         self.elf_functions.unversioned_imports.contains(name)
     }

@@ -502,7 +502,7 @@ pub struct ElfFunctionProvenance {
     pub ambiguous_mips_stubs: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
-    /// The imports that require no symbol version where another import does.
+    /// The imports that require no symbol version where glibc's functions do.
     pub unversioned_imports: HashSet<String>,
     /// The Thumb entry in front of an ARM PLT stub, to the stub.
     pub stub_entries: std::collections::HashMap<u64, u64>,

@@ -1079,8 +1079,9 @@ where
 }
 
 /// The names of the ELF image's undefined dynamic symbols that require no version
-/// although another one does, so the file ties them to no library. Empty where no
-/// import has a version, and where the image has no section table to read them by.
+/// although its glibc functions do, so the file ties them to no library. Empty for a
+/// C library without versions (musl's stay bare beside libgcc's versioned ones), and
+/// where the image has no section table to read them by.
 pub(crate) fn unversioned_import_names(file: &object::File) -> HashSet<String> {
     match file {
         object::File::Elf32(elf) => requiring_no_version(elf),
@@ -1099,14 +1100,14 @@ where
     let Ok(Some(versions)) = elf.elf_section_table().versions(endian, elf.data()) else {
         return HashSet::new();
     };
-    let (versioned, bare): (Vec<_>, Vec<_>) = elf
-        .dynamic_symbols()
-        .filter(|sym| sym.is_undefined())
-        .partition(|sym| matches!(versions.version(versions.version_index(endian, sym.index())), Ok(Some(_))));
-    if versioned.is_empty() {
+    if requiring_glibc(elf).is_empty() {
         return HashSet::new();
     }
-    bare.iter().filter_map(|sym| String::from_utf8(strip_version(sym.name_bytes().ok()?)).ok()).collect()
+    elf.dynamic_symbols()
+        .filter(|sym| sym.is_undefined())
+        .filter(|sym| !matches!(versions.version(versions.version_index(endian, sym.index())), Ok(Some(_))))
+        .filter_map(|sym| String::from_utf8(strip_version(sym.name_bytes().ok()?)).ok())
+        .collect()
 }
 
 /// The MIPS GOT external slots' `[start, stop]` (inclusive) byte ranges, to be
@@ -1290,7 +1291,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_import_is_unversioned_only_beside_versioned_ones() {
+    fn an_import_is_unversioned_only_beside_glibc_versioned_ones() {
         let unversioned = |image: &str| {
             let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
             let bytes = std::fs::read(fixtures.join(image)).expect("fixture");
