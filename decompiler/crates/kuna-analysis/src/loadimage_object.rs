@@ -52,7 +52,7 @@
 //! (PE/Mach-O) are a hook — this loader is ELF-only, matching the W11 task.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -71,6 +71,8 @@ use kuna_sleigh::loadimage::{
 
 use kuna_decomp::kuna_symbolnamechars::{sanitize_symbol_name_bytes, symbolnamechars_mode, NameChars};
 
+use crate::kuna_namesource::{NameOrigin, NameSource};
+
 /// Default read-buffer size (C++ `LoadImageBfd::bufsize`, `loadimage_bfd.cc:36`).
 const BUFSIZE: usize = IMAGE_WINDOW_BYTES;
 
@@ -80,6 +82,18 @@ fn distinct_aliases(primary: &[FuncSym], aliases: Vec<FuncSym>) -> Vec<FuncSym> 
     let mut known: HashSet<(u64, Vec<u8>)> =
         primary.iter().map(|s| (s.addr, s.name.clone())).collect();
     aliases.into_iter().filter(|s| known.insert((s.addr, s.name.clone()))).collect()
+}
+
+/// The symbols of `aliases` whose `(addr, spelling)` neither `primary` nor an
+/// earlier alias already carries, the spelling being the table's own
+/// ([`FuncSym::spelling`]). [`distinct_aliases`] keeps one symbol per name,
+/// and identical-code folding puts one generic function's instances at one
+/// address under spellings the loader names alike: Rust's
+/// `RawVec<T,A>::grow_one` instances differ only in their hash.
+fn distinct_alias_spellings<'a>(primary: &[FuncSym], aliases: impl IntoIterator<Item = &'a FuncSym>) -> Vec<FuncSym> {
+    let mut known: std::collections::BTreeSet<(u64, &[u8])> =
+        primary.iter().map(|s| (s.addr, s.spelling())).collect();
+    aliases.into_iter().filter(|s| known.insert((s.addr, s.spelling()))).cloned().collect()
 }
 
 /// Demangle a loader funcsym name (the kuna analog of Ghidra's
@@ -399,24 +413,90 @@ impl ImageBytes for SegmentBytes {
     }
 }
 
-/// A load segment's [`section_flags`] bits, from the format's own permission
-/// word — the segment-level counterpart of the per-format `section_bits`.
+/// (kuna) The access a load segment's format states for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SegmentAccess {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl SegmentAccess {
+    /// What the PE loader maps the header page with where the image is
+    /// page-aligned ([`pe_access_unstated`]): read-only. No permission word
+    /// describes the page.
+    const PE_HEADER: Self = Self { read: true, write: false, execute: false };
+}
+
+/// (kuna) One load segment as [`ObjectLoadImage::segment_records`] lists it:
+/// its whole RAM footprint, and the access its format states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentRecord {
+    pub vma: u64,
+    pub size: u64,
+    /// `None` for a permission word in a format [`segment_access`] does not
+    /// model, and for every region of a PE image whose alignment leaves its
+    /// access unstated ([`pe_access_unstated`]).
+    pub access: Option<SegmentAccess>,
+}
+
+/// A load segment's access, from the format's own permission word: ELF
+/// `p_flags`, Mach-O `initprot`, a PE section's `Characteristics`. `None` for
+/// a word in a format this does not model.
+fn segment_access(flags: SegmentFlags) -> Option<SegmentAccess> {
+    let (read, write, execute) = match flags {
+        SegmentFlags::Elf { p_flags, .. } => {
+            (p_flags & object::elf::PF_R != 0, p_flags & object::elf::PF_W != 0, p_flags & object::elf::PF_X != 0)
+        }
+        SegmentFlags::MachO { initprot, .. } => (
+            initprot & object::macho::VM_PROT_READ != 0,
+            initprot & object::macho::VM_PROT_WRITE != 0,
+            initprot & object::macho::VM_PROT_EXECUTE != 0,
+        ),
+        SegmentFlags::Coff { characteristics } => (
+            characteristics & object::pe::IMAGE_SCN_MEM_READ != 0,
+            characteristics & object::pe::IMAGE_SCN_MEM_WRITE != 0,
+            characteristics & object::pe::IMAGE_SCN_MEM_EXECUTE != 0,
+        ),
+        _ => return None,
+    };
+    Some(SegmentAccess { read, write, execute })
+}
+
+/// (kuna) Whether no region of the PE image in `bytes` has a stated access.
+/// When SectionAlignment is below 0x1000 or not a multiple of it, loaders map
+/// a PE image with one protection or merge sections that share a page, so no
+/// region's access is stated: the header's and every section's access is
+/// unknown. Wine maps such an image flat, read, write and execute
+/// (`IMAGE_FLAGS_ImageMappedFlat`), and ReactOS ORs the protections of the
+/// sections that share a page (`MmspPageAlignSegments`), so neither the
+/// Characteristics nor any one access is what the image runs with. `false` for
+/// any other format.
+fn pe_access_unstated(bytes: &[u8]) -> bool {
+    use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile32, PeFile64};
+    let alignment = match object::FileKind::parse(bytes) {
+        Ok(object::FileKind::Pe32) => {
+            PeFile32::parse(bytes).ok().map(|pe| pe.nt_headers().optional_header().section_alignment())
+        }
+        Ok(object::FileKind::Pe64) => {
+            PeFile64::parse(bytes).ok().map(|pe| pe.nt_headers().optional_header().section_alignment())
+        }
+        _ => return false,
+    };
+    alignment.is_none_or(|alignment| alignment < 0x1000 || alignment % 0x1000 != 0)
+}
+
+/// A load segment's [`section_flags`] bits, from its [`segment_access`] — the
+/// segment-level counterpart of the per-format `section_bits`.
 ///
 /// Execute permission is what the CODE bit means here; everything else mapped
 /// is DATA, and a segment that cannot be written is READONLY. A permission word
 /// in a format this does not model yields no bits, so a reader that keys on
 /// CODE ignores the segment rather than guessing.
-fn segment_bits(flags: SegmentFlags) -> u32 {
-    let (exec, write) = match flags {
-        SegmentFlags::Elf { p_flags, .. } => (p_flags & 1 != 0, p_flags & 2 != 0),
-        SegmentFlags::MachO { initprot, .. } => (initprot & 4 != 0, initprot & 2 != 0),
-        SegmentFlags::Coff { characteristics } => {
-            (characteristics & 0x2000_0000 != 0, characteristics & 0x8000_0000 != 0)
-        }
-        _ => return 0,
-    };
-    let mut bits = if exec { section_flags::CODE } else { section_flags::DATA };
-    if !write {
+fn segment_bits(access: Option<SegmentAccess>) -> u32 {
+    let Some(access) = access else { return 0 };
+    let mut bits = if access.execute { section_flags::CODE } else { section_flags::DATA };
+    if !access.write {
         bits |= section_flags::READONLY;
     }
     bits
@@ -474,6 +554,11 @@ struct SectionInfo {
     size: u64,
     /// kuna [`section_flags`] (the translated BFD `SEC_*` flags).
     flags: u32,
+    /// (kuna) A load segment's access as its format states it
+    /// ([`segment_access`]); `None` for a section, for a segment whose
+    /// format's permission word is not modeled, and for every region of a PE
+    /// image whose alignment leaves its access unstated ([`pe_access_unstated`]).
+    access: Option<SegmentAccess>,
 }
 
 /// One function symbol (the BFD `BSF_FUNCTION` entries the loader iterates).
@@ -486,6 +571,138 @@ struct FuncSym {
     /// The byte size the symbol table states (`st_size`); 0 when it states
     /// none or the symbol is synthetic (a PLT stub, an extern call target).
     size: u64,
+    /// The table's own spelling when `name` is not it (demangled, sanitized,
+    /// or a Mach-O name without its leading `_`); an ELF `@VERSION` suffix is
+    /// never part of it.
+    raw: Option<Vec<u8>>,
+    /// What states the name.
+    source: NameSource,
+    /// The binding the symbol table states (`global`, `weak`, `local`,
+    /// `unknown`); `None` where the entry is not a symbol-table symbol, or its
+    /// table states none the loader reads.
+    binding: Option<&'static str>,
+}
+
+impl FuncSym {
+    /// A symbol-table function the table spells `spelling` (version stripped),
+    /// named as the loader names functions ([`demangle_funcsym_name`]).
+    fn read(addr: u64, spelling: Vec<u8>, size: u64, binding: Option<&'static str>, mode: NameChars) -> Self {
+        let name = demangle_funcsym_name(spelling.clone(), mode);
+        let raw = (name != spelling).then_some(spelling);
+        FuncSym { addr, name, size, raw, source: NameSource::SymbolTable, binding }
+    }
+
+    /// The table's own spelling of the name.
+    fn spelling(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The loader's record of this symbol.
+    fn record(&self) -> LoaderSymbol {
+        let name = String::from_utf8_lossy(&self.name).into_owned();
+        let raw = self.raw.as_ref().map(|raw| String::from_utf8_lossy(raw).into_owned());
+        LoaderSymbol {
+            addr: self.addr,
+            size: self.size,
+            origin: NameOrigin::spelled(self.source, &name, raw.unwrap_or_default()),
+            name,
+            binding: self.binding,
+        }
+    }
+}
+
+/// (kuna) One symbol the loader read, as [`ObjectLoadImage::func_symbol_records`]
+/// and [`ObjectLoadImage::data_symbol_records`] list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderSymbol {
+    /// The symbol's address, rebased as [`ObjectLoadImage::func_symbols`] is.
+    pub addr: u64,
+    /// The name the loader installs.
+    pub name: String,
+    /// The byte size the table states; 0 when it states none.
+    pub size: u64,
+    /// What states the name, and the table's own spelling of it.
+    pub origin: NameOrigin,
+    /// The binding the table states (`global`, `weak`, `local`, `unknown`);
+    /// `None` where the loader reads none.
+    pub binding: Option<&'static str>,
+}
+
+/// (kuna) One import slot: the pointer word the loader binds to an import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSlotRecord {
+    /// The slot's first byte.
+    pub addr: u64,
+    /// The slot's byte width.
+    pub size: u64,
+    /// The import the loader names the slot with, and what states that name;
+    /// `None` for a slot whose import the loader does not name. The name is
+    /// the one kuna installs (a Mach-O name without its leading `_`, an ELF
+    /// name without its `@VERSION`), which [`ObjectLoadImage::import_stubs`]
+    /// names a stub's import with too, so a stub joins its slot by it. The
+    /// origin's [`NameOrigin::raw_name`] is the import table's own spelling
+    /// (`_printf`).
+    pub import: Option<(String, NameOrigin)>,
+    /// The binding of the undefined symbol the import is (`global`, `weak`;
+    /// an ELF dynamic symbol, a Mach-O `nlist`); `None` where the loader reads
+    /// none (a PE import, a dyld shared cache image), where the image has no
+    /// undefined symbol of that spelling (adb's `__Znwm` slot binds the
+    /// image's own weak definition), or where two undefined symbols of that
+    /// spelling state different ones.
+    pub binding: Option<&'static str>,
+}
+
+/// (kuna) An import slot the loader names for its import.
+#[derive(Debug, Clone)]
+struct NamedSlot {
+    addr: u64,
+    width: u64,
+    name: Vec<u8>,
+    /// The table's spelling, when `name` is not it.
+    raw: Option<Vec<u8>>,
+    source: NameSource,
+    binding: Option<&'static str>,
+}
+
+/// The binding of each undefined symbol an ELF image's dynamic symbol table or
+/// a Mach-O image's symbol table holds, by the table's spelling (an ELF
+/// `@VERSION` suffix dropped). A spelling undefined symbols of different
+/// bindings share maps to `None`.
+fn undefined_bindings(file: &object::File) -> HashMap<Vec<u8>, Option<&'static str>> {
+    let mut out = HashMap::new();
+    let (symbols, elf) = match file.format() {
+        object::BinaryFormat::Elf => (file.dynamic_symbols(), true),
+        object::BinaryFormat::MachO => (file.symbols(), false),
+        _ => return out,
+    };
+    for sym in symbols.filter(|s| s.is_undefined()) {
+        let Ok(name) = sym.name_bytes() else { continue };
+        let name = if elf { crate::loader::elf_plt::strip_version(name) } else { name.to_vec() };
+        if name.is_empty() {
+            continue;
+        }
+        let binding = crate::kuna_namesource::symbol_binding(&sym);
+        out.entry(name)
+            .and_modify(|seen: &mut Option<&'static str>| {
+                if *seen != Some(binding) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(binding));
+    }
+    out
+}
+
+/// The binding each defined symbol of `file`'s symbol table states, by
+/// `(address, spelling)`.
+fn defined_bindings(file: &object::File) -> HashMap<(u64, Vec<u8>), &'static str> {
+    file.symbols()
+        .filter(|sym| !sym.is_undefined())
+        .filter_map(|sym| {
+            let name = sym.name_bytes().ok()?.to_vec();
+            Some(((sym.address(), name), crate::kuna_namesource::symbol_binding(&sym)))
+        })
+        .collect()
 }
 
 /// Linked ELF definitions and import stubs at normalized code addresses, before
@@ -533,6 +750,31 @@ struct DataSym {
     /// The symbol table's own spelling when `name` is its demangled form, kept
     /// so a lookup by the mangled name still finds the object.
     raw: Option<Vec<u8>>,
+    /// The table's spelling, unsanitized, version stripped.
+    spelling: Vec<u8>,
+    /// What states the name: the symbol table, or the loader's composed name
+    /// for a pointer word.
+    source: NameSource,
+    /// The binding the symbol table states; `None` where the loader reads none.
+    binding: Option<&'static str>,
+    /// Whether the table states `size` (an ELF `st_size`); a Mach-O `nlist`
+    /// states none, and the loader's own guess stands in.
+    size_stated: bool,
+}
+
+impl DataSym {
+    /// The loader's record of this symbol.
+    fn record(&self) -> LoaderSymbol {
+        let name = String::from_utf8_lossy(&self.name).into_owned();
+        let spelling = String::from_utf8_lossy(&self.spelling).into_owned();
+        LoaderSymbol {
+            addr: self.addr,
+            size: if self.size_stated { self.size } else { 0 },
+            origin: NameOrigin::spelled(self.source, &name, spelling),
+            name,
+            binding: self.binding,
+        }
+    }
 }
 
 /// \brief A [`LoadImage`] over a real ELF executable, backed by the [`object`]
@@ -606,6 +848,11 @@ pub struct ObjectLoadImage {
     /// ELF function names that share an address with an earlier name in
     /// [`Self::funcsyms`]; see [`ObjectLoadImage::func_symbol_aliases`].
     funcsym_aliases: Vec<FuncSym>,
+    /// Every spelling the symbol table gives a function at an address an
+    /// earlier symbol holds; see
+    /// [`ObjectLoadImage::func_symbol_spelling_records`]. For records only:
+    /// lookups read [`Self::funcsym_aliases`].
+    funcsym_alias_spellings: Vec<FuncSym>,
     /// `(part, parent)` entries of split function parts; see
     /// [`ObjectLoadImage::func_split_parts`].
     func_split_parts: Vec<(u64, u64)>,
@@ -616,8 +863,23 @@ pub struct ObjectLoadImage {
     /// Defined data symbols (`STT_OBJECT`), in symbol-table order. See
     /// [`DataSym`]; surfaced through [`ObjectLoadImage::data_symbols`].
     datasyms: Vec<DataSym>,
+    /// Every further name the symbol table gives a data object at an address
+    /// [`Self::datasyms`] holds; see
+    /// [`ObjectLoadImage::data_symbol_spelling_records`]. Only the records read
+    /// this list: the engine installs and looks up [`Self::datasyms`], and
+    /// looks up [`Self::data_exports`] too.
+    datasym_spellings: Vec<DataSym>,
     /// A PE or Mach-O image's data exports as `(vma, name)`; see [`ObjectLoadImage::data_exports`].
     data_exports: Vec<(u64, String)>,
+    /// A PE image's named data exports that no data symbol spells at their
+    /// address, each with whether an earlier name already names it; see
+    /// [`ObjectLoadImage::data_export_records`]. Only the records read this list.
+    datasym_exports: Vec<(DataSym, bool)>,
+    /// An ELF image's data markers ([`data_markers`]), each with whether a
+    /// data symbol or an earlier marker already names its address; see
+    /// [`ObjectLoadImage::data_marker_records`]. Only the records read this
+    /// list.
+    datasym_markers: Vec<(DataSym, bool)>,
     /// (kuna `globalref`) Sorted, merged `[start, stop]` ranges of the sections
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
@@ -659,6 +921,13 @@ pub struct ObjectLoadImage {
     /// a whole-binary enumeration needs to keep them out of the decompile set.
     /// Empty for every non-PE image and for a relocatable object.
     import_slots: Vec<(u64, u64)>,
+    /// (kuna) Each import stub the loader binds, `(entry, import)`: an ELF PLT
+    /// entry whose slot an import's relocation fills, a PE `jmp [slot]` thunk
+    /// through an Import Address Table slot, a Mach-O stub through its symbol
+    /// pointer. The import is named as the slot that holds it is.
+    import_stubs: Vec<(u64, Vec<u8>)>,
+    /// (kuna) The import each named import slot holds.
+    import_slot_names: Vec<NamedSlot>,
     nullable_relocations: Vec<kuna_decomp::kuna_nullable_reloc::NullableRelocation>,
     function_address_aliases: Vec<(u64, u64)>,
     /// (kuna `pltlocal`) `(stub, definition)` for each PLT stub the image's own
@@ -698,10 +967,16 @@ pub struct ObjectLoadImage {
 /// `SymbolEntry` against, and the linker's section-boundary markers
 /// (`__bss_start`, `_edata`, `_end`) are exactly the zero-size entries that would
 /// otherwise plant a spurious name on the first byte of an unrelated object.
+/// [`data_markers`] lists those for the records, and installs none.
+///
+/// A symbol at an address an earlier one holds goes to `further` instead, a
+/// list only the records read ([`distinct_data_spellings`]): glibc names one
+/// object `_environ`, `__environ` and `environ`.
 fn collect_data_sym<'a>(
     sym: &impl object::ObjectSymbol<'a>,
     addr: u64,
     out: &mut Vec<DataSym>,
+    further: &mut Vec<DataSym>,
     seen: &mut HashSet<u64>,
     mode: NameChars,
 ) {
@@ -713,9 +988,266 @@ fn collect_data_sym<'a>(
         return;
     }
     let Some((name, raw)) = data_symbol_names(sym, mode) else { return };
+    let spelling = crate::loader::elf_plt::strip_version(sym.name_bytes().unwrap_or_default());
+    let binding = Some(crate::kuna_namesource::symbol_binding(sym));
+    let symbol = DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true };
     if seen.insert(addr) {
-        out.push(DataSym { addr, name, size, raw });
+        out.push(symbol);
+    } else {
+        further.push(symbol);
     }
+}
+
+/// A PE image's named data exports as data symbols, where no symbol of
+/// `primary` or `further` spells one at its address: a PE's COFF symbols state
+/// no size, so the loader reads no data symbol from them, and the export table
+/// is what names its exported data. Each has no size and no binding, which the
+/// table states neither of, and is flagged when a data symbol or an earlier
+/// export already names its address. Empty for a non-PE image.
+fn pe_data_exports(file: &object::File, primary: &[DataSym], further: &[DataSym], mode: NameChars) -> Vec<(DataSym, bool)> {
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().chain(further).map(|s| (s.addr, s.spelling.clone())).collect();
+    let mut held: std::collections::BTreeSet<u64> = primary.iter().map(|s| s.addr).collect();
+    let mut out = Vec::new();
+    for (addr, spelling) in crate::loader::pe_iat::data_exports(file) {
+        if !known.insert((addr, spelling.clone())) {
+            continue;
+        }
+        let (name, raw) = data_names(spelling.clone(), mode);
+        if name.is_empty() {
+            continue;
+        }
+        let later = !held.insert(addr);
+        let symbol =
+            DataSym { addr, name, size: 0, raw, spelling, source: NameSource::SymbolTable, binding: None, size_stated: false };
+        out.push((symbol, later));
+    }
+    out
+}
+
+/// The symbols of `further` whose `(addr, spelling)` neither `primary` nor an
+/// earlier one already carries: every name the symbol table gives a data
+/// object after the first it gives the address, the only one the engine may
+/// install there, which a second table repeating a symbol does not add to.
+fn distinct_data_spellings(primary: &[DataSym], further: Vec<DataSym>) -> Vec<DataSym> {
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().map(|s| (s.addr, s.spelling.clone())).collect();
+    further.into_iter().filter(|s| known.insert((s.addr, s.spelling.clone()))).collect()
+}
+
+/// (kuna) An ELF image's data markers: each symbol its tables define in an
+/// allocated section that holds no code and is not thread-local, at an
+/// address a load segment maps,
+/// that has no type (`STT_NOTYPE`: `_DYNAMIC`, `__GNU_EH_FRAME_HDR`,
+/// `data_start`, `_edata`) or is a data object of no size (`STT_OBJECT` with
+/// `st_size` 0: `__dso_handle`, `_GLOBAL_OFFSET_TABLE_`), as Binary Ninja lists
+/// each as data. [`collect_data_sym`] installs none of them: a marker has no
+/// extent, and one may sit on the first byte of an unrelated object (`_end`).
+/// In table order (`.symtab`, then `.dynsym`), once per address and spelling,
+/// none whose spelling a data symbol already has at its address, each with the
+/// size its table states and its binding, and with whether a data symbol or an
+/// earlier marker already names its address. None is a mapping symbol of
+/// 32-bit ARM or AArch64 ([`is_mapping_symbol`]), which marks a run as code or
+/// data and names nothing, nor a thread-local, section, file, common or
+/// undefined symbol. An absolute symbol states a value, not a place, and the
+/// value may be a constant that only equals an address (`__foo_size`), so none
+/// is a marker unless the file itself states that place for its name
+/// ([`StatedPlaces::confirm`]): GNU ld writes `_DYNAMIC` and
+/// `_GLOBAL_OFFSET_TABLE_` as absolute on AArch64 (`gotimports_a64.so`), as
+/// this tree's 32-bit ARM, MIPS and RISC-V images hold them too, where an
+/// x86-64 build defines them in `.dynamic` and `.got.plt`, and an older GNU
+/// ld writes `_edata` and `__bss_start` so (`fauxware`), where a current one
+/// defines them in `.data` and `.bss`. Empty for any
+/// other format: a Mach-O `nlist` states
+/// neither a type nor a size, and the loader reads each of its data symbols
+/// already ([`crate::loader::macho_stubs::data_symbols`]); a COFF symbol states
+/// no size, so the loader reads no data symbol from it, and a PE image's export
+/// table names its data ([`pe_data_exports`]).
+fn data_markers(file: &object::File, primary: &[DataSym], further: &[DataSym], mode: NameChars) -> Vec<(DataSym, bool)> {
+    if file.format() != object::BinaryFormat::Elf {
+        return Vec::new();
+    }
+    let arm = matches!(file.architecture(), Architecture::Arm | Architecture::Aarch64 | Architecture::Aarch64_Ilp32);
+    let mapped = Spans::new(file.segments().map(|segment| (segment.address(), segment.size())).collect());
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().chain(further).map(|s| (s.addr, s.spelling.clone())).collect();
+    let mut held: std::collections::BTreeSet<u64> = primary.iter().map(|s| s.addr).collect();
+    let places = stated_places(file);
+    let mut out = Vec::new();
+    for sym in file.symbols().chain(file.dynamic_symbols()) {
+        let object::SymbolFlags::Elf { st_info, .. } = sym.flags() else { continue };
+        let marker = match st_info & 0xf {
+            object::elf::STT_NOTYPE => true,
+            object::elf::STT_OBJECT => sym.size() == 0,
+            _ => false,
+        };
+        if !marker || sym.is_undefined() {
+            continue;
+        }
+        let Ok(bytes) = sym.name_bytes() else { continue };
+        let spelling = crate::loader::elf_plt::strip_version(bytes);
+        let addr = sym.address();
+        let placed = match sym.section() {
+            // Allocated, no code, and not thread-local: a `.tbss` address is
+            // another section's.
+            object::SymbolSection::Section(index) => match file.section_by_index(index).map(|section| section.flags()) {
+                Ok(object::SectionFlags::Elf { sh_flags }) => {
+                    sh_flags & u64::from(object::elf::SHF_ALLOC) != 0
+                        && sh_flags & u64::from(object::elf::SHF_EXECINSTR | object::elf::SHF_TLS) == 0
+                }
+                _ => false,
+            },
+            object::SymbolSection::Absolute => places.confirm(&spelling, addr),
+            _ => false,
+        };
+        if !placed || !mapped.contains(addr) {
+            continue;
+        }
+        if arm && is_mapping_symbol(bytes) {
+            continue;
+        }
+        let Some((name, raw)) = data_symbol_names(&sym, mode) else { continue };
+        if !known.insert((addr, spelling.clone())) {
+            continue;
+        }
+        let binding = Some(crate::kuna_namesource::symbol_binding(&sym));
+        let later = !held.insert(addr);
+        let symbol =
+            DataSym { addr, name, size: sym.size(), raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true };
+        out.push((symbol, later));
+    }
+    out
+}
+
+/// (kuna) Where an ELF image's headers state its dynamic table, its global
+/// offset table, its zeroed data and the end of its initialised data, which
+/// confirms an absolute `_DYNAMIC`, `_GLOBAL_OFFSET_TABLE_`, `__bss_start` or
+/// `_edata` as a place in the image ([`data_markers`]).
+#[derive(Default)]
+struct StatedPlaces {
+    /// Each `PT_DYNAMIC` segment's address and each `SHT_DYNAMIC` section's.
+    dynamic: std::collections::BTreeSet<u64>,
+    /// The sections named `.got` or `.got.plt`.
+    got: Spans,
+    /// Each `DT_PLTGOT` value of the first of those dynamic tables: a file has
+    /// one, which both headers name, and reading every header's would cost
+    /// headers times entries on a file that points them all at one table.
+    pltgot: std::collections::BTreeSet<u64>,
+    /// The address of each allocated `SHT_NOBITS` section that is not
+    /// thread-local.
+    bss: std::collections::BTreeSet<u64>,
+    /// Where the file bytes of each writable `PT_LOAD` end.
+    data_end: std::collections::BTreeSet<u64>,
+}
+
+/// Address ranges, joined where they overlap, for a lookup that does not grow
+/// with their number: a file sets both its headers and its symbols.
+#[derive(Default)]
+struct Spans(Vec<(u64, u64)>);
+
+impl Spans {
+    /// The addresses of `ranges`, each `(start, size)`, kept as
+    /// `(first, last)` in order.
+    fn new(ranges: Vec<(u64, u64)>) -> Spans {
+        let mut spans: Vec<(u64, u64)> =
+            ranges.into_iter().filter(|r| r.1 > 0).map(|(start, size)| (start, start.saturating_add(size - 1))).collect();
+        spans.sort_unstable();
+        spans.dedup_by(|next, kept| {
+            let joined = next.0 <= kept.1;
+            if joined {
+                kept.1 = kept.1.max(next.1);
+            }
+            joined
+        });
+        Spans(spans)
+    }
+
+    fn contains(&self, addr: u64) -> bool {
+        let below = self.0.partition_point(|&(first, _)| first <= addr);
+        below.checked_sub(1).is_some_and(|i| addr <= self.0[i].1)
+    }
+}
+
+impl StatedPlaces {
+    /// Whether the image states `value` as the place its absolute symbol
+    /// spelled `spelling` names: `_DYNAMIC` at a dynamic table's address,
+    /// `_GLOBAL_OFFSET_TABLE_` inside `.got` or `.got.plt` or at `DT_PLTGOT`,
+    /// `__bss_start` at a zeroed section's address, and `_edata` where a
+    /// writable load segment's file bytes end. No other name, nor any of these
+    /// at another value.
+    fn confirm(&self, spelling: &[u8], value: u64) -> bool {
+        match spelling {
+            b"_DYNAMIC" => self.dynamic.contains(&value),
+            b"_GLOBAL_OFFSET_TABLE_" => self.pltgot.contains(&value) || self.got.contains(value),
+            b"__bss_start" => self.bss.contains(&value),
+            b"_edata" => self.data_end.contains(&value),
+            _ => false,
+        }
+    }
+}
+
+/// `file`'s [`StatedPlaces`]; none for a format other than ELF.
+fn stated_places(file: &object::File) -> StatedPlaces {
+    match file {
+        object::File::Elf32(elf) => stated_places_of(elf),
+        object::File::Elf64(elf) => stated_places_of(elf),
+        _ => StatedPlaces::default(),
+    }
+}
+
+fn stated_places_of<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> StatedPlaces
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    use object::read::elf::{Dyn, ProgramHeader, SectionHeader};
+    let endian = elf.endian();
+    let mut places = StatedPlaces::default();
+    let mut table: Option<&[Elf::Dyn]> = None;
+    let mut got = Vec::new();
+    for header in elf.elf_program_headers() {
+        if let Ok(Some(entries)) = header.dynamic(endian, elf.data()) {
+            table.get_or_insert(entries);
+            places.dynamic.insert(header.p_vaddr(endian).into());
+        }
+        if header.p_type(endian) == object::elf::PT_LOAD && header.p_flags(endian) & object::elf::PF_W != 0 {
+            let start: u64 = header.p_vaddr(endian).into();
+            places.data_end.extend(start.checked_add(header.p_filesz(endian).into()));
+        }
+    }
+    let sections = elf.elf_section_table();
+    for section in sections.iter() {
+        if let Ok(Some((entries, _))) = section.dynamic(endian, elf.data()) {
+            table.get_or_insert(entries);
+            places.dynamic.insert(section.sh_addr(endian).into());
+        }
+        if matches!(sections.section_name(endian, section), Ok(b".got" | b".got.plt")) {
+            got.push((section.sh_addr(endian).into(), section.sh_size(endian).into()));
+        }
+        let flags: u64 = section.sh_flags(endian).into();
+        if section.sh_type(endian) == object::elf::SHT_NOBITS
+            && flags & u64::from(object::elf::SHF_ALLOC) != 0
+            && flags & u64::from(object::elf::SHF_TLS) == 0
+        {
+            places.bss.insert(section.sh_addr(endian).into());
+        }
+    }
+    places.got = Spans::new(got);
+    places.pltgot = table
+        .unwrap_or_default()
+        .iter()
+        .take_while(|entry| entry.tag(endian) != object::elf::DT_NULL)
+        .filter(|entry| entry.tag(endian) == object::elf::DT_PLTGOT)
+        .map(|entry| entry.val(endian))
+        .collect();
+    places
+}
+
+/// Whether `name` is a mapping symbol of 32-bit ARM or AArch64: `$a`, `$t`,
+/// `$d` or `$x` (and `$b` and `$f`, which Binary Ninja's ELF view reads as
+/// such too), alone or before a `.`.
+fn is_mapping_symbol(name: &[u8]) -> bool {
+    matches!(name, [b'$', b'a' | b't' | b'd' | b'x' | b'b' | b'f', rest @ ..] if rest.first().is_none_or(|&c| c == b'.'))
 }
 
 fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
@@ -765,6 +1297,65 @@ fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> 
         }
     }
     datasyms
+}
+
+/// Split the imports the function-symbol stream names into the stubs that
+/// forward to them and the slots that hold them.
+///
+/// An ELF stub is an entry in `elf_bound_stubs` (a PLT entry whose slot an
+/// import's relocation fills); on every other format an import named at an
+/// address outside the import slots is a stub (a PE `jmp [slot]` thunk, a
+/// Mach-O stub), unless a section that holds no code holds the address
+/// (`in_data`): a Mach-O `S_THREAD_LOCAL_VARIABLE_POINTERS` or
+/// `S_LAZY_DYLIB_SYMBOL_POINTERS` word is neither. The slots are the named
+/// addresses inside `import_slots`, and each ELF PLT slot with its import.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn import_bindings(
+    named: Vec<(u64, Vec<u8>, Option<Vec<u8>>, NameSource)>,
+    elf_stub_slots: Vec<(u64, Vec<u8>)>,
+    import_slots: &[(u64, u64)],
+    elf_bound_stubs: Option<&HashSet<u64>>,
+    in_data: &dyn Fn(u64) -> bool,
+    arm32: bool,
+    width: u64,
+    bindings: &HashMap<Vec<u8>, Option<&'static str>>,
+) -> (Vec<(u64, Vec<u8>)>, Vec<NamedSlot>) {
+    let mut ranges = import_slots.to_vec();
+    ranges.sort_unstable();
+    let in_slot = |addr: u64| {
+        let below = ranges.partition_point(|&(lo, _)| lo <= addr);
+        below.checked_sub(1).is_some_and(|i| addr < ranges[i].1)
+    };
+    let mut stubs = Vec::new();
+    let mut slots = Vec::new();
+    for (addr, name, raw, source) in named {
+        match elf_bound_stubs {
+            Some(bound) => {
+                if bound.contains(&if arm32 { addr & !1 } else { addr }) {
+                    stubs.push((addr, name));
+                }
+            }
+            None if in_slot(addr) => {
+                let binding = bindings.get(raw.as_ref().unwrap_or(&name)).copied().flatten();
+                slots.push(NamedSlot { addr, width, name, raw, source, binding });
+            }
+            None if in_data(addr) => {}
+            None => stubs.push((addr, name)),
+        }
+    }
+    slots.extend(elf_stub_slots.into_iter().map(|(addr, name)| NamedSlot {
+        addr,
+        width,
+        binding: bindings.get(&name).copied().flatten(),
+        name,
+        raw: None,
+        source: NameSource::SymbolTable,
+    }));
+    stubs.sort_unstable();
+    stubs.dedup_by_key(|stub| stub.0);
+    slots.sort_by_key(|slot| slot.addr);
+    slots.dedup_by_key(|slot| slot.addr);
+    (stubs, slots)
 }
 
 /// The name of the pointer word that holds the address of data named `name`:
@@ -996,6 +1587,7 @@ impl ObjectLoadImage {
         let mut segment_info: Vec<SectionInfo> = Vec::new();
         let mut executable_segments = Vec::new();
         let mut inaccessible_segments = Vec::new();
+        let access_unstated = pe_access_unstated(bytes);
         for seg in file.segments() {
             let vma = seg.address();
             if matches!(seg.flags(), SegmentFlags::MachO { initprot: 0, .. }) && seg.size() != 0 {
@@ -1010,10 +1602,13 @@ impl ObjectLoadImage {
                 KunaError::lowlevel(format!("File: {filename} : unreadable segment data: {e}"))
             })?;
             // The metadata records the RAM footprint whether or not the file
-            // backs it, so a `.bss` tail still reads as mapped.
-            let bits = segment_bits(seg.flags());
+            // backs it, so a `.bss` tail still reads as mapped. The flags come
+            // from the stated word even where the record states no access.
+            let stated = segment_access(seg.flags());
+            let bits = segment_bits(stated);
+            let access = if access_unstated { None } else { stated };
             if seg.size() != 0 {
-                segment_info.push(SectionInfo { vma, size: seg.size(), flags: bits });
+                segment_info.push(SectionInfo { vma, size: seg.size(), flags: bits, access });
             }
             // (kuna, `pe-zero-filled-data`) The RAM footprint is what the tail
             // is zero-filled to — but only where the image says the region holds
@@ -1048,6 +1643,7 @@ impl ObjectLoadImage {
             size: region.len as u64, // cast: clamped to the file length
             flags: if region.code { section_flags::CODE } else { section_flags::DATA }
                 | section_flags::READONLY,
+            access: (!access_unstated).then_some(SegmentAccess::PE_HEADER),
         });
         if let Some(region) = &header {
             segments.push(Segment::file_backed(
@@ -1071,7 +1667,7 @@ impl ObjectLoadImage {
         let mut data_object_rows: Vec<(u64, u64)> = Vec::new();
         for sec in file.sections() {
             let flags = fmt.section_bits(sec.name().unwrap_or(""), sec.kind(), sec.flags());
-            sections.push(SectionInfo { vma: sec.address(), size: sec.size(), flags });
+            sections.push(SectionInfo { vma: sec.address(), size: sec.size(), flags, access: None });
             if flags & section_flags::UNALLOC == 0
                 && crate::loader::kuna_globalref::holds_program_objects(
                     sec.name().unwrap_or(""),
@@ -1125,6 +1721,9 @@ impl ObjectLoadImage {
         // the same walks and deduped on its own address set.  See [`DataSym`].
         let mut datasyms: Vec<DataSym> = Vec::new();
         let mut seen_data: HashSet<u64> = HashSet::new();
+        // Each further data name at an address the stream holds, for the
+        // records ([`distinct_data_spellings`]).
+        let mut further_data: Vec<DataSym> = Vec::new();
         // A Mach-O `N_SECT` symbol's kind comes from its section's name, so the
         // Mach header symbol (`__mh_execute_header`, numbered into `__text` but
         // addressed at the image base) reads as text. An entry must lie inside a
@@ -1152,7 +1751,7 @@ impl ObjectLoadImage {
         //    COFF object's defined-at-0 function (design §3.6 object-vs-image).
         for sym in file.symbols() {
             if sym.kind() == SymbolKind::Data {
-                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut further_data, &mut seen_data, namechars);
                 continue;
             }
             if sym.kind() != SymbolKind::Text {
@@ -1176,12 +1775,11 @@ impl ObjectLoadImage {
             if let Some(parent) = split_part_parent(&name) {
                 split_candidates.push((addr, parent.to_vec()));
             }
-            let name = demangle_funcsym_name(name, namechars);
-            let size = sym.size();
+            let symbol = FuncSym::read(addr, name, sym.size(), Some(crate::kuna_namesource::symbol_binding(&sym)), namechars);
             if seen.insert(addr) || !elfv1.0.is_empty() {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
         let func_split_parts = resolve_split_parts(&file, split_candidates, |addr| elfv1.code_address(addr));
@@ -1190,21 +1788,32 @@ impl ObjectLoadImage {
         // after `strip -N`), spelled as the symbol table spells its names; at an
         // entry another name holds, it is an alias.
         for (addr, name) in crate::loader::macho_stubs::trie_functions(&file) {
-            let name = demangle_funcsym_name(name, namechars);
+            let symbol = FuncSym::read(addr, name, 0, None, namechars);
             if seen.insert(addr) {
-                funcsyms.push(FuncSym { addr, name, size: 0 });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size: 0 });
+                aliases.push(symbol);
             }
         }
 
         // A Mach-O `nlist` records no size; `data_symbols` guesses one from
         // the next symbol of its section, capped at 8 bytes. Demangled as the
-        // ELF data names are ([`data_names`]).
-        for (addr, name, size) in crate::loader::macho_stubs::data_symbols(&file) {
+        // ELF data names are ([`data_names`]). A name only the export trie
+        // gives states no binding.
+        let macho_data = crate::loader::macho_stubs::data_symbols(&file);
+        let bindings = if macho_data.is_empty() { HashMap::new() } else { defined_bindings(&file) };
+        for (addr, name, size) in macho_data {
+            let binding = bindings.get(&(addr, name.clone())).copied();
+            let spelling = name.clone();
             let (name, raw) = data_names(name, namechars);
-            if !name.is_empty() && seen_data.insert(addr) {
-                datasyms.push(DataSym { addr, name, size, raw });
+            if name.is_empty() {
+                continue;
+            }
+            let symbol = DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: false };
+            if seen_data.insert(addr) {
+                datasyms.push(symbol);
+            } else {
+                further_data.push(symbol);
             }
         }
 
@@ -1224,6 +1833,10 @@ impl ObjectLoadImage {
         let glibc_names = if is_elf { crate::loader::elf_plt::mips_glibc_import_names(&file) } else { HashSet::new() };
         let mips_linkage = crate::loader::kuna_mipsstubs::linkage(&file);
         let mut segment_stubs = false;
+        // Every import the stream names, `(address, name, spelling, source)`,
+        // and each ELF PLT entry's slot with its import's name.
+        let mut named_imports: Vec<(u64, Vec<u8>, Option<Vec<u8>>, NameSource)> = Vec::new();
+        let mut elf_stub_slots: Vec<(u64, Vec<u8>)> = Vec::new();
         let names = if is_elf {
             let x86 = matches!(file.architecture(), Architecture::X86_64 | Architecture::X86_64_X32);
             let bindings = (mips_linkage.is_none() && file.dynamic_symbol_table().is_none()
@@ -1239,7 +1852,7 @@ impl ObjectLoadImage {
                         let Some(raw_name) = sym.name else { continue };
                         let name = crate::loader::elf_plt::strip_version(raw_name);
                         if name.is_empty() { continue; }
-                        let symbol = FuncSym { addr: sym.addr, size: sym.size, name: demangle_funcsym_name(name, namechars) };
+                        let symbol = FuncSym::read(sym.addr, name, sym.size, None, namechars);
                         if seen.insert(sym.addr) {
                             funcsyms.push(symbol);
                         } else {
@@ -1256,6 +1869,9 @@ impl ObjectLoadImage {
                     elf_functions.stub_entries.extend(crate::loader::elf_plt::arm_thumb_pairs(&stubs));
                 }
                 for stub in &stubs {
+                    if let Some(slot) = stub.slot.filter(|slot| elf_functions.bound_import_slots.contains(slot)) {
+                        elf_stub_slots.push((slot, stub.name.clone()));
+                    }
                     if stub.slot.is_some_and(|slot| elf_functions.bound_import_slots.contains(&slot)) {
                         elf_functions.bound_import_stubs.insert(if arm32_decoder {stub.addr & !1} else {stub.addr});
                     }
@@ -1270,23 +1886,42 @@ impl ObjectLoadImage {
             if glibc_names.contains(&p.name) {
                 elf_functions.glibc_imports.insert(p.addr, String::from_utf8_lossy(&p.name).into_owned());
             }
+            let stated = |p: &crate::loader::format::ImportSym, size: u64| {
+                let mut symbol = FuncSym::read(p.addr, p.name.clone(), size, None, namechars);
+                symbol.source = p.source;
+                if p.raw.is_some() {
+                    symbol.raw = p.raw.clone();
+                }
+                symbol
+            };
+            if p.kind == crate::loader::format::ImportSymKind::Import {
+                named_imports.push((p.addr, p.name.clone(), p.raw.clone(), p.source));
+            }
             if seen.insert(p.addr) {
                 if is_macho {
                     named_by_imports.insert(p.addr);
                 }
-                let name = demangle_funcsym_name(p.name, namechars);
-                funcsyms.push(FuncSym { addr: p.addr, name, size: 0 });
+                funcsyms.push(stated(&p, 0));
             } else if let Some(&i) = import_names.get(&p.addr) {
-                let name = demangle_funcsym_name(p.name, namechars);
-                let previous = std::mem::replace(&mut funcsyms[i].name, name);
-                aliases.push(FuncSym { addr: p.addr, name: previous, size: 0 });
+                let replacement = stated(&p, funcsyms[i].size);
+                let previous = std::mem::replace(&mut funcsyms[i], replacement);
+                aliases.push(FuncSym { size: 0, ..previous });
             } else if !is_macho
                 || p.kind != crate::loader::format::ImportSymKind::Export
                 || named_by_imports.contains(&p.addr)
             {
-                let name = demangle_funcsym_name(p.name, namechars);
-                aliases.push(FuncSym { addr: p.addr, name, size: 0 });
+                aliases.push(stated(&p, 0));
             }
+        }
+        // A Mach-O symbol pointer whose import is a data object stays out of the
+        // import stream (`machodataslots`), so it is no stub and no function
+        // entry; its import still names the slot's record, with its spelling.
+        if is_macho {
+            named_imports.extend(
+                crate::loader::macho_stubs::resolve_macho_data_import_slot_spellings(&file, bytes)
+                    .into_iter()
+                    .map(|(addr, name, raw)| (addr, name, Some(raw), NameSource::SymbolTable)),
+            );
         }
 
         // 3. `.dynsym` defined functions (stripped-but-dynamic fallback): a
@@ -1294,7 +1929,7 @@ impl ObjectLoadImage {
         //    functions in `.dynsym`.
         for sym in file.dynamic_symbols() {
             if sym.kind() == SymbolKind::Data {
-                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut further_data, &mut seen_data, namechars);
                 continue;
             }
             if sym.kind() != SymbolKind::Text {
@@ -1318,19 +1953,24 @@ impl ObjectLoadImage {
                     elf_functions.exports.insert(code);
                 }
             }
-            let name = demangle_funcsym_name(name, namechars);
-            let size = sym.size();
+            let symbol = FuncSym::read(addr, name, sym.size(), Some(crate::kuna_namesource::symbol_binding(&sym)), namechars);
             if seen.insert(addr) || !elfv1.0.is_empty() {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else if is_elf {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
 
+        // A spelling the ELFv1 dedup drops (one name, another spelling) is
+        // still a record's.
+        let mut folded = Vec::new();
         if !elfv1.0.is_empty() {
             let mut aliases = HashSet::new();
-            funcsyms.retain(|s| aliases.insert((s.addr, s.name.clone())));
+            (funcsyms, folded) = std::mem::take(&mut funcsyms)
+                .into_iter()
+                .partition(|s| aliases.insert((s.addr, s.name.clone())));
         }
+        let funcsym_alias_spellings = distinct_alias_spellings(&funcsyms, aliases.iter().chain(&folded));
         let funcsym_aliases = distinct_aliases(&funcsyms, aliases);
 
         // (kuna) MIPS GOT external slots → constant ranges, so the engine folds the
@@ -1350,6 +1990,49 @@ impl ObjectLoadImage {
             elf_functions.bound_import_stubs.retain(|stub| !elf_functions.definitions.contains(stub));
         }
         let import_slots = fmt.import_slots(&file, bytes);
+        if is_elf {
+            elf_stub_slots.extend(crate::loader::kuna_elfgotimports::resolve(&file));
+            elf_stub_slots.extend(crate::loader::elf_plt::mips_import_slots(&file));
+        }
+        let data_spans = Spans::new(
+            sections.iter().filter(|s| s.flags & section_flags::CODE == 0).map(|s| (s.vma, s.size)).collect(),
+        );
+        let in_data = |addr: u64| data_spans.contains(addr);
+        let (mut import_stubs, mut import_slot_names) = import_bindings(
+            named_imports,
+            elf_stub_slots,
+            &import_slots,
+            is_elf.then_some(&elf_functions.bound_import_stubs),
+            &in_data,
+            arm32_decoder,
+            if file.is_64() { 8 } else { 4 },
+            &undefined_bindings(&file),
+        );
+        // A stripped Mach-O stub whose indirect-symbol entry `strip` overwrote is
+        // named from its slot's chained bind (`stubbinds`): the stub and the slot
+        // it jumps through state the bind's import together, with the binding
+        // the chained import states.
+        if is_macho {
+            let mut named_slots: HashSet<u64> = import_slot_names.iter().map(|slot| slot.addr).collect();
+            for bind in crate::loader::kuna_stubbinds::stub_binds(&file, bytes) {
+                let spelling = bind.spelling.into_bytes();
+                let import = spelling.strip_prefix(b"_").unwrap_or(&spelling).to_vec();
+                import_stubs.push((bind.stub, import.clone()));
+                if named_slots.insert(bind.slot) {
+                    import_slot_names.push(NamedSlot {
+                        addr: bind.slot,
+                        width: 8,
+                        name: import,
+                        raw: Some(spelling),
+                        source: NameSource::SymbolTable,
+                        binding: Some(if bind.weak { "weak" } else { "global" }),
+                    });
+                }
+            }
+            import_stubs.sort_unstable();
+            import_stubs.dedup_by_key(|stub| stub.0);
+            import_slot_names.sort_by_key(|slot| slot.addr);
+        }
 
         // (kuna `dynrelocs`) A linked image's `PT_LOAD` bytes are the LINKER's,
         // not the run-time loader's: every slot a dynamic relocation fills reads
@@ -1391,9 +2074,13 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasym_exports: pe_data_exports(&file, &datasyms, &further_data, namechars),
+            datasym_markers: data_markers(&file, &datasyms, &further_data, namechars),
+            datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
+            funcsym_alias_spellings,
             func_split_parts,
             reloc_sections: Vec::new(),
             reloc_symbols: Vec::new(),
@@ -1407,6 +2094,8 @@ impl ObjectLoadImage {
             const_ranges,
             dynreloc_const,
             import_slots,
+            import_stubs,
+            import_slot_names,
             nullable_relocations: Vec::new(),
             function_address_aliases: Vec::new(),
             plt_local,
@@ -1490,7 +2179,7 @@ impl ObjectLoadImage {
         let sections: Vec<SectionInfo> = layout
             .sections
             .into_iter()
-            .map(|(vma, size, flags)| SectionInfo { vma, size, flags })
+            .map(|(vma, size, flags)| SectionInfo { vma, size, flags, access: None })
             .collect();
         // The laid-out sections at their synthetic load VMAs, so the export
         // metadata names the addresses the rest of the export uses.
@@ -1535,17 +2224,19 @@ impl ObjectLoadImage {
             if name.is_empty() {
                 continue;
             }
-            let name = demangle_funcsym_name(name, namechars);
+            let symbol = FuncSym::read(addr, name, size, None, namechars);
             if seen.insert(addr) {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
+        let funcsym_alias_spellings = distinct_alias_spellings(&funcsyms, &aliases);
         let funcsym_aliases = distinct_aliases(&funcsyms, aliases);
 
         let mut datasyms = Vec::new();
         let mut seen_data = HashSet::new();
+        let mut further_data = Vec::new();
         for sym in file.symbols().filter(|sym| sym.kind() == SymbolKind::Data) {
             let addr = match sym.section() {
                 object::SymbolSection::Section(section) => layout
@@ -1556,7 +2247,7 @@ impl ObjectLoadImage {
                 _ => None,
             };
             if let Some(addr) = addr {
-                collect_data_sym(&sym, addr, &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, addr, &mut datasyms, &mut further_data, &mut seen_data, namechars);
             }
         }
 
@@ -1575,7 +2266,8 @@ impl ObjectLoadImage {
                 let name = pointer_slot_name(&symbol);
                 let raw = raw.map(|raw| pointer_slot_name(&raw));
                 if names.insert(name.clone()) {
-                    datasyms.push(DataSym { addr, name, size, raw });
+                    let spelling = name.clone();
+                    datasyms.push(DataSym { addr, name, size, raw, spelling, source: NameSource::Composed, binding: None, size_stated: false });
                 }
             }
         }
@@ -1602,9 +2294,15 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasym_exports: pe_data_exports(file, &datasyms, &further_data, namechars),
+            // A relocatable object's symbols name offsets in sections the
+            // loader places itself; it lists no marker.
+            datasym_markers: Vec::new(),
+            datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
+            funcsym_alias_spellings,
             func_split_parts: Vec::new(),
             reloc_sections,
             reloc_symbols,
@@ -1627,6 +2325,8 @@ impl ObjectLoadImage {
             // are relocations, resolved by the layout pass. A MIPS object's
             // undefined weak symbols keep GOT entries the run-time loader fills.
             import_slots,
+            import_stubs: Vec::new(),
+            import_slot_names: Vec::new(),
             nullable_relocations,
             function_address_aliases,
             plt_local: Vec::new(),
@@ -1668,6 +2368,21 @@ impl ObjectLoadImage {
     /// `kuna_sleigh::loadimage::section_flags::*`.
     pub fn section_snapshot(&self) -> Vec<(u64, u64, u32)> {
         self.sections.iter().map(|s| (s.vma, s.size, s.flags)).collect()
+    }
+
+    /// (kuna) The load segments [`LoadImage::get_segments`] reports, each with
+    /// the access its format states: read, write and execute from ELF
+    /// `p_flags`, Mach-O `initprot` or a PE section's `Characteristics`, and
+    /// read-only for a PE's header page, as the PE loader maps it. When
+    /// SectionAlignment is below 0x1000 or not a multiple of it, loaders map a
+    /// PE image with one protection or merge sections that share a page, so no
+    /// region's access is stated: the header's and every section's access is
+    /// unknown ([`pe_access_unstated`]). The segment flags keep only execute
+    /// (CODE) and write (READONLY). Ascending by vma; empty for an ELF or COFF
+    /// relocatable object, which is laid out by section. A Mach-O `MH_OBJECT`
+    /// keeps its one segment.
+    pub fn segment_records(&self) -> Vec<SegmentRecord> {
+        self.segment_info.iter().map(|s| SegmentRecord { vma: s.vma, size: s.size, access: s.access }).collect()
     }
 
     /// The named sections as export metadata (see [`ObjectSectionMetadata`]).
@@ -1861,6 +2576,126 @@ impl ObjectLoadImage {
             .iter()
             .map(|s| (s.addr, String::from_utf8_lossy(&s.name).into_owned(), s.size))
             .collect()
+    }
+
+    /// (kuna) Each function symbol the loader read, in the order
+    /// [`Self::func_symbols`] lists them (the order `getNextSymbol` yields),
+    /// with the table's spelling, what states the name, and its binding.
+    pub fn func_symbol_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsyms.iter().map(FuncSym::record).collect()
+    }
+
+    /// (kuna) [`Self::func_symbol_aliases`] as [`LoaderSymbol`] records.
+    pub fn func_symbol_alias_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsym_aliases.iter().map(FuncSym::record).collect()
+    }
+
+    /// (kuna) Each function symbol at an address an earlier one holds, one
+    /// record per spelling the table gives it there, where
+    /// [`Self::func_symbol_alias_records`] keeps one per name: identical-code
+    /// folding puts one generic function's instances at one address, under
+    /// spellings the loader names alike. For records only; lookups read
+    /// [`Self::func_symbol_aliases`].
+    pub fn func_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsym_alias_spellings.iter().map(FuncSym::record).collect()
+    }
+
+    /// (kuna) Each [`Self::data_symbols`] entry with the table's spelling
+    /// (unsanitized, `@VERSION` stripped), what states the name (the symbol
+    /// table, or the loader's composed name for a relocatable object's pointer
+    /// word), and the binding the table states: one per address, the first
+    /// name the table gives there and the only one the engine may install
+    /// ([`Self::data_symbol_spelling_records`] lists the table's further names
+    /// there).
+    pub fn data_symbol_records(&self) -> Vec<LoaderSymbol> {
+        self.datasyms.iter().map(DataSym::record).collect()
+    }
+
+    /// (kuna) Each further name the symbol table gives a data object at an
+    /// address a [`Self::data_symbols`] entry holds, one record per spelling,
+    /// each with its own size and binding: glibc names one object `_environ`,
+    /// `__environ` and `environ`, and two folded switch tables share one
+    /// (`CSWTCH.102`, `CSWTCH.103`). The engine installs none of them and
+    /// reads this list for the records only, though a lookup still resolves
+    /// each one a Mach-O image exports ([`Self::data_exports`]).
+    pub fn data_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
+        self.datasym_spellings.iter().map(DataSym::record).collect()
+    }
+
+    /// (kuna) Each named PE data export that no data symbol spells at its
+    /// address, with whether a data symbol or an earlier export already names
+    /// that address: the export table's name and spelling, what states it (the
+    /// symbol table, which covers the export table), and no size or binding,
+    /// which the table states neither of. A DLL with no COFF symbol table names
+    /// its exported data only here. The engine installs none of them; a lookup
+    /// resolves each ([`Self::data_exports`]).
+    pub fn data_export_records(&self) -> Vec<(LoaderSymbol, bool)> {
+        self.datasym_exports.iter().map(|(sym, later)| (sym.record(), *later)).collect()
+    }
+
+    /// (kuna) Each data marker of an ELF image ([`data_markers`]): a symbol of
+    /// no type, or a data object of no size, that the table defines in a
+    /// section holding no code, or as absolute where the file states its place
+    /// (`_DYNAMIC` and `_GLOBAL_OFFSET_TABLE_` on AArch64), with the size the
+    /// table states (0 where it
+    /// states none) and its binding, and with whether a data symbol or an
+    /// earlier marker already names its address (`_end` on the first byte of
+    /// another object). The engine installs none of them and looks none up;
+    /// only the records read this list.
+    pub fn data_marker_records(&self) -> Vec<(LoaderSymbol, bool)> {
+        self.datasym_markers.iter().map(|(sym, later)| (sym.record(), *later)).collect()
+    }
+
+    /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
+    /// PLT entry whose slot an import's relocation fills, a PE `jmp [slot]`
+    /// thunk through an Import Address Table slot, or a Mach-O stub through its
+    /// symbol pointer. The import is named as [`Self::import_slot_records`]
+    /// names the slot that holds it: the import table's spelling, without a
+    /// Mach-O name's leading `_` (the slot's record keeps that spelling), and a
+    /// PE import by ordinal as the loader names it. Raw addresses, rebased as
+    /// [`Self::func_symbols`] is.
+    pub fn import_stubs(&self) -> Vec<(u64, String)> {
+        self.import_stubs
+            .iter()
+            .map(|(addr, name)| (*addr, String::from_utf8_lossy(name).into_owned()))
+            .collect()
+    }
+
+    /// (kuna) Each import slot: every [`Self::import_slot_ranges`] range, and
+    /// each slot outside them the loader names an import for: an ELF slot an
+    /// import's relocation fills, a MIPS global GOT entry of an undefined
+    /// function, and a stripped Mach-O stub's slot, whose indirect-symbol entry
+    /// `strip` overwrote, named from its chained bind. Each with the import the
+    /// loader names it for. Ascending by address.
+    pub fn import_slot_records(&self) -> Vec<ImportSlotRecord> {
+        let by_addr: HashMap<u64, &NamedSlot> = self.import_slot_names.iter().map(|s| (s.addr, s)).collect();
+        let named = |addr: u64| {
+            let slot = by_addr.get(&addr)?;
+            let name = String::from_utf8_lossy(&slot.name).into_owned();
+            let raw = slot.raw.as_ref().map(|raw| String::from_utf8_lossy(raw).into_owned());
+            let origin = NameOrigin::spelled(slot.source, &name, raw.unwrap_or_default());
+            Some(((name, origin), slot.binding))
+        };
+        let record = |addr: u64, size: u64| {
+            let (import, binding) = named(addr).map_or((None, None), |(import, binding)| (Some(import), binding));
+            ImportSlotRecord { addr, size, import, binding }
+        };
+        let mut out: Vec<ImportSlotRecord> =
+            self.import_slots.iter().map(|&(lo, hi)| record(lo, hi.wrapping_sub(lo))).collect();
+        out.sort_by_key(|s| s.addr);
+        let covered = |addr: u64| {
+            let below = out.partition_point(|s| s.addr <= addr);
+            below.checked_sub(1).is_some_and(|i| addr - out[i].addr < out[i].size)
+        };
+        let rest: Vec<ImportSlotRecord> = self
+            .import_slot_names
+            .iter()
+            .filter(|slot| !covered(slot.addr))
+            .map(|slot| record(slot.addr, slot.width))
+            .collect();
+        out.extend(rest);
+        out.sort_by_key(|s| s.addr);
+        out
     }
 
     /// The symbol table's own spelling of each [`Self::data_symbols`] entry whose
@@ -2137,10 +2972,22 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.glibc_imports = self.elf_functions.glibc_imports.drain()
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
-        for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {
+        for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases).chain(&mut self.funcsym_alias_spellings) {
             s.addr = s.addr.wadd(badjust);
         }
-        for sym in &mut self.datasyms {
+        for (addr, _) in &mut self.import_stubs {
+            *addr = addr.wadd(badjust);
+        }
+        for slot in &mut self.import_slot_names {
+            slot.addr = slot.addr.wadd(badjust);
+        }
+        for sym in self
+            .datasyms
+            .iter_mut()
+            .chain(&mut self.datasym_spellings)
+            .chain(self.datasym_exports.iter_mut().map(|(sym, _)| sym))
+            .chain(self.datasym_markers.iter_mut().map(|(sym, _)| sym))
+        {
             sym.addr = sym.addr.wadd(badjust);
         }
         for (part, parent) in &mut self.func_split_parts {
@@ -3658,6 +4505,202 @@ mod tests {
         assert_eq!(outside((0x100, 0x108), &[(0x200, 0x208)]), [(0x100, 0x107)]);
     }
 
+    /// (kuna) Each load segment keeps the read, write and execute its format
+    /// states, a segment that may not be read included: the read-provenance
+    /// fixtures' flagless ELF `PT_LOAD` and PE section without `MEM_READ`, and
+    /// a Mach-O executable's `__PAGEZERO`. A PE's header page is read-only.
+    #[test]
+    fn segment_records_keep_each_segments_stated_access() {
+        let access = |read, write, execute| Some(SegmentAccess { read, write, execute });
+        let records = |fixture: &str| {
+            let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("fixture");
+            ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records()
+        };
+        let at = |records: &[SegmentRecord], vma: u64| {
+            let record = records.iter().find(|s| s.vma == vma);
+            record.map(|s| (s.size, s.access)).unwrap_or_else(|| panic!("no segment at {vma:#x}"))
+        };
+
+        let elf = records("readprov_elf_x86_64");
+        assert_eq!(at(&elf, 0x40_0000), (0xef, access(true, false, true)));
+        assert_eq!(at(&elf, 0x40_1000), (8, access(false, false, false)));
+        assert_eq!(at(&elf, 0x40_2000), (0x48, access(true, true, false)));
+
+        let pe = records("readprov_pe_x86_64.exe");
+        assert_eq!(at(&pe, 0x1_4000_0000).1, access(true, false, false), "the header page");
+        assert_eq!(at(&pe, 0x1_4000_1000).1, access(true, false, true), ".text");
+        assert_eq!(at(&pe, 0x1_4000_2000).1, access(true, false, false), ".rdata");
+        assert_eq!(at(&pe, 0x1_4000_3000).1, access(true, true, false), ".data");
+        assert_eq!(at(&pe, 0x1_4000_6000).1, access(false, false, false), ".sealed");
+
+        let macho = records("macho_imports");
+        assert_eq!(at(&macho, 0), (0x1_0000_0000, access(false, false, false)), "__PAGEZERO");
+        assert_eq!(at(&macho, 0x1_0000_0000).1, access(true, false, true), "__TEXT");
+        assert_eq!(at(&macho, 0x1_0000_3000).1, access(true, true, false), "__DATA");
+        assert_eq!(at(&macho, 0x1_0000_4000).1, access(true, false, false), "__LINKEDIT");
+    }
+
+    /// (kuna) An image base that ends an import slot at the top of the address
+    /// space gives that slot its own size, not a wrapped one: the header states
+    /// the base, and any 8 bytes are one.
+    #[test]
+    fn a_slot_at_the_top_of_the_address_space_keeps_its_size() {
+        let path = format!("{}/tests/fixtures/crtnames_pe_x64.exe", env!("CARGO_MANIFEST_DIR"));
+        let mut bytes = std::fs::read(&path).expect("fixture");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let base_at = word(&bytes, 0x3c) + 24 + 24;
+        let base = u64::from_le_bytes(bytes[base_at..base_at + 8].try_into().unwrap());
+        let slot = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").import_slot_records()[0].addr;
+        bytes[base_at..base_at + 8].copy_from_slice(&(slot - base + 8).wrapping_neg().to_le_bytes());
+        let records = ObjectLoadImage::from_bytes_silent(&path, &bytes).expect("load the image").import_slot_records();
+        assert!(records.iter().any(|slot| (slot.addr, slot.size) == (u64::MAX - 7, 8)), "{records:?}");
+    }
+
+    /// (kuna) The loader composes an IFUNC stub's `ifunc_<resolver>`; no symbol
+    /// table names it. `ifunc_plt_x86_64.so`'s `g` and `h` call the hidden
+    /// IFUNC `f` through the `.iplt` stub at 0x1450, whose slot 0x2528 an
+    /// `R_X86_64_IRELATIVE` fills with resolver 0x1400.
+    #[test]
+    fn an_ifunc_stubs_name_is_composed() {
+        let path = format!("{}/tests/fixtures/ifunc_plt_x86_64.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let records = image.func_symbol_records();
+        let at = |addr: u64| records.iter().find(|s| s.addr == addr).unwrap_or_else(|| panic!("no symbol at {addr:#x}"));
+        assert_eq!((at(0x1450).name.as_str(), at(0x1450).origin.source), ("ifunc_1400", NameSource::Composed));
+        assert_eq!((at(0x1410).name.as_str(), at(0x1410).origin.source), ("g", NameSource::SymbolTable));
+        assert!(image.import_stubs().iter().all(|stub| stub.0 != 0x1450), "the stub binds no import");
+    }
+
+    /// (kuna) A MIPS `.MIPS.stubs` stub joins its slot by name: each global
+    /// GOT entry of an undefined function is an import slot, as
+    /// `llvm-readelf -A mipsstubs_noreturn_el.so` lists them; the defined
+    /// object `sink` at 0x10608 is none.
+    #[test]
+    fn a_mips_stub_joins_its_global_got_slot() {
+        let path = format!("{}/tests/fixtures/mipsstubs_noreturn_el.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let slots: Vec<(u64, u64, String)> = image
+            .import_slot_records()
+            .into_iter()
+            .map(|slot| (slot.addr, slot.size, slot.import.map(|(name, _)| name).unwrap_or_default()))
+            .collect();
+        let expected = [
+            (0x10600, "fputs"),
+            (0x10604, "exit"),
+            (0x1060c, "strcmp"),
+            (0x10610, "fclose"),
+            (0x10614, "fopen"),
+            (0x10618, "abort"),
+            (0x1061c, "puts"),
+            (0x10620, "memcpy"),
+        ];
+        assert_eq!(slots, expected.map(|(addr, name)| (addr, 4, name.to_string())));
+        let stubs = image.import_stubs();
+        assert_eq!(stubs.len(), expected.len(), "{stubs:?}");
+        assert!(stubs.iter().all(|(_, name)| expected.iter().any(|(_, slot)| slot == name)), "{stubs:?}");
+    }
+
+    /// (kuna) A name the loader reads at an address inside a section that
+    /// holds no code, such as a Mach-O `__thread_ptrs` word, is neither a stub
+    /// nor a slot. Slots are classified first, so a slot in a data section
+    /// stays a slot, and a name in code is a stub.
+    #[test]
+    fn a_name_in_a_section_without_code_is_neither_a_stub_nor_a_slot() {
+        let named = vec![
+            (0x1000, b"in_code".to_vec(), None, NameSource::SymbolTable),
+            (0x2000, b"in_slot".to_vec(), None, NameSource::SymbolTable),
+            (0x3008, b"thread_ptr".to_vec(), None, NameSource::SymbolTable),
+        ];
+        let in_data = |addr: u64| (0x2000..0x4000).contains(&addr);
+        let (stubs, slots) =
+            import_bindings(named, Vec::new(), &[(0x2000, 0x2008)], None, &in_data, false, 8, &HashMap::new());
+        assert_eq!(stubs, [(0x1000, b"in_code".to_vec())]);
+        assert_eq!(slots.iter().map(|slot| (slot.addr, slot.name.clone())).collect::<Vec<_>>(), [(0x2000, b"in_slot".to_vec())]);
+    }
+
+    /// (kuna) An undefined Mach-O symbol is `weak` only with `N_WEAK_REF`
+    /// (0x40). With 0x80 alone, `N_REF_TO_WEAK` (a strong reference to a weak
+    /// definition, as ld64 marks `operator new`), it is `global`.
+    /// `macho_imports`' `_printf` is patched to each.
+    #[test]
+    fn an_undefined_mach_o_symbol_is_weak_only_with_n_weak_ref() {
+        let path = format!("{}/tests/fixtures/macho_imports", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        // `_printf`'s `n_desc`: LC_SYMTAB's table of 16-byte `nlist_64`s.
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("word")) as usize;
+        let mut command = 32;
+        let (symoff, nsyms, stroff) = loop {
+            if word(command) == 0x2 {
+                break (word(command + 8), word(command + 12), word(command + 16));
+            }
+            command += word(command + 4);
+        };
+        let n_desc = (0..nsyms)
+            .map(|i| symoff + 16 * i)
+            .find(|&nlist| bytes[stroff + word(nlist)..].starts_with(b"_printf\0"))
+            .expect("_printf")
+            + 6;
+        let binding = |desc: u16| {
+            let mut patched = bytes.clone();
+            patched[n_desc..n_desc + 2].copy_from_slice(&desc.to_le_bytes());
+            let image = ObjectLoadImage::from_bytes(&path, &patched).expect("load the image");
+            let records = image.import_slot_records();
+            let slot = records
+                .iter()
+                .find(|slot| slot.import.as_ref().is_some_and(|(name, _)| name == "printf"))
+                .expect("the printf slot");
+            slot.binding
+        };
+        let ordinal = u16::from_le_bytes(bytes[n_desc..n_desc + 2].try_into().expect("n_desc")) & 0xff00;
+        assert_eq!(binding(ordinal), Some("global"));
+        assert_eq!(binding(ordinal | 0x80), Some("global"), "N_REF_TO_WEAK");
+        assert_eq!(binding(ordinal | 0x40), Some("weak"), "N_WEAK_REF");
+    }
+
+    /// (kuna) When SectionAlignment is below 0x1000 or not a multiple of it,
+    /// loaders map a PE image with one protection or merge sections that share
+    /// a page, so no region's access is stated: the header's and every
+    /// section's access is unknown. `lowalign_pe_x86_64.dll` is linked with
+    /// 0x200 alignments; `readprov_pe_x86_64.exe` with its SectionAlignment
+    /// set to 0x1800, which no linker writes, is the other branch. The
+    /// segment flags still come from the Characteristics.
+    #[test]
+    fn a_pe_off_page_alignment_states_no_access() {
+        let fixture = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("fixture");
+            (path, bytes)
+        };
+        let (path, bytes) = fixture("lowalign_pe_x86_64.dll");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let records = image.segment_records();
+        let base = 0x1_8000_0000;
+        assert_eq!(
+            records.iter().map(|s| s.vma - base).collect::<Vec<_>>(),
+            [0, 0x400, 0x600, 0x800, 0xa00],
+            "the header and .text, .rdata, .data and .pdata"
+        );
+        assert!(records.iter().all(|s| s.access.is_none()), "{records:?}");
+        let flags = |vma: u64| image.segment_info.iter().find(|s| s.vma == vma).map(|s| s.flags);
+        assert_eq!(flags(base + 0x400), Some(section_flags::CODE | section_flags::READONLY), ".text");
+        assert_eq!(flags(base + 0x800), Some(section_flags::DATA), ".data");
+
+        let (path, mut bytes) = fixture("readprov_pe_x86_64.exe");
+        let stated = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records();
+        assert!(stated.iter().all(|s| s.access.is_some()), "{stated:?}");
+        // SectionAlignment, 32 bytes into the optional header in PE32 and PE32+.
+        let e_lfanew = u32::from_le_bytes(bytes[0x3c..0x40].try_into().expect("e_lfanew")) as usize;
+        let at = e_lfanew + 4 + 20 + 32;
+        assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("alignment")), 0x1000);
+        bytes[at..at + 4].copy_from_slice(&0x1800u32.to_le_bytes());
+        let records = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records();
+        assert_eq!(records.len(), stated.len());
+        assert!(records.iter().all(|s| s.access.is_none()), "{records:?}");
+    }
+
     /// PE import slots retain their loader identity independently of section
     /// permissions. The side table, not CODE versus DATA, is what body
     /// selection can rely on while keeping the slot's function symbol.
@@ -4159,6 +5202,453 @@ mod tests {
         assert_eq!(syms.len(), 4, "exactly the four copy-reloc externs: {syms:?}");
         assert!(syms.iter().all(|(_, n, _)| !n.contains('@')), "no @VERSION in names");
         assert!(syms.iter().all(|(_, _, s)| *s > 0), "no zero-size entries");
+    }
+
+    /// One symbol of [`marker_image`]: its name, `st_info`, section index,
+    /// value and size.
+    type MarkerSym<'a> = (&'a str, u8, u16, u64, u64);
+
+    /// `st_info` for `binding` and `kind`.
+    fn st_info(binding: u8, kind: u8) -> u8 {
+        (binding << 4) | kind
+    }
+
+    fn push_name(table: &mut Vec<u8>, text: &str) -> u32 {
+        let at = u32::try_from(table.len()).unwrap();
+        table.extend_from_slice(text.as_bytes());
+        table.push(0);
+        at
+    }
+
+    /// A linked little-endian ELF64 executable for `machine` whose one
+    /// `PT_LOAD` maps `.text` (section 1, `AX`, 0x400100..0x400110), `.data`
+    /// (2, `WA`, ..0x400130) and `.tdata` (3, `WAT`, ..0x400138), and nothing
+    /// from 0x400138 on, with `symbols` in `.symtab` after its null symbol.
+    /// Hand-assembled, so the test needs no toolchain.
+    fn marker_image(machine: u16, symbols: &[MarkerSym<'_>]) -> Vec<u8> {
+        marker_image_with(machine, symbols, None)
+    }
+
+    /// Where [`marker_image_with`] places its dynamic table: 0x20 bytes, of
+    /// `DT_PLTGOT` ([`TABLE_PLTGOT`]) and `DT_NULL`, with the GOT section's
+    /// 0x10 bytes after them.
+    const TABLE: u64 = 0x40_1138;
+    /// The GOT section's address in [`marker_image_with`].
+    const TABLE_GOT: u64 = TABLE + 0x20;
+    /// `DT_PLTGOT` in [`marker_image_with`]: the GOT section's second word.
+    const TABLE_PLTGOT: u64 = TABLE_GOT + 8;
+
+    /// [`marker_image`], and with `got` named a second `PT_LOAD` (0x401138..
+    /// 0x401168) that maps a dynamic table (section 7, `SHT_DYNAMIC`, at
+    /// [`TABLE`]), which a `PT_DYNAMIC` names too, and a GOT section named
+    /// `got` (8, at [`TABLE_GOT`]).
+    fn marker_image_with(machine: u16, symbols: &[MarkerSym<'_>], got: Option<&str>) -> Vec<u8> {
+        const BASE: u64 = 0x40_0100;
+        const BODY_AT: u64 = 0x100;
+        const BODY: u64 = 0x38;
+        // The dynamic table and the GOT, at the same offset in the page as in
+        // the file.
+        let tables: u64 = if got.is_some() { 0x30 } else { 0 };
+        let mut shstr = vec![0u8];
+        let mut names: Vec<u32> = [".text", ".data", ".tdata", ".shstrtab", ".symtab", ".strtab"]
+            .iter()
+            .map(|name| push_name(&mut shstr, name))
+            .collect();
+        if let Some(got) = got {
+            names.push(push_name(&mut shstr, ".dynamic"));
+            names.push(push_name(&mut shstr, got));
+        }
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 24];
+        for &(name, info, shndx, value, size) in symbols {
+            symtab.extend_from_slice(&push_name(&mut strtab, name).to_le_bytes());
+            symtab.push(info);
+            symtab.push(0);
+            symtab.extend_from_slice(&shndx.to_le_bytes());
+            symtab.extend_from_slice(&value.to_le_bytes());
+            symtab.extend_from_slice(&size.to_le_bytes());
+        }
+        let first_global = 1 + symbols.iter().take_while(|s| s.1 >> 4 == object::elf::STB_LOCAL).count();
+        let shstr_at = BODY_AT + BODY + tables;
+        let symtab_at = (shstr_at + shstr.len() as u64).next_multiple_of(8);
+        let strtab_at = symtab_at + symtab.len() as u64;
+        let sh_at = (strtab_at + strtab.len() as u64).next_multiple_of(8);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&object::elf::ET_EXEC.to_le_bytes());
+        out.extend_from_slice(&machine.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&BASE.to_le_bytes()); // e_entry
+        out.extend_from_slice(&64u64.to_le_bytes()); // e_phoff
+        out.extend_from_slice(&sh_at.to_le_bytes()); // e_shoff
+        out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+        let (phnum, shnum) = if got.is_some() { (3u16, 9u16) } else { (1, 7) };
+        for half in [64u16, 56, phnum, 64, shnum, 4] {
+            // e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx
+            out.extend_from_slice(&half.to_le_bytes());
+        }
+        let mut segments = vec![(object::elf::PT_LOAD, object::elf::PF_R | object::elf::PF_W | object::elf::PF_X, BODY_AT, BASE, BODY)];
+        if got.is_some() {
+            let rw = object::elf::PF_R | object::elf::PF_W;
+            segments.push((object::elf::PT_LOAD, rw, BODY_AT + BODY, TABLE, tables));
+            segments.push((object::elf::PT_DYNAMIC, rw, BODY_AT + BODY, TABLE, 0x20));
+        }
+        for (kind, flags, offset, vaddr, size) in segments {
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            let align = if kind == object::elf::PT_LOAD { 0x1000 } else { 8 };
+            for word in [offset, vaddr, vaddr, size, size, align] {
+                // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        out.resize(BODY_AT as usize, 0);
+        out.resize((BODY_AT + BODY) as usize, 0);
+        if got.is_some() {
+            for word in [object::elf::DT_PLTGOT.unsigned_abs(), TABLE_PLTGOT, object::elf::DT_NULL.unsigned_abs(), 0] {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            out.resize((BODY_AT + BODY + tables) as usize, 0);
+        }
+        out.extend_from_slice(&shstr);
+        out.resize(symtab_at as usize, 0);
+        out.extend_from_slice(&symtab);
+        out.extend_from_slice(&strtab);
+        out.resize(sh_at as usize, 0);
+        let alloc = u64::from(object::elf::SHF_ALLOC);
+        let mut headers: Vec<(u32, u32, u64, u64, u64, u64, u32, u32, u64, u64)> = vec![
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (names[0], object::elf::SHT_PROGBITS, alloc | u64::from(object::elf::SHF_EXECINSTR), BASE, BODY_AT, 0x10, 0, 0, 16, 0),
+            (names[1], object::elf::SHT_PROGBITS, alloc | u64::from(object::elf::SHF_WRITE), BASE + 0x10, BODY_AT + 0x10, 0x20, 0, 0, 8, 0),
+            (
+                names[2],
+                object::elf::SHT_PROGBITS,
+                alloc | u64::from(object::elf::SHF_WRITE | object::elf::SHF_TLS),
+                BASE + 0x30,
+                BODY_AT + 0x30,
+                8,
+                0,
+                0,
+                8,
+                0,
+            ),
+            (names[3], object::elf::SHT_STRTAB, 0, 0, shstr_at, shstr.len() as u64, 0, 0, 1, 0),
+            (names[4], object::elf::SHT_SYMTAB, 0, 0, symtab_at, symtab.len() as u64, 6, first_global as u32, 8, 24),
+            (names[5], object::elf::SHT_STRTAB, 0, 0, strtab_at, strtab.len() as u64, 0, 0, 1, 0),
+        ];
+        if got.is_some() {
+            let rw = alloc | u64::from(object::elf::SHF_WRITE);
+            let table_at = BODY_AT + BODY;
+            headers.push((names[6], object::elf::SHT_DYNAMIC, rw, TABLE, table_at, 0x20, 6, 0, 8, 16));
+            headers.push((names[7], object::elf::SHT_PROGBITS, rw, TABLE_GOT, table_at + 0x20, 0x10, 0, 0, 8, 8));
+        }
+        for (name, kind, flags, addr, offset, size, link, info, align, entsize) in headers {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            for word in [flags, addr, offset, size] {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            out.extend_from_slice(&link.to_le_bytes());
+            out.extend_from_slice(&info.to_le_bytes());
+            out.extend_from_slice(&align.to_le_bytes());
+            out.extend_from_slice(&entsize.to_le_bytes());
+        }
+        out
+    }
+
+    /// The data markers of the image `marker_image` builds for `machine` and
+    /// `symbols`, as `(address, table spelling, size, binding, later)`, with
+    /// the image's installed data symbols and the names its data records list.
+    #[allow(clippy::type_complexity)]
+    fn markers_of(
+        machine: u16,
+        symbols: &[MarkerSym<'_>],
+    ) -> (Vec<(u64, String, u64, Option<&'static str>, bool)>, Vec<(u64, String, u64)>, Vec<String>) {
+        let bytes = marker_image(machine, symbols);
+        let img = ObjectLoadImage::from_bytes("markers", &bytes).expect("load the image");
+        let records = img.data_symbol_records().into_iter().map(|record| record.name).collect();
+        (marker_rows(&img), img.data_symbols(), records)
+    }
+
+    /// `img`'s data markers, as `(address, table spelling, size, binding,
+    /// later)`.
+    fn marker_rows(img: &ObjectLoadImage) -> Vec<(u64, String, u64, Option<&'static str>, bool)> {
+        img.data_marker_records()
+            .into_iter()
+            .map(|(record, later)| {
+                assert_eq!(record.origin.source, NameSource::SymbolTable, "{record:?}");
+                (record.addr, record.origin.raw_name(&record.name).to_owned(), record.size, record.binding, later)
+            })
+            .collect()
+    }
+
+    /// The data markers of [`marker_image_with`]'s image with a GOT section
+    /// named `got`.
+    fn table_markers_of(got: &str, symbols: &[MarkerSym<'_>]) -> Vec<(u64, String, u64, Option<&'static str>, bool)> {
+        let bytes = marker_image_with(object::elf::EM_AARCH64, symbols, Some(got));
+        let img = ObjectLoadImage::from_bytes("tables", &bytes).expect("load the image");
+        marker_rows(&img)
+    }
+
+    /// (kuna) GNU ld writes `_DYNAMIC` and `_GLOBAL_OFFSET_TABLE_` as
+    /// absolute data objects of no size on AArch64 (`gotimports_a64.so`,
+    /// binutils 2.40). The file states both places: `_DYNAMIC` is the
+    /// `PT_DYNAMIC` and `.dynamic` address 0x1ed0, and
+    /// `_GLOBAL_OFFSET_TABLE_` is `.got`'s first byte, 0x1fc0. So both are
+    /// data markers, as on x86-64, where ld writes them in those sections.
+    #[test]
+    fn an_aarch64_images_absolute_table_symbols_are_markers() {
+        let path = format!("{}/tests/fixtures/gotimports_a64.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let img = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        assert_eq!(
+            marker_rows(&img),
+            [
+                (0x1ed0, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (0x1fc0, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false),
+            ]
+        );
+    }
+
+    /// (kuna) An absolute `_DYNAMIC` is a marker only at a dynamic table's
+    /// address, and an absolute `_GLOBAL_OFFSET_TABLE_` only inside `.got`
+    /// or `.got.plt`: the first image places both. In the second, `_DYNAMIC`
+    /// inside the table but not at it, `_GLOBAL_OFFSET_TABLE_` in `.data`, and
+    /// an absolute constant that equals the GOT's address (`__got_start`)
+    /// are none, mapped as each is.
+    #[test]
+    fn an_absolute_table_symbol_elsewhere_is_no_marker() {
+        use object::elf::{SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_NOTYPE, STT_OBJECT};
+        let placed = table_markers_of(
+            ".got",
+            &[
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE, 0),
+                ("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE_GOT, 0),
+            ],
+        );
+        assert_eq!(
+            placed,
+            [
+                (TABLE, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (TABLE_GOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false),
+            ]
+        );
+        let elsewhere = table_markers_of(
+            ".got",
+            &[
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE + 0x10, 0),
+                ("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, 0x40_0118, 0),
+                ("__got_start", st_info(STB_GLOBAL, STT_NOTYPE), SHN_ABS, TABLE_GOT, 0),
+            ],
+        );
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    }
+
+    /// (kuna) An older GNU ld (`fauxware`, GCC 4.6.3) writes `_edata` and
+    /// `__bss_start` as absolute symbols of no type. The headers state both
+    /// places, 0x601050: the writable segment's file bytes end there
+    /// (0x600e28 + 0x228), and `.bss` starts there. So both are data markers,
+    /// as in a current build, each a later name of `completed.6531`, the byte
+    /// there, and `_end`, past the segment, is none.
+    #[test]
+    fn an_old_linkers_absolute_section_markers_are_markers() {
+        let path = format!("{}/tests/fixtures/fauxware", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let img = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let rows = marker_rows(&img);
+        let at_end: Vec<_> = rows.iter().filter(|row| row.0 >= 0x60_1050).cloned().collect();
+        assert_eq!(
+            at_end,
+            [
+                (0x60_1050, "_edata".to_owned(), 0, Some("global"), true),
+                (0x60_1050, "__bss_start".to_owned(), 0, Some("global"), true),
+            ],
+            "{rows:x?}"
+        );
+    }
+
+    /// (kuna) An absolute `_edata` or `__bss_start` at a mapped address that
+    /// neither a writable segment's file bytes end at nor a zeroed section
+    /// starts at is a number, not a place: no marker. Here each names
+    /// `.data`'s second word, and `_edata` the end of the first segment's
+    /// bytes, which no segment maps.
+    #[test]
+    fn an_absolute_section_marker_elsewhere_is_no_marker() {
+        use object::elf::{EM_X86_64, SHN_ABS, STB_GLOBAL, STT_NOTYPE};
+        let global = st_info(STB_GLOBAL, STT_NOTYPE);
+        let (markers, _, _) = markers_of(
+            EM_X86_64,
+            &[
+                ("_edata", global, SHN_ABS, 0x40_0118, 0),
+                ("__bss_start", global, SHN_ABS, 0x40_0118, 0),
+                ("_edata", global, SHN_ABS, 0x40_0138, 0),
+            ],
+        );
+        assert!(markers.is_empty(), "{markers:x?}");
+    }
+
+    /// (kuna) A file has one dynamic table, which its `PT_DYNAMIC` and its
+    /// `SHT_DYNAMIC` header both name. Where the section names another, only
+    /// the segment's `DT_PLTGOT` places `_GLOBAL_OFFSET_TABLE_`: reading each
+    /// header's table would let a small file of many headers over one long
+    /// table use memory without bound.
+    #[test]
+    fn only_the_first_dynamic_table_states_the_got() {
+        use object::elf::{EM_AARCH64, SHN_ABS, STB_LOCAL, STT_OBJECT};
+        let local = st_info(STB_LOCAL, STT_OBJECT);
+        let symbols = [
+            ("_GLOBAL_OFFSET_TABLE_", local, SHN_ABS, TABLE_PLTGOT, 0),
+            ("_GLOBAL_OFFSET_TABLE_", local, SHN_ABS, TABLE_GOT, 0),
+        ];
+        let mut bytes = marker_image_with(EM_AARCH64, &symbols, Some("gotdata"));
+        // A second table past the image's end, whose `DT_PLTGOT` is the GOT
+        // section's first byte, named by section 7's `sh_offset`.
+        let second = bytes.len().next_multiple_of(8);
+        bytes.resize(second, 0);
+        for word in [object::elf::DT_PLTGOT.unsigned_abs(), TABLE_GOT, object::elf::DT_NULL.unsigned_abs(), 0] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let sections = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize;
+        let offset = sections + 7 * 64 + 0x18;
+        bytes[offset..offset + 8].copy_from_slice(&(second as u64).to_le_bytes());
+        let img = ObjectLoadImage::from_bytes("two tables", &bytes).expect("load the image");
+        assert_eq!(
+            marker_rows(&img),
+            [(TABLE_PLTGOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false)]
+        );
+    }
+
+    /// (kuna) Address ranges joined for a lookup hold exactly the addresses
+    /// their ranges do: overlapping, nested, touching, apart and empty ones,
+    /// and one that runs to the end of the address space.
+    #[test]
+    fn joined_ranges_hold_the_addresses_their_ranges_do() {
+        let ranges = vec![(0x40, 0x10), (0x10, 0x20), (0x18, 4), (0x28, 0x10), (0x50, 8), (0x70, 0), (u64::MAX - 1, 9)];
+        let spans = Spans::new(ranges.clone());
+        for addr in (0..0x90).chain([u64::MAX - 2, u64::MAX - 1, u64::MAX]) {
+            let held = ranges.iter().any(|&(start, size)| addr >= start && addr - start < size);
+            assert_eq!(spans.contains(addr), held, "{addr:#x}");
+        }
+        assert!(!Spans::default().contains(0));
+    }
+
+    /// (kuna) Where no section is named `.got` or `.got.plt`, `DT_PLTGOT`
+    /// alone places an absolute `_GLOBAL_OFFSET_TABLE_`, and only at its value.
+    #[test]
+    fn dt_pltgot_places_an_absolute_global_offset_table() {
+        use object::elf::{SHN_ABS, STB_LOCAL, STT_OBJECT};
+        let at = |value: u64| {
+            table_markers_of("gotdata", &[("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, value, 0)])
+        };
+        assert_eq!(at(TABLE_PLTGOT), [(TABLE_PLTGOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false)]);
+        assert!(at(TABLE_GOT).is_empty(), "the section's first byte is no GOT's here");
+    }
+
+    /// (kuna) A data object of no size in a data section (`__dso_handle`)
+    /// is a data marker: its record states no size and its binding, and the
+    /// loader installs it nowhere, as it installs a sized object
+    /// (`collect_data_sym`).
+    #[test]
+    fn a_data_object_of_no_size_is_a_marker_the_loader_does_not_install() {
+        use object::elf::{EM_X86_64, STB_GLOBAL, STB_LOCAL, STT_OBJECT};
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("__dso_handle", st_info(STB_LOCAL, STT_OBJECT), 2, 0x40_0118, 0),
+                ("counter", st_info(STB_GLOBAL, STT_OBJECT), 2, 0x40_0110, 4),
+            ],
+        );
+        assert_eq!(markers, [(0x40_0118, "__dso_handle".to_owned(), 0, Some("local"), false)]);
+        assert_eq!(installed, [(0x40_0110, "counter".to_owned(), 4)]);
+        assert_eq!(records, ["counter"], "the data symbol records list only what the loader installs");
+    }
+
+    /// (kuna) A symbol of no type in a data section at a mapped address is a
+    /// data marker (`_DYNAMIC`, `data_start`), with the size its table states,
+    /// and a later one at an address an earlier marker names is marked
+    /// (`__data_start`). A symbol of no type in code, in a thread-local
+    /// section, past the load segment (`_end`), absolute or undefined is none,
+    /// nor is a thread-local, section or file symbol.
+    #[test]
+    fn a_symbol_of_no_type_in_a_data_section_is_a_marker() {
+        use object::elf::{
+            EM_X86_64, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_NOTYPE, STT_SECTION,
+            STT_TLS,
+        };
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("marker.c", st_info(STB_LOCAL, STT_FILE), SHN_ABS, 0, 0),
+                ("data_section", st_info(STB_LOCAL, STT_SECTION), 2, 0x40_0110, 0),
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("data_start", st_info(STB_WEAK, STT_NOTYPE), 2, 0x40_0128, 0),
+                ("__data_start", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+                ("sized_label", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_012c, 4),
+                ("in_code", st_info(STB_GLOBAL, STT_NOTYPE), 1, 0x40_0104, 0),
+                ("tls_object", st_info(STB_GLOBAL, STT_TLS), 3, 0, 8),
+                ("in_tdata", st_info(STB_GLOBAL, STT_NOTYPE), 3, 0x40_0130, 0),
+                ("absolute", st_info(STB_GLOBAL, STT_NOTYPE), SHN_ABS, 0x40_0118, 0),
+                ("undefined", st_info(STB_GLOBAL, STT_NOTYPE), SHN_UNDEF, 0, 0),
+                ("_end", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0138, 0),
+            ],
+        );
+        assert_eq!(
+            markers,
+            [
+                (0x40_0120, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (0x40_0128, "data_start".to_owned(), 0, Some("weak"), false),
+                (0x40_0128, "__data_start".to_owned(), 0, Some("global"), true),
+                (0x40_012c, "sized_label".to_owned(), 4, Some("global"), false),
+            ]
+        );
+        assert!(installed.is_empty(), "{installed:?}");
+        assert!(records.is_empty(), "{records:?}");
+    }
+
+    /// (kuna) A mapping symbol of AArch64 or 32-bit ARM marks a run as code
+    /// or data and names nothing, so it is no data marker (`$d`, `$d.1`,
+    /// `$x`), where a symbol that only opens with `$` is one.
+    #[test]
+    fn a_mapping_symbol_is_no_marker() {
+        use object::elf::{EM_AARCH64, STB_GLOBAL, STB_LOCAL, STT_NOTYPE};
+        let (markers, _, _) = markers_of(
+            EM_AARCH64,
+            &[
+                ("$d", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0110, 0),
+                ("$d.1", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0118, 0),
+                ("$x", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("$data", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+            ],
+        );
+        assert_eq!(markers, [(0x40_0128, "$data".to_owned(), 0, Some("global"), false)]);
+    }
+
+    /// (kuna) `_end` on the first byte of another object, here before it in
+    /// the table: the object keeps its address as the installed data symbol,
+    /// and the marker is marked, so it names the address only in the
+    /// records. A marker no other symbol shares (`_edata`) is not.
+    #[test]
+    fn end_on_another_objects_first_byte_is_a_later_marker() {
+        use object::elf::{EM_X86_64, STB_GLOBAL, STT_NOTYPE, STT_OBJECT};
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("_end", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("buffer", st_info(STB_GLOBAL, STT_OBJECT), 2, 0x40_0120, 8),
+                ("_edata", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+            ],
+        );
+        assert_eq!(installed, [(0x40_0120, "buffer".to_owned(), 8)]);
+        assert_eq!(records, ["buffer"]);
+        assert_eq!(
+            markers,
+            [
+                (0x40_0120, "_end".to_owned(), 0, Some("global"), true),
+                (0x40_0128, "_edata".to_owned(), 0, Some("global"), false),
+            ]
+        );
     }
 
     #[test]

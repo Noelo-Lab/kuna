@@ -321,7 +321,7 @@ fn an_explicit_program_never_reads_the_environment() {
         }
         let first = entries[0].clone();
         prog.ensure_function_symbol(first.addr.clone()).unwrap();
-        prog.declare_function(first.addr.clone(), Some("outer::inner::renamed"), 0)
+        prog.declare_function(first.addr.clone(), Some("outer::inner::renamed"), 0, kuna_console::engine::NameSource::Declared)
             .unwrap();
         assert!(prog.has_symbol_named("outer::inner::renamed"));
         assert!(prog.find_entry_by_name("outer::inner::renamed").is_some());

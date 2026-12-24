@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    (kuna) The gap walk (`aif`, P1) states no function inside an instruction of
+    the linear decode from the hole's last known boundary
+    (aif/kuna_aiflinear.rs). A strict fix with no option.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    aif_inside_insn_x86_64 (recipe in its .s): _start calls 24 functions that
+    open with `push r15; push rbx`, so the fingerprint (PUSH, PUSH, 3 bytes)
+    is common. Nothing reaches `hidden` (0x401220), which opens like musl's
+    pthread_create with the rare pair `push r15; pxor xmm0,xmm0`; its
+    `push r14` at 0x40122b puts the byte 0x56 at the 4-aligned 0x40122c,
+    where `56 41 55` reads as `push rsi; push r13`, the common pair. `found`
+    (0x401260) is unreferenced too and opens with the common pair at an
+    instruction boundary.
+
+    Pass 1 runs `aif strict` (the aggressive preset), pass 2 `aif on`. Before
+    the rule both listed sub_40122c, whose body ran to the end of `hidden`
+    (#1). Both still list `found` (#2) and the entry (#3); the console's
+    `functions` lists the entry and the gap walk's functions.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/aif_inside_insn_x86_64</com>
+  <com>option listing on</com>
+  <com>option aif strict</com>
+  <com>option funcstart_patterns off</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/aif_inside_insn_x86_64</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns off</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="AIF linear #1: no function starts inside hidden's push r14" min="0" max="0">0x40122c sub_40122c</stringmatch>
+<stringmatch name="AIF linear #2: the unreferenced function at an instruction boundary is found in both passes" min="2" max="2">0x401260 sub_401260</stringmatch>
+<stringmatch name="AIF linear #3: the entry is listed in both passes" min="2" max="2">0x401000 sub_401000</stringmatch>
+</decompilertest>

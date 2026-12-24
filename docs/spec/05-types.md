@@ -2713,6 +2713,17 @@ field access to it), and below it a lookup cost the whole ledger.
 Every mint declines on an error rather than propagating one: `find_add` rejects
 a second, different definition of a held name.
 
+A host that decides several functions one after another, each as the only
+function decompiled since the load, hides what the earlier ones minted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs
+(hide_minted)`). Until the guard it returns drops, the ledger files no hidden
+structure, so one answers no lookup, merges with nothing and supersedes nothing,
+and the index is read again when a hiding begins or ends. A hidden structure
+keeps its name, so a mint takes the next free number and no name is defined
+twice. A unit decided that way states for each function what a request for it
+alone states, and two of its functions can each declare a structure of one
+layout, under two names.
+
 Two functions rarely read all of one record. `ls`'s two `fileinfo`
 comparators (`rev_strcmp_size` and `rev_strcmp_df_size`) are one record read
 twice: the first claims `{0: char *, 0x48: long}` and the second those two plus
