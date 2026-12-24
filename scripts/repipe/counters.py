@@ -11,10 +11,10 @@ a fresh capture on the rebased tree, never by arithmetic.** There is deliberatel
 from a live `kuna catalog --json`, and from the files on disk.
 
 The counters and how each is measured. None is hard-coded any more: the Rust tests compare
-against the registry (phases.toml) instead of a literal, so a new option or stage
+against the registry (phases.toml + phases.d/) instead of a literal, so a new option or stage
 test edits no shared number. What is left to check here:
 
-    settables               `[[settable]]` rows in phases.toml, against the live
+    settables               `[[settable]]` rows in phases.d/, against the live
                             `kuna catalog --json` (a stale binary disagrees)
     tiers                   row["tier"] tally from `kuna catalog --json`; every row has one
     catalog buckets         field/value tallies over the catalog rows
@@ -47,6 +47,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import config
+from .. import paths
 from ..atomic import atomic_text_writer
 
 CATALOG_TIMEOUT = int(os.environ.get("REPIPE_CATALOG_TIMEOUT", "300"))
@@ -188,11 +189,11 @@ SITES = ()
 # --- derivation -------------------------------------------------------------
 
 def settables_from_phases_toml(repo=None) -> int:
-    """`[[settable]]` rows in phases.toml -- the authoritative per-option list."""
+    """`[[settable]]` rows in phases.d/ -- the authoritative per-option list."""
     p = path_of(REL_PHASES_TOML, repo)
     if not p.exists():
         raise DeriveError("phases.toml missing at {}".format(p))
-    text = p.read_text(encoding="utf-8", errors="replace")
+    text = paths.phases_text(p)
     return sum(1 for line in text.splitlines() if line.startswith("[[settable]]"))
 
 
@@ -475,7 +476,7 @@ def fix(derived=None, repo=None, kuna=None):
 
 def _print_derived(d) -> None:
     e = d["element_ids"]
-    print("settables            {}   (phases.toml {} / catalog {})".format(
+    print("settables            {}   (phases.d {} / catalog {})".format(
         d["settables"], d["settables_phases_toml"], d["settables_catalog"]))
     print("tiers                ({}, {}, {})  core/transform/analysis".format(*d["tier_tuple"]))
     print("stage-corpus files   {}   ({})".format(
