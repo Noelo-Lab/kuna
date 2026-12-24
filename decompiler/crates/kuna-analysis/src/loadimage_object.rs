@@ -6234,7 +6234,7 @@ mod passthrough_tests {
 
     #[test]
     fn a_soname_that_only_starts_like_a_system_one_opens_the_world() {
-        for extra in ["libc.so.example", "libm.so.plugin", "libc.so.6.evil", "libvulnx-corpus-hooks.so"] {
+        for extra in ["libc.so.example", "libm.so.plugin", "libc.so.6.evil", "libc-corpus-hooks.so"] {
             let bytes = elf(true, true, false, &["libc.so.6", extra], &[]);
             match world(&bytes) {
                 ClosedWorld::Open(why) => assert!(why.contains(extra), "{why}"),
