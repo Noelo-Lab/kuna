@@ -3,7 +3,7 @@
 # dispatch, the index is 0 and the bounds check is gone, so the destination is
 # `table + *(int *)table`, computed from one word of `.rodata`.
 #
-#   zig cc -target x86_64-linux-gnu -nostdlib -static -Wl,-e,state \
+#   zig cc -target x86_64-linux-gnu -nostdlib -static -g0 -Wl,-e,state \
 #     -Wl,--build-id=none -o switch_first_slot_x86_64 switch_first_slot_x86_64.s
 	.text
 	.globl	state

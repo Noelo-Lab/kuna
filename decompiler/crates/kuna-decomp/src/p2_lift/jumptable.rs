@@ -2143,8 +2143,11 @@ const GUARD_EVALUATION_OPS: usize = 32;
 /// The one destination `vn` holds where read-only memory decides it: the word
 /// `vn` itself is, as C++ has it, or (kuna) a value computed from such words and
 /// constants. The second is a table of offsets while flow has found one index
-/// only, as before the back edges of a loop around the switch are decoded.
-fn fixed_destination(fd: &Funcdata, vn: VarnodeId) -> KunaResult<Option<uintb>> {
+/// only, as before the back edges of a loop around the switch are decoded. A
+/// computed value past the reach of a table's one address counts for nothing:
+/// [`JumpTable::sanity_check`] would call it a thunk, whose jump prints with no
+/// warning, though it can be the first case of a function over 64 KiB.
+fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Option<uintb>> {
     let v = fd.vbank().get(vn).unwrap();
     if v.is_read_only() {
         let addr = Address::new(Rc::clone(v.get_space()), v.get_offset());
@@ -2152,7 +2155,12 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId) -> KunaResult<Option<uintb>> 
     }
     let mut emul = EmulateFunction::new(fd);
     emul.set_readonly_image_required(true);
-    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS))
+    let jump = fd.obank().get(jump).unwrap().get_addr();
+    let unit = jump.get_space().map_or(1, |space| space.get_word_size());
+    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&dest| {
+        let dest = AddrSpace::address_to_byte(dest, unit);
+        crate::kuna_constselectjump::kuna_destination_is_local(jump.get_offset(), dest)
+    }))
 }
 
 /// (kuna) The deepest op chain [`same_value`] compares.
@@ -2537,7 +2545,7 @@ impl JumpBasicModel {
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
             // Check for jump through readonly variable.
             let vn = self.path_meld.get_varnode(0);
-            if let Some(val) = fixed_destination(fd, vn)? {
+            if let Some(val) = fixed_destination(fd, vn, indirect)? {
                 let vsize = fd.vbank().get(vn).unwrap().get_size();
                 self.varnode_index = 0;
                 let op0 = self.path_meld.get_op(0);

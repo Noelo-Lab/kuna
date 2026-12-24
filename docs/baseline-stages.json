@@ -4074,6 +4074,7 @@
     "data:SWITCHCOND #2: the switch prints once",
     "data:SWITCHCOND #3: the inner loop runs inside its case",
     "data:SWITCHCOND #4: the loop around the switch",
+    "data:SWITCHFIRSTFAR #1: the unresolved jump keeps its warning",
     "data:SWITCHFIRSTSLOT #1: the dispatch is a switch",
     "data:SWITCHFIRSTSLOT #2: the dispatch is not a call",
     "data:SWITCHFIRSTSLOT #3: each of the four states is a case",
