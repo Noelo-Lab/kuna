@@ -1196,7 +1196,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
   and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
   `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
-  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  respectively, as `MOVW_ABS_NC` and `MOVT_ABS` do in the `imm4:imm12` field of
+  an A32 `MOVW`/`MOVT`. The low half and `ADR.W` carry the state bit of a typed Thumb
   function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
   a signed halfword-scaled displacement and cannot jump to an ARM-state
   function without a veneer. Unrepresentable offsets and invalid encodings
@@ -9383,7 +9384,14 @@ pointer that does not validate stays as it is and the executable-section check d
 it. On PowerPC64 an array element is the value its dynamic relocation leaves, an
 `R_PPC64_RELATIVE` addend at kuna's zero load bias, and not the word stored in the
 file, which a linker may leave zero or stale; an element that any other relocation
-writes is left out.
+writes is left out. (kuna) On x86-64, AArch64, RISC-V and PowerPC32 an element with one
+relative relocation that states its addend is that addend
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_arrayrelocs.rs (relocated)`):
+LLD leaves the stored word zero, as GNU ld does on PowerPC32 and RISC-V, and the
+element used to be dropped as a null pointer, so the constructors and destructors
+of such an image were neither seeded nor named. Every other element keeps its
+stored word: one with no relocation, one a symbolic relocation fills, and one on
+ARM or i386, whose relocations leave the addend in the word.
 
 **Address tables** (`addrtable`,
 `decompiler/crates/kuna-analysis/src/analyzers/addrtable/mod.rs (AddrTablePass)`)

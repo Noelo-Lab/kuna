@@ -1491,6 +1491,7 @@ mod tests {
         let string = |name: &str, address, size| kuna_decomp::decompile_drive::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         for shadowed in [false, true] {
             for reverse in [false, true] {
