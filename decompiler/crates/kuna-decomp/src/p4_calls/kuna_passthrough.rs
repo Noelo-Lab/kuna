@@ -632,7 +632,7 @@ pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
     let fc = data.get_call_specs(idx);
     let proto = fc.proto();
     let target = data.obank().get(fc.get_op()).and_then(|o| o.get_in(0)).and_then(|v| data.vbank().get(v));
-    if target.is_some_and(|v| vector_count_register(proto, v.get_addr(), v.get_size())) {
+    if target.is_some_and(|v| return_only(proto, v.get_addr(), v.get_size())) {
         return false;
     }
     let mut cur = data.op_previous_op(fc.get_op());
