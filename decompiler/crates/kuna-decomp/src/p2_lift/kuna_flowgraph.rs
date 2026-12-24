@@ -238,13 +238,13 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
             None
         } else {
             let id = fd.obank().find_op(&stat.seqnum)?;
-            firsts.insert(id);
-            Some(fd.obank().get(id)?)
+            Some((id, fd.obank().get(id)?))
         };
-        if first.is_some_and(|op| op.get_halt_type() != 0) {
+        if first.is_some_and(|(_, op)| op.get_halt_type() != 0) {
             halts.insert(addr.get_offset());
             continue;
         }
+        firsts.extend(first.map(|(id, _)| id));
         steps.insert(addr.get_offset(), Step { len, pcode: first.is_some() });
     }
     let graph = fd.bblocks_ref();

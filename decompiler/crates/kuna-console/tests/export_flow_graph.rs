@@ -155,6 +155,12 @@ fn a_fall_through_cut_after_padding_keeps_its_graph() {
     let graph = fd.flow_graph().expect("the flow reads as instructions");
     assert_eq!(graph.instructions, [(0x1000, 1), (0x1001, 2), (0x1003, 1), (0x1004, 1)]);
     assert_eq!(graph.blocks, [block(0x1000, 0x1005, &[], Some(Exit::Halt))]);
+
+    // With no padding, the halt ends the call's own p-code: 0x1003: xor eax, eax; ret
+    let fd = raw_flow(&[0x55, 0xff, 0xd0, 0x31, 0xc0, 0xc3], 0x1000, &[0x1000, 0x1003]);
+    let graph = fd.flow_graph().expect("the flow reads as instructions");
+    assert_eq!(graph.instructions, [(0x1000, 1), (0x1001, 2)]);
+    assert_eq!(graph.blocks, [block(0x1000, 0x1003, &[], Some(Exit::Halt))]);
 }
 
 /// `jmp rax` at 0x2008 reaches 0x200a, 0x2018 and, after `mov rax, rcx`, the
