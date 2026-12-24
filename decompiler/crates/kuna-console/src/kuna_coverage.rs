@@ -70,13 +70,20 @@ pub fn output_flow(
     prog: &ConsoleProgram,
     fd: &Funcdata,
 ) -> Option<std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>> {
-    let graph = fd.flow_graph()?;
+    fd.flow_graph().map(|graph| output_graph(prog, graph))
+}
+
+/// `graph` as [`output_flow`] gives a result the graph of its `Funcdata`.
+pub fn output_graph(
+    prog: &ConsoleProgram,
+    graph: &std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>,
+) -> std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph> {
     if prog.code_unit_bytes() == 1 {
-        return Some(std::sync::Arc::clone(graph));
+        return std::sync::Arc::clone(graph);
     }
-    Some(std::sync::Arc::new(
+    std::sync::Arc::new(
         graph.mapped(|at| prog.output_code_offset(at), |end| prog.output_code_end_offset(end)),
-    ))
+    )
 }
 
 /// How many executable bytes one read takes.

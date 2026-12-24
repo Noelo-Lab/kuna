@@ -1348,6 +1348,11 @@ fn generate_flow_once(
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
     data.kuna_flow_graph =
         crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
+    // A callee followed inside a caller's contract is held to the caller's
+    // extent, so its flow is not the function's own.
+    if CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+        crate::kuna_flowgraph::note_followed(data.get_address(), data.kuna_flow_graph.as_ref());
+    }
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;

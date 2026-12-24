@@ -3,9 +3,11 @@
 //! `scale` in `checked_arith_x86_64` checks two operations for overflow, each
 //! with a conditional branch over a `ud1` trap; `llvm-objdump -d` (LLVM 22.1)
 //! decodes it as the instructions below.
-use kuna_console::engine::bootstrap_from_object;
+use kuna_base::address::Address;
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
 use kuna_console::project::decompile_export_targets;
-use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
+use kuna_decomp::decompile_drive::build_and_follow_flow;
+use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph, Watch};
 use std::path::PathBuf;
 
 fn repo_root() -> PathBuf {
@@ -86,8 +88,14 @@ fn an_export_carries_each_functions_flow_graph_by_instruction() {
     assert_eq!(graph.blocks, [block(0x100_1240, 0x100_1255, &[], Some(Exit::Return))]);
 }
 
-/// Follows flow over a raw x86-64 image loaded at `base`, with `entries`.
-fn raw_flow(bytes: &[u8], base: u64, entries: &[u64]) -> kuna_decomp::funcdata::Funcdata {
+/// Runs `run` on a raw x86-64 image loaded at `base`, with `entries`, and on
+/// the address of `base`.
+fn on_raw_image<T>(
+    bytes: &[u8],
+    base: u64,
+    entries: &[u64],
+    run: impl FnOnce(&mut ConsoleProgram, Address) -> T,
+) -> T {
     let path = crate::common::scratch_file("flow-graph", "bin");
     std::fs::write(&path, bytes).unwrap();
     let mut prog = kuna_console::engine::bootstrap_from_raw(
@@ -101,10 +109,37 @@ fn raw_flow(bytes: &[u8], base: u64, entries: &[u64]) -> kuna_decomp::funcdata::
     .unwrap();
     prog.commit_pending_analysis().unwrap();
     let space = prog.arch().manage().get_default_code_space().unwrap().clone();
-    let entry = kuna_base::address::Address::new(space, base);
-    let fd = kuna_decomp::decompile_drive::build_and_follow_flow(prog.arch_mut(), "f", entry, 0).unwrap();
+    let ran = run(&mut prog, Address::new(space, base));
     std::fs::remove_file(path).unwrap();
-    fd
+    ran
+}
+
+/// Follows flow over a raw x86-64 image loaded at `base`, with `entries`.
+fn raw_flow(bytes: &[u8], base: u64, entries: &[u64]) -> kuna_decomp::funcdata::Funcdata {
+    on_raw_image(bytes, base, entries, |prog, entry| {
+        build_and_follow_flow(prog.arch_mut(), "f", entry, 0).unwrap()
+    })
+}
+
+/// A decompile that fails after its flow drops the `Funcdata` that holds the
+/// graph. A watch on the function has it still, and a watch on another function
+/// has nothing.
+#[test]
+fn a_watch_keeps_the_flow_of_a_function_whose_funcdata_is_gone() {
+    // 0x1000: push rbp; pop rbp; ret | 0x1003: ret
+    on_raw_image(&[0x55, 0x5d, 0xc3, 0xc3], 0x1000, &[0x1000, 0x1003], |prog, entry| {
+        let space = prog.arch().manage().get_default_code_space().unwrap().clone();
+        let watch = Watch::of(entry.clone());
+        assert_eq!(watch.followed(), None, "no flow was followed yet");
+        drop(build_and_follow_flow(prog.arch_mut(), "f", entry.clone(), 0).unwrap());
+        let graph = watch.followed().expect("the watch has the graph");
+        assert_eq!(graph.instructions, [(0x1000, 1), (0x1001, 1), (0x1002, 1)]);
+        drop(watch);
+
+        let other = Watch::of(Address::new(space, 0x1003));
+        drop(build_and_follow_flow(prog.arch_mut(), "f", entry, 0).unwrap());
+        assert_eq!(other.followed(), None, "the flow was another function's");
+    });
 }
 
 /// `call rax`, which flow does not know returns, then two `nop`s of padding

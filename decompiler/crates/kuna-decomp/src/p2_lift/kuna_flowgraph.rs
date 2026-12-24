@@ -39,10 +39,18 @@
 //! A flow the projection cannot read as instructions, such as a branch into the
 //! middle of another instruction's p-code or an op outside the entry's space,
 //! has no graph: [`capture`] answers `None` rather than a partial one.
+//!
+//! A decompile can fail after its flow, and its `Funcdata` goes with it. Its
+//! instructions were decoded all the same, so a driver that reports the failure
+//! asks a [`Watch`] for them.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use kuna_num::opcodes::OpCode;
+
+use kuna_base::address::Address;
 
 use crate::flow::VisitedMap;
 use crate::funcdata::Funcdata;
@@ -124,6 +132,53 @@ impl Exit {
             Exit::Unresolved => "unresolved",
         }
     }
+}
+
+/// What the live [`Watch`] is after: a function's entry, and the graph of its
+/// flow as last followed.
+type Watched = (Address, Option<Arc<FlowGraph>>);
+
+thread_local! {
+    static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+}
+
+/// Keeps the graph of the flow a function's own decompile follows, on this
+/// thread and until it is dropped, for a decompile that fails and drops its
+/// [`Funcdata`]. One watch is live at a time: a later one replaces it.
+#[derive(Debug)]
+pub struct Watch(());
+
+impl Watch {
+    /// Watches the function at `entry`, whose decompile is about to start.
+    pub fn of(entry: Address) -> Self {
+        WATCHED.with(|watched| *watched.borrow_mut() = Some((entry, None)));
+        Watch(())
+    }
+
+    /// The graph of the flow last followed for the function, or `None` when no
+    /// flow of it was built, or the last one has no graph.
+    pub fn followed(&self) -> Option<Arc<FlowGraph>> {
+        WATCHED.with(|watched| watched.borrow().as_ref().and_then(|(_, graph)| graph.clone()))
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        WATCHED.with(|watched| *watched.borrow_mut() = None);
+    }
+}
+
+/// Tells the live [`Watch`] that the function's own decompile at `entry`
+/// followed a flow whose graph is `graph`. A decompile that follows it again,
+/// after a restart, has the later flow's.
+pub(crate) fn note_followed(entry: &Address, graph: Option<&Arc<FlowGraph>>) {
+    WATCHED.with(|watched| {
+        if let Some((wanted, kept)) = watched.borrow_mut().as_mut() {
+            if *wanted == *entry {
+                *kept = graph.cloned();
+            }
+        }
+    });
 }
 
 impl FlowGraph {

@@ -138,8 +138,9 @@ pub struct FuncResult {
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// the decompile followed, addresses in the units of `address`
     /// ([`crate::kuna_coverage::output_flow`]). Kept when the C fails to
-    /// render; `None` when the decompile itself failed or never ran, and for a
-    /// flow that cannot be read as instructions
+    /// render, and when the decompile fails after its flow; `None` when it
+    /// failed before that or never ran, and for a flow that cannot be read as
+    /// instructions
     /// ([`kuna_decomp::kuna_flowgraph`]).
     pub flow: Option<std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>>,
     /// (kuna `structsynth`) What this decompile asked the synthesized-structure
@@ -842,6 +843,8 @@ pub fn decompile_pulled(
         // decompile below; the park needs the address afterwards.
         let park_entry = entry.clone();
         let replay = crate::assertions::has_symbol_scoped(prog, &name, single_target);
+        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
+        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
         prog.arch_mut().kuna_record_names = replay;
         let step = {
             let (arch, extent) = prog.arch_and_declared_extents();
@@ -1234,7 +1237,9 @@ pub fn decompile_pulled(
                 object_location,
                 callee_hints: Vec::new(),
                 ranges: Vec::new(),
-                flow: None,
+                flow: watch
+                    .followed()
+                    .map(|graph| crate::kuna_coverage::output_graph(prog, &graph)),
                 synth: None,
                 pointerargs: None,
                 stdarg: false,

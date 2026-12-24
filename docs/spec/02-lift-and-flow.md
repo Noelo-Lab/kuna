@@ -659,6 +659,11 @@ keeps no graph rather than a partial one. Nothing
 prints the graph. A decompile reports it as `FuncResult::flow` in the target's
 address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
 the result store as the ranges go, and keeps it when only the C failed to render.
+It keeps it too when the decompile fails after its flow: the failure drops the
+function's `Funcdata`, so the driver watches the entry
+(`kuna_flowgraph.rs (Watch)`) and takes the graph of the last flow followed for
+it, whose instructions were decoded all the same. The decoded ranges of a failed
+decompile stay empty, so coverage counts none of it.
 
 **The dead list is a list, and the walk must treat it as one.** The C++ holds
 `std::list<PcodeOp *>::iterator`s directly (`insertiter` on each op), so
