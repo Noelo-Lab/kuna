@@ -3454,6 +3454,8 @@ impl ConsoleProgram {
         } else {
             (BTreeSet::new(), Vec::new())
         };
+        let unseeded = self.has_seeded_paints()
+            .then(|| self.unpainted_raw_discovery(&code_space, fid_db.is_some(), &declared));
         let mut found = self.raw_discovery(&code_space, fid_db.is_some(), assertion_roots, &declared);
         if let Some(path) = fid_db {
             // Entry-only ARM32 declarations consume the partition for their
@@ -3475,6 +3477,9 @@ impl ConsoleProgram {
             .map(|addr| addr.get_offset())
             .chain(self.seeded_vmas())
             .collect();
+        if let Some(unseeded) = unseeded {
+            self.add_unpainted_entries(&mut found, unseeded);
+        }
         let mut discovered: Vec<u64> = found
             .entries
             .into_iter()
@@ -3758,7 +3763,7 @@ impl ConsoleProgram {
         // Real-object path only (the XML path stashes no image). The stash is consumed
         // once and shared by both deferred passes.
         let mut android_calls = None;
-        let mut seeded_base_snapshotted = false;
+        let mut seeded_walk_paints = Vec::new();
         let want_listing = self.arch().analysis_listing;
         let want_fast_funcdisc = self.arch().analysis_fast_funcdisc;
         let want_operand_refs = self.arch().analysis_operand_refs;
@@ -3820,21 +3825,44 @@ impl ConsoleProgram {
                     // the load-time pass flagged resolved to addresses via the
                     // (already installed) symbol table.
                     if want_listing || want_fast_funcdisc || profile_request.is_some() {
-                        if self.has_seeded_paints() {
-                            // Apply load-time and input-ISA paints onto the clean
-                            // database before the walk paints seeded ranges, so
-                            // point paints (e.g. ELF `$t`) extend across the full
-                            // region and the pre-seed base is snapshotted cleanly
-                            // while the walk's own `blx`/`armwalkmode`/`armframes`
-                            // context updates persist.
-                            apply_context_paints(self.arch(), &code_space, &merged.context_paints);
-                            apply_context_paints(self.arch(), &code_space, &input_context_paints);
-                            self.snapshot_seeded_base(&code_space);
-                            seeded_base_snapshotted = true;
-                        }
                         let mut committed_entry_seeds = merged.entries.clone();
                         committed_entry_seeds.sort_unstable();
                         committed_entry_seeds.dedup();
+                        let mut unpainted_entries = BTreeSet::new();
+                        if self.has_seeded_paints() {
+                            // Apply load-time and input-ISA paints onto the clean
+                            // database before either walk, so point paints (e.g.
+                            // ELF `$t`) extend across the full region.
+                            apply_context_paints(self.arch(), &code_space, &merged.context_paints);
+                            apply_context_paints(self.arch(), &code_space, &input_context_paints);
+                            // Walk the image as it is without the seeds first, so
+                            // their paints cost it no entry and no mode its own
+                            // calls commit.
+                            unpainted_entries = self.without_seeds(|prog| {
+                                let arch = prog.arch();
+                                let plan = kuna_analysis::listing::WalkPlan::from_env(arch);
+                                let found = kuna_analysis::passes::run_listing_consumers_replaying_observed(
+                                    &bytes,
+                                    arch,
+                                    arch.translate(),
+                                    &noreturn_seed_addrs,
+                                    &[],
+                                    &committed_entry_seeds,
+                                    &merged.fde_interior_entries,
+                                    &plan,
+                                    None,
+                                    None,
+                                );
+                                let mut entries = BTreeSet::new();
+                                for (id, out) in found {
+                                    if analysis_pass_enabled(arch, id) {
+                                        apply_context_paints(arch, &code_space, &out.context_paints);
+                                        entries.extend(out.entries);
+                                    }
+                                }
+                                entries
+                            });
+                        }
                         let arch = self.arch();
                         // The call-fixup seed list is empty: a fixup'd callee is also
                         // skipped via the consumer's no-return-disc `function_at(..)`
@@ -3852,13 +3880,22 @@ impl ConsoleProgram {
                         // later writer of the loader's bytes.
                         let plan = kuna_analysis::listing::WalkPlan::from_env(arch);
                         let mut rust_report = None;
-                        let mut observe_rust = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
+                        // The seeded walk's context writes stay in this scope:
+                        // only the modes it decoded in are kept
+                        // (`seeded_walk_paints`), not what a write filled past them.
+                        let seeded_scope =
+                            self.has_seeded_paints().then(|| arch.translate().context_scope()).flatten();
+                        let mut decoded = Vec::new();
+                        let mut observe = |file: &object::File<'_>, listing: &kuna_analysis::listing::Listing| {
                             if let Some(request) = profile_request {
                                 rust_report = Some(request.evaluate(file, listing));
                             }
+                            if seeded_scope.is_some() {
+                                decoded.extend(listing.instructions().map(|(&at, insn)| (at, at + u64::from(insn.len))));
+                            }
                         };
-                        let observer = profile_request.map(|_| {
-                            &mut observe_rust as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
+                        let observer = (profile_request.is_some() || seeded_scope.is_some()).then(|| {
+                            &mut observe as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
                         });
                         let consumer_out =
                             kuna_analysis::passes::run_listing_consumers_replaying_observed(
@@ -3873,6 +3910,19 @@ impl ConsoleProgram {
                                 self.arm_frames.as_ref(),
                                 observer,
                             );
+                        let modes = seeded_scope.as_ref().map(|_| {
+                            let gap_entries: Vec<u64> = consumer_out
+                                .iter()
+                                .filter(|(id, _)| analysis_pass_enabled(arch, id))
+                                .flat_map(|(_, out)| out.entries.iter().copied())
+                                .filter(|vma| !unpainted_entries.contains(vma))
+                                .collect();
+                            self.walk_modes(&code_space, decoded, gap_entries)
+                        });
+                        drop(seeded_scope);
+                        if let Some(modes) = modes {
+                            seeded_walk_paints = self.changed_modes(&code_space, modes)?;
+                        }
                         if profile_request.is_some() {
                             let report = rust_report.unwrap_or_else(|| RustProfileReport::unavailable_for(&bytes));
                             if apply_rust_names {
@@ -3893,6 +3943,12 @@ impl ConsoleProgram {
                                 merged.merge(out);
                             }
                         }
+                        let known: BTreeSet<u64> = merged.entries.iter().copied().collect();
+                        merged.entries.extend(
+                            unpainted_entries
+                                .into_iter()
+                                .filter(|vma| !known.contains(vma) && !self.in_seeded_paint(*vma)),
+                        );
                     }
                     // Deferred scalar/operand reference-markup pass, gated on the
                     // operand_refs flag (the kuna analog of Ghidra's
@@ -3958,11 +4014,18 @@ impl ConsoleProgram {
         merged.context_paints.extend(input_context_paints);
         merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
+        let seeded = self.has_seeded_paints();
+        if seeded {
+            // The commit decodes each entry, so the seeds need their mode first;
+            // the facts' own paints go in before the seeds' bound them.
+            apply_context_paints(self.arch(), &code_space, &merged.context_paints);
+            self.snapshot_seeded_base(&code_space);
+            self.paint_seeded(&seeded_walk_paints)?;
+            self.replay_seeded_paints()?;
+        }
         let committed = commit_analysis_output(self, &code_space, merged, zero_size_data_names);
-        if committed.is_ok() && !self.seeded_functions.is_empty() {
-            if !seeded_base_snapshotted {
-                self.snapshot_seeded_base(&code_space);
-            }
+        if committed.is_ok() && seeded {
+            self.paint_seeded(&seeded_walk_paints)?;
             self.replay_seeded_paints()?;
         }
         self.stash_float_scan();

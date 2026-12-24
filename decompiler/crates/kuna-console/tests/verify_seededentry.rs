@@ -495,6 +495,137 @@ fn mips16_seed_with_isa_mode_context_decodes_and_restores_on_remove() {
     assert_eq!(context_at(&prog, "ISA_MODE", 0x20), 0, "removing seed restores ISA_MODE=0");
 }
 
+/// A seed's context must not cost the rest of the image the modes its own
+/// `jalx` commits.
+#[test]
+fn a_mips_seed_keeps_the_modes_the_images_calls_commit() {
+    // MIPS32 `jalx 0x20; nop; jr $ra; nop` at 0, MIPS16 `n * n + 3` at 0x20 and
+    // MIPS32 `jr $ra; nop` at 0x30.
+    let mut image = vec![0u8; 0x40];
+    image[0x00..0x04].copy_from_slice(&0x7400_0008u32.to_be_bytes());
+    image[0x08..0x0c].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
+    image[0x20..0x28].copy_from_slice(&[0xec, 0x98, 0xea, 0x12, 0xe8, 0x20, 0x4a, 0x03]);
+    image[0x30..0x34].copy_from_slice(&0x03e0_0008u32.to_be_bytes());
+    let bytes: Arc<[u8]> = image.into();
+    for (seed, vma) in [(None, 0x30), (Some(0), 0x30), (Some(0), 0)] {
+        let map = LoadMap::new()
+            .region(LoadRegion::bytes(0, Arc::clone(&bytes)).executable(true))
+            .entry(LoadEntry::new(0));
+        let mut prog = Bootstrap::new(&specs())
+            .target("MIPS:BE:32:default")
+            .options(&LoadOptions::default())
+            .memory_map("mips.bin", &map)
+            .unwrap();
+        if let Some(mode) = seed {
+            let at = code(&prog, vma);
+            prog.seed_function(EntrySeed::new(at).context("ISA_MODE", mode)).unwrap();
+        }
+        let mut prog = commit(prog);
+        assert!(listed(&prog, 0x20), "{seed:?} {vma:#x}: {:?}", functions(&prog));
+        assert_eq!(context_at(&prog, "ISA_MODE", 0x20), 1, "{seed:?} {vma:#x}");
+        let c = decompile(&mut prog, 0x20);
+        assert!(c.contains("+ 3") && decodes(&c), "{seed:?} {vma:#x}: {c}");
+        if seed.is_some() {
+            assert_eq!(context_at(&prog, "ISA_MODE", vma), 0, "{vma:#x}");
+            assert!(prog.remove_function(vma).unwrap());
+            assert_eq!(context_at(&prog, "ISA_MODE", 0x20), 1, "{vma:#x} removed");
+        }
+    }
+}
+
+/// A seeded walk changes the mode of the code it decodes and of nothing else,
+/// where a `blx` commit fills every byte up to the next change point.
+#[test]
+fn a_seed_keeps_the_mode_of_code_it_does_not_reach() {
+    let put = |bytes: &mut [u8], vma: u64, words: &[u32]| {
+        for (i, w) in words.iter().enumerate() {
+            let at = (vma - START) as usize + 0x100 + 4 * i;
+            bytes[at..at + 4].copy_from_slice(&w.to_le_bytes());
+        }
+    };
+    // The seed `stmdb sp!,{r11,lr}; blx 0x10110; ldmia sp!,{r11,pc}` calls the
+    // Thumb `bx lr` below an A32 `mov r0,#7; bx lr` nothing reaches.
+    let mut calls = std::fs::read(fixture()).unwrap();
+    put(&mut calls, THUMB_CALLER, &[0x0000_4770, 0, 0, 0]);
+    put(&mut calls, THUMB_CALLEE, &[0xe3a0_0007, 0xe12f_ff1e]);
+    put(&mut calls, ARM_CALLER, &[0xe92d_4800, 0xfaff_fff5, 0xe8bd_8800]);
+    // `_start` calls the Thumb code, whose mode reaches the Thumb `bx lr` at
+    // 0x10140 past the seed at 0x10120.
+    let mut called = std::fs::read(fixture()).unwrap();
+    put(&mut called, START, &[0xfa00_0002, 0xe12f_ff1e]);
+    put(&mut called, ARM_CALLER, &[0x0000_4770, 0, 0, 0]);
+    put(&mut called, ARM_CALLEE, &[0x0000_4770, 0]);
+    let cases = [
+        (calls, ARM_CALLER, 0, ARM_CALLER..ARM_CALLER + 0xc, THUMB_CALLER..THUMB_CALLER + 2),
+        (called, THUMB_CALLEE, 1, THUMB_CALLEE..THUMB_CALLEE + 4, 0..0),
+    ];
+    for (bytes, vma, mode, own, callee) in cases {
+        let tmp = TempFile::write("kuna_seededentry_reach", &bytes);
+        let load = || {
+            Bootstrap::new(&specs()).options(&LoadOptions::default()).object(tmp.as_str()).unwrap()
+        };
+        let plain = commit(load());
+        let mut prog = load();
+        let at = code(&prog, vma);
+        prog.seed_function(EntrySeed::new(at).context("TMode", mode)).unwrap();
+        let prog = commit(prog);
+        for at in (START..0x10148).step_by(2) {
+            let want = if own.contains(&at) {
+                mode == 1
+            } else if callee.contains(&at) {
+                mode == 0
+            } else {
+                thumb_at(&plain, at)
+            };
+            assert_eq!(thumb_at(&prog, at), want, "seed {vma:#x}: {at:#x}");
+        }
+    }
+}
+
+/// The bytes after a call to a function that never returns are not the seed's.
+#[test]
+fn a_seeds_mode_stops_at_a_call_that_never_returns() {
+    // Thumb `push {lr}; bl 0x120; nop` at 0x100, A32 `mov r0,#1; bx lr` at 0x108
+    // and Thumb `b .` at 0x120; with `returns`, the callee is `bx lr`.
+    for returns in [false, true] {
+        let mut image = vec![0u8; 0x130];
+        image[0..4].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+        image[0x100..0x108].copy_from_slice(&[0x00, 0xb5, 0x00, 0xf0, 0x0d, 0xf8, 0x00, 0xbf]);
+        image[0x108..0x10c].copy_from_slice(&0xe3a0_0001u32.to_le_bytes());
+        image[0x10c..0x110].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+        let callee: u16 = if returns { 0x4770 } else { 0xe7fe };
+        image[0x120..0x122].copy_from_slice(&callee.to_le_bytes());
+        let mut prog = raw(&image, ArmIsa::Arm, &[0], &[]);
+        let at = code(&prog, 0x100);
+        prog.seed_function(EntrySeed::new(at).context("TMode", 1)).unwrap();
+        assert!(thumb_at(&prog, 0x102) && thumb_at(&prog, 0x120), "returns={returns}");
+        assert_eq!(thumb_at(&prog, 0x106), returns);
+        assert_eq!(thumb_at(&prog, 0x108), returns);
+    }
+}
+
+/// A seed never costs a headerless image an entry it has without the seed.
+#[test]
+fn a_headerless_seed_keeps_the_entries_found_without_it() {
+    // A32 `bx lr` at 0, Thumb `bx lr` at 0x40, A32 `blx 0x40; bx lr` at 0x60,
+    // Thumb `push {lr}; bl 0x80; pop {pc}` at 0x70 and Thumb `bx lr` at 0x80.
+    // The `blx` is what makes the call sweep read 0x70 as Thumb.
+    let mut image = vec![0u8; 0x90];
+    image[0x00..0x04].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+    image[0x40..0x42].copy_from_slice(&0x4770u16.to_le_bytes());
+    image[0x60..0x64].copy_from_slice(&0xfaff_fff6u32.to_le_bytes());
+    image[0x64..0x68].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+    image[0x70..0x78].copy_from_slice(&[0x00, 0xb5, 0x00, 0xf0, 0x05, 0xf8, 0x00, 0xbd]);
+    image[0x80..0x82].copy_from_slice(&0x4770u16.to_le_bytes());
+    let plain = raw(&image, ArmIsa::Arm, &[0], &[]);
+    assert!(listed(&plain, 0x40) && listed(&plain, 0x80), "{:?}", functions(&plain));
+    let seeded = raw(&image, ArmIsa::Arm, &[0], &[(0x60, Some(ArmIsa::Arm))]);
+    for (vma, _) in functions(&plain) {
+        assert!(listed(&seeded, vma), "{vma:#x}: {:?}", functions(&seeded));
+    }
+    assert!(listed(&seeded, 0x60) && !thumb_at(&seeded, 0x60));
+}
+
 #[test]
 fn seed_function_validates_context_variable_and_width_without_mutating_state() {
     // Unknown context variable on x86-64 (such as ARM's "TMode") is rejected
@@ -812,17 +943,24 @@ fn pre_commit_seed_preserves_armwalkmode_and_blx_commits() {
     bytes[thumb_helper_off + 0x20..thumb_helper_off + 0x24]
         .copy_from_slice(&[0x09, 0x20, 0x70, 0x47]);
     let tmp = TempFile::write("kuna_seededentry_interwork", &bytes);
-    let mut prog = Bootstrap::new(&specs())
-        .options(&LoadOptions::default())
-        .object(tmp.as_str())
-        .unwrap();
     const SEEDED_THUMB: u64 = 0x0200_0060;
-    let at = code(&prog, SEEDED_THUMB);
-    prog.seed_function(EntrySeed::new(at).context("TMode", 1)).unwrap();
-    prog.arch_mut().set_kuna_option("listing", "on").unwrap();
-    prog.arch_mut().set_kuna_option("fast_funcdisc", "on").unwrap();
-    prog.arch_mut().set_kuna_option("armwalkmode", "on").unwrap();
-    prog.commit_pending_analysis().unwrap();
+    let load = |seeded: bool| {
+        let mut prog = Bootstrap::new(&specs())
+            .options(&LoadOptions::default())
+            .object(tmp.as_str())
+            .unwrap();
+        if seeded {
+            let at = code(&prog, SEEDED_THUMB);
+            prog.seed_function(EntrySeed::new(at).context("TMode", 1)).unwrap();
+        }
+        prog.arch_mut().set_kuna_option("listing", "on").unwrap();
+        prog.arch_mut().set_kuna_option("fast_funcdisc", "on").unwrap();
+        prog.arch_mut().set_kuna_option("armwalkmode", "on").unwrap();
+        prog.commit_pending_analysis().unwrap();
+        prog
+    };
+    let plain = load(false);
+    let mut prog = load(true);
 
     assert!(thumb_at(&prog, 0x0200_0040), "blx target 0x2000040 must stay Thumb");
     assert!(!thumb_at(&prog, 0x0200_0080), "bl target 0x2000080 must stay A32");
@@ -832,9 +970,11 @@ fn pre_commit_seed_preserves_armwalkmode_and_blx_commits() {
     assert!(decompile(&mut prog, SEEDED_THUMB).contains("return 9;"));
 
     assert!(prog.remove_function(SEEDED_THUMB).unwrap());
-    assert!(!thumb_at(&prog, SEEDED_THUMB));
-    assert!(thumb_at(&prog, 0x0200_0040));
-    assert!(!thumb_at(&prog, 0x0200_0080));
+    // The image without the seed reads the helper as the `blx` left it.
+    assert!(!listed(&prog, SEEDED_THUMB));
+    for at in (0x0200_0000..0x0200_0090).step_by(2) {
+        assert_eq!(thumb_at(&prog, at), thumb_at(&plain, at), "{at:#x}");
+    }
 }
 
 #[test]

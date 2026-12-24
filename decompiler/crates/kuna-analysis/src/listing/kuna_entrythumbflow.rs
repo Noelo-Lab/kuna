@@ -36,8 +36,13 @@
 //!
 //! [`entry_mode_flow`] runs the same walk in either mode, for a function entry a
 //! caller declares with its mode (`ConsoleProgram::seed_function`).
+//!
+//! [`entry_context_flow`], which serves those seeds, also holds back the
+//! instruction after an unconditional direct call until the walk shows the
+//! callee can return. A stripped image names no no-return function, and the
+//! bytes after a call to one are often another function in another mode.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -47,6 +52,7 @@ use kuna_decomp::architecture::Architecture;
 
 use crate::listing::classify::classify;
 use crate::listing::decode::decode_one;
+use crate::listing::kuna_armwalkmode::{ReturnSearch, return_evidence};
 use crate::pass::ContextPaint;
 
 /// The instruction budget of one walk.
@@ -99,7 +105,8 @@ pub fn entry_mode_flow(
     noreturn: &[u64],
 ) -> KunaResult<EntryThumbFlow> {
     let mode = u32::from(thumb);
-    let flow = entry_context_flow(arch, code_space, ranges, entry, &[("TMode", mode)], noreturn)?;
+    let flow =
+        context_flow(arch, code_space, ranges, entry, &[("TMode", mode)], noreturn, false)?;
     Ok(EntryThumbFlow {
         paints: flow
             .spans
@@ -125,6 +132,20 @@ pub fn entry_context_flow(
     entry: u64,
     context: &[(&str, u32)],
     noreturn: &[u64],
+) -> KunaResult<EntryContextFlow> {
+    context_flow(arch, code_space, ranges, entry, context, noreturn, true)
+}
+
+/// [`entry_context_flow`], holding each direct call's fall-through until its
+/// callee is shown to return when `hold_calls` is set.
+fn context_flow(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    ranges: &[(u64, u64)],
+    entry: u64,
+    context: &[(&str, u32)],
+    noreturn: &[u64],
+    hold_calls: bool,
 ) -> KunaResult<EntryContextFlow> {
     if context.is_empty() {
         return Ok(EntryContextFlow::default());
@@ -171,7 +192,9 @@ pub fn entry_context_flow(
         for &(var, _, _) in &effective {
             scope.protect_variable(var.as_bytes())?;
         }
-        walk_from_entry(arch, code_space, &ranges, entry, alignment, &bit_expected, noreturn)
+        walk_from_entry(
+            arch, code_space, &ranges, entry, alignment, &bit_expected, noreturn, hold_calls,
+        )
     } else {
         // Every fallible READ happens before the first write, so a language that
         // lacks any requested context variable leaves the database untouched.
@@ -222,6 +245,7 @@ pub fn entry_context_flow(
                     alignment,
                     &bit_expected,
                     noreturn,
+                    hold_calls,
                 );
                 for (word, mask) in saved_masks {
                     translate.set_context_write_mask(word, mask);
@@ -314,6 +338,54 @@ fn range_holding(ranges: &[(u64, u64)], addr: u64) -> Option<u64> {
         .find_map(|&(start, end)| (addr >= start && addr < end).then_some(end))
 }
 
+/// The return-search budget of one walk; past it a callee is taken to return.
+const RETURN_SEARCH_BUDGET: usize = 1 << 22;
+
+/// The held calls and the flow between decoded instructions they are judged by.
+#[derive(Default)]
+struct HeldCalls {
+    /// Each decoded instruction's followed successors and whether it returns.
+    flow: BTreeMap<u64, (bool, Vec<u64>)>,
+    /// Call address to its callee and fall-through.
+    held: BTreeMap<u64, (u64, u64)>,
+    returns: ReturnSearch<u64>,
+    budget: usize,
+}
+
+impl HeldCalls {
+    /// Release the fall-through of every held call whose callee reaches a
+    /// return. A callee the walk could not decode at its entry, and one that
+    /// reaches a held call of itself, are taken to return.
+    fn release(&mut self) -> Vec<u64> {
+        let (flow, held, returns) = (&self.flow, &self.held, &mut self.returns);
+        let budget = &mut self.budget;
+        let mut verdicts: BTreeMap<u64, bool> = BTreeMap::new();
+        let ready: Vec<u64> = held
+            .iter()
+            .filter(|&(_, &(callee, _))| {
+                *verdicts.entry(callee).or_insert_with(|| {
+                    !flow.contains_key(&callee)
+                        || returns.find(callee, budget, true, |at, next| {
+                            let Some((returns, successors)) = flow.get(&at) else { return false };
+                            next.extend(successors);
+                            *returns || held.get(&at).is_some_and(|&(inner, _)| inner == callee)
+                        })
+                })
+            })
+            .map(|(&at, _)| at)
+            .collect();
+        let mut released = Vec::with_capacity(ready.len());
+        for at in ready {
+            let Some((_, fall_through)) = self.held.remove(&at) else { continue };
+            if let Some((_, successors)) = self.flow.get_mut(&at) {
+                successors.push(fall_through);
+            }
+            released.push(fall_through);
+        }
+        released
+    }
+}
+
 /// Decode from `entry` with the seed in place, following fall-through, direct
 /// branches, and direct calls whose SLEIGH `globalset` commits do not switch
 /// any overridden context variable at the target, and report the instruction
@@ -322,6 +394,7 @@ fn range_holding(ranges: &[(u64, u64)], addr: u64) -> Option<u64> {
 /// Infallible by construction: an address that will not decode, or whose
 /// instruction leaves its range, ends that path rather than the walk, so the
 /// caller's restore is never skipped.
+#[allow(clippy::too_many_arguments)]
 fn walk_from_entry(
     arch: &Architecture,
     code_space: &Rc<AddrSpace>,
@@ -330,13 +403,22 @@ fn walk_from_entry(
     alignment: u64,
     context_bits: &[(kuna_sleigh::globalcontext::ContextBitRange, u32)],
     noreturn: &[u64],
+    hold_calls: bool,
 ) -> (Vec<(u64, u64)>, bool) {
     let translate = arch.translate();
     let isa_mask = target_isa_mask(arch);
     let mut pending = vec![entry];
     let mut visited = BTreeSet::new();
     let mut painted: Vec<(u64, u64)> = Vec::new();
-    while let Some(addr) = pending.pop() {
+    let mut calls = HeldCalls { budget: RETURN_SEARCH_BUDGET, ..HeldCalls::default() };
+    loop {
+        let Some(addr) = pending.pop() else {
+            pending = calls.release();
+            if pending.is_empty() {
+                break;
+            }
+            continue;
+        };
         if !addr.is_multiple_of(alignment) || visited.contains(&addr) {
             continue;
         }
@@ -377,17 +459,38 @@ fn walk_from_entry(
                 pending.push(target & isa_mask);
             }
         }
+        // A branch into the other mode leaves this flow as a return does.
+        let mut leaves = return_evidence(classified.flow, true);
+        let mut successors = Vec::new();
         for &target in classified.branches() {
             if preserves_context(target) {
-                pending.push(target & isa_mask);
+                successors.push(target & isa_mask);
+            } else {
+                leaves = true;
             }
         }
+        pending.extend(&successors);
         // Only an unconditional no-return call removes fall-through. A
         // predicated call (such as an ARM IT guard) leaves fall-through live.
         let returns = classified.flow.is_conditional
             || !matches!(classified.calls(), [target] if noreturn.contains(&(target & isa_mask)));
         if let Some(fall_through) = classified.fall_through.filter(|_| returns) {
-            pending.push(fall_through);
+            match classified.calls() {
+                &[target]
+                    if hold_calls
+                        && !classified.flow.is_conditional
+                        && preserves_context(target) =>
+                {
+                    calls.held.insert(addr, (target & isa_mask, fall_through));
+                }
+                _ => {
+                    successors.push(fall_through);
+                    pending.push(fall_through);
+                }
+            }
+        }
+        if hold_calls {
+            calls.flow.insert(addr, (leaves, successors));
         }
     }
     (painted, false)

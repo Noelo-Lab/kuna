@@ -10311,15 +10311,30 @@ and paints exactly the instructions it reaches through fall-through, direct
 branches and direct calls whose SLEIGH `globalset` commits do not switch any
 overridden context variable at the target (such as ARM `blx`, MIPS `jalx`, or
 x86-16 far calls/jumps), since the decompiler reads processor context per
-address and no flow carries it. Before the commit those paints stay
-staged so point paints such as ELF `$t` mapping symbols apply without
-truncation (when the deferred Listing walk runs with active seeded paints,
-load-time and `input_isa` paints are applied and snapshotted onto the context
-database first so the walk's own `blx`, `armwalkmode` and `armframes` updates
-persist), are handed to raw discovery (`RawSeedContext`) so raw sweeps, ARM32
+address and no flow carries it. The instruction after an unconditional direct
+call is held back until the walk shows the callee reaches a return (or an
+indirect jump, a branch into another mode, or a call of itself): the bytes after
+a call that never comes back are often another function in another mode. Before
+the commit those paints stay staged so point paints such as ELF `$t` mapping
+symbols apply without truncation, are handed to raw discovery (`RawSeedContext`) so raw sweeps, ARM32
 proof walks, entry stops and extent measurements decode seeded code in its
 asserted context, and are replayed onto the persistent context database after
-the commit's analysis-pass and `input_isa` paints. An explicit `LoadEntry`,
+the commit's analysis-pass and `input_isa` paints.
+
+Seeding with a context leaves the rest of the image as it is without the seed. A
+commit such as `blx` or `jalx` fills the context database up to the next change
+point, so a paint would stop a fill the image's other code depends on, and a
+seeded caller's own fill would cover its neighbours. Discovery therefore runs
+once without the seeds' contexts, keeping its entries (unless they lie inside
+code a seed's walk decoded) and its context, and then again with them. On an
+object image (`without_seeds`) the second run writes context in a scope that is
+dropped, and only the instructions it decoded are painted with the mode it read
+them in (`walk_modes`, `changed_modes`), as is the flow from an entry only a gap
+scan found. On a raw image
+(`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (unpainted_raw_discovery)`)
+the first run keeps the seeds as roots. The commit thus takes two walks when a
+seed states a context, and one otherwise.
+An explicit `LoadEntry`,
 debug-info (`SymKind::Function`) or `entry_names` name arriving at commit
 replaces an unnamed pre-commit seed's placeholder symbol without disturbing an
 explicitly declared or loader name. `remove_function` is the inverse: it

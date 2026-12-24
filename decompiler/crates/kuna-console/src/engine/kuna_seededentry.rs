@@ -69,6 +69,15 @@ pub(super) struct SeededPaint {
     pub value: u32,
 }
 
+/// The modes a seeded Listing walk read code in ([`ConsoleProgram::walk_modes`]).
+#[derive(Debug, Default)]
+pub(super) struct WalkModes {
+    /// Over the instructions the walk decoded.
+    decoded: Vec<SeededPaint>,
+    /// At the entries only a gap scan found.
+    entries: Vec<SeededPaint>,
+}
+
 /// One entry [`ConsoleProgram::seed_function`] seeded.
 #[derive(Debug, Clone)]
 pub(super) struct SeededFunction {
@@ -563,6 +572,124 @@ impl ConsoleProgram {
         self.seeded_functions.iter().any(|seed| !seed.paints.is_empty())
     }
 
+    /// Raw discovery with no seed's context applied, the seeds still roots: it
+    /// finds the entries and leaves the context commits the image has without
+    /// them, both of which a painted sweep misses where a paint stops a commit
+    /// or the paints' scope drops it.
+    pub(super) fn unpainted_raw_discovery(
+        &mut self,
+        code_space: &Rc<AddrSpace>,
+        for_fid: bool,
+        declared: &[u64],
+    ) -> RawDiscovery {
+        let roots: Vec<SeededFunction> = self
+            .seeded_functions
+            .iter()
+            .map(|seed| SeededFunction { vma: seed.vma, context: BTreeMap::new(), paints: Vec::new() })
+            .collect();
+        self.without_seeds(|prog| {
+            prog.seeded_functions = roots;
+            prog.raw_discovery(code_space, for_fid, BTreeSet::new(), declared)
+        })
+    }
+
+    /// Run `f` with no function seeded.
+    pub(super) fn without_seeds<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let seeded = std::mem::take(&mut self.seeded_functions);
+        self.sync_seeded_arch_state();
+        let out = f(self);
+        self.seeded_functions = seeded;
+        self.sync_seeded_arch_state();
+        out
+    }
+
+    /// The value each seeded context variable holds over the instructions the
+    /// seeded walk `decoded`, and at each of the `entries` it did not decode.
+    pub(super) fn walk_modes(
+        &self,
+        code_space: &Rc<AddrSpace>,
+        mut decoded: Vec<(u64, u64)>,
+        entries: Vec<u64>,
+    ) -> WalkModes {
+        decoded.sort_unstable();
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+        for (lo, hi) in decoded {
+            match spans.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => spans.push((lo, hi)),
+            }
+        }
+        let covered = |vma: u64| {
+            let after = spans.partition_point(|&(lo, _)| lo <= vma);
+            after > 0 && vma < spans[after - 1].1
+        };
+        let mut modes = WalkModes::default();
+        let gaps: Vec<u64> = entries.into_iter().filter(|&vma| !covered(vma)).collect();
+        let arch = self.arch();
+        let vars: BTreeSet<&str> =
+            arch.kuna_seeded_paints.iter().map(|(var, ..)| var.as_str()).collect();
+        for var in vars {
+            let runs = |lo, hi| {
+                context_runs(arch, code_space, var.as_bytes(), lo, hi)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(addr, end, value)| SeededPaint { var: var.to_string(), addr, end, value })
+            };
+            modes.decoded.extend(spans.iter().flat_map(|&(lo, hi)| runs(lo, hi)));
+            modes.entries.extend(gaps.iter().flat_map(|&vma| runs(vma, vma.saturating_add(1))));
+        }
+        modes
+    }
+
+    /// The paints that give the bytes of `modes` the mode the seeded walk read
+    /// them in, where the image without the seeds holds another.
+    pub(super) fn changed_modes(
+        &self,
+        code_space: &Rc<AddrSpace>,
+        modes: WalkModes,
+    ) -> KunaResult<Vec<SeededPaint>> {
+        let differing = |paint: &SeededPaint| -> Vec<SeededPaint> {
+            context_runs(self.arch(), code_space, paint.var.as_bytes(), paint.addr, paint.end)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&(_, _, value)| value != paint.value)
+                .map(|(addr, end, _)| SeededPaint { addr, end, ..paint.clone() })
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for entry in &modes.entries {
+            if !differing(entry).is_empty() {
+                let context = BTreeMap::from([(entry.var.clone(), entry.value)]);
+                changed.extend(self.context_walk(entry.addr, &context)?);
+            }
+        }
+        changed.extend(modes.decoded.iter().flat_map(differing));
+        Ok(changed)
+    }
+
+    /// Whether a seed's context walk decoded the byte at `vma`.
+    pub(super) fn in_seeded_paint(&self, vma: u64) -> bool {
+        self.arch().kuna_seeded_paints.iter().any(|&(_, lo, hi, _)| (lo..hi).contains(&vma))
+    }
+
+    /// Add to `found` the entries only the unpainted discovery has, with their
+    /// flow ends. One inside code a seed's walk decoded is dropped, since that
+    /// walk reads those bytes in the mode the caller stated.
+    pub(super) fn add_unpainted_entries(&self, found: &mut RawDiscovery, unseeded: RawDiscovery) {
+        let ends = unseeded.flow_ends.unwrap_or_default();
+        let known: BTreeSet<u64> = found.entries.iter().copied().collect();
+        for vma in unseeded.entries {
+            if known.contains(&vma) || self.in_seeded_paint(vma) {
+                continue;
+            }
+            found.entries.push(vma);
+            if let Some(&end) = ends.get(&vma) {
+                found.flow_ends.get_or_insert_with(BTreeMap::new).entry(vma).or_insert(end);
+            }
+        }
+        found.entries.sort_unstable();
+    }
+
     /// Every seeded entry's context paints, for discovery and commit replay.
     pub(super) fn seeded_paints(&self) -> Vec<SeededPaint> {
         self.seeded_functions.iter().flat_map(|seed| seed.paints.iter().cloned()).collect()
@@ -750,7 +877,7 @@ impl ConsoleProgram {
     }
 
     /// Write bounded `paints` to the context database.
-    fn paint_seeded(&self, paints: &[SeededPaint]) -> KunaResult<()> {
+    pub(super) fn paint_seeded(&self, paints: &[SeededPaint]) -> KunaResult<()> {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return Ok(());
         };
