@@ -732,8 +732,8 @@ fn decode_arm(
             let named = out.len();
             record(entry, slot, map, out, named_got);
             if out.len() > named && arm_thumb_entry(data, i * 4) {
-                let name = out[named].name.clone();
-                out.push(PltSym { addr: entry.wrapping_sub(4), name, slot: Some(slot) });
+                let thumb = PltSym { addr: entry.wrapping_sub(4), ..out[named].clone() };
+                out.push(thumb);
             }
         }
     }
