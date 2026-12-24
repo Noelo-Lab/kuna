@@ -1,6 +1,6 @@
 //! With a program loaded and no option set, every catalog row that reports a live
 //! `current` value reports its registry `default`: the engine starts where its
-//! `phases.toml` row says it does, so a default changed on one side only fails here.
+//! `phases.d/` row says it does, so a default changed on one side only fails here.
 
 use std::path::PathBuf;
 
