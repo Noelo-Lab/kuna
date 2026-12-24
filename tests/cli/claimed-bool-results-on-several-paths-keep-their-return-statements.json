@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "binary_sha256": "e54e226e758cc5bf1122c5bbd5b813c1b8558b57c521fae2e06fc4296f6e6599",
+    "binary_size": 6700,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so",
+    "selector": "same_sw",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "bool same_sw\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(a1\\) \\{\\n    if \\(a1 != 2\\)\\n      return idle\\(\\); // tail-call\\n    \\*dat_[0-9a-f]+ = 4;\\n  \\}\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "bool two_calls\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  note\\(\\);\\n  return idle\\(\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "char same_sw\\(",
+      "char two_calls\\("
+    ]
+  },
+  "notes": "same_sw is a switch returning `same(base)` on two arms, one after a store, and `idle()` on the others; two_calls returns `idle()` after a call of `note`, else `same(base)`. Both printed each call inside its return statement, and same_sw printed `char`. Each copy a RETURN reads now hands on the callee's `bool`; giving the RETURNs the results themselves printed a temporary per call."
+}

@@ -120,9 +120,11 @@ SLEIGH tree, found in this order when nothing pins it:
   directory — `%LOCALAPPDATA%\kuna`, `~/Library/Caches/kuna`, or
   `$XDG_CACHE_HOME/kuna` (default `~/.cache/kuna`) — falling back to the system
   temp directory;
-- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`;
+- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`,
+  also when `kuna` is started through a symlink to that build;
 - **beside the binary**: a `specs/` directory inside or next to the one holding
-  `kuna`, then one in the current directory.
+  `kuna` (the binary a symlink resolves to first, then the link's own directory),
+  then one in the current directory.
 
 A probe that finds nothing names the directories it looked in, and why a built-in
 tree could not be unpacked.
@@ -176,7 +178,7 @@ answer: it runs as before, without a warning.
 kuna test --all --baseline docs/baseline.json          # expect: PARITY OK
 kuna test --datatests --json                           # machine-readable
 kuna test --datatests --datatests-dir tests/stages \
-    --baseline docs/baseline-stages.json               # the stage-issue corpus (= make test-stages)
+    --baseline docs/baseline-stages.json --exact-baseline  # the stage-issue corpus (= make test-stages)
 kuna test --jvm                                        # the JVM engine's corpus (= make test-jvm)
 ```
 
@@ -184,7 +186,7 @@ kuna test --jvm                                        # the JVM engine's corpus
 in process: each case decompiles its class files with its pinned options and must print
 its pinned text, by a digest of kuna's text or by an expected file of kuna's reviewed text.
 It has no baseline: every case must match, and
-`--baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
+`--baseline`/`--exact-baseline`/`--save-baseline` are refused (exit `2`). Its `--json` results use `jvm:`
 keys, and it needs neither the SLEIGH specs nor a JDK. `--name N` keeps the cases whose id
 contains `N`, `--jobs N|auto` sets how many run at once (default: the core count, at most
 16), `--manifest FILE` runs another manifest, `--out DIR` (new or empty) writes each run's compared text as
@@ -199,6 +201,9 @@ stays unit tests plus datatests.
 
 `kuna test` parses the harness's two streams separately (unit results on **stderr**,
 datatest results on **stdout**) and exits nonzero on any failure or baseline regression.
+A passing test the baseline does not list is reported as `newly passing`; with `--exact-baseline`
+(what `make test` and `make test-stages` use) it fails parity too, so a stage test added
+without re-recording the baseline, or a key lost in a merge, does not go unnoticed.
 `--save-baseline PATH` re-records a baseline. Routine use: `docs/baseline-stages.json`
 when adding stage tests. `docs/baseline.json` is re-pinned only for sanctioned intentional
 changes (an upstream sync per `docs/history.md`, or a deliberate default flip the commit
@@ -219,7 +224,7 @@ named unit test the harness did not run is an error.
 | Exit | Meaning |
 |---|---|
 | `0` | every selected test ran and passed, and parity held when `--baseline` was given |
-| `1` | `--baseline` reports a regression or any failure, or (without `--baseline`) a datatest file errored |
+| `1` | `--baseline` reports a regression, any failure or (with `--exact-baseline`) an unlisted passing test, or (without `--baseline`) a datatest file errored |
 | `N` | without `--baseline`, `N` tests failed (the harness's own count, at most 255) |
 | `2` | a selection error, with the report still printed; or the run could not start or record (harness missing, unreadable or malformed baseline, a `--save-baseline` write failure, usage error), with no report |
 | `128+N` | without `--baseline`, the harness was killed by signal `N` |
@@ -250,8 +255,9 @@ status), `failures` (`unit`, `data`, `data_errors`), `parity` (with `--baseline`
 `data.matched` lists the corpus files the harness ran: the whole corpus when no `--name`
 was given, so an empty corpus is `matched: []`. `unit.matched` lists the unit tests
 the harness reported running. `data` is `null` under `--unittests` and `unit` is `null`
-under `--datatests`. A saved baseline keeps its four fields only (`unit_footer`,
-`data_footer`, `passing`, `returncode`), so recording one never depends on `selection`.
+under `--datatests`. A saved baseline (`--save-baseline`) is only the sorted `passing`
+array, one key per line, so recording one never depends on `selection` and two branches
+that add different tests change different lines.
 
 A baseline must be a JSON object with one `passing` array containing only strings.
 Other metadata is optional. Malformed JSON, trailing non-whitespace content, a
@@ -1189,6 +1195,11 @@ arguments resolve to. A spelling the spec does not declare is **rejected**
 rather than ignored, so a misremembered convention name cannot silently leave
 the default in place.
 
+A parameter declared as an array of unknown size is the pointer C makes of it:
+`char *const argv[]` is `char *const *argv`, `int m[][4]` is `int (*m)[4]`, and an
+unnamed `char *[]` is `char **`. A sized array parameter (`char *v[2]`) keeps its
+array type.
+
 Widths come from the target's own compiler spec, so `long` is eight bytes on LP64
 and four on LLP64. Ghidra's sized spellings (`int4`, `uint8`, `float8`,
 `undefined`) still work and take precedence for a name the type factory already
@@ -1628,7 +1639,7 @@ enumerator value or an array bound that is an integer constant expression
 gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
-declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
+declaration is reported as rejected; and
 `__builtin_va_list` is `void *`. Variable declarations are skipped, but a
 `struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
 is stated without the variable, and a forward declaration (`struct s;`) gets
@@ -3387,8 +3398,12 @@ The two directions and the per-row `kind` mirror the DecLib CLI's
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
 silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
-`strings` pass installs, and named data globals all resolve — which is what makes
-the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. A function
+`strings` pass installs, named data globals and imported data symbols all resolve — which is what makes
+the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
+data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
+are reads of that pointer, and `--to` answers for every slot one is kept in
+(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
+such a slot are not listed yet, so there the name is refused). A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
@@ -3456,6 +3471,15 @@ it. `target.aliases` lists the other members (empty for everything that is not a
 import, which is nearly everything), and every row still carries the real
 `to_address` it landed on, so an agent can see whether a call site went through
 the veneer or straight through the slot.
+
+A data import kept in several slots is the one other class: `--to stdout`
+answers for every slot holding `stdout`'s address, `target.aliases` lists the
+other slots under the import's name, and the text header says so.
+
+```
+# 4 references to shared_count @ 0x1f4c
+# same import at 0x1f58 - another slot holding its address
+```
 
 Because the name is on both addresses, `--to VirtualProtect` is a selector that
 matches two entries. It is still answered: the candidates are settled against the
