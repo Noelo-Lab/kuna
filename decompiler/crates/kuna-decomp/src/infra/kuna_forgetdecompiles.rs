@@ -88,6 +88,7 @@ impl Architecture {
     pub fn kuna_forget_decompiles(&mut self, before: &KunaBeforeDecompiles) {
         // What each callee stated for the callers decompiled after it.
         self.kuna_protoorder_types.clear();
+        self.kuna_protoorder_variadic.clear();
         self.kuna_returned_outputs.clear();
         self.kuna_callret_types.clear();
         self.kuna_narrowret.clear();
@@ -110,6 +111,7 @@ impl Architecture {
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
         self.kuna_callee_dead_cache.clear();
+        self.kuna_carried_walks.clear();
         self.kuna_callee_memory_cache.clear();
         self.kuna_swift_self_first_cache.clear();
         self.kuna_callee_forward_cache.clear();
@@ -160,11 +162,11 @@ mod tests {
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
                 "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
-                "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_snapshot_cache", "kuna_stack_probes",
+                "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
                 "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",
                 "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
                 "loader_swift_enum_cases", "loader_transfer_sites", "mmio_field_masks", "msvcsig_import_slots",
-                "noreturn_import_slots", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
+                "noreturn_import_slots", "noreturn_refusals", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",

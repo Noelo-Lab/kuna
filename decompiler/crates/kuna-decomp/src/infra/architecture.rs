@@ -267,6 +267,17 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna `formatstring static`) The console's audit of a drive that installed a
+/// function's parked format sites: the call points whose override the drive
+/// contradicts ([`Architecture::format_site_audit`]).
+pub type FormatSiteAudit = fn(&Architecture, &Funcdata, &[crate::kuna_formatstring::ParkedFormatSite]) -> Vec<u64>;
+
+/// (kuna `formatstring full`) The console's format loop over a finished drive:
+/// the call-site overrides the drive's own constants give, which the console's
+/// decompile step installs before it drives the function again
+/// ([`Architecture::format_site_discovery`]).
+pub type FormatSiteDiscovery = fn(&Architecture, &Funcdata) -> Vec<(Address, crate::fspec::PrototypePieces)>;
+
 /// \brief Manager for all the major decompiler subsystems (C++ `class
 /// Architecture : public AddrSpaceManager`, `architecture.hh:165`).
 ///
@@ -479,6 +490,9 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// Function entries a caller seeded without a context before the analysis
+    /// commit, which the commit's discovery walk starts from beside its own roots.
+    pub kuna_seeded_entries: Vec<u64>,
     /// (kuna `floatglobals`) The scan's answer, once a function asked for it.
     pub kuna_float_globals: Option<Rc<crate::kuna_floatglobals::FloatGlobals>>,
     /// (kuna `floatglobals`) A multi-function run scans images of any size.
@@ -1680,6 +1694,14 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>,
     >,
+    /// (kuna `gottailcall`) Per-image cache of the walks carried past every call
+    /// that returns ([`crate::kuna_calleedeadarg::probe_through_calls`]), keyed
+    /// as [`Self::kuna_callee_dead_cache`]. Filled only for the definitions a PLT
+    /// stub is bound to and the callees they hand a register on to.
+    pub kuna_carried_walks: std::collections::HashMap<
+        (int4, uintb),
+        Option<std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>>,
+    >,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -1703,6 +1725,12 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `protoorder types`) The named parameters' storage of each callee
+    /// whose recovered prototype is variadic, which states no types
+    /// ([`crate::kuna_protoorder::park_recovered`]), keyed as
+    /// `kuna_protoorder_types`: what a call binds by position in front of its
+    /// variadic arguments. Copied per function by `seed_protoorder_types`.
+    pub kuna_protoorder_variadic: std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::kuna_protoorder::NamedParams>>,
     /// (kuna `passthrough`) The return value a single-function drive's
     /// returned callee states (`call f; ret`), for `passthrough` alone: its
     /// parameters stay the call site's own.  Copied per function by
@@ -2125,6 +2153,21 @@ pub struct Architecture {
     /// installs those overrides with an open tail
     /// ([`crate::p4_calls::kuna_formattail`]).
     pub format_override_callpoints: std::collections::BTreeSet<u64>,
+    /// (kuna `formatstring static`) The console's audit of a drive that installed
+    /// a function's [`Self::format_call_overrides`]: the call points whose
+    /// override the drive contradicts, which the console's decompile step
+    /// withdraws before it drives the function again. Set by that step around
+    /// each drive, as [`Self::format_override_callpoints`] is; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) installs a callee's
+    /// sites only when it can audit them the same way.
+    pub format_site_audit: Option<FormatSiteAudit>,
+    /// (kuna `formatstring full`) The console's format loop: the overrides a
+    /// finished drive's own constants give at its format calls, which the
+    /// console's decompile step installs before it drives the function again.
+    /// Set by that step around each drive when the loop runs; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) runs it the same
+    /// way, so the callee's statement holds what its own decompile prints.
+    pub format_site_discovery: Option<FormatSiteDiscovery>,
     /// (kuna `--assert callee`) Caller-stated destinations of indirect calls:
     /// function entry -> call site -> callee entry
     /// ([`crate::p2_lift::kuna_calleeoverride`]).
@@ -2196,6 +2239,13 @@ pub struct Architecture {
     /// match skips them. Populated at the analysis commit from
     /// `AnalysisOutput::returning_names`.
     pub returning_names: std::collections::BTreeSet<u64>,
+    /// (kuna `noreturn_propagate`) The functions a no-return rule would have
+    /// concluded but for a point an exception resumes them at that the image's
+    /// tables do not state, by entry, with the reason. Populated at the analysis
+    /// commit from `AnalysisOutput::noreturn_refusals` less the functions another
+    /// rule concluded (empty without the Listing); each one's render says why it
+    /// is assumed to return.
+    pub noreturn_refusals: std::collections::BTreeMap<u64, &'static str>,
     /// (kuna `crtnames`) Entries of the x86 stack probes the fingerprint table
     /// named, which take their size in EAX. See [`crate::kuna_stackprobecall`].
     pub kuna_stack_probes: std::collections::BTreeSet<u64>,
@@ -2868,6 +2918,7 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
@@ -3140,10 +3191,12 @@ impl Architecture {
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
+            kuna_carried_walks: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
@@ -3226,6 +3279,8 @@ impl Architecture {
             elfmain_main_decl: None,
             stated_entries: Rc::default(),
             format_override_callpoints: std::collections::BTreeSet::new(),
+            format_site_audit: None,
+            format_site_discovery: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
             stated_jump_targets: Default::default(),
             runtime_code_relocation: true,
@@ -3239,6 +3294,7 @@ impl Architecture {
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
             returning_names: std::collections::BTreeSet::new(),
+            noreturn_refusals: std::collections::BTreeMap::new(),
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
@@ -3786,6 +3842,15 @@ impl Architecture {
         starts.sort_unstable();
         starts.dedup();
         self.lazy_entry_starts = Rc::new(starts);
+    }
+
+    /// (kuna `lazyfuncs`) Remove `vma` from the lazy entry table if present.
+    pub fn remove_lazy_entry_start(&mut self, vma: u64) -> bool {
+        let Ok(index) = self.lazy_entry_starts.binary_search(&vma) else {
+            return false;
+        };
+        Rc::make_mut(&mut self.lazy_entry_starts).remove(index);
+        true
     }
 
     pub fn reset_defaults(&mut self) {
