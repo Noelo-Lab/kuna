@@ -35,34 +35,44 @@
 //!   edge, and a loop block that dominates every back edge leaves the loop
 //!   exactly when the counter, or the value its back edges carry, equals a
 //!   value the loop does not change (`==`, `!=`, through `BOOL_NEGATE` and
-//!   `COPY`). `delta` divides `step`, so the walk takes `(end - count) / delta`
+//!   `COPY`). No other block leaves the loop, or the count is not where the
+//!   walk stops. `delta` divides `step`, so the walk takes `(end - count) / delta`
 //!   steps, assuming it ends by its count rather than wrapping around.
 //! - The pointer's entry value, the counter's on the same edge and the end
 //!   value are sums of constant multiples of leaf values. The walk's last byte,
-//!   the entry pointer plus `step` times the steps and the widest dereference,
+//!   the entry pointer plus `step` times the steps and the widest dereference
+//!   every round makes (one the exit test comes before is a `step` short),
 //!   is then the stack pointer plus such a sum, in which a leaf added to both
 //!   the pointer and the count cancels (`(buf + i) + (len - i)`).
-//! - Each leaf left has an upper bound the function tests for: a constant, or
-//!   the value-set analysis upstream runs for load guards, which applies the
-//!   branch conditions (`len < 64 ? len : 64`). `x & m` is at most `m` and at
-//!   most `x` when `x` has such a bound. The bits a value has room for are no
-//!   bound: a count held in a byte says 255 of an array of eight, and room up to
-//!   there would take in the locals after the array. A leaf subtracted
-//!   contributes its lower bound, or zero.
+//! - Each leaf left has an upper bound the function compares it against: a
+//!   constant, or the maximum of the value-set analysis upstream runs for load
+//!   guards (`len < 64 ? len : 64`) when a comparison names it. `x & m` is at
+//!   most `m` and at most `x` when `x` has such a bound. A width, a mask, a
+//!   shift (`(bits + 7) >> 3`) or a test for zero is none: it says nothing of
+//!   the array. A leaf subtracted contributes its lower bound, or zero.
 //!
 //! The base then gets room up to that bound (a bound past [`MAX_REACH`] is
-//! none), and no further than the next pointer base above it. The bound may stop
+//! none), and no further than the next pointer base above it, when the function
+//! itself stores every byte up to there. ChaCha20 writes all sixteen words of its
+//! block; `if (n > 64) n = 64` over an `a[8]` limits the input and runs past
+//! everything the function stores, so it says nothing of the array, and room up to
+//! there would take in the locals after it. The bound may stop
 //! short of the array, so `arrayextent` still extends the base as before and the
 //! room only adds to it. The room is index evidence
 //! on the open range, so upstream's merge joins the following slots of the
 //! array's element width into the array, and still ends it at a slot of
 //! another width (a 16-byte vector store split into two 8-byte halves past an
 //! array of bytes). A walk none of this proves leaves the base as before.
+//!
+//! The option is off by default. A count clamped to more than the array holds, but
+//! to no more than the array and the locals after it that the function fills too
+//! (`n > 11` over `int a[8]` and three more ints), looks the same as ChaCha20's
+//! block and takes those locals in.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use kuna_base::address::sign_extend;
+use kuna_base::address::{sign_extend, Address};
 use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, intb, uintb};
 use kuna_num::opcodes::OpCode;
@@ -238,10 +248,22 @@ fn induction(fd: &Funcdata, phi: OpId) -> Option<Induction> {
     (ind.delta != 0).then_some(ind)
 }
 
-/// The widest byte a dereference through the walking pointer `ptr` reaches,
-/// relative to the pointer, or `None` when a use could reach memory the walk
-/// does not bound.
-fn deref_extent(fd: &Funcdata, ptr: VarnodeId, phi: OpId) -> Option<i64> {
+/// The last byte the walking pointer `ptr` is dereferenced at in its final round,
+/// relative to the pointer when the loop's exit `exit` is taken, or `None` when a
+/// use could reach memory the walk does not bound.
+///
+/// Only a dereference every round makes counts: its block dominates the latches.
+/// One behind the exit test is not made in the round that leaves, so it ends one
+/// `step` earlier.
+fn deref_extent(
+    fd: &Funcdata,
+    ptr: VarnodeId,
+    phi: OpId,
+    body: &BTreeSet<BlockId>,
+    ind: &Induction,
+    exit: BlockId,
+) -> Option<i64> {
+    let graph = fd.bblocks_ref();
     let ptr_size = fd.vbank().get(ptr)?.get_size();
     let mut extent: Option<i64> = None;
     let mut seen: BTreeSet<VarnodeId> = BTreeSet::new();
@@ -259,10 +281,15 @@ fn deref_extent(fd: &Funcdata, ptr: VarnodeId, phi: OpId) -> Option<i64> {
                     }
                     let accessed = if o.code() == OpCode::CPUI_LOAD { o.get_out() } else { o.get_in(2) };
                     let width = fd.vbank().get(accessed?)?.get_size() as i64;
-                    if off < 0 {
+                    let at = o.get_parent()?;
+                    if off < 0 || !body.contains(&at) {
                         return None;
                     }
-                    extent = Some(extent.unwrap_or(0).max(off.checked_add(width)?));
+                    if ind.latches.iter().all(|l| graph.dominates(at, Some(*l))) {
+                        let behind = at != exit && graph.dominates(exit, Some(at));
+                        let last = off.checked_add(width)?.checked_sub(if behind { ind.delta } else { 0 })?;
+                        extent = Some(extent.map_or(last, |e| e.max(last)));
+                    }
                 }
                 OpCode::CPUI_MULTIEQUAL if d == phi => {}
                 OpCode::CPUI_INT_EQUAL
@@ -316,12 +343,18 @@ fn invariant(fd: &Funcdata, vn: VarnodeId, body: &BTreeSet<BlockId>) -> bool {
     }
 }
 
-/// Does the `CBRANCH` that `cmp`'s result reaches through `BOOL_NEGATE` and
-/// `COPY` leave the loop exactly when `cmp` is `exit_when`, from a block that
-/// dominates every back edge?
-fn exits(fd: &Funcdata, body: &BTreeSet<BlockId>, latches: &[BlockId], cmp: OpId, exit_when: bool) -> bool {
+/// The block whose `CBRANCH`, which `cmp`'s result reaches through `BOOL_NEGATE`
+/// and `COPY`, leaves the loop exactly when `cmp` is `exit_when`, if it dominates
+/// every back edge and no other block leaves the loop.
+fn exit_block(
+    fd: &Funcdata,
+    body: &BTreeSet<BlockId>,
+    latches: &[BlockId],
+    cmp: OpId,
+    exit_when: bool,
+) -> Option<BlockId> {
     let graph = fd.bblocks_ref();
-    let Some(out) = fd.obank().get(cmp).and_then(|o| o.get_out()) else { return false };
+    let out = fd.obank().get(cmp)?.get_out()?;
     let mut seen: Vec<VarnodeId> = Vec::new();
     let mut work = vec![(out, exit_when)];
     while let Some((v, when)) = work.pop() {
@@ -345,25 +378,30 @@ fn exits(fd: &Funcdata, body: &BTreeSet<BlockId>, latches: &[BlockId], cmp: OpId
                     if body.contains(&fb.get_out(exit)) || !body.contains(&fb.get_out(1 - exit)) {
                         continue;
                     }
-                    if latches.iter().all(|l| graph.dominates(b, Some(*l))) {
-                        return true;
+                    let only = body.iter().filter(|&&other| other != b).all(|&other| {
+                        let ob = graph.block(other);
+                        (0..ob.size_out()).all(|i| body.contains(&ob.get_out(i)))
+                    });
+                    if only && latches.iter().all(|l| graph.dominates(b, Some(*l))) {
+                        return Some(b);
                     }
                 }
                 _ => {}
             }
         }
     }
-    false
+    None
 }
 
 /// A counter of the loop: its phi, the constant its back edges add, the
-/// value the loop ends it at, and whether the exit tests the value the back
-/// edges carry (after the step) rather than the phi.
+/// value the loop ends it at, whether the exit tests the value the back
+/// edges carry (after the step) rather than the phi, and the block that exits.
 struct Counter {
     phi: OpId,
     delta: i64,
     end: VarnodeId,
     stepped: bool,
+    exit: BlockId,
 }
 
 /// The counter that ends the loop headed by the block of `ptr_phi`.
@@ -392,10 +430,11 @@ fn counter(fd: &Funcdata, ptr_phi: OpId, body: &BTreeSet<BlockId>, latches: &[Bl
                 };
                 let (Some(a), Some(b)) = (o.get_in(0), o.get_in(1)) else { continue };
                 let end = if a == t { b } else { a };
-                if end == t || !invariant(fd, end, body) || !exits(fd, body, latches, cmp, exit_when) {
+                if end == t || !invariant(fd, end, body) {
                     continue;
                 }
-                return Some(Counter { phi, delta: ind.delta, end, stepped });
+                let Some(exit) = exit_block(fd, body, latches, cmp, exit_when) else { continue };
+                return Some(Counter { phi, delta: ind.delta, end, stepped, exit });
             }
         }
     }
@@ -417,8 +456,8 @@ fn walk_end(fd: &Funcdata, phi: OpId, slot: int4) -> Option<Linear> {
         return None;
     }
     let body = natural_loop(fd, head, &ind.latches);
-    let extent = deref_extent(fd, ptr, phi)?;
     let count = counter(fd, phi, &body, &ind.latches)?;
+    let extent = deref_extent(fd, ptr, phi, &body, &ind, count.exit)?;
     if step % count.delta != 0 {
         return None;
     }
@@ -450,8 +489,43 @@ fn value_range(fd: &Funcdata, vn: VarnodeId) -> Option<(uintb, uintb)> {
     Some((range.get_min(), range.get_max()))
 }
 
-/// An upper bound on the unsigned value of `vn` that a comparison or a constant
-/// states. A mask or the width of the value alone is none.
+/// Does the function compare `vn`, or a value `vn` is chosen or copied from,
+/// against the constant `max` or its neighbour (`63 < n ? 64 : n`)?
+fn compared(fd: &Funcdata, vn: VarnodeId, max: uintb) -> bool {
+    let mut seen: BTreeSet<VarnodeId> = BTreeSet::new();
+    let mut work = vec![vn];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) || seen.len() > USE_BUDGET {
+            continue;
+        }
+        let Some(var) = fd.vbank().get(v) else { continue };
+        for o in var.descend_iter().filter_map(|d| fd.obank().get(d)) {
+            let less = matches!(
+                o.code(),
+                OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL
+            );
+            let states = |slot: int4| {
+                o.get_in(slot)
+                    .and_then(|c| fd.vbank().get(c))
+                    .is_some_and(|c| c.is_constant() && c.get_offset().abs_diff(max) <= 1)
+            };
+            if less && (states(0) || states(1)) {
+                return true;
+            }
+        }
+        let Some(o) = var.get_def().and_then(|op| fd.obank().get(op)) else { continue };
+        match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_ZEXT => work.extend(o.get_in(0)),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..o.num_input()).filter_map(|i| o.get_in(i))),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// An upper bound on the unsigned value of `vn`: a constant, or a constant the
+/// function compares it against. A mask, a shift, a test for zero or the width of
+/// the value is none.
 fn upper(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<i128> {
     if let Some(v) = fd.vbank().get(vn).filter(|v| v.is_constant()) {
         return Some(v.get_offset() as i128);
@@ -472,8 +546,8 @@ fn upper(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<i128> {
             }
         }
     }
-    let known = fd.vbank().get(vn)?.get_nz_mask() as i128;
-    value_range(fd, vn).map(|(_, max)| max as i128).filter(|&max| max < known)
+    let (_, max) = value_range(fd, vn)?;
+    (max < uintb::MAX && compared(fd, vn, max)).then_some(max as i128)
 }
 
 /// A lower bound on the unsigned value of `vn`.
@@ -482,6 +556,27 @@ fn lower(fd: &Funcdata, vn: VarnodeId) -> i128 {
         return v.get_offset() as i128;
     }
     value_range(fd, vn).map_or(0, |(min, _)| min as i128)
+}
+
+/// Does the function store every byte of `[from, from + len)` of `space` itself?
+/// A count that reaches past what it stores is a limit on the input, not the size
+/// of the buffer.
+fn filled(fd: &Funcdata, space: &Rc<AddrSpace>, from: uintb, len: uintb) -> bool {
+    let at = |o: uintb| Address::new(Rc::clone(space), space.wrap_offset(o));
+    let start = space.wrap_offset(from);
+    let mut end: uintb = 0;
+    for v in fd.vbank().iter_loc_addr_range(&at(from), &at(from.wrapping_add(len))) {
+        let Some(var) = fd.vbank().get(v) else { continue };
+        let stored = var
+            .get_def()
+            .and_then(|op| fd.obank().get(op))
+            .is_some_and(|o| !matches!(o.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL));
+        let lo = var.get_addr().get_offset().wrapping_sub(start);
+        if stored && lo <= end {
+            end = end.max(lo + var.get_size() as uintb);
+        }
+    }
+    end >= len
 }
 
 /// How many `elem`-byte elements from `offset` the counted walks that `base`
@@ -535,6 +630,9 @@ pub(crate) fn walk_items(
     }
     if let Some(next) = next.map(signed).filter(|&n| n > start) {
         reach = reach.min((next - start) as i128);
+    }
+    if !filled(fd, space, offset, reach as uintb) {
+        return None;
     }
     let elem = elem as i128;
     Some(((reach + elem - 1) / elem) as int4)

@@ -2552,7 +2552,8 @@ mod tests {
         // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
         // and kuna-countedwalk / a stack block a counted pointer walk reads is one array (option countedwalk)
-        assert_eq!(count, 1185, "corpus file count drifted");
+        // and kuna-countedwalk-near / walks that stop short of their count keep the array apart from the locals after it
+        assert_eq!(count, 1186, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

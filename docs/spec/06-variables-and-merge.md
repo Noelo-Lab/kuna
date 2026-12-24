@@ -2667,7 +2667,7 @@ about the source type, and no callee or import name is used
 (`kuna_callarrayextent.rs (coalesce_delay_slot_init)`). Other targets, and
 SPARC32 pairs whose second store is outside the delay slot, keep the split.
 
-**A counted pointer walk's extent (kuna `countedwalk`, default `on`).** An
+**A counted pointer walk's extent (kuna `countedwalk`, opt-in, default `off`).** An
 indexed base that starts a pointer walk has no index for `arrayextent` to
 bound: its one use is the entry input of a loop `MULTIEQUAL`, which the alias
 checker treats as an escape, so the base keeps the [0,3] floor and the slots
@@ -2686,32 +2686,40 @@ where `bounded_items` finds no bound, proves the walk's reach:
   negative sign, so the walk cannot start below it. Every use of the pointer
   is a dereference at a constant offset at or above it, an additive step
   towards one, the phi or a comparison (`kuna_countedwalk.rs (deref_extent)`).
+  Only a dereference whose block dominates the back edges counts: one under a
+  condition need not be made.
 - A counter in the same header adds one constant `delta` on every back edge,
   `delta` divides `step`, and a loop block that dominates every back edge
   leaves the loop exactly when the counter, or the value its back edges carry,
-  equals a loop-invariant value (`kuna_countedwalk.rs (counter)`). The walk
+  equals a loop-invariant value (`kuna_countedwalk.rs (counter)`), and no other
+  block leaves the loop. The walk
   then takes `(end - count) / delta` steps, assuming it ends by its count
   rather than wrapping.
 - The walk's last byte is the entry pointer plus `step` times the steps plus
   the widest dereference (one step less when the exit tests the stepped
-  counter). The entry pointer, the counter's entry value on the same edge and
+  counter, and one step less for a dereference behind the exit test). The entry pointer, the counter's entry value on the same edge and
   the end value are linear forms over leaf values
   (`kuna_countedwalk.rs (linear)`), so a leaf added to both the pointer and the
   count cancels: `(sp + 0x40 + i) + (n - i)` is `sp + 0x40 + n`.
-- Each remaining leaf is bounded from above by a constant or by the value-set
-  analysis upstream runs for load guards (`rangeutil.rs (ValueSetSolver)`), whose
-  branch constraints give `n = max(min(len, 64), 1)` the range `[1, 64]`; `x & m`
+- Each remaining leaf is bounded from above by a constant or by the maximum of
+  the value-set analysis upstream runs for load guards (`rangeutil.rs
+  (ValueSetSolver)`), whose branch constraints give `n = max(min(len, 64), 1)`
+  the range `[1, 64]`, when the function compares the value, or one it is chosen
+  or copied from, against that maximum (`kuna_countedwalk.rs (compared)`); `x & m`
   is at most `m` and at most `x` when `x` has such a bound, and a leaf subtracted
-  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`). The width
-  of a value or a mask alone is no bound: a count held in a byte says 255 of an
-  `int a[8]`, and room up to there takes in the `int` locals after the array,
-  which the function reads itself and `arrayextent` leaves out for that reason.
+  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`). A
+  width, a mask, a shift (`(bits + 7) >> 3`) or a test for zero is no bound: a
+  count held in a byte says 255 of an `int a[8]`.
 
 The base's open hint then reaches the bound, no further than the next pointer
-base above it. The bound may stop short of the array, so a base `bounded_items`
-cannot bound stays one `arrayextent on` extends, and the room only adds to that;
-a bound past 64
-KiB is no bound, before that stop applies (glibc's `_dl_runtime_profile_avx`
+base above it, when the function itself stores every byte up to there
+(`kuna_countedwalk.rs (filled)`): ChaCha20 writes all sixteen words of its block,
+while `if (n > 64) n = 64` over an `a[8]` limits the input and runs past everything
+the function stores. A count clamped to more than the array holds, but within the
+locals after it that the function fills too, passes that test and takes those locals
+in, so the option is off by default. The bound may stop short of the array, so a
+base `bounded_items` cannot bound stays one `arrayextent on` extends, and the room
+only adds to that; a bound past 64 KiB is none, before that stop applies (glibc's `_dl_runtime_profile_avx`
 copies `framesize` bytes to below its register block with such a walk). The reach is
 index evidence only: `RangeHint::attempt_join` joins the following hints of
 the array's element width, so the ChaCha20 block becomes `int4 [16]` and the

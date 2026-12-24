@@ -3,7 +3,7 @@
 <!--
     kuna testcase: an indexed stack base that starts a pointer walk a counter
     ends gets room for everything the walk may touch (option countedwalk,
-    default on).
+    default off).
 
     Stage:      P6 stack-frame-layout
                 (`kuna-decomp/src/p6_variables/kuna_countedwalk.rs`).
@@ -17,16 +17,16 @@
     The walks' ends are sp + 0x40 + (n & 0x78) and sp + 0x40 + n, with
     n = max(min(len, 64), 1), so neither passes the block.
 
-    Off, the block is upstream's four 8-byte elements, `int4 [8]`, and its
+    Off (the default), the block is upstream's four 8-byte elements, `int4 [8]`, and its
     other half is eight `int4` scalars (#1, #2), past which the printed byte
-    loop reads. By default, and with arrayextent off, it is one `int4 [16]`
+    loop reads. On, and with arrayextent off too, it is one `int4 [16]`
     (#3) whose second half the stores write as elements (#4, #5).
 
     mcount_x86_64's _dl_runtime_profile_avx (glibc's ld.so trampoline)
     copies `framesize` bytes of stack arguments to below its register block
     at stack - 0x3a0 with a loop counted down from `framesize >> 3`: the walk
     starts below the block and nothing bounds its count, so the block keeps
-    upstream's four elements by default (#6).
+    upstream's four elements with the option on (#6).
 
     walk_u8 and walk_m7 (clang 14, -O2 -fno-vectorize) walk `volatile int a[8]`,
     the first member of a record whose other three ints the function reads
@@ -72,6 +72,7 @@ ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
 <symbol space="ram" offset="0x102000" name="walk_m7"/>
 </binaryimage>
 <script>
+  <com>option countedwalk on</com>
   <com>load function walk_u8</com>
   <com>decompile</com>
   <com>print C</com>
@@ -80,19 +81,20 @@ ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
-  <com>option countedwalk off</com>
   <com>read symbols</com>
   <com>load function chacha20_xor</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
+  <com>option countedwalk on</com>
   <com>read symbols</com>
   <com>load function chacha20_xor</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/countedwalk_aarch64.so</com>
+  <com>option countedwalk on</com>
   <com>option arrayextent off</com>
   <com>read symbols</com>
   <com>load function chacha20_xor</com>
@@ -100,6 +102,7 @@ ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/mcount_x86_64</com>
+  <com>option countedwalk on</com>
   <com>read symbols</com>
   <com>load function _dl_runtime_profile_avx</com>
   <com>decompile</com>
@@ -107,7 +110,7 @@ ea2740b9eb2b40b9287d081b60210a1bffc30091c0035fd6
 </script>
 <stringmatch name="COUNTEDWALK #1: off: the block is upstream's eight ints" min="1" max="1">^  int4 v[0-9]+ \[8\]; // stack - 0xa0$</stringmatch>
 <stringmatch name="COUNTEDWALK #2: off: its other half is eight `int4` scalars" min="8" max="8">^  int4 v[0-9]+; // stack - 0x(80|7c|78|74|70|6c|68|64)$</stringmatch>
-<stringmatch name="COUNTEDWALK #3: by default and with arrayextent off the block is one array of sixteen ints" min="2" max="2">^  int4 v[0-9]+ \[16\]; // stack - 0xa0$</stringmatch>
+<stringmatch name="COUNTEDWALK #3: on, and with arrayextent off too, the block is one array of sixteen ints" min="2" max="2">^  int4 v[0-9]+ \[16\]; // stack - 0xa0$</stringmatch>
 <stringmatch name="COUNTEDWALK #4: the first store past upstream's four elements writes element 8" min="2" max="2">^    v[0-9]+\[8\] = </stringmatch>
 <stringmatch name="COUNTEDWALK #5: the last store writes element 15" min="2" max="2">^    v[0-9]+\[0xf\] = </stringmatch>
 <stringmatch name="COUNTEDWALK #6: a walk that starts below the block with no bound on its count leaves it alone" min="1" max="1">^  unsigned long v[0-9]+ \[4\]; // stack - 0x3a0$</stringmatch>
