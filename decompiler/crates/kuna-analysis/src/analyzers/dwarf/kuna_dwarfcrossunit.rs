@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use gimli::{Reader as _, Section as _};
 
-use super::{kuna_dwarfbyref::ArgumentAbi, snapshot_entries, DieSnap, Reader};
+use super::{kuna_dwarfbyref::ArgumentAbi, qualifier_chain, snapshot_entries, DieSnap, Reader};
 
 /// Set in the key of a DIE outside the unit; the rest is its section offset.
 const OUTSIDE: usize = 1 << (usize::BITS - 1);
@@ -159,9 +159,7 @@ impl<'a> Units<'a> {
                 changed.push(key);
             }
         }
-        if !self.signatures.is_empty() {
-            define(&mut all, &changed);
-        }
+        define(&mut all, &changed);
         all
     }
 
@@ -184,8 +182,8 @@ impl<'a> Units<'a> {
     /// The key of the type `die` refers to, its signature looked up. For a
     /// declaration that names its definition by signature, the definition.
     fn follow(&self, die: &mut DieSnap) -> Option<usize> {
-        if let Some(key) = die.type_signature.and_then(|signature| self.signatures.get(&signature)) {
-            die.type_ref = Some(*key);
+        if let Some(signature) = die.type_signature {
+            die.type_ref = Some(self.signatures.get(&signature).copied().unwrap_or(UNREADABLE));
         }
         die.type_ref
     }
@@ -293,15 +291,21 @@ fn declares(die: &DieSnap) -> bool {
 }
 
 /// Make each of the DIEs `changed` that refers to such a declaration refer to the
-/// definition, and give a declaration with no name the definition's.
+/// definition, and give a declaration with no name the definition's. Where no unit
+/// has the definition, a DIE that holds such a type by value holds an unknown one:
+/// its size would be made up. A pointer needs the declaration's name alone.
 fn define(dies: &mut BTreeMap<usize, DieSnap>, changed: &[usize]) {
     for key in changed {
         let Some(die) = dies.get(key) else { continue };
         let Some(target) = die.type_ref.and_then(|target| dies.get(&target)) else { continue };
         let (definition, name) = if declares(die) {
             (die.type_ref, if die.name.is_empty() { &target.name } else { &die.name }.clone())
-        } else if declares(target) && target.type_ref.is_some() {
+        } else if declares(target) && target.type_ref != Some(UNREADABLE) {
             (target.type_ref, die.name.clone())
+        } else if !points_or_qualifies(die.tag)
+            && qualifier_chain(target, dies).last().is_some_and(|ty| declares(ty) && ty.type_ref == Some(UNREADABLE))
+        {
+            (Some(UNREADABLE), die.name.clone())
         } else {
             continue;
         };
@@ -310,6 +314,21 @@ fn define(dies: &mut BTreeMap<usize, DieSnap>, changed: &[usize]) {
             die.name = name;
         }
     }
+}
+
+/// Whether a DIE of this tag is a pointer or a reference to a type, or another
+/// name or a qualifier of it.
+fn points_or_qualifies(tag: gimli::DwTag) -> bool {
+    matches!(
+        tag,
+        gimli::DW_TAG_pointer_type
+            | gimli::DW_TAG_reference_type
+            | gimli::DW_TAG_rvalue_reference_type
+            | gimli::DW_TAG_typedef
+            | gimli::DW_TAG_const_type
+            | gimli::DW_TAG_volatile_type
+            | gimli::DW_TAG_restrict_type
+    )
 }
 
 /// Whether a DIE of this tag holds a unit's code or the unit, so it is no type.
@@ -552,5 +571,38 @@ mod tests {
         let dies = enter_first(&dwarf, &mut units);
         assert_eq!(names.map(|name| result(&dies, name)),
             [None, None, Some(type_metatype::TYPE_INT), Some(type_metatype::TYPE_INT)]);
+    }
+
+    /// A struct declared by a signature no unit has. A function that returns it by
+    /// value, by its own name or a typedef's, has an unknown result and not a struct
+    /// of made-up size, which would add a hidden parameter. A pointer to it, `const`
+    /// or not, still names it.
+    #[test]
+    fn a_declaration_no_unit_defines_is_unknown_by_value_and_named_by_a_pointer() {
+        let die = |tag, name: &str, type_ref: Option<usize>| {
+            let mut die = DieSnap::new(tag, 1);
+            die.name = name.into();
+            die.type_ref = type_ref;
+            die.has_type_attribute = type_ref.is_some();
+            die
+        };
+        let mut declaration = die(gimli::DW_TAG_structure_type, "one", None);
+        declaration.declaration = true;
+        declaration.type_signature = Some(7);
+        let dies = BTreeMap::from([
+            (1, declaration),
+            (2, die(gimli::DW_TAG_const_type, "", Some(1))),
+            (3, die(gimli::DW_TAG_pointer_type, "", Some(2))),
+            (4, die(gimli::DW_TAG_typedef, "one_t", Some(1))),
+            (5, die(gimli::DW_TAG_subprogram, "value", Some(1))),
+            (6, die(gimli::DW_TAG_subprogram, "renamed", Some(4))),
+            (7, die(gimli::DW_TAG_subprogram, "pointer", Some(3))),
+        ]);
+        let dwarf = sections(&[], &[]);
+        let mut units = Units::new(&dwarf, ArgumentAbi::default(), 0);
+        let dies = units.enter(&dwarf, dies);
+        assert_eq!(["value", "renamed", "pointer"].map(|name| result(&dies, name)),
+            [None, None, Some(type_metatype::TYPE_PTR)]);
+        assert_eq!(dies[&2].type_ref, Some(1), "the pointer still reaches the name");
     }
 }

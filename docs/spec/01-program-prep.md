@@ -4845,10 +4845,12 @@ moves.
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfcrossunit.rs`).
   Only an absent `DW_AT_type` means `void`. A reference it cannot follow leaves
   the type unknown: the return is recovered from the code, and a C prototype with
-  such a parameter is not installed. The same holds past two bounds that keep the
-  work and the memory in proportion to the file: a unit's DIEs are read at most
-  about eight times over, which types nested less deep never reach, and an
-  abbreviation table that overlaps another is refused. A function whose abstract origin or
+  such a parameter is not installed. A declaration whose signature no unit has is
+  unknown wherever it is used by value, and a pointer to it keeps its name. A type
+  is also unknown past two bounds that keep the work and the memory in proportion
+  to the file: a unit's DIEs are read at most about eight times over, which types
+  nested less deep never reach, and an abbreviation table that overlaps another is
+  refused. A function whose abstract origin or
   specification is in another unit still takes no name or signature from it.
   The default-on `godwarfsig` arm
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_godwarfsig.rs`)
