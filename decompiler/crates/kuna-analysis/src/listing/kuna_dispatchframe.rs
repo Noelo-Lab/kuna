@@ -57,6 +57,19 @@ enum Abi {
     Push(i64, bool),
 }
 
+/// What a path takes a call for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    /// It returns, and a callee whose return is not found pops what [`Abi`] says.
+    Return,
+    /// The path ends at it, as another function may follow a call that does not
+    /// return, unless the callee is seen to return, at most this many calls deep.
+    Seen(u8),
+}
+
+/// How many calls deep a callee is read to see that it returns.
+const MAX_CALL_DEPTH: u8 = 8;
+
 /// The stack model of one image.
 pub(super) struct Frames<'a> {
     translate: &'a dyn Translate,
@@ -66,7 +79,8 @@ pub(super) struct Frames<'a> {
     continues: &'a dyn Fn(u64) -> bool,
     sp: VarnodeData,
     abi: Abi,
-    purges: HashMap<u64, Option<i64>>,
+    /// The argument bytes each callee pops, by whether its return must be seen.
+    purges: HashMap<(u64, bool), Option<i64>>,
 }
 
 /// One instruction run over a state.
@@ -121,7 +135,11 @@ impl<'a> Frames<'a> {
     /// Whether some target in `cases` of the table jump at `jump` is a block of
     /// the function at `entry`, which holds the jump.
     pub(super) fn shares_body(&mut self, entry: u64, jump: u64, cases: &[u64]) -> bool {
-        let Some((state, body)) = self.reach(entry, jump) else { return false };
+        // A wrong height on i386 makes a tail call look like a branch of the function's
+        // own, so a way past calls that are seen to return is preferred there.
+        let proven = matches!(self.abi, Abi::Push(4, _)).then(|| self.reach(entry, jump, Calls::Seen(MAX_CALL_DEPTH)));
+        let reached = proven.flatten().or_else(|| self.reach(entry, jump, Calls::Return));
+        let Some((state, body)) = reached else { return false };
         let framed = matches!(self.sp_of(&state), Some(slot) if slot != Slot::At(0));
         let mut seen = HashSet::new();
         cases.iter().any(|&case| {
@@ -135,13 +153,13 @@ impl<'a> Frames<'a> {
 
     /// The state after the jump at `jump` on a static path from `entry`, and the
     /// addresses on the way to it that are shown to be the function's own.
-    fn reach(&mut self, entry: u64, jump: u64) -> Option<(State, HashSet<u64>)> {
+    fn reach(&mut self, entry: u64, jump: u64, calls: Calls) -> Option<(State, HashSet<u64>)> {
         let start = vec![(self.key(&self.sp)?, Slot::At(0))];
         let mut found = None;
         let mut edges: HashMap<u64, Vec<Edge>> = HashMap::new();
         let sp = self.key(&self.sp)?;
         let continues = self.continues;
-        self.walk(&[entry], start, None, |at, ran, next| {
+        self.walk(&[entry], start, None, calls, |at, ran, next| {
             let framed = ran.after.iter().any(|&(k, slot)| k == sp && slot != Slot::At(0));
             let after = at.wrapping_add(u64::from(ran.len));
             for &to in next {
@@ -180,7 +198,7 @@ impl<'a> Frames<'a> {
     fn search(&mut self, at: u64, entry: u64, state: State, done: impl Fn(&Ran, bool) -> bool) -> bool {
         let sp = self.key(&self.sp);
         let pushes = matches!(self.abi, Abi::Push(..));
-        self.walk(&[at], state, Some(entry), |_, ran, _| {
+        self.walk(&[at], state, Some(entry), Calls::Return, |_, ran, _| {
             let state = if pushes { &ran.before } else { &ran.after };
             let balanced = state.iter().any(|&(k, slot)| Some(k) == sp && slot == Slot::At(0));
             done(ran, balanced)
@@ -188,15 +206,17 @@ impl<'a> Frames<'a> {
     }
 
     /// The code that `cases`, blocks of the function at `entry` that the jump at
-    /// `jump` leads to, run into inside that function: by falling through, past a
-    /// call too, and by branches made while the stack pointer is off its value at
-    /// the entry. A callee that does not return makes the first a guess.
+    /// `jump` leads to, run into inside that function: by falling through, and by
+    /// branches made while the stack pointer is off its value at the entry. Both
+    /// the way to the jump and the way from it pass only calls that are seen to
+    /// return, so no other function's code and no wrong stack height gets in.
     pub(super) fn case_code(&mut self, entry: u64, jump: u64, cases: &[u64]) -> HashSet<u64> {
-        let (Some((state, _)), Some(sp)) = (self.reach(entry, jump), self.key(&self.sp)) else {
+        let calls = Calls::Seen(MAX_CALL_DEPTH);
+        let (Some((state, _)), Some(sp)) = (self.reach(entry, jump, calls), self.key(&self.sp)) else {
             return HashSet::new();
         };
         let mut own: HashMap<u64, Vec<u64>> = HashMap::new();
-        self.walk(cases, state, Some(entry), |at, ran, next| {
+        self.walk(cases, state, Some(entry), calls, |at, ran, next| {
             let framed = !ran.is_call && ran.after.iter().any(|&(k, slot)| k == sp && slot != Slot::At(0));
             let falls = (ran.falls && !ran.jumps_next).then(|| at.wrapping_add(u64::from(ran.len)));
             own.entry(at).or_default().extend(next.iter().copied().filter(|&to| framed || Some(to) == falls));
@@ -213,6 +233,7 @@ impl<'a> Frames<'a> {
         starts: &[u64],
         state: State,
         barred: Option<u64>,
+        calls: Calls,
         mut visit: impl FnMut(u64, &Ran, &[u64]) -> bool,
     ) -> bool {
         let mut seen: HashSet<u64> = barred.into_iter().collect();
@@ -224,7 +245,7 @@ impl<'a> Frames<'a> {
             }
             let Some(mut ran) = self.run(at, state, &mut cap) else { continue };
             if ran.is_call {
-                self.return_from_call(&mut ran);
+                self.return_from_call(&mut ran, calls);
             }
             let mut next = ran.branches.clone();
             next.extend(ran.falls.then(|| at.wrapping_add(u64::from(ran.len))));
@@ -236,26 +257,22 @@ impl<'a> Frames<'a> {
         false
     }
 
-    /// Keep what a call preserves and give the stack pointer its value after it.
-    fn return_from_call(&mut self, ran: &mut Ran) {
+    /// Keep what a call preserves and give the stack pointer its value after it,
+    /// or end the path there when `calls` asks to see the callee return and it is not.
+    fn return_from_call(&mut self, ran: &mut Ran, calls: Calls) {
         let Some(sp) = self.key(&self.sp) else { return };
-        let popped = match self.abi {
-            Abi::Link => Some(0),
-            Abi::Push(address, _) => match ran.calls[..] {
-                [callee] => self.purge(callee).map(|args| address + args),
-                _ => self.unread_purge().map(|args| address + args),
-            },
+        let pushed = match self.abi {
+            Abi::Link => 0,
+            Abi::Push(address, _) => address,
         };
+        let popped = self.popped_args(ran, calls).map(|args| pushed + args);
+        ran.falls &= calls == Calls::Return || popped.is_some();
         let preserved = self.preserved;
         ran.after.retain(|&((_, off, size), _)| {
             preserved.iter().any(|&(lo, hi)| off >= lo && off.saturating_add(u64::from(size)) <= hi)
         });
         let before = ran.before.iter().find(|(k, _)| *k == sp).map(|&(_, slot)| slot);
         ran.after.retain(|(k, _)| *k != sp);
-        let pushed = match self.abi {
-            Abi::Link => 0,
-            Abi::Push(address, _) => address,
-        };
         let slot = match (before, popped) {
             (Some(Slot::At(at)), Some(popped)) => Some(Slot::At(at - pushed + popped)),
             (Some(Slot::Aligned), _) => Some(Slot::Aligned),
@@ -264,25 +281,39 @@ impl<'a> Frames<'a> {
         ran.after.extend(slot.map(|slot| (sp, slot)));
     }
 
+    /// The argument bytes the call `ran` takes off the stack.
+    fn popped_args(&mut self, ran: &Ran, calls: Calls) -> Option<i64> {
+        match ran.calls[..] {
+            [callee] => self.purge(callee, calls),
+            _ => self.unread_purge(calls),
+        }
+    }
+
     /// The argument bytes a callee this image does not show pops.
-    fn unread_purge(&self) -> Option<i64> {
-        match self.abi {
-            Abi::Push(_, false) => None,
+    fn unread_purge(&self, calls: Calls) -> Option<i64> {
+        match (self.abi, calls) {
+            (Abi::Push(_, false), _) | (_, Calls::Seen(_)) => None,
             _ => Some(0),
         }
     }
 
     /// The argument bytes the function at `callee` pops at its return.
-    fn purge(&mut self, callee: u64) -> Option<i64> {
+    fn purge(&mut self, callee: u64, calls: Calls) -> Option<i64> {
         if !matches!(self.abi, Abi::Push(4, _)) {
-            return Some(0);
+            return self.unread_purge(calls);
         }
-        if let Some(&known) = self.purges.get(&callee) {
+        let seen_only = calls != Calls::Return;
+        if let Some(&known) = self.purges.get(&(callee, seen_only)) {
             return known;
         }
+        let deeper = match calls {
+            Calls::Return => Calls::Return,
+            Calls::Seen(0) => return None,
+            Calls::Seen(depth) => Calls::Seen(depth - 1),
+        };
         // A `call` to the next instruction pushes an address its `pop` takes.
-        let unread = self.unread_purge();
-        self.purges.insert(callee, unread);
+        let unread = self.unread_purge(calls);
+        self.purges.insert((callee, seen_only), unread);
         let sp = self.key(&self.sp);
         let mut popped = None;
         let mut seen = HashSet::new();
@@ -295,17 +326,21 @@ impl<'a> Frames<'a> {
             let start = sp.map(|sp| (sp, Slot::At(0))).into_iter().collect();
             let Some(ran) = self.run(at, start, &mut cap) else { continue };
             if ran.returns {
+                // `int3` is lifted as a return too, but takes no return address off.
                 popped = ran.after.iter().find(|(k, _)| Some(*k) == sp).and_then(|&(_, slot)| match slot {
-                    Slot::At(n) => Some(n - 4),
-                    Slot::Aligned => None,
+                    Slot::At(n) if n >= 4 => Some(n - 4),
+                    _ => None,
                 });
+                continue;
+            }
+            if seen_only && ran.is_call && self.popped_args(&ran, deeper).is_none() {
                 continue;
             }
             work.extend(ran.branches.iter().copied());
             work.extend(ran.falls.then(|| at.wrapping_add(u64::from(ran.len))));
         }
         let purge = popped.or(unread);
-        self.purges.insert(callee, purge);
+        self.purges.insert((callee, seen_only), purge);
         purge
     }
 

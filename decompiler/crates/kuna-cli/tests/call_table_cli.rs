@@ -47,7 +47,7 @@ fn call_table_ends_at_the_next_named_table_and_uncounted_switches_stay_switches(
 
 /// `calltable`: the walk does not decode the cases of an i386 switch, so the gap
 /// walk lists a block of `casecode_i386` that only a branch of a case leads to.
-/// It is no function; the four entries near it may be, and stay.
+/// It is no function; the nine entries near it may be, and stay.
 #[test]
 fn a_block_an_i386_case_branches_to_is_not_a_function() {
     let binary = common::fixture("casecode_i386");
@@ -57,15 +57,28 @@ fn a_block_an_i386_case_branches_to_is_not_a_function() {
         "0x11350", // a case jumps to it after it has torn down the frame
         "0x1135b", // the same, on a condition
         "0x11380", // behind the padding after a call that never returns
+        "0x113a8", // right behind such a call
+        "0x113fb", // a case jumps to it, after a callee took its arguments off
+        "0x11450", "0x11470", "0x11490", // tail-called through a table
     ];
-    let list = |extra: &[&str]| {
-        let mut args = vec!["functions", binary.as_str(), "--json", "--mode", "reliable"];
+    let list = |binary: &str, extra: &[&str]| {
+        let mut args = vec!["functions", binary, "--json", "--mode", "reliable"];
         args.extend_from_slice(extra);
         let (out, stderr, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "{stderr}");
         let listed = |at: &str| out.contains(&format!("\"{at}\""));
         (listed(block), kept.map(listed))
     };
-    assert_eq!(list(&["--option", "calltable", "off"]), (true, [true; 4]));
-    assert_eq!(list(&[]), (false, [true; 4]));
+    assert_eq!(list(&binary, &["--option", "calltable", "off"]), (true, [true; 9]));
+    assert_eq!(list(&binary, &[]), (false, [true; 9]));
+
+    // The word of data still counts when no section header covers it.
+    let mut image = std::fs::read(&binary).unwrap();
+    let headers = u32::from_le_bytes(image[0x20..0x24].try_into().unwrap()) as usize;
+    image[headers + 2 * 40..headers + 3 * 40].fill(0); // .data
+    let path = common::scratch_file("casecode-no-data-header", "elf");
+    std::fs::write(&path, image).unwrap();
+    let listed = list(path.to_str().unwrap(), &[]);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(listed, (false, [true; 9]));
 }

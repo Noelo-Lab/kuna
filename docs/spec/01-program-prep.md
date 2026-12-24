@@ -10995,13 +10995,18 @@ blocks is; on the fixture `calltailtable_x64` all six functions of the
 tail-call table are. The Listing does not decode the cases of an i386 switch, so
 there the gap walk also proposes blocks that no table names and only a case leads
 to. For a table the proof covers, i386 therefore drops the gap-walk entries in the
-code its cases run into (`Frames::case_code`): by falling through, past calls too,
-and by branches made while the stack pointer is off its entry value; any other
-branch can be a tail call. A call may never return, so an entry in that code stays
-when it follows alignment padding, or when a near call's bytes reach it or a mapped
-32-bit word spells its address
+code its cases run into (`Frames::case_code`): by falling through, and by branches
+made while the stack pointer is off its entry value; any other branch can be a tail
+call. Another function may follow a call that never returns, and a callee's nearest
+`ret` may be another function's, so the way to the jump and the way from it pass
+only direct calls whose callee is seen to return, itself read under the same rule
+(`Calls::Seen`). A call of an import ends the way. The proof prefers such a way to
+the jump too, and takes any other only where none exists: with a wrong stack height,
+handlers that tail-call their dispatcher look like blocks of a loop. An entry in the
+case code stays when it follows alignment padding, or when a near call's bytes reach
+it or a 32-bit word of a loaded segment spells its address
 (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_casecode.rs (unsupported)`).
-On the fixture `casecode_i386` one such block is no longer a function, and four
+On the fixture `casecode_i386` one such block is no longer a function, and nine
 entries near it stay. On the fixture
 `calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the

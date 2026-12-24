@@ -3,15 +3,15 @@
 //! The Listing does not decode the cases of an i386 switch. The gap walk probes
 //! them and takes a block that opens like a function for one, also where only a
 //! branch of a case leads to it. [`crate::listing::kuna_calltable`] finds the
-//! entries that such code holds; this module keeps those that may still be
-//! functions, because the code before them can end in a call that never returns.
+//! entries that such code holds; this module keeps those that something else
+//! supports as a function.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::space::AddrSpace;
 use kuna_sleigh::translate::Translate;
-use object::read::{Object, ObjectSection};
+use object::read::{Object, ObjectSegment};
 
 use crate::listing::Listing;
 
@@ -50,11 +50,11 @@ fn follows_padding(decoder: &mut GapDecoder, entry: u64) -> bool {
 /// a near call's bytes reach.
 fn named(file: &object::File, wanted: &BTreeSet<u64>) -> BTreeSet<u64> {
     let mut named = BTreeSet::new();
-    for section in file.sections().filter(|section| section.address() != 0) {
-        let Ok(data) = section.data() else { continue };
+    for segment in file.segments() {
+        let Ok(data) = segment.data() else { continue };
         for (at, bytes) in data.windows(4).enumerate() {
             let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let after = (section.address() as u32).wrapping_add(at as u32).wrapping_add(4);
+            let after = (segment.address() as u32).wrapping_add(at as u32).wrapping_add(4);
             let callee = (at > 0 && data[at - 1] == 0xe8).then(|| after.wrapping_add(word));
             let found = [Some(word), callee].into_iter().flatten().map(u64::from);
             named.extend(found.filter(|target| wanted.contains(target)));
