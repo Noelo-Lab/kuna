@@ -58,6 +58,10 @@ the non-annulled register branches). They were regenerated with the recorded
 C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
 
+The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
+instructions with a 32-bit general destination. It was regenerated with `slacomp`,
+which reproduces the previous digest on the previous sources.
+
 The x86 entries include the width-specific x87 integer-conversion operations,
 the control-word writes of `FXRSTOR` and `XRSTOR`/`XRSTORS`, and the signed
 BOUND operand loads and bounds-check user-ops.

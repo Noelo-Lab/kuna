@@ -2190,3 +2190,6 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-a64lowregister.xml` checks that `fcvtzs`, `fmov` and `umov` into `w0` leave the
+pointer whole that the function passes on in `x0` on its other path.

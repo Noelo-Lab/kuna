@@ -255,6 +255,12 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+An instruction of `AARCH64neon.sinc` with a 32-bit general destination (a float
+conversion, `FMOV`, `UMOV`, `SMOV`) ends in one write of the 64-bit register,
+`Rd_GPR64 = zext(Rd_GPR32)`, as the integer instructions do. A second write of
+the upper half alone would split the register into two values of 4 bytes, and a
+pointer passed in it on another path would lose its upper half.
+
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and
 the second against the doubleword at base plus eight, in both byte orders.
