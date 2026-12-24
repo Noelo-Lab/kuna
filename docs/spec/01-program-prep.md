@@ -1196,7 +1196,8 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   either sign. `THM_ALU_PREL_11_0` relocates `ADR.W` from the same aligned base
   and selects `ADDW` or `SUBW` from the result. `THM_MOVW_ABS_NC` and
   `THM_MOVT_ABS` write the low and high halves of the resolved absolute value,
-  respectively. The low half and `ADR.W` carry the state bit of a typed Thumb
+  respectively, as `MOVW_ABS_NC` and `MOVT_ABS` do in the `imm4:imm12` field of
+  an A32 `MOVW`/`MOVT`. The low half and `ADR.W` carry the state bit of a typed Thumb
   function; an ordinary data address keeps its own low bit. `THM_JUMP11` writes
   a signed halfword-scaled displacement and cannot jump to an ARM-state
   function without a veneer. Unrepresentable offsets and invalid encodings
