@@ -1,8 +1,4 @@
 {
-  "data_footer": [
-    7719,
-    7719
-  ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
     "data:64-bit unsigned merge retains signed conversion",
@@ -7723,7 +7719,5 @@
     "data:zeroloopfield #4: under repstring frame, req2's type is stored after the memset that zeroes req2",
     "data:zeroloopfield #5: both passes print nl",
     "data:zeroloopfield #6: under repstring frame, the temporary req's type is stored from is set after req's memset"
-  ],
-  "returncode": 0,
-  "unit_footer": null
+  ]
 }
