@@ -628,6 +628,9 @@ impl Action for ActionStripStackGuard {
             let mut seen: BTreeSet<VarnodeId> = BTreeSet::new();
             collect_canary_slots(cmp_in1, 32, &mut seen, data, &mut slots, &mut loads);
             collect_value_slots(&loads, data, &mut slots);
+            if fold_epilogue_only {
+                note_guard_reads(data, &[cmp_in0, cmp_in1]);
+            }
             data.remove_branch(h, idx).expect("ActionStripStackGuard: removeBranch");
             data.remove_unreachable_blocks(false, true)
                 .expect("ActionStripStackGuard: removeUnreachableBlocks");
@@ -644,6 +647,31 @@ impl Action for ActionStripStackGuard {
         }
         0
     }
+}
+
+/// Note the reads of the TLS base (`mrs`) the operands of a check load the canary
+/// through. Nothing else in the function has to use them once the check is gone.
+fn note_guard_reads(data: &mut Funcdata, operands: &[VarnodeId]) {
+    let mut seen = BTreeSet::new();
+    for &operand in operands {
+        derives_from_canary_load(operand, 32, &mut seen, data);
+    }
+    let def = |vn: VarnodeId| data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| Some((d, data.obank().get(d)?)));
+    let base_read = |vn: VarnodeId| {
+        let (_, load) = def(vn).filter(|(_, op)| op.code() == OpCode::CPUI_LOAD)?;
+        let mut next = load.get_in(1)?;
+        for _ in 0..8 {
+            let (id, op) = def(next)?;
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_ADD => next = op.get_in(0)?,
+                OpCode::CPUI_CALLOTHER => return Some(id),
+                _ => return None,
+            }
+        }
+        None
+    };
+    let reads: Vec<OpId> = seen.into_iter().filter_map(base_read).collect();
+    data.kuna_guard_reads.extend(reads);
 }
 
 /// Processor registers that hold the stack-guard/TLS base for the `fold`

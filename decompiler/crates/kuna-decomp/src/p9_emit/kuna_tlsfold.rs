@@ -21,9 +21,10 @@
 //! program can name (a global, a stack slot, an address-taken local) or part of a
 //! wider variable, the function never writes a thread-pointer register, and every
 //! statement an `mrs` value prints in, under whatever operators, is in the read's
-//! own block before the next call, which could write one. A read stored to a
-//! global, assigned on one arm of a branch, or kept across `msr tpidr_el0` or a
-//! call stays a variable.
+//! own block before the next call, which could write one. There must be such a
+//! statement: with none, the assignment is the value's only trace. A read stored
+//! to a global, assigned on one arm of a branch, or kept across `msr tpidr_el0` or
+//! a call stays a variable.
 //! Inert unless the option is `fold` and the target is AArch64 or x86-64.
 
 use std::collections::BTreeSet;
@@ -153,10 +154,12 @@ pub(crate) fn plan(fd: &Funcdata, arch: &Architecture) -> BTreeSet<HighVariableI
     folds
 }
 
-/// Whether every statement the value of `read` (an `mrs`) prints in is in `read`'s
-/// block before the next call. An implied result prints inside its reader's
-/// statement, so the walk goes on through it whatever the operator.
-fn prints_before_a_call(fd: &Funcdata, read: OpId) -> bool {
+/// Whether the value of `read` (an `mrs`) prints in a statement, and every such
+/// statement is in `read`'s block before the next call. An implied result prints
+/// inside its reader's statement, so the walk goes on through it whatever the
+/// operator. A copy to a variable that folds too is no statement, and a read that
+/// only a removed canary check used needs none.
+fn prints_before_a_call(fd: &Funcdata, arch: &Architecture, read: OpId) -> bool {
     let place = |op: OpId| {
         fd.obank().get(op).map(|o| (o.get_parent(), o.get_seq_num().get_order(), o.get_out()))
     };
@@ -170,7 +173,7 @@ fn prints_before_a_call(fd: &Funcdata, read: OpId) -> bool {
         .map(|(_, order, ..)| order)
         .min();
     let mut work: Vec<VarnodeId> = out.into_iter().collect();
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut printed) = (BTreeSet::new(), false);
     while let Some(vn) = work.pop() {
         if !seen.insert(vn) {
             continue;
@@ -185,16 +188,20 @@ fn prints_before_a_call(fd: &Funcdata, read: OpId) -> bool {
                 .obank()
                 .get(user)
                 .is_some_and(|o| matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST));
-            work.extend(out.filter(|&o| copies || fd.vbank().get(o).is_some_and(|v| v.is_implied())));
+            let implied = out.and_then(|o| fd.vbank().get(o)).is_some_and(|v| v.is_implied());
+            let folds = copies
+                && out.and_then(|o| fd.vbank().get(o)?.get_high()).is_some_and(|h| holds_base(fd, arch, h));
+            printed |= !implied && !folds && fd.obank().get(user).is_some_and(|o| !o.not_printed());
+            work.extend(out.filter(|_| copies || implied));
         }
     }
-    true
+    printed || fd.kuna_guard_reads.contains(&read)
 }
 
 /// Whether every instance of `high` is one register's value, held in storage
 /// only this function's registers and temporaries can reach, and is no part of a
 /// wider variable (a 16-byte return), whose other readers need the assignment.
-fn folds_whole(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool {
+fn holds_base(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool {
     let Some(h) = fd.high_bank().get(high) else { return false };
     if fd.high_bank().high_piece_id(high).is_some() {
         return false;
@@ -205,14 +212,19 @@ fn folds_whole(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool
         let private = fd.vbank().get(vn).is_some_and(|v| {
             !v.is_addr_tied() && !v.is_addr_force() && !v.is_persist()
         });
-        let current = || {
-            let read = fd.vbank().get(peel_copy_cast(fd, vn)).and_then(|v| v.get_def());
-            read.is_none_or(|op| prints_before_a_call(fd, op))
-        };
-        private
-            && base_of(fd, arch, vn).is_some_and(|(name, _)| *register.get_or_insert(name) == name)
-            && current()
+        private && base_of(fd, arch, vn).is_some_and(|(name, _)| *register.get_or_insert(name) == name)
     })
+}
+
+/// Whether every use of `high` can print its register.
+fn folds_whole(fd: &Funcdata, arch: &Architecture, high: HighVariableId) -> bool {
+    holds_base(fd, arch, high)
+        && fd.high_bank().get(high).is_some_and(|h| {
+            (0..h.num_instances()).all(|i| {
+                let read = fd.vbank().get(peel_copy_cast(fd, h.get_instance(i))).and_then(|v| v.get_def());
+                read.is_none_or(|op| prints_before_a_call(fd, arch, op))
+            })
+        })
 }
 
 /// How to print a use of `vn` when its variable is in `folds`.

@@ -6488,7 +6488,10 @@ assigned on one arm of a branch and one half of a 16-byte return are the
 program's own assignments and print. The
 value must still be the register's where it is used: the function writes no
 thread pointer, and every statement an `mrs` value prints in, under whatever
-operators, is in the read's own block before the next call. So
+operators, is in the read's own block before the next call. With no such statement the
+assignment is the value's only trace and prints, as when a function returns the register
+in a half of a wide value kuna does not see. A read only the removed check used
+(`Funcdata::kuna_guard_reads`) is the exception and prints nothing. So
 `old = tpidr_el0; set_tp(new); return new - old;` keeps `old`. The prologue's
 cookie read has that shape once the epilogue is cut; a function that also reaches
 its own thread-locals from the same base after a call keeps the variable. The names are exact registers
