@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna analysis (gap walk): the gap walk's functions are walked like the other
+    roots, so a function they call directly is in the inventory too.
+
+    A stripped static AArch64 image without .eh_frame. h1 (0x4001d0) and h2
+    (0x400200) are reached only through a function-pointer table and open with
+    paciasp, which no start pattern matches, so only the gap walk (aif) finds
+    them. Both call helper (0x4001b0) with bl, and nothing else calls it. The gap
+    walk does not accept helper itself: it is a 6-instruction leaf whose first
+    two mnemonics no discovered function shares. Before the fix the inventory
+    listed h1 and h2 but not helper, although `kuna xrefs` named its four call
+    sites.
+
+    Stage: P1 program prep (Listing walk, aif), with the options every
+    non-x86-64 whole-binary run injects. This rides option aif: the second
+    arm, with aif off, lists none of the three.
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/gapwalkcallee_aarch64
+    (gapwalkcallee_aarch64.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c0035fd6</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gapwalkcallee_aarch64</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gapwalkcallee_aarch64</com>
+  <com>option listing on</com>
+  <com>option aif off</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Gap walk callee #1: the callee of the gap walk's functions is a function, only with aif on" min="1" max="1">0x4001b0 sub_4001b0</stringmatch>
+<stringmatch name="Gap walk callee #2: the first table-only caller is a gap-walk entry" min="1" max="1">0x4001d0 sub_4001d0</stringmatch>
+<stringmatch name="Gap walk callee #3: the second table-only caller is a gap-walk entry" min="1" max="1">0x400200 sub_400200</stringmatch>
+<stringmatch name="Gap walk callee #4: no start inside the callee or its padding" min="0" max="0">0x4001(b[1-9a-f]|c[0-9a-f]) sub_</stringmatch>
+</decompilertest>

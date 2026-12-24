@@ -1537,6 +1537,11 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
+    /// unsigned, print a signed read of a `char` value (a sign extension, a
+    /// signed comparison, division, remainder or right shift, an integer-to-float
+    /// conversion) as a read of `signed char`.  See [`crate::kuna_signedchar`].
+    pub signed_char: bool,
     /// (kuna `castternary`) Leave out an integer widening on an arm of an
     /// `iteregion` conditional when the conditional converts the arm to that same
     /// type itself (its type under the usual arithmetic conversions is the cast's
@@ -1852,6 +1857,10 @@ pub struct Architecture {
     /// pass (`widestrings32`); default off, on in the aggressive preset. Off
     /// drops the `wchar4[N]` facts at the commit.
     pub analysis_widestrings32: bool,
+    /// (kuna) Gate the log-level reading of a Linux kernel module's message
+    /// literals (`kernlog`); default on. Off leaves each literal starting one
+    /// byte late, at its level character.
+    pub analysis_kernlog: bool,
     /// (kuna) Gate the entry-discovery pass (`entry_disc`); default on.
     pub analysis_entry_disc: bool,
     /// (kuna) Gate the `.eh_frame` LSDA landing-pad discovery sub-feature of the
@@ -2186,6 +2195,11 @@ pub struct Architecture {
     /// (`kuna_analysis::kernelbug`); flow renders each trap as `BUG()` or
     /// `__WARN(file,line)` ([`crate::kuna_kernelbug`]). Empty on every other image.
     pub kernel_bug_sites: Vec<crate::kuna_kernelbug::KernelBugSite>,
+    /// (kuna `kernlog`) The sorted addresses of a Linux kernel module's
+    /// level-prefixed message literals (`kuna_analysis::strings::kuna_kernlog`);
+    /// the printer spells each prefix as its `KERN_*` macro. Empty on every
+    /// other image and with the option off.
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) Gate the FID fingerprint matcher (`fid`), a Listing/xref consumer;
     /// default **off**. The kuna analog of Ghidra's FID identification analyzer:
     /// over the built Listing it fingerprints each function with the byte-exact
@@ -2522,6 +2536,10 @@ pub struct Architecture {
     /// the frontend did not supply it (then a name-only `unknown` default is
     /// seeded, as before).
     cspec_xml: Option<Vec<u8>>,
+    /// (kuna `signedchar`) The compiler spec's `<char_type signed="false"/>`,
+    /// read with its `<data_organization>` (upstream's Java reads it into
+    /// `DataOrganization.isSignedChar`; the C++ core never sees it).
+    cspec_char_unsigned: std::cell::Cell<bool>,
     /// The resolved `.ldefs` compiler tag, including any catalog fallback.
     compiler_spec_id: Option<String>,
     /// Raw processor-spec (`.pspec`) XML content, set by the frontend before
@@ -3065,6 +3083,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
             call_ret_type: false, // (kuna) option callrettype; reset_defaults sets the shipped default
@@ -3143,6 +3162,7 @@ impl Architecture {
             analysis_strings: false,
             analysis_widestrings: false,
             analysis_widestrings32: false,
+            analysis_kernlog: false,
             analysis_entry_disc: false,
             analysis_eh_frame_full: false,
             analysis_unwindstarts: false,
@@ -3191,6 +3211,7 @@ impl Architecture {
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
+            kernlog_literals: Rc::default(),
             analysis_fid: false,
             analysis_fid_strict: false,
             analysis_crtnames: false,
@@ -3258,6 +3279,7 @@ impl Architecture {
             evalfp_current_spec: None,
             default_return_addr: None,
             cspec_xml: None,
+            cspec_char_unsigned: std::cell::Cell::new(false),
             compiler_spec_id: None,
             pspec_xml: None,
             aarch64_userop_lib: false,
@@ -3465,6 +3487,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
         self.call_ret_type = true; // (kuna) option callrettype default-on: a call's result takes the return type its callee stated earlier in a callee-first run; 0/675 datatest assertions and 0 stage assertions moved (single-function surfaces state nothing), one test-cli probe moved to the intended form, the 444-slice typesweep +6 perfect and 0 lost, casts 35,588 -> 34,808 on the census corpus (393 functions fewer, 25 more); docs/features/callrettype/default-on-evaluation.md
@@ -3559,6 +3582,7 @@ impl Architecture {
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;
         self.analysis_widestrings32 = false;
+        self.analysis_kernlog = true;
         self.analysis_widestrings = true; // (kuna) DIV-110: the StringsAnalyzer `allCharWidths` 2-byte width default-ON (a wide literal was read as its own first character)
         self.analysis_entry_disc = true;
         // (kuna) Unmapped-CALL-target entry suppression -- default-ON (it only ever
@@ -4095,6 +4119,7 @@ impl Architecture {
         let mut ctx = ArchContext::new_shared(manage);
         ctx.call_mechanisms = Rc::clone(&self.call_mechanisms);
         ctx.segment_ops = self.segment_defs.clone();
+        ctx.kernlog_literals = Rc::clone(&self.kernlog_literals);
         ctx.call_mechanism_effects = self.call_mechanism_mode.fires(self.image_elfv1_toc); // callmechanisms
         ctx.call_mechanism_reload_only =
             self.call_mechanism_mode == crate::kuna_callmechanisms::CallMechanismMode::Auto;
@@ -6156,6 +6181,12 @@ impl Architecture {
                         self.types.decode_alignment_map(&pairs)?;
                     }
                 }
+                // (kuna `signedchar`) `<char_type signed="false"/>` marks a
+                // target whose plain `char` is unsigned.
+                "char_type" => {
+                    let unsigned = attr_str(child, "signed").is_some_and(|v| !decode_bool_attr(&v));
+                    self.cspec_char_unsigned.set(unsigned);
+                }
                 // (kuna) `<bitfield_packing><use_MS_convention value="true"/>`
                 // marks an MSVC target, whose bitfields kuna keeps on upstream's
                 // layout (`kuna_bitfieldlayout`).
@@ -6310,6 +6341,12 @@ impl Architecture {
     pub fn set_cspec_xml(&mut self, xml: Vec<u8>) {
         self.kuna_callwide.clear();
         self.cspec_xml = Some(xml);
+    }
+
+    /// (kuna `signedchar`) Did the compiler spec declare plain `char` unsigned
+    /// (`<data_organization><char_type signed="false"/>`)?
+    pub fn cspec_char_unsigned(&self) -> bool {
+        self.cspec_char_unsigned.get()
     }
 
     /// Record the compiler selected from the active language's `.ldefs`.

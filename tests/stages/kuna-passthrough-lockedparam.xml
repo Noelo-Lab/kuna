@@ -52,10 +52,18 @@
     Assert #9: d0 holds scaled's locked `double` and scale's result, and
     scaled returns it. (The call still prints without the `double` it is
     handed: forwarding serves the general-purpose registers.)
+    Assert #10: PPC32 mixed_b of fwdbyte_ppc.so is `mr r5,r4; li r4,1; b mix_b`
+    around `unsigned char mix_b(unsigned char, unsigned, unsigned)`. Retyping
+    a parameter locks both, each a `char` in the low byte of its register. `mr`
+    reads all of r4, which no locked parameter contains and which is the second
+    register of a returned pair: the read was taken for a variadic prologue
+    testing a register that carries no argument (`return_only`), the function
+    was held variadic and nothing was claimed.
 
-    No upstream issue. On the unpatched tree #1 to #4, #7 and #9 fail, #8 matches
-    twice and the rest pass. #5 fails if a lock makes a claim out of a `void` callee, #6 if a
-    lock hides a write of the body.
+    No upstream issue. Before the locked-parameter rule #1 to #4, #7 and #9
+    fail and #8 matches twice; before a register that contains a locked
+    parameter counts as carrying it #10 fails. #5 fails if a lock makes a
+    claim out of a `void` callee, #6 if a lock hides a write of the body.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">d65f03c0d503201f</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -106,6 +114,14 @@
   <com>load function enabled</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_ppc.so</com>
+  <com>read symbols</com>
+  <com>load function mixed_b</com>
+  <com>decompile</com>
+  <com>retype a0 char</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Locked parameter tail result #1: enabled returns a value with both parameters locked" min="1" max="1">^(unsigned int|int|uint4|int4) enabled\(int8 base,uint4 id\)</stringmatch>
@@ -125,4 +141,7 @@
 <stringmatch name="Locked parameter tail result #9: a result in a locked float register is returned" min="1" max="1">^(double|float8) scaled\(float8 v,uint4 k\)
 \{
   return scale\(</stringmatch>
+<stringmatch name="Locked parameter tail result #10: a PPC32 parameter in the low byte of a pair's second register is no variadic test" min="1" max="1">^(unsigned char|char|uint1|int1) mixed_b\(char a0,char a1\)
+\{
+  return mix_b\(</stringmatch>
 </decompilertest>

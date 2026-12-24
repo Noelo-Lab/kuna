@@ -1221,6 +1221,8 @@ fn find(fd: &Funcdata) -> Option<Match<Plan>> {
     if body_reads_save_area(fd, &fr, sp, area, &saved) {
         return Some(Match::Named(gp_first, vectors, named_stack));
     }
+    #[cfg(feature = "semcheck-hooks")]
+    crate::kuna_semcheck_hooks::varargs_matched(fd, area, gp_saves.iter().map(|s| s.0), &xmm_saves);
     Some(Match::Fold(Plan {
         guard: candidate,
         edge: blocks.block(candidate).get_out_index(save_block),
