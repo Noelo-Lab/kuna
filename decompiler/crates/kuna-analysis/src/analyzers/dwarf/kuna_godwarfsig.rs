@@ -249,9 +249,18 @@ impl Default for Facts {
 pub struct Materialized {
     pub entry: u64,
     pub pieces: PrototypePieces,
+    /// (kuna) The DIE's own spelling of `pieces.name` where sanitizing rewrote
+    /// it; `None` when the name is that spelling.
+    pub raw_name: Option<String>,
     pub status_site: Option<u64>,
     pub pointer_receiver: Option<kuna_decomp::kuna_gopointermethod::Receiver>,
     pub string_input: Option<GoStringInput>,
+}
+
+/// (kuna) The name a subprogram's DIE states: its own, else its abstract
+/// origin's.
+fn stated_name<'a>(sub: &'a DieSnap, origin: Option<&'a DieSnap>) -> Option<&'a str> {
+    if sub.name.is_empty() { origin.map(|origin| origin.name.as_str()) } else { Some(&sub.name) }
 }
 
 impl fmt::Debug for Facts {
@@ -332,13 +341,17 @@ impl Facts {
             }
             let entry = die.low_pc?;
             let unique = !repeated.contains(&entry);
+            // The arm64 prototype keeps a name only where the symbol table
+            // spells it as the DIE does.
+            let stated = stated_name(die, die.origin_ref.and_then(|origin| self.dies.get(&origin)))?;
             let (pieces, status_site, pointer_receiver, string_input) = if let Some(entries) = arm64_entries {
                 let (name, size) = entries.get(&entry)?.as_ref()?;
                 (self.arm64_scalar_prototype(*offset, arch, unique, name, *size)?, None, None, None)
             } else {
                 self.prototype(*offset, arch, unique, methods.get(&entry))?
             };
-            Some(Materialized { entry, pieces, status_site, pointer_receiver, string_input })
+            let raw_name = (pieces.name != stated).then(|| stated.to_owned());
+            Some(Materialized { entry, pieces, raw_name, status_site, pointer_receiver, string_input })
         }).collect()
     }
 
@@ -426,7 +439,7 @@ impl Facts {
         {
             return None;
         }
-        let name = if sub.name.is_empty() { &origin?.name } else { &sub.name };
+        let name = stated_name(sub, origin)?;
         if name.is_empty() || hidden_context(name) {
             return None;
         }

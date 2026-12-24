@@ -24,6 +24,8 @@ use kuna_num::float::FloatFormat;
 use kuna_num::opcodes::{OpCode, OpcodeDecoder};
 use kuna_num::pcoderaw::{PcodeOpRaw, VarnodeData};
 
+use crate::kuna_operandpieces::StructuredAssembly;
+
 // Names from translate.hh whose port lives in kuna-base (see module docs);
 // re-exported so the C++ header maps onto this module.
 pub use kuna_base::space::{
@@ -592,6 +594,15 @@ pub trait Translate: RegisterLookup {
             body.clear();
         }
         result
+    }
+
+    /// (kuna) Disassemble one instruction with typed operand pieces whose
+    /// length, mnemonic and body match [`Self::print_assembly_into`].
+    /// Translators that print text only return the body as one text piece.
+    fn print_assembly_structured(&self, baseaddr: &Address) -> KunaResult<StructuredAssembly> {
+        let (mut mnemonic, mut body) = (String::new(), String::new());
+        let length = self.print_assembly_into(baseaddr, &mut mnemonic, &mut body)?;
+        Ok(StructuredAssembly::text_only(length, mnemonic, body))
     }
 
     // --- C++ non-virtual members, provided over translate_base() ---
@@ -1525,6 +1536,10 @@ mod tests {
                 emit.dump(baseaddr, "PARTIAL", "assembly");
                 return Err(KunaError::lowlevel("assembly failed"));
             }
+            if baseaddr.get_offset() == 8 {
+                emit.dump(baseaddr, "MOV", "EAX,EDX");
+                return Ok(4);
+            }
             emit.dump(baseaddr, "NOP", "");
             Ok(4)
         }
@@ -1609,6 +1624,27 @@ mod tests {
             .is_err());
         assert!(mnemonic.is_empty());
         assert!(body.is_empty());
+
+        let structured = dyn_trans.print_assembly_structured(&addr).unwrap();
+        assert_eq!(structured.length, 4);
+        assert_eq!(structured.mnemonic, "NOP");
+        assert!(structured.body.is_empty());
+        assert!(structured.pieces.is_empty());
+
+        let mov_addr = Address::new(Rc::clone(&register), 8);
+        let structured_mov = dyn_trans.print_assembly_structured(&mov_addr).unwrap();
+        assert_eq!(structured_mov.length, 4);
+        assert_eq!(structured_mov.mnemonic, "MOV");
+        assert_eq!(structured_mov.body, "EAX,EDX");
+        assert_eq!(structured_mov.pieces.len(), 1);
+        assert_eq!(structured_mov.text(&structured_mov.pieces[0]), "EAX,EDX");
+        assert_eq!(structured_mov.pieces[0].operand, None);
+        assert_eq!(
+            structured_mov.pieces[0].kind,
+            crate::kuna_operandpieces::PieceKind::Text
+        );
+
+        assert!(dyn_trans.print_assembly_structured(&error_addr).is_err());
 
         let mut combined_ops = CollectEmit::default();
         let mut combined_text = CollectAsm(Vec::new());

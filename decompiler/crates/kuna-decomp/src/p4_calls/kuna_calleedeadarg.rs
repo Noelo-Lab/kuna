@@ -233,6 +233,12 @@ pub struct CalleeEntryDead {
     /// How many of [`Self::opaque_cuts`] are an indirect jump (`BRANCHIND`).
     /// Read by [`Self::is_trampoline`].
     jumps: usize,
+    /// Each indirect jump among [`Self::opaque_cuts`]: its index there and the
+    /// jump's own address. Read by [`Self::never_takes_but_handed_bound`].
+    jump_cuts: Vec<(usize, Address)>,
+    /// The direct-call targets a walk carried past calls ([`probe_through_calls`])
+    /// ended a path at because it was not told what they write.
+    unresolved: Vec<Address>,
     /// The subset of [`Self::cuts`] taken at a DIRECT call, with the target's
     /// entry address. Naming the target is not the same as accounting for what
     /// is forwarded to it — the callee's own recovery only accounted for a
@@ -637,6 +643,36 @@ impl CalleeEntryDead {
     /// returned, and the range is taken only where one of their bodies takes
     /// it. `None` where this body itself may take it.
     pub fn never_takes_but_handed(&self, addr: &Address, size: int4) -> Option<Vec<Address>> {
+        let handed = self.handed_on(addr, size, &|_| None, false)?;
+        Some(handed.into_iter().map(|(target, _)| target).collect())
+    }
+
+    /// [`Self::never_takes_but_handed`], where an indirect jump `bound` names a
+    /// destination for hands the range on to it as a direct call does: a PLT
+    /// stub's jump, which the image binds to the stub's definition, reached by
+    /// a call or a tail jump to the stub. Each target comes with whether a path
+    /// reaches it by a call that returns to this body (`true`), after which the
+    /// body may read the range again, or only by a jump (`false`). A read whose
+    /// result is a constant whatever the register held (`pxor %xmm1,%xmm1`,
+    /// `xor ecx,ecx`) takes nothing here ([`Self::proves_input`]'s reads).
+    pub fn never_takes_but_handed_bound(
+        &self,
+        addr: &Address,
+        size: int4,
+        bound: &dyn Fn(&Address) -> Option<Address>,
+    ) -> Option<Vec<(Address, bool)>> {
+        self.handed_on(addr, size, bound, true)
+    }
+
+    /// [`Self::never_takes_but_handed_bound`], counting every read with `live`
+    /// false, as [`Self::never_takes_but_handed`] always has.
+    fn handed_on(
+        &self,
+        addr: &Address,
+        size: int4,
+        bound: &dyn Fn(&Address) -> Option<Address>,
+        live: bool,
+    ) -> Option<Vec<(Address, bool)>> {
         let sp = addr.get_space()?;
         let (idx, off) = (self.reg_idx, addr.get_offset());
         let end = off.wrapping_add(size.max(0) as u64);
@@ -644,12 +680,21 @@ impl CalleeEntryDead {
             return None;
         }
         let mut handed = Vec::new();
-        self.takes_none_but_handed(idx, off, end, &mut handed).then_some(handed)
+        self.takes_none_but_handed(idx, off, end, bound, live, &mut handed).then_some(handed)
     }
 
-    /// [`Self::takes_none`], collecting the direct-call targets a path hands
-    /// the unwritten range to instead of failing there.
-    fn takes_none_but_handed(&self, idx: int4, off: u64, end: u64, handed: &mut Vec<Address>) -> bool {
+    /// [`Self::takes_none`], collecting the direct-call targets, and the
+    /// destinations `bound` names for indirect jumps, that a path hands the
+    /// unwritten range to instead of failing there.
+    fn takes_none_but_handed(
+        &self,
+        idx: int4,
+        off: u64,
+        end: u64,
+        bound: &dyn Fn(&Address) -> Option<Address>,
+        live: bool,
+        handed: &mut Vec<(Address, bool)>,
+    ) -> bool {
         let overlaps = |reads: &[(int4, u64, int4)]| {
             reads
                 .iter()
@@ -658,19 +703,28 @@ impl CalleeEntryDead {
         let written = |c: &ByteSet| (off..end).all(|b| c.contains(&(idx, b)));
         if !self.complete
             || self.lost
-            || overlaps(&self.reads)
+            || overlaps(if live { &self.reads_live } else { &self.reads })
             || overlaps(&self.return_reads)
             || (off..end).any(|b| self.cond_written.contains(&(idx, b)))
-            || !self.opaque_cuts.iter().all(written)
         {
             return false;
         }
-        for (target, c) in &self.named_cuts {
-            if !written(c) && !handed.contains(target) {
-                handed.push(target.clone());
+        for (i, c) in self.opaque_cuts.iter().enumerate() {
+            if written(c) {
+                continue;
+            }
+            let jump = self.jump_cuts.iter().find(|(j, _)| *j == i).map(|(_, at)| at);
+            let Some(target) = jump.and_then(bound) else { return false };
+            if !handed.contains(&(target.clone(), false)) {
+                handed.push((target, false));
             }
         }
-        self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, handed))
+        for (target, c) in &self.named_cuts {
+            if !written(c) && !handed.contains(&(target.clone(), true)) {
+                handed.push((target.clone(), true));
+            }
+        }
+        self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, bound, live, handed))
     }
 
     /// Is this body a trampoline: every path it has leaves through an indirect
@@ -680,6 +734,23 @@ impl CalleeEntryDead {
     /// target untouched. Read by [`crate::p4_calls::kuna_calleefilledarg`].
     pub fn is_trampoline(&self) -> bool {
         self.only_jumps() && self.reads.is_empty() && self.return_reads.is_empty()
+    }
+
+    /// The register bytes every path of this body writes before it ends,
+    /// whatever ends it; nothing for a walk that cannot answer for every path.
+    fn written_on_every_path(&self) -> ByteSet {
+        if !self.answers() || self.lost || self.cuts.is_empty() {
+            return ByteSet::new();
+        }
+        let mut all = self.cuts[0].clone();
+        for cut in &self.cuts[1..] {
+            all = all.intersection(cut);
+        }
+        match self.skipped.as_deref() {
+            Some(late) if late.cuts.is_empty() => all,
+            Some(late) => all.intersection(&late.written_on_every_path()),
+            None => all,
+        }
     }
 
     /// Does every path this body has leave through an indirect jump, none
@@ -772,6 +843,7 @@ impl CalleeEntryDead {
         self.return_reads.shrink_to_fit();
         self.cuts.shrink_to_fit();
         self.opaque_cuts.shrink_to_fit();
+        self.jump_cuts.shrink_to_fit();
         self.named_cuts.shrink_to_fit();
         self.stack_arg_cuts.shrink_to_fit();
         self.trap_cuts.shrink_to_fit();
@@ -785,6 +857,17 @@ impl CalleeEntryDead {
     #[cfg(test)]
     pub(crate) fn with_opaque_cut(mut self, written: Vec<(int4, u64)>) -> Self {
         self.opaque_cuts.push(written.into_iter().collect());
+        self
+    }
+
+    /// Record one indirect-jump terminator at `at`, for the same reason.
+    #[cfg(test)]
+    pub(crate) fn with_jump_cut(mut self, at: Address, written: Vec<(int4, u64)>) -> Self {
+        let cut: ByteSet = written.into_iter().collect();
+        self.jump_cuts.push((self.opaque_cuts.len(), at));
+        self.opaque_cuts.push(cut.clone());
+        self.cuts.push(cut);
+        self.jumps += 1;
         self
     }
 
@@ -833,6 +916,8 @@ impl CalleeEntryDead {
             cuts: cuts.into_iter().map(|c| c.into_iter().collect()).collect(),
             opaque_cuts: Vec::new(),
             jumps: 0,
+            jump_cuts: Vec::new(),
+            unresolved: Vec::new(),
             named_cuts: Vec::new(),
             stack_arg_cuts: Vec::new(),
             returning_opaque: 0,
@@ -1292,10 +1377,64 @@ pub(crate) fn probe_cached(
             &arch.format_stack_args,
             first.as_ref(),
             None,
+            None,
         );
         arch.kuna_callee_dead_cache.insert(key, Rc::new(probed));
     }
     arch.kuna_callee_dead_cache.get(&key).cloned()
+}
+
+/// The entry walk of `entry` carried past every call that returns: where the
+/// plain walk ends a path at a direct call, this one goes on after it with the
+/// register bytes the callee writes on every path ([`Through`]), so a register
+/// still holding the caller's value is followed to a later read, call, tail
+/// jump or system call. GCC keeps a value in a call-clobbered register across a
+/// call to a local function whose clobbers it knows (`-fipa-ra`), so nothing
+/// short of the callee's own writes ends the caller's value there. A call to a
+/// thunk the dynamic linker resolves (an import's slot, or a body that only
+/// jumps) ends the path, since no caller can keep a value across one. `None`
+/// where the walk cannot settle what its calls write within a few rounds.
+pub(crate) fn probe_through_calls(
+    arch: &mut crate::architecture::Architecture,
+    entry: &Address,
+    reg_idx: int4,
+) -> Option<CalleeEntryDead> {
+    const ROUNDS: usize = 8;
+    let follow = crate::kuna_armfloatargs::applies(arch);
+    let traps = crate::kuna_syscallregs::userop_ids(
+        &arch.userops,
+        crate::kuna_syscallregs::SyscallFamily::from_archid(&arch.archid),
+    );
+    let first = first_stack_arg(arch, reg_idx);
+    let mut through = Through::new();
+    for _ in 0..ROUNDS {
+        let walked = probe_walk(
+            arch.translate(),
+            entry,
+            reg_idx,
+            follow,
+            &traps,
+            &arch.format_stack_args,
+            first.as_ref(),
+            None,
+            Some(&through),
+        );
+        if walked.unresolved.is_empty() {
+            return Some(walked);
+        }
+        for target in walked.unresolved {
+            let Some(sp) = target.get_space() else { return None };
+            let key = (sp.get_index(), target.get_offset());
+            if through.contains_key(&key) {
+                continue;
+            }
+            let callee = probe_cached(arch, &target, reg_idx);
+            let thunk = arch.kuna_is_import_slot(&target) || callee.as_ref().is_some_and(|c| c.only_jumps());
+            let writes = if thunk { None } else { Some(callee.map_or_else(ByteSet::new, |c| c.written_on_every_path())) };
+            through.insert(key, writes);
+        }
+    }
+    None
 }
 
 /// `dead`'s live reads plus what each direct call's target takes of the bytes
@@ -1335,18 +1474,18 @@ fn add_reads_through(
 }
 
 /// One decoded p-code op, kept in emission order.
-struct RawOp {
-    opc: OpCode,
-    out: Option<VarnodeData>,
-    ins: Vec<VarnodeData>,
+pub(crate) struct RawOp {
+    pub(crate) opc: OpCode,
+    pub(crate) out: Option<VarnodeData>,
+    pub(crate) ins: Vec<VarnodeData>,
 }
 
 /// Recording sink for [`probe_callee_entry_dead`]: the raw p-code of ONE machine
 /// instruction, in order, plus whether that instruction branches inside itself.
 #[derive(Default)]
-struct EntryEmit {
-    ops: Vec<RawOp>,
-    internal_flow: bool,
+pub(crate) struct EntryEmit {
+    pub(crate) ops: Vec<RawOp>,
+    pub(crate) internal_flow: bool,
 }
 
 impl kuna_sleigh::translate::PcodeEmit for EntryEmit {
@@ -1578,7 +1717,7 @@ pub(super) fn probe_entry_raw_caller<T: kuna_sleigh::translate::Translate + ?Siz
     instruction_len: &dyn Fn(&Address) -> Option<u32>,
 ) -> CalleeEntryDead {
     probe_walk(
-        tr, entry, reg_idx, false, &[], &std::collections::BTreeMap::new(), None, Some(instruction_len),
+        tr, entry, reg_idx, false, &[], &std::collections::BTreeMap::new(), None, Some(instruction_len), None,
     )
 }
 
@@ -1595,8 +1734,15 @@ pub fn probe_entry_with<T: kuna_sleigh::translate::Translate + ?Sized>(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
 ) -> CalleeEntryDead {
-    probe_walk(tr, entry, reg_idx, follow, traps, stack_args, None, None)
+    probe_walk(tr, entry, reg_idx, follow, traps, stack_args, None, None, None)
 }
+
+/// What a walk carried past calls ([`probe_through_calls`]) knows of each direct
+/// call's target, by `(space index, offset)`: the register bytes it writes on
+/// every path, after which the path goes on, or `None` for a target that ends
+/// the path (a thunk the dynamic linker resolves, so no caller keeps a value in
+/// a call-clobbered register across it).
+pub(super) type Through = HashMap<(int4, u64), Option<ByteSet>>;
 
 /// [`probe_entry_with`], also recording, with `first`, each direct call the
 /// path hands a stack argument ([`stackargs`]).
@@ -1610,6 +1756,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
+    through: Option<&Through>,
 ) -> CalleeEntryDead {
     let mut res = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
     let Some(entry_space) = entry.get_space() else {
@@ -1628,10 +1775,10 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     }];
     let mut skips = Vec::new();
     let skip_to = if follow { Skips::Aside(&mut skips) } else { Skips::Dropped };
-    walk(tr, &mut res, start, skip_to, traps, stack_args, first, raw_caller);
+    walk(tr, &mut res, start, skip_to, traps, stack_args, first, raw_caller, through);
     if res.complete && !skips.is_empty() {
         let mut late = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
-        walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first, raw_caller);
+        walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first, raw_caller, through);
         res.skipped = Some(Box::new(late));
     }
     if !res.complete {
@@ -1650,6 +1797,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.cuts.clear();
         res.opaque_cuts.clear();
         res.jumps = 0;
+        res.jump_cuts.clear();
         res.named_cuts.clear();
         res.stack_arg_cuts.clear();
         res.returning_opaque = 0;
@@ -1682,6 +1830,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
+    through: Option<&Through>,
 ) {
     let mut visited: HashMap<(int4, u64), ByteSet> = HashMap::new();
     let mut budget = MAX_PROBE_INSTRUCTIONS;
@@ -1735,7 +1884,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         let paths = (frame.pushed, frame.stored);
         match step_instruction(
             res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first,
-            raw_caller.is_some(),
+            raw_caller.is_some(), through,
         ) {
             Some(next) => todo.extend(next),
             None => break,
@@ -1814,7 +1963,7 @@ fn end_at_return(
 /// reads the register it is about to clobber, and the p-code says so. The read
 /// is formal — the result does not depend on it — and counting it would make a
 /// scratch register look like an incoming argument.
-fn is_value_erasing(op: &RawOp) -> bool {
+pub(crate) fn is_value_erasing(op: &RawOp) -> bool {
     if op.ins.len() != 2 {
         return false;
     }
@@ -1844,7 +1993,7 @@ fn is_value_erasing(op: &RawOp) -> bool {
 /// Does this op compare a value with itself, so its result is the same
 /// whatever the value is? x86 `sbb %ecx,%ecx` computes its carry and overflow
 /// from `ecx < ecx` and `sborrow(ecx,ecx)` and its result from `ecx - ecx`.
-fn compares_with_itself(op: &RawOp) -> bool {
+pub(crate) fn compares_with_itself(op: &RawOp) -> bool {
     let [a, b] = op.ins.as_slice() else { return false };
     let same = a.size == b.size
         && a.offset == b.offset
@@ -1880,6 +2029,7 @@ fn step_instruction(
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
     raw_caller: bool,
+    through: Option<&Through>,
 ) -> Option<Vec<Frame>> {
     let incoming = written.clone();
     let mut cur = written;
@@ -1993,10 +2143,32 @@ fn step_instruction(
                 match op.ins.first().and_then(|v| v.space.as_ref()) {
                     Some(sp) if sp.get_type() == spacetype::IPTR_PROCESSOR => {
                         let t = Address::new(Rc::clone(sp), op.ins[0].offset);
-                        res.named_cuts.push((t, cur.clone()));
+                        res.named_cuts.push((t.clone(), cur.clone()));
                         let pads_only = stack_args.get(&at.get_offset()) == Some(&0);
                         if first.is_some_and(|f| !pads_only && stored.passes_stack_argument(f)) {
                             res.stack_arg_cuts.push(res.named_cuts.len() - 1);
+                        }
+                        // Carried past the call ([`probe_through_calls`]): the
+                        // path goes on after it with what the callee writes on
+                        // every path; a target the walk was not told about ends it.
+                        if let Some(through) = through {
+                            match through.get(&(sp.get_index(), t.get_offset())) {
+                                Some(Some(writes)) if !emit.internal_flow && targets.is_empty() => {
+                                    let after = cur.union(writes);
+                                    res.cuts.push(cur);
+                                    return Some(vec![Frame {
+                                        at: Address::new(Rc::clone(sp), at.get_offset().wrapping_add(len as u64)),
+                                        written: after,
+                                        pushed: Pushed::default(),
+                                        stored: Stored::default(),
+                                    }]);
+                                }
+                                // A call this walk cannot carry past, inside an
+                                // instruction with flow of its own.
+                                Some(Some(_)) => res.complete = false,
+                                Some(None) => {}
+                                None => res.unresolved.push(t),
+                            }
                         }
                     }
                     _ => res.opaque_cuts.push(cur.clone()),
@@ -2027,6 +2199,9 @@ fn step_instruction(
                     && !emit.internal_flow
                     && note_returning_user_op(res, &emit.ops[k + 1..]);
                 res.jumps += usize::from(op.opc == OpCode::CPUI_BRANCHIND);
+                if op.opc == OpCode::CPUI_BRANCHIND {
+                    res.jump_cuts.push((res.opaque_cuts.len(), at.clone()));
+                }
                 res.opaque_cuts.push(cur.clone());
                 res.cuts.push(cur);
                 if returns {
@@ -2239,7 +2414,7 @@ fn copied_to_store(emit: &EntryEmit, k: usize) -> bool {
 }
 
 /// Is input `i` of `opc` an address/annotation operand rather than a data read?
-fn skip_input(opc: OpCode, i: usize) -> bool {
+pub(crate) fn skip_input(opc: OpCode, i: usize) -> bool {
     match opc {
         // Slot 0 is the branch/call destination.
         OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND

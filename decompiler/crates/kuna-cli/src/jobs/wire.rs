@@ -6,15 +6,15 @@
 
 use std::io::{BufWriter, Write};
 
-use kuna_console::engine::{EntryProvenance, ObjectLocation};
+use kuna_console::engine::{EntryProvenance, NameOrigin, NameSource, ObjectLocation};
 use kuna_console::project::FuncResult;
 use kuna_decomp::decompile_drive::{GlobalInfo, LineMapping, TypeInfo, VarInfo};
 use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 
 use super::TargetSpec;
 
-const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
+const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC4";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES20";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -85,6 +85,48 @@ fn provenance_of(code: u8) -> Option<EntryProvenance> {
     }
 }
 
+fn source_code(source: NameSource) -> u8 {
+    match source {
+        NameSource::SymbolTable => 1,
+        NameSource::OrdinalTable => 2,
+        NameSource::DebugInfo => 3,
+        NameSource::RuntimeMetadata => 4,
+        NameSource::Signature => 5,
+        NameSource::KnownBody => 6,
+        NameSource::Composed => 7,
+        NameSource::Placeholder => 8,
+        NameSource::Declared => 9,
+        NameSource::LcMainConvention => 10,
+    }
+}
+
+fn source_of(code: u8) -> Option<NameSource> {
+    match code {
+        1 => Some(NameSource::SymbolTable),
+        2 => Some(NameSource::OrdinalTable),
+        3 => Some(NameSource::DebugInfo),
+        4 => Some(NameSource::RuntimeMetadata),
+        5 => Some(NameSource::Signature),
+        6 => Some(NameSource::KnownBody),
+        7 => Some(NameSource::Composed),
+        8 => Some(NameSource::Placeholder),
+        9 => Some(NameSource::Declared),
+        10 => Some(NameSource::LcMainConvention),
+        _ => None,
+    }
+}
+
+/// `0` for none, else the source's code and the raw spelling.
+fn put_origin(out: &mut Vec<u8>, origin: Option<&NameOrigin>) {
+    match origin {
+        Some(origin) => {
+            out.push(source_code(origin.source));
+            put_opt_str(out, origin.raw.as_deref());
+        }
+        None => out.push(0),
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -144,6 +186,16 @@ impl<'a> Reader<'a> {
         Some(out)
     }
 
+    fn origin(&mut self) -> Option<Option<NameOrigin>> {
+        match self.u8()? {
+            0 => Some(None),
+            code => {
+                let source = source_of(code)?;
+                Some(Some(NameOrigin { source, raw: self.opt_string()? }))
+            }
+        }
+    }
+
     fn object_location(&mut self) -> Option<Option<ObjectLocation>> {
         match self.u8()? {
             0 => Some(None),
@@ -175,6 +227,8 @@ pub(super) fn encode_spec(targets: &[TargetSpec]) -> Vec<u8> {
         put_object_location(&mut out, t.object_location.as_ref());
         out.push(provenance_code(t.provenance));
         put_opt_str(&mut out, t.binding.as_deref());
+        put_origin(&mut out, t.origin.as_ref());
+        put_opt_str(&mut out, t.import.as_deref());
         match &t.synth {
             Some(answers) => {
                 out.push(1);
@@ -215,6 +269,8 @@ pub(super) fn decode_spec(bytes: &[u8]) -> Option<Vec<TargetSpec>> {
         let object_location = r.object_location()?;
         let provenance = provenance_of(r.u8()?)?;
         let binding = r.opt_string()?;
+        let origin = r.origin()?;
+        let import = r.opt_string()?;
         let synth = match r.u8()? {
             0 => None,
             1 => {
@@ -236,6 +292,8 @@ pub(super) fn decode_spec(bytes: &[u8]) -> Option<Vec<TargetSpec>> {
             object_location,
             provenance,
             binding,
+            origin,
+            import,
             synth,
         });
     }
@@ -414,6 +472,11 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
     }
     put_detail(&mut body, r.detail.as_deref());
     body.push(u8::from(r.stdarg));
+    body.push(match r.input_locked {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
     if let Some(facts) = &r.android_calls {
         serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
@@ -566,6 +629,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             aggregate: bits & 4 != 0,
             elem: bits & 8 != 0,
             integer: bits & 16 != 0,
+            read_as: Vec::new(),
         });
     }
     let nf = r.u32()? as usize;
@@ -628,6 +692,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     }
     let detail = read_detail(&mut r)?;
     let stdarg = match r.u8()? { 0 => false, 1 => true, _ => return None };
+    let input_locked = match r.u8()? { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None };
     let android_calls = if r.pos == body.len() {
         None
     } else {
@@ -659,6 +724,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         synth,
         pointerargs,
         stdarg,
+        input_locked,
         warnings,
         detail,
     })

@@ -1281,9 +1281,13 @@ fn render_text(
             let _ = writeln!(out, "# same import at 0x{a:x} - another slot holding its address");
             continue;
         }
-        let (what, how) = if import.contains(&a) {
+        let (what, how) = if index.is_export_stub(target.addr, a) {
+            ("export", "its own PLT stub")
+        } else if index.stub_peer(a).is_some() {
+            (if index.enters_export_stub(a) { "export" } else { "import" }, "the other entry of its PLT stub, for callers in the other instruction set")
+        } else if import.contains(&a) {
             ("import", "a forwarding veneer and the pointer slot it jumps through")
-        } else if index.veneer_slot(a).is_some() || index.is_export_stub(target.addr, a) {
+        } else if index.veneer_slot(a).is_some() {
             ("export", "its own PLT stub")
         } else {
             ("export", "the GOT slot its PLT stub jumps through")

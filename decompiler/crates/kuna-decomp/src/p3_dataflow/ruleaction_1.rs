@@ -381,12 +381,45 @@ impl Rule for RuleCollectTerms {
 /// (C++ `RuleSelectCse`).
 pub struct RuleSelectCse {
     group: String,
+    /// Memoized `heritage_pass(addr)` results for the current heritage epoch.
+    /// The `LocationMap` is read-only while an oppool wave runs, but the same
+    /// stack/context addresses are queried for thousands of candidate pairs
+    /// across the pool's restarts; the BTree range query is otherwise repeated
+    /// every time.  Invalidated on [`Rule::reset`] and whenever `epoch` moves.
+    hp_cache: crate::kuna_fasthash::FxHashMap<kuna_base::address::Address, int4>,
+    /// The heritage pass and the long pool run both memos are for.  A shorter
+    /// run ([`Funcdata::long_rule_run`] is 0) remembers nothing.
+    epoch: (int4, u32),
+    /// Dirty-generation memo for the full `(in0 varnode, opcode)` sibling
+    /// group.  Value is the root varnode's `dirty_gen` when a full scan last
+    /// found nothing to eliminate.  A later offer with the same generation has
+    /// an identical hash list and is a no-op, so the repeated full descend scan
+    /// that every sibling triggers is skipped.  Cleared with `hp_cache`.
+    cse_done: crate::kuna_fasthash::FxHashMap<(VarnodeId, OpCode), u64>,
 }
 
 impl RuleSelectCse {
     /// Rule `RuleSelectCse` (name "selectcse").
     pub fn new(g: impl Into<String>) -> RuleSelectCse {
-        RuleSelectCse { group: g.into() }
+        RuleSelectCse {
+            group: g.into(),
+            hp_cache: crate::kuna_fasthash::FxHashMap::default(),
+            epoch: (-1, 0),
+            cse_done: crate::kuna_fasthash::FxHashMap::default(),
+        }
+    }
+
+    /// `Funcdata::heritage_pass` memoized for the current epoch.
+    fn heritage_pass_cached(&mut self, data: &Funcdata, addr: &kuna_base::address::Address) -> int4 {
+        if self.epoch.1 == 0 {
+            return data.heritage_pass(addr);
+        }
+        if let Some(pass) = self.hp_cache.get(addr) {
+            return *pass;
+        }
+        let pass = data.heritage_pass(addr);
+        self.hp_cache.insert(addr.clone(), pass);
+        pass
     }
 }
 
@@ -398,12 +431,27 @@ impl Rule for RuleSelectCse {
         Some(Box::new(RuleSelectCse::new(self.group.clone())))
     }
 
+    fn reset(&mut self, _data: &mut Funcdata) {
+        self.hp_cache.clear();
+        self.epoch = (-1, 0);
+        self.cse_done.clear();
+    }
+
     fn get_op_list(&self) -> Vec<OpCode> {
         // For division optimization corrections
         vec![OpCode::CPUI_SUBPIECE, OpCode::CPUI_INT_SRIGHT]
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        // Drop the memo when heritage moved to a new pass (a rebuild without
+        // a Rule::reset still changes the LocationMap answers), and between long
+        // runs, where changes to ops advanced no generation.
+        let epoch = (data.get_heritage_pass(), data.long_rule_run());
+        if epoch != self.epoch {
+            self.hp_cache.clear();
+            self.cse_done.clear();
+            self.epoch = epoch;
+        }
         let vn = data.obank().get(op).expect("RuleSelectCse: stale op").get_in(0).expect(
             "RuleSelectCse: op has no in0",
         );
@@ -411,12 +459,33 @@ impl Rule for RuleSelectCse {
         if crate::p3_dataflow::ruleaction_7::RulePtrFlow::is_live(data) {
             if let Some(out) = data.obank().get(op).expect("RuleSelectCse: stale op").get_out() {
                 let addr = data.vbank().get(out).expect("RuleSelectCse: stale out").get_addr().clone();
-                if data.heritage_pass(&addr) < 0 {
+                if self.heritage_pass_cached(data, &addr) < 0 {
                     return 0;
                 }
             }
         }
 
+        if epoch.1 == 0 {
+            return self.run_group(vn, opc, data);
+        }
+        let gen = data.vbank().dirty_gen(vn);
+        let key = (vn, opc);
+        if self.cse_done.get(&key).copied() == Some(gen) {
+            return 0;
+        }
+        let res = self.run_group(vn, opc, data);
+        // Only a scan that removed nothing settles the group: a run of equal
+        // ops is merged in disjoint pairs, so one scan leaves half of a run of
+        // four, which the next offer merges.
+        if res == 0 {
+            self.cse_done.insert(key, gen);
+        }
+        res
+    }
+}
+
+impl RuleSelectCse {
+    fn run_group(&mut self, vn: VarnodeId, opc: OpCode, data: &mut Funcdata) -> int4 {
         // (kuna) `getCseHash`/`cseEliminateList`/`cseElimination` are ported
         // (op.rs / funcdata_op.rs), and the `isHeritaged(outvn)` test —
         // `Funcdata::isHeritaged(vn) = heritage.heritagePass(vn->getAddr()) >= 0`
@@ -445,9 +514,10 @@ impl Rule for RuleSelectCse {
         }
         let mut vlist: Vec<VarnodeId> = Vec::new();
         data.cse_eliminate_list(&mut list, &mut vlist, |fd, v| {
-            // C++ `Funcdata::isHeritaged(vn) = heritage.heritagePass(vn->getAddr()) >= 0`.
+            // C++ `Funcdata::isHeritaged(vn) = heritage.heritagePass(vn->getAddr()) >= 0`,
+            // memoized per heritage epoch on this rule.
             let addr = fd.vbank().get(v).expect("RuleSelectCse: stale isHeritaged vn").get_addr().clone();
-            fd.heritage_pass(&addr) >= 0
+            self.heritage_pass_cached(fd, &addr) >= 0
         })
         .expect("RuleSelectCse: cseEliminateList");
         if vlist.is_empty() {
@@ -2591,12 +2661,60 @@ impl Rule for RuleAndDistribute {
         if i == 2 {
             return 0;
         }
-        // Do distribution -- builds two new INT_AND ops with newUniqueOut, then
-        // rewires op into an INT_OR of their outputs.
-        // STUB(W3): the two distributed INT_AND ops need `newUniqueOut` (the W3
-        // output-creation stub).  Every match/early-out guard above is ported; the
-        // distribution body defers here.  No change.
-        0
+        // `i` selects the input carrying the INT_OR; `1 - i` is the shared AND
+        // operand. Rewrite `(a | b) & c` as `(a & c) | (b & c)`: two new AND
+        // ops feed the original op, which becomes the OR. The old OR is left in
+        // place for any other reader and removed later if it becomes dead.
+        let other_slot = 1 - i;
+        let (or_vn, other_vn, op_addr) = {
+            let opref = data.obank().get(op).expect("RuleAndDistribute: stale op");
+            (
+                opref.get_in(i).expect("RuleAndDistribute: missing OR input"),
+                opref.get_in(other_slot).expect("RuleAndDistribute: missing other input"),
+                opref.get_addr().clone(),
+            )
+        };
+        let or_op = data
+            .vbank()
+            .get(or_vn)
+            .expect("RuleAndDistribute: stale orvn")
+            .get_def()
+            .expect("RuleAndDistribute: orvn has no def");
+        let or_in0 = data
+            .obank()
+            .get(or_op)
+            .expect("RuleAndDistribute: stale orop")
+            .get_in(0)
+            .expect("RuleAndDistribute: orop in0");
+        let or_in1 = data
+            .obank()
+            .get(or_op)
+            .expect("RuleAndDistribute: stale orop")
+            .get_in(1)
+            .expect("RuleAndDistribute: orop in1");
+
+        let andop1 = data.new_op(2, op_addr.clone());
+        let out1 = data
+            .new_unique_out(size, andop1)
+            .expect("RuleAndDistribute: out1");
+        set_opcode_typed(data, andop1, OpCode::CPUI_INT_AND);
+        data.op_set_input(andop1, or_in0, 0).expect("RuleAndDistribute: andop1 in0");
+        data.op_set_input(andop1, other_vn, 1).expect("RuleAndDistribute: andop1 in1");
+        data.op_insert_before(andop1, op);
+
+        let andop2 = data.new_op(2, op_addr);
+        let out2 = data
+            .new_unique_out(size, andop2)
+            .expect("RuleAndDistribute: out2");
+        set_opcode_typed(data, andop2, OpCode::CPUI_INT_AND);
+        data.op_set_input(andop2, or_in1, 0).expect("RuleAndDistribute: andop2 in0");
+        data.op_set_input(andop2, other_vn, 1).expect("RuleAndDistribute: andop2 in1");
+        data.op_insert_before(andop2, op);
+
+        data.op_set_input(op, out1, 0).expect("RuleAndDistribute: op in0");
+        data.op_set_input(op, out2, 1).expect("RuleAndDistribute: op in1");
+        set_opcode_typed(data, op, OpCode::CPUI_INT_OR);
+        1
     }
 }
 

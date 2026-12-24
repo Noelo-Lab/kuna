@@ -240,6 +240,9 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
             object_location: None,
             provenance: source.provenance,
             binding: source.binding,
+            // The veneer's name, from the same fact; the slot is no stub.
+            origin: source.origin,
+            import: None,
         });
     }
     entries.sort_by_key(|entry| entry.addr.get_offset());

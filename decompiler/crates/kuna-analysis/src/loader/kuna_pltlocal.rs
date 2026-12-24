@@ -70,5 +70,20 @@ pub(crate) fn bind(file: &object::File, syms: &[PltSym]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Add `(entry, stub)` for each Thumb entry of an ARM PLT stub in `syms`
+/// that `bound` does not bind to a definition: the entry is the import's
+/// stub entered in the other instruction set, so a call through it is a call
+/// of the stub, with the stub's prototype. `bound` stays ascending.
+pub(crate) fn bind_thumb_entries(file: &object::File, syms: &[PltSym], bound: &mut Vec<(u64, u64)>) {
+    if file.architecture() != object::Architecture::Arm {
+        return;
+    }
+    for (entry, stub) in super::elf_plt::arm_thumb_pairs(syms) {
+        if let Err(at) = bound.binary_search_by_key(&entry, |&(s, _)| s) {
+            bound.insert(at, (entry, stub));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

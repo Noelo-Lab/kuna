@@ -43,16 +43,18 @@ pub(super) fn requires_input(data: &Funcdata, cursor: &mut Option<VarnodeId>) ->
     let known = previous(data);
     for _ in 0..32 {
         if Some(vn) == known {
+            // The rest of the known path is not read here.
+            data.drop_rule_reads();
             return true;
         }
-        let Some(value) = data.vbank().get(vn) else { return false };
+        let Some(value) = data.read_vn(vn) else { return false };
         if value.is_constant() {
             return false;
         }
         if value.is_input() {
             return true;
         }
-        let Some(op) = value.get_def().and_then(|id| data.obank().get(id)) else { return false };
+        let Some(op) = value.get_def().and_then(|id| data.read_op(id)) else { return false };
         if value.get_size() == 1 && op.is_bool_output() {
             return false;
         }
@@ -62,9 +64,9 @@ pub(super) fn requires_input(data: &Funcdata, cursor: &mut Option<VarnodeId>) ->
         }
         match op.code() {
             OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT
-                if !data.vbank().get(first).is_some_and(|v| v.get_size() > 0) => return false,
+                if !data.read_vn(first).is_some_and(|v| v.get_size() > 0) => return false,
             OpCode::CPUI_SUBPIECE
-                if !op.get_in(1).and_then(|id| data.vbank().get(id))
+                if !op.get_in(1).and_then(|id| data.read_vn(id))
                     .is_some_and(|v| v.is_constant() && v.get_offset() == 0) => return false,
             _ => {}
         }
