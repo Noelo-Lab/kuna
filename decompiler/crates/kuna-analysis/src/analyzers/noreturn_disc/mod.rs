@@ -20,6 +20,16 @@
 //! iterated to a fixpoint: a function whose last act is a call to an
 //! already-discovered-no-return function is itself no-return.
 //!
+//! (kuna) Neither rule concludes a function that an exception can resume inside
+//! its body (a landing pad, `noreturn_propagate::kuna_resume`) without walking the
+//! resumption points: the evidence reads only the callers, so it holds only for a
+//! body with none, else `noreturn_propagate`'s reach walk, from the entry and the
+//! landing pads, must prove that no path returns; and every promotion must pass
+//! that walk, which also rejects a branch that leaves the body for code that may
+//! return. A function either rule would conclude but for a point the image's
+//! tables do not state is refused, with the reason. Neither concludes the Go
+//! scheduler's `runtime.mcall`, which resumes its caller.
+//!
 //! This was **infeasible at the kuna-analysis tier until the Listing/xref tier**
 //! (`docs/history/listing-tier-design.md`): it needs the program-wide disassembled Listing
 //! (instructions + call sites + the discovered-function model) that only the
@@ -72,7 +82,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::listing::{Listing, RefKind};
-use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, Phase};
+use crate::noreturn_propagate::{goes_on, proven_no_return, tracing, Resumption, ReturnSites, Verdict};
+use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, NoReturnRefusal, Phase};
 
 pub mod kuna_discstrict;
 
@@ -104,10 +115,19 @@ impl AnalysisPass for NoReturnDiscoveredPass {
         let Some(listing) = ctx.listing else {
             return out;
         };
-        let interposable = crate::loader::kuna_elfgotimports::interposable_function_entries(ctx.file);
-        for fact in discover_noreturn(listing, &interposable) {
-            out.noreturn.push(fact);
+        let mut excluded = crate::loader::kuna_elfgotimports::interposable_function_entries(ctx.file);
+        // The Go scheduler's `runtime.mcall` resumes its caller without a machine
+        // return, as `noreturn_propagate` knows: no rule concludes it.
+        excluded.extend(crate::pclntab::kuna_gomcall::resuming_entry(ctx, listing));
+        // Where an exception can resume each function: the walk that checks each
+        // conclusion takes those points as roots (see `noreturn_propagate::kuna_resume`).
+        let resume = Resumption::of_image(ctx, listing);
+        if tracing() {
+            eprintln!("noreturn-tables disc {}", resume.describe());
         }
+        let (facts, refusals) = discover_noreturn(listing, &excluded, &resume, &ReturnSites::of_image(ctx));
+        out.noreturn.extend(facts);
+        out.noreturn_refusals.extend(refusals);
         out
     }
 }
@@ -183,7 +203,8 @@ fn skip_callee(listing: &Listing, callee: u64, terminal: &BTreeSet<u64>) -> bool
 /// `ret` somewhere returns on that path and must not be promoted by this rule
 /// (the call-site evidence rule still applies to it independently). This is the
 /// cheap, Listing-faithful form of Ghidra's worklist feedback (a newly no-return
-/// function re-flags its tail-calling callers).
+/// function re-flags its tail-calling callers). (kuna) It is a candidate test
+/// only: [`discover_noreturn`] concludes a candidate when the reach walk proves it.
 fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<u64>) -> bool {
     let next = listing.next_function_after(entry).map(|f| f.entry);
     let mut has_terminal_call = false;
@@ -210,20 +231,33 @@ fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<
 
 /// Run the evidence-tally + fixpoint over the Listing and return the discovered
 /// no-return functions as [`NoReturnFact`]s (design §6 + Ghidra's
-/// `FindNoReturnFunctionsAnalyzer`).
+/// `FindNoReturnFunctionsAnalyzer`), with the functions a rule refused.
 ///
 /// Two rules, iterated to a fixpoint:
 /// 1. **Call-site evidence**: a callee with `>= EVIDENCE_THRESHOLD` (3) call sites
-///    showing no valid fall-through is no-return.
+///    showing no valid fall-through is no-return — when no exception can resume
+///    it inside its body ([`Resumption::any_in`]). The rule reads only the
+///    callers, so for a body an exception can resume, the reach walk
+///    ([`proven_no_return`], landing pads as roots) must prove it, or it is refused.
+///    Tables that do not say where it resumes leave the evidence as it is.
 /// 2. **Last-act promotion** (the fixpoint feedback): a function whose terminal
 ///    instruction is a call to an already-discovered-no-return function is itself
-///    no-return — so a wrapper-of-a-wrapper converges.
+///    no-return — so a wrapper-of-a-wrapper converges — when the reach walk proves
+///    that no path of it returns.
+///
+/// The walk only checks: neither rule concludes more than it did without it.
 ///
 /// The result is keyed by entry VMA (a `BTreeMap` so the emitted facts are
 /// address-ordered and deduped). The `terminal` set seeds with the Known-list
 /// no-return functions so a tail-call to (e.g.) `exit` already counts.
-fn discover_noreturn(listing: &Listing, interposable: &BTreeSet<u64>) -> Vec<NoReturnFact> {
+fn discover_noreturn(
+    listing: &Listing,
+    excluded: &BTreeSet<u64>,
+    resume: &Resumption,
+    returns: &ReturnSites,
+) -> (Vec<NoReturnFact>, Vec<NoReturnRefusal>) {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
+    let mut refused: BTreeMap<u64, &'static str> = BTreeMap::new();
     // The "already no-return" anchor set: the Known-seeded functions plus
     // everything discovered so far. A call to one of these is a no-fall-through
     // site for its caller (rule 2 reads this).
@@ -239,8 +273,9 @@ fn discover_noreturn(listing: &Listing, interposable: &BTreeSet<u64>) -> Vec<NoR
     // A fact inferred about the local body would also reach callers through
     // its dynamically bound slot. Only an explicit prototype applies there.
     let candidates: Vec<u64> = listing.functions().map(|(&entry, _)| entry)
-        .filter(|entry| !interposable.contains(entry))
+        .filter(|entry| !excluded.contains(entry))
         .collect();
+    let trace = tracing();
 
     // Fixpoint: keep sweeping while a sweep concludes a new no-return function. The
     // `terminal` set growing each round is what lets rule 2 converge. Bounded by
@@ -255,22 +290,54 @@ fn discover_noreturn(listing: &Listing, interposable: &BTreeSet<u64>) -> Vec<NoR
             if skip_callee(listing, entry, &terminal) {
                 continue;
             }
-            // Rule 1: direct call-site evidence. Rule 2: terminal-call promotion.
-            let concluded = no_fallthrough_evidence(listing, entry) >= EVIDENCE_THRESHOLD
-                || last_act_is_terminal_call(listing, entry, &terminal);
-            if concluded {
-                let name = listing
-                    .function_at(entry)
-                    .and_then(|f| f.name.clone())
-                    .unwrap_or_else(|| format!("sub_{entry:x}"));
-                discovered.insert(entry, NoReturnFact { addr: entry, name });
-                terminal.insert(entry);
-                changed = true;
+            // Rule 1: direct call-site evidence, for a body no exception resumes.
+            let next = listing.next_function_after(entry).map(|f| f.entry);
+            let (verdict, rule) = if no_fallthrough_evidence(listing, entry) >= EVIDENCE_THRESHOLD {
+                match resume.any_in(listing, entry, next) {
+                    None => (Verdict::NoReturn, "evidence"),
+                    // The walk may still prove what the evidence alone cannot, and
+                    // tables that do not say leave the evidence as it is.
+                    Some(reason) => match proven_no_return(listing, entry, &terminal, resume, returns) {
+                        Verdict::NoReturn | Verdict::Endless => (Verdict::NoReturn, "evidence+walk"),
+                        _ if goes_on(reason) => (Verdict::Refused(reason), "evidence"),
+                        _ => (Verdict::NoReturn, "evidence"),
+                    },
+                }
+            } else if last_act_is_terminal_call(listing, entry, &terminal) {
+                // Rule 2, checked by the walk.
+                (proven_no_return(listing, entry, &terminal, resume, returns), "promotion")
+            } else {
+                (Verdict::MayReturn, "")
+            };
+            match verdict {
+                Verdict::NoReturn => {
+                    let name = listing
+                        .function_at(entry)
+                        .and_then(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("sub_{entry:x}"));
+                    if trace {
+                        eprintln!("noreturn-rule {entry:#x} disc/{rule}");
+                    }
+                    discovered.insert(entry, NoReturnFact { addr: entry, name });
+                    terminal.insert(entry);
+                    refused.remove(&entry);
+                    changed = true;
+                }
+                Verdict::Refused(reason) => {
+                    refused.insert(entry, reason);
+                }
+                // `noreturn_propagate` judges a loop, with its callers.
+                Verdict::MayReturn | Verdict::Endless => {
+                    refused.remove(&entry);
+                }
             }
         }
     }
 
-    discovered.into_values().collect()
+    (
+        discovered.into_values().collect(),
+        refused.into_iter().map(|(addr, reason)| NoReturnRefusal { addr, reason }).collect(),
+    )
 }
 
 #[cfg(test)]

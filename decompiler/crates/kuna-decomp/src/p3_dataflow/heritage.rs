@@ -2090,6 +2090,9 @@ impl Heritage {
             {
                 effecttype = effect_type::KILLEDBYCALL;
             }
+            if effecttype == effect_type::UNKNOWN_EFFECT && fd.kuna_returns_member(op, &trans_addr, size) {
+                effecttype = effect_type::KILLEDBYCALL;
+            }
             if readonly && effecttype == effect_type::UNKNOWN_EFFECT {
                 effecttype = effect_type::UNAFFECTED;
             }
