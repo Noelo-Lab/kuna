@@ -197,18 +197,12 @@ The artifact checklist (every item, or the gates fail opaquely):
    including the provenance contract (§below): `summary`, `use_when`, `values`+`example`,
    `tier`, `symptoms`, `source_decompiler`, `inspiration`, `change_kind`.
 3. Option name registered in `src/p0_knowledge/options.rs` (`KUNA_OPTION_NAMES`).
-4. **Bump the hard-coded catalog counts** (three places; grep the current total):
-   `src/p0_knowledge/kuna_phases/tests.rs` (count asserts),
-   `decompiler/crates/kuna-decomp/tests/catalog_bytecompat.rs` (count asserts **and** the
-   `tests/fixtures/phase_catalog.json` fixture — regenerate it with the console
-   `openfile write`/`phase catalog` recapture documented in that file's header), and the
-   `tests/stages/kuna-catalog.xml` stringmatch counts (bump whichever bucket the new
-   option's `source_decompiler`/`change_kind` lands in).
-   **After any rebase, re-derive these from a fresh capture and a green run — never from
-   arithmetic.** Two of them auto-merge *without a conflict* and are still wrong: an
-   identical `N → N+1` edit on both sides merges to `N+1` when the answer is `N+2`, and a
-   keep-both merge of `docs/baseline-stages.json` leaves a stale `data_footer`. Both were
-   hit for real; see `docs/decbench-loop.md` → *Shared counters in a busy queue*.
+4. **No counts to bump.** The catalog count tests compare against the registry and the
+   `tests/stages/kuna-catalog.xml` tallies are lower bounds. Add the new row to
+   `tests/fixtures/phase_catalog_rows.json` with the recapture in `catalog_bytecompat.rs`'s
+   header; the file is sorted by option name, so parallel PRs touch different lines. Do not
+   add a literal registry-wide or corpus-wide total to any test: every PR in flight would
+   edit it.
 5. **Two-pass stage test** `tests/stages/ghangr-<slug>.xml` (`ghdec-<slug>.xml` for
    decbench-derived fixes with no angr analog): pass 1 `option <slug> off` asserts the
    BUG, pass 2 `option <slug> on` asserts the FIX (as `ghangr-loweredswitch.xml` does —
@@ -249,9 +243,10 @@ python3 -m scripts.pipeline.timeit --record docs/features/<slug>/record.json \
   --option <slug> --binary <bin> --selector <fn> --repeat 5   # splices speed_* into the record
 ```
 
-Before committing, run all five gates.
+Before committing, run the gates.
 `make test` (**PARITY OK** 675/675) · `make test-stages` (**PARITY OK**) ·
-`make test-jvm` · `make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+`make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+Add `make test-jvm` only when the change touches the Java section (`docs/agents.md`).
 
 Use `docs/features/<slug>/` for the working analysis and plan. On a completed
 feature, publish the final record as `docs/features/records/<slug>.json` and

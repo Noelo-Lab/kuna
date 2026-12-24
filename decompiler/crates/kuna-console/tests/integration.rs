@@ -191,6 +191,9 @@ mod verify_entry_selectors;
 #[path = "verify_entrymainproto.rs"]
 mod verify_entrymainproto;
 
+#[path = "verify_guimain.rs"]
+mod verify_guimain;
+
 #[path = "verify_entrythumbflow_pe.rs"]
 mod verify_entrythumbflow_pe;
 
@@ -536,6 +539,8 @@ mod wrapped_stack_encode;
 #[path = "verify_notype_import_prototypes.rs"]
 mod verify_notype_import_prototypes;
 
+#[path = "verify_catalog_live_defaults.rs"]
+mod verify_catalog_live_defaults;
 #[path = "verify_clear_architecture.rs"]
 mod verify_clear_architecture;
 
