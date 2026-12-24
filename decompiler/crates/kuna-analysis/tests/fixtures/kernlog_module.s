@@ -55,6 +55,51 @@ walk:
 .ltorg
 .size walk, .-walk
 
+/* The same walk over halfwords: the end is compared through a cast. */
+.global walk_short
+.type walk_short, %function
+walk_short:
+    push {r4, lr}
+    ldr r4, =.Lhalf
+1:  ldrsh r0, [r4], #2
+    bl visit
+    ldr r3, =.Lhalfend
+    cmp r4, r3
+    bne 1b
+    ldr r0, =.Lhalfend          /* KERN_INFO "halves\n" */
+    bl printk
+    pop {r4, pc}
+.ltorg
+.size walk_short, .-walk_short
+
+/* And over 8-byte records read through a byte pointer. */
+.global walk_records
+.type walk_records, %function
+walk_records:
+    push {r4, lr}
+    ldr r4, =.Lrec
+1:  ldrb r0, [r4]
+    ldr r1, [r4, #4]
+    bl visit
+    add r4, r4, #8
+    ldr r3, =.Lrecend
+    cmp r4, r3
+    bne 1b
+    ldr r0, =.Lrecend           /* KERN_DEBUG "records\n" */
+    bl printk
+    pop {r4, pc}
+.ltorg
+.size walk_records, .-walk_records
+
+/* A byte table whose middle reads as KERN_CRIT "3353". */
+.global pass_bytes
+.type pass_bytes, %function
+pass_bytes:
+    ldr r0, =bytes+1
+    b visit
+.ltorg
+.size pass_bytes, .-pass_bytes
+
 .section .rodata.str1.1, "aMS", %progbits, 1
 .Lwarn:  .asciz "\0014%s: up\n"
 .Lname:  .asciz "log_up"
@@ -66,6 +111,16 @@ walk:
 .balign 4
 .Ltab:   .word 0, 0x3401, 0, 7
 .Ltabend: .asciz "\0013walked\n"
+.balign 4
+.Lhalf:  .hword 5, 6, 7, 8
+.Lhalfend: .asciz "\0016halves\n"
+.balign 4
+.Lrec:   .word 1, 10, 2, 20
+.Lrecend: .asciz "\0017records\n"
+.global bytes
+.type bytes, %object
+bytes:   .byte 0, 1, '2', '3', '3', '5', '3', 0, 2
+.size bytes, .-bytes
 
 .data
 .balign 4

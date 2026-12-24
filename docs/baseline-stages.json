@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7704,
-    7704
+    7710,
+    7710
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2118,6 +2118,12 @@
     "data:KERNELCACHE-BOOT #3: the plain slot's call names the kernel function",
     "data:KERNELCACHE-BOOT #4: no call through the slot is left once it is resolved",
     "data:KERNLOG #10: the message behind the table prints its level",
+    "data:KERNLOG #11: the end of a halfword table is an address behind its cast",
+    "data:KERNLOG #12: the end of a record table is an address behind its cast",
+    "data:KERNLOG #13: a walk starts at its table",
+    "data:KERNLOG #14: the message behind the halfwords prints its level",
+    "data:KERNLOG #15: the message behind the records prints its level",
+    "data:KERNLOG #16: the middle of a byte table is no message",
     "data:KERNLOG #1: off, the KERN_WARNING format is an address",
     "data:KERNLOG #2: off, the KERN_CONT format is an address",
     "data:KERNLOG #3: the level prints as its macro before the text",

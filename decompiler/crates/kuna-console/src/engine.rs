@@ -7203,7 +7203,7 @@ fn commit_analysis_output(
         let mut literals: Vec<u64> = kernlog.iter().map(|fact| fact.addr).collect();
         literals.sort_unstable();
         literals.dedup();
-        prog.arch_mut().kernlog_literals = literals;
+        prog.arch_mut().kernlog_literals = Rc::new(literals);
     }
     //    The shared `len / char_size` element count stays exact for both: a
     //    terminated fact's len includes its NUL slot, a bounded fact's len IS

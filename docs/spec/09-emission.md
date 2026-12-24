@@ -3306,11 +3306,17 @@ macro of `include/linux/kern_levels.h` followed by the rest of the literal, and
 the macro alone when nothing follows the prefix (`KERN_CONT`). Only a literal at
 an address the analysis tier reported (`Architecture::kernlog_literals`, chapter
 01, `kernlog`) is respelled, so every other image prints as before. Rust and Go
-output keeps the escape, which those languages read as two digits. A comparison
-prints the address (`v1 != s_4000d4`): it is the end of the table in front of the
-message, and a literal there would be another object. `decompile-project` defines
-each macro its bodies use in the header (`#define KERN_ERR "\001" "3"`). Exercised
-by `tests/stages/kuna-kernlog.xml`.
+output keeps the escape, which those languages read as two digits. The address
+where a message starts is also the end of the table in front of it. So
+`ActionConstantPtr` makes no reference to the literal out of a constant that a
+comparison reads (`is_table_end`), and the walking pointer keeps its own type:
+`v1 != (short *)0x400164`. The printer follows the address through copies, casts,
+zero offsets and phis (`is_used_as_address`) and prints it as an address when it is
+compared with another one, passed, stored or returned as a pointer to an object of
+more than one byte, or indexed, read through or computed with in the same
+expression. `decompile-project`
+defines each macro its bodies use in the header, under `#ifndef`
+(`#define KERN_ERR "\001" "3"`). Exercised by `tests/stages/kuna-kernlog.xml`.
 
 (kuna `cstringconst`, default on) A pointer-wide constant inside a string-literal
 section prints as the literal there, whatever type it reaches the printer with

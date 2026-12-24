@@ -23,7 +23,10 @@
 //! 0x3401 reads as `KERN_WARNING`. Such a prefix counts only in a section of
 //! string literals, or in read-only data right behind another literal (a module
 //! linked with its string sections merged into `.rodata`), and never inside an
-//! object the symbol table declares. Code is not scanned.
+//! object the symbol table declares. A longer one inside a declared object has to
+//! be the whole object, a message array: bytes in the middle of a table, or at
+//! the start of one that goes on behind the NUL, are the table's. Code is not
+//! scanned.
 
 use object::elf::{SHF_EXECINSTR, SHF_STRINGS, SHF_WRITE};
 use object::read::{Object, ObjectSection, ObjectSymbol};
@@ -104,6 +107,20 @@ pub(crate) fn scan_kernlog(data: &[u8], vma: u64, short: Short) -> Vec<StringFac
     out
 }
 
+/// Is `fact` part of the object `(address, size)` and not all of it? A message
+/// array fills its object up to trailing NULs; a prefix with little text is an
+/// integer there. `data` holds the object's section, mapped at `vma`.
+fn is_part_of(fact: &StringFact, (at, size): (u64, u64), data: &[u8], vma: u64) -> bool {
+    if fact.addr.wrapping_sub(at) >= size {
+        return false;
+    }
+    let rest = |addr: u64| usize::try_from(addr.wrapping_sub(vma)).ok();
+    let tail = rest(fact.addr + u64::from(fact.len)).zip(rest(at.saturating_add(size)));
+    fact.addr != at
+        || (fact.len as usize) < MIN_TEXT + 3
+        || tail.and_then(|(from, to)| data.get(from..to.min(data.len()))).is_some_and(|t| t.iter().any(|&b| b != 0))
+}
+
 /// Every level-prefixed literal of a kernel module's loaded sections. The
 /// commit plants these ahead of the 1-byte facts, whose run inside each literal
 /// then finds its address occupied.
@@ -111,6 +128,12 @@ pub(crate) fn kernlog_strings(file: &object::File) -> Vec<StringFact> {
     if !is_kernel_module(file) {
         return Vec::new();
     }
+    let mut objects: Vec<(u64, u64)> = file
+        .symbols()
+        .filter(|s| s.kind() == SymbolKind::Data && !s.is_undefined() && s.size() != 0)
+        .map(|s| (s.address(), s.size()))
+        .collect();
+    objects.sort_unstable();
     let mut found = Vec::new();
     for sec in file.sections() {
         let SectionFlags::Elf { sh_flags } = sec.flags() else { continue };
@@ -125,20 +148,25 @@ pub(crate) fn kernlog_strings(file: &object::File) -> Vec<StringFact> {
         } else {
             Short::BehindLiteral
         };
-        if let Ok(data) = sec.data() {
-            found.extend(scan_kernlog(data, sec.address(), short));
+        let Ok(data) = sec.data() else { continue };
+        let (vma, end) = (sec.address(), sec.address().saturating_add(sec.size()));
+        let first = objects.partition_point(|&(at, _)| at < vma);
+        let last = objects.partition_point(|&(at, _)| at < end);
+        let mut facts = scan_kernlog(data, vma, short);
+        for &object in &objects[first..last.max(first)] {
+            if facts.is_empty() {
+                break;
+            }
+            // The facts of one section are in address order.
+            let from = facts.partition_point(|f| f.addr < object.0);
+            let to = facts.partition_point(|f| f.addr < object.0.saturating_add(object.1));
+            for i in (from..to).rev() {
+                if is_part_of(&facts[i], object, data, vma) {
+                    facts.remove(i);
+                }
+            }
         }
-    }
-    let is_short = |fact: &StringFact| (fact.len as usize) < MIN_TEXT + 3;
-    if found.iter().any(is_short) {
-        let objects: Vec<(u64, u64)> = file
-            .symbols()
-            .filter(|s| s.kind() == SymbolKind::Data && !s.is_undefined() && s.size() != 0)
-            .map(|s| (s.address(), s.size()))
-            .collect();
-        found.retain(|fact| {
-            !is_short(fact) || !objects.iter().any(|&(at, size)| fact.addr.wrapping_sub(at) < size)
-        });
+        found.extend(facts);
     }
     found
 }
@@ -180,5 +208,23 @@ mod tests {
             assert_eq!(scan_kernlog(data, 0, Short::BehindLiteral), vec![], "{data:?}");
         }
         assert_eq!(scan_kernlog(b"text\0\0\0\0\x014\0\0", 0, Short::BehindLiteral).len(), 1);
+    }
+
+    #[test]
+    fn a_match_inside_a_table_is_the_tables() {
+        let fact = |addr, len| StringFact { addr, len };
+        // KERN_INFO "banner" and padding; a byte table with text bytes in it.
+        let data = b"\x016banner\0\0\0\0\0\0\x0133353\0\x02\0";
+        assert_eq!(scan_kernlog(data, 0x1000, Short::Nowhere), vec![fact(0x1000, 9), fact(0x100e, 7)]);
+        for (part, f, object) in [
+            (false, fact(0x1000, 9), (0x1000, 9)),
+            (false, fact(0x1000, 9), (0x1000, 14)),
+            (false, fact(0x1000, 9), (0x1009, 4)),
+            (true, fact(0x100e, 7), (0x100e, 8)),
+            (true, fact(0x100e, 7), (0x100d, 8)),
+            (true, fact(0x1000, 5), (0x1000, 5)),
+        ] {
+            assert_eq!(is_part_of(&f, object, data, 0x1000), part, "{f:?} {object:?}");
+        }
     }
 }

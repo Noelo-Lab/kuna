@@ -14398,7 +14398,7 @@ impl PrintC {
         indexed: Option<Option<uintb>>,
     ) -> bool {
         if self.out_lang == crate::kuna_lang::OutLang::Go && subct.get_size() != 1 { return false; }
-        if crate::kuna_kernlog::is_compared(arch, fd, op, val) { return false; }
+        if crate::kuna_kernlog::is_address_only(arch, fd, op, vn, val) { return false; }
         let spc = match arch.manage().get_default_data_space() {
             Some(s) => std::rc::Rc::clone(s),
             None => return false,

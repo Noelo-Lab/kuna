@@ -3712,11 +3712,14 @@ The always-on core, in pass order (`passes.rs (passes_for)`):
   counts only in an `SHF_STRINGS` section, or in read-only data within eight NULs
   of the literal before it (a module linked with its string sections merged into
   `.rodata`), and never inside a sized data object of the symbol table, which
-  keeps its name. Executable sections are not scanned.
+  keeps its name. A longer literal in such an object has to start it and fill it
+  up to trailing NULs, as a message array does; bytes in the middle of a table
+  are the table's. Executable sections are not scanned.
   The facts travel beside the 1-byte ones (`AnalysisOutput::kernlog_strings`)
   and the commit plants them first under the option's gate, so the 1-byte run
   inside each finds its address occupied; their addresses are parked on the
-  `Architecture` (`kernlog_literals`) for the printer (chapter 09, `kernlog`).
+  `Architecture` (`kernlog_literals`) for `ActionConstantPtr` and the
+  printer (chapter 09, `kernlog`).
   Off, and on every image without `.modinfo`, the markup is the 1-byte pass's.
   Exercised by `tests/stages/kuna-kernlog.xml`.
 - **Wide strings** (`widestrings`, the `StringsAnalyzer` `allCharWidths` arm,

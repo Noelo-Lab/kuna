@@ -624,11 +624,11 @@ fn a_kernel_module_export_defines_its_log_levels() {
     assert_eq!(serial, all("4"), "a worker prints the same macros");
     let dir = export(fixture);
     let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
-    for (name, level) in [("KERN_ERR", '3'), ("KERN_WARNING", '4'), ("KERN_CONT", 'c')] {
+    for (name, level) in [("KERN_ERR", '3'), ("KERN_WARNING", '4'), ("KERN_INFO", '6'), ("KERN_CONT", 'c')] {
         let define = format!("#ifndef {name}\n#define {name} \"\\001\" \"{level}\"\n#endif");
         assert!(header.contains(&define), "{define}: {header}");
     }
-    assert!(!header.contains("KERN_INFO"), "{header}");
+    assert!(!header.contains("KERN_NOTICE"), "{header}");
     if process::optional_output(Command::new("cc").arg("--version")).is_some() {
         let out = Command::new("cc")
             .args(["-fsyntax-only", "-w"])

@@ -2188,7 +2188,7 @@ pub struct Architecture {
     /// level-prefixed message literals (`kuna_analysis::strings::kuna_kernlog`);
     /// the printer spells each prefix as its `KERN_*` macro. Empty on every
     /// other image and with the option off.
-    pub kernlog_literals: Vec<u64>,
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) Gate the FID fingerprint matcher (`fid`), a Listing/xref consumer;
     /// default **off**. The kuna analog of Ghidra's FID identification analyzer:
     /// over the built Listing it fingerprints each function with the byte-exact
@@ -3194,7 +3194,7 @@ impl Architecture {
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
-            kernlog_literals: Vec::new(),
+            kernlog_literals: Rc::default(),
             analysis_fid: false,
             analysis_fid_strict: false,
             analysis_crtnames: false,
@@ -4100,6 +4100,7 @@ impl Architecture {
         let mut ctx = ArchContext::new_shared(manage);
         ctx.call_mechanisms = Rc::clone(&self.call_mechanisms);
         ctx.segment_ops = self.segment_defs.clone();
+        ctx.kernlog_literals = Rc::clone(&self.kernlog_literals);
         ctx.call_mechanism_effects = self.call_mechanism_mode.fires(self.image_elfv1_toc); // callmechanisms
         ctx.call_mechanism_reload_only =
             self.call_mechanism_mode == crate::kuna_callmechanisms::CallMechanismMode::Auto;
