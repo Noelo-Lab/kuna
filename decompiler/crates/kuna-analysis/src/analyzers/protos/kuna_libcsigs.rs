@@ -699,9 +699,18 @@ const DARWIN: &[(&str, Sig)] = &[
     ("strerror_r", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::CharPtr, Ty::Size], vararg: -1 }),
 ];
 
-/// The rows of [`LIBC_EXT`] whose unsigned or handle result Windows declares
-/// otherwise: `unsigned long` has 4 bytes there, and a `SOCKET` is a `UINT_PTR`.
+/// The rows of [`LIBC_EXT`] that Windows declares otherwise: `unsigned long` has 4
+/// bytes there, and Winsock's `SOCKET` is a `UINT_PTR` and its lengths are `int`s,
+/// but for `inet_ntop`'s.
 const WINDOWS: &[(&str, Sig)] = &[
+    ("gethostname", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::Int], vararg: -1 }),
+    ("getsockopt", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int, Ty::Int, Ty::VoidPtr, Ty::VoidPtr], vararg: -1 }),
+    ("inet_ntop", Sig { ret: Ty::CharPtr, params: &[Ty::Int, Ty::VoidPtr, Ty::CharPtr, Ty::Size], vararg: -1 }),
+    ("listen", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int], vararg: -1 }),
+    ("recv", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("send", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("setsockopt", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int, Ty::Int, Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("shutdown", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int], vararg: -1 }),
     ("socket", Sig { ret: Ty::Size, params: &[Ty::Int, Ty::Int, Ty::Int], vararg: -1 }),
     ("strtoul", Sig { ret: Ty::UInt, params: &[Ty::CharPtr, Ty::CharPtrPtr, Ty::Int], vararg: -1 }),
 ];
@@ -898,6 +907,11 @@ impl AnalysisPass for LibcSigsPass {
             .filter(|(name, _)| !(BOUNDS_CHECKED.contains(&name.as_str()) && defined.contains(name)))
             .cloned()
             .collect();
+        // Winsock's functions are Windows', whichever C library the file loads beside it.
+        let winsock = crate::loader::pe_iat::winsock_imports(ctx.file, ctx.bytes);
+        let (sockets, stubs): (Vec<_>, Vec<_>) = stubs.into_iter().partition(|(_, addr)| winsock.contains(addr));
+        let windows: Vec<_> = LibcPlatform::Windows.rows().collect();
+        seed_resolved_prototypes(&mut out, &sockets, &windows, types, word_size, super::L);
         seed_resolved_prototypes(&mut out, &stubs, &table, types, word_size, super::L);
         let complex_max = crate::analyzers::dwarf::kuna_dwarfcomplex::max_size(
             ctx.file.format(),
@@ -1013,6 +1027,13 @@ mod tests {
         }
         assert!(matches!(ext_row("crtmain_x86_64.exe", "strtoul").unwrap().ret, Ty::UInt));
         assert!(matches!(ext_row("crtmain_x86_64.exe", "socket").unwrap().ret, Ty::Size));
+        for name in ["getsockopt", "listen", "recv", "send", "setsockopt", "shutdown"] {
+            let params = ext_row("crtmain_x86_64.exe", name).unwrap().params;
+            assert!(matches!(params[0], Ty::Size), "{name}: a SOCKET");
+        }
+        for (name, length) in [("gethostname", 1), ("recv", 2), ("send", 2), ("setsockopt", 4)] {
+            assert!(matches!(ext_row("crtmain_x86_64.exe", name).unwrap().params[length], Ty::Int), "{name}");
+        }
         assert!(ext_row("crtmain_x86_64.exe", "strerror_r").is_none());
         assert!(WINDOWS.iter().all(|(name, _)| LIBC_EXT.iter().any(|(row, _)| row == name)));
     }

@@ -4058,13 +4058,16 @@ moves.
   glibc's, and `LibcPlatform` gives a file the ones its platform declares: macOS's
   `getxattr` family takes a position, options or both, and its `strerror_r`
   returns `int`; on Windows a `long` result and the count `read` or `recv`
-  returns are 4 bytes, and `socket` returns a pointer-wide `SOCKET`; and
+  returns are 4 bytes, and a Winsock function takes and returns a pointer-wide
+  `SOCKET` and takes `int` lengths; and
   `strerror_r` has no row where the file names neither glibc nor macOS, since
   musl's returns `int`. `strtod_l` is
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
-  converted it by value. `difftime` has a row of its own
+  converted it by value. An import of `ws2_32.dll` or
+  `wsock32.dll` takes the Windows row at its own slot and thunk also in a file that
+  loads Cygwin's C library (`loader/pe_iat.rs (winsock_imports)`). `difftime` has a row of its own
   (`kuna_libcsigs.rs (DIFFTIME)`). Its `time_t` has no spelling in the
   vocabulary, but the `difftime` symbol always takes a pointer-width one: glibc's
   `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit `time_t` on a
