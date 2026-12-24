@@ -31,6 +31,7 @@
 //! * every slot, when the loader's fixup coverage is not complete (some relocation table
 //!   unread, or no list), since the image's bytes are then no run-time value; and a slot
 //!   word a load-time fixup the loader did not apply writes;
+//! * a slot known to hold more than [`MAX_TARGETS`] functions;
 //! * a slot none of whose functions counts (below), as a `.bss` hook only a setter fills;
 //! * a known function with a variadic prototype, or two with no register in common.
 //!
@@ -115,6 +116,9 @@ const MAX_SWEEP_BYTES: u64 = 1 << 21;
 /// The most bytes of data segments read for the pointers they hold: a segment's
 /// size is the image's to choose, so past it any slot may be pointed to.
 const MAX_DATA_BYTES: u64 = 1 << 28;
+/// The most functions a slot is known to hold, past which it is refused: an image can hand a
+/// setter any number of them.
+const MAX_TARGETS: usize = 1024;
 /// How far below a slot word the resolver looks for a store that overlaps it: the
 /// widest single store an instruction makes (an AVX-512 register). The walk records
 /// whatever width it is given; this is the consumer's lookback.
@@ -130,7 +134,7 @@ pub struct IndirectCall {
 
 /// The memory a loaded call target comes from: one word at `base`, or with a
 /// non-zero `scale` the `max + 1` words `base + i * scale`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Slot {
     base: u64,
     size: u32,
@@ -171,7 +175,7 @@ enum Val {
 }
 
 /// What a store into memory writes, as far as the walk can say.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Stored {
     Unknown,
     Target(u64),
@@ -236,13 +240,22 @@ pub(crate) struct FnFacts {
     insns: usize,
 }
 
+/// What the calls of one function pass it.
+#[derive(Default)]
+struct Passed {
+    /// The calls and tail jumps to it.
+    calls: usize,
+    /// By argument register, how many of them pass a constant there, and which.
+    constants: BTreeMap<(u64, u32), (usize, BTreeSet<u64>)>,
+}
+
 /// What the whole image's walks found.
 #[derive(Default)]
 pub(crate) struct ProgramFacts {
-    stores: BTreeMap<u64, Vec<(u32, Stored, u64)>>,
+    stores: BTreeMap<u64, BTreeSet<(u32, Stored, u64)>>,
     escaped: BTreeSet<u64>,
     taken: BTreeSet<u64>,
-    sites: BTreeMap<u64, Vec<Vec<(u64, u32, u64)>>>,
+    sites: BTreeMap<u64, Passed>,
     /// The cut functions whose bytes [`cut_refs`] sweeps: `(space, entry, end, facts)`.
     cuts: Vec<(Rc<AddrSpace>, u64, u64, Rc<FnFacts>)>,
     /// The bytes of those extents.
@@ -826,12 +839,18 @@ fn program_facts(arch: &mut Architecture) -> Rc<ProgramFacts> {
             break;
         }
         for (a, s, v) in &f.stores {
-            prog.stores.entry(*a).or_default().push((*s, *v, e.get_offset()));
+            prog.stores.entry(*a).or_default().insert((*s, *v, e.get_offset()));
         }
         prog.escaped.extend(f.escapes.iter().copied());
         prog.taken.extend(f.taken.iter().copied());
         for (callee, args) in &f.sites {
-            prog.sites.entry(*callee).or_default().push(args.clone());
+            let passed = prog.sites.entry(*callee).or_default();
+            passed.calls += 1;
+            for &(o, s, c) in args {
+                let (calls, constants) = passed.constants.entry((o, s)).or_default();
+                *calls += 1;
+                constants.insert(c);
+            }
             if in_code(*callee) && seen.insert(*callee) {
                 if let Some(sp) = e.get_space() {
                     work.push(Address::new(Rc::clone(sp), *callee));
@@ -1097,24 +1116,24 @@ fn held(
                         held.targets.insert(*t);
                     }
                     Stored::Param(o, s) => {
-                        let sites = prog.sites.get(from).map(Vec::as_slice).unwrap_or_default();
+                        let sites = prog.sites.get(from);
                         // Callers the walks cannot see: another module (when the closed
                         // world is not proven), a pointer in a data word.
                         let exported_fn = visible(arch, space, *from, false);
                         held.known &= (closed || !exported_fn)
-                            && (exported_fn || !sites.is_empty())
+                            && (exported_fn || sites.is_some())
                             && !prog.taken.contains(from)
                             && !data_points_into(prog, arch, space, *from, from.saturating_add(1));
                         held.installers.push(*from);
-                        for args in sites {
-                            match args.iter().find(|(ao, asz, _)| ao == o && asz == s) {
-                                Some(&(_, _, passed)) => {
-                                    held.targets.insert(passed);
-                                }
-                                None => held.known = false,
-                            }
-                        }
+                        let Some(sites) = sites else { continue };
+                        let (calls, constants) =
+                            sites.constants.get(&(*o, *s)).map_or((0, None), |(n, c)| (*n, Some(c)));
+                        held.known &= calls == sites.calls;
+                        held.targets.extend(constants.into_iter().flatten().take(MAX_TARGETS + 1));
                     }
+                }
+                if held.targets.len() > MAX_TARGETS {
+                    return None;
                 }
             }
         }
@@ -1217,10 +1236,13 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         return;
     };
     let mut out: HashMap<u64, Rc<IndirectCall>> = HashMap::new();
+    // A function can call through one slot any number of times.
+    let mut resolved: BTreeMap<Slot, Option<Rc<IndirectCall>>> = BTreeMap::new();
     for (call, slot) in own.calls.iter() {
         let Some(slot) = slot else { continue };
-        if let Some(ic) = resolve(arch, slot, &space) {
-            out.insert(*call, Rc::new(ic));
+        let ic = resolved.entry(*slot).or_insert_with(|| resolve(arch, slot, &space).map(Rc::new));
+        if let Some(ic) = ic {
+            out.insert(*call, Rc::clone(ic));
         }
     }
     data.kuna_set_passthrough_indirect(out);

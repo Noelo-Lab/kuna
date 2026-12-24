@@ -9497,6 +9497,8 @@ pass it. The slot is refused, and the call keeps no argument, when:
   width than the word's, up to 64 bytes, writes into it, or the loader cannot read it
   (unknown, not zero);
 * a known target is variadic, or no register is common to all of them;
+* it is known to hold more than 1,024 functions, so that an image cannot make one
+  function's calls take minutes;
 * the loader's fixup coverage (`LoadImage::fixup_coverage`) is not complete, which
   refuses every slot: `Complete` (every relocation table read, or an ELF with no
   `PT_DYNAMIC`) is the only coverage under which the image's bytes stand for a
