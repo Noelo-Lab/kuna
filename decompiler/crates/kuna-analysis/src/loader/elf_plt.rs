@@ -753,6 +753,16 @@ pub(crate) fn arm_thumb_pairs(syms: &[PltSym]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Whether `at` is beside one of the Thumb `entries` ([`arm_thumb_entries`]):
+/// in the halfword the entry's `bx pc` skips, or in the word in front of the
+/// entry, which ends the PLT header or the stub before. No function starts at
+/// either, though both decode into the entry.
+pub(crate) fn beside_arm_thumb_entry(entries: &[(u64, u64)], at: u64) -> bool {
+    let i = entries.partition_point(|&(entry, _)| entry < at);
+    i.checked_sub(1).is_some_and(|before| at < entries[before].1)
+        || entries.get(i).is_some_and(|&(entry, _)| at < entry && entry - at <= 4)
+}
+
 /// Whether the four bytes before the ARM stub at `stub` in `data` are the
 /// Thumb entry GNU ld puts there for a Thumb caller's `b.w`, which cannot
 /// change mode: `bx pc` and the halfword it skips, `b .-2` or a `nop`. PLT
@@ -1391,6 +1401,17 @@ mod tests {
         assert_eq!(named([0x78, 0x47, 0x00, 0xbf]), [stub], "bx pc and another halfword");
         assert_eq!(named([0xc0, 0x46, 0xfd, 0xe7]), [stub], "no bx pc");
         assert_eq!(named([0, 0, 0, 0]), [stub], "padding");
+    }
+
+    /// The word before an entry and the halfword it skips are beside it; the
+    /// entry, its stub and everything else are not.
+    #[test]
+    fn beside_a_thumb_entry_is_no_function_start() {
+        let entries = [(0x1ac, 0x1b0), (0x1bc, 0x1c0)];
+        let beside: Vec<u64> =
+            (0x198..0x1d0).step_by(2).filter(|&at| beside_arm_thumb_entry(&entries, at)).collect();
+        assert_eq!(beside, [0x1a8, 0x1aa, 0x1ae, 0x1b8, 0x1ba, 0x1be]);
+        assert!(!beside_arm_thumb_entry(&[], 0x1ae));
     }
 
     fn ppc64_words(words: &[u32], little: bool) -> Vec<u8> {

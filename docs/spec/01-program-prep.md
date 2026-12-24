@@ -2284,6 +2284,10 @@ funcsym stream:
   paired from the named stubs, so one is bound, painted and joined exactly
   where it is named, in an image without a section table too
   (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (arm_thumb_pairs)`).
+  The halfword the entry skips and the word in front of it decode into the
+  entry, so a data word that reads as a pointer to either is not taken as a
+  function start
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (beside_arm_thumb_entry)`).
   The entry's jump to its stub is a tail call of the stub's callee; an import
   that declares nothing has no statement to prove it by, and the call is
   taken as proven where it forwards every input the entry takes

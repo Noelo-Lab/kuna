@@ -108,6 +108,28 @@ fn a_project_defines_the_imports_name_once() {
     }
 }
 
+/// The definition `chk` is bound to can print under another name, an alias of
+/// its own. The stub then keeps `chk`, and its Thumb entry still takes a `_plt`
+/// name.
+#[test]
+fn a_project_tells_the_entry_from_the_stub_of_an_aliased_export() {
+    let mut bytes = std::fs::read(common::fixture("thumbplt_arm_gcc.so")).unwrap();
+    // The last "chk" string is `.strtab`'s, which `.dynsym` does not read.
+    let at = bytes.windows(5).rposition(|w| w == b"\0chk\0").expect(".strtab name");
+    bytes[at + 1..at + 4].copy_from_slice(b"aha");
+    let image = common::scratch_file("thumb_plt_entry_alias", "so");
+    std::fs::write(&image, bytes).unwrap();
+    let dir = common::scratch_file("thumb_plt_entry_alias_project", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    kuna(&["decompile-project", image.to_str().unwrap(), "-o", dir.to_str().unwrap()]);
+    let name = format!("{}.h", image.file_name().unwrap().to_str().unwrap());
+    let header = std::fs::read_to_string(dir.join(name)).unwrap();
+    assert!(!header.contains("C name conflicts"), "{header}");
+    for line in ["int chk_plt(int a0,int a1,int a2);", "unsigned int chk(void);", "int aha(int a0,int a1,int a2);"] {
+        assert!(header.contains(line), "{line}\n{header}");
+    }
+}
+
 /// With no section table the names come from the dynamic segment, and so does
 /// the pairing of the two entries.
 #[test]
@@ -162,4 +184,20 @@ fn the_notes_tell_the_stub_from_its_thumb_entry() {
         let text = kuna(&["xrefs", &image, "--to", asked]);
         assert!(text.contains(&format!("# same export at {other} (chk) - the other entry of its PLT stub")), "{text}");
     }
+}
+
+/// Two data words that read as Thumb pointers beside the entry at 0x1ac: into
+/// the PLT header's literal and to the `b .` the entry's `bx pc` skips. Neither
+/// is a function.
+#[test]
+fn the_bytes_beside_an_entry_are_no_functions() {
+    let mut bytes = std::fs::read(common::fixture("thumbplt_arm_gcc_stripped.so")).unwrap();
+    // The two words of `.got` the dynamic loader fills, zero in the file.
+    assert_eq!(bytes[0x1004..0x100c], [0; 8]);
+    bytes[0x1004..0x1008].copy_from_slice(&0x1a9u32.to_le_bytes());
+    bytes[0x1008..0x100c].copy_from_slice(&0x1afu32.to_le_bytes());
+    let image = common::scratch_file("thumb_plt_entry_beside", "so");
+    std::fs::write(&image, bytes).unwrap();
+    let list = |path: &str| kuna(&["functions", path]);
+    assert_eq!(list(image.to_str().unwrap()), list(&common::fixture("thumbplt_arm_gcc_stripped.so")));
 }
