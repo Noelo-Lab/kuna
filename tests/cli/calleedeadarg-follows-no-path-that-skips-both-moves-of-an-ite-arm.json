@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_ite_arm.so",
+    "binary_sha256": "2283ac94b9bc3fd265c5ecde8872b2e30bce3913c13fccc1446dfe3d74e5a69d",
+    "binary_size": 5340,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_ite_arm.so",
+    "selector": "pack",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "set\\(v\\d+,\\(struct_0 \\*\\)v\\d+\\)"
+    ],
+    "stdout_absent": [
+      "set\\(v\\d+\\)"
+    ]
+  },
+  "notes": "set tests with ite ne; movne r3,#1; moveq r3,#0. One of the two always writes r3, so set does not read the caller's r3 and its list of two is proven. The walk followed a path that skipped both, and the call lost the pointer it passes in r0.",
+  "probe_id": "p-f23c974f64b7"
+}

@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_cutforward_riscv64.so",
+    "binary_sha256": "f3be29a11b6b08799b3320a30464e366db0699a641b4dcc070f9b759ede3eb41",
+    "binary_size": 5192,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_cutforward_riscv64.so",
+    "selector": "fwd",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "return cut\\(a0,a1,a2\\) == 0;"
+    ],
+    "stdout_absent": [
+      "cut\\(\\)",
+      "fwd\\(void\\)"
+    ]
+  },
+  "notes": "cut's body ends at bytes that are no instruction, so it proves nothing about the arguments a call may leave out. fwd sets none of its own and hands its three on: the call still passes them by the list cut states.",
+  "probe_id": "p-55dc62f9953a"
+}

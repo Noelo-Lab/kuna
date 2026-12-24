@@ -82,9 +82,15 @@
     Assert #13 (control): twice is not last's first call, and last's parameter
     stays as it was.
     Assert #14 (control): one of both_ways's producing calls follows setk, so
-    its parameter stays as it was. What setk is passed there is pinned by a
-    single-function CLI probe: in this session, as on the unpatched tree, the
-    callees stated by the earlier loads already leave setk the double alone.
+    the rule leaves its parameter to the calls: it is the pointer setk's
+    argument trial reads whole. The `fadd d0,d0,d0` before setk zeroes the
+    rest of the vector register, a float return register's piece, and the
+    whole-x0 read beside the claimed w0 makes heritage read x0's upper half,
+    a piece of an argument register; each was taken for the SysV vector
+    count, setk's call for variadic, and setk was passed the double alone
+    (`setk(a0 + a0)`, with both_ways's parameter at the result's width). Neither
+    is a count, and setk gets both. What setk is passed is also pinned by a
+    single-function CLI probe.
     Assert #15: fail's call reaches no RETURN, flag_of is guarded's only
     producer and nothing precedes it, so the parameter is 8 bytes.
     Assert #16: on ARM a 16-bit result claimed in r0 leaves the forwarded
@@ -176,7 +182,7 @@
   v1 = get\(\);
   return fwd_u\(v1,1,7\); // tail-call</stringmatch>
 <stringmatch name="Narrow tail result #13: a first call that does not produce the result leaves the parameter as it was" min="1" max="1">^(unsigned int|int|uint4|int4) last\((unsigned int|int|uint4|int4) a0\)</stringmatch>
-<stringmatch name="Narrow tail result #14: a function with a producing call after another call keeps its parameter as it was" min="1" max="1">^(unsigned int|int|uint4|int4) both_ways\((double|float8) a0,(unsigned int|uint4) a1,(unsigned int|int|uint4|int4) a2\)</stringmatch>
+<stringmatch name="Narrow tail result #14: a function with a producing call after another call leaves its parameter to the calls" min="1" max="1">^(unsigned int|int|uint4|int4) both_ways\((double|float8) a0,(int8|long) \*a1,(unsigned int|int|uint4|int4) a2\)</stringmatch>
 <stringmatch name="Narrow tail result #15: a call that reaches no RETURN beside the producer leaves the rule in force" min="1" max="1">^(unsigned int|int|uint4|int4) guarded\((double|float8) a0,unsigned long a1,(unsigned int|int|uint4|int4) a2\)</stringmatch>
 <stringmatch name="Narrow tail result #16: on ARM a 16-bit result leaves the forwarded parameter as wide as r0" min="1" max="1">^(unsigned short|ushort|uint2) enabled_s\((unsigned int|uint4) a0,(unsigned int|uint4) a1\)</stringmatch>
 <stringmatch name="Narrow tail result #17: an ARM callee that reads its first parameter 16 bits wide keeps it so" min="1" max="1">^(unsigned short|ushort|uint2) mixed_s\((short|unsigned short|ushort|int2|uint2) a0,</stringmatch>
