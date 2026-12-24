@@ -16,8 +16,18 @@
 //! hands the same outside DIEs to every unit. A reference that cannot be followed
 //! (a signature no unit has, a supplementary file) is keyed [`UNREADABLE`], which
 //! no DIE is: the type is unknown, and a return is recovered from the code.
+//!
+//! The file is not trusted, so what is read and held stays in proportion to its
+//! size. A type is read with everything under it, and then the types around it
+//! are read in the same way: once a unit was read [`READS`] times over, no more of
+//! it is. Each abbreviation table is held once, and one that overlaps another is
+//! refused ([`Units::table`]). A type past either bound is unknown, as is one
+//! whose reference points into the middle of a DIE.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gimli::{Reader as _, Section as _};
 
 use super::{kuna_dwarfbyref::ArgumentAbi, snapshot_entries, DieSnap, Reader};
 
@@ -27,6 +37,10 @@ const OUTSIDE: usize = 1 << (usize::BITS - 1);
 const TYPES_SECTION: usize = OUTSIDE >> 1;
 /// The key of a type reference that cannot be followed.
 pub(super) const UNREADABLE: usize = usize::MAX;
+/// How many times over the types of one unit are read. A DIE is read at most once
+/// for itself and once for each type around it, so a unit whose types nest less
+/// deep than this never reaches it.
+const READS: usize = 8;
 
 /// The key of the type `value` refers to from `unit`. A signature is keyed
 /// [`UNREADABLE`] until [`Units::enter`] finds the unit it names.
@@ -50,18 +64,15 @@ pub(super) fn own(dies: &BTreeMap<usize, DieSnap>) -> impl Iterator<Item = (&usi
     dies.range(..OUTSIDE)
 }
 
-/// A namespace, class, struct or union that names what it holds.
-struct Scope {
-    offset: usize,
-    end: usize,
-    outer: Option<usize>,
-}
-
 /// A unit that holds a type another one refers to.
 struct Holder<'a> {
     unit: gimli::Unit<Reader<'a>>,
     language: Option<gimli::DwLang>,
-    scopes: Vec<Scope>,
+    /// Where its DIEs start, in order, each with the innermost namespace, class,
+    /// struct or union that holds and names it.
+    starts: Vec<(usize, Option<usize>)>,
+    /// How many DIEs may still be read from it.
+    left: usize,
 }
 
 /// The units of a file, and the DIEs read so far for units that do not hold them.
@@ -71,6 +82,10 @@ pub(super) struct Units<'a> {
     /// The key of the type each type unit is for.
     signatures: BTreeMap<u64, usize>,
     holders: BTreeMap<usize, Option<Holder<'a>>>,
+    /// The abbreviation tables of the holders, by offset.
+    tables: BTreeMap<usize, Option<Arc<gimli::Abbreviations>>>,
+    /// The bytes of `.debug_abbrev` that no table held has taken.
+    unclaimed: usize,
     outside: BTreeMap<usize, DieSnap>,
     abi: ArgumentAbi,
     complex_max_size: i32,
@@ -86,6 +101,8 @@ impl<'a> Units<'a> {
             headers: BTreeMap::new(),
             signatures: BTreeMap::new(),
             holders: BTreeMap::new(),
+            tables: BTreeMap::new(),
+            unclaimed: dwarf.debug_abbrev.reader().len(),
             outside: BTreeMap::new(),
             abi,
             complex_max_size,
@@ -173,14 +190,44 @@ impl<'a> Units<'a> {
         die.type_ref
     }
 
+    /// The abbreviation table of a unit, one copy for all the units that share it.
+    /// Tables that do not overlap are together no longer than their section, so a
+    /// table there is no room left for is refused: a file whose units each start at
+    /// another entry of one long table would have a copy held for each.
+    fn table(
+        &mut self,
+        dwarf: &gimli::Dwarf<Reader<'a>>,
+        header: &gimli::UnitHeader<Reader<'a>>,
+    ) -> Option<Arc<gimli::Abbreviations>> {
+        let offset = header.debug_abbrev_offset().0;
+        if let Some(table) = self.tables.get(&offset) {
+            return table.clone();
+        }
+        let left = table_length(*dwarf.debug_abbrev.reader(), offset)
+            .and_then(|length| self.unclaimed.checked_sub(length));
+        let table = left.and_then(|left| {
+            self.unclaimed = left;
+            dwarf.abbreviations(header).ok()
+        });
+        self.tables.insert(offset, table.clone());
+        table
+    }
+
     /// The DIE at `key` and those under it, less the functions a class declares.
     /// Its parent is the scope that names it. A namespace is read alone.
     fn read(&mut self, dwarf: &gimli::Dwarf<Reader<'a>>, key: usize) -> Vec<(usize, DieSnap)> {
         let Some((&start, header)) = self.headers.range(..=key).next_back() else { return Vec::new() };
         let header = *header;
-        let holder = self.holders.entry(start).or_insert_with(|| Holder::new(dwarf, header));
-        let Some(holder) = holder else { return Vec::new() };
+        let table = self.table(dwarf, &header);
+        let holder = self
+            .holders
+            .entry(start)
+            .or_insert_with(|| table.and_then(|table| Holder::new(dwarf, header, table)));
+        let Some(holder) = holder.as_mut().filter(|holder| holder.left > 0) else { return Vec::new() };
         let offset = gimli::UnitOffset(key - start);
+        let Ok(at) = holder.starts.binary_search_by_key(&offset.0, |(start, _)| *start) else {
+            return Vec::new();
+        };
         let Ok(root) = holder.unit.entry(offset) else { return Vec::new() };
         let alone = root.tag() == gimli::DW_TAG_namespace;
         if holds_code(root.tag()) {
@@ -195,8 +242,9 @@ impl<'a> Units<'a> {
             self.abi,
             None,
         );
+        holder.left = holder.left.saturating_sub(dies.len());
         let outside = |key: usize| if key >= OUTSIDE { key } else { start + key };
-        let scope = holder.scope(offset.0).map(outside);
+        let scope = holder.starts[at].1.map(outside);
         let mut hidden = None;
         let mut read = Vec::with_capacity(dies.len());
         for (offset, mut die) in dies {
@@ -217,6 +265,26 @@ impl<'a> Units<'a> {
         }
         read
     }
+}
+
+/// How many bytes the abbreviation table at `offset` of `section` takes.
+fn table_length(mut section: Reader<'_>, offset: usize) -> Option<usize> {
+    section.skip(offset).ok()?;
+    let from = section.len();
+    while !section.is_empty() && section.read_uleb128().ok()? != 0 {
+        let _tag = section.read_uleb128().ok()?;
+        let _children = section.read_u8().ok()?;
+        loop {
+            let (name, form) = (section.read_uleb128().ok()?, section.read_uleb128().ok()?);
+            if form == u64::from(gimli::DW_FORM_implicit_const.0) {
+                section.read_sleb128().ok()?;
+            }
+            if name == 0 {
+                break;
+            }
+        }
+    }
+    Some(from - section.len())
 }
 
 /// Whether `die` is a declaration whose `DW_AT_signature` names its definition.
@@ -260,10 +328,16 @@ fn holds_code(tag: gimli::DwTag) -> bool {
 }
 
 impl<'a> Holder<'a> {
-    fn new(dwarf: &gimli::Dwarf<Reader<'a>>, header: gimli::UnitHeader<Reader<'a>>) -> Option<Self> {
-        let unit = dwarf.unit(header).ok()?;
+    fn new(
+        dwarf: &gimli::Dwarf<Reader<'a>>,
+        header: gimli::UnitHeader<Reader<'a>>,
+        table: Arc<gimli::Abbreviations>,
+    ) -> Option<Self> {
+        let mut unit = gimli::Unit::new_with_abbreviations(dwarf, header, table).ok()?;
+        // Units share one line program too, and no type needs it.
+        unit.line_program = None;
         let mut language = None;
-        let mut scopes: Vec<Scope> = Vec::new();
+        let mut starts = Vec::new();
         let mut open: Vec<(isize, usize)> = Vec::new();
         let mut cursor = unit.entries();
         while let Ok(Some(entry)) = cursor.next_dfs() {
@@ -273,9 +347,8 @@ impl<'a> Holder<'a> {
                     language = Some(value);
                 }
             }
-            while let Some((_, scope)) = open.pop_if(|(outer, _)| *outer >= depth) {
-                scopes[scope].end = offset;
-            }
+            while open.pop_if(|(outer, _)| *outer >= depth).is_some() {}
+            starts.push((offset, open.last().map(|(_, scope)| *scope)));
             if entry.has_children()
                 && matches!(
                     entry.tag(),
@@ -285,22 +358,11 @@ impl<'a> Holder<'a> {
                         | gimli::DW_TAG_union_type
                 )
             {
-                let outer = open.last().map(|(_, scope)| *scope);
-                open.push((depth, scopes.len()));
-                scopes.push(Scope { offset, end: usize::MAX, outer });
+                open.push((depth, offset));
             }
         }
-        Some(Holder { unit, language, scopes })
-    }
-
-    /// The innermost scope that holds the DIE at `offset`.
-    fn scope(&self, offset: usize) -> Option<usize> {
-        let before = self.scopes.partition_point(|scope| scope.offset < offset);
-        let mut scope = self.scopes.get(before.checked_sub(1)?)?;
-        while scope.end <= offset {
-            scope = self.scopes.get(scope.outer?)?;
-        }
-        Some(scope.offset)
+        let left = READS * starts.len();
+        Some(Holder { unit, language, starts, left })
     }
 }
 
@@ -334,6 +396,61 @@ mod tests {
             leb(bytes, form.0.into());
         }
         bytes.extend([0, 0]);
+    }
+
+    /// A table with a unit (1), a function whose type is an offset (2), a struct (3)
+    /// and an integer (4).
+    fn abbreviations() -> Vec<u8> {
+        let mut table = Vec::new();
+        let function = [(gimli::DW_AT_name, gimli::DW_FORM_string), (gimli::DW_AT_type, gimli::DW_FORM_ref_addr)];
+        let integer = [(gimli::DW_AT_byte_size, gimli::DW_FORM_data1), (gimli::DW_AT_encoding, gimli::DW_FORM_data1)];
+        abbreviation(&mut table, 1, gimli::DW_TAG_compile_unit, true, &[]);
+        abbreviation(&mut table, 2, gimli::DW_TAG_subprogram, false, &function);
+        abbreviation(&mut table, 3, gimli::DW_TAG_structure_type, true, &[]);
+        abbreviation(&mut table, 4, gimli::DW_TAG_base_type, false, &integer);
+        table.push(0);
+        table
+    }
+
+    /// A function of [`abbreviations`] whose type is at `to` of `.debug_info`.
+    fn function(name: &str, to: usize) -> Vec<u8> {
+        [&[2][..], name.as_bytes(), &[0], &u32::try_from(to).unwrap().to_le_bytes()].concat()
+    }
+
+    /// A DWARF 4 unit of [`abbreviations`] at `table` that holds `dies`: 11 bytes
+    /// of header, the unit's DIE, those and the end of its children.
+    fn unit(table: u32, dies: &[u8]) -> Vec<u8> {
+        let length = u32::try_from(7 + 1 + dies.len() + 1).unwrap();
+        [&length.to_le_bytes()[..], &[4, 0], &table.to_le_bytes(), &[8, 1], dies, &[0]].concat()
+    }
+
+    fn sections<'a>(info: &'a [u8], abbrev: &'a [u8]) -> gimli::Dwarf<Reader<'a>> {
+        gimli::Dwarf::load(|id| {
+            let bytes: &[u8] = match id {
+                gimli::SectionId::DebugInfo => info,
+                gimli::SectionId::DebugAbbrev => abbrev,
+                _ => &[],
+            };
+            Ok::<_, gimli::Error>(gimli::EndianSlice::new(bytes, gimli::RunTimeEndian::Little))
+        })
+        .unwrap()
+    }
+
+    /// The first unit's DIEs, with the outside ones they refer to.
+    fn enter_first<'a>(dwarf: &gimli::Dwarf<Reader<'a>>, units: &mut Units<'a>) -> BTreeMap<usize, DieSnap> {
+        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        units.enter(dwarf, snapshot_unit(dwarf, &unit))
+    }
+
+    /// The type the function `name` returns, `None` where it is unknown.
+    fn result(dies: &BTreeMap<usize, DieSnap>, name: &str) -> Option<type_metatype> {
+        let types = TypeFactoryImpl::new();
+        types.set_default_alignment_map();
+        types.set_max_basetype_size(8);
+        types.setup_sizes(Some(8), 8, 4);
+        types.cache_core_types().unwrap();
+        let sub = dies.values().find(|die| die.name == name).unwrap();
+        build_pieces(name, sub, dies, &types, 1).unwrap().outtype.map(|ty| ty.get_metatype())
     }
 
     /// An offset no unit has, a signature no unit has and a type in a
@@ -372,32 +489,68 @@ mod tests {
         let length = u32::try_from(info.len() - 4).unwrap();
         info[..4].copy_from_slice(&length.to_le_bytes());
 
-        let dwarf = gimli::Dwarf::load(|id| {
-            let bytes: &[u8] = match id {
-                gimli::SectionId::DebugInfo => &info,
-                gimli::SectionId::DebugAbbrev => &abbrev,
-                _ => &[],
-            };
-            Ok::<_, gimli::Error>(gimli::EndianSlice::new(bytes, gimli::RunTimeEndian::Little))
-        })
-        .unwrap();
-        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
-        let types = TypeFactoryImpl::new();
-        types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
-        types.setup_sizes(Some(8), 8, 4);
-        types.cache_core_types().unwrap();
-
+        let dwarf = sections(&info, &abbrev);
         let mut units = Units::new(&dwarf, ArgumentAbi::default(), 0);
-        let dies = units.enter(&dwarf, snapshot_unit(&dwarf, &unit));
-        let result = |name: &str| {
-            let sub = dies.values().find(|die| die.name == name).unwrap();
-            build_pieces(name, sub, &dies, &types, 1).unwrap().outtype.map(|ty| ty.get_metatype())
-        };
+        let dies = enter_first(&dwarf, &mut units);
         for (name, ..) in &references {
-            assert_eq!(result(name), None, "{name}");
+            assert_eq!(result(&dies, name), None, "{name}");
         }
-        assert_eq!(result("nothing"), Some(type_metatype::TYPE_VOID));
+        assert_eq!(result(&dies, "nothing"), Some(type_metatype::TYPE_VOID));
         assert_eq!(units.leave(dies).len(), 5);
+    }
+
+    /// Only the innermost of 1,000 nested structs is referred to. Read with
+    /// everything under it, then the struct around it and so on, the types cost
+    /// half a million DIEs without a bound on the times a unit is read over.
+    #[test]
+    fn nested_types_are_read_a_bounded_number_of_times() {
+        const NESTED: usize = 1000;
+        let abbrev = abbreviations();
+        let first = 11 + 1 + (1 + "inner".len() + 1 + 4) + 1;
+        let innermost = first + 11 + NESTED;
+        let mut info = unit(0, &function("inner", innermost));
+        assert_eq!(info.len(), first);
+        info.extend(unit(0, &[vec![3u8; NESTED], vec![0; NESTED]].concat()));
+
+        let dwarf = sections(&info, &abbrev);
+        let mut units = Units::new(&dwarf, ArgumentAbi::default(), 0);
+        let dies = enter_first(&dwarf, &mut units);
+        assert!(dies.contains_key(&(OUTSIDE | innermost)));
+        units.leave(dies);
+        // From the innermost out, the nth struct read holds n of them.
+        let read = units.outside.len();
+        assert!(read * (read + 1) / 2 <= (READS + 1) * (NESTED + 1), "{read} structs were read");
+    }
+
+    /// Two units share one abbreviation table, and a third starts at an earlier
+    /// entry that runs into it. The shared table is held once, and the one that
+    /// overlaps it is refused, as is a reference into the middle of a DIE, which
+    /// would read as an integer of five bytes.
+    #[test]
+    fn units_share_a_table_and_an_overlapping_one_is_refused() {
+        let mut abbrev = Vec::new();
+        abbreviation(&mut abbrev, 9, gimli::DW_TAG_base_type, false, &[]);
+        let table = u32::try_from(abbrev.len()).unwrap();
+        abbrev.extend(abbreviations());
+        // A signed integer of four bytes.
+        let int = [4, 4, gimli::DW_ATE_signed.0];
+        let holder = 11 + 1 + int.len() + 1;
+        let names = ["overlap", "inside", "second", "third"];
+        let functions: usize = names.iter().map(|name| 1 + name.len() + 1 + 4).sum();
+        let second = 11 + 1 + functions + 1;
+        let third = second + holder;
+        let offsets = [third + holder + 12, second + 13, second + 12, third + 12];
+        let body: Vec<u8> = names.iter().zip(offsets).flat_map(|(name, to)| function(name, to)).collect();
+        let mut info = unit(table, &body);
+        assert_eq!(info.len(), second);
+        for table in [table, table, 0] {
+            info.extend(unit(table, &int));
+        }
+
+        let dwarf = sections(&info, &abbrev);
+        let mut units = Units::new(&dwarf, ArgumentAbi::default(), 0);
+        let dies = enter_first(&dwarf, &mut units);
+        assert_eq!(names.map(|name| result(&dies, name)),
+            [None, None, Some(type_metatype::TYPE_INT), Some(type_metatype::TYPE_INT)]);
     }
 }
