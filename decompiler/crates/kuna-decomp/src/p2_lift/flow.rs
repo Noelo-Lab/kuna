@@ -422,6 +422,23 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The jumps and returns of the function at `entry` that take an address it
+    /// pushed, `cases` being its recovered jump tables. See
+    /// [`kuna_pushedjump`](crate::kuna_pushedjump).
+    fn pushed_jumps(
+        &self,
+        _entry: &Address,
+        _cases: &crate::kuna_pushedjump::Cases,
+    ) -> crate::kuna_pushedjump::PushedJumps {
+        Default::default()
+    }
+
+    /// Does the return at `ret`, which [`Self::pushed_jumps`] says nothing of,
+    /// leave a `finally` block of the function at `entry`?
+    fn leaves_block(&self, _entry: &Address, _ret: &Address) -> bool {
+        false
+    }
+
     /// (kuna `--assert callee`) Did the caller state where the indirect jump at
     /// `site` goes? See [`kuna_calleeoverride`](crate::kuna_calleeoverride).
     fn stated_callee_site(&self, _fd: &Funcdata, _site: &Address) -> bool {
@@ -882,9 +899,13 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// Whether loader-proven stub transfers (`kuna_stubtailcall`) apply to this run.
     loader_transfers_present: bool,
     /// Exact instruction addresses where a `BRANCH` override applied during
-    /// this flow follow.
+    /// this flow follow, or a pushed address is the one target
+    /// ([`Self::take_pushed_jump`]).
     applied_branch_overrides: std::collections::BTreeSet<Address>,
     lr_branches: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>,
+    /// [`FlowEnvironment::pushed_jumps`] of this function, asked at its first
+    /// computed jump or return, and again after more jump tables are recovered.
+    pushed_jumps: Option<crate::kuna_pushedjump::PushedJumps>,
     /// Boolean options for flow following (C++ `flags`).
     flags: uint4,
     /// Number of discovered call sites (C++ `qlst.size()`).
@@ -996,6 +1017,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             loader_transfers_present,
             applied_branch_overrides: std::collections::BTreeSet::new(),
             lr_branches: None,
+            pushed_jumps: None,
             flags: 0,
             qlst_count: 0,
             inline_head: None,
@@ -1610,6 +1632,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                 let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
                 self.data.op_set_opcode(curop, branchind);
             }
+            self.take_pushed_jump(curop)?;
             match self.computed_return(curop) {
                 Some(crate::kuna_returnbranch::ReturnTarget::Computed) => {
                     let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
@@ -1918,8 +1941,19 @@ following this call as a branch"
     /// The register that carried the address is recorded on the call spec so it
     /// is not recovered as an argument.
     fn recover_table_tail_call(&mut self, op: OpId, dest: &Address) -> KunaResult<()> {
-        let oldin = self.data.obank().get(op).and_then(|o| o.get_in(0));
         let carrier = self.jump_target_carrier(op);
+        self.set_direct_target(op, dest)?;
+        self.recover_tail_call(op, dest, "tailcalljump")?;
+        if let (Some(storage), Some(idx)) = (carrier, self.data.get_call_specs_index(op)) {
+            self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+        }
+        Ok(())
+    }
+
+    /// Make `dest` the target of the computed transfer `op`, whose opcode the
+    /// caller changes to a direct one.
+    fn set_direct_target(&mut self, op: OpId, dest: &Address) -> KunaResult<()> {
+        let oldin = self.data.obank().get(op).and_then(|o| o.get_in(0));
         let coderef = self.data.new_code_ref(dest);
         self.data.op_set_input(op, coderef, 0)?;
         if let Some(vn) = oldin {
@@ -1932,9 +1966,58 @@ following this call as a branch"
                 self.data.delete_varnode(vn)?;
             }
         }
-        self.recover_tail_call(op, dest, "tailcalljump")?;
-        if let (Some(storage), Some(idx)) = (carrier, self.data.get_call_specs_index(op)) {
-            self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+        Ok(())
+    }
+
+    /// The addresses the computed jump or return `op` takes that this function
+    /// pushed: `None` when it takes none, and `Some(None)` when it does but the
+    /// set is not proven, or holds another function's entry. A site the caller
+    /// stated something about is the caller's.
+    fn pushed_targets(&mut self, op: OpId) -> Option<Option<Vec<Address>>> {
+        let transfer = self.data.obank().get(op)?;
+        if !matches!(transfer.code(), OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN) || transfer.get_halt_type() != 0 {
+            return None;
+        }
+        let returns = transfer.code() == OpCode::CPUI_RETURN;
+        let site = transfer.get_addr().clone();
+        if self.data.get_override().get_flow_override(&site) != crate::overrides::flow_type::NONE
+            || self.env.stated_jump_targets(&site).is_some()
+            || self.env.stated_callee_site(&self.data, &site)
+        {
+            return None;
+        }
+        let (env, entry) = (self.env, self.data.get_address());
+        let tables = self.data.jumpvec_slice();
+        let jumps = self.pushed_jumps.get_or_insert_with(|| {
+            let cases = |table: &crate::jumptable::JumpTable| {
+                let to = table.address_table().iter().map(|case| case.get_offset()).collect();
+                (table.get_op_address().get_offset(), to)
+            };
+            env.pushed_jumps(entry, &tables.iter().map(cases).collect())
+        });
+        let Some(constants) = jumps.get(&site.get_offset()) else {
+            return (returns && env.leaves_block(entry, &site)).then_some(None);
+        };
+        let space = site.get_space()?;
+        let targets: Option<Vec<Address>> =
+            constants.as_ref().map(|to| to.iter().map(|&at| Address::new(std::rc::Rc::clone(space), at)).collect());
+        Some(targets.filter(|to| to.iter().all(|at| env.query_call(at).is_none())))
+    }
+
+    /// Follow the transfer `op` to an address this function pushed as what it
+    /// is, a jump inside the function: direct when it has one target, and else a
+    /// computed jump, which [`Self::recover_jump_tables`] gives its targets. A
+    /// return whose targets are not proven becomes a computed jump too, so the
+    /// function does not seem to end there.
+    fn take_pushed_jump(&mut self, op: OpId) -> KunaResult<()> {
+        let Some(targets) = self.pushed_targets(op) else { return Ok(()) };
+        if let Some([target]) = targets.as_deref() {
+            self.set_direct_target(op, target)?;
+            self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
+            let site = self.data.obank().get(op).expect("pushed jump: stale op").get_addr().clone();
+            self.applied_branch_overrides.insert(site);
+        } else {
+            self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCHIND);
         }
         Ok(())
     }
@@ -3036,6 +3119,7 @@ truncating the fall-through here"
             while !self.tablelist.is_empty() {
                 let new_tables = self.recover_jump_tables(run_pipeline, &mut unresolved)?;
                 self.tablelist.clear();
+                self.pushed_jumps = None;
                 let mark = self.data.obank().get_uniq_id();
                 let mut new_edges = Vec::new();
                 for jt_idx in new_tables {
@@ -4304,7 +4388,11 @@ truncating the fall-through here"
                 continue;
             };
             let _scope = crate::decompile_drive::JumpTableScope::enter(site.get_offset());
-            if let Some(targets) = self.env.stated_jump_targets(&site) {
+            let pushed = self.pushed_targets(op).flatten().map(|targets| {
+                let selector = crate::jumptable::StatedSelector::Address;
+                crate::jumptable::StatedJump { targets, selector }
+            });
+            if let Some(targets) = self.env.stated_jump_targets(&site).or(pushed.as_ref()) {
                 let table = crate::jumptable::JumpTable::from_stated_targets(op, site.clone(), targets);
                 let idx = if let Some(idx) = self.data.link_jump_table(op) {
                     self.data.jumpvec_mut()[idx] = table;

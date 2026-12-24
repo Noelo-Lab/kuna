@@ -1969,6 +1969,16 @@ which zeroes a dead local at `8(r1)` through `r10` before calling the
 seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
 counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
 
+`kuna-pushedjump.xml` checks a jump to an address the function itself pushed, how
+32-bit Delphi leaves a `finally` block, on i386 PE assembly in the fast mode. By
+`pop eax; jmp eax`, by `ret`, with two exits and with one block inside another the
+function goes on to its end (#3 to #6), and no pushed address is a function (#1);
+before, they were listed as functions and the function ended at the jump or the
+`ret`. After a cleanup that calls through a pointer, in a switch case, and where the
+walk never reaches it, the jump or `ret` stays unresolved (#7). A callback whose
+address is pushed for a call stays a function (#2), and so does the target of a
+`push; ret`.
+
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled
 (`spi_read32`): the callee states its return, so `get_id` returns the tail

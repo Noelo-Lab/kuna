@@ -859,7 +859,7 @@ fn host_bytes(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb, size: usize
 }
 
 /// Does a function the symbol table or the lazy entry set knows start at `at`?
-fn is_entry(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
+pub(crate) fn is_entry(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
     arch.is_lazy_entry(at) || arch.symboltab.find_function_across_scopes(&Address::new(space.clone(), at)).is_some()
 }
 

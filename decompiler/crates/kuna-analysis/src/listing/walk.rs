@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
 use kuna_sleigh::translate::Translate;
@@ -489,11 +490,12 @@ pub(super) fn walk(
         a32_tables, a64_tables, memo,
     };
 
-    let st = walk_plain(&ctx, arch, seeds, seed_funcs, painter, plan, frames, arm_walk, resumed);
-    let mut st = match x86_tables {
-        Some(tables) => super::kuna_x86listingswitch::reconcile(tables, &ctx, st),
-        None => st,
-    };
+    let mut st = walk_plain(&ctx, arch, seeds, seed_funcs, painter, plan, frames, arm_walk, resumed);
+    follow_pushed_jumps(&ctx, arch, &mut st);
+    if let Some(tables) = x86_tables {
+        st = super::kuna_x86listingswitch::reconcile(tables, &ctx, st);
+        follow_pushed_jumps(&ctx, arch, &mut st);
+    }
     if let Some(mode) = flow_mode {
         st.mode_runs.extend(super::kuna_flowmode::disagreeing_runs(&ctx, arch, mode));
     }
@@ -537,6 +539,38 @@ pub(super) fn extend_x86(
     state.refs = refs.into_edges();
     state.stack_callback_refs = callbacks.into_refs();
     within_budget(state)
+}
+
+/// What the walks of one [`follow_pushed_jumps`] may take together
+/// (`kuna_pushedjump.rs (from_push)`). The pushes left at its end stay callbacks'.
+const PUSHED_JUMP_BUDGET: usize = 1 << 18;
+
+/// Walk on at each address a function pushes and then jumps to, the rest of a
+/// Delphi function after a `finally` block
+/// ([`kuna_pushedjump`](kuna_decomp::kuna_pushedjump)). It is that function's own
+/// code, so the push is no callback's. The proof reads callees before the
+/// analysis has stated their names and no-return facts, so its walks are
+/// dropped at the end.
+fn follow_pushed_jumps(ctx: &StepCtx<'_>, arch: &Architecture, state: &mut WalkState) {
+    let mut asked = BTreeSet::new();
+    let mut budget = PUSHED_JUMP_BUDGET;
+    loop {
+        let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (&target, &push) in &state.stack_callback_refs {
+            if state.insns.contains_key(&target) || !asked.insert(target) {
+                continue;
+            }
+            let push = Address::new(Rc::clone(ctx.code_space), push);
+            for jump in kuna_decomp::kuna_pushedjump::from_push(arch, &push, target, &mut budget) {
+                edges.entry(jump).or_default().push(target);
+            }
+        }
+        if edges.is_empty() {
+            break;
+        }
+        extend_x86(ctx, state, &edges, |_| true);
+    }
+    arch.kuna_callee_purge.borrow_mut().forget_walks();
 }
 
 /// The serial or parallel walk, as [`walk`] runs it.

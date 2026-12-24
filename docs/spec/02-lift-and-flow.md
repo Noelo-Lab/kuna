@@ -1818,6 +1818,47 @@ The flow override changes only the current function's graph: it never registers
 or decodes the constant target as a function, because an unpacker destination
 can still be encrypted in the static image.
 
+**(kuna) Jumps to an address the function pushed — always on
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_pushedjump.rs`).** 32-bit
+Delphi leaves a `finally` block by pushing the address of the code after it,
+running the cleanup and jumping there, by `pop eax; jmp eax` or by `ret`. On
+x86-32 under a model that leaves the callee's pop unknown (the Windows models),
+the first computed jump or RETURN of a function, and the first after each round
+of recovered jump tables, walks it from its entry
+(`kuna_pushedjump.rs (of_function)`), through the tables known so far, and keeps
+for each instruction the constants every stack slot up to 0x100 above the stack
+pointer and every register popped from one can hold, up to 16 for each. Paths
+that meet keep a slot only when all of them know it, with the constants of all.
+A call moves the stack pointer by what `kuna_calleepurge` proves; one it proves
+nothing for, an indirect one included, forgets every slot.
+Copying a stack address to another register or to memory forgets the slots from
+that address up. A site is proven when it takes such constants, each of them
+the address of code, on every path, and the walk read every path of the function:
+no other computed jump, a known switch included, no `ret` below, no code that does
+not decode, no path that runs into another function, and no end of the walk's
+budget. `flow.rs (take_pushed_jump)` then makes a site with
+one address a BRANCH inside the function and gives a site with several a jump
+table of exactly those addresses.
+
+A site that takes a pushed address the walk does not prove, or the entry of a
+known function, stays a computed jump, and a RETURN among these becomes one, so
+the function does not seem to end there. So does a RETURN whose address the walk
+lost or never read where a `finally` block's exception handler starts right after
+it: a jump out, a jump back to the cleanup, and then the address that the
+instruction before the cleanup, or any other the walk read, pushes. A cleanup that
+is the function's own entry returns to its caller, so its RETURN stays one.
+
+What the walk does not settle: a RETURN whose address it lost, with no such
+handler after it, reads as the function's normal return. So does one read before
+a round of jump tables shows the case that pushes its address. A normal return
+that one path reaches with a code or string address still on the stack
+(`push offset message; call fatal; ret`, where nothing says that `fatal` does not
+return) becomes an unresolved jump. An `except` body, which only the runtime
+enters, may push another address and jump to an outer cleanup: the walk does not
+see it, so the cleanup's jump is given only the addresses of the normal paths.
+A site with a flow override or stated targets is left to them. The listing uses
+the same walk ([01](01-program-prep.md)).
+
 The RET-transfer walks, including the chain extension of an `override flow`
 call, and the bounded out-of-band raw decoder shared by `calltrampoline`,
 `callpopret` and the `funcboundflow` entry and padding checks use a private

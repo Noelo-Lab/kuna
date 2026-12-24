@@ -599,6 +599,18 @@ impl FlowEnvironment for ArchFlowEnv {
         self.arch().stated_jump_targets.get(site)
     }
 
+    fn pushed_jumps(
+        &self,
+        entry: &Address,
+        cases: &crate::kuna_pushedjump::Cases,
+    ) -> crate::kuna_pushedjump::PushedJumps {
+        crate::kuna_pushedjump::of_function(self.arch(), entry, cases)
+    }
+
+    fn leaves_block(&self, entry: &Address, ret: &Address) -> bool {
+        crate::kuna_pushedjump::leaves_block(self.arch(), entry, ret)
+    }
+
     fn stated_callee_site(&self, fd: &Funcdata, site: &Address) -> bool {
         crate::kuna_calleeoverride::is_stated(self.arch(), fd, site)
     }
