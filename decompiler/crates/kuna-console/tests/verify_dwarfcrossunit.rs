@@ -83,3 +83,14 @@ fn a_struct_in_another_unit_keeps_its_name_and_members() {
         prints(bin, "price_of", &["shop::price price_of(shop::item *item)", "item->cost"]);
     }
 }
+
+/// GCC defines a type unit's struct outside the scope that names it. Three structs
+/// named `node`, two of them 8 bytes long, stay three: read without their scopes,
+/// one had the members of another.
+#[test]
+fn a_struct_gcc_defines_outside_its_scope_keeps_its_qualified_name() {
+    let bin = "dwarfcrossunit_scope_gcc_x86_64.so";
+    prints(bin, "right_of", &["int4 right_of(tree::node *node)", "return node->right;"]);
+    prints(bin, "next_of", &["int4 next_of(list::node *node)", "return node->next;"]);
+    prints(bin, "to_of", &["int4 to_of(graph::node *node)", "return node->to;"]);
+}

@@ -155,6 +155,8 @@ impl<'a> Units<'a> {
             for (key, mut die) in self.read(dwarf, key) {
                 wanted.extend(self.follow(&mut die));
                 wanted.extend(die.parent.filter(|_| die.depth == 1));
+                // The declaration's scope names a type GCC defines at the unit's top level.
+                wanted.extend(die.origin_ref.filter(|_| die.depth == 1 && die.origin_is_spec));
                 all.insert(key, die);
                 changed.push(key);
             }

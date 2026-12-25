@@ -4843,6 +4843,9 @@ moves.
   declaration). The importer reads that type, what it refers to in turn, and the
   namespaces and classes that qualify its name
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfcrossunit.rs`).
+  GCC defines a type unit's struct at the unit's top level, so its scope is that of
+  the declaration its `DW_AT_specification` refers to
+  (`kuna_dwarfstructs.rs (naming_scope)`).
   Only an absent `DW_AT_type` means `void`. A reference it cannot follow leaves
   the type unknown: the return is recovered from the code, and a C prototype with
   such a parameter is not installed. A declaration whose signature no unit has is
