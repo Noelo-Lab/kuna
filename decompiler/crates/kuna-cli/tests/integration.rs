@@ -837,6 +837,9 @@ mod xrefs_unread_tables;
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
 
+#[path = "pair_in_place_cli.rs"]
+mod pair_in_place_cli;
+
 #[path = "zext_pair_returns.rs"]
 mod zext_pair_returns;
 

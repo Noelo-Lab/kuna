@@ -6621,6 +6621,11 @@ read a global into `%i1` for a store would otherwise come back as a swapped
 classify is computed, so an unfamiliar shape keeps today's answer. The RETURN is
 then rewritten to the surviving half and the dead concatenation destroyed.
 
+(kuna) A RETURN that leaves both registers of a little-endian pair as they came in is
+`return x;` of 8 bytes where another RETURN works its upper half out from the same
+argument (`kuna_returnuncomputed.rs (depends_on)`), and keeps the pair.
+`kuna-cli/tests/pair_in_place_cli.rs` pins it.
+
 Timing is the load-bearing detail. At recovery time the restore is still
 `COPY(LOAD(sp − k))` and indistinguishable from `return *p`, so there is nothing
 to decide on; the repair therefore runs in the one-shot tail, just before
