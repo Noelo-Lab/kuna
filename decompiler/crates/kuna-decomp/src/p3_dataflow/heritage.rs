@@ -5377,7 +5377,11 @@ impl Heritage {
             } else if pair_split {
                 vec![memrange.size / 2]
             } else if removevars.is_empty() && inputvars.is_empty() {
-                super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars)
+                let cuts = super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars);
+                if !cuts.is_empty() {
+                    super::kuna_pushedroom::forget(fd, memrange.size, &mut writevars);
+                }
+                cuts
             } else {
                 Vec::new()
             };

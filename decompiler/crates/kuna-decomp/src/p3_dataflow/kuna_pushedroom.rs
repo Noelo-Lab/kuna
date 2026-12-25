@@ -5,7 +5,8 @@
 //! to the pushed value through a `PIECE`, because the push covers the whole range. So
 //! `int x = n; f(&x);` is one value over two locals, and its C names two. [`cuts`] lets
 //! `Heritage::refinement` cut the range at the narrower accesses, as it does where
-//! nothing covers all of it.
+//! nothing covers all of it, and [`forget`] drops the push, or its half in each local
+//! would print as a first value that no register gave it.
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
@@ -42,6 +43,18 @@ pub(super) fn cuts(fd: &Funcdata, addr: &Address, size: int4, reads: &[VarnodeId
     let mut cuts: Vec<int4> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
     cuts.retain(|&cut| 0 < cut && cut < size && !spans.iter().any(|&(start, end)| start < cut && cut < end));
     cuts
+}
+
+/// Drop the pushes [`cuts`] found from the function and from `writes`: a local in the slot
+/// has no value before its own first store. One that something already reads is kept.
+pub(super) fn forget(fd: &mut Funcdata, size: int4, writes: &mut Vec<VarnodeId>) {
+    writes.retain(|&vn| {
+        let push = fd.vbank().get(vn).filter(|v| v.get_size() == size && v.has_no_descend()).and_then(|v| v.get_def());
+        push.is_none_or(|op| {
+            fd.op_destroy(op);
+            false
+        })
+    });
 }
 
 /// Is `vn` a copy of what a register holds at entry that neither passes an argument nor is

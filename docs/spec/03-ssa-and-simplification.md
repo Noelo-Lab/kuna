@@ -517,7 +517,8 @@ joined to the pushed value through a `PIECE`: one value over two locals. Where a
 writes that cover a stack range copy a register that neither passes an argument
 nor is kept for the caller, narrower writes stand beside them and nothing reads
 the whole, the range is cut at each end of a narrower access that no other
-narrower access crosses.
+narrower access crosses. The push itself is dropped (`forget`): its halves would print
+as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them.
 
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
