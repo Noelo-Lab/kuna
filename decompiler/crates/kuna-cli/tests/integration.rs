@@ -130,6 +130,9 @@ mod arm_isa_cli;
 #[path = "arm_variadic_returns.rs"]
 mod arm_variadic_returns;
 
+#[path = "cut_division_cli.rs"]
+mod cut_division_cli;
+
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
 
