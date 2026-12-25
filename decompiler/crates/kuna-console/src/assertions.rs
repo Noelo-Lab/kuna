@@ -94,6 +94,7 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
+use kuna_decomp::database::PrototypeSource;
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::{ParameterPieces, ProtoModel, PrototypePieces};
 use kuna_decomp::funcdata::Funcdata;
@@ -838,6 +839,9 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usiz
     let target = resolve_proto_target(prog, func)?;
     let model = declared_model(prog, &model);
     park_prototype(prog, &target, &mut pieces, model.as_ref());
+    if let Some(entry) = target.address() {
+        prog.arch_mut().symboltab.state_prototype_source(entry, PrototypeSource::Declared);
+    }
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
         kuna_decomp::kuna_callwide::DeclarationSource::Assertion);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Directive(slot));

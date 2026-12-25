@@ -55,6 +55,9 @@ use kuna_base::types::int4;
 use kuna_base::xml::{DocumentStorage, Element};
 
 use kuna_decomp::architecture::Architecture;
+use kuna_decomp::database::PrototypeSource;
+use kuna_decomp::fspec::PrototypePieces;
+use kuna_decomp::kuna_bytehonest::exported_type_name;
 use kuna_decomp::options::register_option_elements;
 use kuna_decomp::raw_arch::RawBinaryArchitectureCapability;
 use kuna_decomp::kuna_memoryspecs::{IntoSpecRoot, SpecRoot};
@@ -691,6 +694,8 @@ pub struct ConsoleProgram {
     /// (`AnalysisOutput::libctypes_bionic_aarch64`): the portable set plus the
     /// measured bionic overlay rows.
     libctypes_bionic_aarch64: bool,
+    /// (kuna) Whose C library a declared name follows, read off the image at load.
+    libc_platform: kuna_analysis::protos::kuna_libcsigs::LibcPlatform,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -1041,6 +1046,13 @@ impl ConsoleProgram {
     /// the order they were applied. Empty for a well-formed image.
     pub fn load_notes(&self) -> &[String] {
         &self.load_notes
+    }
+
+    /// (kuna) Whether the import whose stub or slot is at `addr` is one the ELF file
+    /// ties to no library that the built-in signatures describe, so that its name
+    /// alone states nothing.
+    pub fn is_unproven_import(&self, addr: u64) -> bool {
+        self.elf_functions.unproven_imports.contains(&addr)
     }
 
     /// What became of each configured `.fid` database (see
@@ -3555,11 +3567,13 @@ impl ConsoleProgram {
     /// whenever two share a spelling (an import thunk and its IAT slot).
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
-    /// named an entry that already carries a locked prototype from a stronger
-    /// source. Returns whether the libc table seeded a signature; the SDK table's
-    /// (`wintypes`) sets its own calling convention and returns `false`.
+    /// named an entry whose prototype something states: the caller, the debug
+    /// information, or the table for the import the loader binds there, which a
+    /// new name does not change. Returns whether the libc table seeded a signature;
+    /// the SDK table's (`wintypes`) sets its own calling convention and returns `false`.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
+        if self.arch().symboltab.stated_prototype(addr).is_some() { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The ABI policy is the load-time pass's decision, not a fresh one:
         // only an image the target gate accepted may be handed the glibc field
@@ -3581,7 +3595,7 @@ impl ConsoleProgram {
         };
         let pieces = {
             let types = self.arch().types();
-            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming)
+            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming, self.libc_platform)
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
@@ -5470,6 +5484,7 @@ fn empty_program(
         libctypes_lp64_portable: false,
         libctypes_lp64_opaque: false,
         libctypes_bionic_aarch64: false,
+        libc_platform: Default::default(),
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -6762,6 +6777,9 @@ pub(crate) fn bootstrap_object(
         }
     }
     prog.load_notes = load_notes;
+    prog.libc_platform = kuna_analysis::loadimage_object::parse_object(&*bytes)
+        .map(|file| kuna_analysis::protos::kuna_libcsigs::LibcPlatform::of(&file))
+        .unwrap_or_default();
     prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
@@ -6920,6 +6938,48 @@ fn commit_input_hints(
     for (entry, list) in hints {
         prog.arch_mut().loader_input_hints.entry(entry).or_insert_with(|| Rc::new(list));
     }
+}
+
+/// (kuna) Whether two declarations state the same input count, variadic slot and
+/// return type as printed: each is built from its own debug entry, so their types
+/// are never one object.
+fn same_prototype_shape(arch: &Architecture, a: &PrototypePieces, b: &PrototypePieces) -> bool {
+    let returned = |pieces: &PrototypePieces| pieces.outtype.as_ref().map(|ty| exported_type_name(arch, ty));
+    a.intypes.len() == b.intypes.len()
+        && a.first_var_arg_slot == b.first_var_arg_slot
+        && returned(a) == returned(b)
+}
+
+/// (kuna) Park each DWARF prototype on its entry and name the debug information
+/// as its source. Where functions folded onto one entry disagree on its shape,
+/// the last one stays parked and none is stated.
+fn park_dwarf_prototypes(
+    prog: &mut ConsoleProgram,
+    code_space: &Rc<AddrSpace>,
+    prototypes: Vec<(u64, PrototypePieces)>,
+) {
+    let mut disputed = BTreeSet::new();
+    for (addr, pieces) in prototypes {
+        let a = Address::new(Rc::clone(code_space), addr);
+        let arch = prog.arch_mut();
+        if let Some((held, PrototypeSource::DebugInfo)) = arch.symboltab.stated_prototype(&a) {
+            if !same_prototype_shape(arch, held, &pieces) {
+                disputed.insert(addr);
+            }
+        }
+        arch.set_function_prototype_pieces_at(&a, pieces);
+        if !disputed.contains(&addr) {
+            arch.symboltab.state_prototype_source(&a, PrototypeSource::DebugInfo);
+        }
+    }
+}
+
+/// (kuna) Whether `pieces`, bound to an address, are the library function's own
+/// declaration: a built-in table's, not an intrinsic's or a composed helper's.
+/// The table lists the four values glibc's `ptrace` reads, but its declaration
+/// is `(request, ...)`.
+fn declares_import(pieces: &PrototypePieces) -> bool {
+    pieces.kuna_library_table && pieces.name != "ptrace"
 }
 
 fn commit_analysis_output(
@@ -8060,7 +8120,15 @@ fn commit_analysis_output(
             continue;
         }
         let a = Address::new(Rc::clone(code_space), addr);
+        // A stub bound to a function the image defines reaches no import, and the
+        // name of an import of no known library is not the table's.
+        let stated = declares_import(&pieces)
+            && !prog.is_unproven_import(addr)
+            && kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, addr).is_none();
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
+        if stated {
+            prog.arch_mut().symboltab.state_prototype_source(&a, PrototypeSource::LibraryTable);
+        }
     }
     let held: Vec<_> = out
         .arm_float_prototypes
@@ -8140,16 +8208,16 @@ fn commit_analysis_output(
     //     uses, and the only one that survives C++ (a demangled template name is
     //     normalized to `maxof`; a qualified name lives in a nested scope the
     //     global by-name query never reaches). Empty when the gate is off.
-    for (addr, pieces) in dwarf_prototypes {
-        let a = Address::new(Rc::clone(code_space), addr);
-        prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
-    }
+    park_dwarf_prototypes(prog, code_space, dwarf_prototypes);
     for fact in go_prototypes {
         let a = Address::new(Rc::clone(code_space), fact.entry);
         if let Some(site) = fact.status_site {
             prog.arch_mut().go_chanrecv_status_sites.insert(fact.entry, site);
         }
         prog.arch_mut().set_go_dwarf_prototype_at(&a, fact.pieces, fact.string_input);
+        if fact.as_declared {
+            prog.arch_mut().symboltab.state_prototype_source(&a, PrototypeSource::DebugInfo);
+        }
         if let Some(receiver) = fact.pointer_receiver {
             prog.arch_mut().symboltab.attach_go_pointer_receiver(&a, receiver);
         }
@@ -8333,7 +8401,7 @@ fn commit_analysis_output(
     //    `IfcDecompile` (via `dwarf_locals_for` -> the `map addr`/`seed_mapped_symbols`
     //    path) — exactly how the console carries a hand-typed `map addr` stack
     //    symbol across the IR rebuild. `stack_offset` is already in stack-space
-    //    coordinates (`call_frame_cfa + fbreg`); the Address is built lazily at
+    //    coordinates (the frame base plus `fbreg`); the Address is built lazily at
     //    lookup so it binds the live stack space.
     for fact in out.locals {
         prog.dwarf_locals
@@ -8690,9 +8758,54 @@ mod tests {
         assert!(prog.local_directives().slots.is_empty());
     }
 
+    /// Folded functions state their entry's prototype only where they agree:
+    /// pointers to two types differ, and a third function does not settle it.
+    #[test]
+    fn folded_functions_that_disagree_leave_their_entry_unstated() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/fauxware").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        prog.commit_pending_analysis().unwrap();
+        let entry = prog.lookup_symbol("main").unwrap();
+        let types = prog.arch().types_rc();
+        let returning = |pointee| PrototypePieces {
+            outtype: Some(types.get_type_pointer(8, pointee, 1).unwrap()),
+            first_var_arg_slot: -1,
+            ..Default::default()
+        };
+        let number = returning(types.get_base(4, type_metatype::TYPE_INT).unwrap());
+        let text = returning(types.get_type_char(1).unwrap());
+        let mut stated = |folded: &[&PrototypePieces]| {
+            let folded = folded.iter().map(|&pieces| (entry.get_offset(), pieces.clone())).collect();
+            super::park_dwarf_prototypes(&mut prog, entry.get_space().unwrap(), folded);
+            prog.arch().symboltab.stated_prototype(&entry).is_some()
+        };
+        assert!(stated(&[&number, &number]));
+        assert!(!stated(&[&number, &text]));
+        assert!(!stated(&[&number, &text, &text]));
+    }
+
+    /// The built-in table declares an import, except `ptrace`, whose declaration
+    /// is variadic where the table's is not; nothing else on the stream does.
+    #[test]
+    fn the_library_table_declares_every_import_but_ptrace() {
+        let pieces = |name: &str, kuna_library_table| PrototypePieces {
+            name: name.to_string(),
+            kuna_library_table,
+            ..Default::default()
+        };
+        assert!(super::declares_import(&pieces("puts", true)));
+        assert!(!super::declares_import(&pieces("ptrace", true)));
+        assert!(!super::declares_import(&pieces("_CIsin", false)));
+    }
+
     use std::rc::Rc;
 
     use kuna_base::space::{spacetype, AddrSpace};
+    use kuna_decomp::dtype::{type_metatype, TypeFactory};
+    use kuna_decomp::fspec::PrototypePieces;
     use kuna_num::opcodes::OpCode;
     use kuna_num::pcoderaw::VarnodeData;
 

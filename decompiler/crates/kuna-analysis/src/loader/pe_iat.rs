@@ -72,17 +72,28 @@ use crate::kuna_namesource::NameSource;
 /// thunk entry a direct `call` targets), plus the PE exports.  Empty when the
 /// input is not a PE, has no import directory, or the layout is unparsable.
 pub(crate) fn resolve_pe_imports(file: &object::File, bytes: &[u8]) -> Vec<ImportSym> {
+    resolve_from_dlls(file, bytes, |_| true)
+}
+
+/// The IAT slots and thunk veneers of the functions a PE imports from Winsock.
+pub(crate) fn winsock_imports(file: &object::File, bytes: &[u8]) -> HashSet<u64> {
+    let imports = resolve_from_dlls(file, bytes, is_winsock_dll).into_iter();
+    imports.filter(|sym| sym.kind == ImportSymKind::Import).map(|sym| sym.addr).collect()
+}
+
+/// [`resolve_pe_imports`] for the imports of the DLLs `from` takes, by name.
+fn resolve_from_dlls(file: &object::File, bytes: &[u8], from: fn(&[u8]) -> bool) -> Vec<ImportSym> {
     // Branch on the concrete PE width: the typed parsers (`PeFile32`/`PeFile64`)
     // expose the Import Directory + thunk widths the neutral `object::File` view
     // does not.  A `FileKind` we do not recognize (or a parse failure) yields an
     // empty result — never an error.
     match FileKind::parse(bytes) {
         Ok(FileKind::Pe64) => match PeFile64::parse(bytes) {
-            Ok(pe) => collect::<ImageNtHeaders64>(file, &pe, bytes, 8),
+            Ok(pe) => collect::<ImageNtHeaders64>(file, &pe, bytes, 8, from),
             Err(_) => Vec::new(),
         },
         Ok(FileKind::Pe32) => match PeFile32::parse(bytes) {
-            Ok(pe) => collect::<ImageNtHeaders32>(file, &pe, bytes, 4),
+            Ok(pe) => collect::<ImageNtHeaders32>(file, &pe, bytes, 4, from),
             Err(_) => Vec::new(),
         },
         _ => Vec::new(),
@@ -200,6 +211,10 @@ fn is_c_runtime_dll(dll: &[u8]) -> bool {
         || dll == b"crtdll.dll"
 }
 
+fn is_winsock_dll(dll: &[u8]) -> bool {
+    dll.eq_ignore_ascii_case(b"ws2_32.dll") || dll.eq_ignore_ascii_case(b"wsock32.dll")
+}
+
 /// [`resolve_pe_import_slots`] over a typed `PeFile`: reuse the INT/IAT lockstep
 /// walk purely for its slot-VA side table, then widen each slot to its pointer.
 fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)> {
@@ -210,6 +225,7 @@ fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)>
             &it,
             pe.relative_address_base(),
             ptr,
+            |_| true,
             &mut discard,
             &mut slot_to_name,
         );
@@ -221,12 +237,14 @@ fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)>
 
 /// Walk the Import Directory of a typed `PeFile`, pairing the INT (names) and IAT
 /// (slot addresses) in lockstep, then decode the `FF 25` thunk veneers and append
-/// the exports.  `ptr` is the IAT slot width (8 for PE32+, 4 for PE32).
+/// the exports.  `ptr` is the IAT slot width (8 for PE32+, 4 for PE32), and `from`
+/// picks the DLLs whose imports are read.
 fn collect<Pe: ImageNtHeaders>(
     neutral: &object::File,
     pe: &PeFile<Pe>,
     bytes: &[u8],
     ptr: u64,
+    from: fn(&[u8]) -> bool,
 ) -> Vec<ImportSym> {
     let mut out: Vec<ImportSym> = Vec::new();
 
@@ -236,7 +254,7 @@ fn collect<Pe: ImageNtHeaders>(
     let mut slot_to_name: std::collections::HashMap<u64, (Vec<u8>, NameSource)> = std::collections::HashMap::new();
 
     if let Ok(Some(it)) = pe.import_table() {
-        walk_import_table::<Pe>(&it, image_base, ptr, &mut out, &mut slot_to_name);
+        walk_import_table::<Pe>(&it, image_base, ptr, from, &mut out, &mut slot_to_name);
     }
 
     // Thunk veneers: a direct `call thunk` to a `jmp [rip+disp]` (`FF 25 …`)
@@ -294,12 +312,13 @@ pub fn data_exports(file: &object::File) -> Vec<(u64, Vec<u8>)> {
         .collect()
 }
 
-/// Walk one import table, emitting an [`ImportSym`] per IAT slot and recording the
-/// slot-VA → name map (for the thunk-veneer decode).
+/// Walk one import table, emitting an [`ImportSym`] per IAT slot of the DLLs `from`
+/// takes and recording the slot-VA → name map (for the thunk-veneer decode).
 fn walk_import_table<Pe: ImageNtHeaders>(
     it: &ImportTable<'_>,
     image_base: u64,
     ptr: u64,
+    from: fn(&[u8]) -> bool,
     out: &mut Vec<ImportSym>,
     slot_to_name: &mut std::collections::HashMap<u64, (Vec<u8>, NameSource)>,
 ) {
@@ -310,6 +329,9 @@ fn walk_import_table<Pe: ImageNtHeaders>(
     while let Ok(Some(desc)) = descs.next() {
         // The DLL name (for ordinal synthesis); best-effort.
         let dll = it.name(desc.name.get(LE)).unwrap_or(b"");
+        if !from(dll) {
+            continue;
+        }
 
         // The INT (`original_first_thunk`) carries the *names*; the IAT
         // (`first_thunk`) is the slot table.  A bound import may have a zero INT,

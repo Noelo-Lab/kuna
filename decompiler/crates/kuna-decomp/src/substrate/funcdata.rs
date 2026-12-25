@@ -257,6 +257,9 @@ pub struct Funcdata {
     /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
     /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
     pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
+    /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
+    /// ([`crate::kuna_flowgraph::capture`]).
+    pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
     /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
     /// loaded the canary through.
     pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
@@ -818,6 +821,8 @@ pub struct Funcdata {
     /// (kuna `voidret`) A reader keeps this function's float return as another
     /// type, so the float-register vote on the return is withdrawn.
     kuna_float_return_withdrawn: bool,
+    /// (kuna `voidret`) Whether a caller computes with what this function returns.
+    kuna_return_computed_with: bool,
     /// (kuna `floatbits`) An inference pass typed this function's return a
     /// float because its float-register input reaches it only through bit ops.
     kuna_float_bits_return: bool,
@@ -1077,6 +1082,7 @@ impl Funcdata {
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
+            kuna_flow_graph: None,
             kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -1226,6 +1232,7 @@ impl Funcdata {
             kuna_forced_return: Vec::new(),
             kuna_forced_return_planted: Vec::new(),
             kuna_float_return_withdrawn: false,
+            kuna_return_computed_with: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
@@ -2127,6 +2134,16 @@ impl Funcdata {
     /// (kuna `voidret`) Is the float-register vote on the return withdrawn?
     pub fn kuna_float_return_withdrawn(&self) -> bool {
         self.kuna_float_return_withdrawn
+    }
+
+    /// (kuna `voidret`) Record whether a caller computes with what this function returns.
+    pub fn kuna_set_return_computed_with(&mut self, computed: bool) {
+        self.kuna_return_computed_with = computed;
+    }
+
+    /// (kuna `voidret`) Does a caller compute with what this function returns?
+    pub fn kuna_return_computed_with(&self) -> bool {
+        self.kuna_return_computed_with
     }
 
     /// (kuna `floatbits`) Note that an inference pass typed the return a float
@@ -4764,6 +4781,16 @@ impl Funcdata {
         &self.kuna_flow_ranges
     }
 
+    /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
+    /// that built this function's IR, in engine byte offsets, or `None` before
+    /// the flow runs, on a thread that keeps no graphs
+    /// ([`crate::kuna_flowgraph::keep`]), and for a flow that cannot be read as
+    /// instructions
+    /// ([`crate::kuna_flowgraph`]).
+    pub fn flow_graph(&self) -> Option<&std::sync::Arc<crate::kuna_flowgraph::FlowGraph>> {
+        self.kuna_flow_graph.as_ref()
+    }
+
     /// Get the basic blocks container (C++ `getBasicBlocks`).
     pub fn bblocks_ref(&self) -> &BlockGraph {
         &self.bblocks
@@ -5478,6 +5505,7 @@ impl Funcdata {
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_flow_graph = None;
         self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
@@ -5538,6 +5566,7 @@ impl Funcdata {
         if self.funcp.has_store() {
             if let Some(types) = glb.types() {
                 let _ = self.funcp.clear_unlocked_output(types);
+                let _ = self.funcp.reset_size_locked_inputs(types);
             }
             self.funcp.clear_unlocked_input();
         }

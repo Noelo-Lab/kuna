@@ -724,6 +724,9 @@ pub struct ElfFunctionProvenance {
     pub glibc_imports: std::collections::HashMap<u64, String>,
     /// The Thumb entry in front of an ARM PLT stub, to the stub.
     pub stub_entries: std::collections::HashMap<u64, u64>,
+    /// The import stubs and slots whose import the file ties to no library that the
+    /// built-in signatures describe ([`crate::loader::elf_plt::unproven_imports`]).
+    pub unproven_imports: HashSet<u64>,
 }
 
 /// One **data** symbol: a defined `.symtab`/`.dynsym` `STT_OBJECT` entry (the BFD
@@ -942,6 +945,9 @@ pub struct ObjectLoadImage {
     /// Each code import's `GLOB_DAT` GOT slot, listed once at load
     /// ([`crate::loader::kuna_elfgotimports::function_slots`]).
     got_function_slots: Vec<(u64, Vec<u8>)>,
+    /// The load-time fixups this loader read: the words it did not apply when the
+    /// list is complete, else why the bytes are no run-time value.
+    fixups: kuna_sleigh::loadimage::FixupCoverage,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
     /// The address space the file bytes map to (C++ `spaceid`, null until
@@ -1400,6 +1406,38 @@ fn patch_segments(segments: &mut [Segment], vma: u64, value: u64, width: usize, 
     false
 }
 
+/// The fixup words whose run-time value the image bytes do not hold, as
+/// [`kuna_sleigh::loadimage::FixupCoverage`]: `Complete` only when every relocation
+/// table was read. `written` is the words the loader already applied.
+fn fixup_coverage_of(file: &object::File, bytes: &[u8], written: &HashSet<u64>) -> kuna_sleigh::loadimage::FixupCoverage {
+    use crate::loader::kuna_dataptrs::Coverage;
+    use crate::loader::kuna_dynrelocs::FixupKind;
+    use kuna_sleigh::loadimage::FixupCoverage;
+    let sites = crate::loader::kuna_dynrelocs::fixup_sites(file, bytes);
+    match sites.coverage {
+        Coverage::Complete(_) => FixupCoverage::Complete(std::sync::Arc::new(
+            sites
+                .sites
+                .iter()
+                .filter(|f| match f.kind {
+                    // A rebase with a known target holds it (written, or an SHT_RELR / REL addend in place).
+                    FixupKind::Rebase => f.target.is_none() && !written.contains(&f.vma),
+                    // A bind to an import holds 0 (a Mach-O bind is written as 0); an IFUNC bind is skipped.
+                    FixupKind::Bind => f.target.is_none() || !written.contains(&f.vma),
+                    FixupKind::Relocation => true,
+                })
+                .map(|f| (f.vma, f.width))
+                .collect::<std::collections::BTreeMap<u64, u8>>(),
+        )),
+        Coverage::Partial(_) => {
+            FixupCoverage::Partial(sites.reason.unwrap_or_else(|| "some relocation tables were not read".into()))
+        }
+        Coverage::None | Coverage::Unsupported => {
+            FixupCoverage::Unknown("the image keeps no relocation metadata kuna reads".into())
+        }
+    }
+}
+
 fn runtime_code_relocation(file: &object::File<'_>) -> bool {
     let pe_directories = match file {
         object::File::Pe32(pe) => Some(pe.data_directories()),
@@ -1848,6 +1886,8 @@ impl ObjectLoadImage {
                 .then(|| crate::loader::elf_dynseg::bindings(&file, bytes));
             let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes, bindings.as_ref());
             segment_stubs = from_segments;
+            elf_functions.unproven_imports = crate::loader::elf_plt::unproven_imports(&file, &stubs).into_iter()
+                .map(|addr| if arm32_decoder { addr & !1 } else { addr }).collect();
             if let Some(linkage) = &mips_linkage {
                 elf_functions.bound_import_stubs.extend(linkage.stub_entries());
             } else {
@@ -2057,6 +2097,7 @@ impl ObjectLoadImage {
         }
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
+        let fixups = fixup_coverage_of(&file, bytes, &dynrelocs.writes.iter().map(|w| w.vma).collect());
 
         let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
             &file,
@@ -2064,6 +2105,7 @@ impl ObjectLoadImage {
         );
         Ok(ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
+            fixups,
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2281,6 +2323,7 @@ impl ObjectLoadImage {
 
         Ok(ObjectLoadImage {
             runtime_code_relocation: true,
+            fixups: kuna_sleigh::loadimage::FixupCoverage::Unknown("a relocatable object links into other modules".into()),
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2786,6 +2829,10 @@ impl LoadImage for ObjectLoadImage {
         self.in_code_space(entry) && self.elf_functions.bound_import_slots.contains(&entry.get_offset())
     }
 
+    fn fixup_coverage(&self) -> kuna_sleigh::loadimage::FixupCoverage {
+        self.fixups.clone()
+    }
+
     fn arm_vfp_args(&self) -> bool { self.arm_vfp_args }
 
     fn float_arg_registers(&self) -> Option<bool> { self.float_arg_registers }
@@ -2976,7 +3023,11 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.imports = self.elf_functions.imports.drain()
             .map(|addr| addr.wadd(badjust)).collect();
-        for set in [&mut self.elf_functions.bound_import_stubs, &mut self.elf_functions.bound_import_slots] {
+        for set in [
+            &mut self.elf_functions.bound_import_stubs,
+            &mut self.elf_functions.bound_import_slots,
+            &mut self.elf_functions.unproven_imports,
+        ] {
             *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
         }
         self.elf_functions.ambiguous_mips_stubs = self.elf_functions.ambiguous_mips_stubs.drain()

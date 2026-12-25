@@ -3033,8 +3033,9 @@ classified:
   RISC-V64. Once `fillinMap` has mapped a non-variadic call's trials, and before
   its inputs are built, a used trial whose value is that low piece of an unwritten
   input is widened to the input when the caller's locked prototype states a
-  pointer or integer parameter in exactly that register, the register is exactly
-  the general-purpose entry the trial was mapped to, the piece is that entry's
+  pointer, an integer or a word of stated size alone (`undefined8`) in exactly
+  that register, the register is exactly the general-purpose entry the trial was
+  mapped to, the piece is that entry's
   least significant part, no other trial overlaps it, and the callee's own
   recovered prototype (`protoorder`) states no narrower parameter there. The call
   then passes `p`. A stated struct passed in the register keeps its field
@@ -3046,7 +3047,10 @@ classified:
   argument, as above. A variadic call keeps the width its format gave (x86-64
   `__printf_chk(1,"%*lu ",w,n)` passes the `int` width in `edx` while the
   function writes all of `rdx` elsewhere), a recovered or 32-bit parameter keeps
-  its piece, and float entries and stack slots are not widened.
+  its piece, and float entries and stack slots are not widened. A word stated by
+  its size alone reaches this step whole because sub-variable flow leaves a
+  stated input at its stated size (see its refusals in the simplification
+  chapter), as it does a typed one.
   The rule names no target. In x86-64 C code the return register `rax` is not
   an argument register, so a narrow return splits nothing a call reads, but a
   32-bit read of an incoming `rdi` or `rsi` (`cmp edi,5`) splits it the same
@@ -5007,7 +5011,17 @@ see the (kuna) home-slot section in 4.4); `fillin_map` orders them (with the (ku
 gap-tolerance above, which applies only to this call of it); recovered-but-unreferenced
 parameters get fresh input Varnodes unless something already overlaps the
 slot; and the store is rewritten with each parameter typed from its
-HighVariable (`update_input_types`). **`ActionOutputPrototype`**
+HighVariable (`update_input_types`). A locked parameter list is left alone,
+except for a parameter whose size alone is declared (a locked undefined type,
+as `undefined8` in a prototype): its Varnode was never locked to a type, so inference has typed
+the body by its uses, and `refine_size_locked_inputs` declares it with that same
+type. Upstream does this in `ActionNameVars::linkSymbols`, through
+`Scope::overrideSizeLockType` on the parameter's Symbol; the port keeps
+parameters in the prototype's own store, so it is done here. Its storage, size
+and lock stay, and `Funcdata::clear` takes the type back before a restart. A type
+a directive states for it is no longer a size alone, and stays. A
+parameter inference learned nothing about keeps the undefined type.
+**`ActionOutputPrototype`**
 (`coreaction_protos.rs (ActionOutputPrototype)`) sets the return storage and
 type from the first RETURN's recovered value. Earlier, inside mainloop
 between return recovery and dead-code elimination, **`ActionRestrictLocal`**
@@ -12785,8 +12799,9 @@ it: heritage sizes its own trial by the range the function names, and gcc -O1's
 i386 `call zsum; or $0xff,%edx; ret`, whose callers read `edx:eax`, `eax` is
 planted and the `edx` the function writes keeps the trial heritage gives it.
 Where `passthrough` claimed the storage as an argument the function forwards to
-a tail call, nothing is planted, and the callers' read reaches the RETURN only
-through the tail callee's result: ARM u-boot's `bootm_run` is `ldr r1,=..; movw
+a tail call, and a call reaches every live RETURN, nothing is planted, and the
+callers' read reaches the RETURN only through the tail callee's result: ARM
+u-boot's `bootm_run` is `ldr r1,=..; movw
 r2,#0x80f; b boot_run`, which leaves `r0` as it found it. Each tail callee still
 recovered `void` that a live RETURN is reached from (`passthrough`'s
 `producing_call`) then gets a read of the storage filed for it
@@ -12795,6 +12810,17 @@ result does below. Forced in turn, `boot_run` (`str r1,[r0,#0x14]; ..; b
 bootm_run_states`) returns its own tail callee's result, and `bootm_run` is
 decompiled again as a function waiting on it, where `passthrough` hands that
 result on.
+A RETURN that no call reaches hands back the argument itself where the first
+argument and the result share a register (AArch64 `x0`, ARM `r0`): `if (!p)
+return 0; return key(p);` is `cbz x0,1f; b key; 1: ret`, and the path to `ret`
+sets nothing. The read is planted there, and such a RETURN counts as one that
+returns a value (`kuna_voidret.rs (leaves_argument)`) when another live RETURN
+sets the register and a caller computes with the value (`kuna_voidret.rs
+(used_storage)`). Where none sets it, the function stays `void`: a caller compiled
+with gcc's `-fipa-ra` may be reading its own value past the call. It stays `void`
+too where a caller only returns the value or passes it on, since `void f(T *p) {
+if (p) free(p); }` is the same code: libksba's `ksba_free` leaves in `x0` what
+callers with a result of their own hand back on another path.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused
