@@ -31,7 +31,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
 use crate::context::{BlockId, OpId, VarnodeId};
-use crate::fspec::EXTRAPOP_UNKNOWN;
+use crate::fspec::{FuncCallSpecs, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
 use crate::p4_calls::kuna_calleepurge as purge;
 
@@ -120,6 +120,9 @@ struct Depths {
     frame: Option<i64>,
     /// The `ret` of each `finally` part, with the block it goes to.
     jumps: Vec<(BlockId, BlockId)>,
+    /// The block and the place in its moves of each `try`'s first push, with the block of the
+    /// `ret` that ends its `finally` part. That `ret` leaves the stack as it was there.
+    tries: Vec<(BlockId, usize, BlockId)>,
     /// Two paths disagree, as at a loop of pushes: nothing here can be trusted.
     conflict: bool,
 }
@@ -173,16 +176,16 @@ fn balanced_pops(
     let blocks: Vec<BlockId> = (0..data.bblocks_get_size()).map(|i| data.bblocks_get_block(i)).collect();
     let at = |op: OpId| data.obank().get(op).map(|op| op.get_addr().get_offset());
     let is_load = |op: &OpId| data.obank().get(*op).is_some_and(|op| op.code() == OpCode::CPUI_LOAD);
-    let moves_of = |block| {
+    let moves_of = |block| -> (Vec<Option<uintb>>, Vec<Move>) {
         let ops: Vec<OpId> = data.bb_ops(block);
         let loads: Vec<_> = ops.iter().copied().filter(is_load).map(at).collect();
         let step = |&op: &OpId| match stack_move(data, stack_pointer, op)? {
             Move::By(amount) if amount > 0 && !loads.contains(&at(op)) => Some(Move::Frees(amount)),
             step => Some(step),
         };
-        ops.iter().filter_map(step).collect()
+        ops.iter().filter_map(|op| Some((at(*op), step(op)?))).unzip()
     };
-    let moves: Vec<Vec<Move>> = blocks.iter().map(|&block| moves_of(block)).collect();
+    let (places, moves): (Vec<_>, Vec<_>) = blocks.iter().map(|&block| moves_of(block)).collect();
     // `push imm` may copy the constant first.
     let constant = |op: OpId| {
         let op = data.obank().get(op)?;
@@ -210,6 +213,14 @@ fn balanced_pops(
         if let Some(next) = after_finally(&pushed, at.get_offset()) {
             let starts = |&&block: &&BlockId| data.bblocks_block_start(block).get_offset() == next;
             depths.jumps.extend(blocks.iter().find(starts).map(|&next| (block, next)));
+            // `push ebp; push handler; push fs:[eax]`, where the handler follows the `ret`.
+            let handler = pushed.iter().find(|&&(_, to)| to == at.get_offset().wrapping_add(1)).map(|push| push.0);
+            for (i, places) in places.iter().enumerate() {
+                let Some(push) = places.iter().position(|&place| place == handler).filter(|&push| push > 0) else { continue };
+                if moves[i][push - 1..].iter().take_while(|step| matches!(step, Move::By(-4))).count() >= 3 {
+                    depths.tries.push((blocks[i], push - 1, block));
+                }
+            }
         } else {
             let released = ops[load..].iter().filter_map(|&op| match stack_move(data, stack_pointer, op)? {
                 Move::By(amount) => Some(amount),
@@ -267,6 +278,12 @@ fn solve_block(
             Move::Unknown => None,
         };
         before.push(depth);
+    }
+    for &(_, at, last) in depths.tries.iter().filter(|a_try| a_try.0 == block) {
+        if let Some(outside) = before[at] {
+            let old = *depths.end.entry(last).or_insert(outside);
+            depths.conflict |= old != outside;
+        }
     }
     let graph = data.bblocks_ref().block(block);
     if let Some(end) = depth {
@@ -344,12 +361,36 @@ fn stack_move(data: &Funcdata, stack_pointer: &Address, op: OpId) -> Option<Move
     })
 }
 
+/// The end of the stack words of `call`, from its callee's entry, that its caller removes
+/// after it. The callee reads every one of them.
+pub(crate) fn removed_end(call: &FuncCallSpecs) -> Option<i64> {
+    let pops = call.argument_pops();
+    let pop = Some(call.get_effective_extra_pop()).filter(|&pop| pop != EXTRAPOP_UNKNOWN && !pops.is_empty())?;
+    // `pop ecx` is one byte.
+    Some(i64::from(pop) + 4 * (pops.end - pops.start) as i64)
+}
+
+/// The addresses of the pops that remove the arguments of the calls of a function, in order.
+pub(crate) fn argument_removals(data: &Funcdata) -> Vec<Range<uintb>> {
+    if !data.get_arch().delphi_register {
+        return Vec::new();
+    }
+    let pops = data.call_specs().iter().map(|call| call.argument_pops().clone());
+    let mut removals: Vec<_> = pops.filter(|pops| !pops.is_empty()).collect();
+    removals.sort_by_key(|pops| pops.start);
+    removals
+}
+
 /// Can `vn`, a register at a call, hold an argument that its caller has just removed from
-/// the stack after an earlier call?
-pub(crate) fn holds_removed_argument(data: &Funcdata, vn: VarnodeId) -> bool {
-    if data.call_specs().iter().all(|call| call.argument_pops().is_empty()) {
+/// the stack after an earlier call? `removals` is [`argument_removals`].
+pub(crate) fn holds_removed_argument(data: &Funcdata, removals: &[Range<uintb>], vn: VarnodeId) -> bool {
+    if removals.is_empty() {
         return false;
     }
+    let removes = |at: uintb| {
+        let after = removals.partition_point(|pops| pops.start <= at);
+        after > 0 && removals[after - 1].contains(&at)
+    };
     let mut trace = vec![vn];
     let mut next = 0;
     while let Some(&vn) = trace.get(next).filter(|_| next < TRACE) {
@@ -357,11 +398,7 @@ pub(crate) fn holds_removed_argument(data: &Funcdata, vn: VarnodeId) -> bool {
         let Some(op) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|op| data.obank().get(op)) else { continue };
         let at = op.get_addr().get_offset();
         match op.code() {
-            OpCode::CPUI_LOAD | OpCode::CPUI_COPY
-                if data.call_specs().iter().any(|call| call.argument_pops().contains(&at)) =>
-            {
-                return true;
-            }
+            OpCode::CPUI_LOAD | OpCode::CPUI_COPY if removes(at) => return true,
             OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL => {
                 trace.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
             }

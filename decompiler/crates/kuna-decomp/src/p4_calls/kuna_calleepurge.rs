@@ -62,7 +62,7 @@
 //! `f(GetModuleHandleA(0), ...)` include the outer call's), so one proven pop
 //! among them moves the guessed calls' arguments instead of fixing them.
 
-use crate::kuna_fasthash::FxHashMap as HashMap;
+use crate::kuna_fasthash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -1577,6 +1577,8 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let (mut unknown, mut unbalanced, mut incomplete, mut unplaced) = (false, false, false, false);
     let mut refuted = false;
     let mut arg_end: i64 = 4;
+    let mut touched_end: i64 = 4;
+    let mut left: HashSet<uintb> = HashSet::default();
     let mut ret_pops: Option<int4> = None;
     let (mut mixed, mut strayed) = (false, false);
     let mut need = 0u8;
@@ -1628,6 +1630,12 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         incomplete |= s.unknown;
         unplaced |= s.unplaced;
         arg_end = arg_end.max(s.arg_end);
+        // Delphi's error exits pop the return address, and leave with a jump.
+        let queued = work.len();
+        let leaves = left.contains(&at) || state.0[SP].and_then(Val::as_exact).is_some_and(|sp| sp > 0);
+        if !leaves {
+            touched_end = touched_end.max(s.arg_end);
+        }
         if s.ret.is_some() || s.call.is_some() {
             for (r, v) in s.state.0.iter().enumerate() {
                 if r != SP {
@@ -1655,7 +1663,9 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             returns = true;
             returns_stack |= CALLER_SAVED.iter().any(|&r| s.state.0[r].is_some() || s.state.lost(r));
             match (pre.as_exact(), post.as_exact()) {
-                (Some(0), Some(ep)) => {
+                // Delphi's string helpers move the return address down to pass an argument to
+                // the routine they jump to.
+                (Some(pre), Some(ep)) if pre == 0 || (delphi && pre < 0 && ep >= 4) => {
                     let ep = ep as int4;
                     if !(4..=MAX_EXTRAPOP).contains(&ep) || ep % 4 != 0 {
                         unbalanced = true;
@@ -1725,7 +1735,8 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
                     s.state.0[SP] = Some(Val::Opaque { own: false });
                     writes |= effect.writes;
                     for (i, &r) in CALLEE_SAVED.iter().enumerate() {
-                        if effect.writes & (1 << i) != 0 {
+                        // Every Delphi callee gives the frame pointer back.
+                        if effect.writes & (1 << i) != 0 && !(delphi && r == BP) {
                             s.state.0[r] = Some(Val::Opaque { own: false });
                         }
                     }
@@ -1734,16 +1745,22 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         }
         if s.falls_through {
             let next = at.wrapping_add(*len);
-            if !strayed && !seen.contains_key(&next) && next != entry.get_offset() {
+            // Only a call that does not return lets Delphi's code run into another function. An
+            // entry found in the middle of the callee is no end of it.
+            let runs_on = delphi && s.call.is_none();
+            if !strayed && !runs_on && !seen.contains_key(&next) && next != entry.get_offset() {
                 strayed = is_entry(arch, &space, next);
                 arch.kuna_callee_purge.borrow_mut().note(Read::Entry(next, strayed));
             }
             work.push((next, s.state));
         }
         work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
+        if leaves {
+            left.extend(work[queued..].iter().map(|next| next.0));
+        }
     }
-    let touched = (((arg_end + 3) & !3) - 4) as u32;
-    let arg_bytes = (!incomplete && !unplaced).then_some(touched);
+    let whole_words = |end: i64| (((end + 3) & !3) - 4) as u32;
+    let arg_bytes = (!incomplete && !unplaced).then_some(whole_words(arg_end));
     let last = seen.keys().copied().max().unwrap_or(0);
     let continues = returns
         && pushed.iter().any(|&(_, c)| {
@@ -1762,7 +1779,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     } else {
         Effect::NoReturn
     };
-    let touched = if strayed { 0 } else { touched };
+    let touched = if strayed { 0 } else { whole_words(touched_end) };
     Some((Summary { effect, writes, arg_bytes, touched, ret_pops, own_pop, returns_stack, continues }, need, refuted))
 }
 

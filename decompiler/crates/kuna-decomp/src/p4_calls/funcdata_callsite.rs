@@ -66,12 +66,14 @@ pub struct PendingCallFixup {
 /// definitely-unused trial has its dataflow freed (`opSetInput` with a zero
 /// constant).  The `aliascheck` is the deferred-gather local alias checker
 /// (`AliasChecker::gather(..., defer=true)`), supplied by the caller, and
-/// `held` the (kuna `calleeargs`) bound guard's index for this pass.
+/// `held` the (kuna `calleeargs`) bound guard's index for this pass. (kuna) `removals` is
+/// [`crate::p4_calls::kuna_delphiregister::argument_removals`].
 pub fn check_input_trial_use(
     idx: int4,
     data: &mut Funcdata,
     aliascheck: &mut AliasChecker,
     held: &mut crate::p4_calls::kuna_calleestackargs::Contenders,
+    removals: &[std::ops::Range<u64>],
 ) {
     // INDEX-BASED (CORRECTION-7 #3): the call spec stays in `data.qlst` so the
     // ancestor walk (`ancestor_op_use` -> `only_op_use` -> `check_call_double_use`)
@@ -113,6 +115,7 @@ pub fn check_input_trial_use(
     // whose address escaped. See [`crate::p4_calls::kuna_delphiregister`].
     let released = (callee_pop && data.get_arch().delphi_register).then_some(expop as i64);
     let read_end = read_end.max(released);
+    let removed_end = crate::p4_calls::kuna_delphiregister::removed_end(data.get_call_specs(idx));
 
     // (kuna) The registers a variadic call's caller counts as filled (`al`, CR6).
     let counted =
@@ -159,6 +162,16 @@ pub fn check_input_trial_use(
             && !crate::p4_calls::kuna_calleestackargs::contested(data, idx, vn, held)
         {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if let Some(end) = removed_end.filter(|_| is_spacebase) {
+            // (kuna) The callee reads the words that the caller removes, and none above them.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if trial_end <= end {
+                trial.set_ancestor_realistic();
+                trial.set_ancestor_solid();
+                trial.mark_active();
+            } else {
+                trial.mark_no_use();
+            }
         } else if is_spacebase {
             // hasLocalAlias(vn): build the alias info lazily on first use.
             let has_alias = !read_end.is_some_and(|end| trial_end <= end) && {
@@ -252,7 +265,7 @@ pub fn check_input_trial_use(
             data.get_call_specs(idx).carries_jump_target(t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
-        } else if crate::p4_calls::kuna_delphiregister::holds_removed_argument(data, vn) {
+        } else if crate::p4_calls::kuna_delphiregister::holds_removed_argument(data, removals, vn) {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if {
             // (kuna) `passthrough`: a trial on a range the pass claimed is left
