@@ -2305,7 +2305,7 @@ that machinery.
   round's value (`last_push_round`, in `StackSolver::build`), so the frame below the
   loop is right. The clears of the earlier rounds do not print.
 
-  On 22 Delphi programs, against an argument count from the machine code, 92.4% of the
+  On 22 Delphi programs, against an argument count from the machine code, 92.5% of the
   direct calls of functions with stack arguments print the right number of arguments
   (51.0% without these rules).
 

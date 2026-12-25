@@ -2306,6 +2306,7 @@
     "data:KUNA-DELPHIREGISTER #7: a call of a stdcall function and of an import passes the stack alone",
     "data:KUNA-DELPHISTACK #10: a value saved around a call that can pop its return address is no argument",
     "data:KUNA-DELPHISTACK #11: a nested routine whose stated list ends on the stack keeps its register argument",
+    "data:KUNA-DELPHISTACK #12: a virtual call in a try keeps its argument when one follows the finally",
     "data:KUNA-DELPHISTACK #1: the nested routine has its parent's frame, the next call no third argument",
     "data:KUNA-DELPHISTACK #2: an argument pushed after a loop that clears locals is not one of them",
     "data:KUNA-DELPHISTACK #3: the first call pushes a constant",

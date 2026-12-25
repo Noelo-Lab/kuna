@@ -49,6 +49,7 @@
       0x4013f0 procedure Keep(T: TThing): saves EAX on the stack around the call of Find
       0x401420 function Note(S: Integer): Integer, inside Ask
       0x401440 function Ask(T: TThing): Integer: hands Note the result of a virtual call
+      0x401460 procedure Again(T: TThing): a virtual call in a try, and one after its finally
 -->
 <bytechunk space="ram" offset="0x401000" readonly="true">
 5589e58b55080342fc5dc38d742600900fafc2c38db426000000008d74260090
@@ -85,7 +86,10 @@ ff5dc3cccccccccccccccccccccccccc5389d3e83800000085c089d85b750359
 ebcec3cccccccccccccccccccccccccc5389c38b43045089d8ba05000000e8cd
 ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
 5589e55389c38b5508895af88b43045b5dc3cccccccccccccccccccccccccccc
-5589e583c4f85389c35589d88b10ff5234e8caffffff598b45f85b59595dc3
+5589e583c4f85389c35589d88b10ff5234e8caffffff598b45f85b59595dc3cc
+5589e55389c331c055689214400064ff306489206a0889d88b10ff521c31c05a
+5959648910689914400089d8e8bffeffffc3e919ffffffebf16a0989d88b10ff
+52205b5dc3
 </bytechunk>
 <symbol space="ram" offset="0x401000" name="nested"/>
 <symbol space="ram" offset="0x401010" name="mul"/>
@@ -113,6 +117,7 @@ ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
 <symbol space="ram" offset="0x4013f0" name="keep"/>
 <symbol space="ram" offset="0x401420" name="note"/>
 <symbol space="ram" offset="0x401440" name="ask"/>
+<symbol space="ram" offset="0x401460" name="again"/>
 </binaryimage>
 <script>
   <com>mode fast</com>
@@ -143,6 +148,9 @@ ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
   <com>load function keep</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function again</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option protoorder cycles</com>
   <com>load function note</com>
   <com>decompile</com>
@@ -169,5 +177,6 @@ ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
   \*v3 = v1;</stringmatch>
 <stringmatch name="KUNA-DELPHISTACK #9: a nested routine that calls through EBP has its parent's frame, the next call its own argument" min="1" max="1">last\(inner\(a0,&amp;[^,()]+\),v1\);</stringmatch>
 <stringmatch name="KUNA-DELPHISTACK #10: a value saved around a call that can pop its return address is no argument" min="1" max="1">= find\(a0,5\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #12: a virtual call in a try keeps its argument when one follows the finally" min="1" max="1">\+ 0x1c\)\)\(a0,8\);</stringmatch>
 <stringmatch name="KUNA-DELPHISTACK #11: a nested routine whose stated list ends on the stack keeps its register argument" min="1" max="1">note\(\(\*v1\)\(.*\),.*\);</stringmatch>
 </decompilertest>

@@ -205,11 +205,8 @@ fn balanced_pops(
         let Some(at) = data.bb_op_tail(block).and_then(|op| data.obank().get(op)).map(|op| op.get_addr()) else { continue };
         let ops: Vec<OpId> = data.bb_ops(block);
         let is = |op: OpId, code| data.obank().get(op).is_some_and(|op| op.code() == code && op.get_addr() == at);
-        // A `ret`, not a jump to another function or the end of a path that cannot return.
         let Some(load) = ops.iter().position(|&op| is(op, OpCode::CPUI_LOAD)) else { continue };
-        if !is(ops[ops.len() - 1], OpCode::CPUI_RETURN) {
-            continue;
-        }
+        // The `ret` of a `finally` part may be a branch by now (`kuna_pushedjump`).
         if let Some(next) = after_finally(&pushed, at.get_offset()) {
             let starts = |&&block: &&BlockId| data.bblocks_block_start(block).get_offset() == next;
             depths.jumps.extend(blocks.iter().find(starts).map(|&next| (block, next)));
@@ -221,7 +218,8 @@ fn balanced_pops(
                     depths.tries.push((blocks[i], push - 1, block));
                 }
             }
-        } else {
+        } else if is(ops[ops.len() - 1], OpCode::CPUI_RETURN) {
+            // A `ret`, not a jump to another function or the end of a path that cannot return.
             let released = ops[load..].iter().filter_map(|&op| match stack_move(data, stack_pointer, op)? {
                 Move::By(amount) => Some(amount),
                 _ => None,
