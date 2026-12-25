@@ -56,6 +56,8 @@
 //! the page was a step, and [`Tracker::superseded`] withdraws the scan's row,
 //! unless the run also uses the page itself — an access at it, or the `add #0`
 //! that is the `:lo12:` of a page-aligned symbol.
+//! A RISC-V `auipc xN,0` is the same step, with its own address for a page:
+//! an `addi`, a load or a `jalr` through the register completes it.
 //! The `Data` shape is narrower than the other two because nothing dereferences
 //! the value to vouch for it, and the same pair builds integers:
 //!
@@ -376,7 +378,8 @@ struct Found {
     writeback: bool,
     /// The trails of later references that only used this one as a step.
     stepped: Vec<Trail>,
-    /// The `adrp` page [`super::xrefs`] filed on its own, not a row of ours.
+    /// The `adrp` page, or the own address of a RISC-V `auipc xN,0`, that
+    /// [`super::xrefs`] filed on its own: not a row of ours.
     page: bool,
     /// The run used the page itself: an access at it, or the `add #0` that is
     /// the `:lo12:` of a page-aligned symbol.
@@ -866,6 +869,13 @@ impl Tracker {
                 found[i].pinned = true;
             }
         };
+        // The pages an indirect jump or call of this instruction completed.
+        let mut steps: SmallVec<[(usize, u8); 2]> = SmallVec::new();
+        // A destination with its low bit cleared by a mask the evaluation does not
+        // fold (RISC-V `jalr`'s `& ~1`): the mask, then the temporary and the
+        // address masked.
+        let mut not_one: Option<&VarnodeData> = None;
+        let mut aligned: Option<(&VarnodeData, Val)> = None;
         let fall_vma = fall.unwrap_or(u64::MAX);
         let mut conditional = false;
         let mut joined = false;
@@ -896,9 +906,13 @@ impl Tracker {
                 }
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER => {
                     let dest = op.ins.first().filter(|_| op.opcode == OpCode::CPUI_CALLIND);
-                    if let Some(d) = dest.and_then(|vn| frame.read(m, vn)) {
+                    let known = |vn: &VarnodeData| frame.read(m, vn).or_else(|| aligned.filter(|(t, _)| *t == vn).map(|(_, v)| v));
+                    if let Some(d) = dest.and_then(known) {
                         if d.loaded && d.carried && !joined {
                             hits.push(Hit { to: d.v, kind: XrefKind::Call, age: d.age, base: None, page: false });
+                        }
+                        if let Some(i) = base_of(found, &d, d.v).filter(|_| d.carried && !d.loaded && !joined) {
+                            steps.push((i, d.age));
                         }
                     }
                     if let Some(out) = &op.out {
@@ -910,6 +924,14 @@ impl Tracker {
                         preserved.iter().any(|&(lo, hi)| o >= lo && end <= hi)
                             && !written.iter().any(|&w| overlaps(w, (o, s)))
                     });
+                }
+                OpCode::CPUI_BRANCHIND => {
+                    let known = |vn: &VarnodeData| frame.read(m, vn).or_else(|| aligned.filter(|(t, _)| *t == vn).map(|(_, v)| v));
+                    if let Some(d) = op.ins.first().and_then(known) {
+                        if let Some(i) = base_of(found, &d, d.v).filter(|_| d.carried && !d.loaded && !joined) {
+                            steps.push((i, d.age));
+                        }
+                    }
                 }
                 OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => {
                     conditional |= branches_within(op, fall_vma);
@@ -923,6 +945,15 @@ impl Tracker {
                         let v = m.slot(op.ins.first().filter(|_| op.opcode == OpCode::CPUI_COPY)?)?;
                         Some(Val::loaded(&Val { v, pc: false, addr: false, ..constant(vma, &formed, &op.ins[0]) }))
                     });
+                    if aligned.is_some_and(|(t, _)| t == out) {
+                        aligned = None;
+                    }
+                    if op.opcode == OpCode::CPUI_INT_NEGATE && op.ins.first().is_some_and(|k| is_constant(k) && k.offset == 1) {
+                        not_one = Some(out);
+                    }
+                    if val.is_none() && op.opcode == OpCode::CPUI_INT_AND && op.ins.get(1).is_some_and(|k| not_one == Some(k)) {
+                        aligned = a.filter(|a| a.carried && !a.loaded).map(|a| (out, a));
+                    }
                     if let Some(v) = val.as_mut() {
                         v.half |= !v.carried && m.is_movw(vma, fall, op);
                         if op.opcode == OpCode::CPUI_INT_ADD {
@@ -949,6 +980,16 @@ impl Tracker {
                         {
                             hits.push(Hit { to: v.v, kind: XrefKind::Data, age: 0, base: None, page: true });
                             v.formed = Some(first + hits.len() - 1);
+                        } else if !v.carried
+                            && op.opcode == OpCode::CPUI_INT_ADD
+                            && v.v == vma
+                            && v.addr
+                            && m.is_register(out)
+                            && m.admits(v.v, v.addr)
+                        {
+                            // `auipc xN,0`: the high half of a nearby address, as a page is.
+                            hits.push(Hit { to: v.v, kind: XrefKind::Data, age: 0, base: None, page: true });
+                            v.formed = Some(first + hits.len() - 1);
                         }
                     }
                     frame.write(m, out, val);
@@ -969,6 +1010,15 @@ impl Tracker {
                 && hits.iter().enumerate().any(|(j, o)| j != k && o.to == h.to && o.kind != XrefKind::Data);
             let stepped = Vec::new();
             found.push(Found { from: vma, to: h.to, kind: h.kind, trail, writeback, stepped, page: h.page, pinned: false });
+        }
+
+        for (i, age) in steps {
+            if found[i].page {
+                let reach = usize::from(age).saturating_sub(1).min(carry.trail.len());
+                let mut trail: Trail = carry.trail[carry.trail.len() - reach..].iter().copied().collect();
+                trail.push(vma);
+                found[i].stepped.push(trail);
+            }
         }
 
         let Some(next) = fall else { return };
@@ -1017,7 +1067,8 @@ impl Tracker {
             .collect()
     }
 
-    /// The `adrp` pages, as `(adrp, page)`, that an instruction the carry holds
+    /// The `adrp` pages, as `(adrp, page)`, and the own addresses of an `auipc
+    /// xN,0`, as `(auipc, auipc)`, that an instruction the carry holds
     /// across completed into another address and that the run never used at
     /// offset 0: the page was a step to it, and [`super::xrefs`]' own `Data` row
     /// for it names whatever datum the page happens to start with.
@@ -1388,6 +1439,45 @@ mod tests {
         }
         let funcs = BTreeSet::from([0x20000]);
         (t.superseded(&funcs), t.finish(&funcs))
+    }
+
+    /// RISC-V `auipc xN,0` leaves its own address, the high half of a nearby
+    /// one: completed elsewhere it was a step, as an `adrp` page is, and alone
+    /// or used at offset 0 it is the address of the instruction.
+    #[test]
+    fn an_auipc_of_zero_the_pair_completes_elsewhere_is_superseded() {
+        let isa = Isa::new();
+        let m = isa.machine(true);
+        let auipc = |d: u64| {
+            vec![
+                op(OpCode::CPUI_INT_LEFT, Some(isa.t(1)), vec![isa.k(0), vn(&isa.c, 0xc, 4)]),
+                op(OpCode::CPUI_INT_ADD, Some(isa.x(d)), vec![isa.t(1), isa.k(0x20000)]),
+            ]
+        };
+        let (gone, rows) = pages(&m, &[auipc(0), isa.add(0, 0, 0x28)], &[]);
+        assert_eq!(gone, vec![(0x20000, 0x20000)], "`auipc a0,0; addi a0,a0,40`");
+        assert_eq!(rows, vec![(0x20004, 0x20028, XrefKind::Data)]);
+        let (gone, rows) = pages(&m, &[auipc(0), isa.load(0, 0, 0x10)], &[]);
+        assert_eq!((gone, rows), (vec![(0x20000, 0x20000)], vec![(0x20004, 0x20010, XrefKind::Read)]));
+        assert!(pages(&m, &[auipc(0)], &[]).0.is_empty(), "alone it is its own address");
+        assert!(pages(&m, &[auipc(0), isa.load(1, 0, 0)], &[]).0.is_empty(), "read at offset 0");
+        assert!(pages(&m, &[auipc(0), isa.add(0, 0, 0x28)], &[0x20004]).0.is_empty(), "past a join");
+        // `jalr t1,-20(t1)`: the sum, its low bit cleared by a mask nothing folds, the jump.
+        let jalr = vec![
+            op(OpCode::CPUI_INT_ADD, Some(isa.t(2)), vec![isa.x(6), isa.k(0xffff_ffff_ffff_ffec)]),
+            op(OpCode::CPUI_INT_NEGATE, Some(isa.t(3)), vec![isa.k(1)]),
+            op(OpCode::CPUI_INT_AND, Some(isa.t(4)), vec![isa.t(2), isa.t(3)]),
+            op(OpCode::CPUI_BRANCHIND, None, vec![isa.t(4)]),
+        ];
+        let (gone, rows) = pages(&m, &[auipc(6), jalr], &[]);
+        assert_eq!(gone, vec![(0x20000, 0x20000)], "a jump through the completed pair");
+        assert!(rows.is_empty(), "the jump itself is no row of the carry's");
+        let masked = vec![
+            op(OpCode::CPUI_INT_ADD, Some(isa.t(2)), vec![isa.x(6), isa.k(0xffff_ffff_ffff_ffec)]),
+            op(OpCode::CPUI_INT_AND, Some(isa.t(4)), vec![isa.t(2), isa.x(7)]),
+            op(OpCode::CPUI_BRANCHIND, None, vec![isa.t(4)]),
+        ];
+        assert!(pages(&m, &[auipc(6), masked], &[]).0.is_empty(), "a mask nothing knows is no alignment");
     }
 
     /// An `adrp` page completed into another address was a step to it; one

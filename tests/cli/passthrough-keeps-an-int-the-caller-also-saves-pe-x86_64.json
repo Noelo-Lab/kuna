@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_savednarrow_pe_x86_64.exe",
+    "binary_sha256": "351ed4ae4f1cb45932e3eb9261ce8d8fa7802a7427a59326de9b5618e526d0c8",
+    "binary_size": 3584,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_savednarrow_pe_x86_64.exe",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_140001000\\(a0,v1\\);",
+      "sub_140001000\\(a1,v1\\);",
+      "sub_140001000\\(v\\d+,v\\d+\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "sub_140001000\\(\\)"
+    ]
+  },
+  "notes": "cephes cabs calls ldexp(x, -e) with an exponent it also keeps in its frame. ldexp states the four bytes of rdx it reads, of the eight the call holds. The second call printed sub_140001000().",
+  "probe_id": "p-2f0451c03152"
+}

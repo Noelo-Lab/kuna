@@ -8,11 +8,10 @@
 //! `kuna docs` opens no file and resolves no path, so it behaves identically in
 //! an empty directory and in the repo.
 //!
-//! The `options` topic is the one exception: it is not a committed file but the
-//! catalog rendered in-process from the registry this binary was built with
-//! (`kuna catalog --markdown`), so it cannot be stale. `docs/options.md` holds the
-//! same bytes for reading on GitHub; the options-md workflow regenerates it after
-//! each push to main, so it can trail main by one merge.
+//! The `options` topic is the one exception: it is not embedded but rendered
+//! in-process from the registry this binary was built with, as `kuna catalog
+//! --markdown` does, so it cannot be stale. `docs/options.md` holds the same bytes
+//! for reading on GitHub, and `kuna-decomp/tests/options_md_fresh.rs` keeps it so.
 
 use std::fmt::Write as _;
 

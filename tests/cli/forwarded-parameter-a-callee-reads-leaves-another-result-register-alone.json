@@ -1,0 +1,43 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_x64.so",
+    "binary_sha256": "3950387bd9672180c5a225daada1f0ff691bbbe33a329387c31c26e88ebf7b24",
+    "binary_size": 12688,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_x64.so",
+    "selector": "flagged_set",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "flagged_set\\(struct_1 \\*a0\\)\\n\\{\\n  \\*dat_[0-9a-f]+ = 1;\\n  return flagged\\(a0\\); // tail-call\\n\\}",
+      "bool chk_one\\(struct_0 \\*a0,unsigned int a1\\)\\n\\{\\n  return chk\\(a0,1,a1\\); // tail-call\\n\\}",
+      "bool same_step\\(unsigned long a0\\)\\n\\{\\n  struct_2 \\*v1; // rax\\n  \\n  v1 = \\(struct_2 \\*\\)step\\(a0,pool \\+ 0x108\\);\\n  return same\\(v1\\); // tail-call\\n\\}",
+      "bool cond_same\\(struct_2 \\*a0,int a1\\)\\n\\{\\n  if \\(a1\\)\\n    \\*dat_[0-9a-f]+ = 1;\\n  return same\\(a0\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "= flagged\\(a0\\)",
+      "char chk_one\\(",
+      "= same\\(",
+      "char same_step\\("
+    ]
+  },
+  "notes": "An x86-64 result is in eax, part of no argument register, and the copy before the RETURN lets the call print inside the return statement: taking it away printed `v1 = flagged(a0); return v1;` and `v2 = same(...); return v2;`. The copy stays and hands on the callee's type, so same_step, which printed `char`, returns `bool`. flagged_set's return type is not pinned."
+}

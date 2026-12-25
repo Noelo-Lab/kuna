@@ -16,8 +16,8 @@
 //! for at most [`MAX_CHAIN_HOPS`] rounds. A name already in use takes the first
 //! free `_<n>` suffix, in thunk address order within a round. Once every
 //! prototype stream has run, [`inherit_prototypes`] gives each renamed thunk
-//! the prototype, prototype model and Swift `self` classification of its
-//! chain's target. A thunk with a name of its own keeps its own prototype
+//! the prototype, prototype model, call-fixup and Swift `self` classification of
+//! its chain's target. A thunk with a name of its own keeps its own prototype
 //! recovery: its source signature need not be the target's.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,16 +105,17 @@ pub(super) fn commit(
                 .expect("an unbounded suffix range has a free name");
             prog.arch_mut().symboltab.rename_symbol(sid, &name)?;
             renamed.insert(addr.get_offset());
-            prog.register_symbol(&name, addr);
+            prog.register_symbol(&name, addr, NameOrigin::new(NameSource::Composed));
         }
     }
     Ok(renamed)
 }
 
 /// Every `renamed` thunk of `jumps` takes what its chain's target carries for a
-/// call to it: the parked prototype and the bound prototype model (each only where the
-/// thunk has none of its own), and the target's Swift `self` classification. A
-/// call through the thunk is then typed as a call to the target.
+/// call to it: the parked prototype with the convention it was declared under, the
+/// bound prototype model and the call-fixup (each only where the thunk has none of its
+/// own), and the target's Swift `self` classification. A call through the thunk is
+/// then read as a call to the target.
 pub(super) fn inherit_prototypes(
     prog: &mut ConsoleProgram,
     code_space: &Rc<AddrSpace>,
@@ -150,22 +151,38 @@ pub(super) fn inherit_prototypes(
             }
         }
         let symboltab = &prog.arch().symboltab;
-        let Some((sid, _)) = symboltab.find_function_across_scopes(&Address::new(Rc::clone(code_space), thunk))
+        let addr = Address::new(Rc::clone(code_space), thunk);
+        let target = Address::new(Rc::clone(code_space), target);
+        let (Some((sid, _)), Some((target_sid, _))) =
+            (symboltab.find_function_across_scopes(&addr), symboltab.find_function_across_scopes(&target))
         else {
             continue;
         };
+        let fixup = symboltab.function_inject_id_for_symbol(target_sid);
+        if fixup >= 0 && symboltab.function_inject_id_for_symbol(sid) < 0 {
+            prog.arch_mut().symboltab.set_function_inject_id(sid, fixup);
+            if prog.arch().kuna_stack_probes.contains(&target.get_offset()) {
+                prog.arch_mut().kuna_stack_probes.insert(thunk);
+            }
+        }
+        let symboltab = &prog.arch().symboltab;
         if symboltab.function_proto_pieces_of(sid).is_some() {
             continue;
         }
-        let Some(mut pieces) = symboltab
-            .find_function_across_scopes(&Address::new(Rc::clone(code_space), target))
-            .and_then(|(target_sid, _)| symboltab.function_proto_pieces_of(target_sid))
-            .cloned()
-        else {
+        let Some(mut pieces) = symboltab.function_proto_pieces_of(target_sid).cloned() else {
             continue;
         };
         pieces.name = symboltab.symbol(sid).get_name().to_string();
-        prog.arch_mut().symboltab.set_function_proto_pieces(sid, pieces);
+        // The declaration is laid out under the target's convention.
+        let model = prog.arch().declared_model_at(&target, symboltab.symbol(target_sid).get_name()).cloned();
+        if prog.arch().is_stated_entry(&target) {
+            prog.arch_mut().set_stated_entry_prototype_at(&addr, pieces);
+        } else {
+            prog.arch_mut().symboltab.set_function_proto_pieces(sid, pieces);
+        }
+        if let Some(model) = model {
+            prog.arch_mut().set_function_prototype_model_at(&addr, model);
+        }
     }
     prog.arch_mut().loader_proto_models = Rc::new(models);
     if let Some(abi) = abi {

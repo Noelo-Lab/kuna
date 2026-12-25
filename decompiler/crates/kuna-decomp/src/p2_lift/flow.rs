@@ -560,6 +560,12 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The function a PLT stub at `entry` jumps to, whatever the stub declares.
+    /// See [`crate::p4_calls::kuna_pltlocal::bound_definition`].
+    fn query_stub_definition(&self, _entry: &Address) -> Option<Address> {
+        None
+    }
+
     /// The model the register inputs of the function at the direct-call `entry`
     /// select. See [`crate::p4_calls::kuna_calleereginputs`].
     fn query_call_register_model(&self, _entry: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
@@ -626,6 +632,12 @@ pub trait FlowEnvironment {
     /// `entry` pop above the return address, when it states no stack extent.
     /// See [`crate::p4_calls::kuna_calleestackargs`].
     fn query_call_return_pop(&self, _entry: &Address) -> Option<u32> {
+        None
+    }
+
+    /// The register the x86 stack probe at the direct-call `entry` takes its size in.
+    /// See [`crate::kuna_stackprobecall`].
+    fn query_call_stack_probe_size(&self, _entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
         None
     }
 
@@ -1898,6 +1910,41 @@ following this call as a branch"
         let dest = crate::kuna_tailcalljump::kuna_sole_table_destination(
             self.data.get_jump_table(jt_idx as int4),
         )?;
+        self.tail_call_dest(op, dest)
+    }
+
+    /// (kuna `gottailcall`) The definition a PLT stub's computed jump `op`
+    /// reaches, taken as a tail call before any table is read.
+    ///
+    /// The loader binds the stub to a function the image defines when the slot
+    /// the decoded stub jumps through carries a dynamic relocation naming that
+    /// function (`kuna_pltlocal`). The dynamic linker fills the slot with it
+    /// either at load (`-z now`), where recovery would read the same one-entry
+    /// table from the read-only slot, or on the first call (`-z lazy`), where the
+    /// slot is writable and leads to the lazy resolver until then: the resolver
+    /// binds it and jumps on with the stub's arguments untouched.
+    /// Recovery reads no table from a writable slot, so a lazy stub printed as a
+    /// jump through it, `unsigned int export_it_plt(void) { v1 = (*dat_35e8)();
+    /// ... }`: a stub that takes nothing, where it forwards everything to the
+    /// definition. A call through the stub is already a call to the definition
+    /// (`query_call_definition`), lazily bound or not; this takes the stub's own
+    /// jump the same way, also where the stub declares a prototype, as every
+    /// stub of a library with debug info does (`query_stub_definition`). Of the checks a table's sole destination gets, only a
+    /// declared extent covering the definition and `tailcalljump`'s table option
+    /// can refuse it here: gottailcall accepts a stub's own definition outright.
+    /// What the tail call passes and returns is settled later, when
+    /// `ActionDefaultParams` gives it the definition's prototype or refuses the
+    /// function (`kuna_gottailcall::bound_tail_pieces`).
+    fn bound_stub_dest(&self, op: OpId) -> Option<Address> {
+        let jump = self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND);
+        let dest = jump.then(|| self.env.query_stub_definition(self.data.get_address())).flatten()?;
+        self.tail_call_dest(op, dest)
+    }
+
+    /// (kuna `tailcalljump`) `dest` when the computed jump `op` to it is a tail
+    /// call: outside the function's declared extent, and taken by the
+    /// environment's tail-call test.
+    fn tail_call_dest(&self, op: OpId, dest: Address) -> Option<Address> {
         if self.is_inside_declared_extent(&dest) {
             return None;
         }
@@ -1927,8 +1974,13 @@ following this call as a branch"
             }
         }
         self.recover_tail_call(op, dest, "tailcalljump")?;
-        if let (Some(storage), Some(idx)) = (carrier, self.data.get_call_specs_index(op)) {
-            self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+        if let Some(idx) = self.data.get_call_specs_index(op) {
+            // (kuna `passthrough`) Its target is read at run time: a GOT slot's
+            // `jmp *f@GOTPCREL(%rip)`, AArch64's `br x16`.
+            self.data.get_call_specs_mut(idx).set_through_slot();
+            if let Some(storage) = carrier {
+                self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+            }
         }
         Ok(())
     }
@@ -3459,6 +3511,10 @@ truncating the fall-through here"
             // exactly as flow.cc:735-739 does after `applyIndirect`/`applyPrototype`.
             self.data.op_set_opcode_code(op, OpCode::CPUI_CALL);
             self.build_call_specs(op, entry.clone(), false)?;
+            // (kuna `passthrough`) Its target is read at run time.
+            if let Some(idx) = self.data.get_call_specs_index(op) {
+                self.data.get_call_specs_mut(idx).set_through_slot();
+            }
             self.qlst_count += 1;
             return self.check_for_flow_modification(op, &entry);
         }
@@ -3608,7 +3664,14 @@ truncating the fall-through here"
             // can route to inject- vs inline-subfunction.  `option inline <name>`
             // (no inject id) sets is_inline only; `IfcFixupApply` sets the inject
             // id (which also implies inline, fspec.cc `setInjectId`).
-            let inject_id = self.env.query_call_inject_id(&entry);
+            let mut inject_id = self.env.query_call_inject_id(&entry);
+            if inject_id >= 0
+                && self.env.query_call_stack_probe_size(&entry).is_some_and(|size| {
+                    !crate::kuna_stackprobecall::size_is_constant(&self.data, op, &size)
+                })
+            {
+                inject_id = -1;
+            }
             let mut is_inline_call = false;
             if inject_id >= 0 {
                 fc.proto_mut().set_inject_id(inject_id);
@@ -4306,6 +4369,12 @@ truncating the fall-through here"
             }
             if !for_inline && self.is_stated_tail_call(op) {
                 self.stated_tail_call(op)?;
+                continue;
+            }
+            // (kuna `gottailcall`) A bound PLT stub's jump reaches its
+            // definition, whether the slot is bound at load or lazily.
+            if let Some(dest) = (!for_inline).then(|| self.bound_stub_dest(op)).flatten() {
+                self.recover_table_tail_call(op, &dest)?;
                 continue;
             }
             let retried = self.data.find_jump_table_index(op).filter(|&idx| {

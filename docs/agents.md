@@ -31,15 +31,24 @@ live under `integrations/`. [Managed engines](../decompiler/managed/README.md)
 ## Build and test
 
 In the main checkout, `make` builds release binaries and processor specs. For Cargo
-commands, work in `decompiler/`. Run all five gates locally before each commit.
+commands, work in `decompiler/`. Run the gates locally before each commit.
 
 | Gate | Expected result |
 |---|---|
 | `make test` | `tests/datatests/` matches `docs/baseline.json` (675/675) |
-| `make test-stages` | `tests/stages/` matches `docs/baseline-stages.json` |
-| `make test-jvm` | Every pinned JVM corpus output matches |
+| `make test-stages` | `tests/stages/` matches `docs/baseline-stages.json` key for key |
 | `make rust-test` | Workspace tests and generated option catalogs pass |
 | `make check-spec` | Chapter anchors, source paths and phase ownership resolve |
+| `make test-jvm` | Every pinned JVM corpus output matches (Java section changes only) |
+
+Run the JVM tests only when a change touches the Java section: `decompiler/managed/`,
+`kuna-cli`'s `src/managed.rs`, `src/managed/` and `tests/jvm_cli.rs`, `tests/cli/jvm-*`,
+`docs/options-jvm.md`, or the workspace `Cargo.toml` and `Cargo.lock`.
+`scripts/jvm_scope.py` holds this list and compares your tree with its merge base on
+`origin/main`. Without such a change, `make test-jvm` does nothing, and `make rust-test`,
+`make lint` and `make test-cli` leave out the JVM crates and cases. CI applies the same
+rule to each PR and push, and the nightly runs everything. Pass `JVM=1` to force the JVM
+tests or `JVM=0` to skip them.
 
 CI also runs `make test-tools`, `make lint` and `kuna catalog --check`. Use temporary
 state directories for Python tooling tests. For same-repo PRs, the `full-ci` label
@@ -57,7 +66,9 @@ triggers the workspace suite in CI.
   for process-global mutations or a test that relaunches itself by name.
   Run one module with `cargo test -p PKG --test integration x::`.
 - Processor specs are required. An absent optional external toolchain can skip its
-  test. A build failure with an installed toolchain fails the test. On Windows,
+  test, and so can one too old for the test or unable to build for its target. The
+  test prints why. Any other build failure with an installed toolchain fails the test.
+  CI sets `KUNA_REQUIRE_GO`, so a Go test that checks it cannot skip there. On Windows,
   Linux round trips run in WSL (`KUNA_TEST_WSL_DISTRO` selects the distro). Keep
   run-only Linux executables there with the `.exe` suffix. Omit that suffix on
   Linux binaries kuna reads. See `decompiler/crates/kuna-cli/tests/common/linux_host.rs`.
@@ -72,8 +83,7 @@ triggers the workspace suite in CI.
   (`NNNN` one past the highest there) with every field filled, including tier and
   symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
   Recapture `tests/fixtures/phase_catalog_rows.json` as `tests/catalog_bytecompat.rs`
-  shows. Do not edit `docs/options.md`: a workflow regenerates it after each merge,
-  and `kuna docs options` renders the catalog from the build.
+  shows. Regenerate `docs/options.md` with `kuna catalog --markdown > docs/options.md`.
 - The catalog gives the product default. Use mode presets for size and risk trade-offs.
   A target-specific feature defaults on for that target. Name it in the first
   sentence of the catalog row and verify byte-identical output off target.
@@ -121,4 +131,5 @@ Use the guide for the part you are changing.
 - **JVM engine** · [Usage](jvm.md) · [Options](options-jvm.md) · [Benchmarks](jvm-benchmark.md)
 - **Front-ends and processors** · [CLI](cli.md) · [Ghidra](ghidra-integration.md) · [Browser](web-integration.md) · [SLEIGH specs](sleigh-specs.md)
 - **Development tools** · [Improvement pipeline](improvement-pipeline.md) · [RE pipeline](re-pipeline.md) · [DecBench](decbench-loop.md) · [Observatory](observatory.md) · [Pre-PR checks](prepr.md)
+- **IR against machine code** (developer check) · [kuna-semcheck](../decompiler/crates/kuna-semcheck/README.md)
 - **Build and release** · [Dev container](devcontainer.md) · [Nightly CI](nightly.md) · [Release process](release.md)

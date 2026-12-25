@@ -275,14 +275,6 @@ Three silent-merge shapes this repo has actually produced are guarded mechanical
 | **silent identical-edit** | both branches made the same `85 → 86` edit, git merged cleanly, the answer was 87 | re-derive every counter from a fresh capture on the rebased tree |
 | **silent keep-both** | a stale `data_footer: 375` against 381 real keys; a duplicated row in a README | diff every keep-both against `origin/main`: nothing removed, nothing added twice |
 
-The one permitted stage-baseline key replacement is `KUNA-CATALOG #15`'s
-registry-count label when options are added. Both labels must match their
-tree's registry and captured catalog counts; the corresponding live XML
-assertion must count those rows plus the same six valid individual queries.
-Its pattern and exact bounds are checked explicitly. Other removed keys,
-duplicate keys and stale footers still reject the merge, and the live catalog
-must still pass the separate counter rederivation guard.
-
 **Never re-pin `docs/baseline.json`** — `mergecheck` hard-rejects it.
 
 ### "Restart the testers when the builders have fixed what they asked for"
@@ -310,9 +302,9 @@ Three layers, cheapest first:
 
 1. **Track separation.** `tooling` touches kuna-cli/console/analysis + `tests/cli/` +
    `docs/cli.md`; `quality` touches kuna-decomp + `phases.toml` + the counters +
-   `docs/history.md` + `tests/stages/`. Disjoint sets.
+   `docs/options.md` + `docs/history.md` + `tests/stages/`. Disjoint sets.
 2. **Named leases** with a TTL and a dead-pid reaper: `merge`, `counter:catalog`,
-   `counter:stages-corpus`, `file:phases.toml`,
+   `counter:stages-corpus`, `file:phases.toml`, `file:docs/options.md`,
    `cluster:<id>`. A lease exists where a *silent wrong merge* is possible — not where a
    trivial rebase would resolve it. Because every `quality` need needs the whole counter set,
    **at most one option-adding builder is ever in flight** with no special-casing, while
@@ -781,7 +773,7 @@ builder slot is unfillable at any backlog depth. 10 of the 11 open needs are `qu
 
 ```python
 TRACK_RESOURCES = {"quality": ["counter:catalog", "counter:stages-corpus",
-                               "file:phases.toml"], ...}
+                               "file:phases.toml", "file:docs/options.md"], ...}
 ```
 
 means every quality need takes the same five leases, so at most one quality builder runs at a
@@ -816,8 +808,8 @@ analyze/design/code/test/docs — to protect a step that takes minutes and is pr
    count. That risk is gone — DIV numbers are retired and nothing claims one.
 3. `file:phases.toml` itself is probably safe to drop — two option rows in different places
    auto-merge, and adjacent ones conflict loudly, which is the safe failure.
-4. `docs/options.md` is no longer edited by a PR: the `options-md` workflow regenerates it
-   after each merge, so it needs no lease.
+4. `file:docs/options.md` is regenerated from the catalog at merge and never merged, so it
+   needs regeneration, not a lease.
 
 Do not relax this while a round is in flight, and do not relax it without (1). The payoff is
 roughly 3x on quality throughput, which is where this backlog lives.

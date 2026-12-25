@@ -102,7 +102,7 @@ fn emit(function: &str) -> String {
         (0x1080, "conditional_jump", 6),
         (0x10a0, "tail_target", 0),
     ] {
-        prog.declare_function(Address::new(space.clone(), offset), Some(name), size)
+        prog.declare_function(Address::new(space.clone(), offset), Some(name), size, kuna_console::engine::NameSource::Declared)
             .unwrap();
     }
 

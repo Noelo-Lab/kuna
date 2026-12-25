@@ -1293,9 +1293,15 @@ impl ActionPool {
             if entry.state.is_disabled() || (far_only && !entry.rule.walks_far()) {
                 continue;
             }
+            #[cfg(feature = "semcheck-hooks")]
+            if !crate::kuna_semcheck_hooks::allows(&entry.state.name, op, data) {
+                continue;
+            }
             entry.state.count_tests += 1;
             let res = entry.rule.apply_op(op, data);
             if res > 0 {
+                #[cfg(feature = "semcheck-hooks")]
+                crate::kuna_semcheck_hooks::applied(&entry.state.name);
                 far_only = false;
                 if entry.rule.removes_dead_ops()
                     && data.obank().get(op).is_none_or(|o| o.is_dead())
@@ -1498,6 +1504,7 @@ impl Action for ActionPool {
             self.run_passes = if self.base.status == statusflags::status_start { 1 } else { self.run_passes + 1 };
             let cascade = data.get_arch().dead_cascade.is_some_and(|n| self.run_passes > n);
             data.set_dead_cascade_now(cascade);
+            data.start_rule_pass(self.run_passes);
             self.resume_after = None;
             self.rule_index = 0;
             let quiet =
@@ -1685,6 +1692,9 @@ pub struct ActionDatabase {
     actionmap: BTreeMap<String, Box<dyn Action>>,
     /// `true` if only the default groups are set (C++ `isDefaultGroups`).
     is_default_groups: bool,
+    /// (kuna) The sticky lowered-switch table [`crate::universalaction::install_universal`]
+    /// hands the installed schedule, kept here so a host can forget it.
+    pub kuna_lowered_switch: crate::kuna_loweredswitch::SharedLoweredSwitchStore,
 }
 
 impl ActionDatabase {

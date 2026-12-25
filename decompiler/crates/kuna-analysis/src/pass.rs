@@ -31,6 +31,26 @@ pub enum Phase {
     P2,
 }
 
+/// The declaration of a program's user entry, applied to the one function the
+/// image has under one of `spellings`, unless another source declares it.
+#[derive(Clone, Debug)]
+pub struct UserEntryDecl {
+    /// The names the function can carry: the C one, and on i386 the assembler's
+    /// spelling of it (`_main`).
+    pub spellings: Vec<String>,
+    /// `AddressOfEntryPoint`. The loader calls what is there, not the C runtime,
+    /// so a function at that address does not take this declaration.
+    pub image_entry: u64,
+    /// The convention the declaration names, where the image's default is not it.
+    pub model: Option<&'static str>,
+    pub pieces: kuna_decomp::fspec::PrototypePieces,
+    /// The SDK's names for the types of `pieces`
+    /// ([`crate::protos::kuna_wintypes::respell`]), empty with `wintypes off`. The
+    /// commit builds them, and only where it applies the declaration: a project's
+    /// header defines every type an image has.
+    pub sdk_names: &'static [&'static str],
+}
+
 /// What kind of symbol a [`SymFact`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymKind {
@@ -49,6 +69,9 @@ pub struct SymFact {
     pub name: String,
     /// Function vs data.
     pub kind: SymKind,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// A named data global: a symbol-table / DWARF data object at `addr` whose
@@ -73,6 +96,9 @@ pub struct DataObjectFact {
     pub name: String,
     /// Byte size of the object's storage (from `DW_AT_type`), `>= 1`.
     pub size: u32,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// A detected NUL-terminated string literal: a `char[len]` data object at `addr`.
@@ -173,6 +199,18 @@ pub struct NoReturnFact {
     /// resolution key when no function is installed at `addr` (e.g. an import that
     /// only exists as a PLT-named stub).
     pub name: String,
+}
+
+/// (kuna) A function a no-return rule would have concluded, but for a point an
+/// exception can resume it at that the image's tables do not state, or a landing
+/// pad kuna has not decoded. It keeps the default (its calls return); the commit
+/// drops it when another rule concluded the function, and its render says why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoReturnRefusal {
+    /// The function's entry.
+    pub addr: u64,
+    /// Why the rule did not conclude it.
+    pub reason: &'static str,
 }
 
 /// A named, typed function-LOCAL recovered from DWARF (`DW_TAG_variable` /
@@ -419,6 +457,9 @@ pub struct FidMatch {
     /// metadata states (PDB, Objective-C, Swift). Signature names at one address
     /// apply only when they all agree, and never over a metadata name.
     pub by_signature: bool,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// Which option decides whether a [`ConstRange`] is committed.
@@ -497,10 +538,21 @@ pub struct AnalysisOutput {
     /// binary's real `.symtab`/`.dynsym` name still wins — only a genuinely new
     /// (never-symboled) array-element start receives the `_INIT_<i>` name.
     pub entry_names: Vec<(u64, String)>,
+    /// (kuna) The source of an [`Self::entry_names`] name the analysis does not
+    /// compose, by address and name: `machomain`'s `main`, which is the Mach-O
+    /// `LC_MAIN` convention ([`NameSource::LcMainConvention`]). Every other
+    /// overlay name is [`NameSource::Composed`].
+    ///
+    /// [`NameSource::LcMainConvention`]: crate::kuna_namesource::NameSource::LcMainConvention
+    /// [`NameSource::Composed`]: crate::kuna_namesource::NameSource::Composed
+    pub entry_name_sources: Vec<(u64, String, crate::kuna_namesource::NameSource)>,
     /// Functions that do not return (`exit`, `abort`, ...), by `(addr, name)`.
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
     pub noreturn: Vec<NoReturnFact>,
+    /// (kuna `noreturn_propagate`, `noreturn_disc`) The functions a no-return rule
+    /// refused. See [`NoReturnRefusal`].
+    pub noreturn_refusals: Vec<NoReturnRefusal>,
     /// (kuna, Ghidra-gap) Addresses of `call error(nonzero,…)` / `error_at_line`
     /// sites whose fall-through must be PRUNED — glibc `error()` with a nonzero
     /// constant status calls `exit()` and never returns, so the CALL must not fall
@@ -517,6 +569,10 @@ pub struct AnalysisOutput {
     /// `WARN`/`BUG` trap. Parked on the architecture for the flow
     /// (`kuna_decomp::kuna_kernelbug`); empty on every other image.
     pub kernel_bugs: Vec<kuna_decomp::kuna_kernelbug::KernelBugSite>,
+    /// (kuna `kernlog`) A Linux kernel module's level-prefixed message literals,
+    /// each starting at its `KERN_SOH` byte. Planted ahead of `strings` at the
+    /// commit, under the option's gate; empty on every other image.
+    pub kernlog_strings: Vec<StringFact>,
     /// (kuna `poolextents`) The ARM32 literal pools the Listing's trusted
     /// instructions prove, as sorted, disjoint `[lo, hi)` word runs; the flow
     /// walk's `funcboundflow` bound ends a call's fall-through at one. Empty
@@ -617,13 +673,19 @@ pub struct AnalysisOutput {
     /// load. The commit stashes them on the architecture
     /// (`Architecture::arm_float_library_prototypes`).
     pub arm_float_prototypes: Vec<(Option<u64>, kuna_decomp::fspec::PrototypePieces)>,
-    /// The C runtime declaration `elfmain` has for an executable's own
-    /// symbol-named `main`, keyed by entry address (an ARM Thumb symbol's mode
-    /// bit cleared). The commit keeps it OFF the symbol; the drive applies it
-    /// inside `main`'s own analysis, naming and typing only the parameters that
-    /// analysis recovers (`kuna_decomp::kuna_elfmaindecl`). The full
-    /// three-parameter pieces, named argc/argv/envp.
+    /// The C runtime declaration for an executable's own `main`, keyed by entry
+    /// address (an ARM Thumb symbol's mode bit cleared): `elfmain`'s for a
+    /// symbol-named `main` (argc/argv/envp), and `machomain`'s for the Mach-O
+    /// `LC_MAIN` convention's (argc/argv/envp/apple). The commit keeps it OFF the symbol;
+    /// the drive applies it inside `main`'s own analysis, naming and typing only
+    /// the parameters that analysis recovers and locking no input
+    /// (`kuna_decomp::kuna_elfmaindecl`).
     pub main_decl_at: Vec<(u64, kuna_decomp::fspec::PrototypePieces)>,
+    /// The declarations Windows and its C runtimes state for a program's own
+    /// entry functions (`main`, `WinMain`, ...), by name: what finds the
+    /// function is whichever source names it. See
+    /// [`crate::entry::kuna_entrymainproto`].
+    pub user_entries: Vec<UserEntryDecl>,
     /// The names a PE imports from a C runtime DLL, plus the Itanium allocation
     /// operators the image names, whose functions are `__cdecl` whatever the
     /// image's default convention is. The commit boundary declares the
@@ -703,6 +765,14 @@ pub struct AnalysisOutput {
     /// only when no function, data symbol or alias anywhere already uses it. No
     /// function is created. Produced only by [`crate::kuna_cvftrace::CvfTracePass`].
     pub fallback_names: Vec<FidMatch>,
+    /// (kuna `crtnames`) Statically linked C runtime functions by entry VMA,
+    /// committed after `fid_names` under the same placeholder test, with the
+    /// prototype, call-fixup and no-return flag the name stands for.
+    pub crt_names: Vec<(u64, String)>,
+    /// (kuna) The entries of [`Self::crt_names`] that `crtbehave` named from
+    /// what the body does (`NameSource::KnownBody`), sorted; the rest the
+    /// FunctionID fingerprint table named (`NameSource::Signature`).
+    pub crt_known_bodies: Vec<u64>,
     /// (kuna `cppproto`) The DWARF recoveries that only the C++ arm of the DWARF
     /// pass produces, held APART from the streams above so the commit boundary
     /// merges them in its own order. See [`CppDwarfFacts`].
@@ -777,6 +847,24 @@ pub struct AnalysisOutput {
     /// Carried for the same late consumer as [`Self::libctypes_glibc`], which
     /// must then answer from the width-stable `void *` tables too.
     pub libctypes_refused: bool,
+    /// (kuna `libctypes`) The pass resolved a non-x86-64 LP64 image and
+    /// admitted only the LP64-portable set (kernel UAPI plus verified POSIX
+    /// records). Carried for the same object-gone late consumer as the two
+    /// flags above, which reconstructs the
+    /// [`crate::analyzers::protos::LibcNaming::Lp64Portable`] policy.
+    pub libctypes_lp64_portable: bool,
+    /// (kuna `libctypes`) The pass resolved a non-x86-64 LP64 image under an
+    /// explicit `opaque` option: the same restricted portable name set, but
+    /// sized fieldless shells only. Reconstructs
+    /// [`crate::analyzers::protos::LibcNaming::Lp64Opaque`].
+    pub libctypes_lp64_opaque: bool,
+    /// (kuna `libctypes`) The pass resolved an AArch64 Android/bionic image
+    /// and installed the measured bionic overlay rows on top of the portable
+    /// set. Reconstructs
+    /// [`crate::analyzers::protos::LibcNaming::BionicAArch64`].
+    pub libctypes_bionic_aarch64: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table.
+    pub sdk_types: bool,
     /// (kuna `armframes`) What whole-image frame recovery decided, for a
     /// `--jobs` worker to replay.
     pub arm_frames: Option<crate::aif::kuna_framereplay::ArmFrameReplay>,
@@ -862,24 +950,37 @@ impl AnalysisOutput {
         let fix_data = |s: &mut String| {
             if let std::borrow::Cow::Owned(v) = sanitize_symbol_name(s, data_mode) { *s = v; }
         };
-        self.symbols.iter_mut().for_each(|s| {
-            if s.kind == SymKind::Data { fix_data(&mut s.name); } else { fix(&mut s.name); }
-        });
-        self.data_objects.iter_mut().for_each(|d| fix_data(&mut d.name));
+        // (kuna) A name fact keeps the spelling its source states: a name's
+        // first rewrite records the source's own in its origin.
+        let fix_spelled = |s: &mut String, origin: &mut crate::kuna_namesource::NameOrigin, mode: NameChars| {
+            if let std::borrow::Cow::Owned(v) = sanitize_symbol_name(s, mode) {
+                let given = std::mem::replace(s, v);
+                origin.raw.get_or_insert(given);
+            }
+        };
+        let fix_fact = |s: &mut SymFact| {
+            let m = if s.kind == SymKind::Data { data_mode } else { mode };
+            fix_spelled(&mut s.name, &mut s.origin, m);
+        };
+        let fix_match = |f: &mut FidMatch| fix_spelled(&mut f.name, &mut f.origin, mode);
+        self.symbols.iter_mut().for_each(fix_fact);
+        self.data_objects.iter_mut().for_each(|d| fix_spelled(&mut d.name, &mut d.origin, data_mode));
         self.typed_data.iter_mut().for_each(|d| fix_data(&mut d.name));
         self.go_type_globals.iter_mut().for_each(|d| fix_data(&mut d.name));
-        self.go_itabs.iter_mut().for_each(|s| fix_data(&mut s.name));
+        self.go_itabs.iter_mut().for_each(|s| fix_spelled(&mut s.name, &mut s.origin, data_mode));
         self.entry_names.iter_mut().for_each(|(_, n)| fix(n));
+        self.entry_name_sources.iter_mut().for_each(|(_, n, _)| fix(n));
         self.locals.iter_mut().for_each(|l| fix(&mut l.name));
-        self.fid_names.iter_mut().for_each(|f| fix(&mut f.name));
-        self.signature_vetoes.iter_mut().for_each(|f| fix(&mut f.name));
-        self.fallback_names.iter_mut().for_each(|f| fix(&mut f.name));
+        self.fid_names.iter_mut().for_each(fix_match);
+        self.signature_vetoes.iter_mut().for_each(fix_match);
+        self.fallback_names.iter_mut().for_each(fix_match);
         self.prototypes.iter_mut().for_each(fix_proto);
         self.mips_import_declarations.by_name.values_mut().flatten().for_each(|(_, p)| fix_proto(p));
         self.prototypes_at.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.arm_float_prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.main_decl_at.iter_mut().for_each(|(_, p)| fix_proto(p));
-        self.cpp_dwarf.symbols.iter_mut().for_each(|s| fix(&mut s.name));
+        self.user_entries.iter_mut().for_each(|e| fix_proto(&mut e.pieces));
+        self.cpp_dwarf.symbols.iter_mut().for_each(fix_fact);
         self.cpp_dwarf.locals.iter_mut().for_each(|l| fix(&mut l.name));
         self.cpp_dwarf.prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.cpp_sig.proven.iter_mut().for_each(|(_, p)| fix_proto(p));
@@ -888,10 +989,8 @@ impl AnalysisOutput {
         self.cpp_sig.msvc_byval.iter_mut().for_each(|(_, d)| fix_proto(&mut d.pieces));
         self.format_sites.iter_mut().for_each(|f| fix_proto(&mut f.pieces));
         let helpers = &mut self.swift_helpers;
-        helpers.symbols.iter_mut().for_each(|s| {
-            if s.kind == SymKind::Data { fix_data(&mut s.name); } else { fix(&mut s.name); }
-        });
-        helpers.fid_names.iter_mut().for_each(|f| fix(&mut f.name));
+        helpers.symbols.iter_mut().for_each(fix_fact);
+        helpers.fid_names.iter_mut().for_each(fix_match);
         helpers.typed_data.iter_mut().for_each(|d| fix_data(&mut d.name));
         helpers.prototypes_at.iter_mut().for_each(|(_, p)| fix_proto(p));
     }
@@ -987,11 +1086,14 @@ impl AnalysisOutput {
         self.fde_interior_entries.extend(other.fde_interior_entries);
         self.pdb_bodies.extend(other.pdb_bodies);
         self.entry_names.extend(other.entry_names);
+        self.entry_name_sources.extend(other.entry_name_sources);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
         self.noreturn.extend(other.noreturn);
+        self.noreturn_refusals.extend(other.noreturn_refusals);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);
         self.call_returns.extend(other.call_returns);
         self.kernel_bugs.extend(other.kernel_bugs);
+        self.kernlog_strings.extend(other.kernlog_strings);
         self.arm_pool_extents.extend(other.arm_pool_extents);
         self.readonly.extend(other.readonly);
         self.const_ranges.extend(other.const_ranges);
@@ -1015,6 +1117,7 @@ impl AnalysisOutput {
         self.prototypes_at.extend(other.prototypes_at);
         self.arm_float_prototypes.extend(other.arm_float_prototypes);
         self.main_decl_at.extend(other.main_decl_at);
+        self.user_entries.extend(other.user_entries);
         self.c_runtime_imports.extend(other.c_runtime_imports);
         self.context_paints.extend(other.context_paints);
         self.inventory_context_paints.extend(other.inventory_context_paints);
@@ -1030,6 +1133,9 @@ impl AnalysisOutput {
         self.interior_entries.extend(other.interior_entries);
         self.fid_databases.extend(other.fid_databases);
         self.fallback_names.extend(other.fallback_names);
+        self.crt_names.extend(other.crt_names);
+        self.crt_known_bodies.extend(other.crt_known_bodies);
+        self.crt_known_bodies.sort_unstable();
         self.cpp_dwarf.symbols.extend(other.cpp_dwarf.symbols);
         self.cpp_dwarf.locals.extend(other.cpp_dwarf.locals);
         self.cpp_dwarf.prototypes.extend(other.cpp_dwarf.prototypes);
@@ -1043,6 +1149,10 @@ impl AnalysisOutput {
         self.format_sites.extend(other.format_sites);
         self.libctypes_glibc |= other.libctypes_glibc;
         self.libctypes_refused |= other.libctypes_refused;
+        self.libctypes_lp64_portable |= other.libctypes_lp64_portable;
+        self.libctypes_lp64_opaque |= other.libctypes_lp64_opaque;
+        self.libctypes_bionic_aarch64 |= other.libctypes_bionic_aarch64;
+        self.sdk_types |= other.sdk_types;
         if other.arm_frames.is_some() {
             self.arm_frames = other.arm_frames;
         }
@@ -1126,4 +1236,49 @@ pub fn run_analyses(ctx: &AnalysisCtx, passes: &[Box<dyn AnalysisPass>]) -> Anal
     out.exclude_ambiguous_mips_imports(&crate::loader::kuna_mipsabi::ambiguous_imports(ctx.file));
     out.apply_mips_import_declarations();
     out
+}
+
+#[cfg(test)]
+mod kuna_sanitize_tests {
+    use super::*;
+    use crate::kuna_namesource::{NameOrigin, NameSource};
+
+    /// (kuna) A name the sanitizer rewrites keeps the spelling its source
+    /// states. Under the default `safe` mode a quote or a backslash, which a
+    /// hostile image's metadata may carry, is escaped; the origin keeps the
+    /// name as read, a spelling it already records stays, and a name left
+    /// alone records none.
+    #[test]
+    fn a_rewritten_name_keeps_its_sources_spelling() {
+        let fact = |name: &str, kind, origin| SymFact { addr: 0x10, name: name.into(), kind, origin };
+        let fid = |name: &str| FidMatch {
+            addr: 0x40,
+            name: name.into(),
+            by_signature: true,
+            origin: NameOrigin::new(NameSource::Signature),
+        };
+        let mut out = AnalysisOutput::default();
+        out.data_objects.push(DataObjectFact {
+            addr: 0x20,
+            name: "it's".into(),
+            size: 4,
+            origin: NameOrigin::new(NameSource::RuntimeMetadata),
+        });
+        out.symbols.push(fact("a\\b", SymKind::Function, NameOrigin::new(NameSource::DebugInfo)));
+        out.symbols.push(fact("c\"d", SymKind::Function, NameOrigin::spelled(NameSource::SymbolTable, "c\"d", "_c\"d")));
+        out.symbols.push(fact("plain", SymKind::Function, NameOrigin::new(NameSource::DebugInfo)));
+        out.go_itabs.push(fact("go:itab.*main.T,main.I'", SymKind::Data, NameOrigin::new(NameSource::RuntimeMetadata)));
+        out.fid_names.push(fid("lib\\fn"));
+        out.sanitize_names(NameChars::Safe);
+
+        let d = &out.data_objects[0];
+        assert_eq!((d.name.as_str(), d.origin.raw.as_deref()), ("it_x27s", Some("it's")));
+        let named = |s: &SymFact| (s.name.clone(), s.origin.raw.clone());
+        assert_eq!(named(&out.symbols[0]), ("a_x5cb".into(), Some("a\\b".into())));
+        assert_eq!(named(&out.symbols[1]), ("c_x22d".into(), Some("_c\"d".into())), "the first spelling stays");
+        assert_eq!(named(&out.symbols[2]), ("plain".into(), None));
+        assert_eq!(named(&out.go_itabs[0]), ("go:itab.*main.T,main.I_x27".into(), Some("go:itab.*main.T,main.I'".into())));
+        let f = &out.fid_names[0];
+        assert_eq!((f.name.as_str(), f.origin.raw.as_deref()), ("lib_x5cfn", Some("lib\\fn")));
+    }
 }

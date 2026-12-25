@@ -461,6 +461,10 @@ pub mod flags {
     pub const warning_issued: uint4 = 0x20000;
     /// Data-type contains bitfields
     pub const has_bitfields: uint4 = 0x40000;
+    /// (kuna `wintypes`) A structure whose members the Windows API table laid out
+    pub const sdk_record: uint4 = 0x80000;
+    /// (kuna `wintypes`) A typedef the Windows SDK names
+    pub const sdk_typedef: uint4 = 0x100000;
 }
 
 // =============================================================================
@@ -965,6 +969,16 @@ impl Datatype {
             && self.qualifiers == 0
     }
 
+    /// (kuna `wintypes`) Is this a structure the Windows API table laid out?
+    pub fn kuna_is_sdk_record(&self) -> bool {
+        (self.flags & flags::sdk_record) != 0
+    }
+
+    /// (kuna `wintypes`) Is this a structure or a typedef of the Windows API table?
+    pub fn kuna_is_windows_object(&self) -> bool {
+        (self.flags & (flags::sdk_record | flags::sdk_typedef)) != 0
+    }
+
     /// Produce a data-type id by hashing the type name (C++ `Datatype::hashName`,
     /// type.cc:693-705).  IDs produced this way have their two top header bits set
     /// (`0xC000000000000000`) to distinguish them from other IDs.  Transcribed
@@ -1229,6 +1243,75 @@ impl Datatype {
             return Ok(0);
         }
         self.compare(op, 10)
+    }
+
+    /// (kuna `wintypes`) Is this the type to keep of the two: the more specific
+    /// one, or of two that compare equal the one spelled with a Windows typedef
+    /// (`DWORD` over `unsigned int`)? `formal` orders them as
+    /// [`Datatype::type_order_formal`] does.
+    pub fn kuna_preferred_to(&self, op: &Datatype, formal: bool) -> bool {
+        let order = if formal { self.type_order_formal(op) } else { self.type_order(op) };
+        match order.unwrap_or(0) {
+            0 => self.kuna_spells_sdk_name() && !op.kuna_spells_sdk_name(),
+            order => order < 0,
+        }
+    }
+
+    /// (kuna `wintypes`) The data-types this Windows typedef mentions: what it
+    /// stands for and, for a callback, the types of its result and parameters.
+    /// The first list is what C must have seen before the typedef. The second is
+    /// the records it only points at, which a header has declared by tag and
+    /// may hold the callback themselves. `None` for any other type.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn kuna_sdk_typedef_needs(&self) -> Option<(Vec<Rc<Datatype>>, Vec<Rc<Datatype>>)> {
+        if (self.flags & flags::sdk_typedef) == 0 {
+            return None;
+        }
+        let base = self.typedef_imm.as_ref()?;
+        let mut mentioned = Vec::new();
+        match base.get_ptr_to().as_ref().and_then(|code| code.get_code_prototype()) {
+            Some(proto) => {
+                mentioned.extend(proto.get_output_type().map(Rc::clone));
+                let params = (0..proto.num_params()).filter_map(|i| proto.get_param(i));
+                mentioned.extend(params.filter_map(|p| p.get_type().map(Rc::clone)));
+            }
+            None => mentioned.push(Rc::clone(base)),
+        }
+        let only_pointed_at = |t: &mut Rc<Datatype>| {
+            let mut through_pointer = false;
+            while t.typedef_imm.is_none() {
+                let inner = match &t.kind {
+                    DatatypeKind::Pointer { ptrto, .. } => Rc::clone(ptrto),
+                    DatatypeKind::Array { arrayof, .. } => Rc::clone(arrayof),
+                    DatatypeKind::Struct { .. } | DatatypeKind::Union { .. } => return through_pointer,
+                    _ => return false,
+                };
+                through_pointer |= matches!(t.kind, DatatypeKind::Pointer { .. });
+                *t = inner;
+            }
+            false
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for mut t in mentioned {
+            let list = if only_pointed_at(&mut t) { &mut after } else { &mut before };
+            list.push(t);
+        }
+        Some((before, after))
+    }
+
+    /// Is this a Windows typedef, or a pointer to or an array of one?
+    fn kuna_spells_sdk_name(&self) -> bool {
+        let mut cur = self;
+        loop {
+            if (cur.flags & flags::sdk_typedef) != 0 {
+                return true;
+            }
+            cur = match &cur.kind {
+                DatatypeKind::Pointer { ptrto, .. } => ptrto,
+                DatatypeKind::Array { arrayof, .. } => arrayof,
+                _ => return false,
+            };
+        }
     }
 
     // -- Variable-length identity (type.cc:127-135) -------------------------
@@ -4399,6 +4482,24 @@ pub trait TypeFactory {
         None
     }
 
+    /// (kuna `wintypes`) [`TypeFactory::get_typedef`] of a name the Windows SDK
+    /// gives `ct`, flagged [`flags::sdk_typedef`].
+    fn kuna_sdk_typedef(&self, ct: &Rc<Datatype>, name: &str) -> KunaResult<Rc<Datatype>> {
+        self.get_typedef(ct, name, 0, 0)
+    }
+    /// (kuna `wintypes`) [`TypeFactory::set_fields_union_raw`] for a union the
+    /// Windows SDK declares, flagged [`flags::sdk_record`].
+    fn kuna_sdk_union(&self, ct: &Rc<Datatype>, fd: Vec<TypeField>, size: int4, align: int4) -> KunaResult<Rc<Datatype>> {
+        self.set_fields_union_raw(ct, fd, size, align)
+    }
+    /// (kuna `wintypes`) Record that the API `function` only writes through its
+    /// parameter `index`.
+    fn kuna_mark_filled_parameter(&self, _function: &str, _index: usize) {}
+    /// (kuna `wintypes`) Did [`TypeFactory::kuna_mark_filled_parameter`] record it?
+    fn kuna_fills_parameter(&self, _function: &str, _index: usize) -> bool {
+        false
+    }
+
     /// (kuna `cfstrings`) Make the named pointer `ptr` the type every later
     /// pointer request of its size and word size returns for its pointee, so an
     /// inferred `struct __CFString *` is spelled `CFStringRef`.
@@ -4414,6 +4515,12 @@ pub trait TypeFactory {
 
     /// (kuna `structsynth`) Where the ledger keeps that index.
     fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
+        None
+    }
+
+    /// (kuna `structsynth`) The name of every structure the ledger minted, in the
+    /// order it minted them, whether or not the name is still held.
+    fn kuna_mint_log(&self) -> Option<&RefCell<Vec<String>>> {
         None
     }
 
@@ -5224,10 +5331,16 @@ pub struct TypeFactoryImpl {
     tag_spelled: RefCell<Rc<BTreeSet<String>>>,
     /// (kuna `libctypes`) See [`TypeFactory::kuna_mark_libc_layout`].
     libc_layouts: RefCell<BTreeSet<String>>,
+    /// (kuna `wintypes`) See [`TypeFactory::kuna_mark_filled_parameter`].
+    filled_parameters: RefCell<BTreeSet<(String, usize)>>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
     ledger_index: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// (kuna `pltlocal`) See [`TypeFactoryImpl::kuna_ever_enumerator`].
+    enumerators: RefCell<std::collections::HashSet<String>>,
+    /// (kuna `structsynth`) See [`TypeFactory::kuna_mint_log`].
+    mint_log: RefCell<Vec<String>>,
 }
 
 impl Default for TypeFactoryImpl {
@@ -5272,9 +5385,20 @@ impl TypeFactoryImpl {
             go_ambiguous_types: RefCell::new(BTreeSet::new()),
             tag_spelled: RefCell::new(Rc::new(BTreeSet::new())),
             libc_layouts: RefCell::new(BTreeSet::new()),
+            filled_parameters: RefCell::new(BTreeSet::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
+            enumerators: RefCell::new(Default::default()),
+            mint_log: RefCell::new(Vec::new()),
         }
+    }
+
+    /// (kuna `pltlocal`) Has any enumeration ever interned here named a value
+    /// `name`?  A dropped or completed enumeration still counts, so only `false`
+    /// is a fact about the types held now: every enumeration reaches the
+    /// container through [`Self::insert`].
+    pub fn kuna_ever_enumerator(&self, name: &str) -> bool {
+        self.enumerators.borrow().contains(name)
     }
 
     /// (kuna `structsynth`) Move [`TypeFactory::kuna_struct_generation`] when
@@ -5577,6 +5701,9 @@ impl TypeFactoryImpl {
             )));
         }
         store.tree.insert(key);
+        if let DatatypeKind::Enum { namemap } = &newtype.kind {
+            self.enumerators.borrow_mut().extend(namemap.values().cloned());
+        }
         if newtype.id != 0 {
             self.note_struct_name(&newtype.name);
             // Keep nametree ordered by (name,id) (C++ DatatypeNameCompare).
@@ -5782,6 +5909,7 @@ impl TypeFactoryImpl {
                 | flags::variable_length
                 | flags::type_incomplete
                 | flags::has_bitfields
+                | flags::sdk_record
                 | flags::warning_issued);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
@@ -5804,7 +5932,7 @@ impl TypeFactoryImpl {
         let mut newct = (**ct).clone();
         newct.set_union_fields(fd, new_size, new_align);
         newct.flags &= !flags::type_incomplete;
-        newct.flags |= extra_flags & (flags::variable_length | flags::type_incomplete);
+        newct.flags |= extra_flags & (flags::variable_length | flags::type_incomplete | flags::sdk_record);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
         Ok(newrc)
@@ -5854,6 +5982,7 @@ impl TypeFactoryImpl {
         name: &str,
         id: uint8,
         format: uint4,
+        extra_flags: uint4,
     ) -> KunaResult<Rc<Datatype>> {
         let id = if id == 0 { Datatype::hash_name(name) } else { id };
         if let Some(res) = self.find_by_id_local(name, id) {
@@ -5871,6 +6000,7 @@ impl TypeFactoryImpl {
         res.display_name = name.to_string();
         res.id = id; // and new id
         res.flags &= !flags::coretype; // Not a core type
+        res.flags |= extra_flags;
         res.typedef_imm = Some(Rc::clone(ct));
         res.qualified_base = None;
         res.qualifiers = 0;
@@ -6369,7 +6499,7 @@ impl TypeFactoryImpl {
         if name.is_empty() {
             return Ok(ct);
         }
-        self.get_typedef_impl(&ct, &name, id, format)
+        self.get_typedef_impl(&ct, &name, id, format, 0)
     }
 
     /// Decode a `<type metatype="struct|union">`'s fields, with the incomplete
@@ -6562,6 +6692,12 @@ impl TypeFactoryImpl {
     ) {
         if !mark.insert(Rc::as_ptr(ct)) {
             return; // Already inserted before
+        }
+        if let Some((before, after)) = ct.kuna_sdk_typedef_needs() {
+            before.iter().for_each(|dep| Self::order_recurse(deporder, mark, dep));
+            deporder.push(Rc::clone(ct));
+            after.iter().for_each(|dep| Self::order_recurse(deporder, mark, dep));
+            return;
         }
         if let Some(td) = ct.get_typedef() {
             let td = Rc::clone(td);
@@ -7842,6 +7978,9 @@ impl TypeFactory for TypeFactoryImpl {
     ) -> KunaResult<Rc<Datatype>> {
         self.set_fields_union(ct, fd, size, align, 0)
     }
+    fn kuna_sdk_union(&self, ct: &Rc<Datatype>, fd: Vec<TypeField>, size: int4, align: int4) -> KunaResult<Rc<Datatype>> {
+        self.set_fields_union(ct, fd, size, align, flags::sdk_record)
+    }
     fn set_enum_values(
         &self,
         ct: &Rc<Datatype>,
@@ -7856,7 +7995,7 @@ impl TypeFactory for TypeFactoryImpl {
         id: uint8,
         format: uint4,
     ) -> KunaResult<Rc<Datatype>> {
-        self.get_typedef_impl(ct, name, id, format)
+        self.get_typedef_impl(ct, name, id, format, 0)
     }
     fn destroy_type(&self, ct: &Rc<Datatype>) -> KunaResult<()> {
         self.destroy_type_impl(ct)
@@ -7905,6 +8044,15 @@ impl TypeFactory for TypeFactoryImpl {
     fn kuna_libc_layout(&self, name: &str) -> bool {
         self.libc_layouts.borrow().contains(name)
     }
+    fn kuna_sdk_typedef(&self, ct: &Rc<Datatype>, name: &str) -> KunaResult<Rc<Datatype>> {
+        self.get_typedef_impl(ct, name, 0, 0, flags::sdk_typedef)
+    }
+    fn kuna_mark_filled_parameter(&self, function: &str, index: usize) {
+        self.filled_parameters.borrow_mut().insert((function.to_string(), index));
+    }
+    fn kuna_fills_parameter(&self, function: &str, index: usize) -> bool {
+        self.filled_parameters.borrow().contains(&(function.to_string(), index))
+    }
     fn kuna_record_shell(&self, record: &Datatype) -> Option<Rc<Datatype>> {
         let name = record.get_name();
         let id = Datatype::kuna_record_shell_id(name);
@@ -7934,6 +8082,9 @@ impl TypeFactory for TypeFactoryImpl {
     }
     fn kuna_ledger_index(&self) -> Option<&RefCell<Option<Box<dyn std::any::Any>>>> {
         Some(&self.ledger_index)
+    }
+    fn kuna_mint_log(&self) -> Option<&RefCell<Vec<String>>> {
+        Some(&self.mint_log)
     }
     fn kuna_names_starting_with(&self, prefix: &str) -> Option<Vec<String>> {
         let store = self.store.borrow();
@@ -8797,6 +8948,42 @@ mod tests {
         let a = crate::dtype::TypeFactory::get_type_array(&f, 5, Rc::clone(&i4)).unwrap();
         let back = roundtrip(&a, true);
         assert!(Rc::ptr_eq(&back, &a), "full <type array> re-interns to the same object");
+    }
+
+    /// (kuna `pltlocal`) Both ways an enumeration gets its names, a completion and
+    /// a decode, record them, and a name it lost stays recorded.
+    #[test]
+    fn every_enumerator_interned_is_recorded() {
+        use kuna_base::marshal::{Decoder, Encoder, PackedDecode, PackedEncode};
+        use crate::prettyprint::ids::ELEM_TYPE;
+        use kuna_base::marshal::{ATTRIB_METATYPE, ATTRIB_NAME, ATTRIB_SIZE, ATTRIB_VALUE, ELEM_VAL};
+        let names = |name: &str| std::collections::BTreeMap::from([(1u64, name.to_string())]);
+        let f = factory();
+        let mode = TypeFactory::get_type_enum(&f, "mode_t").unwrap();
+        assert!(!f.kuna_ever_enumerator("mode_on"));
+        let mode = TypeFactory::set_enum_values(&f, &mode, names("mode_on")).unwrap();
+        TypeFactory::set_enum_values(&f, &mode, names("mode_off")).unwrap();
+        assert!(f.kuna_ever_enumerator("mode_on") && f.kuna_ever_enumerator("mode_off"));
+        assert!(!f.kuna_ever_enumerator("mode_t"));
+
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut e = PackedEncode::new(&mut bytes);
+        e.open_element(&ELEM_TYPE);
+        e.write_string(&ATTRIB_NAME, b"mode_t");
+        e.write_signed_integer(&ATTRIB_SIZE, 4);
+        e.write_string(&ATTRIB_METATYPE, b"enum_uint");
+        e.open_element(&ELEM_VAL);
+        e.write_string(&ATTRIB_NAME, b"mode_off");
+        e.write_signed_integer(&ATTRIB_VALUE, 1);
+        e.close_element(&ELEM_VAL);
+        e.close_element(&ELEM_TYPE);
+        drop(e);
+        let m = kuna_base::space::AddrSpaceManager::new();
+        let mut d = PackedDecode::new(&m);
+        d.ingest_stream(&bytes).unwrap();
+        let g = factory();
+        g.decode_type(&mut d).unwrap();
+        assert!(g.kuna_ever_enumerator("mode_off") && !g.kuna_ever_enumerator("mode_on"));
     }
 
     /// `decode_integer_format` is the inverse of the wire format vocabulary

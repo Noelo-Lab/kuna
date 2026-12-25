@@ -440,6 +440,46 @@ fn decode_functions(img: &ImageBytes, h: &PcHeader) -> Vec<GoFunc> {
 ///    table ([`kuna_gomoduledata::locate`]): the magic was overwritten, and the
 ///    record alone describes the table.
 pub(crate) fn locate_header(file: &object::File, img: &ImageBytes) -> Option<u64> {
+    if let Some(vma) = named_header(file, img) {
+        return Some(vma);
+    }
+
+    // (3) Scan the read-only data sections for the header magic + valid prefix
+    // (the kuna analog of `findPcHeaderAddress` for stripped binaries). Restrict
+    // to the sections Go places the pclntab in to keep the scan bounded — ELF
+    // `.rodata`/`.data.rel.ro`/`.noptrdata`/`.data`, PE `.rdata` (the Windows
+    // linker has no pclntab section: the table rides inside the one read-only
+    // section with every other rodata symbol), Mach-O `__rodata`/`__const`/
+    // `__noptrdata`/`__data`. A magic-shaped prefix is only a candidate: the
+    // header must also describe a table that resolves, so a coincidental
+    // 8-byte match ahead of the real table does not end the scan.
+    let mut first = None;
+    for name in [
+        ".rodata",
+        ".rdata",
+        ".data.rel.ro",
+        ".noptrdata",
+        ".data",
+        "__rodata",
+        "__const",
+        "__noptrdata",
+        "__data",
+    ] {
+        if let Some(sec) = file.section_by_name(name) {
+            let anchored = scan_section(img, &sec, |vma| {
+                first.get_or_insert(vma);
+                moduledata_anchored(file, img, vma)
+            });
+            if anchored.is_some() {
+                return anchored;
+            }
+        }
+    }
+    kuna_gomoduledata::locate(file, img).map(|(vma, _)| vma).or(first)
+}
+
+/// The header a section or symbol names: steps 1 and 2 of [`locate_header`].
+fn named_header(file: &object::File, img: &ImageBytes) -> Option<u64> {
     // (1) The named section. Go's ELF uses `.gopclntab` (`.data.rel.ro.gopclntab`
     // in a relro build); some toolchains/PE use `gopclntab` (no dot); Mach-O names
     // it `__gopclntab` (in `__DATA_CONST`).
@@ -475,39 +515,13 @@ pub(crate) fn locate_header(file: &object::File, img: &ImageBytes) -> Option<u64
             }
         }
     }
+    None
+}
 
-    // (3) Scan the read-only data sections for the header magic + valid prefix
-    // (the kuna analog of `findPcHeaderAddress` for stripped binaries). Restrict
-    // to the sections Go places the pclntab in to keep the scan bounded — ELF
-    // `.rodata`/`.data.rel.ro`/`.noptrdata`/`.data`, PE `.rdata` (the Windows
-    // linker has no pclntab section: the table rides inside the one read-only
-    // section with every other rodata symbol), Mach-O `__rodata`/`__const`/
-    // `__noptrdata`/`__data`. A magic-shaped prefix is only a candidate: the
-    // header must also describe a table that resolves, so a coincidental
-    // 8-byte match ahead of the real table does not end the scan.
-    let mut first = None;
-    for name in [
-        ".rodata",
-        ".rdata",
-        ".data.rel.ro",
-        ".noptrdata",
-        ".data",
-        "__rodata",
-        "__const",
-        "__noptrdata",
-        "__data",
-    ] {
-        if let Some(sec) = file.section_by_name(name) {
-            let anchored = scan_section(img, &sec, |vma| {
-                first.get_or_insert(vma);
-                moduledata_anchored(file, img, vma)
-            });
-            if anchored.is_some() {
-                return anchored;
-            }
-        }
-    }
-    kuna_gomoduledata::locate(file, img).map(|(vma, _)| vma).or(first)
+/// Does the image hold its own Go function table, whatever its sections are
+/// called and whether or not it still has its build info?
+pub(crate) fn table_present(file: &object::File) -> bool {
+    named_header(file, &ImageBytes::new(file)).is_some() || readonly_table_present(file)
 }
 
 /// The newest Go release that wrote the pclntab format of the image's named
@@ -747,6 +761,52 @@ pub(crate) fn function_entries(file: &object::File) -> Vec<u64> {
     entries
 }
 
+/// Every function of the table as `(entry, end, resume)`: the extent the
+/// functab gives it and, when it defers a call, where its frame resumes once a
+/// deferred call recovers a panic, `_func.deferreturn` (an offset from the
+/// entry; 0 when the function defers nothing). The field follows `entry`,
+/// `nameoff` and `args` in every layout since go1.12; before that the slot held
+/// the legacy frame size (go1.2 to go1.10, unused from go1.6) or the `funcID`
+/// (go1.11), either of which can only add a root, and those versions resume
+/// after `deferproc`'s call, on the normal flow. `None` when there is no table
+/// or a record does not read, so no function's recovery point is known.
+pub(crate) fn recovery_points(file: &object::File) -> Option<Vec<(u64, u64, Option<u64>)>> {
+    let img = ImageBytes::new(file);
+    let (h, _) = recover_go_header(file, &img)?;
+    let text_end = functab_end(&img, &h)?;
+    if !(1..=2_000_000).contains(&h.nfunc) {
+        return None;
+    }
+    let (entry_w, stride, field) = if h.ver.is_118plus() {
+        (4usize, 8usize, 12u64)
+    } else {
+        let ps = h.ptr_size as usize;
+        (ps, 2 * ps, ps as u64 + 8)
+    };
+    let mut rows: Vec<(u64, u32)> = Vec::with_capacity(h.nfunc as usize);
+    for i in 0..h.nfunc as usize {
+        let ent = img.read(h.functab_vma.checked_add((i * stride) as u64)?, stride)?;
+        let (pc, funcoff) = if h.ver.is_118plus() {
+            let entryoff = rd_u32(ent, h.end);
+            if entryoff == u32::MAX {
+                continue;
+            }
+            (h.text_start.wrapping_add(u64::from(entryoff)), u64::from(rd_u32(&ent[entry_w..], h.end)))
+        } else {
+            (rd_ptr(ent, h.ptr_size, h.end), rd_ptr(&ent[entry_w..], h.ptr_size, h.end))
+        };
+        let record = h.funcdata_base.checked_add(funcoff)?.checked_add(field)?;
+        rows.push((pc, rd_u32(img.read(record, 4)?, h.end)));
+    }
+    rows.sort_unstable_by_key(|&(pc, _)| pc);
+    let mut out = Vec::with_capacity(rows.len());
+    for (i, &(pc, defer)) in rows.iter().enumerate() {
+        let end = rows.get(i + 1).map_or(text_end, |&(next, _)| next).max(pc);
+        out.push((pc, end, (defer != 0).then(|| pc.wrapping_add(u64::from(defer)))));
+    }
+    Some(out)
+}
+
 /// Go pclntab function-name recovery pass. Gated on the source language being Go
 /// (registered only for `Compiler::Go` in `passes_for`); a strict no-op on every
 /// other binary. Emits a [`SymFact`] `{ kind: Function }` per recovered function,
@@ -801,7 +861,7 @@ impl AnalysisPass for GoPclntabPass {
             if end > f.addr {
                 out.fde_bodies.push((f.addr, end));
             }
-            out.symbols.push(SymFact { addr: f.addr, name: f.name, kind: SymKind::Function });
+            out.symbols.push(SymFact { addr: f.addr, name: f.name, kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo) });
         }
         out
     }

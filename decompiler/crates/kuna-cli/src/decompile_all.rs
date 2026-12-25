@@ -923,6 +923,8 @@ fn rehydrate_entries(
                 object_location: t.object_location,
                 provenance: t.provenance,
                 binding: t.binding,
+                origin: t.origin,
+                import: t.import,
             })
         })
         .collect()
@@ -945,14 +947,14 @@ fn seed_worker_inventory(prog: &mut ConsoleProgram, path: &str) -> Result<(), St
     let callwide_inventory = prog.arch().call_wide.then(|| inventory.iter().map(|entry| kuna_console::kuna_callwide::InventoryEntry {
         address: entry.addr, size: entry.size, name: entry.name.clone(), aliases: entry.aliases.clone(),
     }).collect());
-    let entries: Vec<(String, Address)> = inventory
+    let entries: Vec<(String, Address, Option<kuna_console::engine::NameOrigin>)> = inventory
         .into_iter()
         .map(|t| {
             let space = manage
                 .get_space_by_name(&t.space)
                 .cloned()
                 .unwrap_or_else(|| std::rc::Rc::clone(&code_space));
-            (t.name, Address::new(space, t.addr))
+            (t.name, Address::new(space, t.addr), t.origin)
         })
         .collect();
     prog.seed_function_inventory(&entries)
@@ -1062,6 +1064,8 @@ pub(crate) fn flatten_targets(entries: &[FunctionEntry]) -> Vec<jobs::TargetSpec
             object_location: e.object_location.clone(),
             provenance: e.provenance,
             binding: e.binding.clone(),
+            origin: e.origin.clone(),
+            import: e.import.clone(),
             synth: None,
         })
         .collect()
@@ -1444,9 +1448,9 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         if callee_first {
             eprintln!(
                 "note: --jobs decompiles without the callee-first order (option protoorder, on by \
-                 default), so call-argument types, and which globals and tables are arrays, can \
-                 differ from a serial run; add --option protoorder off to make the two \
-                 byte-identical"
+                 default), so call-argument types, which globals and tables are arrays, and \
+                 what a PLT stub passes on can differ from a serial run; add --option \
+                 protoorder off to make the two byte-identical"
             );
         }
         let inventory = prog.function_entries_canonical();
@@ -1479,7 +1483,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         );
     }
     let funcs = if callee_first {
-        decompile_entries_callee_first(&mut prog, args, targets, explicit)
+        decompile_entries_callee_first(&mut prog, args, targets, explicit, whole)
     } else {
         decompile_selected(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
@@ -1654,7 +1658,8 @@ pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionE
 /// `decompile` and, where the value applies, decide the selected functions and
 /// their direct callees from the call graph after that first pass
 /// ([`custom_reg_callers::decide_selection`]); the selection is decompiled
-/// again (`decompile`'s flag `false`) when anything was decided. A whole-binary
+/// again (`decompile`'s flag `false`) when anything was decided, and once more
+/// without each decision that cost one of its calls an argument. A whole-binary
 /// run outside the callee-first order, or one with no call graph, says it
 /// decides nothing.
 pub(crate) fn decide_selected(
@@ -1685,10 +1690,25 @@ pub(crate) fn decide_selected(
         }
     };
     let first = decompile(prog, targets.clone(), true);
-    if plan.is_empty() || !custom_reg_callers::decide_selection(prog, plan, &targets) {
+    if plan.is_empty() {
         return first;
     }
-    decompile(prog, targets, false)
+    let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
+    let before = custom_reg_callers::printed_calls(prog, &selected);
+    let mut keys = custom_reg_callers::decide_selection(prog, plan, &targets);
+    while !keys.is_empty() {
+        let result = decompile(prog, targets.clone(), false);
+        // A decision that costs a call an argument is taken back.
+        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys, &keys);
+        let decided = keys.len();
+        let printed = &prog.arch().kuna_custom_reg_args;
+        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
+        if keys.len() == decided {
+            return result;
+        }
+        custom_reg_callers::install(prog, &keys);
+    }
+    first
 }
 
 /// Enumerate the program's full callable-symbol inventory, one
@@ -2420,15 +2440,17 @@ fn classify_code_evidence(bytes: &[u8]) -> CodeEvidence {
     }
 
     // A resource-only PE and a data-only relocatable object both reach here and
-    // must stay the honest empty case, so the entry has to land INSIDE a
-    // section: `object` reports a PE with no `AddressOfEntryPoint` as entering
-    // at its bare image base, which no section covers.
-    let entry = file.entry();
-    let landed = (entry != 0).then(|| {
-        file.sections()
-            .find(|sec| sec.size() != 0 && entry >= sec.address() && entry - sec.address() < sec.size())
-    });
-    match landed.flatten() {
+    // must stay the honest empty case: neither states an entry point
+    // (`image_entry_vma`), and an entry that does not land INSIDE a section
+    // proves no code either. A Mach-O `LC_MAIN` entry is tested at its address
+    // (`__TEXT` plus `entryoff`), not at the bare `entryoff` `object` reports.
+    let Some(entry) = kuna_analysis::analyzers::entry::image_entry_vma(&file, bytes) else {
+        return CodeEvidence::None;
+    };
+    let landed = file
+        .sections()
+        .find(|sec| sec.size() != 0 && entry >= sec.address() && entry - sec.address() < sec.size());
+    match landed {
         Some(sec) => CodeEvidence::EntryPointOnly {
             entry,
             section: match sec.name() {
@@ -2511,7 +2533,7 @@ pub(crate) fn write_selected_json(
         .and_then(kuna_decomp::kuna_lang::OutLang::from_print_name)
         .map(|lang| lang.print_name()).unwrap_or("c-language");
     let (mut head, tail) =
-        document_fields(binary, funcs.len(), language, error, total, assertions, declared, omit);
+        document_fields(binary, funcs, language, error, total, assertions, declared, omit);
     if let Some(coverage) = coverage {
         let after = head.iter().position(|(key, _)| key == "count").map_or(head.len(), |at| at + 1);
         head.insert(after, ("coverage".to_string(), coverage_json(coverage)));
@@ -2623,7 +2645,7 @@ fn result_json(
 ) -> Json {
     let declared = crate::funcdecl::Declared::default();
     let (mut fields, tail) =
-        document_fields(binary, funcs.len(), language, error, total, assertions, &declared, omit);
+        document_fields(binary, funcs, language, error, total, assertions, &declared, omit);
     let functions = funcs.iter().map(|f| function_json(f, interior, &declared, omit)).collect();
     fields.push(("functions".to_string(), Json::Array(functions)));
     fields.extend(tail);
@@ -2636,11 +2658,12 @@ type Fields = Vec<(String, Json)>;
 /// The `decompile-all --json` document's fields before its `functions` array,
 /// and after it. A collection `omit` names is left out of every record and
 /// listed in the top-level `omitted`; `notes` is present only when a
-/// declaration is not wholly mapped.
+/// declaration is not wholly mapped, and `bad_instruction_functions` only when
+/// some record ran into bytes that do not decode.
 #[allow(clippy::too_many_arguments)]
 fn document_fields(
     binary: &str,
-    count: usize,
+    funcs: &[FuncResult],
     language: &str,
     error: Option<&str>,
     total: Option<usize>,
@@ -2658,9 +2681,13 @@ fn document_fields(
     if let Some(omitted) = omit.json() {
         fields.push(("omitted".to_string(), omitted));
     }
-    fields.push(("count".to_string(), Json::Number(count.to_string())));
+    fields.push(("count".to_string(), Json::Number(funcs.len().to_string())));
     if let Some(total) = total {
         fields.push(("total".to_string(), Json::Number(total.to_string())));
+    }
+    let bad = funcs.iter().filter(|f| f.hit_bad_instruction()).count();
+    if bad > 0 {
+        fields.push(("bad_instruction_functions".to_string(), Json::Number(bad.to_string())));
     }
     fields.extend([(
         // The RUN-level error channel, set exactly when the command exits
@@ -2962,6 +2989,7 @@ mod provenance_json_tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }
@@ -3767,7 +3795,8 @@ fn usage_decompile_all() {
          structures have the serial ones' members, and is decompiled a second\n\
          time with the serial names otherwise. A worker cannot see another\n\
          worker's callees, so the pool does not type call arguments\n\
-         callee-first, and no global or table is an array without the whole\n\
+         callee-first or recover a 32-bit MSVC image's register arguments\n\
+         (option calleereginputs), and no global or table is an array without the whole\n\
          batch (option elemptr): on this surface it matches --jobs 1 with\n\
          --option protoorder off on both. Progress goes to stderr. Every worker loads\n\
          the binary itself, so peak memory is roughly N times one worker's RSS.\n\
@@ -3965,7 +3994,8 @@ mod discovery_tests {
     }
 
     /// The legitimate empty case: an image with no executable content has no
-    /// functions to find, so the empty inventory stays a success.
+    /// functions to find, so the empty inventory stays a success. A
+    /// resource-only DLL states no entry point (`AddressOfEntryPoint` 0).
     #[test]
     fn an_image_with_no_code_keeps_its_honest_empty_answer() {
         let bytes = data_only_object();
@@ -3973,6 +4003,14 @@ mod discovery_tests {
         let path = temp_image("dataonly", &bytes);
         assert_eq!(zero_discovery_error(path.to_str().unwrap()), None);
         std::fs::remove_file(path).expect("remove the discovery fixture");
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures");
+        for name in ["resonly_dll_x86_64.dll", "resonly_dll_i386.dll"] {
+            let fixture = fixtures.join(name);
+            let bytes = std::fs::read(&fixture).expect("the fixture is checked in");
+            assert!(matches!(classify_code_evidence(&bytes), CodeEvidence::None), "{name}");
+            assert_eq!(zero_discovery_error(fixture.to_str().unwrap()), None, "{name}");
+        }
     }
 
     /// Anything `object` cannot parse is not evidence of innocence: a run that

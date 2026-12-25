@@ -225,10 +225,10 @@ fn matches_search(row: &Json, query: &str) -> bool {
             .any(|value| value.to_lowercase().contains(query))
 }
 
-/// `--markdown`: the option catalog (`kuna docs options`), rendered in-process
-/// straight from `SETTABLE_TABLE` (`kuna_phases::emit_catalog_markdown`) -- no
-/// live values, byte-stable. The options-md workflow commits it to
-/// `docs/options.md` after each push to main.
+/// `--markdown`: the body of `docs/options.md`, rendered in-process straight
+/// from `SETTABLE_TABLE` (`kuna_phases::emit_catalog_markdown`) -- no live
+/// values, byte-stable, freshness-fenced by kuna-decomp's
+/// `tests/options_md_fresh.rs`.
 fn cmd_markdown(option: Option<&str>, engine: Engine) -> i32 {
     if let Some(o) = option {
         eprintln!("error: --markdown renders the whole catalog (got --option {o}); use --json/--option for one row");
@@ -454,7 +454,7 @@ fn usage_catalog() {
          summary,use_when,symptoms,..}}] (one element with --option NAME).  It and\n\
          `kuna docs --json` are the two array-rooted documents; every other --json\n\
          is an object.\n\
-         --markdown renders the option catalog (tier-grouped, symptom-indexed).\n\
+         --markdown regenerates docs/options.md (tier-grouped, symptom-indexed).\n\
          --check cross-checks the selected catalog against this binary's registered\n\
          option names and exits nonzero on drift; this is the CI gate.\n\
          --search TEXT matches option names, aliases, summaries and symptoms (case-insensitive).\n\

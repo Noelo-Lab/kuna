@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    `option stackguard fold` is the IDA/Hex-Rays view: the epilogue canary
+    compare and the `__stack_chk_fail` block are structurally removed (the same
+    proven cut as `on`), while the TLS base is folded into the surviving cookie
+    read in kuna's OWN spelling (`tpidr_el0 + 0x28`), never IDA's
+    `_ReadStatusReg`/`_QWORD`.  In a realistic anchored frame the prologue
+    cookie line survives; this hand-built leaf frame is small enough that copy
+    propagation merges the saved cookie into the compare, so after the guard is
+    cut its now-dead init is collected too and the fold body is clean.  These
+    assertions pin the observable off-vs-fold contract: only the raw pass keeps
+    the fail call and the named `v1 = tpidr_el0` base.
+
+    Hand-assembled leaf-ish frame at 0x100000 (same bytes as
+    kuna-stackguard-aarch64):
+
+        stp x29,x30,[sp,#-16]!
+        mov x29,sp
+        mrs x8,tpidr_el0
+        ldr x9,[x8,#0x28]
+        str x9,[sp,#8]
+        nop
+        ldr x9,[sp,#8]
+        mrs x10,tpidr_el0
+        ldr x10,[x10,#0x28]
+        cmp x9,x10
+        b.ne 0x100034
+        ldp x29,x30,[sp],#16
+        ret
+    0x100034: bl __stack_chk_fail
+        b .
+    0x100040: __stack_chk_fail: ret
+
+    Pass 1 (stackguard off) keeps the `v1 = tpidr_el0` base statement, the
+    compare and the fail call.  Pass 2 (stackguard fold) elides the guard.
+    Counts span both printed bodies and count matching LINES.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">fd7bbfa9fd03009148d03bd5091540f9e90700f91f2003d5e90740f94ad03bd54a1540f93f010aeb61000054fd7bc1a8c0035fd60300009400000014c0035fd6c0035fd6</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x100040" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard fold</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-FOLD #1: only the raw pass keeps __stack_chk_fail; fold elides the epilogue guard" min="1" max="1">__stack_chk_fail</stringmatch>
+<stringmatch name="SG-FOLD #2: the raw pass keeps the named base assignment" min="1" max="1">v1 = tpidr_el0</stringmatch>
+<stringmatch name="SG-FOLD #3: the raw compare references the un-folded base v1 + 0x28" min="1" max="1">v1 \+ 0x28</stringmatch>
+<stringmatch name="SG-FOLD #4: folding keeps kuna register spelling and introduces no IDA intrinsic" min="0" max="0">_ReadStatusReg</stringmatch>
+<stringmatch name="SG-FOLD #5: neither pass emits the IDA _QWORD alias" min="0" max="0">_QWORD</stringmatch>
+</decompilertest>

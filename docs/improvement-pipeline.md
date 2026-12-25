@@ -215,7 +215,7 @@ The artifact checklist (every item, or the gates fail opaquely):
    ```bash
    decompiler/target/release/kuna test --datatests --datatests-dir tests/stages --save-baseline docs/baseline-stages.json
    ```
-6. Leave `docs/options.md` alone: the `options-md` workflow regenerates it after the merge.
+6. Regenerate the catalog doc: `decompiler/target/release/kuna catalog --markdown > docs/options.md`.
 7. Update the owning `docs/spec/` chapter; `make check-spec`.
 
 ## 4. Verify & ship
@@ -244,9 +244,10 @@ python3 -m scripts.pipeline.timeit --record docs/features/<slug>/record.json \
   --option <slug> --binary <bin> --selector <fn> --repeat 5   # splices speed_* into the record
 ```
 
-Before committing, run all five gates.
+Before committing, run the gates.
 `make test` (**PARITY OK** 675/675) · `make test-stages` (**PARITY OK**) ·
-`make test-jvm` · `make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+`make rust-test` · `make check-spec`. Plus `kuna catalog --check` → `catalog OK`.
+Add `make test-jvm` only when the change touches the Java section (`docs/agents.md`).
 
 Use `docs/features/<slug>/` for the working analysis and plan. On a completed
 feature, publish the final record as `docs/features/records/<slug>.json` and

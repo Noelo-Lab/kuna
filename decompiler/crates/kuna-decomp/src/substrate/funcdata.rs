@@ -187,12 +187,55 @@ pub struct Funcdata {
     /// (kuna `flagwidth`) The zero tests each instruction performs, read from
     /// its raw p-code before simplification (`p3_dataflow/kuna_flagwidth.rs`).
     pub(crate) kuna_flag_tests: Box<crate::kuna_flagwidth::FlagTests>,
+    /// (kuna `rulecache`) The subvariable traces that declined in this rule-pool
+    /// run (`p3_dataflow/kuna_rulecache.rs`).
+    pub(crate) rule_cache: crate::p3_dataflow::kuna_rulecache::RuleCache,
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
+    /// (kuna `varargsave`) The first unnamed general and vector argument register
+    /// of a register-save prologue that matched but was not folded: the function
+    /// is variadic, and the registers it saves from these on are no parameters.
+    pub(crate) kuna_vararg_named: Option<(u32, u32)>,
+    /// (kuna `varargsave`) Set where a matched prologue's `va_list` puts a named
+    /// argument on the stack that the recovered prototype does not hold: the
+    /// named list is then not the whole one, and the list the function files
+    /// for its callers says so (`NamedParams::stack_named`), so they refuse
+    /// every argument past it.
+    pub(crate) kuna_vararg_incomplete: bool,
+    /// (kuna `varargsave`) The bytes of named arguments on the stack that a
+    /// matched prologue's `va_list` states, until the recovered prototype shows
+    /// whether it holds them (`kuna_varargsave::mark_variadic`).
+    pub(crate) kuna_vararg_named_stack: Option<i64>,
+    /// (kuna `varargsave`) The first unnamed general and vector argument register
+    /// of any matched register-save prologue, folded or not, from which a
+    /// variadic function's statement says what its named list proves.
+    pub(crate) kuna_vararg_layout: Option<(u32, u32)>,
+    /// (kuna `passthrough`) Each argument a call's binding refused, as the CALL
+    /// op and the argument's storage: one no slot of the callee's stated list
+    /// binds truthfully, which the C names in a warning at the call
+    /// (`p4_calls/kuna_passthrough.rs`, `warn_refused`). A host that reads the
+    /// analysed function learns from it that the call's list is incomplete.
+    kuna_refused_args: Vec<(crate::context::OpId, Address, int4, String)>,
+    /// (kuna `passthrough`) Each CALL op whose binding could not rewrite its
+    /// inputs: the op keeps its old inputs, which the binding found are not
+    /// bound to their slots, and every one of them is in `kuna_refused_args`.
+    kuna_unbound_calls: Vec<crate::context::OpId>,
+    /// (kuna `passthrough`) For each CALL op the binding refused an argument of,
+    /// how many of its inputs after the target are bound at their true places:
+    /// all of them once the refused ones are removed, none where the binding
+    /// could not rewrite the inputs.
+    kuna_bound_arguments: Vec<(crate::context::OpId, u32)>,
+    /// (kuna `passthrough`) The registers a CALL op returns the later members of
+    /// a float struct in, where the next call takes them: written by the call,
+    /// though its convention's effect list does not say so.
+    kuna_returned_members: Vec<(crate::context::OpId, Address, int4)>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna `arraysize`) The frame offsets whose address a call held where an
+    /// argument goes and its recovered list dropped (`p6_variables/kuna_splitinit.rs`).
+    pub(crate) kuna_dropped_frame_args: Vec<i64>,
     /// (kuna) The undeclared argument registers the first heritage saw written
     /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
     pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
@@ -214,6 +257,9 @@ pub struct Funcdata {
     /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
     /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
     pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
+    /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
+    /// loaded the canary through.
+    pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -369,12 +415,21 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Every signed stack range a layout pass found
     /// only the guard keeps (`p6_variables/kuna_storereach.rs`).
     guard_only_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
+    /// (kuna `stackstoreguard`) Every signed stack range a layout pass saw the
+    /// code use by name (`p6_variables/kuna_storereach.rs`).
+    touched_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
     /// (kuna `stackstoreguard`) Set when the guard is off for this function.
     /// Survives `clear()`.
     stack_store_guard_withdrawn: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
+    /// zero stores after it (`p6_variables/kuna_storereach.rs`).
+    zero_run_seen: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when no pass may (the drive's try after such
+    /// a layout spoiled the guard). Survives `clear()`.
+    zero_runs_off: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE guards only
     /// four elements from its base (the drive's second try). Survives `clear()`.
     stack_store_guard_narrow: std::cell::Cell<bool>,
@@ -437,6 +492,8 @@ pub struct Funcdata {
     kuna_call_transport_projections: crate::kuna_fasthash::FxHashMap<VarnodeId, int4>,
     kuna_denied_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
     kuna_meaningful_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
+    /// Machine reads counted per storage write ([`crate::kuna_varhomes`]).
+    pub(crate) kuna_home_reads: crate::kuna_varhomes::HomeReads,
     /// Container of PcodeOp objects for \b this function (C++ `obank`)
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
@@ -722,6 +779,11 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `protoorder types`) The named parameters' storage of each variadic
+    /// callee this function calls, copied off the `Architecture` with
+    /// `kuna_protoorder_types`.
+    kuna_protoorder_variadic:
+        std::collections::HashMap<(int4, kuna_base::types::uintb), std::rc::Rc<crate::kuna_protoorder::NamedParams>>,
     /// (kuna `passthrough`) The return value of each returned callee a
     /// single-function drive stated, copied off the `Architecture`.
     kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
@@ -806,6 +868,9 @@ pub struct Funcdata {
     /// (kuna `passthrough`) The CALL ops the caller hands a stack argument,
     /// past a full argument-register file.
     kuna_passthrough_stack_arg_calls: Vec<crate::context::OpId>,
+    /// (kuna `passthrough`) The jump of a PLT stub to the export it is bound to,
+    /// which hands on every argument register.
+    kuna_passthrough_stub_jump: Option<crate::context::OpId>,
     /// (kuna `msvcbyval`) The calls whose by-value slot `ActionDefaultParams`
     /// sized, with the constructor call that builds each.
     kuna_msvc_byval_sites: Vec<crate::p4_calls::kuna_msvcbyval::ByvalSite>,
@@ -846,6 +911,12 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `machomain`) What this `main`'s calls take of the arguments it was
+    /// passed. See [`crate::kuna_mainargs`].
+    kuna_main_handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>,
+    /// (kuna `entrymainproto`) This function's locked prototype states what the
+    /// platform passes it, not what its body reads.
+    pub(crate) kuna_stated_entry: bool,
     pub(crate) kuna_go_receiver: Option<crate::kuna_gopointermethod::Receiver>,
     go_string_input: Option<Box<crate::kuna_gostringinput::GoStringInput>>,
     /// (kuna `swiftcall`) Names and types for the inputs this function's
@@ -987,8 +1058,18 @@ impl Funcdata {
             kuna_stack_alloc_settled: false,
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
+            rule_cache: Default::default(),
             kuna_vararg_save: false,
+            kuna_vararg_named: None,
+            kuna_vararg_incomplete: false,
+            kuna_vararg_named_stack: None,
+            kuna_vararg_layout: None,
+            kuna_refused_args: Vec::new(),
+            kuna_unbound_calls: Vec::new(),
+            kuna_bound_arguments: Vec::new(),
+            kuna_returned_members: Vec::new(),
             kuna_home_spills: Vec::new(),
+            kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
@@ -996,6 +1077,7 @@ impl Funcdata {
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
+            kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_test_joins: 0,
@@ -1039,8 +1121,11 @@ impl Funcdata {
             indexed_guard_stores: std::cell::RefCell::new(Default::default()),
             indexed_guard_indirects: std::cell::RefCell::new(Default::default()),
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
+            touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            zero_run_seen: std::cell::Cell::new(false),
+            zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
             stack_store_guard_widened: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
@@ -1065,6 +1150,7 @@ impl Funcdata {
             kuna_call_transport_projections: Default::default(),
             kuna_denied_storage_writes: Default::default(),
             kuna_meaningful_storage_writes: Default::default(),
+            kuna_home_reads: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
             store_paths: Default::default(),
@@ -1128,6 +1214,7 @@ impl Funcdata {
             kuna_callee_entry_through: std::collections::HashMap::new(),
             kuna_callee_forward: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_callee_contract_armed: false,
             kuna_callee_split_calls: Vec::new(),
@@ -1155,6 +1242,7 @@ impl Funcdata {
             kuna_passthrough_claims: Vec::new(),
             kuna_passthrough_vararg_calls: Vec::new(),
             kuna_passthrough_stack_arg_calls: Vec::new(),
+            kuna_passthrough_stub_jump: None,
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
             kuna_offered_args: Default::default(),
@@ -1167,6 +1255,8 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_main_handed: None,
+            kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
             kuna_input_hints: None,
@@ -1749,6 +1839,83 @@ impl Funcdata {
         std::mem::take(&mut self.kuna_callee_split_calls)
     }
 
+    /// (kuna `passthrough`) Record that the call `op` refused its argument in
+    /// `[addr, addr+size)`, which the processor spec names `name` when it is a
+    /// register.
+    pub fn kuna_note_refused_argument(&mut self, op: crate::context::OpId, addr: Address, size: int4, name: String) {
+        if !self.kuna_refused_args.iter().any(|(o, a, s, _)| *o == op && *a == addr && *s == size) {
+            self.kuna_refused_args.push((op, addr, size, name));
+        }
+    }
+
+    /// (kuna `passthrough`) Record that the call `op` keeps inputs its binding
+    /// could not rewrite; each one is noted as refused too
+    /// ([`Self::kuna_note_refused_argument`]).
+    pub fn kuna_note_unbound_call(&mut self, op: crate::context::OpId) {
+        if !self.kuna_unbound_calls.contains(&op) {
+            self.kuna_unbound_calls.push(op);
+        }
+    }
+
+    /// (kuna `passthrough`) Record that `bound` of the inputs after the target
+    /// of the call `op`, whose binding refused an argument, are at their true
+    /// places, replacing an earlier count.
+    pub fn kuna_note_bound_arguments(&mut self, op: crate::context::OpId, bound: u32) {
+        match self.kuna_bound_arguments.iter_mut().find(|(o, _)| *o == op) {
+            Some(entry) => entry.1 = bound,
+            None => self.kuna_bound_arguments.push((op, bound)),
+        }
+    }
+
+    /// (kuna `passthrough`) How many inputs after the target of the call `op`
+    /// its binding left at their true places ([`Self::kuna_note_bound_arguments`]).
+    pub fn kuna_bound_arguments(&self, op: crate::context::OpId) -> Option<u32> {
+        self.kuna_bound_arguments.iter().find(|(o, _)| *o == op).map(|(_, n)| *n)
+    }
+
+    /// (kuna `passthrough`) Record that the call `op` returns a value in
+    /// `[addr, addr+size)` beside its stated result.
+    pub fn kuna_note_returned_member(&mut self, op: crate::context::OpId, addr: Address, size: int4) {
+        self.kuna_returned_members.push((op, addr, size));
+    }
+
+    /// (kuna `passthrough`) Does the call `op` return a value in `[addr,
+    /// addr+size)` beside its stated result ([`Self::kuna_note_returned_member`])?
+    pub fn kuna_returns_member(&self, op: crate::context::OpId, addr: &Address, size: int4) -> bool {
+        self.kuna_returned_members.iter().any(|(o, a, n)| *o == op && a == addr && *n == size)
+    }
+
+    /// (kuna `passthrough`) Every call that keeps inputs its binding could not
+    /// rewrite ([`Self::kuna_note_unbound_call`]).
+    pub fn kuna_unbound_calls(&self) -> &[crate::context::OpId] {
+        &self.kuna_unbound_calls
+    }
+
+    /// (kuna `passthrough`) Every argument a call's binding refused, in the
+    /// order refused ([`Self::kuna_note_refused_argument`]).
+    pub fn kuna_refused_arguments(&self) -> &[(crate::context::OpId, Address, int4, String)] {
+        &self.kuna_refused_args
+    }
+
+    /// (kuna `protoorder types`) Record the named parameters' storage of the
+    /// variadic callee entered at `entry`.
+    pub fn kuna_set_protoorder_variadic(
+        &mut self,
+        entry: &Address,
+        named: std::rc::Rc<crate::kuna_protoorder::NamedParams>,
+    ) {
+        if let Some(sp) = entry.get_space() {
+            self.kuna_protoorder_variadic.insert((sp.get_index(), entry.get_offset()), named);
+        }
+    }
+
+    /// (kuna `protoorder types`) The named parameters' storage the variadic
+    /// callee entered at `entry` recovered, when it was decompiled first.
+    pub fn kuna_protoorder_variadic(&self, entry: &Address) -> Option<&crate::kuna_protoorder::NamedParams> {
+        let sp = entry.get_space()?;
+        self.kuna_protoorder_variadic.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
     /// (kuna `protoorder types`) Record the types a callee's own recovery stated
     /// for the function entered at `entry`.
     pub fn kuna_set_protoorder_types(
@@ -2093,6 +2260,16 @@ impl Funcdata {
         self.kuna_elfmain.as_deref()
     }
 
+    /// (kuna `machomain`) Record what this `main`'s calls take of its arguments.
+    pub fn kuna_set_main_handed(&mut self, handed: Option<std::rc::Rc<crate::kuna_mainargs::Handed>>) {
+        self.kuna_main_handed = handed;
+    }
+
+    /// (kuna `machomain`) What this `main`'s calls take of its arguments.
+    pub fn kuna_main_handed(&self) -> Option<&crate::kuna_mainargs::Handed> {
+        self.kuna_main_handed.as_deref()
+    }
+
     pub(crate) fn set_go_string_input(&mut self, formal: Option<crate::kuna_gostringinput::GoStringInput>) {
         self.go_string_input = formal.map(Box::new);
     }
@@ -2266,6 +2443,13 @@ impl Funcdata {
         self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
+    /// (kuna `passthrough`) [`Self::kuna_protoorder_types`] for the rules that
+    /// bind a call's arguments by the callee's list: `None` where the callee's
+    /// body was cut short, which proves nothing about them.
+    pub fn kuna_binding_statement(&self, entry: &Address) -> Option<&crate::kuna_protoorder::RecoveredTypes> {
+        self.kuna_protoorder_types(entry).filter(|s| !s.cut_short)
+    }
+
     /// (kuna `passthrough`) Record the return value the returned callee `key`
     /// states.
     pub fn kuna_set_returned_output(
@@ -2281,6 +2465,9 @@ impl Funcdata {
     pub fn kuna_stated_output(&self, entry: &Address) -> Option<&crate::p4_calls::kuna_passthrough::ReturnedOutput> {
         if let Some(stated) = self.kuna_protoorder_types(entry) {
             return stated.output.as_ref();
+        }
+        if let Some(named) = self.kuna_protoorder_variadic(entry) {
+            return named.output.as_ref();
         }
         if self.kuna_returned_outputs.is_empty() {
             return None;
@@ -2320,6 +2507,16 @@ impl Funcdata {
     /// (kuna `passthrough`) The CALL ops handed a stack argument.
     pub fn kuna_passthrough_stack_arg_calls(&self) -> &[crate::context::OpId] {
         &self.kuna_passthrough_stack_arg_calls
+    }
+
+    /// (kuna `passthrough`) Record the jump of a PLT stub to its export.
+    pub fn kuna_set_passthrough_stub_jump(&mut self, op: Option<crate::context::OpId>) {
+        self.kuna_passthrough_stub_jump = op;
+    }
+
+    /// (kuna `passthrough`) The jump of a PLT stub to its export.
+    pub fn kuna_passthrough_stub_jump(&self) -> Option<crate::context::OpId> {
+        self.kuna_passthrough_stub_jump
     }
 
     /// (kuna `msvcbyval`) Record the calls whose by-value slot was sized.
@@ -3138,6 +3335,19 @@ impl Funcdata {
         seen.clone()
     }
 
+    /// (kuna `stackstoreguard`) Add the stack ranges a layout pass saw the code
+    /// use by name; returns every one noted since the analysis began.
+    pub(crate) fn note_touched(
+        &self,
+        ranges: Vec<(kuna_base::types::intb, kuna_base::types::intb)>,
+    ) -> Vec<(kuna_base::types::intb, kuna_base::types::intb)> {
+        let mut seen = self.touched_seen.borrow_mut();
+        seen.extend(ranges);
+        seen.sort_unstable();
+        seen.dedup();
+        seen.clone()
+    }
+
     /// (kuna `stackstoreguard`) The STOREs heritage guarded written stack
     /// ranges against.
     pub(crate) fn indexed_guard_stores(&self) -> std::collections::BTreeSet<OpId> {
@@ -3373,6 +3583,29 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?
     pub fn stack_store_guard_spoiled(&self) -> bool {
         self.stack_store_guard_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over
+    /// the zero stores after it.
+    pub(crate) fn note_zero_run(&self) {
+        self.zero_run_seen.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Did a layout pass run an array on over the zero
+    /// stores after it?
+    pub(crate) fn zero_run_seen(&self) -> bool {
+        self.zero_run_seen.get()
+    }
+
+    /// (kuna `stackstoreguard`) Run no array on over the zero stores after it
+    /// for the rest of this function's analysis.
+    pub(crate) fn withdraw_zero_runs(&self) {
+        self.zero_runs_off.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Are those runs off for this function?
+    pub(crate) fn zero_runs_off(&self) -> bool {
+        self.zero_runs_off.get()
     }
 
     /// (kuna `stackstoreguard`) Guard only four elements from an unbounded
@@ -4704,6 +4937,13 @@ impl Funcdata {
                 bank.add_descend(newvn, op)?;
                 if let Some(o) = obank.get_mut(op) {
                     o.set_input(Some(newvn), i);
+                    // Slot 0 is the new CSE root already bumped by add_descend;
+                    // a non-root slot change alters the hash but not membership.
+                    if i != 0 {
+                        if let Some(vn0) = o.get_in(0) {
+                            bank.bump_dirty_gen(vn0);
+                        }
+                    }
                 }
             }
             Ok(())
@@ -5222,13 +5462,23 @@ impl Funcdata {
         self.kuna_stack_alloc_notes.clear();
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
+        self.kuna_vararg_named = None;
+        self.kuna_vararg_incomplete = false;
+        self.kuna_vararg_named_stack = None;
+        self.kuna_vararg_layout = None;
+        self.kuna_refused_args.clear();
+        self.kuna_unbound_calls.clear();
+        self.kuna_bound_arguments.clear();
+        self.kuna_returned_members.clear();
         self.kuna_home_spills.clear();
+        self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;
@@ -5310,6 +5560,7 @@ impl Funcdata {
         self.kuna_call_transport_projections.clear();
         self.kuna_denied_storage_writes.clear();
         self.kuna_meaningful_storage_writes.clear();
+        self.kuna_home_reads.clear();
         self.kuna_call_target_types.clear();
         // clearCallSpecs() (funcdata.cc:104): drop the call-spec list so a restart
         // (which re-follows flow and rebuilds qlst) does not keep stale ops.
@@ -5339,6 +5590,7 @@ impl Funcdata {
         self.kuna_passthrough_claims.clear();
         self.kuna_passthrough_vararg_calls.clear();
         self.kuna_passthrough_stack_arg_calls.clear();
+        self.kuna_passthrough_stub_jump = None;
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
         self.kuna_offered_args.clear();
@@ -5352,6 +5604,7 @@ impl Funcdata {
         self.stack_byte_copy_ops.clear();
         self.indexed_guard_indirects.borrow_mut().clear();
         self.guard_only_seen.borrow_mut().clear();
+        self.touched_seen.borrow_mut().clear();
         self.kuna_forced_return_planted.clear();
         self.kuna_float_pair_halves.clear();
         self.kuna_vfp_core_moves.clear();

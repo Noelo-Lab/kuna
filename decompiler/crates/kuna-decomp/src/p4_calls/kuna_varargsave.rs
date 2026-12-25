@@ -157,6 +157,21 @@ struct Plan {
     guard: BlockId,
     edge: int4,
     gp_stores: Vec<OpId>,
+    /// The first unnamed general and vector register, as in [`Match::Named`].
+    named: (u32, u32),
+    /// The bytes of named arguments on the stack ([`sysv_named_stack_bytes`]).
+    named_stack: Option<i64>,
+}
+
+/// What a matched register-save prologue gives the function: a fold, or, where
+/// the body may still read the saves ([`body_reads_save_area`],
+/// [`aapcs64_body_reads`]), only its named parameters: the first unnamed
+/// general register and the first unnamed vector one, as indices into the
+/// convention's argument registers, and the bytes of named arguments on the
+/// stack where a `va_list` initialisation states them ([`named_stack_bytes`]).
+enum Match<T> {
+    Fold(T),
+    Named(u32, u32, Option<i64>),
 }
 
 /// Fold the prologue of `fd` when it matches; called once, right after the
@@ -171,7 +186,16 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     if fd.get_arch().vararg_floats != VarargFloats::VectorCount {
         return false;
     }
-    let Some(plan) = find(fd) else { return false };
+    let plan = match find(fd) {
+        Some(Match::Fold(plan)) => plan,
+        Some(Match::Named(gp, vectors, stack)) => {
+            fd.kuna_vararg_named = Some((gp, vectors));
+            fd.kuna_vararg_layout = Some((gp, vectors));
+            note_sysv_named_stack(fd, stack);
+            return false;
+        }
+        None => return false,
+    };
     if fd.remove_branch(plan.guard, plan.edge).is_err()
         || fd.remove_unreachable_blocks(false, true).is_err()
     {
@@ -183,18 +207,109 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
         }
     }
     fd.kuna_vararg_save = true;
+    fd.kuna_vararg_layout = Some(plan.named);
+    note_sysv_named_stack(fd, plan.named_stack);
     true
+}
+
+/// A System V prologue whose `va_list` initialisation puts named arguments on
+/// the stack ([`sysv_named_stack_bytes`]): [`judge_named_stack`] says, once the
+/// prototype is recovered, whether the named list holds them.
+fn note_sysv_named_stack(fd: &mut Funcdata, stack: Option<i64>) {
+    fd.kuna_vararg_named_stack = stack;
+}
+
+/// Named arguments on the stack ([`sysv_named_stack_bytes`],
+/// [`named_stack_bytes`]) follow every named register, so the named list is the
+/// whole one only where the recovered prototype's stack parameters cover every
+/// one of their bytes and each register file is whole ([`unproven_files`]).
+/// gcc's `f7(long a, ..., long f, long g, ...)` passes `g` on the stack: where
+/// its body never reads `g` it prints `a0`-`a5` and `...`, and a call's `double`
+/// printed in `g`'s place, bound to it; where the body reads `g` it prints `a6`
+/// at `stack:8` too, the whole named list, and a call binds `g` to it. An
+/// incomplete list says so, and its callers refuse every argument past it
+/// ([`crate::kuna_protoorder::NamedParams`]).
+fn judge_named_stack(fd: &mut Funcdata) {
+    let Some(bytes) = fd.kuna_vararg_named_stack.take() else { return };
+    let aapcs = fd.get_arch().vararg_save_aapcs64;
+    // AArch64's first stack argument is at the entry stack pointer, System V's
+    // past the return address.
+    let start: u64 = if aapcs { 0 } else { 8 };
+    let end = start.saturating_add(bytes.max(0) as u64);
+    let whole = {
+        let proto = fd.get_func_proto();
+        let mut slots: Vec<(u64, u64)> = (0..proto.num_params())
+            .filter_map(|i| proto.get_param(i))
+            .filter(|p| p.get_address().get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE))
+            .map(|p| (p.get_address().get_offset(), p.get_size().max(0) as u64))
+            .collect();
+        slots.sort_unstable();
+        let mut covered = start;
+        for (off, size) in slots {
+            if off <= covered {
+                // A stack argument takes a whole eight-byte slot whatever its
+                // size (System V's eightbytes, AAPCS64's NSAA rounded up to 8),
+                // so an `int g` at `stack:8` holds the slot up to 16.
+                covered = covered.max(off.saturating_add(size).saturating_add(7) / 8 * 8);
+            }
+        }
+        covered >= end && unproven_files(fd, proto) == (false, false)
+    };
+    if whole {
+        return;
+    }
+    fd.kuna_vararg_incomplete = true;
+    fd.warning_header(&if aapcs {
+        format!(
+            "Did not fold the va_start register saves: a named argument is on the stack (__stack is the entry stack pointer plus {bytes:#x}), so the named parameters printed are not all of them"
+        )
+    } else {
+        format!(
+            "A named argument is on the stack (overflow_arg_area is the entry stack pointer plus {end:#x}), so the named parameters printed are not all of them"
+        )
+    });
+}
+
+/// Mark inactive the trial of each call input in `leftovers`: a register the
+/// fold showed holds `va_start`'s value, not an argument the call is handed.
+fn retire_leftovers(fd: &mut Funcdata, leftovers: &[(OpId, VarnodeId)]) {
+    for &(op, vn) in leftovers {
+        let Some(idx) = fd.get_call_specs_index(op) else { continue };
+        let Some(slot) = fd.obank().get(op).and_then(|o| (1..o.num_input()).find(|&i| o.get_in(i) == Some(vn))) else {
+            continue;
+        };
+        let active = fd.get_call_specs_mut(idx).get_active_input();
+        if let Some(i) = (0..active.get_num_trials()).find(|&i| active.get_trial(i).get_slot() == slot as int4) {
+            active.get_trial_mut(i).mark_inactive();
+        }
+    }
 }
 
 /// AArch64 (AAPCS64): destroy the register saves [`find_aapcs64`] matched, and
 /// turn each `va_list` initialisation it matched into one `va_start` op that
 /// defines the whole object (see [`VaStart`]).
 fn fold_aapcs64(fd: &mut Funcdata) -> bool {
-    let Some(found) = find_aapcs64(fd) else { return false };
+    let found = match find_aapcs64(fd) {
+        Some(Match::Fold(found)) => found,
+        Some(Match::Named(gp, vectors, stack)) => {
+            if refusal(fd).is_none() {
+                fd.kuna_vararg_named = Some((gp, vectors));
+                fd.kuna_vararg_layout = Some((gp, vectors));
+                // The registers below the saves are named, but a named argument
+                // on the stack follows parameters the prologue may not show (the
+                // vector registers in front of it, unless the body reads them):
+                // [`judge_named_stack`] says whether the list holds them.
+                fd.kuna_vararg_named_stack = stack;
+            }
+            return false;
+        }
+        None => return false,
+    };
     if let Some(reason) = refusal(fd) {
         fd.warning_header(&format!("Did not fold the va_start register saves: {reason}"));
         return false;
     }
+    let named = (found.first, found.vectors.unwrap_or(AAPCS_VR.len() as u32));
     let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return false };
     let mut whole = true;
     let leftovers = found.leftovers;
@@ -210,17 +325,9 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
             fd.op_destroy(op);
         }
     }
-    for (op, vn) in leftovers {
-        let Some(idx) = fd.get_call_specs_index(op) else { continue };
-        let Some(slot) = fd.obank().get(op).and_then(|o| (1..o.num_input()).find(|&i| o.get_in(i) == Some(vn))) else {
-            continue;
-        };
-        let active = fd.get_call_specs_mut(idx).get_active_input();
-        if let Some(i) = (0..active.get_num_trials()).find(|&i| active.get_trial(i).get_slot() == slot as int4) {
-            active.get_trial_mut(i).mark_inactive();
-        }
-    }
+    retire_leftovers(fd, &leftovers);
     fd.kuna_vararg_save = true;
+    fd.kuna_vararg_layout = Some(named);
     true
 }
 
@@ -451,15 +558,23 @@ fn named_layout(fd: &Funcdata) -> Option<(u32, Option<u32>)> {
 
 /// Make each register `va_start` names an active trial of the function's own
 /// input recovery, so a named parameter the body never reads stays in the
-/// prototype: a recompiled `va_start` counts the prototype's registers.
+/// prototype: a recompiled `va_start` counts the prototype's registers. Where
+/// the prologue matched but was not folded ([`mark_unnamed`]), the same holds
+/// for the registers below the first one each save area stores: the compiler
+/// starts a save at the first unnamed register, so the ones before it are
+/// named. A file with no save area proves nothing (gcc saves none of a file
+/// `va_arg` never reads), and none of its registers is made a parameter.
 pub(crate) fn mark_named(fd: &Funcdata, active: &mut ParamActive) {
-    if !fd.kuna_vararg_save {
+    let (gps, vrs) = arg_registers(fd);
+    let named: Vec<&str> = if fd.kuna_vararg_save {
+        let Some((first, vectors)) = named_layout(fd) else { return };
+        (0..first as usize).map(|k| AAPCS_GP[k]).chain((0..vectors.unwrap_or(0) as usize).map(|j| AAPCS_VR[j])).collect()
+    } else if let Some((gp, vectors)) = fd.kuna_vararg_named {
+        let proven = |n: u32, len: usize| if (n as usize) < len { n as usize } else { 0 };
+        gps[..proven(gp, gps.len())].iter().chain(&vrs[..proven(vectors, vrs.len())]).copied().collect()
+    } else {
         return;
-    }
-    let Some((first, vectors)) = named_layout(fd) else { return };
-    let named = (0..first as usize)
-        .map(|k| AAPCS_GP[k])
-        .chain((0..vectors.unwrap_or(0) as usize).map(|j| AAPCS_VR[j]));
+    };
     let Some(lookup) = fd.get_arch().manage().register_lookup() else { return };
     for name in named {
         let Some(r) = lookup.probe_register(name) else { continue };
@@ -490,10 +605,91 @@ pub(crate) fn mark_named(fd: &Funcdata, active: &mut ParamActive) {
     }
 }
 
-/// Give the recovered prototype of a folded function its `...`.
+/// Give the recovered prototype of a folded function its `...`, and of one
+/// whose prologue matched but could not be folded ([`mark_unnamed`]).
 pub(crate) fn mark_variadic(fd: &mut Funcdata) {
-    if fd.kuna_vararg_save && !fd.get_func_proto().is_input_locked() {
+    if (fd.kuna_vararg_save || fd.kuna_vararg_named.is_some()) && !fd.get_func_proto().is_input_locked() {
         fd.get_func_proto_mut().set_dotdotdot(true);
+    }
+    judge_named_stack(fd);
+}
+
+/// Keep the registers a matched register-save prologue saves past the named
+/// parameters out of the function's own parameter list, where the fold was
+/// refused: the body may read the saves, or hand the save area to a call the
+/// run cannot see, so they stay, but they are the variadic arguments a caller
+/// may have filled, not parameters. libtiff `TIFFErrorExtR(tif,module,fmt,...)`
+/// leaves `rcx` holding the save area at its error handler's call, which no
+/// callee read proves harmless, and it printed fourteen parameters, the eight
+/// `xmm` registers first, so every call bound `tif` to a `double`. The saves
+/// now read the registers as unnamed inputs (`in_XMM0_Qa`) and the prototype
+/// is the named ones and `...`.
+pub(crate) fn mark_unnamed(fd: &Funcdata, active: &mut ParamActive) {
+    let Some((gp, vectors)) = fd.kuna_vararg_named else { return };
+    let (gps, vrs) = arg_registers(fd);
+    let mut unnamed: Vec<Reg> = gps.iter().skip(gp as usize).chain(vrs.iter().skip(vectors as usize)).filter_map(|n| register(fd, n)).collect();
+    if !fd.get_arch().vararg_save_aapcs64 {
+        unnamed.extend(register(fd, "RAX"));
+    }
+    for i in 0..active.get_num_trials() {
+        let t = active.get_trial(i);
+        let (a, n) = (t.get_address(), t.get_size());
+        let hit = unnamed.iter().any(|r| {
+            a.get_space().is_some_and(|s| s.get_index() as usize == r.space)
+                && a.get_offset() < r.offset + r.size as u64
+                && r.offset < a.get_offset() + n as u64
+        });
+        if hit {
+            active.get_trial_mut(i).mark_no_use();
+        }
+    }
+}
+
+/// Which register files, general and vector, the prototype `proto` of a
+/// variadic function may lack named registers of. A file's named registers are
+/// the ones below the first its save area stores (`kuna_vararg_layout`), and
+/// the file is whole where `proto` takes each of them, or every register of the
+/// file. A file with no save area proves nothing (gcc saves none of a file
+/// `va_arg` never reads), and where no prologue matched neither file is known:
+/// a call's argument in such a file may be a named parameter the list lacks.
+pub(crate) fn unproven_files(fd: &Funcdata, proto: &crate::fspec::FuncProto) -> (bool, bool) {
+    let Some((gp, vectors)) = fd.kuna_vararg_layout else { return (true, true) };
+    let (gps, vrs) = arg_registers(fd);
+    let takes = |name: &str| {
+        register(fd, name).is_some_and(|r| {
+            (0..proto.num_params()).filter_map(|i| proto.get_param(i)).any(|p| {
+                let a = p.get_address();
+                a.get_space().is_some_and(|s| s.get_index() as usize == r.space)
+                    && a.get_offset() < r.offset.saturating_add(r.size.max(0) as u64)
+                    && r.offset < a.get_offset().saturating_add(p.get_size().max(0) as u64)
+            })
+        })
+    };
+    let whole = |k: u32, regs: &[&str]| {
+        let k = k as usize;
+        (k < regs.len() && regs[..k].iter().all(|n| takes(n))) || regs.iter().all(|n| takes(n))
+    };
+    (!whole(gp, gps), !whole(vectors, vrs))
+}
+
+/// How many general and how many vector registers hold named parameters, as
+/// a matched prologue proves it: the registers below the first one each save
+/// area stores (`kuna_vararg_layout`). `None` for a file with no save area,
+/// which proves nothing (gcc saves none of a file `va_arg` never reads), and for
+/// both where no prologue matched.
+pub(crate) fn named_counts(fd: &Funcdata) -> (Option<u32>, Option<u32>) {
+    let Some((gp, vectors)) = fd.kuna_vararg_layout else { return (None, None) };
+    let (gps, vrs) = arg_registers(fd);
+    (((gp as usize) < gps.len()).then_some(gp), ((vectors as usize) < vrs.len()).then_some(vectors))
+}
+
+/// The general and the vector argument registers, in order, of the convention
+/// whose save prologue the function matched: AAPCS64's or SysV x86-64's.
+fn arg_registers(fd: &Funcdata) -> (&'static [&'static str], &'static [&'static str]) {
+    if fd.get_arch().vararg_save_aapcs64 {
+        (&AAPCS_GP, &AAPCS_VR)
+    } else {
+        (&GP_ARGS, &XMM_ARGS)
     }
 }
 
@@ -896,11 +1092,22 @@ fn body_reads_save_area(
     })
 }
 
+/// The bound below which a constant mask leaves only a narrow piece of a value.
+const NARROW_MASK: u64 = 0x1_0000;
+
 /// Can `op` read memory through, hand on or compute a further pointer from
 /// a pointer input?  A flag, a comparison or a narrow piece of a 64-bit stack
 /// address (`xor %eax,%eax` reads the `eax` half of a `rax` that holds one)
-/// cannot.
+/// cannot, nor can a mask by a constant below [`NARROW_MASK`]: the parity flag
+/// of `sub $0xd0,%rsp` is `popcount(rsp & 0xff)`, which clang's frame, whose
+/// stack pointer is the save area itself, otherwise counted as the area
+/// handed on.
 fn carries_pointer(fd: &Funcdata, op: &crate::op::PcodeOp) -> bool {
+    if op.code() == OpCode::CPUI_INT_AND
+        && (0..op.num_input()).any(|i| op.get_in(i).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.is_constant() && v.get_offset() < NARROW_MASK))
+    {
+        return false;
+    }
     matches!(
         op.code(),
         OpCode::CPUI_LOAD
@@ -941,7 +1148,7 @@ fn overlaps(at: i64, size: i64, slots: &[(i64, i64)]) -> bool {
     slots.iter().any(|&(lo, hi)| at < hi && lo < at + size)
 }
 
-fn find(fd: &Funcdata) -> Option<Plan> {
+fn find(fd: &Funcdata) -> Option<Match<Plan>> {
     let al = register(fd, "AL")?;
     let xmm: Vec<Reg> = XMM_ARGS
         .iter()
@@ -1008,14 +1215,44 @@ fn find(fd: &Funcdata) -> Option<Plan> {
         .map(|&(k, _)| (area + 8 * k as i64, area + 8 * k as i64 + 8))
         .collect();
     saved.extend(xmm_saves.iter().map(|&(_, off)| (off, off + 16)));
+    let gp_first = gp_saves.first().map_or(GP_ARGS.len() as u32, |&(k, _)| k);
+    let vectors = xmm_saves.first().map_or(XMM_ARGS.len() as u32, |&(j, _)| j);
+    let named_stack = sysv_named_stack_bytes(fd, &fr, area);
     if body_reads_save_area(fd, &fr, sp, area, &saved) {
-        return None;
+        return Some(Match::Named(gp_first, vectors, named_stack));
     }
-    Some(Plan {
+    #[cfg(feature = "semcheck-hooks")]
+    crate::kuna_semcheck_hooks::varargs_matched(fd, area, gp_saves.iter().map(|s| s.0), &xmm_saves);
+    Some(Match::Fold(Plan {
         guard: candidate,
         edge: blocks.block(candidate).get_out_index(save_block),
         gp_stores: gp_saves.into_iter().map(|(_, op)| op).collect(),
-    })
+        named: (gp_first, vectors),
+        named_stack,
+    }))
+}
+
+/// The bytes of named arguments on the stack that a System V `va_list`
+/// initialisation states: a store into a field (`overflow_arg_area`) of the
+/// entry stack pointer plus 8 (the return address) plus those bytes, whose next
+/// word is stored the save area `area` itself (`reg_save_area`).
+fn sysv_named_stack_bytes(fd: &Funcdata, fr: &Frame, area: i64) -> Option<i64> {
+    let mut stored: Vec<(i64, i64)> = Vec::new();
+    for &(vn, op, slot) in &fr.uses {
+        if slot != 2 || !fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_STORE) {
+            continue;
+        }
+        let Some(value) = fr.values.get(&vn).and_then(|a| a.single()) else { continue };
+        let field = fd.obank().get(op).and_then(|o| o.get_in(1)).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
+        if let Some(field) = field {
+            stored.push((field, value));
+        }
+    }
+    stored
+        .iter()
+        .filter(|&&(f, v)| v > 8 && stored.iter().any(|&(g, w)| f.checked_add(VA_LIST_FIELD) == Some(g) && w == area))
+        .map(|&(_, v)| v - 8)
+        .max()
 }
 
 /// The AAPCS64 argument registers, general and vector, in order.
@@ -1027,7 +1264,7 @@ const AAPCS_VR: [&str; 8] = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
 /// present, `q(m)`..`q7` at `vr_top - 16 * (8 - j)`, where `vr_top` is
 /// the general area's size below it, rounded up to 16 (`__vr_top`). They lie
 /// in the entry block or the straight line of blocks after it.
-fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
+fn find_aapcs64(fd: &Funcdata) -> Option<Match<Found>> {
     let gp: Vec<Reg> = AAPCS_GP.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
     let vr: Vec<Reg> = AAPCS_VR.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
     let stack = fd.get_arch().manage().get_stack_space()?.clone();
@@ -1086,9 +1323,14 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     let tops = [0, vr_top];
     let mut saves: Vec<OpId> = gp_saves.iter().map(|&(_, op)| op).collect();
     saves.extend(vr_parts.iter().map(|&(_, _, _, op)| op));
+    let named = Match::Named(
+        first,
+        vr_saved.first().copied().unwrap_or(AAPCS_VR.len() as u32),
+        named_stack_bytes(fd, &fr, &saved),
+    );
     let mut leftovers: Vec<(OpId, VarnodeId)> = Vec::new();
     if aapcs64_body_reads(fd, &fr, sp, &saved, &tops, &saves, &mut leftovers) {
-        return None;
+        return Some(named);
     }
     let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
     let vr_offs = vr_saved.first().map_or(0, |&j| (-16 * (8 - j as i64)) as i32 as u32);
@@ -1096,10 +1338,37 @@ fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
     // `__stack` is the entry stack pointer too when no named argument is on the stack.
     let converted: HashSet<OpId> = va_lists.iter().flat_map(|v| [v.site, v.gr]).collect();
     if top_stores(fd, &fr, &saved, &tops).iter().any(|&(_, top, _, op)| top == 0 && !converted.contains(&op)) {
-        return None;
+        return Some(named);
     }
     let vectors = vr_saved.first().copied();
-    Some(Found { saves, va_lists, first, vectors, leftovers })
+    Some(Match::Fold(Found { saves, va_lists, first, vectors, leftovers }))
+}
+
+/// The bytes of named arguments on the stack that a `va_list` initialisation
+/// states: a store of the entry stack pointer plus that many bytes into a field
+/// outside the save areas (`__stack`) whose next word is stored the entry
+/// stack pointer itself (`__gr_top`). gcc's `ninth(double, ..., double, int
+/// n, ...)` passes its ninth `double` on the stack, and `__stack` is the entry
+/// stack pointer plus 8.
+fn named_stack_bytes(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)]) -> Option<i64> {
+    let mut stacks: Vec<(i64, i64)> = Vec::new();
+    let mut tops: HashSet<i64> = HashSet::new();
+    for &(vn, op, slot) in &fr.uses {
+        if slot != 2 || !fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_STORE) {
+            continue;
+        }
+        let Some(value) = fr.values.get(&vn).and_then(|a| a.single()) else { continue };
+        let field = fd.obank().get(op).and_then(|o| o.get_in(1)).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
+        let Some(field) = field.filter(|&f| f.checked_add(8).is_some() && !overlaps(f, 8, saved)) else { continue };
+        match value.cmp(&0) {
+            std::cmp::Ordering::Equal => {
+                tops.insert(field);
+            }
+            std::cmp::Ordering::Greater => stacks.push((field, value)),
+            std::cmp::Ordering::Less => {}
+        }
+    }
+    stacks.into_iter().filter(|&(f, _)| f.checked_add(8).is_some_and(|g| tops.contains(&g))).map(|(_, v)| v).max()
 }
 
 /// The stores that fill a `va_list` object from the save areas, gcc's
@@ -1276,7 +1545,11 @@ fn copied_into(fd: &Funcdata, fr: &Frame, vn: VarnodeId, depth: usize, out: &mut
 /// call that takes it needs the same proof as one that takes a computed top,
 /// whether or not the value is also stored (a `va_list` copy stores it, and the
 /// register a call then lists as a trial input still holds it); a `va_arg` that
-/// reloads `__gr_top` adds `__gr_offs` to it and loads through the sum.
+/// reloads `__gr_top` adds `__gr_offs` to it and loads through the sum. The
+/// value is followed past a call's INDIRECT whatever the call's effect: heritage
+/// gives a register the model says the call kills an INDIRECT creation, which
+/// does not read it, so an INDIRECT that reads it is an effect nobody stated,
+/// and the old value may reach a later reader.
 fn only_stored(fd: &Funcdata, vn: VarnodeId, depth: usize, leftovers: &mut Vec<(OpId, VarnodeId)>) -> bool {
     let Some(v) = fd.vbank().get(vn) else {
         return false;

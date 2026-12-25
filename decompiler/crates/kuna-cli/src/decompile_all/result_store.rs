@@ -24,11 +24,13 @@ pub(crate) struct ResultStore {
     slots: Vec<Option<Slot>>,
 }
 
-struct Slot {
+#[derive(Clone)]
+pub(crate) struct Slot {
     body: Body,
     lines: usize,
 }
 
+#[derive(Clone)]
 enum Body {
     File { at: u64, len: usize },
     Memory(Box<[u8]>),
@@ -62,6 +64,17 @@ impl ResultStore {
             Body::Memory(bytes) => decode(bytes),
             &Body::File { at, len } => decode(&read_at(self.file.as_mut(), at, len)),
         })
+    }
+
+    /// Slot `index` as it stands, for [`Self::restore`]. The file is only ever
+    /// appended to, so a result written there is not copied.
+    pub(crate) fn snapshot(&self, index: usize) -> Option<Slot> {
+        self.slots[index].clone()
+    }
+
+    /// Put back a [`Self::snapshot`] of slot `index`.
+    pub(crate) fn restore(&mut self, index: usize, slot: Option<Slot>) {
+        self.slots[index] = slot;
     }
 
     /// What redoing slot `index` is charged (`redo_charge`): the lines its C
@@ -150,6 +163,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }
@@ -170,6 +184,13 @@ mod tests {
         store.put(3, tokens);
         assert_eq!(store.get(1).map(|r| r.name), None);
         assert_eq!(store.get(0).map(|r| r.name).as_deref(), Some("a2"));
+        let (kept, empty) = (store.snapshot(0), store.snapshot(1));
+        store.put(0, result("a3", Some("void a(int)\n{\n}")));
+        store.put(1, result("b", None));
+        assert_eq!(store.get(0).map(|r| r.name).as_deref(), Some("a3"));
+        store.restore(0, kept);
+        store.restore(1, empty);
+        assert_eq!((store.get(0).map(|r| r.name).as_deref(), store.get(1).is_none()), (Some("a2"), true));
         assert_eq!((store.lines(0), store.lines(1), store.lines(2), store.printed()), (1, 0, 3, 5));
         let all = store.into_results();
         assert_eq!(all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a2", "c", "d"]);

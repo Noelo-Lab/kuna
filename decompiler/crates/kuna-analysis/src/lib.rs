@@ -53,6 +53,7 @@
 
 pub mod pass;
 pub mod passes;
+pub mod kuna_namesource;
 pub mod loadimage_object;
 pub mod image_bytes;
 pub mod loadimage_te;

@@ -49,7 +49,7 @@ use object::LittleEndian as LE;
 
 /// Whether the thunk decoded at `data[i]` (section base `vma`) is a REX tail: the
 /// byte before it is a REX prefix and no resolving `FF 25` ends at `i`.
-pub(crate) fn is_rex_tail(vma: u64, data: &[u8], i: usize, slot_to_name: &HashMap<u64, Vec<u8>>) -> bool {
+pub(crate) fn is_rex_tail<V>(vma: u64, data: &[u8], i: usize, slot_to_name: &HashMap<u64, V>) -> bool {
     if i == 0 || !(0x40..=0x4F).contains(&data[i - 1]) {
         return false;
     }

@@ -62,6 +62,7 @@ use object::{FileKind, LittleEndian as LE};
 use std::collections::{HashMap, HashSet};
 
 use super::format::{ImportSym, ImportSymKind};
+use crate::kuna_namesource::NameSource;
 
 /// Resolve PE import slots (and the thunk veneers that jump through them) to
 /// their imported function names.
@@ -148,6 +149,49 @@ fn c_runtime_names<Pe: ImageNtHeaders>(pe: &PeFile<Pe>) -> Vec<String> {
     names
 }
 
+/// The names a PE imports from the libraries `wanted` accepts, an ordinal under
+/// the name [`ordinal_import_name`] gives it. A name some other library
+/// supplies too is left out.
+pub(crate) fn import_names(bytes: &[u8], wanted: &dyn Fn(&[u8]) -> bool) -> HashSet<Vec<u8>> {
+    match FileKind::parse(bytes) {
+        Ok(FileKind::Pe64) => PeFile64::parse(bytes).map(|pe| names_from(&pe, wanted)),
+        Ok(FileKind::Pe32) => PeFile32::parse(bytes).map(|pe| names_from(&pe, wanted)),
+        _ => return HashSet::new(),
+    }
+    .unwrap_or_default()
+}
+
+fn names_from<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, wanted: &dyn Fn(&[u8]) -> bool) -> HashSet<Vec<u8>> {
+    let (mut names, mut others) = (HashSet::new(), HashSet::new());
+    let Ok(Some(it)) = pe.import_table() else { return names };
+    let Ok(mut descs) = it.descriptors() else { return names };
+    while let Ok(Some(desc)) = descs.next() {
+        let dll = it.name(desc.name.get(LE)).unwrap_or(b"");
+        let into = if wanted(dll) { &mut names } else { &mut others };
+        let int_rva = match desc.original_first_thunk.get(LE) {
+            0 => desc.first_thunk.get(LE),
+            oft => oft,
+        };
+        let Ok(mut thunks) = it.thunks(int_rva) else { continue };
+        while let Ok(Some(thunk)) = thunks.next::<Pe>() {
+            match it.import::<Pe>(thunk) {
+                Ok(object::read::pe::Import::Name(_, n)) => into.insert(n.to_vec()),
+                Ok(object::read::pe::Import::Ordinal(ord)) => into.insert(ordinal_import_name(dll, ord).0),
+                Err(_) => continue,
+            };
+        }
+    }
+    names.retain(|n| !others.contains(n));
+    names
+}
+
+/// Is `dll`, in any case, a Microsoft C or C++ runtime: one
+/// [`c_runtime_import_names`] reads, or a `msvcp*` C++ library?
+pub(crate) fn is_microsoft_runtime(dll: &[u8]) -> bool {
+    let dll = dll.to_ascii_lowercase();
+    is_c_runtime_dll(&dll) || dll.starts_with(b"msvcp")
+}
+
 fn is_c_runtime_dll(dll: &[u8]) -> bool {
     dll.starts_with(b"msvcr")
         || dll.starts_with(b"ucrtbase")
@@ -159,7 +203,7 @@ fn is_c_runtime_dll(dll: &[u8]) -> bool {
 /// [`resolve_pe_import_slots`] over a typed `PeFile`: reuse the INT/IAT lockstep
 /// walk purely for its slot-VA side table, then widen each slot to its pointer.
 fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)> {
-    let mut slot_to_name: std::collections::HashMap<u64, Vec<u8>> = std::collections::HashMap::new();
+    let mut slot_to_name: std::collections::HashMap<u64, (Vec<u8>, NameSource)> = std::collections::HashMap::new();
     let mut discard: Vec<ImportSym> = Vec::new();
     if let Ok(Some(it)) = pe.import_table() {
         walk_import_table::<Pe>(
@@ -189,7 +233,7 @@ fn collect<Pe: ImageNtHeaders>(
     let image_base = pe.relative_address_base(); // = optional-header ImageBase
 
     // The IAT slot VA → name map, also used to name the `FF 25` thunk veneers.
-    let mut slot_to_name: std::collections::HashMap<u64, Vec<u8>> = std::collections::HashMap::new();
+    let mut slot_to_name: std::collections::HashMap<u64, (Vec<u8>, NameSource)> = std::collections::HashMap::new();
 
     if let Ok(Some(it)) = pe.import_table() {
         walk_import_table::<Pe>(&it, image_base, ptr, &mut out, &mut slot_to_name);
@@ -207,7 +251,7 @@ fn collect<Pe: ImageNtHeaders>(
     // is already folded into `Export::address` by `object`.
     for (addr, name, code) in named_exports(neutral) {
         if code {
-            out.push(ImportSym { addr, name, kind: ImportSymKind::Export });
+            out.push(ImportSym { addr, name, kind: ImportSymKind::Export, raw: None, source: NameSource::SymbolTable });
         }
     }
 
@@ -257,7 +301,7 @@ fn walk_import_table<Pe: ImageNtHeaders>(
     image_base: u64,
     ptr: u64,
     out: &mut Vec<ImportSym>,
-    slot_to_name: &mut std::collections::HashMap<u64, Vec<u8>>,
+    slot_to_name: &mut std::collections::HashMap<u64, (Vec<u8>, NameSource)>,
 ) {
     let mut descs = match it.descriptors() {
         Ok(d) => d,
@@ -289,19 +333,21 @@ fn walk_import_table<Pe: ImageNtHeaders>(
                 _ => break, // end of this descriptor's thunk list (or a read error)
             };
             let slot_va = image_base.wrapping_add(iat_rva).wrapping_add(i.wrapping_mul(ptr));
-            let name: Vec<u8> = match it.import::<Pe>(thunk) {
-                Ok(object::read::pe::Import::Name(_hint, n)) => n.to_vec(),
+            let (name, source) = match it.import::<Pe>(thunk) {
+                Ok(object::read::pe::Import::Name(_hint, n)) => (n.to_vec(), NameSource::SymbolTable),
                 Ok(object::read::pe::Import::Ordinal(ord)) => ordinal_import_name(dll, ord),
                 Err(_) => {
                     i += 1;
                     continue;
                 }
             };
-            slot_to_name.insert(slot_va, name.clone());
+            slot_to_name.insert(slot_va, (name.clone(), source));
             out.push(ImportSym {
                 addr: slot_va,
                 name,
                 kind: ImportSymKind::Import,
+                raw: None,
+                source,
             });
             i += 1;
         }
@@ -309,11 +355,11 @@ fn walk_import_table<Pe: ImageNtHeaders>(
 }
 
 /// The name of an import-by-ordinal: the built-in export table's name for a
-/// covered system DLL, else [`synth_ordinal_name`].
-fn ordinal_import_name(dll: &[u8], ord: u16) -> Vec<u8> {
+/// covered system DLL, else [`synth_ordinal_name`], with what states it.
+fn ordinal_import_name(dll: &[u8], ord: u16) -> (Vec<u8>, NameSource) {
     match super::kuna_peordinal::ordinal_name(dll, ord) {
-        Some(name) => name.as_bytes().to_vec(),
-        None => synth_ordinal_name(dll, ord),
+        Some(name) => (name.as_bytes().to_vec(), NameSource::OrdinalTable),
+        None => (synth_ordinal_name(dll, ord), NameSource::Composed),
     }
 }
 
@@ -339,7 +385,7 @@ fn synth_ordinal_name(dll: &[u8], ord: u16) -> Vec<u8> {
 fn decode_iat_thunks(
     file: &object::File,
     starts: &[u64],
-    slot_to_name: &std::collections::HashMap<u64, Vec<u8>>,
+    slot_to_name: &std::collections::HashMap<u64, (Vec<u8>, NameSource)>,
     out: &mut Vec<ImportSym>,
 ) {
     if slot_to_name.is_empty() {
@@ -384,7 +430,7 @@ fn decode_thunks(
     image: &[(u64, &[u8])],
     starts: &[u64],
     is_64: bool,
-    slot_to_name: &HashMap<u64, Vec<u8>>,
+    slot_to_name: &HashMap<u64, (Vec<u8>, NameSource)>,
     out: &mut Vec<ImportSym>,
 ) {
     let first = out.len();
@@ -413,7 +459,7 @@ fn decode_ff25(
     vma: u64,
     data: &[u8],
     is_64: bool,
-    slot_to_name: &HashMap<u64, Vec<u8>>,
+    slot_to_name: &HashMap<u64, (Vec<u8>, NameSource)>,
     out: &mut Vec<ImportSym>,
     mut rex_tails: Option<&mut HashSet<u64>>,
 ) {
@@ -429,7 +475,7 @@ fn decode_ff25(
                 // x86: the disp32 IS the absolute IAT slot address.
                 disp as u32 as u64
             };
-            if let Some(name) = slot_to_name.get(&slot) {
+            if let Some((name, source)) = slot_to_name.get(&slot) {
                 // The thunk entry is the `FF` byte (the `call` target).  MinGW
                 // veneers have no CET `endbr` prefix, so no back-up is needed.
                 if let Some(tails) = rex_tails.as_deref_mut() {
@@ -441,6 +487,8 @@ fn decode_ff25(
                     addr: insn_addr,
                     name: name.clone(),
                     kind: ImportSymKind::Import,
+                    raw: None,
+                    source: *source,
                 });
             }
             i += 6;
@@ -476,8 +524,8 @@ mod tests {
         let slot = vma + 6 + disp as u64;
         assert_eq!(slot, 0x14000d33c);
 
-        let mut map: HashMap<u64, Vec<u8>> = HashMap::new();
-        map.insert(slot, b"puts".to_vec());
+        let mut map: HashMap<u64, (Vec<u8>, NameSource)> = HashMap::new();
+        map.insert(slot, (b"puts".to_vec(), NameSource::SymbolTable));
         let mut out: Vec<ImportSym> = Vec::new();
         decode_ff25(vma, &data, /*is_64*/ true, &map, &mut out, None);
 
@@ -495,8 +543,8 @@ mod tests {
         let mut data = vec![0xFFu8, 0x25];
         data.extend_from_slice(&slot.to_le_bytes());
 
-        let mut map: HashMap<u64, Vec<u8>> = HashMap::new();
-        map.insert(slot as u64, b"printf".to_vec());
+        let mut map: HashMap<u64, (Vec<u8>, NameSource)> = HashMap::new();
+        map.insert(slot as u64, (b"printf".to_vec(), NameSource::SymbolTable));
         let mut out: Vec<ImportSym> = Vec::new();
         decode_ff25(vma, &data, /*is_64*/ false, &map, &mut out, None);
 
@@ -512,7 +560,7 @@ mod tests {
         let vma = 0x140007240u64;
         let mut data = vec![0xFFu8, 0x25];
         data.extend_from_slice(&0x10i32.to_le_bytes());
-        let map: HashMap<u64, Vec<u8>> = HashMap::new(); // empty: nothing known
+        let map: HashMap<u64, (Vec<u8>, NameSource)> = HashMap::new(); // empty: nothing known
         let mut out: Vec<ImportSym> = Vec::new();
         decode_ff25(vma, &data, true, &map, &mut out, None);
         assert!(out.is_empty());
@@ -525,7 +573,7 @@ mod tests {
         b
     }
 
-    fn thunk_addrs(code: &[(u64, &[u8])], is_64: bool, map: &HashMap<u64, Vec<u8>>) -> Vec<u64> {
+    fn thunk_addrs(code: &[(u64, &[u8])], is_64: bool, map: &HashMap<u64, (Vec<u8>, NameSource)>) -> Vec<u64> {
         let mut out: Vec<ImportSym> = Vec::new();
         decode_thunks(code, code, &[], is_64, map, &mut out);
         out.iter().map(|s| s.addr).collect()
@@ -544,7 +592,7 @@ mod tests {
         data.extend_from_slice(&[0xCC, 0xCC]);
         let thunk = data.len();
         data.extend(rel32(&[0xFF, 0x25], vma + thunk as u64, slot));
-        let map = HashMap::from([(slot, b"InitializeSListHead".to_vec())]);
+        let map = HashMap::from([(slot, (b"InitializeSListHead".to_vec(), NameSource::SymbolTable))]);
 
         let code = [(vma, &data[..])];
         assert_eq!(thunk_addrs(&code, true, &map), vec![vma + thunk as u64]);
@@ -561,7 +609,7 @@ mod tests {
         let thunk = vma + 4;
         let mut text = vec![0x48u8, 0xFF, 0x60, 0x48];
         text.extend(rel32(&[0xFF, 0x25], thunk, slot));
-        let map = HashMap::from([(slot, b"ExitProcess".to_vec())]);
+        let map = HashMap::from([(slot, (b"ExitProcess".to_vec(), NameSource::SymbolTable))]);
         let caller_at = 0x140005000u64;
 
         for op in [&[0xE8u8][..], &[0xE9], &[0x0F, 0x85], &[0x48, 0x8D, 0x0D]] {
@@ -581,7 +629,7 @@ mod tests {
         let slot = 0x403000u64;
         let mut data = vec![0x48u8, 0xFF, 0x25];
         data.extend_from_slice(&(slot as u32).to_le_bytes());
-        let map = HashMap::from([(slot, b"printf".to_vec())]);
+        let map = HashMap::from([(slot, (b"printf".to_vec(), NameSource::SymbolTable))]);
         assert_eq!(thunk_addrs(&[(vma, &data[..])], false, &map), vec![vma + 1]);
     }
 

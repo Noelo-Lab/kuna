@@ -1,0 +1,18 @@
+[[settable]]
+option = "rulecache"
+values = "off|far"
+default = "far"
+destructive = false
+phase = "P3"
+subphase = "simplification-quiescence"
+strength = "HARD"
+rewind = "P3"
+issue = "kuna-rulecache"
+summary = "From the 8th pass of one rule-pool run on, do not repeat a subvariable trace (`RuleSubvarAnd`, `RuleSubvarSubpiece`, `RuleSubvarCompZero`, `RuleSubvarShift`, `RuleSubvarZext`, `RuleSubvarSext`) that declined an op until something it read changes. Such a trace follows a value across the function before it declines, and every pass offers it every op of its opcodes, so a flattened function, whose pool runs tens or hundreds of passes, spends much of its time repeating traces whose answer cannot have changed. The trace notes each Varnode and op it reads, and the decline is kept with their change counters. The order in which rules are offered ops does not change, and a trace that rewrites always runs. The entries are dropped when the pool run ends, and a run shorter than 8 passes, which is nearly every run, keeps none. `far` (default) does this, `off` repeats every trace in every pass. Noting what a trace reads costs time: an interpreter that dispatches through a large switch ran about 20% fewer instructions, but some flattened functions run up to about 3% more."
+use_when = "Leave at the default. The printed C is the same with `off`, which is worth trying on a flattened function that decompiles slowly, and rules the cache out when a subvariable rewrite looks missing."
+example = "option rulecache off"
+source_decompiler = "kuna"
+inspiration = "A 59k-instruction stripped AArch64 flattened bytecode interpreter: about 1,136 oppool1 passes made 14.3 million RuleSubvarSext calls, of which 4 applied."
+change_kind = "speed"
+tier = "transform"
+symptoms = "one flattened or dispatch function takes over a minute in P3|a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies|oppool1 runs hundreds of passes that test the same extensions again"

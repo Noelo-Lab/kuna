@@ -548,7 +548,8 @@ fn option_anchor(st: &MarkdownRow<'_>) -> String {
 }
 
 /// Render the whole settable catalog as the tier-grouped Markdown document
-/// that `kuna catalog --markdown` and `kuna docs options` print.
+/// committed at `docs/options.md` (regenerate: `kuna catalog --markdown >
+/// docs/options.md`; freshness fenced by `tests/options_md_fresh.rs`).
 ///
 /// Built straight from [`SETTABLE_TABLE`] (no live values -- the document
 /// describes the shipped defaults). Sections run transform -> analysis ->
