@@ -2073,7 +2073,12 @@ for each instruction the constants every stack slot up to 0x100 above the stack
 pointer and every register popped from one can hold, up to 16 for each. Paths
 that meet keep a slot only when all of them know it, with the constants of all.
 A call moves the stack pointer by what `kuna_calleepurge` proves; one it proves
-nothing for, an indirect one included, forgets every slot.
+nothing for, an indirect one included, forgets every slot. A register that holds
+a stack address keeps its distance from the slots, so a store off the frame
+register replaces the slot it goes to. Once such a call has lost that distance, a
+store below the frame register may have gone to any slot held, and what a jump then
+takes is not proven. A jump to another function's entry is a tail call and ends the
+path.
 Copying a stack address to another register or to memory forgets the slots from
 that address up. A site is proven when it takes such constants, each of them
 the address of code, on every path, and the walk read every path of the function:
@@ -2083,29 +2088,31 @@ budget. `flow.rs (take_pushed_jump)` then makes a site with
 one address a BRANCH inside the function and gives a site with several a jump
 table of exactly those addresses.
 
-A site the walk does not prove becomes a computed jump, a RETURN too, so the
-function does not seem to end there. Its jump table holds the addresses known: at
-a jump those that any path brings, at a RETURN those only when every path read
-brings one, and at either the address after a `finally` block whose exception
+A site the walk does not prove is followed too, with a warning, where every path
+read brings it an address, or where it leaves a `finally` block, whose exception
 handler starts right after the site: a jump out, a jump back to the cleanup, and
 then the address that the instruction before the cleanup, or any other the walk
-read, pushes. A cleanup that is the function's own entry returns to its caller,
-so its RETURN stays one. When the flow followed since brings such a site another
-address, `flow.rs (requeue_pushed_jumps)` adds it. In a batch of jump tables
-these come after the others, which are read off a copy of the flow that has no code
-at an address the batch adds. A site whose table holds one
-address at the end of the flow becomes a BRANCH to it with a warning that the
-target was assumed (`settle_pushed_jumps`). A known function's entry is no
-target, and a site that is left with none is recovered or left unresolved as any
-computed jump is. A flow override stated at the site wins: the flow is then run
-again, and the first run's warnings about the site go (`clear_stale_warnings`).
+read, pushes. It becomes a computed jump, a RETURN too, whose jump table holds
+the addresses the paths bring and the one after the handler. Any other site that
+some path brings no address, or whose addresses are all other functions'
+entries, is left as it was: a RETURN is the function's, and a jump is recovered
+or left unresolved as any computed jump is. A cleanup that is the function's own
+entry returns to its caller, so its RETURN stays one. When the flow followed
+since brings such a site another address, `flow.rs (requeue_pushed_jumps)` adds
+it. In a batch of jump tables these come after the others, which are read off a
+copy of the flow that has no code at an address the batch adds. A site whose
+table holds one address at the end of the flow becomes a BRANCH to it with a
+warning that the target was assumed, and one with several gets a warning that
+these are the ones found (`settle_pushed_jumps`). A known function's entry is no
+target. A flow override stated at the site wins: the flow is then run again, and
+the first run's warnings about the site go (`clear_stale_warnings`).
 
 What the walk does not settle: a RETURN whose address it lost, with no such
 handler after it, reads as the function's normal return. So does one read before
-a round of jump tables shows the case that pushes its address. A normal return
-that one path reaches with a code or string address still on the stack
-(`push offset message; call fatal; ret`, where nothing says that `fatal` does not
-return) becomes an unresolved jump. An `except` body, which only the runtime
+a round of jump tables shows the case that pushes its address. So does a jump or
+RETURN that one path brings an address and another something unknown: the address
+may be a message's still on the stack (`push offset message; call fatal`, where
+nothing says that `fatal` does not return). An `except` body, which only the runtime
 enters, may push another address and jump to an outer cleanup: the walk does not
 see it, so the cleanup's jump is given only the addresses of the normal paths.
 A site with a flow override or stated targets is left to them. The listing uses

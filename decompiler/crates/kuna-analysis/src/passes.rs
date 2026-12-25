@@ -1452,11 +1452,22 @@ pub fn run_listing_consumers_replaying_observed(
             gap_walk = Some(checked);
         }
     }
+    // (kuna) The code after another function's `finally` block is none, whichever
+    // oracle proposed it: that function goes on there (`kuna_pushedjump`).
+    let after_blocks = match arch.manage().get_default_code_space() {
+        Some(space) => crate::listing::kuna_callbackentry::after_blocks(&listing, arch, space),
+        None => Default::default(),
+    };
+    listing.forget_functions(&after_blocks);
     // Seed the function model's no-return / call-fixup flags from the load-time
     // Known passes so the consumer skips already-modeled callees and the fixpoint
     // treats a Known-no-return callee as terminal.
     let mut listing = listing.with_noreturn_seeds(noreturn_seeds, callfixup_seeds);
     let mut out: Vec<(&'static str, AnalysisOutput)> = Vec::new();
+    if !after_blocks.is_empty() {
+        let interior_entries = after_blocks.into_iter().collect();
+        out.push(("afterblock", AnalysisOutput { interior_entries, ..Default::default() }));
+    }
     // (kuna `crtnames`) Name the static C runtime before the consumers run, so
     // they read it like an import.
     if arch.analysis_crtnames && crate::fid::kuna_crtnames::applies(&file) {
@@ -1621,6 +1632,20 @@ pub fn run_listing_consumers_replaying_observed(
         modes.entries = retained_entries;
         modes.arm_frames = frame_record;
         out.push(("armframes", modes));
+    }
+    // (kuna) Pushed code the walk took for a function's own, before an entry found
+    // since split off the jump to it, is a function after all.
+    if let Some(space) = arch.manage().get_default_code_space().filter(|_| !listing.pushed_code().is_empty()) {
+        let mut entries: std::collections::BTreeSet<u64> =
+            committed_entries.iter().copied().chain(listing.functions().map(|(&vma, _)| vma)).collect();
+        entries.extend(out.iter().flat_map(|(_, o)| o.entries.iter().copied()));
+        for at in out.iter().flat_map(|(_, o)| o.case_entries.iter().chain(&o.interior_entries)) {
+            entries.remove(at);
+        }
+        let left_out = crate::listing::kuna_callbackentry::left_out(&listing, arch, space, &entries);
+        if !left_out.is_empty() {
+            out.push(("afterblock", AnalysisOutput { entries: left_out, ..Default::default() }));
+        }
     }
     // (kuna `falseentry`) Every entry another function's code runs into, or that
     // the entry before it branches to locally, is that function's code. Read off

@@ -10810,22 +10810,36 @@ decode without a valid return path remain unpromoted.
 **(kuna)** On 32-bit Windows x86 a pushed address the same function jumps to is
 no callback but the rest of that function: Delphi leaves a `finally` block so.
 Before the walk's result is used, `listing/walk.rs (follow_pushed_jumps)` follows
-each such push whose target is not decoded yet (`kuna_pushedjump.rs (from_push)`,
-chapter [02](02-lift-and-flow.md)) and, where a jump or `ret` provably takes the
-pushed value, decodes the target as that jump's successor. Where the walk proves
-none, the jump or `ret` whose `finally` block the target comes after, handler and
-all, is taken for it (`before_handler`). It repeats for the
+each such push whose target is not decoded yet and decodes the target as the
+successor of the jump that takes it. That is the jump or `ret` whose `finally`
+block the target comes after, handler and all (`kuna_pushedjump.rs
+(before_handler)`, chapter [02](02-lift-and-flow.md)). Without a handler it is one
+that provably takes the pushed value on the way from the push (`from_push`), unless
+the function's own walk reads the push and does not find that jump to go there
+(`agrees`): its flow would not either, and the push stays a candidate. A jump to
+another function ends these walks. It repeats for the
 pushes this finds and runs again after the jump tables are read. The target is
 then an existing instruction, so the rule above leaves it alone and it counts to
-the function's size. The flow follows that jump even where it proves less, or the
-code would be in no function's C. The gap walk (`aif`) counts how such a target
+the function's size.
+
+With `fast_funcdisc`, the gap walk (`aif`) counts how such a target
 opens with the function starts it compares a gap's code to
 (`kuna_callbackentry.rs (followed_pushes)`), as it did when the target was listed
-as a function. A
-pushed address that a call pops, or that the walk loses, stays a candidate. A push's walk has a
-budget, and all those of one pass share another (`PUSHED_JUMP_BUDGET`), charged
-for each instruction, slot, successor and callee read. At its end the remaining
-pushes stay candidates, as without this rule.
+as a function. Without it no pushed address is listed, so none is counted: the code
+after a block opens like an epilogue, and would make functions of those. The gap
+walk can still take a function, its block's cleanup and the code after it for
+functions. An entry that nothing calls is dropped, whatever proposed it, where it is
+the cleanup that the push runs into, or where it has the block's handler before it
+and the walk decoded the exit of a block whose cleanup is no function
+(`after_blocks`). In turn, a
+followed target that no function goes on at once the inventory is complete is listed
+(`left_out`): an entry found after the walk took the jump to it.
+
+A pushed address that a call pops, or that the walk loses, stays a candidate. A
+push's walk has a budget, and all those of one pass share another
+(`PUSHED_JUMP_BUDGET`), charged for each instruction, slot, successor and callee
+read; the walks of whole functions share a third (`PUSHED_FUNCTION_BUDGET`). At the
+end of either the remaining pushes stay candidates, as without this rule.
 
 Candidate provenance is deduplicated by target before storage and bounded to
 4,096 target/source pairs per walk. Only a constant STORE value earns the

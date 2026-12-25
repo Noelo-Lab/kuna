@@ -2061,10 +2061,11 @@ following this call as a branch"
     /// Follow the transfer `op` to an address this function pushed as what it
     /// is, a jump inside the function: direct when that is proven to be its one
     /// target, and else a computed jump, which [`Self::recover_jump_tables`] gives
-    /// the targets known. A return becomes one even when none is, so the function
-    /// does not seem to end there.
+    /// the targets known. With none known it stays what it is.
     fn take_pushed_jump(&mut self, op: OpId) -> KunaResult<()> {
-        let Some((targets, proven)) = self.pushed_targets(op) else { return Ok(()) };
+        let Some((targets, proven)) = self.pushed_targets(op).filter(|(targets, _)| !targets.is_empty()) else {
+            return Ok(());
+        };
         if let ([target], true) = (targets.as_slice(), proven) {
             self.set_direct_target(op, target)?;
             self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
@@ -2089,18 +2090,24 @@ following this call as a branch"
         }
     }
 
-    /// Make each jump whose one known pushed address is not proven to be its only
-    /// one direct, and say so. No more flow is to come.
+    /// Say of each jump whose known pushed addresses are not proven to be its only
+    /// ones that they are assumed, and make one that has a single one direct. No
+    /// more flow is to come.
     fn settle_pushed_jumps(&mut self) -> KunaResult<()> {
         for op in std::mem::take(&mut self.open_pushed_jumps) {
             let Some(idx) = self.data.find_jump_table_index(op) else { continue };
-            let [target] = self.data.get_jump_table(idx as int4).address_table() else { continue };
-            let target = target.clone();
-            self.data.remove_jump_table(idx);
-            self.set_direct_target(op, &target)?;
-            self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
+            let targets = self.data.get_jump_table(idx as int4).address_table().to_vec();
             let site = self.data.obank().get(op).expect("pushed jump: stale op").get_addr().clone();
-            let text = format!("Jump taken to go on at 0x{:x}, the address pushed for it", target.get_offset());
+            let text = match targets.as_slice() {
+                [] => continue,
+                [target] => {
+                    self.data.remove_jump_table(idx);
+                    self.set_direct_target(op, target)?;
+                    self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
+                    format!("Jump taken to go on at 0x{:x}, the address pushed for it", target.get_offset())
+                }
+                _ => format!("Jump taken to go on at one of the {} addresses found pushed for it", targets.len()),
+            };
             self.data.warning(&text, &site);
         }
         Ok(())

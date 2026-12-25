@@ -186,8 +186,8 @@ pub struct Listing {
     /// Bounded, deduplicated x86 `PUSH imm` candidates collected for fast discovery.
     stack_callback_refs: Vec<(u64, u64)>,
     /// The code after a Delphi `finally` block, whose address the function pushed
-    /// and jumps to ([`walk`]'s pushed jumps).
-    pushed_code: BTreeSet<u64>,
+    /// and jumps to ([`walk`]'s pushed jumps), with that push.
+    pushed_code: BTreeMap<u64, u64>,
     /// The `(start, end, mode)` ARM decode-mode runs [`kuna_flowmode`] proved
     /// and the context database disagrees with; empty when it has none.
     mode_runs: Vec<(u64, u64, u32)>,
@@ -360,7 +360,7 @@ impl Listing {
             has_assembly: true,
             has_refs: false,
             stack_callback_refs: Vec::new(),
-            pushed_code: BTreeSet::new(),
+            pushed_code: BTreeMap::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -571,7 +571,7 @@ impl Listing {
                     has_assembly: detail.assembly,
                     has_refs: false,
                     stack_callback_refs: Vec::new(),
-                    pushed_code: BTreeSet::new(),
+                    pushed_code: BTreeMap::new(),
                     mode_runs: Vec::new(),
                     a32_extents: Vec::new(),
                     x86_switch_rebuild: false,
@@ -673,6 +673,7 @@ impl Listing {
             stack_callback_refs: st
                 .stack_callback_refs
                 .into_iter()
+                .filter(|_| arch.analysis_fast_funcdisc)
                 .map(|(target, source)| (source, target))
                 .collect(),
             pushed_code: st.pushed_code,
@@ -770,7 +771,7 @@ impl Listing {
             has_assembly: detail.assembly,
             has_refs: detail.refs,
             stack_callback_refs: Vec::new(),
-            pushed_code: BTreeSet::new(),
+            pushed_code: BTreeMap::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -795,7 +796,7 @@ impl Listing {
             has_assembly,
             has_refs: false,
             stack_callback_refs: Vec::new(),
-            pushed_code: BTreeSet::new(),
+            pushed_code: BTreeMap::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -821,7 +822,7 @@ impl Listing {
             has_assembly: true,
             has_refs: false,
             stack_callback_refs,
-            pushed_code: BTreeSet::new(),
+            pushed_code: BTreeMap::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -836,7 +837,7 @@ impl Listing {
     /// its value.
     #[cfg(test)]
     pub(crate) fn with_pushed_code_for_test(mut self, pushes: Vec<(u64, u64)>) -> Listing {
-        self.pushed_code = pushes.iter().map(|&(_, target)| target).collect();
+        self.pushed_code = pushes.iter().map(|&(push, target)| (target, push)).collect();
         self.stack_callback_refs = pushes;
         self
     }
@@ -996,8 +997,9 @@ impl Listing {
         &self.stack_callback_refs
     }
 
-    /// Each address a function pushes and goes on at, which is no function's.
-    pub(crate) fn pushed_code(&self) -> &BTreeSet<u64> {
+    /// Each address a function pushes and goes on at, which is no function's, with
+    /// the push.
+    pub(crate) fn pushed_code(&self) -> &BTreeMap<u64, u64> {
         &self.pushed_code
     }
 
@@ -1236,7 +1238,7 @@ mod tests {
             has_assembly: true,
             has_refs: true,
             stack_callback_refs: Vec::new(),
-            pushed_code: BTreeSet::new(),
+            pushed_code: BTreeMap::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,

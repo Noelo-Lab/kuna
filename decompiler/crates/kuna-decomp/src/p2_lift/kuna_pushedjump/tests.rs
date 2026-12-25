@@ -84,7 +84,7 @@ impl Fx {
         for ops in insns {
             last = step(ops, &self.reg(ESP), last.state);
             if last.call.is_some() {
-                last.state.move_stack(4 + callee);
+                last.state.return_from_call(Some(4 + callee));
             }
         }
         last
@@ -92,7 +92,7 @@ impl Fx {
 }
 
 fn goes_to(step: &Step) -> Option<Vec<u64>> {
-    step.leaves.as_ref()?.1.as_ref().map(|to| to.iter().copied().collect())
+    step.leaves.as_ref()?.1.as_ref().map(|to| to.any.iter().copied().collect())
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn an_overwritten_slot_and_a_loaded_stack_pointer_forget_the_constant() {
     let push = f.push(f.con(0x4010));
     let store = vec![(OpCode::CPUI_STORE, None, vec![f.con(3), f.reg(ESP), f.reg(ECX)])];
     assert_eq!(goes_to(&f.run(&[push.clone(), store, f.ret()], 0)), None);
-    let load = vec![(OpCode::CPUI_COPY, Some(f.reg(ESP)), vec![f.reg(EBP)])];
+    let load = f.copy(ESP, EBP);
     assert_eq!(goes_to(&f.run(&[push, load, f.ret()], 0)), None);
 }
 
@@ -229,22 +229,16 @@ fn a_ret_in_a_switch_case_is_seen_through_the_table() {
     assert_eq!(code.proven(&cases), PushedJumps::from([(0x1102, to([0x1105], false))]));
 }
 
-/// One path brings the address, the other something unknown: a jump goes to it at least, but a return may be a normal one
-/// that a message's address, pushed for a call that does not come back, seems to reach.
+/// One path brings the address, the other something unknown: nothing says that the jump goes there, and a return may be
+/// a normal one that a message's address, pushed for a call that does not come back, seems to reach.
 #[test]
-fn an_address_one_path_brings_is_known_at_a_jump_and_not_at_a_return() {
+fn an_address_only_one_path_brings_is_not_known() {
     let f = Fx::new();
     for (order, last) in [(false, vec![f.pop(EAX), f.jump(EAX)]), (true, vec![f.pop(EAX), f.jump(EAX)]), (false, vec![f.ret()])] {
         let (one, other) = (vec![f.push(f.con(0x1100)), f.go(0x1040)], vec![f.push(f.reg(ECX)), f.go(0x1040)]);
         let (one, other) = if order { (other, one) } else { (one, other) };
-        let at = 0x1040 + last.len() as u64 - 1;
-        let returns = last.len() == 1;
         let runs = vec![(0x1000, vec![f.go_if(0x1010)]), (0x1001, one), (0x1010, other), (0x1040, last), (0x1100, vec![f.ret()])];
-        let found = Listed::new(&f, runs).proven(&Cases::new());
-        if let Some(targets) = found.get(&at) {
-            assert!(!targets.proven && (targets.known.is_empty() == returns), "{found:?}");
-        }
-        assert!(returns || order || found.contains_key(&at), "{found:?}");
+        assert_eq!(Listed::new(&f, runs).proven(&Cases::new()), PushedJumps::new());
     }
 }
 
@@ -277,6 +271,47 @@ fn a_copied_or_pushed_stack_address_forgets_the_slots_from_there_up() {
     assert_eq!(goes_to(&f.run(&[push, above, f.ret()], 0)), Some(vec![0x4010]));
 }
 
+/// `mov ebp, esp; push A; je 1f; mov [ebp-4], B; 1: pop eax; jmp eax`, with `before` ahead of the push.
+fn rewritten(f: &Fx, before: Vec<Vec<Op>>) -> PushedJumps {
+    let slot = Fx::vn(&f.unique, 0x300);
+    let store = vec![
+        (OpCode::CPUI_INT_ADD, Some(slot.clone()), vec![f.reg(EBP), f.con(0xffff_fffc)]),
+        (OpCode::CPUI_STORE, None, vec![f.con(3), slot, f.con(0x1200)]),
+    ];
+    let mut insns = vec![f.copy(EBP, ESP)];
+    insns.extend(before);
+    let after = 0x1000 + insns.len() as u64;
+    insns.extend([f.push(f.con(0x1100)), f.go_if(after + 3), store, f.pop(EAX), f.jump(EAX)]);
+    let ret = |at| (at, vec![f.ret()]);
+    let mut found = Listed::new(f, vec![(0x1000, insns), ret(0x1100), ret(0x1200)]).proven(&Cases::new());
+    PushedJumps::from([(0, found.remove(&(after + 4)).unwrap_or_default())])
+}
+
+#[test]
+fn a_slot_stored_to_off_the_frame_register_takes_the_new_value() {
+    let f = Fx::new();
+    let targets = |known: &[u64], proven| {
+        PushedJumps::from([(0, Targets { known: known.iter().copied().collect(), proven })])
+    };
+    assert_eq!(rewritten(&f, vec![]), targets(&[0x1100, 0x1200], true));
+    // A callee that pops an argument leaves the register's distance from the slot known.
+    assert_eq!(rewritten(&f, vec![f.push(f.reg(ECX)), f.call(0x9000), f.pop(ECX)]), targets(&[0x1100, 0x1200], true));
+    // One that may have popped anything does not, so the store may or may not have gone there.
+    assert_eq!(rewritten(&f, vec![f.call(0x8000)]), targets(&[0x1100], false));
+}
+
+#[test]
+fn a_jump_to_another_function_ends_the_walk() {
+    let f = Fx::new();
+    let insns = vec![f.push(f.con(0x1100)), f.call(0x9000), f.go(0x5000)];
+    let mut code = Listed::new(&f, vec![(0x1000, insns), (0x1100, vec![f.ret()]), (0x5000, vec![f.ret()])]);
+    assert_eq!(code.proven(&Cases::new()), PushedJumps::from([(0x5000, to([0x1100], true))]));
+    assert_eq!(jumps_to(&code, 0x1000, 0x1100, &mut { BUDGET }), [0x5000]);
+    code.entry = Some(0x5000);
+    assert_eq!(code.proven(&Cases::new()), PushedJumps::new());
+    assert!(jumps_to(&code, 0x1000, 0x1100, &mut { BUDGET }).is_empty());
+}
+
 #[test]
 fn a_ret_the_walk_never_read_is_known_by_its_handler() {
     let f = Fx::new();
@@ -299,8 +334,8 @@ fn the_jump_before_a_handler_leaves_for_the_address_after_it() {
         }
         code
     };
-    assert_eq!(exit_before(&sized(0x1012, f.ret()), 0x1012), Some(0x100a));
-    assert_eq!(exit_before(&sized(0x1012, f.jump(EAX)), 0x1012), Some(0x100a));
+    assert_eq!(exit_before(&sized(0x1012, f.ret()), 0x1012), Some((0x100a, 0x1005)));
+    assert_eq!(exit_before(&sized(0x1012, f.jump(EAX)), 0x1012), Some((0x100a, 0x1005)));
     // Code that goes on into the handler, and an address that is not the one after it.
     assert_eq!(exit_before(&sized(0x1012, f.pop(EAX)), 0x1012), None);
     assert_eq!(exit_before(&sized(0x1012, f.ret()), 0x1010), None);

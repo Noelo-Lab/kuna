@@ -41,8 +41,8 @@ pub(super) struct WalkState {
     /// Plausible x86 `PUSH imm` callback evidence, keyed by target and bounded
     /// during the walk. The value is the lowest source address for that target.
     pub stack_callback_refs: BTreeMap<u64, u64>,
-    /// Where [`follow_pushed_jumps`] went on.
-    pub pushed_code: BTreeSet<u64>,
+    /// Where [`follow_pushed_jumps`] went on, with the push of each address.
+    pub pushed_code: BTreeMap<u64, u64>,
     /// The `(start, end, mode)` ARM decode-mode runs the commit paints over the
     /// context database (see [`super::kuna_flowmode`]).
     pub mode_runs: Vec<(u64, u64, u32)>,
@@ -545,34 +545,45 @@ pub(super) fn extend_x86(
     within_budget(state)
 }
 
-/// What the walks of one [`follow_pushed_jumps`] may take together
-/// (`kuna_pushedjump.rs (from_push)`). The pushes left at its end stay callbacks'.
-const PUSHED_JUMP_BUDGET: usize = 1 << 18;
+/// What the walks of one [`follow_pushed_jumps`] may take together, those from a
+/// push and those of a whole function (`kuna_pushedjump.rs (Listed)`). The pushes
+/// left at the end of either stay callbacks'.
+pub(super) const PUSHED_JUMP_BUDGET: usize = 1 << 18;
+pub(super) const PUSHED_FUNCTION_BUDGET: usize = 1 << 22;
 
 /// Walk on at each address a function pushes and then jumps to, the rest of a
 /// Delphi function after a `finally` block
 /// ([`kuna_pushedjump`](kuna_decomp::kuna_pushedjump)). It is that function's own
-/// code, so the push is no callback's. The proof reads callees before the
+/// code, so the push is no callback's. Where that function's own walk reads the
+/// push and finds no such jump, its flow would not go on there either, and the
+/// push stays a callback's. The proof reads callees before the
 /// analysis has stated their names and no-return facts, so its walks are
 /// dropped at the end.
 fn follow_pushed_jumps(ctx: &StepCtx<'_>, arch: &Architecture, state: &mut WalkState) {
     use kuna_decomp::kuna_pushedjump;
     let mut asked = BTreeSet::new();
     let mut budget = PUSHED_JUMP_BUDGET;
+    let mut functions = PUSHED_FUNCTION_BUDGET;
     loop {
+        let entries: BTreeSet<u64> = state.funcs.keys().copied().collect();
+        let is_entry = |at: u64| entries.contains(&at);
+        let mut listed = kuna_pushedjump::Listed::new(arch, &is_entry);
         let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for (&target, &push) in &state.stack_callback_refs {
             if state.insns.contains_key(&target) || !asked.insert(target) {
                 continue;
             }
-            let push = Address::new(Rc::clone(ctx.code_space), push);
-            let mut jumps = kuna_pushedjump::from_push(arch, &push, target, &mut budget);
+            let address = |at: u64| Address::new(Rc::clone(ctx.code_space), at);
+            let mut jumps: Vec<u64> = kuna_pushedjump::before_handler(arch, &address(target)).into_iter().collect();
             if jumps.is_empty() {
-                let after = Address::new(Rc::clone(ctx.code_space), target);
-                jumps.extend(kuna_pushedjump::before_handler(arch, &after));
+                jumps = listed.from_push(&address(push), target, &mut budget);
+                let function = entries.range(..=push).next_back().filter(|_| !jumps.is_empty());
+                if function.is_some_and(|&at| !listed.agrees(&address(at), push, target, &jumps, &mut functions)) {
+                    jumps.clear();
+                }
             }
             if !jumps.is_empty() {
-                state.pushed_code.insert(target);
+                state.pushed_code.insert(target, push);
             }
             for jump in jumps {
                 edges.entry(jump).or_default().push(target);
@@ -735,7 +746,7 @@ fn walk_serial(
         refs: refs.into_edges(),
         funcs,
         stack_callback_refs: callbacks.refs,
-        pushed_code: BTreeSet::new(),
+        pushed_code: BTreeMap::new(),
         mode_runs,
     }
 }
