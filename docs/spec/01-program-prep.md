@@ -818,7 +818,8 @@ identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
 reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
 each component's edges, which put libtiff's static `_TIFFVSetField` under its
 export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
-definitions with one name. It is not the default because the most common
+definitions with one name. One that would begin with a digit begins with `_`
+(`??2@YAPAXI@Z` gives `_2_YAPAXI_Z`). It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the

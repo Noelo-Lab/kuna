@@ -280,6 +280,9 @@ pub fn sanitize_symbol_name_bytes(name: &[u8], mode: NameChars) -> Cow<'_, [u8]>
             // clone), so it is put back.
             let lead = &text[..text.len() - text.trim_start_matches('_').len()];
             let reduced = sanitize_ident_chain(&text);
+            // No identifier begins with a digit (`??2@YAPAXI@Z`).
+            let digit = lead.is_empty() && reduced.starts_with(|c: char| c.is_ascii_digit());
+            let lead = if digit { "_" } else { lead };
             let ident = if lead.is_empty() || reduced.is_empty() {
                 reduced
             } else {
