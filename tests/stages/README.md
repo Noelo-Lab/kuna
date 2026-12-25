@@ -1129,6 +1129,10 @@ in nulls and a switch whose mask is wider than its table are still switches.
 labels of a computed `goto` in writable memory, and an object file's constant
 table in `.data.rel.ro`.
 
+`kuna-hiddenret-negative-a64.xml` checks that a small negative number left in `x8`
+is not the first argument of a call to an unknown function, while the address of a
+global there still is.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.

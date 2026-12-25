@@ -6064,6 +6064,8 @@
     "data:heaprodatastring escape #5: no read is printed inside the call after the copy",
     "data:heaprodatastring escape #6: both reads are made just ahead of the copy",
     "data:heaprodatastring escape #7: a plain copy still folds",
+    "data:hiddenret-negative #1: a small negative number in x8 is no argument",
+    "data:hiddenret-negative #2: the address of a global stays the result buffer",
     "data:hiddenretarg #10: a callee whose svc reads the caller's x8 keeps the syscall number",
     "data:hiddenretarg #11: a callee that reads x8 keeps a null-page constant there",
     "data:hiddenretarg #12: a frame address dropped at one call keeps its place as a later call's result buffer",

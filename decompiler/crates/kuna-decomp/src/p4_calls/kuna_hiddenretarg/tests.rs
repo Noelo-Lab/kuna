@@ -97,3 +97,11 @@ fn a_blended_modifier_is_not_an_address() {
     assert!(!mixed_address_sign(unknown));
     assert!(!mixed_address_sign(or_bits(unknown, constant(0xaea0 << 48))), "bits the OR left open");
 }
+
+/// `mov w8,#-128` and `mov x8,#-1` leave numbers. An address of a global, or of the kernel's
+/// half, is no small one.
+#[test]
+fn a_small_negative_number_is_not_an_address() {
+    assert_eq!([0, 0xfff, 0xffff_ff80, u64::MAX].map(is_small), [true; 4]);
+    assert_eq!([0x1000, 0x10_3010, 0xffff_f000, 0x1_ffff_ff80, u64::MAX - 0xfff].map(is_small), [false; 5]);
+}
