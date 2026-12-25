@@ -31,17 +31,21 @@
 //! that provably continue (the [`super::kuna_poolextents`] trust notion, taking
 //! an indirect call and a register tail jump to return), which keeps a pool
 //! after a call to an unproven `panic` from running into the next function. Attested entries (a symbol, an oracle reading the image, a direct
-//! call from any candidate's code) are never dropped. A code pointer no
-//! candidate names whose code runs into an interior entry becomes the entry in
-//! its place.
+//! call from any candidate's code) are never dropped. A code pointer or a call
+//! target no candidate names whose code runs into an interior entry becomes the
+//! entry in its place.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use kuna_base::space::AddrSpace;
+use kuna_decomp::architecture::Architecture;
 use kuna_decomp::kuna_fasthash::{FxHashMap, FxHashSet};
 use kuna_sleigh::translate::Translate;
+use object::Object;
 
+use super::kuna_a32switch::A32Tables;
+use super::kuna_poolref::PoolImage;
 use super::{FlowKind, Listing, RefKind};
 
 /// Instruction cap on one entry's local-branch flow (`followSubFlows`' 4000).
@@ -62,6 +66,9 @@ pub struct Step {
     pub filler: bool,
     /// The case targets of a switch dispatch.
     pub cases: Vec<u64>,
+    /// Only the dispatch's table names `cases`. A table of functions reads the same,
+    /// so they are live code, but not shown to be the dispatch's own.
+    pub tabled: bool,
 }
 
 impl Step {
@@ -87,15 +94,22 @@ impl Step {
         (self.fall_through == Some(end) || skips).then_some(end)
     }
 
+    /// The cases that are shown to be code of the function that dispatches.
+    fn own_cases(&self) -> &[u64] {
+        if self.tabled { &[] } else { &self.cases }
+    }
+
     /// Live successors: static targets of branches and calls, and the proven
-    /// fall-through. `calls` says whether call targets are followed.
+    /// fall-through. `calls` says whether code that may be another function's is
+    /// followed: the call targets, and the cases only a table names.
     fn successors(&self, calls: bool) -> impl Iterator<Item = u64> + '_ {
-        let targets = if calls { &self.flows } else { self.branches() };
+        let (targets, cases) =
+            if calls { (&self.flows[..], &self.cases[..]) } else { (self.branches(), self.own_cases()) };
         self.fall_through
             .filter(|_| self.continues)
             .into_iter()
             .chain(targets.iter().copied())
-            .chain(self.cases.iter().copied())
+            .chain(cases.iter().copied())
     }
 }
 
@@ -112,8 +126,8 @@ pub enum Reason {
 pub struct Verdict {
     /// The candidates that are another function's code, with the evidence.
     pub interior: BTreeMap<u64, Reason>,
-    /// Pointer targets no candidate names whose code runs into an interior
-    /// entry: the start of the function that entry was the middle of.
+    /// Pointer and call targets no candidate names whose code runs into an
+    /// interior entry: the start of the function that entry was the middle of.
     pub entries: BTreeSet<u64>,
 }
 
@@ -157,6 +171,8 @@ pub fn interior_entries(
                 continue;
             }
             let Some(insn) = read(at) else { continue };
+            // `call next; pop` only reads the program counter: `next` starts nothing.
+            ran_into.extend(insn.calls().iter().filter(|&&to| Some(to) == insn.fall_through));
             if let Some(next) = insn.runs_into(at) {
                 ran_into.insert(next);
                 if next != at && candidates.contains(&next) && !vouched(next) && !interior.contains_key(&next) {
@@ -167,8 +183,13 @@ pub fn interior_entries(
             work.extend(insn.successors(true).filter(|t| !live.contains(t)));
         }
     }
-    let entries: BTreeSet<u64> =
-        via.values().copied().filter(|r| !candidates.contains(r) && !ran_into.contains(r)).collect();
+    let mut starts_interior = |at| live.contains(&at) && leads_to_interior(at, candidates, &interior, &mut read);
+    let entries: BTreeSet<u64> = via
+        .values()
+        .copied()
+        .chain(called.iter().copied().filter(|&at| starts_interior(at)))
+        .filter(|r| !candidates.contains(r) && !ran_into.contains(r))
+        .collect();
     let vouched = |entry: u64| vouched(entry) || entries.contains(&entry);
 
     let mut survivors: BTreeSet<u64> =
@@ -199,6 +220,26 @@ pub fn interior_entries(
         }
     }
     Verdict { interior, entries }
+}
+
+/// Whether the code from `at` on, past the calls that return, falls into an
+/// interior entry before it meets any other candidate.
+fn leads_to_interior(
+    mut at: u64,
+    candidates: &BTreeSet<u64>,
+    interior: &BTreeMap<u64, Reason>,
+    read: &mut impl FnMut(u64) -> Option<Rc<Step>>,
+) -> bool {
+    for _ in 0..MAX_REGION_INSNS {
+        let Some(next) = read(at).filter(|insn| insn.continues).and_then(|insn| insn.fall_through) else {
+            return false;
+        };
+        if candidates.contains(&next) {
+            return interior.contains_key(&next);
+        }
+        at = next;
+    }
+    false
 }
 
 /// One entry's own flow: it enters no callee and steps onto no other survivor.
@@ -242,10 +283,10 @@ impl Region {
                     self.branches_to.entry(t).or_insert(at);
                 }
             }
-            for &t in &insn.cases {
+            for &t in insn.own_cases() {
                 self.branches_to.entry(t).or_insert(at);
             }
-            self.targets.extend(insn.branches().iter().chain(&insn.cases).copied());
+            self.targets.extend(insn.branches().iter().chain(insn.own_cases()).copied());
             if let Some(next) = insn.runs_into(at) {
                 self.runs_into.entry(next).or_insert(at);
             }
@@ -266,13 +307,15 @@ impl Region {
 /// vouches for its target as well. `pools` are the literal pools the listing
 /// proves and `no_return` names callees whose call does not continue.
 ///
-/// A switch dispatch's cases are the targets the walk resolved for it, or the
-/// run of Thumb code pointers stored right after it (`ldr.w pc,[r2,r3,lsl #2]`
-/// followed by its table).
+/// A switch dispatch's cases are the targets the walk resolved for it, the run of
+/// Thumb code pointers stored right after it (`ldr.w pc,[r2,r3,lsl #2]` followed
+/// by its table), or on i386, where the walk leaves them out unless
+/// `x86listingswitch` is on, what its table names ([`Step::tabled`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan(
     file: &object::File,
     listing: &Listing,
+    arch: &Architecture,
     translate: &dyn Translate,
     code_space: &Rc<AddrSpace>,
     candidates: &BTreeSet<u64>,
@@ -302,6 +345,21 @@ pub(crate) fn scan(
         }
         cases
     };
+    let pool = (file.architecture() == object::Architecture::I386).then(|| PoolImage::new(file)).flatten();
+    let tables = pool.as_ref().map(|pool| A32Tables::new(arch, pool));
+    let mut outside: BTreeSet<u64> = BTreeSet::new();
+    let table_cases = |at: u64, outside: &BTreeSet<u64>| -> Vec<u64> {
+        let decoded = |at: u64| listing.is_instruction_start(at) || outside.contains(&at);
+        tables.as_ref().map_or_else(Vec::new, |tables| {
+            tables.compact_targets(translate, code_space, listing.exec_ranges(), &decoded, at).cases
+        })
+    };
+    // The `resolved` cases of the dispatch at `at` and those stored behind it, or else what
+    // its table names, and whether only the table does.
+    let all_cases = |at: u64, len: u32, mut resolved: Vec<u64>, outside: &BTreeSet<u64>| -> (Vec<u64>, bool) {
+        resolved.extend(inline_table(at, len));
+        if resolved.is_empty() { (table_cases(at, outside), true) } else { (resolved, false) }
+    };
     let dispatch = |is_computed: bool, is_jump: bool, is_call: bool| is_computed && is_jump && !is_call;
     let mut returns = super::kuna_poolextents::returning_entries_with(listing, true);
     returns.retain(|callee| !no_return.contains(callee));
@@ -312,13 +370,14 @@ pub(crate) fn scan(
     };
     let step = |at: u64| -> Option<Step> {
         if let Some(insn) = listing.instruction_at(at) {
-            let mut cases = Vec::new();
-            if dispatch(insn.flow.is_computed, insn.flow.is_jump, insn.flow.is_call) {
-                cases.extend(listing.refs_from(at).iter()
+            let (cases, tabled) = if dispatch(insn.flow.is_computed, insn.flow.is_jump, insn.flow.is_call) {
+                let resolved = listing.refs_from(at).iter()
                     .filter(|r| r.kind == RefKind::Code && Some(r.to) != insn.fall_through && !insn.flows.contains(&r.to))
-                    .map(|r| r.to));
-                cases.extend(inline_table(at, insn.len));
-            }
+                    .map(|r| r.to);
+                all_cases(at, insn.len, resolved.collect(), &outside)
+            } else {
+                (Vec::new(), false)
+            };
             return Some(Step {
                 len: insn.len,
                 kind: insn.flow.kind,
@@ -329,6 +388,7 @@ pub(crate) fn scan(
                 continues: super::kuna_poolextents::falls_through_with(insn, &returns, true),
                 filler: filler(insn.mnemonic.as_str(), &insn.operands, wide),
                 cases,
+                tabled,
             });
         }
         if !listing.is_undefined(at) {
@@ -338,15 +398,16 @@ pub(crate) fn scan(
         if decoded.len == 0 {
             return None;
         }
+        outside.insert(at);
         let c = super::classify::classify(&decoded.ops, at, decoded.len);
         let continues = c.fall_through.is_some()
             && (!(c.flow.is_call || c.flow.kind == FlowKind::CallOther)
                 || (c.flow.is_call && (c.flow.is_conditional || c.flow.is_computed))
                 || matches!(c.calls(), [target] if returns.contains(target)));
-        let cases = if dispatch(c.flow.is_computed, c.flow.is_jump, c.flow.is_call) {
-            inline_table(at, decoded.len)
+        let (cases, tabled) = if dispatch(c.flow.is_computed, c.flow.is_jump, c.flow.is_call) {
+            all_cases(at, decoded.len, Vec::new(), &outside)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         Some(Step {
             len: decoded.len,
@@ -358,6 +419,7 @@ pub(crate) fn scan(
             continues,
             filler: filler(&decoded.mnemonic, &decoded.operands, wide),
             cases,
+            tabled,
         })
     };
     interior_entries(candidates, &pointed, attested, step)
@@ -365,7 +427,6 @@ pub(crate) fn scan(
 
 /// Every Thumb code-pointer word of an ARM image, `target -> sites`.
 fn code_pointers(file: &object::File, listing: &Listing) -> BTreeMap<u64, Vec<u64>> {
-    use object::read::Object;
     if file.architecture() != object::Architecture::Arm {
         return BTreeMap::new();
     }
@@ -431,6 +492,7 @@ mod tests {
             continues: fall,
             filler: false,
             cases: Vec::new(),
+            tabled: false,
         }
     }
 
@@ -577,6 +639,39 @@ mod tests {
         let verdict = interior_entries(&candidates, &[0x100].into(), |_| false, |at| prog.get(&at).cloned());
         assert_eq!(verdict.interior.keys().copied().collect::<Vec<_>>(), vec![0x104]);
         assert_eq!(verdict.entries.into_iter().collect::<Vec<_>>(), vec![0x100]);
+    }
+
+    /// A call target no oracle listed, whose code goes on into a planted entry,
+    /// becomes the entry in its place. One that goes on into none does not, and
+    /// neither does the address after a call that only reads the program counter.
+    #[test]
+    fn a_call_target_replaces_the_entry_it_runs_into() {
+        let prog = program(&[
+            (0x100, call(0x200)), (0x104, call(0x300)), (0x108, call(0x10c)), (0x10c, plain()),
+            (0x10e, plain()), (0x110, ret()),
+            (0x200, plain()), (0x202, call(0x300)), (0x206, plain()), (0x208, plain()), (0x20a, ret()),
+            (0x300, plain()), (0x302, ret()),
+        ]);
+        let candidates: BTreeSet<u64> = [0x100, 0x10e, 0x208].into();
+        let verdict = interior_entries(&candidates, &BTreeSet::new(), |e| e == 0x100, |at| prog.get(&at).cloned());
+        assert_eq!(verdict.interior, [(0x10e, Reason::RunIn(0x10c)), (0x208, Reason::RunIn(0x206))].into());
+        assert_eq!(verdict.entries, [0x200].into());
+    }
+
+    /// What only the table of a jump names is live, so a function that it calls is one
+    /// piece, but each target may be a function of its own.
+    #[test]
+    fn a_target_of_a_table_is_live_and_keeps_its_entry() {
+        let mut jump = insn(4, FlowKind::ComputedJump, false, &[]);
+        (jump.cases, jump.tabled) = (vec![0x106, 0x10c], true);
+        let mut prog = program(&[
+            (0x100, plain()), (0x102, jump), (0x106, call(0x200)), (0x10a, ret()), (0x10c, plain()), (0x10e, ret()),
+            (0x200, plain()), (0x202, plain()), (0x204, ret()),
+        ]);
+        let entries = [0x100, 0x106, 0x10c, 0x202];
+        assert_eq!(run(&prog, &entries, &[0x100]), [0x202]);
+        prog.get_mut(&0x102).unwrap().tabled = false;
+        assert_eq!(run(&prog, &entries, &[0x100]), [0x106, 0x10c, 0x202]);
     }
 
     /// A call from any candidate's code attests its target.
