@@ -5379,7 +5379,7 @@ impl Heritage {
             } else if removevars.is_empty() && inputvars.is_empty() {
                 let cuts = super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars);
                 if !cuts.is_empty() {
-                    super::kuna_pushedroom::forget(fd, memrange.size, &mut writevars);
+                    super::kuna_pushedroom::forget(fd, &memrange.addr, memrange.size, &readvars, &mut writevars);
                 }
                 cuts
             } else {

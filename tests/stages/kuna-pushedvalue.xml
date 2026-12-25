@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A double stored in a stack slot that a later push or store covers in part. The store is
+    no push that only makes room for the frame: it is eight bytes wide, twice as wide as a
+    push, and its value is read. Its slot was cut at the narrower accesses and the store
+    dropped, so both halves were read from locals that nothing sets.
+
+    Stage:  P3 (heritage refinement), p3_dataflow/kuna_pushedroom.rs (cuts).
+
+    aligned, 0x10060:                       plain, 0x10098:
+        mov   ecx, esp                          sub   esp, 8
+        add   esp, -8                           movsd [esp], xmm0
+        and   esp, -8                           mov   eax, [esp]
+        movsd [esp], xmm0                       mov   edx, [esp + 4]
+        mov   eax, [esp]                        add   esp, 8
+        mov   edx, [esp + 4]                    <the same from here>
+        mov   esp, ecx
+        if (edx &lt; 0x41e00000) return eax;
+        push  ebx                           escapes, 0x100dd:
+        <shift edx:eax right>                   sub   esp, 8
+        pop   ebx                               movsd [esp], xmm0
+        ret                                     takes(esp); [esp + 4] = 7; takes(esp + 4)
+
+    Only the callee `takes` reads the double that `escapes` stores. The two others print
+    the upper half once more, as the count of a shift.
+-->
+<bytechunk space="ram" offset="0x10060" readonly="true">
+89e183c4f883e4f8f20f1104248b04248b54240489cc81fa0000e041730331d2
+c389d15331db0fadc37406c703010000005b0fadd0d3eac383ec08f20f110424
+8b04248b54240483c40881fa0000e041730331d2c389d15331db0fadc37406c7
+03010000005b0fadd0d3eac3909090908b442404dd00dd1d00000200c383ec08
+f20f11042489e050e8e3ffffff83c404c7442404070000008d44240450e8ceff
+ffff83c40cc3</bytechunk>
+<symbol space="ram" offset="0x10060" name="aligned"/>
+<symbol space="ram" offset="0x10098" name="plain"/>
+<symbol space="ram" offset="0x100d0" name="takes"/>
+<symbol space="ram" offset="0x100dd" name="escapes"/>
+</binaryimage>
+<script>
+  <com>lo fu aligned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu escapes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PUSHEDVALUE #1: a double stored whole reaches the reads of its upper half" min="5" max="5">= .*v\d+ &gt;&gt; 0x20\)?;</stringmatch>
+</decompilertest>

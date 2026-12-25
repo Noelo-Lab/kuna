@@ -518,7 +518,12 @@ writes that cover a stack range copy a register that neither passes an argument
 nor is kept for the caller, narrower writes stand beside them and nothing reads
 the whole, the range is cut at each end of a narrower access that no other
 narrower access crosses. The push itself is dropped (`forget`): its halves would print
-as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them.
+as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
+cut, where some path reads a byte of it before a narrower store has replaced that byte
+(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
+in an address-wide slot whose address goes to a call before a narrower store follows
+counts as a push, because `push rax; f(&x); x = n;` writes the same.
 
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,

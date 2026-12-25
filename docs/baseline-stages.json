@@ -3486,6 +3486,8 @@
     "data:PUSHEDSLOT #1: a store into half of a parameter's slot reaches the call that gets its address",
     "data:PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own",
     "data:PUSHEDSLOT #3: a local in a pushed slot has no value before its first store",
+    "data:PUSHEDSLOT #4: a value stored whole reaches the read of its upper half",
+    "data:PUSHEDVALUE #1: a double stored whole reaches the reads of its upper half",
     "data:PUSHIMMEDIATERET #1: the unpacker call is preserved",
     "data:PUSHIMMEDIATERET #2: the complete tail-transfer statement is emitted",
     "data:PUSHPADREAD #1: the pad push never reads as an argument the call passes on",

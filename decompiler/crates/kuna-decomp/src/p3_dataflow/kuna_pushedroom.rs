@@ -6,14 +6,16 @@
 //! `int x = n; f(&x);` is one value over two locals, and its C names two. [`cuts`] lets
 //! `Heritage::refinement` cut the range at the narrower accesses, as it does where
 //! nothing covers all of it, and [`forget`] drops the push, or its half in each local
-//! would print as a first value that no register gave it.
+//! would print as a first value that no register gave it. A store that covers the slot and
+//! whose value something takes is cut with it and stays.
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
-use crate::context::VarnodeId;
+use crate::context::{BlockId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashMap;
 
 /// Where to cut the stack range `[addr, addr + size)`, as offsets into it: at each end of a
 /// narrower access that no other narrower access crosses. Nowhere unless what covers all of
@@ -45,9 +47,63 @@ pub(super) fn cuts(fd: &Funcdata, addr: &Address, size: int4, reads: &[VarnodeId
     cuts
 }
 
+/// Can a read of `[addr, addr + size)`, at most eight bytes, see a byte that a write of the whole
+/// range put there, on some path with no narrower store of that byte in between? What a call may
+/// store is not known, so a call does not count as a store.
+fn read_back(fd: &Funcdata, addr: &Address, size: int4, reads: &[VarnodeId], writes: &[VarnodeId]) -> bool {
+    let every = (1u32 << size) - 1;
+    // Per block, in the order of its ops: the bytes accessed, and whether that writes them.
+    let mut accesses: FxHashMap<BlockId, Vec<(u32, bool, u32)>> = FxHashMap::default();
+    let mut starts = Vec::new();
+    for (&vn, write) in reads.iter().map(|vn| (vn, false)).chain(writes.iter().map(|vn| (vn, true))) {
+        let Some(v) = fd.vbank().get(vn) else { continue };
+        let bytes = ((1u32 << v.get_size()) - 1) << v.get_addr().get_offset().wrapping_sub(addr.get_offset());
+        for id in v.get_def().filter(|_| write).into_iter().chain(v.descend_iter().filter(|_| !write)) {
+            let Some(op) = fd.obank().get(id).filter(|op| !(write && op.is_marker())) else { continue };
+            let Some(block) = op.get_parent() else { continue };
+            accesses.entry(block).or_default().push((op.get_seq_num().get_order(), write, bytes));
+            if write && bytes == every {
+                starts.push(block);
+            }
+        }
+    }
+    accesses.values_mut().for_each(|list| list.sort_unstable());
+    // The pushed bytes that still stand at the start of a block, by any path to it.
+    let mut standing: FxHashMap<BlockId, u32> = FxHashMap::default();
+    while let Some(block) = starts.pop() {
+        let mut left = standing.get(&block).copied().unwrap_or(0);
+        for &(_, write, bytes) in accesses.get(&block).into_iter().flatten() {
+            match (write, bytes == every) {
+                (true, true) => left = every,
+                (true, false) => left &= !bytes,
+                (false, _) if left & bytes != 0 => return true,
+                (false, _) => {}
+            }
+        }
+        let b = fd.bblocks_ref().block(block);
+        for next in (0..b.size_out()).map(|i| b.get_out(i)) {
+            let seen = standing.entry(next).or_default();
+            if left & !*seen != 0 {
+                *seen |= left;
+                starts.push(next);
+            }
+        }
+    }
+    false
+}
+
 /// Drop the pushes [`cuts`] found from the function and from `writes`: a local in the slot
-/// has no value before its own first store. One that something already reads is kept.
-pub(super) fn forget(fd: &mut Funcdata, size: int4, writes: &mut Vec<VarnodeId>) {
+/// has no value before its own first store. One that something already reads is kept, and so is
+/// every store where a read takes a byte of one ([`read_back`]) or where they are not as wide as
+/// a push: 32-bit x86 stores an eight-byte double, which a callee may read.
+pub(super) fn forget(
+    fd: &mut Funcdata, addr: &Address, size: int4, reads: &[VarnodeId], writes: &mut Vec<VarnodeId>,
+) {
+    if addr.get_space().is_none_or(|stack| stack.get_addr_size() != size as u32)
+        || read_back(fd, addr, size, reads, writes)
+    {
+        return;
+    }
     writes.retain(|&vn| {
         let push = fd.vbank().get(vn).filter(|v| v.get_size() == size && v.has_no_descend()).and_then(|v| v.get_def());
         push.is_none_or(|op| {
