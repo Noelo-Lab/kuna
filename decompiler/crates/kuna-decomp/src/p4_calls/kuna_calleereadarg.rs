@@ -88,7 +88,8 @@
 //! Behind a full row of registers the list goes on in the stack slots in which the
 //! callee's own list states parameters ([`stack_row`]): a run of refused registers ends
 //! the list before them, and a slot the caller pops into a register it reads later is
-//! refused itself.
+//! refused itself. Delphi fills the stack slots whatever registers are free, so there a
+//! list that has a stack argument gains only registers.
 //!
 //! Floating-point registers are left alone: a callee that only moves its
 //! `double` (`lua_pushnumber` stores `xmm0`) is recovered with an integer
@@ -442,7 +443,13 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let may_be_variadic = data.get_arch().vararg_floats != crate::p4_calls::kuna_varargretreg::VarargFloats::VectorCount
         && last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|((a, s), walk)| walk.saves_low_byte(a, *s));
     if !row.is_empty() && !may_be_variadic {
-        row.extend(stack_row(data, fc));
+        // Delphi's stack arguments do not wait for the registers to fill up: one the list
+        // has already must not stand behind the registers it lacks.
+        let mut trials = (0..active.get_num_trials()).map(|i| active.get_trial(i));
+        let has_stack = trials.any(|t| t.is_used() && !is_register(t.get_address()));
+        if !(data.get_arch().delphi_register && has_stack) {
+            row.extend(stack_row(data, fc));
+        }
         any |= row.iter().flatten().any(|s| s.reads);
     }
     let order = (0..active.get_num_trials())

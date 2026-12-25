@@ -440,12 +440,18 @@ impl StackSolver {
                 }
                 OpCode::CPUI_MULTIEQUAL => {
                     let n = data.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+                    // (kuna) The merge at the head of a loop of pushes has the last round's value.
+                    let round = crate::p4_calls::kuna_delphiregister::last_push_round(data, op);
                     for j in 0..n {
+                        if round.is_some_and(|(before, _)| j != before) {
+                            continue;
+                        }
                         let othervn = data.obank().get(op).and_then(|o| o.get_in(j));
                         let Some((idx, rhs)) = self.variable(data, othervn, &spacebase) else {
                             self.missedvariables += 1;
                             continue;
                         };
+                        let rhs = rhs + round.map_or(0, |(_, pushed)| pushed);
                         self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs });
                     }
                 }
