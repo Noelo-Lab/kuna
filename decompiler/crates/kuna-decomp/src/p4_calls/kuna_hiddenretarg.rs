@@ -49,7 +49,9 @@
 //! real result buffer of a later call. And a value
 //! whose every leaf, through copies, zero extensions, phis and non-creation
 //! INDIRECTs, is a constant in the null page (below 0x1000) cannot be a result
-//! buffer, since no operating system maps that page; this answers for a callee
+//! buffer, since no operating system maps that page, and neither can a negative
+//! number that small, which `mov w8,#-128` leaves as 0xffffff80 (gcc sets up the
+//! `__vr_offs` of a `va_list` there); this answers for a callee
 //! the walk cannot cover, such as an import or a glibc helper that reaches an
 //! `ldaxr`/`stxr` pair before it writes `x8`. It cannot tell a callee that takes
 //! a small number in `x8` by its own convention through an import the walk
@@ -83,7 +85,14 @@ use crate::funcdata::Funcdata;
 /// Addresses below this are never mapped for a program, so never a result buffer.
 const NULL_PAGE: u64 = 0x1000;
 
-/// How many value-preserving links [`null_page_constant`] follows.
+/// Is `value` a number closer to zero than [`NULL_PAGE`], on either side? One that fits in
+/// four bytes counts as signed there: a write of `w8` clears the upper half of `x8`.
+fn is_small(value: u64) -> bool {
+    let signed = if value >> 32 == 0 { i64::from(value as i32) } else { value as i64 };
+    signed.unsigned_abs() < NULL_PAGE
+}
+
+/// How many value-preserving links [`value_leaves`] follows.
 const MAX_DEPTH: u32 = 8;
 
 /// Bits 48..55 of a 64-bit value: on arm64e every address has them all equal.
@@ -249,7 +258,7 @@ fn returns_without_buffer(call: &FuncCallSpecs) -> bool {
 /// its value in registers, has no result buffer to take. Otherwise a value
 /// already vetoed from another call is vetoed here too, since freeing it there
 /// must not make it this call's argument, and so is a value whose every leaf is
-/// a constant in the null page or, on arm64e, not an address.
+/// a small constant ([`is_small`]) or, on arm64e, not an address.
 fn not_a_result_buffer(
     data: &Funcdata,
     call: &FuncCallSpecs,
@@ -269,12 +278,12 @@ fn not_a_result_buffer(
     if returns_without_buffer(call) {
         return true;
     }
-    let null_page = |l: &VarnodeId| {
-        data.vbank().get(*l).is_some_and(|v| v.is_constant() && v.get_offset() < NULL_PAGE)
+    let small = |l: &VarnodeId| {
+        data.vbank().get(*l).is_some_and(|v| v.is_constant() && is_small(v.get_offset()))
     };
     leaves.iter().any(|&l| data.kuna_hiddenret_vetoed(l))
         || (!leaves.is_empty()
-            && (leaves.iter().all(null_page) || leaves.iter().all(|&l| not_an_arm64e_address(data, l))))
+            && (leaves.iter().all(small) || leaves.iter().all(|&l| not_an_arm64e_address(data, l))))
 }
 
 /// Rescore trial `trial` of call `call_idx` no-use when it is an ACTIVE trial on

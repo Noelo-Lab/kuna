@@ -3317,7 +3317,10 @@ classified:
   real result buffer at a later one it reaches through a phi. The record is
   cleared with the Varnodes on a restart. Second, a value whose every leaf is a constant below `0x1000` is in
   a page no operating system maps for a program, so it cannot be a result
-  buffer. That answers for callees the walk cannot cover, such as an import or
+  buffer. Neither can a negative number that small, in four bytes or in eight
+  (`is_small`): gcc sets up a `va_list`'s `__vr_offs` with `mov w8,#-128`, and
+  the call that hands the list on printed `vsink(0xffffff80,a0,a1,v2)`
+  (`tests/stages/kuna-hiddenret-negative-a64.xml`). That answers for callees the walk cannot cover, such as an import or
   a glibc helper that reaches an `ldaxr`/`stxr` pair before it writes `x8`. It
   is also what keeps glibc `getcwd`'s syscall number off `__assert_fail`, whose
   body the walk cannot cover. A larger constant, such as the address of a
