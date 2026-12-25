@@ -218,7 +218,9 @@ impl TypeSpeller for CSpeller {
                             .unwrap_or_else(|| "undefined1".to_string());
                         params.push(text);
                     }
-                    if proto.is_dotdotdot() {
+                    if proto.states_no_parameters() {
+                        // `f()`: before C23 a list of `...` alone is no C.
+                    } else if proto.is_dotdotdot() {
                         params.push("...".to_string());
                     } else if params.is_empty() {
                         params.push("void".to_string());

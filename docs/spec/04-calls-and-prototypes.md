@@ -549,11 +549,11 @@ its registered models for evaluating a function's own unlocked prototype:
 (eval_current_model_name)`). The nominated model is looked up at
 `<default_proto>` time and handed to each function through the arch handle, where
 `ActionPrototypeTypes` installs it on any prototype that is not model-locked —
-the C++ `evalfp_current` slot. Six vendored specs nominate one, always a merged
-model: `x86win` (`__fastcall/__thiscall/__stdcall`), `x86borland`, `x86gcc`
-(`__cdecl/__regparm`), `CR16`, `HCS12` and `HCS12X`; every other language leaves
-the slot empty and evaluates with `<default_proto>` as before. Nominating a model
-outranks `option defaultprototype` for an unlocked prototype (that option sets
+the C++ `evalfp_current` slot. Seven vendored specs nominate one, always a merged
+model: `x86win` (`__fastcall/__thiscall/__stdcall`), `x86borland`, `x86delphi`
+(`__stdcall/__register`), `x86gcc` (`__cdecl/__regparm`), `CR16`, `HCS12` and
+`HCS12X`; every other language leaves the slot empty and evaluates with
+`<default_proto>` as before. Nominating a model outranks `option defaultprototype` for an unlocked prototype (that option sets
 the *default* model, which the nomination replaces); an explicit
 `option protoeval` outranks the nomination in turn, since both write the same
 slot.
@@ -1947,8 +1947,9 @@ that machinery.
   as `___chkstk_ms` and `_alloca` do) takes only what `custom` gives it
   (`custom_reg_callers.rs (frame_helper)`); and a Borland or Delphi image (a
   `CODE` or `.itext` section, the `DVCLAL` string or the vendor's name, and no
-  MSVC Rich header), whose `register` convention passes EAX, EDX and ECX to every
-  function, takes `custom` alone (`custom_reg_callers.rs (borland_image)`). A
+  MSVC Rich header) that is read under `x86win.cspec`, whose `register`
+  convention passes EAX, EDX and ECX to every function, takes `custom` alone
+  (`custom_reg_callers.rs (borland_image)`). A
   callee every site of which writes every register it reads takes them all;
   otherwise it falls back to the callee-saved registers `custom` would give it
   (none when its finished body uses ECX or EDX, or hands either on in front of
@@ -1997,9 +1998,12 @@ that machinery.
   limits remain. A caller whose earlier call the model says clobbers ECX, but
   which the compiler knew keeps it (`_chkstk`, a leaf in MSVC whole-program
   code), passes the clobbered value, printed as an uninitialized `// ecx`
-  variable. A Delphi image, also read under `x86win.cspec`, passes EAX, EDX and
-  ECX; a callee that reads EAX on its opening line keeps the default, and one
-  that does not shows only the ECX (and EDX) it reads, in `__fastcall` order.
+  variable. A Delphi program the loader does not recognize passes EAX, EDX and
+  ECX but is read under `x86win.cspec`; a callee that reads EAX on its opening
+  line keeps the default, and one that does not shows only the ECX (and EDX) it
+  reads, in `__fastcall` order. In one the loader recognizes the option does
+  nothing (`kuna_calleereginputs.rs (custom_target)`): the default of
+  `x86delphi.cspec` already passes the three registers.
 
   An indirect call takes `__thiscall` too when it is MSVC's
   virtual dispatch (`kuna_calleereginputs.rs (virtual_call)`, chosen in
@@ -2030,8 +2034,8 @@ that machinery.
   `kuna_calleepurge.rs (own_cleanup)` scan, read at flow time:
   `add esp,4`, a C table of `__cdecl` function pointers reached through ECX)
   keeps the default too, and so does one that also holds the object in EAX
-  (Delphi's `register` convention, also read under `x86win.cspec`, passes
-  it there). Past a later call, that scan counts only a run of pops that
+  (Delphi's `register` convention passes it there). Past a later call, that scan
+  counts only a run of pops that
   starts below where the virtual call returns, one that removes the later
   call's pushes and the virtual call's together (`push 6; call f; add esp,8`,
   MSVC deferring both cleanups). The `calleeargs` scan credits more, which is
@@ -2191,7 +2195,10 @@ that machinery.
   itself is not recorded as stack-moving. Every reachable return
   has to agree. An indirect jump, an undecodable instruction, a call target
   that is an import's address-table slot, or a walk past its
-  2048-instruction budget states nothing. In Ghidra mode the local database
+  2048-instruction budget states nothing. The `ret` or jump that leaves a
+  Delphi `finally` block is no return: the walk goes on at the address pushed
+  for it ([P2](02-lift-and-flow.md), `kuna_pushedjump.rs (leaves_block)`), so
+  the callee's own `ret 8` after the block is what it pops. In Ghidra mode the local database
   holds no import slots, so the slot test asks the host's symbols
   (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
   slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
@@ -2256,6 +2263,51 @@ that machinery.
   its callee pops, and the slot the caller removes is dropped from its
   arguments, so such a function keeps the solver's answer unless its pops are
   all stated or proven.
+
+  (kuna) Under `x86delphi.cspec` (chapter 01) three habits of Delphi's code hid the
+  arguments of its calls, and
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_delphiregister.rs` reads them; no
+  other compiler spec is affected and no option gates it. **Each call's pop is settled
+  by itself** (`settle_pops`, at the start of `ActionExtraPopSetup`). Every callee
+  releases its own arguments in this convention, so the constant its returns state is
+  taken even where another call of the function, through a class's table, states none. A
+  call that states none gets the pop that the function's own balance leaves for it
+  (`balanced_pops`): the stack pointer is followed through the blocks forward from the
+  entry and back from each `ret`, where it has the entry's value again, and where the
+  two meet at one call the difference is its pop. A difference that leaves some of the
+  words pushed for the call to an `add esp,n` behind it is not taken, and two paths that
+  disagree refuse the whole function. The `ret` that ends a `finally` part is not a
+  return: it goes to the address pushed before that part (`after_finally`, known by the
+  handler right behind the `ret`), which the walk of a callee follows too, also where a
+  call of a constructor's leaves its stack pointer unknown. Where the flow has not
+  reached that address yet, the `ret` still leaves the stack as it was before the `try`
+  pushed its frame (`push ebp; push handler; push fs:[eax]`), which settles the calls
+  inside. A string helper that moves its return address down a word to pass an argument to the
+  routine it jumps to (`xchg [esp],ecx; push ecx`) releases one word less than that
+  routine's `ret` states. A call whose caller removes
+  more after it keeps its pop open in its prototype, which bounds its arguments, unless
+  the callee releases every stack word it touches
+  (`kuna_calleepurge.rs (releases_all_it_touches)`): then the pops free locals. A word that a call releases is its argument though the slot was part of a
+  `try` frame, whose address escapes (`checkInputTrialUse`).
+  **A nested routine's frame** is a stack argument its caller removes into ECX (`push
+  ebp; call f; pop ecx`). ECX is an argument register, so the next call seemed to take
+  the frame, and a value two calls seem to take is an argument of neither. The call
+  spec records the pops that remove its arguments (`argument_pops`: as many as the
+  words the callee touches and leaves), and `checkInputTrialUse` gives a register trial
+  that holds such a word no use (`holds_removed_argument`), and the call the words its
+  callee releases and those its caller removes, and none above them (`removed_end`). An
+  entry found in the middle of the callee does not end the callee, and what an error
+  exit reads after it popped its own return address is no argument. A call that has its
+  stack argument still gains the registers its callee reads (`calleereadarg`): in this
+  convention a stack argument does not mean that the registers are full. **A loop of pushes** clears
+  many locals in a prologue (`mov ecx,15; L: push 0; push 0; dec ecx; jnz L`). The
+  stack pointer has no one value in it; the solver gives the merge at its head the last
+  round's value (`last_push_round`, in `StackSolver::build`), so the frame below the
+  loop is right. The clears of the earlier rounds do not print.
+
+  On 22 Delphi programs, against an argument count from the machine code, 92.5% of the
+  direct calls of functions with stack arguments print the right number of arguments
+  (51.0% without these rules).
 
   (kuna) A pop a call through a pointer takes from its declaration (an import
   slot's library declaration, §4.1, `kuna_slotargs`), under a model that leaves
@@ -2616,6 +2668,18 @@ classified:
   dropped with an outer call's pushes, which is why this is an option. The call
   whose by-value argument the pointer builds still fails the trial on its first
   slot and takes nothing.
+- **Arguments after a pushed address** (kuna, always on): in a 32-bit Windows
+  function whose flow goes on at an address it pushed
+  ([P2](02-lift-and-flow.md)), a stack trial that lies within what the callee
+  reads or its returns pop is the call's argument, and neither the alias test
+  nor `onlyOpUse` refuses it (`kuna_calleestackargs.rs (takes_own_push)`). A
+  call through a pointer before it can leave the stack depth a guess, and the
+  code after the block then restores its registers from the argument's slot,
+  which reads as a second use of the pushed value. A word that a call in between
+  took keeps both tests, and so do the slots above it (`taken_before`): its callee
+  pops or declares it, or pops others and was given this one with them. Where a
+  callee pops one of two pushed words, the solver gives the call both or none, and
+  the next call's slot is the one already taken.
 - **Jump-target register** (kuna, `tailcalljump on`): a tail call that flow
   recovered from a veneer's computed jump (chapter 02) records the register the
   jump read its target from (`fspec.rs (FuncCallSpecs::carries_jump_target)`).
@@ -3990,6 +4054,29 @@ it creates) keeps the type its callee's prototype gives it, so a forwarding
 stub does not cast its own result. Partial register results, multiple selected outputs and SIMD
 resources do not establish this x87 scalar protocol. Value width remains ten
 bytes; stack slots retain the architecture's aligned object size.
+
+A push or pop moves every x87 register, so copies between them are bookkeeping.
+The 32-bit x86 processor specification says so in `<incidentalcopy>`
+(`infra/architecture.rs (decode_property_ranges)`). A load and a store of a double
+behind a call therefore do not turn what that call left in ST0 into a result: return
+recovery follows the copies back, and ST0 is a result only where one path ends in a
+value the function made or in a callee that returns a float
+(`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
+does not want. A callee returns a float where its prototype or its own recovery says
+so, and where the function itself reads what the call left in ST0, by storing it,
+comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
+because nothing stands there behind a callee that returns none.
+Where neither holds, the function prints as `void`, as it does without the load and
+the store, unless its own callers read a float from it. A result is then judged at its
+last copy, which upstream walks past: the copies count toward no depth limit, and the
+store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
+the same value, do not count against it.
+
+Upstream looks through these copies when it scores the arguments of a call, too. kuna
+does so only on the way to a RETURN (`funcdata_varnode.rs (moved_result)`): an x87
+argument is popped into its stack slot, so a call's float that is stored there is one
+(`g(ldexpl(x, 2))`), and the exchanges between several of them would reach the depth
+limit.
 
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored

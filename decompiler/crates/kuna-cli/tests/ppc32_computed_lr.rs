@@ -918,8 +918,7 @@ fn explicit_return_assertion_retains_precedence() {
             0x7d8802a6, 0x38001010, 0x7c0803a6, 0x4e800020, 0x38600007, 0x7d8803a6, 0x4e800020,
         ];
         let output = run_decompile(little, code, &["--assert", "flow check::0x100c return"]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Could not apply flowoverride"));
+        assert!(output.status.success(), "a return stated at a return holds: {}", String::from_utf8_lossy(&output.stderr));
         let c = String::from_utf8(output.stdout).unwrap();
         assert!(c.contains("return a0;"), "{c}");
         assert!(!c.contains("return 7;"), "{c}");

@@ -3117,7 +3117,7 @@ impl PrintC {
             self.pending_loop_plans = plans;
             let _emitted_decls = self.emit_local_var_decls(fd, arch);
             self.for_dead_temps.clear();
-            self.emit_indirect_input_aliases(fd);
+            self.emit_indirect_input_aliases(fd, arch);
             for (name, value) in &mmio_definitions {
                 self.emit.tag_line();
                 self.emit.print(&format!("#define {name} ({value})"), SyntaxHighlight::NoColor);
@@ -4121,8 +4121,7 @@ impl PrintC {
                 decls.iter().map(|(_, name)| name.as_str()),
                 occupied.iter().map(String::as_str),
             );
-            let globals = fd.get_arch().global_name_scope();
-            let taken = |name: &str| globals.as_ref().is_some_and(|g| g.has_symbol_name(name));
+            let taken = global_names_taken(fd, arch);
             for (high, name) in &mut decls {
                 let unique = names.unique_with(name, &taken);
                 if unique != *name {
@@ -9470,6 +9469,10 @@ impl PrintC {
                                         let extraction = super::kuna_fieldextract::plan(
                                             fd, op, &ct, idx, off2,
                                         );
+                                        let word = extraction.as_ref()
+                                            .filter(|taken| taken.pointer && !self.options.nocasts)
+                                            .and_then(|_| arch.types()
+                                                .get_base(f.field_type.get_size(), type_metatype::TYPE_UINT).ok());
                                         if off2 == 0 || extraction.is_some() {
                                             if let Some(extraction) = &extraction {
                                                 if !self.options.nocasts {
@@ -9477,6 +9480,9 @@ impl PrintC {
                                                 }
                                                 if extraction.shift != 0 {
                                                     self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+                                                }
+                                                if let Some(word) = &word {
+                                                    self.push_cast_open(word, op);
                                                 }
                                             }
                                             let fname = f.name.clone();
@@ -9495,6 +9501,9 @@ impl PrintC {
                                                 op_key(op),
                                             ));
                                             if let Some(extraction) = &extraction {
+                                                if let Some(word) = &word {
+                                                    self.push_cast_close(word);
+                                                }
                                                 if extraction.shift != 0 {
                                                     self.push_constant_ir(extraction.shift, 4, op);
                                                 }
@@ -10335,7 +10344,7 @@ impl PrintC {
         Some(first_argument)
     }
 
-    fn emit_indirect_input_aliases(&mut self, fd: &Funcdata) {
+    fn emit_indirect_input_aliases(&mut self, fd: &Funcdata, arch: &Architecture) {
         if self.out_lang != crate::kuna_lang::OutLang::C { return; }
         let inputs = crate::kuna_indirectargs::mutable_inputs(fd);
         if inputs.is_empty() { return; }
@@ -10346,8 +10355,7 @@ impl PrintC {
         let mut names = crate::kuna_dedupvardecls::DeclNameUniquifier::new(
             std::iter::empty::<&str>(), occupied.iter().map(String::as_str),
         );
-        let globals = fd.get_arch().global_name_scope();
-        let taken = |name: &str| globals.as_ref().is_some_and(|g| g.has_symbol_name(name));
+        let taken = global_names_taken(fd, arch);
         for input in inputs {
             let parameter = self.signature_param_names.get(&input.slot).cloned()
                 .expect("indirect input alias requires an emitted parameter");
@@ -12784,7 +12792,7 @@ impl PrintC {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
-            kuna_global_data_name(arch.kuna_name_style(), vaddr.get_offset())
+            kuna_global_data_name(fd, arch, &vaddr)
         } else {
             let mut s = String::new();
             let sn = spc.get_name();
@@ -12993,7 +13001,7 @@ impl PrintC {
                 if let Some((addr, cast)) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
                     let cast = cast && !self.options.nocasts;
                     if cast { self.push_cast_open(&ct, op); }
-                    self.push_global_ref_ir(arch, addr, op, vn);
+                    self.push_global_ref_ir(fd, arch, addr, op, vn);
                     if cast { self.push_cast_close(&ct); }
                     return;
                 }
@@ -13343,7 +13351,7 @@ impl PrintC {
         let name = match if stack_pointer_storage {
             kuna_storage_location_name(&loc)
         } else {
-            kuna_unnamed_location_name(arch, &loc, size)
+            kuna_unnamed_location_name(fd, arch, &loc, size)
         } {
             Some(n) => n,
             None => return,
@@ -13419,7 +13427,7 @@ impl PrintC {
                 return;
             }
         }
-        let name = loc.and_then(|loc| kuna_unnamed_location_name(arch, &loc, ptr_size));
+        let name = loc.and_then(|loc| kuna_unnamed_location_name(fd, arch, &loc, ptr_size));
         let name = match name {
             Some(n) => n,
             None => {
@@ -13492,7 +13500,7 @@ impl PrintC {
 
     /// (kuna `globalref`) `&dat_<addr>`: the address of the global a constant
     /// pointer names, in place of the `(T *)0x<addr>` cast.
-    fn push_global_ref_ir(&mut self, arch: &Architecture, addr: u64, op: OpId, vn: VarnodeId) {
+    fn push_global_ref_ir(&mut self, fd: &Funcdata, arch: &Architecture, addr: u64, op: OpId, vn: VarnodeId) {
         // (kuna `elemptr`) An array's name is already the address of its first
         // element, of exactly the pointer type the constant had.
         if !self.globalref.is_array(addr) {
@@ -13500,7 +13508,7 @@ impl PrintC {
             self.push_op(tok, Some(op_key(op)));
         }
         self.push_atom(&Atom::with_op_vn(
-            kuna_global_data_name(arch.kuna_name_style(), addr),
+            body_data_name(fd, arch, addr),
             TagType::VarToken,
             crate::printlanguage::SyntaxHighlight::special_color,
             op_key(op),
@@ -14894,6 +14902,16 @@ fn declaration_occupied_names(
     names
 }
 
+/// Tells whether a symbol of the program, or data a caller states a name for,
+/// has a name, so that a local declared with it would hide the global.
+fn global_names_taken<'a>(fd: &Funcdata, arch: &'a Architecture) -> impl Fn(&str) -> bool + 'a {
+    let globals = fd.get_arch().global_name_scope();
+    move |name| {
+        globals.as_ref().is_some_and(|globals| globals.has_symbol_name(name))
+            || arch.stated_data_names.values().any(|stated| stated.name == name)
+    }
+}
+
 /// Head op of an sblocks-arena basic block (when the structured node itself is
 /// a Basic, not a Copy referencing bblocks).
 fn sblocks_basic_head(fd: &Funcdata, bb: BlockId) -> Option<OpId> {
@@ -15286,9 +15304,13 @@ pub fn declaration_text(ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str, rt
     field_decl_text(ct, name, rt.clone())
 }
 
-/// (kuna `globalref`) The name the printer gives the unnamed global at `addr`.
+/// (kuna `globalref`) The name the printer gives the global at `addr` in the
+/// default data space that no symbol covers: the caller's, or its address's.
 pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
-    kuna_global_data_name(arch.kuna_name_style(), addr)
+    match arch.stated_data_names.get(&addr) {
+        Some(stated) => stated.name.clone(),
+        None => kuna_address_data_name(arch.kuna_name_style(), addr),
+    }
 }
 
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
@@ -15746,11 +15768,30 @@ fn kuna_global_naming(spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
 /// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex offset>`; ghidra-mode
 /// (`name_style_ghidra`) prints the Ghidra GUI convention `DAT_%08x` instead
 /// (what Java's `isDynamicSymbolName` recognizes as dynamic).
-fn kuna_global_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
+fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
     if style == crate::database::KunaNameStyle::Ghidra {
         return format!("DAT_{off:08x}");
     }
     format!("dat_{off:x}")
+}
+
+/// The name of data no symbol covers at `loc`, in any processor space: a caller
+/// states names in the default data space alone.
+fn kuna_global_data_name(fd: &Funcdata, arch: &Architecture, loc: &kuna_base::address::Address) -> String {
+    let index = |space: &std::rc::Rc<kuna_base::space::AddrSpace>| space.get_index();
+    if loc.get_space().map(index) == arch.manage().get_default_data_space().map(index) {
+        return body_data_name(fd, arch, loc.get_offset());
+    }
+    kuna_address_data_name(arch.kuna_name_style(), loc.get_offset())
+}
+
+/// [`global_data_name`] as the body of `fd` spells it: a caller's name that a
+/// parameter or a local of `fd` has too is qualified (`::name`), as a symbol's is.
+fn body_data_name(fd: &Funcdata, arch: &Architecture, addr: u64) -> String {
+    let name = global_data_name(arch, addr);
+    let hidden = arch.stated_data_names.contains_key(&addr)
+        && fd.get_scope_local().is_some_and(|scope| scope.local_name_used(&name));
+    if hidden { format!("::{name}") } else { name }
 }
 
 /// The varnode a dereferenced `PTRSUB` reads (the `LOAD` output) or writes
@@ -15805,6 +15846,7 @@ fn spacebase_unnamed_address(
 /// same "no Symbol covers this storage" identifier.  `None` only for an
 /// address with no space.
 fn kuna_unnamed_location_name(
+    fd: &Funcdata,
     arch: &Architecture,
     loc: &kuna_base::address::Address,
     size: int4,
@@ -15815,7 +15857,7 @@ fn kuna_unnamed_location_name(
         return Some(regname);
     }
     if kuna_global_naming(spc) {
-        return Some(kuna_global_data_name(arch.kuna_name_style(), loc.get_offset()));
+        return Some(kuna_global_data_name(fd, arch, loc));
     }
     let mut s = String::new();
     let sn = spc.get_name();

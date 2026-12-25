@@ -57,7 +57,7 @@ use kuna_sleigh::translate::UniqueLayout;
 
 use crate::action::ActionDatabase;
 use crate::engine_translate::EngineTranslate;
-use crate::database::Database;
+use crate::database::{Database, ScopeId};
 use crate::dtype::{type_metatype, TypeFactory, TypeFactoryImpl};
 use crate::flow::flow_flags;
 use crate::fspec::ProtoModel;
@@ -267,6 +267,13 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna) A name a caller stated for program data ([`Architecture::stated_data_names`]).
+pub struct StatedDataName {
+    pub name: String,
+    /// The scope and the name the symbol there had before, when one is there.
+    pub before: Option<(ScopeId, String)>,
+}
+
 /// (kuna `formatstring static`) The console's audit of a drive that installed a
 /// function's parked format sites: the call points whose override the drive
 /// contradicts ([`Architecture::format_site_audit`]).
@@ -323,6 +330,10 @@ pub struct Architecture {
     pub nullable_literal_values: Rc<std::collections::BTreeSet<u64>>,
     /// Caller-supplied field constants keyed by (register byte address, byte width, mask).
     pub mmio_field_masks: std::collections::BTreeMap<(u64, int4, u64), String>,
+    /// The names a caller stated for program data (the `data-name` directive),
+    /// by byte offset in the default data space. The printer gives one where it
+    /// would spell the address (`dat_<address>`); a symbol there has it too.
+    pub stated_data_names: std::collections::BTreeMap<u64, StatedDataName>,
 
     // --- Configuration data (architecture.hh:170-208) ---------------------
     /// How many levels to let parameter trims recurse (C++ `trim_recurse_max`).
@@ -2867,6 +2878,7 @@ impl Architecture {
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),
             mmio_field_masks: std::collections::BTreeMap::new(),
+            stated_data_names: std::collections::BTreeMap::new(),
 
             symbol_snapshots: RefCell::new(SymbolSnapshots::default()),
             kuna_snapshot_cache: std::env::var_os("KUNA_NO_SYMBOL_SNAPSHOT_CACHE").is_none(),
@@ -4722,6 +4734,7 @@ impl Architecture {
         ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
+        ctx.delphi_register = crate::p4_calls::kuna_delphiregister::applies(self);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);
         // Carry the constant-pointer-inference config (C++ `glb->infer_pointers`)
         // and the ordered inferable-pointer spaces (C++ `glb->inferPtrSpaces`,
@@ -6504,8 +6517,8 @@ impl Architecture {
     /// `<context_set><set name="addrsize" val="2"/>…` is what tells SLEIGH to
     /// disassemble as 64-bit.
     ///
-    /// STUB(W6 pspec): the remaining `<processor_spec>` children (volatile,
-    /// incidentalcopy, jumpassist, segmentop, …) decode with their own waves;
+    /// STUB(W6 pspec): the remaining `<processor_spec>` children (jumpassist,
+    /// segmentop, …) decode with their own waves;
     /// this wires the `<context_data>` branch — the one that steers the
     /// disassembly mode and therefore gates every multi-byte lift — and the
     /// `<register_data>` branch (the `vector_lane_sizes` half), which seeds the
@@ -6578,7 +6591,14 @@ impl Architecture {
         // varnode does not).  Must run before the global-query snapshot is taken
         // (build_arch_handle) so the painted flagbase reaches the per-function ArchContext.
         if let Some(volatile_el) = find_child(&pspec, "volatile") {
-            self.decode_volatile(&volatile_el)?;
+            self.decode_property_ranges(&volatile_el, crate::varnode::varnode_flags::volatil)?;
+        }
+
+        // C++ parseProcessorConfig ELEM_INCIDENTALCOPY branch (decodeIncidentalCopy): a copy
+        // out of one of these registers is bookkeeping, as in the x87 stack, where every push
+        // and pop moves all of them. Parameter and return recovery looks through it.
+        if let Some(incidental) = find_child(&pspec, "incidentalcopy") {
+            self.decode_property_ranges(&incidental, crate::varnode::varnode_flags::incidental_copy)?;
         }
 
         // C++ parseProcessorConfig ELEM_CONTEXT_DATA branch.  A pspec with no
@@ -6700,23 +6720,18 @@ impl Architecture {
     /// names (and the non-functional display = `annotation_assignment`/`no_operator`)
     /// in `register_string_builtins`, matching every vendored pspec's `<volatile
     /// outputop="write_volatile" inputop="read_volatile">`.  This method ports the
-    /// range-painting half: for each `<range>` child,
-    /// `symboltab->setPropertyRange(Varnode::volatil, range)`.
-    fn decode_volatile(
-        &mut self,
-        volatile_el: &Rc<kuna_base::xml::Element>,
-    ) -> KunaResult<()> {
-        use crate::varnode::varnode_flags;
+    /// range-painting half, which C++ `decodeIncidentalCopy` shares: for each `<range>` or
+    /// `<register>` child of `list`, `symboltab->setPropertyRange(property, range)`.
+    fn decode_property_ranges(&mut self, list: &Rc<kuna_base::xml::Element>, property: uint4) -> KunaResult<()> {
         use kuna_base::address::{Range, RangeProperties};
         use kuna_base::marshal::{IdRegistry, XmlDecode};
 
         let manager = self.translate.manager_rc();
         let registry = IdRegistry::with_base_ids();
-        // C++ `decodeVolatile`: each child is a `<range>`; resolve it through
-        // `Range::from_properties` exactly as `decode_global` does, then paint
-        // [first, lastOpen) with `volatil`.
-        for child in volatile_el.get_children().iter() {
-            if child.get_name() != "range" {
+        // Resolve each child through `Range::from_properties` exactly as `decode_global`
+        // does, then paint [first, lastOpen) with `property`.
+        for child in list.get_children().iter() {
+            if !matches!(child.get_name(), "range" | "register") {
                 continue;
             }
             let mut decoder = XmlDecode::new_with_root(&manager, &registry, child, 0);
@@ -6725,8 +6740,7 @@ impl Architecture {
             let range = Range::from_properties(&props, self.manage())?;
             let addr1 = range.get_first_addr();
             let addr2 = range.get_last_addr_open(self.manage());
-            self.symboltab
-                .set_property_range(varnode_flags::volatil, &addr1, &addr2);
+            self.symboltab.set_property_range(property, &addr1, &addr2);
         }
         Ok(())
     }

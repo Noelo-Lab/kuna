@@ -238,18 +238,26 @@ impl FlowEnvironment for ArchFlowEnv {
     }
     fn query_call_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         if !self.arch().kuna_retpop {
-            return None;
+            return crate::p4_calls::kuna_delphiregister::callee_pop(self.arch(), entry);
         }
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
     fn query_declared_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
-    fn query_call_cleanup(&self, call_at: &Address) -> u32 {
-        if !self.arch().kuna_retpop {
+    fn query_call_cleanup(&self, entry: &Address, call_at: &Address) -> u32 {
+        let delphi = crate::p4_calls::kuna_delphiregister::applies(self.arch());
+        if !self.arch().kuna_retpop && !delphi {
+            return 0;
+        }
+        // Delphi frees its locals with pops too (`pop ecx; pop edx`).
+        if delphi && crate::p4_calls::kuna_calleepurge::releases_all_it_touches(self.arch(), entry) {
             return 0;
         }
         crate::p4_calls::kuna_calleepurge::call_cleanup(self.arch(), call_at)
+    }
+    fn query_call_argument_pops(&self, entry: &Address, call_at: &Address) -> std::ops::Range<kuna_base::types::uintb> {
+        crate::p4_calls::kuna_delphiregister::argument_pops(self.arch(), entry, call_at)
     }
     fn query_callind_cleanup(&self, call_at: &Address) -> u32 {
         crate::p4_calls::kuna_calleereginputs::callind_cleanup(self.arch(), call_at)
@@ -611,6 +619,19 @@ impl FlowEnvironment for ArchFlowEnv {
 
     fn stated_jump_targets(&self, site: &Address) -> Option<&crate::jumptable::StatedJump> {
         self.arch().stated_jump_targets.get(site)
+    }
+
+    fn pushed_jumps(
+        &self,
+        entry: &Address,
+        cases: &crate::kuna_pushedjump::Cases,
+        budget: &mut usize,
+    ) -> crate::kuna_pushedjump::PushedJumps {
+        crate::kuna_pushedjump::of_function(self.arch(), entry, cases, budget)
+    }
+
+    fn leaves_block(&self, entry: &Address, jump: &Address) -> Option<u64> {
+        crate::kuna_pushedjump::leaves_block(self.arch(), entry, jump)
     }
 
     fn stated_callee_site(&self, fd: &Funcdata, site: &Address) -> bool {
@@ -1452,6 +1473,7 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
         }
         let pending = data.drain_pending_comments();
         crate::kuna_gottailcall::clear_stale_warnings(arch, &func_addr, &pending);
+        crate::kuna_pushedjump::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_deobf::clear_stale_warnings(arch, &func_addr, &pending);
         for (tp, ad, txt) in pending {
             arch.commentdb.add_comment_no_duplicate(tp, &func_addr, &ad, &txt);

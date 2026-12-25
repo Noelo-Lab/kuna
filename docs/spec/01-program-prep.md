@@ -428,6 +428,45 @@ ELFv2 offsets. Explicit `--target` takes precedence, and the explicit
 `PowerPC:BE:64:A2ALT` language offers only the ELFv1 model.
 
 
+(kuna) **A 32-bit Delphi program composes the `:borlanddelphi` compiler field**
+(`loadimage_object.rs (language_id_for)`, not gated; an explicit `--target` takes
+precedence). Every other 32-bit PE takes `:windows`, whose default model passes
+everything on the stack. Delphi's own convention, `register`, passes the first three
+parameters that fit in EAX, EDX and ECX, so under `:windows` its calls lost them and
+its functions read registers nothing had set. A wrong choice would give a whole
+program false arguments, so the loader asks for two proofs
+(`loader/kuna_delphiprogram.rs (is_delphi_program)`): the code section only Delphi's
+linker writes (`.itext`, or the older `CODE`) and the class table of `TObject`, a
+header of 22 words in the code section whose kinds are all as the compiler writes
+them. C++Builder's own functions pass arguments on the stack; its linker writes
+neither section, so its programs keep `:windows`, as do Delphi programs older than
+Delphi 2009, whose class tables have another layout, and those that take `TObject`
+from a run-time package. A PE32+ header that claims i386 is refused.
+
+`x86delphi.cspec` holds `register`, `__stdcall` and `__cdecl`. It has the results of
+`x86win.cspec` (ST0, EDX:EAX) and a 10-byte `long double` (Delphi's `Extended`). In
+`register` a floating-point or 64-bit integer parameter goes on the stack and leaves
+the registers to later ones, so the three registers are a storage class of their own:
+stack arguments do not fill unused registers, and unused registers do not hide stack
+arguments. The rules about argument registers count that class (`class1`) as general
+registers (`fspec.rs (ParamEntry::get_type)`). What Delphi's code does with the stack
+around its calls is in chapter 04, §4.1 (`kuna_delphiregister.rs`). A function's own
+code selects `__stdcall` where it reads no register. An import takes `__stdcall`, or `__cdecl` from a C runtime DLL
+(`protos/mod.rs (delphi_import_models)`); a package's function (`@Unit@Name$qqr…`)
+keeps the default. The stub of a delay-loaded import (`loader/pe_iat.rs
+(delayed_import_stubs)`), which an ordinary import table does not list, takes the same
+conventions. The image stays a Windows one for every rule about Windows
+(`kuna_fastfailnoreturn.rs (archid_is_windows)`); only the rules that read a register
+as MSVC's `__thiscall` or `__fastcall` leave it out.
+
+The limits. Several stack arguments of a `register` function print in reverse source
+order, at the call and in the function alike, because Delphi pushes them left to
+right. A call can show a value left in EDX or ECX that its callee does not take. A
+register that a function only hands on to a call is not shown as its parameter. A
+method declared `stdcall` whose caller has registers in use can show those too. A
+record of more than 4 bytes, which Delphi passes by its address in a register, goes
+on the stack where a prototype declares it by value. A delayed import has no name.
+
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
 option `goabi auto|off`, default auto, carried as the `KUNA_GOABI` loadtime
@@ -10879,6 +10918,42 @@ four rounds and 1,024 roots, so a dialog callback that registers a second
 callback contributes both bodies to one project inventory. Other code-looking
 immediates, targets already claimed by a body, and targets that only happen to
 decode without a valid return path remain unpromoted.
+
+**(kuna)** On 32-bit Windows x86 a pushed address the same function jumps to is
+no callback but the rest of that function: Delphi leaves a `finally` block so.
+Before the walk's result is used, `listing/walk.rs (follow_pushed_jumps)` follows
+each such push whose target is not decoded yet and decodes the target as the
+successor of the jump that takes it. That is the jump or `ret` whose `finally`
+block the target comes after, handler and all (`kuna_pushedjump.rs
+(before_handler)`, chapter [02](02-lift-and-flow.md)). Without a handler it is one
+that provably takes the pushed value on the way from the push (`from_push`), unless
+the function's own walk reads the push and does not find that jump to go there
+(`agrees`): its flow would not either, and the push stays a candidate. A jump to
+another function ends these walks. It repeats for the
+pushes this finds and runs again after the jump tables are read. The target is
+then an existing instruction, so the rule above leaves it alone and it counts to
+the function's size.
+
+With `fast_funcdisc`, the gap walk (`aif`) counts how such a target
+opens with the function starts it compares a gap's code to
+(`kuna_callbackentry.rs (followed_pushes)`), as it did when the target was listed
+as a function. Without it no pushed address is listed, so none is counted: the code
+after a block opens like an epilogue, and would make functions of those. For the same
+reason it leaves out the functions that only code after a block calls
+(`Listing::past_pushes`), which the walk did not reach before it followed the jumps.
+The gap walk can still take a function, its block's cleanup and the code after it for
+functions. An entry that nothing calls is dropped, whatever proposed it, where it is
+the cleanup that the push runs into, or where it has the block's handler before it
+and the walk decoded the exit of a block whose cleanup is no function
+(`after_blocks`). In turn, a
+followed target that no function goes on at once the inventory is complete is listed
+(`left_out`): an entry found after the walk took the jump to it.
+
+A pushed address that a call pops, or that the walk loses, stays a candidate. A
+push's walk has a budget, and all those of one pass share another
+(`PUSHED_JUMP_BUDGET`), charged for each instruction, slot, successor and callee
+read; the walks of whole functions share a third (`PUSHED_FUNCTION_BUDGET`). At the
+end of either the remaining pushes stay candidates, as without this rule.
 
 Candidate provenance is deduplicated by target before storage and bounded to
 4,096 target/source pairs per walk. Only a constant STORE value earns the

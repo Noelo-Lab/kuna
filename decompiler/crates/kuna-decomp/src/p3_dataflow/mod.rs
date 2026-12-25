@@ -70,6 +70,7 @@ pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;
 pub(crate) mod kuna_haltloopguard;
 pub mod kuna_pairrefine;
+mod kuna_pushedroom;
 pub mod kuna_splitstorekeep;
 pub mod kuna_pointeestorekeep;
 pub mod kuna_constspaceload;

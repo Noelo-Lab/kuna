@@ -509,6 +509,24 @@ so the piece at offset 0 of a 32-bit space is the right `SUBPIECE` in both byte
 orders. This keeps the value byte for byte, and no Varnode heritage sees wraps,
 so its cover stays linear. Code with no wrapping access is unchanged.
 
+**A pushed slot cut at the locals in it**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pushedroom.rs (cuts)`,
+always on). clang makes an eight-byte frame with `push rax`. The push covers the
+slot, so the size test above does not refine it, and a four-byte local in it is
+joined to the pushed value through a `PIECE`: one value over two locals. Where all
+writes that cover a stack range copy a register that neither passes an argument
+nor is kept for the caller, narrower writes stand beside them and nothing reads
+the whole, the range is cut at each end of a narrower access that no other
+narrower access crosses. The push itself is dropped (`forget`): its halves would print
+as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
+cut, where some path reads a byte of it before a narrower store has replaced that byte
+(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
+in an address-wide slot whose address goes to a call before a narrower store follows
+counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
+argument where the stated prototype has it or the model of an unstated function could: DWARF
+puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access
@@ -1782,6 +1800,32 @@ turns the expansion off with the other stack guards. A larger move, a move
 whose destination is not the stack pointer, one whose count is not a constant,
 and one no call takes as its arguments stay loops.
 
+On x86-64, `kuna_repframecopy/by_value.rs (copy_all)` rewrites only a move into a
+structure passed by value on the stack: the next call's prototype is locked, and one of
+its stack parameters holds every byte the move writes, up to 1024. A locked call has no
+register trials that could take `RCX` or `RSI`. The loop becomes one load and one store
+of all the bytes, so `sub rsp,0x180; mov rdi,rsp; rep movsq; call print_record` prints
+`print_record(r)`. Before, heritage did not see what the loop wrote: the call took a
+variable no statement writes, with an earlier call's return address among its bytes, and
+the copy went to an undeclared `&Stackfffffffffffffcf8`, since `ActionRestrictLocal`
+maps no local over a locked call's stack parameters. One wide copy equals the loop
+unless the source starts below the destination and overlaps it; the destination is the
+stack pointer, and a move from a frame address below it (the red zone) keeps the loop.
+The rule about other stores that reach the frame (`walks_frame`) holds here too; a stack
+pointer a loop moves and moves back (`sub rsp,0x180` … `add rsp,0x180`) is placed there
+(`frame_offset`). A call whose callee has no locked prototype keeps the loop.
+
+Two calls can take their structures from the same bytes. gcc then loads the count and the
+pointers of the second move before the first call, whose code it knows to leave them alone.
+Where the callee's body proves the same (`kuna_argkeep.rs (leaves_alone)`), the value
+crosses the call (`cross_calls`), and both moves are rewritten. A `rep movs` or `rep stos`
+that stays a loop writes through a pointer nothing connects with the structure in the C.
+So a call that takes a structure slot such a loop may reach (`lowest_write`, the lowest
+address its pointer starts from) gets the warning `A loop may write a structure
+argument of this call`, unless a rewritten move fills the slot on
+every way to the call (`fills`). No move into the slot of such a call is rewritten. Before, `leaf(p[1]) + leaf(p[2])` could print the second call with
+the first call's structure.
+
 Right after the first heritage pass, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_unoptimized.rs
 (detect)` decides once per decompile whether the function's code is
 unoptimized and caches the verdict on the function for the later phases
@@ -2362,7 +2406,9 @@ with no inference option; they add no floating-status or exception model.
 (RuleSwitchSingle)` rewrites a BRANCHIND whose block has one out-edge and
 whose recovered jump table is labelled into a BRANCH to the table's first
 address, then drops the table and the structured-block graph so no `switch`
-is emitted. A header warning (`Switch with 1 destination removed at <addr>`,
+is emitted. `substrate/funcdata_block.rs (remove_jump_table)` also takes the
+switch mark off the block, or the structurer would fold it as a switch with no
+case and lose the conditions around it. A header warning (`Switch with 1 destination removed at <addr>`,
 plus `: N cases all go to same destination` when every entry matches) is
 added unless the table has one entry and the switch value is a constant
 (`tests/stages/kuna-switchsingle.xml`). Unlike upstream, a one-entry table
@@ -2652,6 +2698,12 @@ pointer. So the realigning ANDs keep their masks when an
 of the stack-pointer or the frame register (`subtracts_bases`). A difference
 of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
 difference of the two objects and keeps the realigned frame.
+
+(kuna) **Known bits of a collected sum.** `RuleCollectTerms` moves a term into an inner
+addition, whose output then has another value under the known zero bits of the old one:
+`v += (f + v) << 7; h[v & 3]` indexed element 0. The masks of the partial sums are
+computed again (`ruleaction_1.rs (refresh_partial_sums)`).
+`kuna-cli/tests/collected_terms_cli.rs` pins it.
 
 `RuleMultiCollapse` keeps its operand traversal, marked-output list and
 temporary rewrite operands in local inline scratch. Wide or deeply nested
@@ -3035,6 +3087,13 @@ into a reader of the copy when a write lies between the copy and the reader, and
 chapter 06 keeps the copy as its own variable, so
 `r = gi; *pp2 = p + 1; return r[1];` keeps `r` where the binary loads it rather
 than reading `gi` after the second store.
+
+(kuna) `RulePushMulti` can hand the readers of the values it merges to a `MULTIEQUAL` that exists
+already, and `RuleMultiCollapse`, `RulePullsubMulti` and `RulePullsubIndirect` hand new readers to an
+existing op the same way. That value is from then on read for all that the replaced value was read for
+(`funcdata_op.rs (Funcdata::join_consume)`, `ruleaction_1.rs (reuse_subpiece)`). Without that,
+`v % 10` read a value of which only the low five bits had been used so far, and as those are zero,
+the whole value was taken for zero. `kuna-cli/tests/new_reader_cli.rs` pins it.
 
 These questions are asked again every time the rule pool visits a reader
 (issue #818). One search for an earlier value read after the store first sets
@@ -3570,7 +3629,7 @@ readers use then reads as unconsumed until the next pass, and `RuleOrConsume`
 or `ActionVarnodeProps` may drop the value in between (a `SUBPIECE` kept for
 its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
-(`funcdata_op.rs (Funcdata::cse_join_consume)`).
+(`funcdata_op.rs (Funcdata::join_consume)`).
 
 `RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
 member offer: the first offer already collects, sorts and eliminates the whole

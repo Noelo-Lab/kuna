@@ -1,4 +1,5 @@
 //! Preserve integer SUBPIECE width and bit position when projecting an implied struct field.
+//! A pointer field is shifted as an integer of its size: C cannot shift a pointer.
 
 use crate::context::OpId;
 use crate::dtype::{type_metatype, Datatype};
@@ -8,6 +9,8 @@ use std::rc::Rc;
 pub(crate) struct Extraction {
     pub target: Rc<Datatype>,
     pub shift: u64,
+    /// The field is a pointer to be shifted as an unsigned integer.
+    pub pointer: bool,
 }
 
 pub(crate) fn plan(
@@ -36,7 +39,7 @@ pub(crate) fn plan(
         || crate::kuna_typequal::is_volatile(field)
         || !matches!(
             field.get_metatype(),
-            type_metatype::TYPE_INT | type_metatype::TYPE_UINT
+            type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_PTR
         )
         || !matches!(
             target.get_metatype(),
@@ -59,10 +62,14 @@ pub(crate) fn plan(
         offset
     };
     let shift = u64::try_from(low_byte).ok()?.checked_mul(8)?;
+    let pointer = field.get_metatype() == type_metatype::TYPE_PTR;
+    if pointer && size == field.get_size() {
+        return None;
+    }
     if shift == 0 && matches!(target.compare(field, 10), Ok(0)) {
         return None;
     }
-    Some(Extraction { target, shift })
+    Some(Extraction { target, shift, pointer: pointer && shift != 0 })
 }
 
 #[cfg(test)]

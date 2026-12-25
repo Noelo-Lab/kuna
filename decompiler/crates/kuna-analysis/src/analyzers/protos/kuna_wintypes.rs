@@ -148,7 +148,7 @@ pub fn constants_line(key: &str, archid: &str, ptr: int4) -> Option<&'static str
 
 /// The table's target bit of an image of the language `archid`, if a Windows one.
 fn target(archid: &str, ptr: int4) -> Option<u8> {
-    if !archid.ends_with(":windows") {
+    if !archid.ends_with(":windows") && !archid.ends_with(":borlanddelphi") {
         return None;
     }
     Some(match (archid.split(':').next()?, ptr) {

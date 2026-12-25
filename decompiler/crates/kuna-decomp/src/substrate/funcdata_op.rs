@@ -1307,7 +1307,7 @@ impl Funcdata {
                 .expect("cseElimination: op1 has no output (C++ UB)");
             let to = self.obank().get(replace).expect("cse_elimination").get_out()
                 .expect("cseElimination: replace has no output (C++ UB)");
-            self.cse_join_consume(from, to);
+            self.join_consume(from, to);
             self.total_replace(from, to)?;
             self.op_destroy(op1);
         }
@@ -1316,20 +1316,20 @@ impl Funcdata {
                 .expect("cseElimination: op2 has no output (C++ UB)");
             let to = self.obank().get(replace).expect("cse_elimination").get_out()
                 .expect("cseElimination: replace has no output (C++ UB)");
-            self.cse_join_consume(from, to);
+            self.join_consume(from, to);
             self.total_replace(from, to)?;
             self.op_destroy(op2);
         }
         Ok(replace)
     }
 
-    /// (kuna) The Varnode that survives a common-subexpression elimination
-    /// takes the readers of the one it replaces, so it is consumed wherever
-    /// either was.  Upstream leaves its mask as dead-code removal last
+    /// (kuna) An existing Varnode that takes the readers of one it replaces
+    /// (common-subexpression elimination, `RulePushMulti`, `RuleMultiCollapse`)
+    /// is consumed wherever either was.  Upstream leaves its mask as dead-code removal last
     /// computed it, and until the next pass `RuleOrConsume` and
     /// `ActionVarnodeProps` could take a bit only the replaced Varnode's
     /// readers use as unread and drop the value.
-    fn cse_join_consume(&mut self, from: VarnodeId, to: VarnodeId) {
+    pub(crate) fn join_consume(&mut self, from: VarnodeId, to: VarnodeId) {
         let Some(gone) = self.vbank().get(from).map(|v| v.get_consume()) else { return };
         if let Some(kept) = self.vbank_mut().get_mut(to) {
             let all = kept.get_consume() | gone;
@@ -2510,6 +2510,9 @@ impl Funcdata {
     /// `type_` is the [`flow_type`](crate::overrides::flow_type) constant
     /// (BRANCH/CALL/CALL_RETURN/RETURN).  Errors `"Could not apply flowoverride"`
     /// when no matching primary branch exists (or it is not dead), matching the C++.
+    ///
+    /// (kuna) RETURN at a return, which the C++ refuses, holds as it is: the caller
+    /// states that no rule may read that return as a jump.
     pub fn override_flow(&mut self, addr: &kuna_base::address::Address, type_: uint4) -> KunaResult<()> {
         use crate::overrides::flow_type;
         let ops: Vec<OpId> = self.obank().iter_at(addr).map(|(_, id)| id).collect();
@@ -2517,10 +2520,8 @@ impl Funcdata {
             self.find_primary_branch(&ops, false, true, true)
         } else if type_ == flow_type::CALL {
             self.find_primary_branch(&ops, true, false, true)
-        } else if type_ == flow_type::CALL_RETURN {
+        } else if type_ == flow_type::CALL_RETURN || type_ == flow_type::RETURN {
             self.find_primary_branch(&ops, true, true, true)
-        } else if type_ == flow_type::RETURN {
-            self.find_primary_branch(&ops, true, true, false)
         } else {
             None
         };

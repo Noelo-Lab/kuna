@@ -169,6 +169,9 @@ mod tail_variables_cli;
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
 
+#[path = "collected_terms_cli.rs"]
+mod collected_terms_cli;
+
 #[path = "buildstamp_cli.rs"]
 mod buildstamp_cli;
 
@@ -244,6 +247,9 @@ mod ctypes_per_arch;
 
 #[path = "decompile_budget_cli.rs"]
 mod decompile_budget_cli;
+
+#[path = "new_reader_cli.rs"]
+mod new_reader_cli;
 
 #[path = "dos_dgroup_cli.rs"]
 mod dos_dgroup_cli;
