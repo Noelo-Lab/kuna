@@ -738,8 +738,8 @@ impl<'a> Machine<'a> {
                 let vars = match code {
                     // The first input names the one memory space.
                     CPUI_LOAD | CPUI_STORE => &vars[1..],
-                    // The second is the destination, which has the size of the source.
-                    CPUI_CALLOTHER if Some(vars[0].offset) == self.pshuflw => &vars[2..],
+                    // The first input names the operation.
+                    CPUI_CALLOTHER if Some(vars[0].offset) == self.pshuflw => &vars[1..],
                     CPUI_CALLOTHER => &[],
                     _ => &vars[..],
                 };
