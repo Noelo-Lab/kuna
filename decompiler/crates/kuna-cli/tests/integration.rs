@@ -475,6 +475,9 @@ mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+
+#[path = "sign_field_cli.rs"]
+mod sign_field_cli;
 #[path = "ptrptr_round_trip.rs"]
 mod ptrptr_round_trip;
 
@@ -1203,7 +1206,7 @@ mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
 
-#[path = "sign_field_cli.rs"]
-mod sign_field_cli;
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

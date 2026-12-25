@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_predicated_arm.so",
+    "binary_sha256": "e2e787bbab442c2706303432491bdd547da5f19a672bd488e1da3bd9f40e9e6d",
+    "binary_size": 1488,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_predicated_arm.so",
+    "selector": "caller_a",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  pick_a\\(v1,v2,a0\\);",
+      "  pick_t\\(v1,v2,a0\\);"
+    ],
+    "stdout_absent": [
+      "pick_a\\(v2,a0\\);",
+      "pick_t\\(v2,a0\\);",
+      "not printed"
+    ]
+  },
+  "notes": "The ARM twin of calleedeadarg-keeps-a-register-a-conditional-move-leaves-unwritten: pick_a selects with an A32 movne r0,r1 and pick_t with a Thumb it ne; movne r0,r1, which lift as cmov does, so each caller keeps the r0 an earlier call returned.",
+  "probe_id": "p-b224bf06f56f"
+}

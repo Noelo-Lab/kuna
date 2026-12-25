@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_phantomfloat_arm.so",
+    "binary_sha256": "7eb8f929ed78e5ee4f0056153b63cb09229885627553cd898cd53edee29009b2",
+    "binary_size": 5172,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_phantomfloat_arm.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "peek\\(a0,7",
+      "peek\\(v1,a1\\)"
+    ],
+    "stdout_absent": [
+      "peek\\(\\)",
+      "not printed"
+    ]
+  },
+  "notes": "mujs jsY_next: the callee's recovered list starts with a double that is the d0 it left alone on one path. Both calls refused every argument for it: peek().",
+  "probe_id": "p-44e933915efd"
+}
