@@ -4515,11 +4515,12 @@ invocations must also preserve the function's existing high-level state.
 (RuleBoolSignShift)`, oppool1, fires on INT_SRIGHT. Pattern:
 `(b << k) s>> k` with the same non-byte-aligned `k` on both shifts (the
 byte-aligned case already belongs to `RuleLeftRight`), where the pre-shift
-value's known-nonzero mask fits entirely below the shifted-out bits. A field of
-one bit (`k` is the width minus one) is a boolean smeared across the word, and
-becomes `INT_2COMP(b)` (`0 - b`, giving 0 or all-ones), which the surrounding
-compare rules then clean to a plain boolean test. A wider field is `b` itself
-where its top bit is known clear, and otherwise keeps its shifts. Always on.
+value's known-nonzero mask fits entirely below the shifted-out bits. Where the
+top bit of the field is the only one that can be set, the value is 0 or that bit
+and becomes `INT_2COMP(b)` (`0 - b`): `(b & 1) << 31 s>> 31` is 0 or all-ones,
+which the surrounding compare rules then clean to a plain boolean test, and
+`(b & 2) << 30 s>> 30` is 0 or -2. Where the top bit is known clear the value is
+`b` itself. Any other field keeps its shifts. Always on.
 
 **cancelbytearithmetic** (repipe `cancelling-byte-arithmetic-splits`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_cancelbytearithmetic.rs`

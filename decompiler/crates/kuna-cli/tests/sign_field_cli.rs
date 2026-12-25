@@ -47,3 +47,29 @@ fn a_field_whose_top_bit_is_clear_is_itself() {
     assert!(code.contains("* 2;"), "{code}");
     assert!(!code.contains("* -2"), "{code}");
 }
+
+/// `movs r1,#mask; ands r0,r1; lsls r0,r0,#shift; asrs r0,r0,#shift; bx lr`
+fn field(mask: u8, shift: u16) -> String {
+    let mut bytes = vec![mask, 0x21, 0x08, 0x40];
+    bytes.extend((shift << 6).to_le_bytes());
+    bytes.extend((0x1000 | shift << 6).to_le_bytes());
+    bytes.extend([0x70, 0x47]);
+    let output = decompile(&bytes, &[
+        "--raw-image", "--target", "ARM:LE:32:v7", "--base", "0x10000", "--isa", "thumb", "--entry", "0x10000",
+    ]);
+    body(&output, 0x10000).to_string()
+}
+
+#[test]
+fn a_field_is_negated_only_where_its_top_bit_alone_can_be_set() {
+    for (mask, shift, result) in [
+        (0x3f, 25, "return a0 & 0x3f;"),
+        (1, 30, "return a0 & 1;"),
+        (2, 30, "return -(a0 & 2);"),
+        (0x40, 25, "return -(a0 & 0x40);"),
+        (0x7f, 25, "return (a0 << 0x19) >> 0x19;"),
+    ] {
+        let code = field(mask, shift);
+        assert!(code.contains(result), "{mask:#x} {shift}: {code}");
+    }
+}
