@@ -488,7 +488,7 @@ fn mips_wrappers_hand_back_their_callee_result() {
 /// Functions whose first argument and result share `x0`, and a caller. Each of the first three
 /// after `key` leaves by a tail call or returns `x0` as it found it.
 fn aarch64_image() -> Vec<u8> {
-    let functions: [(&str, &[u32]); 6] = [
+    let functions: [(&str, &[u32]); 8] = [
         // add x0,x0,#1; ret
         ("key", &[0x91000400, 0xd65f03c0]),
         // cbz x0,1f; b key; 1: ret
@@ -509,6 +509,14 @@ fn aarch64_image() -> Vec<u8> {
                 0xd65f03c0,
             ],
         ),
+        // cbz x0,1f; b key; 1: ret
+        ("release", &[0xb4000040, 0x17ffffdc, 0xd65f03c0]),
+        // stp x29,x30,[sp,#-16]!; cbz x1,1f; bl release; b 2f; 1: mov x0,#5
+        // 2: ldp x29,x30,[sp],#16; ret
+        (
+            "leaves_it",
+            &[0xa9bf7bfd, 0xb4000061, 0x97fffffb, 0x14000002, 0xd28000a0, 0xa8c17bfd, 0xd65f03c0],
+        ),
     ];
     let mut words = Vec::new();
     let mut symbols = Vec::new();
@@ -528,7 +536,8 @@ fn a_path_that_leaves_the_argument_in_place_returns_it_beside_a_tail_call() {
         assert!(body.contains("return key(a0);") && body.contains(kept), "{text}");
     }
     // No caller reads the first, and the second sets `x0` on no path.
-    for name in ["unread", "untouched"] {
+    // `if (p) free(p);` is `release` too, and its one caller only hands the register back.
+    for name in ["unread", "untouched", "release"] {
         assert!(function(&text, name).contains(&format!("void {name}(")), "{text}");
     }
 }

@@ -12801,8 +12801,12 @@ argument and the result share a register (AArch64 `x0`, ARM `r0`): `if (!p)
 return 0; return key(p);` is `cbz x0,1f; b key; 1: ret`, and the path to `ret`
 sets nothing. The read is planted there, and such a RETURN counts as one that
 returns a value (`kuna_voidret.rs (leaves_argument)`) when another live RETURN
-sets the register. Where none does, the function stays `void`: a caller compiled
-with gcc's `-fipa-ra` may be reading its own value past the call.
+sets the register and a caller computes with the value (`kuna_voidret.rs
+(used_storage)`). Where none sets it, the function stays `void`: a caller compiled
+with gcc's `-fipa-ra` may be reading its own value past the call. It stays `void`
+too where a caller only returns the value or passes it on, since `void f(T *p) {
+if (p) free(p); }` is the same code: libksba's `ksba_free` leaves in `x0` what
+callers with a result of their own hand back on another path.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused

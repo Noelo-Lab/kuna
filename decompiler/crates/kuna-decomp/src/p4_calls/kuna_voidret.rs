@@ -1485,6 +1485,7 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_wide_return(own.and_then(|k| arch.kuna_voidret.wide.get(&k).cloned()));
     let withdrawn = own.is_some_and(|k| arch.kuna_voidret.withdrawn.contains(&k));
     data.kuna_set_float_return_withdrawn(withdrawn);
+    data.kuna_set_return_computed_with(own.is_some_and(|k| arch.kuna_voidret.used.contains_key(&k)));
     let Some((addr, size)) =
         own.filter(|_| !withdrawn).and_then(|k| handed_back(arch, k).or_else(|| arch.kuna_voidret.forced.get(&k).cloned()))
     else {
@@ -1547,7 +1548,9 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
     {
         claim_tail_callees(data, &addr, size);
         // A RETURN no call reaches hands back the forwarded argument itself, which `passthrough` leaves alone.
-        if live_returns(data).iter().all(|&r| crate::p4_calls::kuna_passthrough::producing_call(data, r).is_some()) {
+        if !data.kuna_return_computed_with()
+            || live_returns(data).iter().all(|&r| crate::p4_calls::kuna_passthrough::producing_call(data, r).is_some())
+        {
             return;
         }
     }
@@ -1783,7 +1786,8 @@ fn score_trial(
     {
         return false;
     }
-    if live.iter().all(|&r| leaves_argument(data, r, slot)) {
+    let left = live.iter().filter(|&&r| leaves_argument(data, r, slot)).count();
+    if left == live.len() || (left > 0 && !data.kuna_return_computed_with()) {
         return false;
     }
     let every = live.iter().all(|&r| {
@@ -1815,7 +1819,10 @@ fn score_trial(
 /// path that sets nothing returns `p`. [`AncestorRealistic`] takes a register no
 /// op moves a value into for no parameter; a caller's read settles that here,
 /// but only beside a RETURN that sets the register: with none, a caller compiled
-/// with gcc's `-fipa-ra` may be reading its own value past the call.
+/// with gcc's `-fipa-ra` may be reading its own value past the call. The caller has
+/// to compute with the value ([`used_storage`]) as well: `if (p) free(p);` compiles to the
+/// same code, and what `free` leaves in the register is often still there where a
+/// caller returns or passes it on.
 /// [`defined_width`] has already refused an entry value that is no argument.
 ///
 /// [`AncestorRealistic`]: crate::funcdata_varnode::AncestorRealistic
