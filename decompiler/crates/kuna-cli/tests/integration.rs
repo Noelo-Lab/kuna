@@ -881,6 +881,9 @@ mod x87_custom_storage;
 
 #[path = "dwarf_complex_values.rs"]
 mod dwarf_complex_values;
+#[path = "default_value_cli.rs"]
+mod default_value_cli;
+
 #[path = "project_direct_globals.rs"]
 mod project_direct_globals;
 
