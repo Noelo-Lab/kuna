@@ -767,7 +767,9 @@ fn run_parse_c(status: &mut IfaceStatus, content: &str) -> IfaceResult<()> {
                 let target = crate::assertions::resolve_proto_target(prog, &pieces.name)
                     .map_err(IfaceError::execution)?;
                 let model = crate::assertions::declared_model(prog, &model);
-                crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
+                if !crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref()) {
+                    return Ok(());
+                }
                 crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
                     kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
                 crate::kuna_qualifiedstorage::remember(
@@ -952,7 +954,9 @@ pub(crate) fn bind_prototype(
     let target = crate::assertions::resolve_proto_target(prog, func)
         .map_err(IfaceError::execution)?;
     let model = crate::assertions::declared_model(prog, &model);
-    crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
+    if !crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref()) {
+        return Ok(());
+    }
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
     prog.arch_mut().kuna_locked_call_audit = true;

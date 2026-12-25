@@ -6076,6 +6076,10 @@ impl FuncProto {
     pub fn is_dotdotdot(&self) -> bool {
         (self.flags & func_proto_flags::DOTDOTDOT) != 0
     }
+    /// (kuna) Is this the declaration `f()`, which says nothing of the parameters?
+    pub fn states_no_parameters(&self) -> bool {
+        (self.flags & func_proto_flags::RECOVERED_INPUT_TAIL) != 0 && self.num_params() == 0
+    }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
         self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
