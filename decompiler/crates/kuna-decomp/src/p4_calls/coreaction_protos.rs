@@ -1607,8 +1607,15 @@ impl Action for ActionActiveParam {
         // (kuna) `importtestedarg`: then an undeclared import's tested arguments,
         // which no callee body speaks for.
         crate::p4_calls::kuna_importtestedarg::extend_pending(data, &pending_import);
-        // (kuna) `passthrough`: last of all, so it only ever adds to a final list.
+        // (kuna) `passthrough`: after every scoring rule, it binds the settled list
+        // to the callee's statement, forwarded registers in their stated slots.
         crate::p4_calls::kuna_passthrough::extend_pending(data, &pending_pass);
+        // (kuna) Then every call to a callee that states its list is bound to it
+        // by position, refusing an argument no slot binds truthfully; with
+        // `passthrough off` the lists stay as upstream's scoring left them.
+        if finalized && data.get_arch().pass_through {
+            crate::p4_calls::kuna_passthrough::bind_to_statement(data);
+        }
         // (kuna) The MSVC frame cookie and the frame slots above it leave every
         // call once no call scores trials any more.
         if finalized {
@@ -2180,6 +2187,7 @@ impl Action for ActionInputPrototype {
             }
             crate::kuna_homespill::mark(data, &mut active);
             crate::kuna_varargsave::mark_named(data, &mut active);
+            crate::kuna_varargsave::mark_unnamed(data, &mut active);
             crate::kuna_armfloatargs::mark_own_reads(&mut active, data);
             let manager = data.get_arch().manage.clone();
             let _ = data.get_func_proto_mut().resolve_model(&active);
@@ -2220,9 +2228,39 @@ impl Action for ActionInputPrototype {
                 update_input_no_types(data, &triallist, &mut active);
             }
             crate::kuna_varargsave::mark_variadic(data);
+        } else if recoverable && data.is_high_on() {
+            refine_size_locked_inputs(data);
         }
         let _ = data.clear_dead_varnodes();
         0
+    }
+}
+
+/// (kuna) Give each parameter whose size alone is declared the type inference
+/// found for it. Such a parameter's Varnode is left unlocked, so the body is
+/// already typed by its uses; without this the header would still state the
+/// declared `undefined` word, and disagree with the body. C++ does this in
+/// `ActionNameVars::linkSymbols` through `Scope::overrideSizeLockType`; the port
+/// keeps parameters in the prototype's own store, not as Symbols.
+fn refine_size_locked_inputs(data: &mut Funcdata) {
+    for i in 0..data.get_func_proto().num_params() {
+        let Some((size, addr)) = data
+            .get_func_proto()
+            .get_param(i)
+            .filter(|p| p.is_size_type_locked())
+            .map(|p| (p.get_size(), p.get_address()))
+        else {
+            continue;
+        };
+        let Some(vn) = data.find_varnode_input(size, &addr) else { continue };
+        let Some(ty) = data.high_get_type(vn).filter(|ty| {
+            ty.get_size() == size
+                && ty.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN
+                && !crate::kuna_calleevote::is_go_typedesc_pointer(ty)
+        }) else {
+            continue;
+        };
+        let _ = data.get_func_proto_mut().refine_size_locked_input(i, ty);
     }
 }
 

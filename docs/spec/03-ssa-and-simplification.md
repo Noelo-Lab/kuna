@@ -3704,7 +3704,10 @@ to be extension); outside flag-sized traces (logical size ≥ 8 bits), a varnode
 whose *consumed* bits extend beyond the mask — unless the caller is in
 aggressive mode — because outside consumption means the container is probably
 one real variable, not a packing; a type-locked varnode whose locked size
-differs from the flow size; and for function inputs, no sub-byte flags and no
+differs from the flow size; (kuna) an input the prototype states with its size
+alone (`undefined8`), whose type is never locked, when that size differs from
+the flow size, so that a call resolved later can still take the whole word; and
+for function inputs, no sub-byte flags and no
 mask that is not anchored at bit 0 (either would fabricate an input register
 slice the ABI cannot name). Terminal ops (CALL/RETURN/BRANCHIND boundaries) do
 not refuse but *patch*: the trace records a pull/push patch at the boundary
@@ -4599,6 +4602,11 @@ It leaves all 675 datatest assertions unchanged.
 `-O3` SSE byte-unpacking (eight direct lane additions, no 13-byte locals and
 no `SUB13x` reads);
 `gh275-spillargtrial.xml` independently exercises a 12-byte packed-double tree.
+
+**Common subexpressions** — `decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs
+(cse_eliminate_list)` merges two equal readers of one value. An op that reads the value
+twice (`x s>> x`) is in the list twice and is not merged with itself, which would count
+as a change on every pass.
 
 **Division width** (always on) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divnarrow.rs

@@ -328,6 +328,9 @@ mod entry_ret_dispatch_cli;
 
 #[path = "entry_selectors.rs"]
 mod entry_selectors;
+
+#[path = "pool_number_cli.rs"]
+mod pool_number_cli;
 #[path = "selection_files_cli.rs"]
 mod selection_files_cli;
 #[path = "rva_selection_cli.rs"]
@@ -1203,7 +1206,7 @@ mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
 
-#[path = "pool_number_cli.rs"]
-mod pool_number_cli;
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

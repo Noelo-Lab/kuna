@@ -434,6 +434,13 @@ impl SubvariableFlow {
             return (None, false);
         }
 
+        // (kuna) A parameter the prototype states with its size alone
+        // (`undefined8`) is never type-locked, so the refusals below do not see
+        // it, but its size is as stated as a typed parameter's.
+        if v.is_input() && v.is_locked_input() && v.get_size() != self.flowsize {
+            return (None, false);
+        }
+
         if self.sextrestrictions {
             if v.get_size() != self.flowsize {
                 if (!self.aggressive) && v.is_input() {
@@ -7128,6 +7135,31 @@ mod tests {
         assert!(!flow.trace_backward(&mut fd, root).unwrap());
         let zero_mask = flow.set_replacement(&mut fd, input, 0, true);
         assert!(zero_mask.0.is_none());
+    }
+
+    #[test]
+    fn a_stated_parameter_keeps_its_size_when_only_its_low_byte_is_read() {
+        // A Go function returning `bool` whose 8-byte `rax` parameter is stated by
+        // its size alone: until the call it is handed to is resolved, only `al` is
+        // read. Cutting the input there left the call no whole word to take.
+        for stated in [false, true] {
+            let mut fd = build_fd();
+            let input = mk_input(&mut fd, 0x40, 8);
+            fd.vbank_mut().get_mut(input).unwrap().set_consume(0xff);
+            if stated {
+                fd.vbank_mut().get_mut(input).unwrap().set_locked_input();
+            }
+            let zero = fd.new_constant(4, 0);
+            let op = mk_op(&mut fd, 0x1000, 2, OpCode::CPUI_SUBPIECE);
+            wire_in(&mut fd, op, input, 0);
+            wire_in(&mut fd, op, zero, 1);
+            let low = mk_reg(&mut fd, 0x40, 1);
+            wire_out(&mut fd, op, low);
+            for aggressive in [false, true] {
+                let mut flow = SubvariableFlow::new(&mut fd, input, 0xff, aggressive, false, false).unwrap();
+                assert_eq!(flow.do_trace(&mut fd).unwrap(), !stated, "stated {stated}, aggressive {aggressive}");
+            }
+        }
     }
 
     #[test]

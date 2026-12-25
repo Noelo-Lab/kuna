@@ -490,6 +490,9 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// Function entries a caller seeded without a context before the analysis
+    /// commit, which the commit's discovery walk starts from beside its own roots.
+    pub kuna_seeded_entries: Vec<u64>,
     /// (kuna `floatglobals`) The scan's answer, once a function asked for it.
     pub kuna_float_globals: Option<Rc<crate::kuna_floatglobals::FloatGlobals>>,
     /// (kuna `floatglobals`) A multi-function run scans images of any size.
@@ -1722,6 +1725,12 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `protoorder types`) The named parameters' storage of each callee
+    /// whose recovered prototype is variadic, which states no types
+    /// ([`crate::kuna_protoorder::park_recovered`]), keyed as
+    /// `kuna_protoorder_types`: what a call binds by position in front of its
+    /// variadic arguments. Copied per function by `seed_protoorder_types`.
+    pub kuna_protoorder_variadic: std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::kuna_protoorder::NamedParams>>,
     /// (kuna `passthrough`) The return value a single-function drive's
     /// returned callee states (`call f; ret`), for `passthrough` alone: its
     /// parameters stay the call site's own.  Copied per function by
@@ -2225,6 +2234,13 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `noreturn_propagate`) The functions a no-return rule would have
+    /// concluded but for a point an exception resumes them at that the image's
+    /// tables do not state, by entry, with the reason. Populated at the analysis
+    /// commit from `AnalysisOutput::noreturn_refusals` less the functions another
+    /// rule concluded (empty without the Listing); each one's render says why it
+    /// is assumed to return.
+    pub noreturn_refusals: std::collections::BTreeMap<u64, &'static str>,
     /// (kuna `crtnames`) Entries of the x86 stack probes the fingerprint table
     /// named, which take their size in EAX. See [`crate::kuna_stackprobecall`].
     pub kuna_stack_probes: std::collections::BTreeSet<u64>,
@@ -2897,6 +2913,7 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
@@ -3174,6 +3191,7 @@ impl Architecture {
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
@@ -3270,6 +3288,7 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            noreturn_refusals: std::collections::BTreeMap::new(),
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
@@ -3817,6 +3836,15 @@ impl Architecture {
         starts.sort_unstable();
         starts.dedup();
         self.lazy_entry_starts = Rc::new(starts);
+    }
+
+    /// (kuna `lazyfuncs`) Remove `vma` from the lazy entry table if present.
+    pub fn remove_lazy_entry_start(&mut self, vma: u64) -> bool {
+        let Ok(index) = self.lazy_entry_starts.binary_search(&vma) else {
+            return false;
+        };
+        Rc::make_mut(&mut self.lazy_entry_starts).remove(index);
+        true
     }
 
     pub fn reset_defaults(&mut self) {
