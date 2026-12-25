@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    The switch of kuna-switchfirstfar.xml with a table of addresses. The word of
+    the first case is the destination itself, and it lies 0x20000 bytes from the
+    dispatch in the function's own code. A thunk's word names another function, so
+    this jump is none and keeps its warning.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">31c9b80200000083f8037707ff24c50001100089c8c3</bytechunk>
+<bytechunk space="ram" offset="0x100100" readonly="true">00001200000000000c0012000000000017001200000000002400120000000000</bytechunk>
+<bytechunk space="ram" offset="0x120000" readonly="true">01f9b801000000e9fbfffdff0fafce4489c0e9f0fffdff83e909b803000000e9e3fffdff31f1e9e8fffdff</bytechunk>
+<symbol space="ram" offset="0x100000" name="state"/>
+</binaryimage>
+<script>
+  <com>load function state</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHFIRSTFARWORD #1: the unresolved jump keeps its warning" min="1" max="1">jump-as-call|Treating indirect jump as call</stringmatch>
+</decompilertest>
