@@ -7567,8 +7567,13 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
-A walk that stopped at a returning direct call or at its bounds (192
-instructions, 512 writes), and nowhere else, records that it did
+A body that ends the walk at its bounds (192 instructions, 512 writes) is walked
+once more, up to 1,024 instructions and only to the first write of the register an
+integer is returned in (`kuna_rustabi.rs (probe_long_body)`). Read whole, it answers
+as a short body does. The other return registers do not stop that walk: `EDX` is a
+scratch register of a long x86 function, and `x1` of a long AArch64 one.
+
+A walk that stopped at a returning direct call or at its bounds, and nowhere else, records that it did
 (`CalleeReturnWrites::stopped_short`), and for such a callee the
 driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
 (seed)`): each body of the tree is decoded once more, past its returning

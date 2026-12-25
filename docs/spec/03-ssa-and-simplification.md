@@ -999,7 +999,7 @@ varnode and not to a `STORE`
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs (wrote_memory)`).
 
 A callee that itself makes a call had no complete walk at all, since the walk
-stops at a returning call. When its walk stopped there and nowhere else, the
+stops at a returning call. When its walk stopped there or at its bounds, and nowhere else, the
 callee's call tree answers instead, read as one walk over the union of its
 bodies (`kuna_callkeep.rs (read_tree)`): each body is read past its returning
 direct calls, and their targets join the tree, at most four calls deep and
