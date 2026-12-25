@@ -18,7 +18,8 @@
     the call did not touch it and the store was removed as dead. In `upper` and in
     `lower`, which stores into the lower half, the push only makes room for the
     frame: `rax` holds nothing at entry, so its slot is cut where the store ends
-    (P3; kuna_pushedroom.rs) and the store is the whole value of a local. `early` calls a
+    (P3; kuna_pushedroom.rs) and the store is the whole value of a local. In `lower` that
+    local is `v1 [2]`, up to the end of the frame, as with `sub rsp, 8`. `early` calls a
     function before its first store, and the upper half of `rax` is no value the local had:
 
         early:  push rax; call third; <ecx = eax ? 1 : 2>; mov [rsp+4], ecx
@@ -52,6 +53,6 @@
   <com>quit</com>
 </script>
 <stringmatch name="PUSHEDSLOT #1: a store into half of a parameter's slot reaches the call that gets its address" min="1" max="1">CONCAT44\(0x1234,</stringmatch>
-<stringmatch name="PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own" min="2" max="2">v\d+ = 0x1234;</stringmatch>
+<stringmatch name="PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own" min="2" max="2">v\d+(\[0\])? = 0x1234;</stringmatch>
 <stringmatch name="PUSHEDSLOT #3: a local in a pushed slot has no value before its first store" min="0" max="0">&gt;&gt; 0x20</stringmatch>
 </decompilertest>
