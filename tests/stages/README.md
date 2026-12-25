@@ -2221,3 +2221,7 @@ number with 4 fraction bits multiply by 16.
 
 `kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
 one copies the 16 bits.
+
+`kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
+locals from RBP: an array and an integer have their names and types at their own
+slots, 16 bytes below where they stood when RBP was read as the call frame address.
