@@ -1587,7 +1587,7 @@ impl AssignAction {
         if after_bytes > 0 {
             let mut bytes_consumed = 0;
             for entry in entries.iter() {
-                if entry.get_group() == grp || entry.get_type() != after_storage {
+                if entry.get_group() == grp || entry.storage_class() != after_storage {
                     continue;
                 }
                 if status[entry.get_group() as usize] != 0 {
@@ -1657,7 +1657,7 @@ impl AssignAction {
                         None => break,
                     };
                     let entry = &entries[entry_idx];
-                    if entry.get_type() != *resource_type {
+                    if entry.storage_class() != *resource_type {
                         return false; // Trials must come from action's type_class
                     }
                     if count == 0 {
@@ -1702,7 +1702,7 @@ impl AssignAction {
                         None => break,
                     };
                     let entry = &entries[entry_idx];
-                    if entry.get_type() != *resource_type {
+                    if entry.storage_class() != *resource_type {
                         return false; // Trials must come from action's type_class
                     }
                     if !entry.is_first_in_class() {
@@ -2167,7 +2167,7 @@ fn fillin_multi_slot(
             None => break,
         };
         let entry = &entries[entry_idx];
-        if entry.get_type() != resource_type {
+        if entry.storage_class() != resource_type {
             return false; // Trials must come from action's type_class
         }
         if count == 0 {
@@ -2234,11 +2234,11 @@ fn fillin_multi_slot_dual(
         };
         let entry = &entries[entry_idx];
         if count == 0 {
-            resource_type = entry.get_type();
+            resource_type = entry.storage_class();
             if resource_type != base_type && resource_type != alt_type {
                 return false;
             }
-        } else if entry.get_type() != resource_type {
+        } else if entry.storage_class() != resource_type {
             return false; // Trials must come from action's type_class
         }
         if count == 0 {

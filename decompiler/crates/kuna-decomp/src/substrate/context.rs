@@ -1851,6 +1851,9 @@ pub struct ArchContext {
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
+    /// (kuna) The image is read under `x86delphi.cspec`
+    /// ([`crate::p4_calls::kuna_delphiregister`]).
+    pub delphi_register: bool,
     /// (kuna `calleereginputs`) The `__thiscall` model, the ECX storage a
     /// virtual call reads its `this` from and EAX's, when the option applies.
     pub virtual_this: Option<(Rc<crate::fspec::ProtoModel>, kuna_base::address::Address, int4, kuna_base::address::Address)>,
@@ -1896,6 +1899,7 @@ impl ArchContext {
             stated_entries: Rc::default(),
             swift_abi: None,
             swift_enum_cases: Rc::default(),
+            delphi_register: false,
             virtual_this: None,
             defaultfp: None,
             evalfp_current: None,

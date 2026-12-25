@@ -89,7 +89,7 @@ const DEPTH: u8 = 3;
 const CLEANUP_SCAN: usize = 32;
 
 /// The largest extrapop accepted.
-const MAX_EXTRAPOP: int4 = 0x404;
+pub(crate) const MAX_EXTRAPOP: int4 = 0x404;
 
 /// An unbounded side of a stack range.
 const INF: i64 = 1 << 40;
@@ -294,6 +294,39 @@ pub fn callee_return_pop(arch: &Architecture, entry: &Address) -> Option<u32> {
     s.own_pop.map(|ep| (ep - 4) as u32)
 }
 
+/// The stack words the direct call target `entry` touches as arguments and its
+/// returns leave to the caller.
+pub(crate) fn words_left(arch: &Architecture, entry: &Address) -> u32 {
+    if !applies(arch) || entry.is_invalid() {
+        return 0;
+    }
+    let s = summary(arch, entry, DEPTH);
+    s.ret_pops.map_or(0, |pop| (s.touched + 4).saturating_sub(pop as u32) / 4)
+}
+
+/// What an instruction inside a block does to the stack pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StackUse {
+    Keeps,
+    /// `pop` of a general register other than the stack pointer.
+    PopsRegister,
+    Other,
+}
+
+pub(crate) fn stack_use(arch: &Architecture, instruction: &Decoded) -> StackUse {
+    let Some(regs) = registers(arch) else { return StackUse::Other };
+    let s = step(&instruction.0, &regs, State::at_entry());
+    if !s.falls_through || !s.targets.is_empty() || s.call.is_some() || s.ret.is_some() {
+        return StackUse::Other;
+    }
+    let loads = instruction.0.iter().any(|(code, out, _)| *code == OpCode::CPUI_LOAD && out.is_some());
+    match s.state.0[SP].and_then(Val::as_exact) {
+        Some(0) => StackUse::Keeps,
+        Some(4) if instruction.1 == 1 && loads => StackUse::PopsRegister,
+        _ => StackUse::Other,
+    }
+}
+
 /// Does the direct call target `entry` reach a return after pushing an address
 /// in its own code ([`Summary::continues`])?
 pub fn pushes_continuation(arch: &Architecture, entry: &Address) -> bool {
@@ -438,6 +471,10 @@ pub struct Summary {
     /// (`calleeargs`) The stack-argument bytes the callee touches, rounded up
     /// to whole slots, when every access on every path is placed.
     pub arg_bytes: Option<u32>,
+    /// The stack-argument bytes the callee touches at places the walk knows,
+    /// rounded up to whole slots, whatever it does elsewhere; 0 when a path may
+    /// have left the callee's own code.
+    pub touched: u32,
     /// The most any reached return adds to the stack pointer, whether or not
     /// the stack pointer was back at its entry value there.
     pub ret_pops: Option<int4>,
@@ -460,6 +497,7 @@ const UNKNOWN: Summary = Summary {
     effect: Effect::Unknown,
     writes: 0,
     arg_bytes: None,
+    touched: 0,
     ret_pops: None,
     own_pop: None,
     returns_stack: false,
@@ -1536,8 +1574,9 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let mut extrapop: Option<int4> = None;
     let mut returns = false;
     let mut returns_stack = false;
-    let mut pushed: Vec<uintb> = Vec::new();
+    let mut pushed: Vec<(uintb, uintb)> = Vec::new();
     let track = arch.kuna_calleeargs;
+    let delphi = crate::p4_calls::kuna_delphiregister::applies(arch);
     let mut steps = 0usize;
     while let Some((at, incoming)) = work.pop() {
         let state = match seen.get(&at) {
@@ -1566,7 +1605,13 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         };
         let (ops, len) = (&insn.0, &insn.1);
         let mut s = step_with(ops, &regs, state, track);
-        pushed.extend(s.pushed);
+        pushed.extend(s.pushed.map(|to| (at, to)));
+        if s.ret.is_some() && delphi {
+            if let Some(next) = crate::p4_calls::kuna_delphiregister::after_finally(&pushed, at) {
+                work.push((next, s.state));
+                continue;
+            }
+        }
         writes |= s.writes;
         incomplete |= s.unknown;
         unplaced |= s.unplaced;
@@ -1685,10 +1730,11 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         }
         work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
     }
-    let arg_bytes = (!incomplete && !unplaced).then(|| (((arg_end + 3) & !3) - 4) as u32);
+    let touched = (((arg_end + 3) & !3) - 4) as u32;
+    let arg_bytes = (!incomplete && !unplaced).then_some(touched);
     let last = seen.keys().copied().max().unwrap_or(0);
     let continues = returns
-        && pushed.iter().any(|&c| {
+        && pushed.iter().any(|&(_, c)| {
             c > entry.get_offset() && c <= last.saturating_add(CONTINUATION_SLACK) && !seen.contains_key(&c)
         });
     let own_pop = ret_pops.filter(|_| !incomplete && !mixed && !strayed);
@@ -1704,7 +1750,8 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     } else {
         Effect::NoReturn
     };
-    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack, continues }, need, refuted))
+    let touched = if strayed { 0 } else { touched };
+    Some((Summary { effect, writes, arg_bytes, touched, ret_pops, own_pop, returns_stack, continues }, need, refuted))
 }
 
 #[cfg(test)]

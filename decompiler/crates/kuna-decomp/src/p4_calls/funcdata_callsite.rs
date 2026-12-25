@@ -109,6 +109,10 @@ pub fn check_input_trial_use(
     let stack_args = stack_args.filter(|_| !(0..data.num_calls()).any(|j| data.get_call_specs(j).callee_moves_stack()));
     let arg_bound = stack_args.map(|a| (4 + a.bound as i64).max(if callee_pop { expop as i64 } else { 0 }));
     let read_end = stack_args.map(|a| 4 + a.read as i64);
+    // (kuna) What a Delphi callee releases is its argument, though the slot was a `try` frame
+    // whose address escaped. See [`crate::p4_calls::kuna_delphiregister`].
+    let released = (callee_pop && data.get_arch().delphi_register).then_some(expop as i64);
+    let read_end = read_end.max(released);
 
     // (kuna) The registers a variadic call's caller counts as filled (`al`, CR6).
     let counted =
@@ -238,6 +242,8 @@ pub fn check_input_trial_use(
             let t = data.get_call_specs(idx).active_input().get_trial(i);
             data.get_call_specs(idx).carries_jump_target(t.get_address(), t.get_size())
         } {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if crate::p4_calls::kuna_delphiregister::holds_removed_argument(data, vn) {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if {
             // (kuna) `passthrough`: a trial on a range the pass claimed is left

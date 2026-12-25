@@ -2044,6 +2044,12 @@ and a Double in ST0; its callers pass them. A `stdcall` function and an import t
 the stack alone. Before, the registers read as unset variables and
 the calls passed none.
 
+`kuna-delphistack.xml` checks the calls of the same model on assembly in the shape
+Delphi compiles: a nested routine that takes its parent's frame on the stack and the
+call after it, a stack argument after a loop of pushes that clears locals, two calls
+that pop an Int64 above a local, two calls through a class's table that pass their
+object, and a call through a pointer between two saved registers.
+
 `kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
 and x64, whose runtime helpers have no symbols. With the option off the i386
 function calls the stack probe and the cookie check by address and its call to

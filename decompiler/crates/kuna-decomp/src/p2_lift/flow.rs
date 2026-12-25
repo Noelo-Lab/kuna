@@ -599,6 +599,12 @@ pub trait FlowEnvironment {
         0
     }
 
+    /// The addresses of the pops that remove the arguments of the direct call of `entry`
+    /// at `call_at`. See [`crate::p4_calls::kuna_delphiregister`].
+    fn query_call_argument_pops(&self, _entry: &Address, _call_at: &Address) -> std::ops::Range<uintb> {
+        0..0
+    }
+
     /// The stack bytes the caller removes right after the indirect call at
     /// `call_at`. See [`crate::p4_calls::kuna_calleereginputs`].
     fn query_callind_cleanup(&self, _call_at: &Address) -> u32 {
@@ -3561,6 +3567,7 @@ truncating the fall-through here"
                 if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
                     fc.set_caller_cleanup(self.env.query_call_cleanup(&call_at));
                 }
+                fc.set_argument_pops(self.env.query_call_argument_pops(&callee, &call_at));
                 let args = self.env.query_call_stack_arg_bytes(&callee, &call_at);
                 fc.set_callee_stack_arg_bytes(args);
                 if args.is_none() {

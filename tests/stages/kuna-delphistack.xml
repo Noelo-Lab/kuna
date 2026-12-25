@@ -1,0 +1,85 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:borlanddelphi">
+<!--
+    kuna issue testcase: what Delphi's code does with the stack and ECX around its
+    `register` calls (always on, only under `x86delphi.cspec`).
+
+    Issue:      a call took a value its caller had just popped for a third argument,
+                a nested routine lost its parent's frame, arguments pushed after a
+                loop that clears locals or after a method call landed on locals, and
+                a call through a class's table lost its object.
+    Stage:      `kuna_delphiregister.rs (settle_pops, argument_pops, last_push_round)`,
+                and `fspec.rs (ParamEntry::get_type)` for the object.
+    P0 assert:  none (a correctness fix).
+
+    Clean-room asm in the shape Delphi compiles; the Delphi headers:
+      0x401000 function Nested(N: Integer): Integer, inside Outer: its parent's EBP
+               comes on the stack and its caller removes it (push ebp / call / pop ecx)
+      0x401010 function Mul(A, B: Integer): Integer
+      0x401020 function Outer(X, Y: Integer): Integer
+      0x401050 procedure Four(A, B, C, D: Integer), ret 4
+      0x401070 procedure Locals: a loop of pushes clears eight locals; one goes to Clear,
+               then Four(1, 2, 3, 9), then the local is read
+      0x4010b0 procedure Clear(var P: Integer)
+      0x4010c0 procedure TThing.Seek(At: Int64): a virtual call in try .. finally, ret 8
+      0x401120 function Twice(T: TThing; At: Integer): Integer: At lives in a stack slot
+               under the two Int64 arguments of Seek
+      0x401150 procedure Show(T: TThing): two virtual calls
+      0x401170 procedure Notify: RaiseException through a pointer, EAX and ECX kept
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5589e58b55080342fc5dc38d742600900fafc2c38db426000000008d74260090
+5589e5515389d38945fc55b805000000e8cbffffff5989dae8d3ffffff5b595d
+c38db426000000008db42600000000905589e501d001c8034508a3003000005d
+c204008db426000000008db6000000005589e5b9040000006a006a004975f98d
+45f4e8290000006a09b903000000ba02000000b801000000e8b3ffffff8b45f4
+a30030400089ec5dc38db42600000000c70000000000c38db426000000006690
+5589e55389c331c05568fb10400064ff30648920ff750cff750889d831d28b08
+ff511831c05a59596489106802114000b804300000e8b6ffffffc3e910000000
+ebee5b5dc208008db426000000006690ebfe8db426000000008db42600000000
+535189c38914246a006a4089d8e88effffff8b14246a005289d8e881ffffff8b
+04245a5bc38db426000000008d7426005389c38b13ff521089d88b10ff52145b
+c38db426000000008db42600000000905051546a016a0068e1faed0eff151030
+40005958c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="nested"/>
+<symbol space="ram" offset="0x401010" name="mul"/>
+<symbol space="ram" offset="0x401020" name="outer"/>
+<symbol space="ram" offset="0x401050" name="four"/>
+<symbol space="ram" offset="0x401070" name="locals"/>
+<symbol space="ram" offset="0x4010b0" name="clear"/>
+<symbol space="ram" offset="0x4010c0" name="seek"/>
+<symbol space="ram" offset="0x401120" name="twice"/>
+<symbol space="ram" offset="0x401150" name="show"/>
+<symbol space="ram" offset="0x401170" name="notify"/>
+</binaryimage>
+<script>
+  <com>mode fast</com>
+  <com>load function outer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function locals</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function show</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function notify</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-DELPHISTACK #1: the nested routine has its parent's frame, the next call no third argument" min="1" max="1">mul\(nested\(5,[^,()]+\),a1\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #2: an argument pushed after a loop that clears locals is not one of them" min="1" max="1">clear\(v2\);
+  four\(1,2,3,9\);
+  .* = v2\[0\];</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #3: the first call pushes a constant" min="1" max="1">seek\(a0,0x40,0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #4: the slot under the pushes keeps its value" min="1" max="1">seek\(a0,a1,0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #5: a call through the class's table passes the object" min="2" max="2">\)\)\(\*a0 \+ 0x1[04]\)\)\(a0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #6: what a function saves around a call through a pointer comes back" min="1" max="1">v2 = a0;
+  .*\(0xeedfae1,0,1,&amp;v1\);
+  return v2;</stringmatch>
+</decompilertest>

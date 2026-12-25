@@ -754,8 +754,13 @@ impl Action for ActionExtraPopSetup {
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
         let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
         let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);
+        // (kuna) See [`crate::p4_calls::kuna_delphiregister`].
+        crate::p4_calls::kuna_delphiregister::settle_pops(data, &sb_addr);
         for i in 0..data.num_calls() {
             let mut extrapop = data.get_call_specs(i).get_extra_pop();
+            if extrapop == EXTRAPOP_UNKNOWN && data.get_arch().delphi_register {
+                extrapop = data.get_call_specs(i).get_effective_extra_pop();
+            }
             if extrapop == EXTRAPOP_UNKNOWN && exact {
                 // (kuna) A pop the callee's own returns prove; see
                 // [`crate::p4_calls::kuna_calleepurge`].

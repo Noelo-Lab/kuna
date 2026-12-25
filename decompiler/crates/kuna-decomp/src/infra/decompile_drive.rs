@@ -224,7 +224,7 @@ impl FlowEnvironment for ArchFlowEnv {
     }
     fn query_call_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         if !self.arch().kuna_retpop {
-            return None;
+            return crate::p4_calls::kuna_delphiregister::callee_pop(self.arch(), entry);
         }
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
@@ -232,10 +232,13 @@ impl FlowEnvironment for ArchFlowEnv {
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
     fn query_call_cleanup(&self, call_at: &Address) -> u32 {
-        if !self.arch().kuna_retpop {
+        if !self.arch().kuna_retpop && !crate::p4_calls::kuna_delphiregister::applies(self.arch()) {
             return 0;
         }
         crate::p4_calls::kuna_calleepurge::call_cleanup(self.arch(), call_at)
+    }
+    fn query_call_argument_pops(&self, entry: &Address, call_at: &Address) -> std::ops::Range<kuna_base::types::uintb> {
+        crate::p4_calls::kuna_delphiregister::argument_pops(self.arch(), entry, call_at)
     }
     fn query_callind_cleanup(&self, call_at: &Address) -> u32 {
         crate::p4_calls::kuna_calleereginputs::callind_cleanup(self.arch(), call_at)

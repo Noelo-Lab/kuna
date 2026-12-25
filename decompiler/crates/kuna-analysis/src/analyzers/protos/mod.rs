@@ -735,7 +735,8 @@ impl AnalysisPass for LibProtoPass {
                 .map(String::from),
         );
         if ctx.arch.archid.ends_with(":borlanddelphi") {
-            out.models = delphi_import_models(&imports, &out.c_runtime_imports);
+            let delayed = crate::loader::pe_iat::delayed_import_stubs(ctx.file, ctx.bytes);
+            out.models = delphi_import_models(&imports, &delayed, &out.c_runtime_imports);
         }
         out
     }
@@ -745,14 +746,21 @@ impl AnalysisPass for LibProtoPass {
 /// arguments in registers: a DLL's function takes them on the stack, `__cdecl` in the C
 /// runtime and `__stdcall` elsewhere. A function of a Delphi package keeps the default;
 /// Delphi's linker starts such a name with `@`.
-fn delphi_import_models(imports: &[(String, u64)], c_runtime: &[String]) -> Vec<ModelFact> {
+/// `delayed` is the stubs of the delay-loaded imports, each with whether its DLL is a C
+/// runtime.
+fn delphi_import_models(
+    imports: &[(String, u64)],
+    delayed: &[(u64, bool)],
+    c_runtime: &[String],
+) -> Vec<ModelFact> {
     let c_runtime: HashSet<&str> = c_runtime.iter().map(String::as_str).collect();
-    imports
-        .iter()
-        .filter(|(name, _)| !name.starts_with('@'))
-        .map(|(name, addr)| ModelFact {
-            func_addr: *addr,
-            model: if c_runtime.contains(name.as_str()) { "__cdecl" } else { "__stdcall" },
+    let loaded = imports.iter().filter(|(name, _)| !name.starts_with('@'));
+    loaded
+        .map(|(name, addr)| (*addr, c_runtime.contains(name.as_str())))
+        .chain(delayed.iter().copied())
+        .map(|(func_addr, is_c)| ModelFact {
+            func_addr,
+            model: if is_c { "__cdecl" } else { "__stdcall" },
             leaf_stack_inputs: None,
             maybe_self: false,
         })
@@ -772,9 +780,9 @@ mod tests {
     #[test]
     fn delphi_imports_take_their_arguments_on_the_stack() {
         let imports = [("Sleep", 1), ("@System@Halt$qqrv", 2), ("memset", 3)].map(|(n, a)| (n.to_string(), a));
-        let models = delphi_import_models(&imports, &["memset".to_string()]);
+        let models = delphi_import_models(&imports, &[(4, false), (5, true)], &["memset".to_string()]);
         let models: Vec<_> = models.iter().map(|fact| (fact.func_addr, fact.model)).collect();
-        assert_eq!(models, [(1, "__stdcall"), (3, "__cdecl")]);
+        assert_eq!(models, [(1, "__stdcall"), (3, "__cdecl"), (4, "__stdcall"), (5, "__cdecl")]);
     }
 
     #[test]

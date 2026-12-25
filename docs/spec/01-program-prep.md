@@ -448,10 +448,14 @@ from a run-time package. A PE32+ header that claims i386 is refused.
 `register` a floating-point or 64-bit integer parameter goes on the stack and leaves
 the registers to later ones, so the three registers are a storage class of their own:
 stack arguments do not fill unused registers, and unused registers do not hide stack
-arguments. A function's own code selects `__stdcall` where it reads no register. An
-import takes `__stdcall`, or `__cdecl` from a C runtime DLL
+arguments. The rules about argument registers count that class (`class1`) as general
+registers (`fspec.rs (ParamEntry::get_type)`). What Delphi's code does with the stack
+around its calls is in chapter 04, §4.1 (`kuna_delphiregister.rs`). A function's own
+code selects `__stdcall` where it reads no register. An import takes `__stdcall`, or `__cdecl` from a C runtime DLL
 (`protos/mod.rs (delphi_import_models)`); a package's function (`@Unit@Name$qqr…`)
-keeps the default. The image stays a Windows one for every rule about Windows
+keeps the default. The stub of a delay-loaded import (`loader/pe_iat.rs
+(delayed_import_stubs)`), which an ordinary import table does not list, takes the same
+conventions. The image stays a Windows one for every rule about Windows
 (`kuna_fastfailnoreturn.rs (archid_is_windows)`); only the rules that read a register
 as MSVC's `__thiscall` or `__fastcall` leave it out.
 
@@ -461,8 +465,7 @@ right. A call can show a value left in EDX or ECX that its callee does not take.
 register that a function only hands on to a call is not shown as its parameter. A
 method declared `stdcall` whose caller has registers in use can show those too. A
 record of more than 4 bytes, which Delphi passes by its address in a register, goes
-on the stack where a prototype declares it by value. A delayed import has no name and
-no convention.
+on the stack where a prototype declares it by value. A delayed import has no name.
 
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
