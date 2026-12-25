@@ -1599,6 +1599,14 @@ This is a correctness fix and is unconditional: two distinct variables under
 one identifier make the emitted C read and write the wrong object, and make a
 `name` assertion ambiguous.
 
+A root whose name representative is a function input is the parameter itself: `if
+(c) v = *p;` on a `struct S { short a, b; }` splits the copy into `v.a = p->a;` and
+`v.b = p->b;`. The pieces are visited first, since a piece sorts in front of its
+root, so the root is looked up at the input's usepoint, where the parameter Symbol is
+in scope, as upstream's `linkSymbol` does. With a new `v1` instead, the path without
+the copy read a variable that nothing had set. `tests/stages/kuna-splitparam.xml` pins
+it.
+
 `kuna_fputruncviews.rs` (always on) separates a numerical `FLOAT_TRUNC` result from an
 inferred floating storage view of the same-width bits. After address-tied
 recovery, an unlocked, unmapped conversion result that meets a floating view
@@ -2134,7 +2142,12 @@ COPY ranges). Every surviving range becomes a Symbol in the local scope
 (`adjust_fit`/`create_entry`), and `funcdata_spacebase.rs
 (Funcdata::sync_varnodes_with_symbols)` paints the resulting
 `mapped`/`addrtied`/`addrforce`/`nolocalalias` flags (and, in the final sync
-only, data-types) onto the Varnodes. Unmapped locations gain `nolocalalias`
+only, data-types) onto the Varnodes. A value that several locals cover (a
+4-byte store into one half of an 8-byte slot that `push rax` wrote) gains
+`nolocalalias` only where each of them has it and no address handed out lies in
+a gap between them (`varmap.rs (ScopeLocal::is_unaliased_throughout)`):
+upstream takes the flag of the first, so a call given the address of the upper
+half did not touch the value, and the store was removed as dead. Unmapped locations gain `nolocalalias`
 only when the caller enables alias checking and the local map proves the
 location unaliased. The first restructuring pass disables this check;
 later passes and the final sync enable it. After `fullloop` exits,

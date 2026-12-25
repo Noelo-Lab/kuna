@@ -151,11 +151,21 @@ impl FlowEnvironment for ArchFlowEnv {
     ) {
         self.arch().with_context_db_mut(|db| {
             if entry || db.get_context(addr)[mode.word] & mode.mask != mode.value {
-                let last = if entry { addr.get_offset() } else { mode.last };
-                let end = last.min(addr.get_space().unwrap().get_highest()).checked_add(1)
-                    .map(|end| Address::new(Rc::clone(addr.get_space().unwrap()), end))
-                    .unwrap_or_default();
+                let end_after = |last: u64| {
+                    last.min(addr.get_space().unwrap().get_highest()).checked_add(1)
+                        .map(|end| Address::new(Rc::clone(addr.get_space().unwrap()), end))
+                        .unwrap_or_default()
+                };
+                let end = end_after(if entry { addr.get_offset() } else { mode.last });
                 let _ = db.set_variable_region(b"TMode", addr, &end, mode.value >> mode.mask.trailing_zeros());
+                // No function starts inside an IT block. The state is there when
+                // another function's flow ran on into the literal pool before
+                // this one, and a word of it decoded as `it`. The block may cover
+                // four instructions; an `it` of this function sets its own again.
+                if entry {
+                    let end = end_after(addr.get_offset().saturating_add(15));
+                    let _ = db.set_variable_region(b"condit", addr, &end, 0);
+                }
             }
         });
     }

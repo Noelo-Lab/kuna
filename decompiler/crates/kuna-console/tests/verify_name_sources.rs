@@ -4,20 +4,28 @@
 //! `import_slot_records` and `segment_records`, and `FunctionEntry`'s `origin`
 //! and `import`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, FunctionEntry, NameOrigin, NameSource};
+use kuna_decomp::database::PrototypeSource;
+use kuna_decomp::dtype::type_metatype::{TYPE_INT, TYPE_PTR, TYPE_UINT};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
+fn fixture(name: &str) -> PathBuf {
+    repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name)
+}
+
 fn load(name: &str) -> ConsoleProgram {
-    let root = repo_root();
-    let spec_roots = vec![root.join("specs").to_str().unwrap().to_string()];
-    let path = root.join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
+    load_path(&fixture(name))
+}
+
+fn load_path(path: &Path) -> ConsoleProgram {
+    let spec_roots = vec![repo_root().join("specs").to_str().unwrap().to_string()];
     let mut prog = bootstrap_from_object(path.to_str().unwrap(), "", &spec_roots)
-        .unwrap_or_else(|e| panic!("bootstrap {name}: {}", e.explain()));
+        .unwrap_or_else(|e| panic!("bootstrap {}: {}", path.display(), e.explain()));
     prog.commit_pending_analysis().expect("analysis commit succeeds");
     prog
 }
@@ -101,6 +109,39 @@ fn a_pe_ordinal_import_states_which_table_names_it() {
     assert_eq!(named(0x401000), ("SysAllocString", NameSource::OrdinalTable, None));
     assert_eq!(named(0x401010), ("socket", NameSource::OrdinalTable, None));
     assert_eq!(named(0x401020), ("MYLIB_Ordinal_7", NameSource::Composed, None));
+}
+
+/// Winsock's `recv` and `send` take a pointer-wide `SOCKET` and an `int` length,
+/// also in a file that loads Cygwin's C library, which declares both otherwise. The
+/// fixture's `MYLIB.dll` becomes `cygwin1.dll`, and its `WS2_32.dll` ordinals 23 and
+/// 115 become `recv`'s 16 and `send`'s 19.
+#[test]
+fn a_winsock_import_takes_windows_signature_beside_cygwin() {
+    let mut pe = std::fs::read(fixture("pe_ordinal_i386.exe")).expect("read the fixture");
+    let thunks = |first: u32, second: u32| [first.to_le_bytes(), second.to_le_bytes()].concat();
+    for (from, to) in [
+        (b"MYLIB.dll\0\0\0".to_vec(), b"cygwin1.dll\0".to_vec()),
+        (thunks(0x8000_0017, 0x8000_0073), thunks(0x8000_0010, 0x8000_0013)),
+    ] {
+        let places: Vec<_> = (0..pe.len()).filter(|&at| pe[at..].starts_with(&from)).collect();
+        assert!(!places.is_empty());
+        for at in places {
+            pe[at..at + to.len()].copy_from_slice(&to);
+        }
+    }
+    let path = std::env::temp_dir().join(format!("kuna-winsock-{}.exe", std::process::id()));
+    std::fs::write(&path, pe).expect("write the image");
+    let prog = load_path(&path);
+    std::fs::remove_file(&path).expect("remove the image");
+    for (slot, name) in [(0x401010, "recv"), (0x401014, "send")] {
+        let slot = entry(&prog, slot);
+        assert_eq!(slot.name, name);
+        let (pieces, source) = prog.arch().symboltab.stated_prototype(&slot.addr).expect("a stated prototype");
+        assert_eq!(source, PrototypeSource::LibraryTable);
+        let inputs: Vec<_> = pieces.intypes.iter().map(|ty| ty.get_metatype()).collect();
+        assert_eq!(inputs, [TYPE_UINT, TYPE_PTR, TYPE_INT, TYPE_INT], "{name}");
+        assert_eq!(pieces.outtype.as_ref().map(|ty| ty.get_metatype()), Some(TYPE_INT), "{name}");
+    }
 }
 
 /// A Mach-O stub states its import as its slot's record names it, without

@@ -299,6 +299,11 @@ pub struct CalleeEntryDead {
     /// when it stopped: each byte was read, before any write of it, on a path
     /// the walk decoded from the entry. Read by [`Self::prefix_reads_low_byte`].
     prefix_read_bytes: ByteSet,
+    /// The register bytes some read saves, as a variadic's register save does: it
+    /// stores them alone or as the highest register of a store, or copies them into
+    /// a temporary the instruction then stores. An alignment pad is left out. Kept
+    /// when the walk is abandoned. Read by [`Self::saves_low_byte`].
+    saved_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
 }
@@ -452,20 +457,25 @@ impl CalleeEntryDead {
     /// that met an undecodable instruction answers `false`, as
     /// [`Self::reads_low_byte`] does.
     pub fn prefix_reads_low_byte(&self, addr: &Address, size: int4) -> bool {
-        if self.undecodable || size <= 0 {
-            return false;
-        }
-        let Some(sp) = addr.get_space() else { return false };
-        if self.reg_idx < 0 || sp.get_index() != self.reg_idx {
-            return false;
-        }
-        let low = if addr.is_big_endian() {
-            addr.get_offset().wrapping_add(size as u64 - 1)
-        } else {
-            addr.get_offset()
-        };
         let reads = if self.complete { &self.consumed_read_bytes } else { &self.prefix_read_bytes };
-        reads.contains(&(self.reg_idx, low))
+        !self.undecodable && self.low_byte(addr, size).is_some_and(|b| reads.contains(&b))
+    }
+
+    /// Does some path the walk decoded, finished or not, save the LOW byte of
+    /// `[addr, addr+size)` ([`Self::saved_read_bytes`]) before writing it?
+    pub fn saves_low_byte(&self, addr: &Address, size: int4) -> bool {
+        self.low_byte(addr, size).is_some_and(|b| self.saved_read_bytes.contains(&b))
+    }
+
+    /// The register byte that holds the least significant byte of
+    /// `[addr, addr+size)`, or `None` outside the register space.
+    fn low_byte(&self, addr: &Address, size: int4) -> Option<(int4, u64)> {
+        let space = addr.get_space()?.get_index();
+        if size <= 0 || self.reg_idx < 0 || space != self.reg_idx {
+            return None;
+        }
+        let last = if addr.is_big_endian() { size as u64 - 1 } else { 0 };
+        Some((self.reg_idx, addr.get_offset().wrapping_add(last)))
     }
 
     /// Does some path store the LOW byte of `[addr, addr+size)`, unwritten,
@@ -841,6 +851,7 @@ impl CalleeEntryDead {
             &mut self.live_read_bytes,
             &mut self.unpadded_read_bytes,
             &mut self.prefix_read_bytes,
+            &mut self.saved_read_bytes,
             &mut self.consumed_read_bytes,
             &mut self.stored_read_bytes,
             &mut self.paired_read_bytes,
@@ -951,6 +962,7 @@ impl CalleeEntryDead {
             stored_top_bytes: ByteSet::new(),
             undecodable: false,
             prefix_read_bytes: ByteSet::new(),
+            saved_read_bytes: ByteSet::new(),
             stops_at_user_ops: false,
             ignores_flags: false,
             past_user_op: false,
@@ -984,6 +996,13 @@ impl CalleeEntryDead {
             self.consumed_read_bytes.remove(&(self.reg_idx, b));
             self.stored_read_bytes.insert((self.reg_idx, b));
         }
+        self
+    }
+
+    /// Record that some path also saves byte `b`, whatever else reads it.
+    #[cfg(test)]
+    pub(crate) fn with_saved_byte(mut self, b: u64) -> Self {
+        self.saved_read_bytes.insert((self.reg_idx, b));
         self
     }
 
@@ -2208,6 +2227,11 @@ fn step_instruction(
                     let below = stored_top.is_some_and(|top| off + v.size as u64 <= top);
                     let into = if below { &mut res.stored_below_bytes } else { &mut res.stored_top_bytes };
                     into.extend((off..off + v.size as u64).filter(|b| !base.contains(&(idx, *b))).map(|b| (idx, b)));
+                }
+                let highest = stored_top.map_or(true, |top| off + v.size as u64 > top);
+                if (stored && highest) || (!pushing && copied_to_store(emit, k)) {
+                    let unwritten = (off..off + v.size as u64).filter(|b| !base.contains(&(idx, *b)));
+                    res.saved_read_bytes.extend(unwritten.map(|b| (idx, b)));
                 }
                 if !formal && !(stored && multi_store) {
                     let consumed = !stored && !pushing && !copied_to_store(emit, k);

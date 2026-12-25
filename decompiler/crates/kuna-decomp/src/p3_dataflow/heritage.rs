@@ -5179,7 +5179,7 @@ impl Heritage {
         inputvars: &[crate::context::VarnodeId],
         removevars: &[crate::context::VarnodeId],
         byte_copy: bool,
-        halves: bool,
+        cuts: &[int4],
     ) -> Option<usize> {
         let size = self.disjoint.get(idx).size;
         if size > 1024 {
@@ -5194,9 +5194,11 @@ impl Heritage {
         if byte_copy {
             refine.fill(1);
         }
-        if halves {
+        if !cuts.is_empty() {
             refine.fill(0);
-            refine[(size / 2) as usize] = 1;
+            for &cut in cuts {
+                refine[cut as usize] = 1;
+            }
         }
         refine.pop(); // remove the fencepost
         // Convert boundary points to partition sizes.
@@ -5211,7 +5213,7 @@ impl Heritage {
             return None; // No non-trivial refinements
         }
         refine[lastpos] = size - lastpos as int4;
-        if !byte_copy && !halves {
+        if !byte_copy && cuts.is_empty() {
             let space = addr.get_space().expect("refinement: space");
             crate::p3_dataflow::kuna_inputrefinement::coalesce(
                 &mut refine,
@@ -5262,7 +5264,8 @@ impl Heritage {
             }
         }
         let straddles = |vn: crate::context::VarnodeId| {
-            !halves || crate::p3_dataflow::kuna_pairrefine::straddles_middle(fd, vn, &addr, size)
+            let crosses = |&cut| crate::p3_dataflow::kuna_pairrefine::straddles_middle(fd, vn, &addr, 2 * cut);
+            cuts.is_empty() || cuts.iter().any(crosses)
         };
         let readvars: Vec<_> = readvars.iter().copied().chain(retired).filter(|&vn| straddles(vn)).collect();
         let writevars: Vec<_> = writevars.iter().copied().filter(|&vn| straddles(vn)).collect();
@@ -5369,7 +5372,20 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            if byte_copy || pair_split || normal {
+            let cuts = if byte_copy || normal {
+                Vec::new()
+            } else if pair_split {
+                vec![memrange.size / 2]
+            } else if removevars.is_empty() && inputvars.is_empty() {
+                let cuts = super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars);
+                if !cuts.is_empty() {
+                    super::kuna_pushedroom::forget(fd, &memrange.addr, memrange.size, &readvars, &mut writevars);
+                }
+                cuts
+            } else {
+                Vec::new()
+            };
+            if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(
                         fd,
@@ -5379,7 +5395,7 @@ impl Heritage {
                         &inputvars,
                         &removevars,
                         byte_copy,
-                        pair_split && !normal,
+                        &cuts,
                     )
                 {
                     idx = refiter;

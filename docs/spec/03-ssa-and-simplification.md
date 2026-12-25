@@ -509,6 +509,24 @@ so the piece at offset 0 of a 32-bit space is the right `SUBPIECE` in both byte
 orders. This keeps the value byte for byte, and no Varnode heritage sees wraps,
 so its cover stays linear. Code with no wrapping access is unchanged.
 
+**A pushed slot cut at the locals in it**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pushedroom.rs (cuts)`,
+always on). clang makes an eight-byte frame with `push rax`. The push covers the
+slot, so the size test above does not refine it, and a four-byte local in it is
+joined to the pushed value through a `PIECE`: one value over two locals. Where all
+writes that cover a stack range copy a register that neither passes an argument
+nor is kept for the caller, narrower writes stand beside them and nothing reads
+the whole, the range is cut at each end of a narrower access that no other
+narrower access crosses. The push itself is dropped (`forget`): its halves would print
+as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
+cut, where some path reads a byte of it before a narrower store has replaced that byte
+(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
+in an address-wide slot whose address goes to a call before a narrower store follows
+counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
+argument where the stated prototype has it or the model of an unstated function could: DWARF
+puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access
@@ -3890,6 +3908,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+A constant for a register stays whole where its type is text: the string analysis takes a
+number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
+constant to memory is split, because `strcpy(buf, "null")` compiles to that.
+`kuna-cli/tests/pool_number_cli.rs` pins it.
 
 `ActionLaneDivide` scans the Varnodes of each laned storage location in
 location order and, as upstream does, starts the scan over after every split.
@@ -4520,10 +4542,12 @@ invocations must also preserve the function's existing high-level state.
 (RuleBoolSignShift)`, oppool1, fires on INT_SRIGHT. Pattern:
 `(b << k) s>> k` with the same non-byte-aligned `k` on both shifts (the
 byte-aligned case already belongs to `RuleLeftRight`), where the pre-shift
-value's known-nonzero mask fits entirely below the shifted-out bits — i.e. `b`
-is a boolean being smeared across the word. Rewrite: `INT_2COMP(b)` (`0 - b`,
-giving 0 or all-ones), which the surrounding compare rules then clean to a
-plain boolean test. Always on.
+value's known-nonzero mask fits entirely below the shifted-out bits. Where the
+top bit of the field is the only one that can be set, the value is 0 or that bit
+and becomes `INT_2COMP(b)` (`0 - b`): `(b & 1) << 31 s>> 31` is 0 or all-ones,
+which the surrounding compare rules then clean to a plain boolean test, and
+`(b & 2) << 30 s>> 30` is 0 or -2. Where the top bit is known clear the value is
+`b` itself. Any other field keeps its shifts. Always on.
 
 **cancelbytearithmetic** (repipe `cancelling-byte-arithmetic-splits`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_cancelbytearithmetic.rs`

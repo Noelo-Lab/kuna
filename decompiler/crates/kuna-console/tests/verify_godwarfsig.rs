@@ -298,6 +298,25 @@ fn a_different_calling_convention_refuses_the_contract() {
     assert!(program.arch().symboltab.function_proto_pieces_across_scopes(&address).is_none());
 }
 
+/// Go's DWARF states a prototype only where the engine's holds one input per
+/// declared one: a string is passed as two words, so its function has none.
+#[test]
+fn a_string_passed_as_two_words_leaves_its_prototype_unstated() {
+    use kuna_decomp::database::PrototypeSource;
+
+    let mut program = bootstrap_from_object(fixture("compressed").to_str().unwrap(), "",
+        &[root().join("specs").display().to_string()]).unwrap();
+    program.arch_mut().set_kuna_option("godwarfsig", "on").unwrap();
+    program.commit_pending_analysis().unwrap();
+    let word = program.lookup_symbol("main.fromWord").unwrap();
+    let split = program.lookup_symbol("main.stringIndex").unwrap();
+    let symbols = &program.arch().symboltab;
+    let stated = symbols.stated_prototype(&word).map(|(pieces, source)| (pieces.intypes.len(), source));
+    assert_eq!(stated, Some((1, PrototypeSource::DebugInfo)));
+    assert!(symbols.function_proto_pieces_across_scopes(&split).is_some());
+    assert!(symbols.stated_prototype(&split).is_none());
+}
+
 #[test]
 fn a_single_nominal_string_tracks_the_declaration_and_exact_input_storage() {
     use kuna_decomp::fspec::FuncProto;

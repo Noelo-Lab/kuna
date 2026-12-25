@@ -3376,6 +3376,23 @@ classified:
   shows some path reading the register's low byte before writing it, for a
   value that can reach something.
 
+  Behind a full row of argument registers the list goes on in the stack slots in
+  which the callee's own `protoorder` list states parameters
+  (`kuna_calleereadarg.rs (stack_row)`). Three refused registers in a row end the
+  list before any stack slot, and gcc takes a pushed argument back with `pop %rdx`,
+  a second use of the slot itself: libpng's `png_get_IHDR` passed seven of the
+  eight arguments of `png_check_IHDR`.
+
+  A variadic callee states every slot its `va_arg`s can reach, and what lies in
+  one past the arguments of this call is something else: what an earlier call was
+  handed (libedit's `rl_initialize` calling `el_set` and `history` on 32-bit ARM),
+  the caller's own locals, or the `gp` that MIPS o32 code saves at `16(sp)`
+  (sqlite's `sqlite3_initialize` calling `sqlite3_config`). So a callee whose entry
+  saves its last argument register adds no stack slot, except under the x86-64
+  System V convention, whose callers mark a variadic call. A callee with every
+  register named saves none, and there only a slot the caller stored after the call
+  before counts (`kuna_stackargstores.rs (read)`).
+
   That read is narrower than the one `calleearitybody` takes, in five ways.
   The low byte matters because the walk records a read whole when any byte of
   it is unwritten, and a clang -Os callee that loads a byte into `cl` and then
@@ -3409,7 +3426,15 @@ classified:
   the index `env_removevar` reads in `r1` straight after that push
   (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
   dead registers stores `r2` beneath a higher register as well, and
-  still declines. This weighs only the entry walk's own reads: a list
+  still declines. A callee takes that register as a parameter when its own list
+  states it and its walk uses the value, on any path it decoded, without also
+  saving it (`kuna_calleereadarg.rs (takes_last)`): zlib's `inflate_table`
+  keeps its sixth with `mov %r9,%r13`, and its calls printed without it while
+  any read counted. A variadic callee can do both, because clang computes with
+  the `va_arg` still in the register that it has just saved, and its recovered
+  list states that register although a call need not pass it. A use of a register
+  the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
   `i2c_OLED_send_byte` recovers four), and a read only that list shows
@@ -3446,7 +3471,11 @@ classified:
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
-  `cliPrintfva` its saved `r1`-`r3`). A register-save prologue only stores
+  `cliPrintfva` its saved `r1`-`r3`). A walk of the entry that stops early
+  answers too where the callee takes the last register
+  (`kuna_calleereadarg.rs (only_saves_last)`): mujs `js_error` on Windows x64
+  ends in a call that does not return, and with its `va_list` passed on in
+  `r9`, `js_pop` printed as a function of four parameters. A register-save prologue only stores
   the registers, so an entry that reads the last one some other way takes it
   as a named parameter and the function is not variadic on that account:
   clang keeps a sixth `int` parameter with `mov %r9d,%ebx`, and the function
@@ -3972,6 +4001,29 @@ it creates) keeps the type its callee's prototype gives it, so a forwarding
 stub does not cast its own result. Partial register results, multiple selected outputs and SIMD
 resources do not establish this x87 scalar protocol. Value width remains ten
 bytes; stack slots retain the architecture's aligned object size.
+
+A push or pop moves every x87 register, so copies between them are bookkeeping.
+The 32-bit x86 processor specification says so in `<incidentalcopy>`
+(`infra/architecture.rs (decode_property_ranges)`). A load and a store of a double
+behind a call therefore do not turn what that call left in ST0 into a result: return
+recovery follows the copies back, and ST0 is a result only where one path ends in a
+value the function made or in a callee that returns a float
+(`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
+does not want. A callee returns a float where its prototype or its own recovery says
+so, and where the function itself reads what the call left in ST0, by storing it,
+comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
+because nothing stands there behind a callee that returns none.
+Where neither holds, the function prints as `void`, as it does without the load and
+the store, unless its own callers read a float from it. A result is then judged at its
+last copy, which upstream walks past: the copies count toward no depth limit, and the
+store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
+the same value, do not count against it.
+
+Upstream looks through these copies when it scores the arguments of a call, too. kuna
+does so only on the way to a RETURN (`funcdata_varnode.rs (moved_result)`): an x87
+argument is popped into its stack slot, so a call's float that is stored there is one
+(`g(ldexpl(x, 2))`), and the exchanges between several of them would reach the depth
+limit.
 
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored
@@ -10568,6 +10620,14 @@ code this was an `if (al) { … }` the source does not have, with every `xmm`
 and every general argument register as a parameter, so `mprintf(const char
 *fmt, ...)` decompiled with fourteen.
 
+A named register the function only hands on is named by no instruction, so a call
+got no trial for it: jansson's `json_unpack_ex(root, error, flags, fmt, ...)`
+printed `json_vunpack_ex()`. The `gp_offset` that `va_start` stores is eight bytes
+for each named general register (`kuna_varargsave.rs (sysv_named_general)`). Each
+of those in which the callee's own list states a parameter becomes an argument at
+a call that no other call runs before (`kuna_varargnamed.rs (hand_on)`, System V
+only).
+
 The fold runs from `ActionHeritage` right after the first heritage pass, when
 the registers are in SSA form and the stack is not yet: every save is still the
 raw `STORE` of an incoming register to the entry stack pointer plus a
@@ -12810,8 +12870,9 @@ it: heritage sizes its own trial by the range the function names, and gcc -O1's
 i386 `call zsum; or $0xff,%edx; ret`, whose callers read `edx:eax`, `eax` is
 planted and the `edx` the function writes keeps the trial heritage gives it.
 Where `passthrough` claimed the storage as an argument the function forwards to
-a tail call, nothing is planted, and the callers' read reaches the RETURN only
-through the tail callee's result: ARM u-boot's `bootm_run` is `ldr r1,=..; movw
+a tail call, and a call reaches every live RETURN, nothing is planted, and the
+callers' read reaches the RETURN only through the tail callee's result: ARM
+u-boot's `bootm_run` is `ldr r1,=..; movw
 r2,#0x80f; b boot_run`, which leaves `r0` as it found it. Each tail callee still
 recovered `void` that a live RETURN is reached from (`passthrough`'s
 `producing_call`) then gets a read of the storage filed for it
@@ -12820,6 +12881,17 @@ result does below. Forced in turn, `boot_run` (`str r1,[r0,#0x14]; ..; b
 bootm_run_states`) returns its own tail callee's result, and `bootm_run` is
 decompiled again as a function waiting on it, where `passthrough` hands that
 result on.
+A RETURN that no call reaches hands back the argument itself where the first
+argument and the result share a register (AArch64 `x0`, ARM `r0`): `if (!p)
+return 0; return key(p);` is `cbz x0,1f; b key; 1: ret`, and the path to `ret`
+sets nothing. The read is planted there, and such a RETURN counts as one that
+returns a value (`kuna_voidret.rs (leaves_argument)`) when another live RETURN
+sets the register and a caller computes with the value (`kuna_voidret.rs
+(used_storage)`). Where none sets it, the function stays `void`: a caller compiled
+with gcc's `-fipa-ra` may be reading its own value past the call. It stays `void`
+too where a caller only returns the value or passes it on, since `void f(T *p) {
+if (p) free(p); }` is the same code: libksba's `ksba_free` leaves in `x0` what
+callers with a result of their own hand back on another path.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused

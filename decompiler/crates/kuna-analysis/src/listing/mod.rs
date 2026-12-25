@@ -71,6 +71,7 @@ mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_mipspage;
 mod kuna_regoffset;
+pub(crate) mod kuna_returningname;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;

@@ -941,6 +941,54 @@ fn an_export_whose_body_prints_null_compiles() {
     }
 }
 
+/// A number an instruction states prints as a number, whatever lies at that
+/// address: in a position-independent image only a RIP-relative operand forms an
+/// address. `plain_immediate_x86_64.so`'s `keep_tag` and `keep_number` pass 0x10000
+/// and 0x10010, where `callback` and `keep` start, and `keep_callback` passes
+/// `callback`.
+#[test]
+fn a_plain_number_equal_to_a_function_address_prints_as_a_number() {
+    let fixture = "plain_immediate_x86_64.so";
+    let body = std::fs::read_to_string(export(fixture).join(format!("{fixture}.c"))).unwrap();
+    let passes = |function: &str, spellings: &[&str]| {
+        let definition = &body[body.find(&format!("// Function: {function} @")).expect(function)..];
+        let argument = definition.split("  keep(a0,").nth(1).and_then(|rest| rest.split(')').next());
+        assert!(argument.is_some_and(|a| spellings.contains(&a)), "{function} passes {argument:?}:\n{body}");
+    };
+    passes("keep_tag", &["0x10000", "65536"]);
+    passes("keep_number", &["0x10010", "65552"]);
+    passes("keep_callback", &["callback"]);
+}
+
+/// The same for a number an addition or a displacement states: `page_end` protects
+/// the page after the one it maps, 0x1000 bytes on, where `_init` starts, and hands
+/// the page's size as the length.
+#[test]
+fn a_page_size_is_not_the_init_function() {
+    let next_page = regex::Regex::new(r"^mprotect\(v[0-9]+ \+ (0x1000|4096),(0x1000|4096),0\);$").unwrap();
+    for fixture in ["narrowload_clang_O0_x86_64", "narrowload_clang_O2_x86_64"] {
+        let (code, err, status) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
+        assert_eq!(status, 0, "{err}");
+        let calls: Vec<_> = code.lines().map(str::trim).filter(|line| line.starts_with("mprotect(")).collect();
+        assert!(!calls.is_empty() && calls.iter().all(|call| next_page.is_match(call)), "{fixture}: {calls:?}\n{code}");
+    }
+}
+
+/// A load-time relocation makes the immediate an address again. The first entry of
+/// `loadertablestring_x86_64`'s `.rela.dyn` becomes an `R_X86_64_32` on the immediate
+/// of `main`'s `mov $0x3a0,%edi`, so the loader fills in the ABI tag's address.
+#[test]
+fn a_relocated_immediate_keeps_its_name() {
+    let mut image = std::fs::read(common::fixture("loadertablestring_x86_64")).unwrap();
+    let relocation = [0x1166u64.to_le_bytes(), 10u64.to_le_bytes(), 0x3a0u64.to_le_bytes()].concat();
+    image[0x550..0x568].copy_from_slice(&relocation);
+    let path = common::scratch_file("relocated-immediate", "elf");
+    std::fs::write(&path, image).unwrap();
+    let (code, err, status) = common::run_kuna(&["decompile", path.to_str().unwrap(), "main"]);
+    assert_eq!(status, 0, "{err}");
+    assert!(code.contains("puts(&__abi_tag[0x14]);"), "{code}");
+}
+
 /// (`kernlog`) An exported kernel module defines each log-level macro its code
 /// prints, so a `printk` format compiles, and a worker prints the same macros.
 #[test]
