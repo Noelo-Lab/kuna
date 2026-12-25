@@ -3080,6 +3080,13 @@ chapter 06 keeps the copy as its own variable, so
 `r = gi; *pp2 = p + 1; return r[1];` keeps `r` where the binary loads it rather
 than reading `gi` after the second store.
 
+(kuna) `RulePushMulti` can hand the readers of the values it merges to a `MULTIEQUAL` that exists
+already, and `RuleMultiCollapse`, `RulePullsubMulti` and `RulePullsubIndirect` hand new readers to an
+existing op the same way. That value is from then on read for all that the replaced value was read for
+(`funcdata_op.rs (Funcdata::join_consume)`, `ruleaction_1.rs (reuse_subpiece)`). Without that,
+`v % 10` read a value of which only the low five bits had been used so far, and as those are zero,
+the whole value was taken for zero. `kuna-cli/tests/new_reader_cli.rs` pins it.
+
 These questions are asked again every time the rule pool visits a reader
 (issue #818). One search for an earlier value read after the store first sets
 aside every value of the global written at or after the store. Each of those
@@ -3614,7 +3621,7 @@ readers use then reads as unconsumed until the next pass, and `RuleOrConsume`
 or `ActionVarnodeProps` may drop the value in between (a `SUBPIECE` kept for
 its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
-(`funcdata_op.rs (Funcdata::cse_join_consume)`).
+(`funcdata_op.rs (Funcdata::join_consume)`).
 
 `RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
 member offer: the first offer already collects, sorts and eliminates the whole

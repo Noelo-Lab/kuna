@@ -1691,6 +1691,20 @@ impl RulePullsubMulti {
         None
     }
 
+    /// (kuna) [`find_subpiece`](Self::find_subpiece) for a new reader, which
+    /// may take bytes of the piece that nothing took so far.
+    fn reuse_subpiece(data: &mut Funcdata, basevn: VarnodeId, outsize: int4, min_byte: int4) -> Option<VarnodeId> {
+        let piece = Self::find_subpiece(data, basevn, outsize, min_byte as uintb)?;
+        let read = if min_byte < SIZEOF_UINTB {
+            data.vbank().get(basevn)?.get_consume() >> (8 * min_byte)
+        } else {
+            uintb::MAX
+        };
+        let v = data.vbank_mut().get_mut(piece)?;
+        v.set_consume(v.get_consume() | read & calc_mask(outsize));
+        Some(piece)
+    }
+
     /// Replace given Varnode with the smaller `new_vn` in all (SUBPIECE)
     /// descendants (C++ `RulePullsubMulti::replaceDescendants`, `ruleaction.cc:720`).
     pub fn replace_descendants(
@@ -1857,7 +1871,7 @@ impl Rule for RulePullsubMulti {
                 "RulePullsubMulti: mult input null",
             );
             // We have to be wary of exponential splittings here: reuse a previous SUBPIECE.
-            let vn_sub = match RulePullsubMulti::find_subpiece(data, vn_piece, new_size, min_byte as uintb) {
+            let vn_sub = match RulePullsubMulti::reuse_subpiece(data, vn_piece, new_size, min_byte) {
                 Some(s) => s,
                 None => RulePullsubMulti::build_subpiece(
                     data,
@@ -2027,7 +2041,7 @@ impl Rule for RulePullsubIndirect {
             );
         } else {
             let basevn = indir_in0;
-            let small1 = match RulePullsubMulti::find_subpiece(data, basevn, new_size, min_byte as uintb) {
+            let small1 = match RulePullsubMulti::reuse_subpiece(data, basevn, new_size, min_byte) {
                 Some(s) => s,
                 None => RulePullsubMulti::build_subpiece(
                     data,
@@ -2238,6 +2252,8 @@ impl Rule for RulePushMulti {
                 .expect("RulePushMulti: stale substitute")
                 .get_out()
                 .expect("RulePushMulti: substitute has no output");
+            // (kuna) An existing merge gets new readers, and may have been read in part so far.
+            data.join_consume(outvn, subout);
             data.total_replace(outvn, subout).expect("RulePushMulti: totalReplace (COPY case)");
             data.op_destroy(op);
             return 1;
@@ -2300,6 +2316,8 @@ impl Rule for RulePushMulti {
                 .expect("RulePushMulti: stale substitute")
                 .get_out()
                 .expect("RulePushMulti: substitute has no output");
+            data.join_consume(buf1[0], subout);
+            data.join_consume(buf2[0], subout);
             data.op_set_input(op1, subout, slot1).expect("RulePushMulti: op1 slot1 input");
             // Complete move of unified op into merge block
             data.op_insert_after(op1, substitute);
