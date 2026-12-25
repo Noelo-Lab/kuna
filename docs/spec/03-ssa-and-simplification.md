@@ -2783,6 +2783,14 @@ the join, a shift by another amount) keeps the join and its branch. A join of
 one byte of each arm (`mov %ah` after which `%eax` stays live) and `abs` are
 not recognized.
 
+(kuna) `V + (V * m >> 32)`, the 33-bit reciprocal that `RuleDivTermAdd` and `RuleDivTermAdd2`
+form, needs one bit more than the 64-bit product has. It is right as a step to the division that
+`RuleDivOpt` makes of it, so it is formed only where that rule can match every reader, or where no
+value of `V` reaches the carry (`loses_carry`). `RuleDivOpt` takes no arithmetic shift of an
+unsigned product, and `RuleSignShift` makes one where only the top bit is read: `x / 25 >> 11` of an
+`unsigned short` lost that bit. `kuna-cli/tests/lost_carry_cli.rs` and
+`kuna-cli/tests/reciprocal_carry_cli.rs` pin it.
+
 ARM gcc computes the signed remainder `x % 2^n` the same way, without a shift:
 `rsbs r3,r0,#0; and r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0` with
 `m = 2^n - 1`, so the remainder is a MULTIEQUAL of `x & m` and `-(-x & m)` at

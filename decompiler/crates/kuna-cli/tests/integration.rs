@@ -55,6 +55,9 @@ mod ambiguous_selector_cli;
 #[path = "declared_bytes_cli.rs"]
 mod declared_bytes_cli;
 
+#[path = "lost_carry_cli.rs"]
+mod lost_carry_cli;
+
 #[path = "argument_errors_cli.rs"]
 mod argument_errors_cli;
 
@@ -132,6 +135,9 @@ mod arm_variadic_returns;
 
 #[path = "cut_division_cli.rs"]
 mod cut_division_cli;
+
+#[path = "reciprocal_carry_cli.rs"]
+mod reciprocal_carry_cli;
 
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
