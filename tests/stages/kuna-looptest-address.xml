@@ -1,0 +1,71 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, a test that reads through the carried pointer: the latch reads
+    `q->k` with `q = &p[1]` beside the step `p = &p[1]`.
+
+    Stage P8 (goto-quality), option `looptest`. The address of a first field has
+    the value of the structure's address, so the plan printed `p` for `&q->k` and
+    the read lost its field and its dereference: `while (p)`. The address of a
+    read is not replaced now, and the test stays at the bottom.
+
+    Authored C, clang -O1:
+      first    while (p->k) { r += take(p); p++; }
+      above    while (p->k > 0) { ... }
+      element  while (p->v[1]) { ... }      (v is the structure's first field)
+      upto     while (p < e) { ... }        (the test reads the pointer itself)
+-->
+<bytechunk space="ram" offset="0x101000">
+4156535048833f00741e4989fe31db904c89f7e8680000004801c349837e1000
+4d8d761075eaeb0231db4889d84883c4085b415ec3
+</bytechunk>
+<bytechunk space="ram" offset="0x101080">
+488b07c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101100">
+4156535048833f007e1e4989fe31db904c89f7e868ffffff4801c349837e1000
+4d8d76107feaeb0231db4889d84883c4085b415ec3
+</bytechunk>
+<bytechunk space="ram" offset="0x101180">
+4156535048837f0800741d4989fe31db4c89f7e8e8feffff4801c349837e1800
+4d8d761075eaeb0231db4889d84883c4085b415ec3
+</bytechunk>
+<bytechunk space="ram" offset="0x101200">
+41574156534839f7732c4989f64989ff31db66666666662e0f1f840000000000
+4c89ffe858feffff4801c34983c7104d39f772eceb0231db4889d85b415e415f
+c3
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="first"/>
+<symbol space="ram" offset="0x101080" name="take"/>
+<symbol space="ram" offset="0x101100" name="above"/>
+<symbol space="ram" offset="0x101180" name="element"/>
+<symbol space="ram" offset="0x101200" name="upto"/>
+</binaryimage>
+<script>
+  <com>parse line struct item { int8 k; int8 n; };</com>
+  <com>parse line struct pair { int8 v[2]; };</com>
+  <com>parse line extern int8 take(void *p);</com>
+  <com>parse line extern int8 first(struct item *p);</com>
+  <com>parse line extern int8 above(struct item *p);</com>
+  <com>parse line extern int8 element(struct pair *p);</com>
+  <com>parse line extern int8 upto(struct item *p,struct item *e);</com>
+  <com>lo fu first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu above</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu element</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu upto</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-ADDRESS #1: first tests the field at the bottom" min="1" max="1">^    \} while \(v1-&gt;k\);$</stringmatch>
+<stringmatch name="LOOPTEST-ADDRESS #2: above compares the field at the bottom" min="1" max="1">^    \} while \(0 &lt; v1-&gt;k\);$</stringmatch>
+<stringmatch name="LOOPTEST-ADDRESS #3: element tests the array's second element" min="1" max="1">^    \} while \(v1-&gt;v\[1\]\);$</stringmatch>
+<stringmatch name="LOOPTEST-ADDRESS #4: upto still compares the pointer at the top" min="1" max="1">^  while \(p &lt; e\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-ADDRESS #5: no loop tests the pointer in place of what it points to" min="0" max="0">while \((0 &lt; )?p(\[1\])?\)</stringmatch>
+</decompilertest>
