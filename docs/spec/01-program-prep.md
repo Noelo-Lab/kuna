@@ -11779,12 +11779,21 @@ surviving entry, reaches a conditional branch or a switch case (the walk's resol
 tables, or the run of Thumb code pointers stored right after an `ldr.w pc,[rN,rM,lsl
 #2]`) that targets it. (3) That flow runs into it and also branches past it, at or
 before the next surviving entry: a shrink-wrapped function whose real entry only a
-speculative oracle found. Facts 2 and 3 read the preceding entry's own flow, so a
+speculative oracle found. On i386 the walk leaves the cases out unless
+`x86listingswitch` is on. There the targets that the dispatch's table names are live
+code for fact 1, but no cases for facts 2 and 3: a bounded jump through a table of
+functions reads the same. Facts 2 and 3 read the preceding entry's own flow, so a
 function whose first instruction heads a loop keeps its entry — its loop branch is
 reached only through it. When the code that runs into an interior entry is reached
 only from a code pointer no oracle accepted (the pointer-entry scan needs an
 undefined gap, and the planted entry splits it), that pointer target is emitted as an
-entry in its place, unless live code runs into it too. Measured on the 63 stripped
+entry in its place, unless live code runs into it too. The same holds for the target
+of a direct call that no oracle listed, unless it is the address right after that call,
+which only reads the program counter. An i386 function that only the cases of a
+`switch` call depends on both: `mov ebx,eax` (`89 c3`) ends in the byte of a `ret`, and
+the pattern scan took the `sub esp,N` behind it for a prologue. A function that nothing
+calls and no pointer names can still be cut there, because nothing says that its first
+part is code. Measured on the 63 stripped
 ARM decbench binaries against their unstripped twins (34,019 symbol starts), entries
 at no symbol fall from 1,616 to 708, no symbol start is dropped and the ten entries
 added are symbol starts. On the fixture `cortexm_falseentry_le32` the push after a

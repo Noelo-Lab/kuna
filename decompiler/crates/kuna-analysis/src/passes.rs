@@ -1658,7 +1658,7 @@ pub fn run_listing_consumers_replaying_observed(
                 }
             }
             let verdict = crate::listing::kuna_falseentry::scan(
-                &file, &listing, translate, code_space, &candidates, &vouched, &pools, &no_return,
+                &file, &listing, arch, translate, code_space, &candidates, &vouched, &pools, &no_return,
             );
             if !verdict.interior.is_empty() {
                 let mut fe_out = AnalysisOutput::default();
