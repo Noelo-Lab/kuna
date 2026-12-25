@@ -550,6 +550,10 @@ pub struct AnalysisOutput {
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
     pub noreturn: Vec<NoReturnFact>,
+    /// (kuna `noreturn_known`) The addresses at which a listed name does not mean
+    /// "never returns". [`Self::merge`] drops the no-return facts already held
+    /// there. See `listing/kuna_returningname.rs`.
+    pub returning_names: Vec<u64>,
     /// (kuna `noreturn_propagate`, `noreturn_disc`) The functions a no-return rule
     /// refused. See [`NoReturnRefusal`].
     pub noreturn_refusals: Vec<NoReturnRefusal>,
@@ -1089,6 +1093,8 @@ impl AnalysisOutput {
         self.entry_names.extend(other.entry_names);
         self.entry_name_sources.extend(other.entry_name_sources);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
+        self.noreturn.retain(|fact| !other.returning_names.contains(&fact.addr));
+        self.returning_names.extend(other.returning_names);
         self.noreturn.extend(other.noreturn);
         self.noreturn_refusals.extend(other.noreturn_refusals);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);

@@ -2237,6 +2237,11 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `noreturn_known`) The entries whose name is on a known-no-return list
+    /// and proves nothing, since the function's own body returns. The flow-time name
+    /// match skips them. Populated at the analysis commit from
+    /// `AnalysisOutput::returning_names`.
+    pub returning_names: std::collections::BTreeSet<u64>,
     /// (kuna `noreturn_propagate`) The functions a no-return rule would have
     /// concluded but for a point an exception resumes them at that the image's
     /// tables do not state, by entry, with the reason. Populated at the analysis
@@ -3292,6 +3297,7 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            returning_names: std::collections::BTreeSet::new(),
             noreturn_refusals: std::collections::BTreeMap::new(),
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),

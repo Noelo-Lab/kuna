@@ -1,0 +1,71 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    (kuna) `noreturn_known` (default on): the name of a function the image
+    defines means "never returns" only while the function's body does not
+    return (listing/kuna_returningname.rs).
+
+    The images are decompiler/crates/kuna-analysis/tests/fixtures/
+    noreturn_names_x86_64.so and noreturn_names_plt_x86_64.so (recipe in
+    noreturn_names_x86_64.c), so checks #1 to #4 match twice: in the first the
+    calls reach the functions directly, in the second through their PLT stubs.
+
+    Before the rule the code after each call to panic, err and verr was dropped
+    (#1 to #3). errx loops and is the control that keeps its name (#4).
+    pe_dwarf.exe is a MinGW program: abort is an import whose thunk has a symbol
+    of its own, and keeps its name (#5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_names_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu use_panic</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_err</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_verr</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_errx</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_names_plt_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu use_panic</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_err</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_verr</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_errx</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/pe_dwarf.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu __report_error</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="noreturn names #1: use_panic goes on after panic, whose body returns" min="2" max="2">^  panic\(.*\);$
+^  return count \+ 0x65;$</stringmatch>
+<stringmatch name="noreturn names #2: use_err goes on after err, which calls panic and returns" min="2" max="2">^  err\(1,.*\);$
+^  return count \+ 0x66;$</stringmatch>
+<stringmatch name="noreturn names #3: use_verr goes on after verr, which ends in a tail call to an import" min="2" max="2">^  verr\(.*\);$
+^  return count \+ 0x67;$</stringmatch>
+<stringmatch name="noreturn names #4: errx loops for good and keeps its name" min="2" max="2">^    errx\(2.*\); // no-return$</stringmatch>
+<stringmatch name="noreturn names #5: abort, an import with a symbol on its thunk, keeps its name" min="1" max="1">^  abort\(\); // no-return$</stringmatch>
+</decompilertest>

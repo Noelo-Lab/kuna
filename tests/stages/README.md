@@ -1974,6 +1974,12 @@ times: with the default, with the option on and with it off.
 - The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
   The array keeps `int` in every pass.
 
+`kuna-noreturnnames.xml` checks that a listed no-return name yields to the body the
+image gives it. The program's own `panic`, `err` and `verr` return, so their callers
+go on (#1 to #3), called directly and through PLT stubs; before, each caller ended
+at the call. Its `errx` loops and keeps its name (#4), and so does an import whose thunk
+has a symbol (#5).
+
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
 with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
