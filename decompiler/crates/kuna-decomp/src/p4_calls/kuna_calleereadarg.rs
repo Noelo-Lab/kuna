@@ -49,7 +49,11 @@
 //! * the callee reads the LAST general-purpose argument register: a variadic
 //!   register-save prologue reads every one through the last, and an LLVM `-Oz`
 //!   prologue that reserves stack by pushing dead registers takes them downward
-//!   from the first saved one, so it reaches the last argument register first;
+//!   from the first saved one, so it reaches the last argument register first.
+//!   The register is a parameter only where the callee's own list states it and
+//!   its walk uses the value without also saving it (`takes_last`): clang
+//!   computes with the `va_arg` still in a register that it has just saved, and
+//!   a system-call shim moves a register that its list does not state;
 //! * the caller set the call up as variadic (SysV's `xor %eax,%eax`): gcc saves
 //!   only the registers `va_arg` can reach, so gnulib `open_safer(char const *,
 //!   int, ...)` reads `rdx` alone;
@@ -80,6 +84,11 @@
 //! result: gcc -O2 keeps a value in `rdx` across a call it knows leaves `rdx`
 //! alone, and the register then reads as the call's clobber, an uninitialised
 //! local.
+//!
+//! Behind a full row of registers the list goes on in the stack slots in which the
+//! callee's own list states parameters ([`stack_row`]): a run of refused registers ends
+//! the list before them, and a slot the caller pops into a register it reads later is
+//! refused itself.
 //!
 //! Floating-point registers are left alone: a callee that only moves its
 //! `double` (`lua_pushnumber` stores `xmm0`) is recovered with an integer
@@ -213,9 +222,21 @@ pub(crate) fn reads_as_argument(
 /// entry walk's own reads are weighed this way: the list `protoorder` states
 /// for a padded callee is that callee's own recovery, which takes the pushed
 /// `r3` as a parameter (cleanflight's two-argument `i2c_OLED_send_byte`
-/// recovers four), so a stated read still declines on any read of `last`.
+/// recovers four), so a stated read still declines on any read of `last` in a
+/// callee that does not take it ([`takes_last`]).
 pub(crate) fn reads_last(live: &CalleeEntryDead, last: &(Address, int4)) -> bool {
     live.proves_read(&last.0, last.1) && !pads(live, last)
+}
+
+/// Is `last`, the final argument register, a parameter of the callee whose own list
+/// is `stated`? Its entry `walk`, finished or not, has to use the value (zlib
+/// `inflate_table`'s `mov %r9,%r13`) and not save it as well: a variadic callee does
+/// both where clang computes with the `va_arg` it has just saved (`str r3, [sp, #4]`
+/// beside `add r1, r3, r3, lsl #1`). A use alone is no parameter either: PowerPC
+/// `subfe r10,r10,r10` reads no value, and glibc's `syscall` moves an `x7` that its
+/// list lacks.
+fn takes_last(walk: &CalleeEntryDead, stated: &[(Address, int4)], (a, s): &(Address, int4)) -> bool {
+    crate::kuna_entryreads::overlaps(stated, a, *s) && walk.prefix_reads_low_byte(a, *s) && !walk.saves_low_byte(a, *s)
 }
 
 /// Does the callee summary `live` store `last` beneath a higher register with
@@ -240,6 +261,15 @@ fn declared_fixed(data: &Funcdata) -> bool {
 /// than only together with a register above it (gcc's `push {r3, lr}` pad)?
 pub(crate) fn may_save_varargs(own: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
     own.proves_read(a, *s) && !own.reads_low_byte(a, *s, false, false) && !own.stores_below_another(a, *s)
+}
+
+/// Does the calling function's own entry walk `own`, finished or not, show `last` saved
+/// and used no other way? [`may_save_varargs`] needs a finished walk, and that of a
+/// variadic function which ends in a call that does not return stops early (mujs
+/// `js_error` on Windows x64). The `va_list` it hands on in `last` would make every
+/// register it saves a parameter, and its callers forward registers they never set.
+fn only_saves_last(own: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    own.saves_low_byte(a, *s) && !own.prefix_reads_low_byte(a, *s)
 }
 
 /// Record the calls this rule must leave alone, before heritage folds the
@@ -305,7 +335,13 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let last = regs
         .last()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()));
+    let list: Vec<(Address, int4)> = data
+        .kuna_binding_statement(entry)
+        .map_or_else(Vec::new, |s| s.inputs.iter().map(|(a, size, _)| (a.clone(), *size)).collect());
     let own = data.kuna_callee_entry_dead(data.get_address()).filter(|_| !declared_fixed(data));
+    let last_taken = last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|(l, walk)| {
+        takes_last(walk, &list, l) && !own.is_some_and(|own| only_saves_last(own, l))
+    });
     if let (Some(own), Some(last)) = (own, last.as_ref()) {
         if may_save_varargs(own, last) {
             return None;
@@ -324,6 +360,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
                 e.get_size(),
             )
     });
+    let takes = |f: &CalleeEntryDead, a: &Address, s: int4| {
+        reads_as_argument(f, a, s, last.as_ref(), stores) || (last_taken && f.reads_low_byte(a, s, stores, true))
+    };
     let active = fc.active_input();
     // A callee only the alignment-pad exception admits was `passthrough`'s
     // alone, and a register `passthrough` forwards to it stays so, with that
@@ -371,13 +410,14 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());
         let as_argument = match (live, &seen) {
             (Some(f), _) => {
-                reads_as_argument(f, &addr, size, last.as_ref(), stores)
+                takes(f, &addr, size)
                     || (stated(&addr)
                         && crate::kuna_entryreads::overlaps(&passes, &addr, size)
-                        && last.as_ref().is_some_and(|(a, s)| !f.proves_read(a, *s)))
+                        && last.as_ref().is_some_and(|(a, s)| last_taken || !f.proves_read(a, *s)))
             }
             (None, Some(r)) => {
-                callee_reads && last.as_ref().is_some_and(|(a, s)| !crate::kuna_entryreads::overlaps(r, a, *s))
+                callee_reads
+                    && last.as_ref().is_some_and(|(a, s)| last_taken || !crate::kuna_entryreads::overlaps(r, a, *s))
             }
             _ => false,
         };
@@ -385,7 +425,7 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             padded && vn.is_some_and(|v| crate::p4_calls::kuna_passthrough::forwards(data, fc, v, &addr, size));
         let reads = refused && vn.is_some() && as_argument && !forwarded;
         any |= reads;
-        fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores));
+        fresh |= reads && !live.is_some_and(|f| takes(f, &addr, size));
         row.push(Some(Slot { index: i, addr, size, width, vn, reads }));
     }
     if fresh {
@@ -396,6 +436,14 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             }
         }
         any = row.iter().flatten().any(|s| s.reads);
+    }
+    // A variadic callee states every slot its `va_arg`s can reach, and only the System V
+    // x86-64 convention marks a variadic call: the caller's own locals may lie there.
+    let may_be_variadic = data.get_arch().vararg_floats != crate::p4_calls::kuna_varargretreg::VarargFloats::VectorCount
+        && last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|((a, s), walk)| walk.saves_low_byte(a, *s));
+    if !row.is_empty() && !may_be_variadic {
+        row.extend(stack_row(data, fc));
+        any |= row.iter().flatten().any(|s| s.reads);
     }
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
@@ -413,6 +461,30 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true) && f.writes_before_leaving(a, *s))
         .map(|(_, (a, _))| a.clone());
     any.then(|| PendingReadArg { pad, ..PendingReadArg::new(op, row, order, MAX_HOLES) })
+}
+
+/// The stack slots in which the callee of `fc` states a parameter, in order, each with the
+/// trial standing there (`None`: no trial of that place and at least that size). What the
+/// caller stored in one for this call is the argument, whatever else it does with the
+/// value ([`crate::p4_calls::kuna_stackargstores`]); a slot it did not store holds what an
+/// earlier call was handed, which a variadic callee's list states too.
+fn stack_row(data: &Funcdata, fc: &FuncCallSpecs) -> Vec<Option<Slot>> {
+    let Some(stated) = data.kuna_binding_statement(fc.get_entry_address()) else { return Vec::new() };
+    let active = fc.active_input();
+    let slot = |at: &Address, width: int4| {
+        let index = (0..active.get_num_trials()).find(|&i| {
+            let t = active.get_trial(i);
+            t.get_address() == at && (t.get_size() == width || t.get_size() > width && !at.is_big_endian())
+        })?;
+        let t = active.get_trial(index);
+        let stored = data.kuna_stack_arg_stores().covers(fc.get_op(), at.get_offset() as i64, width);
+        let used = stored && !t.is_definitely_not_used() && !t.is_unref() && t.get_slot() >= 1;
+        let vn = data.obank().get(fc.get_op()).filter(|_| used).and_then(|o| o.get_in(t.get_slot()));
+        let vn = vn.filter(|&v| data.vbank().get(v).is_some_and(|x| x.is_written() || x.is_constant()));
+        let refused = !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());
+        Some(Slot { index, addr: at.clone(), size: t.get_size(), width, vn, reads: refused && vn.is_some() })
+    };
+    stated.inputs.iter().filter(|(at, _, _)| !is_register(at)).map(|(at, width, _)| slot(at, *width)).collect()
 }
 
 /// Which slots of the general-purpose row extend the list, given the trial indices
@@ -456,6 +528,16 @@ pub fn extend_pending(data: &mut Funcdata, pending: &[PendingReadArg]) -> int4 {
     pending.iter().filter(|p| extend_one(data, p)).count() as int4
 }
 
+/// Keep the stack slot `vn` of an added argument from becoming a local, as upstream's
+/// `buildInputFromTrials` does for the ones it passes.
+fn unmap_stack_slot(data: &mut Funcdata, vn: VarnodeId) {
+    let Some(v) = data.vbank().get(vn) else { return };
+    let (space, offset, size) = (v.get_space().clone(), v.get_offset(), v.get_size());
+    if space.get_type() == kuna_base::space::spacetype::IPTR_SPACEBASE {
+        data.scope_local_mark_not_mapped(&space, offset, size, true);
+    }
+}
+
 /// [`extend_pending`] for one call.
 pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     let Some(idx) = data.get_call_specs_index(p.op) else { return false };
@@ -484,6 +566,7 @@ pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     }
     for s in &added {
         let Some(vn) = s.vn else { return false };
+        unmap_stack_slot(data, vn);
         let Some(vsize) = data.vbank().get(vn).map(|v| v.get_size()) else { return false };
         let arg = if vsize > s.width {
             match crate::p4_calls::kuna_passthrough::truncate_before(data, vn, s.width, p.op) {

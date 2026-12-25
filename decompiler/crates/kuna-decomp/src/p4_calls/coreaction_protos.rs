@@ -1194,6 +1194,8 @@ impl Action for ActionFuncLink {
             ActionFuncLink::func_link_output(i, data);
         }
         crate::p4_calls::kuna_calleereadarg::record_variadic_setups(data);
+        let stores = crate::p4_calls::kuna_stackargstores::read(data);
+        data.kuna_set_stack_arg_stores(stores);
         crate::p4_calls::kuna_passthrough::claim_untouched_registers(data);
         for i in 0..size {
             crate::kuna_armfloatargs::link_call_inputs(data, i);

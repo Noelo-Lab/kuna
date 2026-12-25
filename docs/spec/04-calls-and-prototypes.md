@@ -3365,6 +3365,23 @@ classified:
   shows some path reading the register's low byte before writing it, for a
   value that can reach something.
 
+  Behind a full row of argument registers the list goes on in the stack slots in
+  which the callee's own `protoorder` list states parameters
+  (`kuna_calleereadarg.rs (stack_row)`). Three refused registers in a row end the
+  list before any stack slot, and gcc takes a pushed argument back with `pop %rdx`,
+  a second use of the slot itself: libpng's `png_get_IHDR` passed seven of the
+  eight arguments of `png_check_IHDR`.
+
+  A variadic callee states every slot its `va_arg`s can reach, and what lies in
+  one past the arguments of this call is something else: what an earlier call was
+  handed (libedit's `rl_initialize` calling `el_set` and `history` on 32-bit ARM),
+  the caller's own locals, or the `gp` that MIPS o32 code saves at `16(sp)`
+  (sqlite's `sqlite3_initialize` calling `sqlite3_config`). So a callee whose entry
+  saves its last argument register adds no stack slot, except under the x86-64
+  System V convention, whose callers mark a variadic call. A callee with every
+  register named saves none, and there only a slot the caller stored after the call
+  before counts (`kuna_stackargstores.rs (read)`).
+
   That read is narrower than the one `calleearitybody` takes, in five ways.
   The low byte matters because the walk records a read whole when any byte of
   it is unwritten, and a clang -Os callee that loads a byte into `cl` and then
@@ -3398,7 +3415,15 @@ classified:
   the index `env_removevar` reads in `r1` straight after that push
   (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
   dead registers stores `r2` beneath a higher register as well, and
-  still declines. This weighs only the entry walk's own reads: a list
+  still declines. A callee takes that register as a parameter when its own list
+  states it and its walk uses the value, on any path it decoded, without also
+  saving it (`kuna_calleereadarg.rs (takes_last)`): zlib's `inflate_table`
+  keeps its sixth with `mov %r9,%r13`, and its calls printed without it while
+  any read counted. A variadic callee can do both, because clang computes with
+  the `va_arg` still in the register that it has just saved, and its recovered
+  list states that register although a call need not pass it. A use of a register
+  the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
   `i2c_OLED_send_byte` recovers four), and a read only that list shows
@@ -3435,7 +3460,11 @@ classified:
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
-  `cliPrintfva` its saved `r1`-`r3`). A register-save prologue only stores
+  `cliPrintfva` its saved `r1`-`r3`). A walk of the entry that stops early
+  answers too where the callee takes the last register
+  (`kuna_calleereadarg.rs (only_saves_last)`): mujs `js_error` on Windows x64
+  ends in a call that does not return, and with its `va_list` passed on in
+  `r9`, `js_pop` printed as a function of four parameters. A register-save prologue only stores
   the registers, so an entry that reads the last one some other way takes it
   as a named parameter and the function is not variadic on that account:
   clang keeps a sixth `int` parameter with `mov %r9d,%ebx`, and the function
@@ -10556,6 +10585,14 @@ vector registers from the first unnamed one at `R + 48 + 16*j`. Printed as
 code this was an `if (al) { … }` the source does not have, with every `xmm`
 and every general argument register as a parameter, so `mprintf(const char
 *fmt, ...)` decompiled with fourteen.
+
+A named register the function only hands on is named by no instruction, so a call
+got no trial for it: jansson's `json_unpack_ex(root, error, flags, fmt, ...)`
+printed `json_vunpack_ex()`. The `gp_offset` that `va_start` stores is eight bytes
+for each named general register (`kuna_varargsave.rs (sysv_named_general)`). Each
+of those in which the callee's own list states a parameter becomes an argument at
+a call that no other call runs before (`kuna_varargnamed.rs (hand_on)`, System V
+only).
 
 The fold runs from `ActionHeritage` right after the first heritage pass, when
 the registers are in SSA form and the stack is not yet: every save is still the

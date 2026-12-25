@@ -882,6 +882,9 @@ pub struct Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls, recorded
     /// before heritage whatever `passthrough` decides.
     kuna_readarg_vararg_calls: Vec<crate::context::OpId>,
+    /// (kuna `calleereadarg`) The stack-argument slots stored for each call,
+    /// recorded before heritage.
+    kuna_stack_arg_stores: crate::p4_calls::kuna_stackargstores::StackArgStores,
     /// (kuna `importtestedarg`) Each value a finalized call was offered in a
     /// trial slot, with that call, whether or not the call kept it.
     kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
@@ -1252,6 +1255,7 @@ impl Funcdata {
             kuna_passthrough_stub_jump: None,
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
+            kuna_stack_arg_stores: Default::default(),
             kuna_offered_args: Default::default(),
             kuna_known_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
@@ -2554,6 +2558,16 @@ impl Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls.
     pub fn kuna_readarg_vararg_calls(&self) -> &[crate::context::OpId] {
         &self.kuna_readarg_vararg_calls
+    }
+
+    /// (kuna `calleereadarg`) Record the stack-argument slots stored for each call.
+    pub(crate) fn kuna_set_stack_arg_stores(&mut self, stores: crate::p4_calls::kuna_stackargstores::StackArgStores) {
+        self.kuna_stack_arg_stores = stores;
+    }
+
+    /// (kuna `calleereadarg`) The stack-argument slots stored for each call.
+    pub(crate) fn kuna_stack_arg_stores(&self) -> &crate::p4_calls::kuna_stackargstores::StackArgStores {
+        &self.kuna_stack_arg_stores
     }
 
     /// (kuna `importtestedarg`) Record that call `op` was offered `vns` in its
@@ -5622,6 +5636,7 @@ impl Funcdata {
         self.kuna_passthrough_stub_jump = None;
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
+        self.kuna_stack_arg_stores.clear();
         self.kuna_offered_args.clear();
         self.kuna_known_float_reads.clear();
         self.kuna_passthrough_variadic = false;

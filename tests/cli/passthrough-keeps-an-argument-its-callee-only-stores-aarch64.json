@@ -27,13 +27,13 @@
       "eq": 0
     },
     "stdout_matches": [
-      "return put\\(a0,a1,a2,a3,0,0,0,0\\);",
+      "return put\\(a0,a1,a2,a3,0,0,0,0,0\\);",
       "long put\\(long a0,long a1,void \\*a2,long a3,unsigned short a4,long a5,long a6,long a7,long a8\\)"
     ],
     "stdout_absent": [
       "return put\\(\\);"
     ]
   },
-  "notes": "The AAPCS64 twin of passthrough-keeps-an-argument-its-callee-only-stores: put uses x4 only by storing w4 into the record x2 points at.",
-  "probe_id": "p-ce4a85c67acd"
+  "notes": "The AAPCS64 twin of passthrough-keeps-an-argument-its-callee-only-stores: put uses x4 only by storing w4 into the record x2 points at. Its ninth argument is the zero put_empty stores at [sp], where put reads it.",
+  "probe_id": "p-1e7468f880cf"
 }

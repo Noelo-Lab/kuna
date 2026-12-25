@@ -4393,3 +4393,62 @@ gcc $F -o startupmain_x86_64 startupmain.S
 gcc $F -DMUSL -o startupmain_musl_x86_64 startupmain.S
 gcc $F -m32 -o startupmain_i386 startupmain.S
 ```
+
+## stack_arguments_x86_64.so and stack_arguments_aarch64.so
+
+`stack_arguments_x86_64.so` (2112 bytes, SHA-256
+`8fd3264a33c17c86f81d0c11310ab575796ccd99a94cee7ceaea867c0939b2b1`) and `stack_arguments_aarch64.so` (1968 bytes,
+SHA-256 `a2058e69b470193576df7e143933358940afe7cdd520c619732cdf439effc82c`) are built from `stack_arguments.c` with
+zig 0.16.0 (clang/LLD 21.1):
+
+```
+zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--strip-debug \
+  -fomit-frame-pointer -fno-sanitize=undefined -o stack_arguments_x86_64.so stack_arguments.c
+```
+
+and the same with `-target aarch64-linux-gnu`. Its functions pass stack arguments whose value, or
+whose slot, they also use otherwise. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+## stale_stack_arguments_armhf.so, stale_stack_arguments_aarch64.so
+
+`stale_stack_arguments_armhf.so` (4672 bytes, SHA-256
+`eb7cd0a1e9fc3902d5edbee169b169a1a2f34a408f62880ae025b7f40c0ae2ac`) is built from `stale_stack_arguments.c` with
+Debian's arm-linux-gnueabihf-gcc 12.2.0:
+
+```
+arm-linux-gnueabihf-gcc -O2 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -s \
+  -fno-stack-protector -o stale_stack_arguments_armhf.so stale_stack_arguments.c
+```
+
+`stale_stack_arguments_aarch64.so` (5000 bytes, SHA-256
+`9d52d02796e0639e5429fbe6f07661c0fb7ee5b6cebe188a92c9f25e5196d016`) is the same with
+aarch64-linux-gnu-gcc 12.2.0 and `-Wl,-z,max-page-size=4096`. Its functions call a variadic
+function while an earlier call's arguments, or their own locals, lie where a `va_arg` could be
+read. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+## variadic_error_win64.dll
+
+`variadic_error_win64.dll` (3072 bytes, SHA-256
+`5fd7ccd6861fbc7466ddb81fb3443fa718b009aeb69f8aec0b528c2228697cf3`) is built from `variadic_error.c` with
+x86_64-w64-mingw32-gcc 16.2.0:
+
+```
+x86_64-w64-mingw32-gcc -O2 -fno-asynchronous-unwind-tables -nostdlib -shared -s \
+  -Wl,--no-insert-timestamp -Wl,-e,0 variadic_error.c -o variadic_error_win64.dll
+```
+
+`fail` is variadic and does not return. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+## variadic_registers_x86_64.so
+
+`variadic_registers_x86_64.so` (2472 bytes, SHA-256
+`ac79b2002cfdd13b34f39042db58c1b92a3be175e508ae5cb40a7718e1ebabec`) is built from `variadic_registers.c` with
+zig 0.16.0 (clang/LLD 21.1):
+
+```
+zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--strip-debug \
+  -fomit-frame-pointer -fno-sanitize=undefined -o variadic_registers_x86_64.so variadic_registers.c
+```
+
+Its two variadic functions hand their named parameters and a `va_list` on to a function that
+takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
