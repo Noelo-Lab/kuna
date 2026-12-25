@@ -2225,3 +2225,8 @@ one copies the 16 bits.
 `kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
+
+`kuna-splitparam.xml` checks that a structure copied into a parameter field by field
+keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
+the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
+second variable of the structure is declared (#6).
