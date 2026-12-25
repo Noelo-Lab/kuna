@@ -37,5 +37,5 @@
   <com>quit</com>
 </script>
 <stringmatch name="X87MOVED #1: what a call left in ST0 is no result after a double is copied" min="1" max="1">void moves\(</stringmatch>
-<stringmatch name="X87MOVED #2: a double loaded before the copy is the result" min="1" max="1">long double second\(</stringmatch>
+<stringmatch name="X87MOVED #2: a double loaded before the copy is the result" min="1" max="1">float10 second\(</stringmatch>
 </decompilertest>
