@@ -1288,6 +1288,10 @@ fn generate_flow_once(
     for line in recovered.iter().flat_map(|body| &body.header) {
         fd.warning_header(line);
     }
+    // (kuna `noreturn_propagate`) A no-return rule refused this function.
+    if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
+        fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
     if let Some((baddr, eaddr)) = range {
@@ -1350,6 +1354,13 @@ fn generate_flow_once(
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
+    // A callee followed inside a caller's contract is held to the caller's
+    // extent, so its flow is not the function's own.
+    if crate::kuna_flowgraph::kept() && CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+        data.kuna_flow_graph =
+            crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
+        crate::kuna_flowgraph::note_followed(data.get_address(), data.kuna_flow_graph.as_ref());
+    }
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
@@ -3498,7 +3509,9 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
 /// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
-/// for a bit reinterpretation ([`crate::kuna_compactc`]).
+/// for a bit reinterpretation ([`crate::kuna_compactc`]), and for AArch64
+/// `KUNA_ENTRY_SP`, the stack pointer a function was entered with
+/// ([`crate::kuna_callerstack`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
@@ -3508,6 +3521,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
     if arch.print().options.compact_c.bitcast_macro() {
         out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
+    if crate::kuna_callerstack::is_aarch64(arch) {
+        out.push_str(crate::kuna_callerstack::ENTRY_SP_DEFINE);
     }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves

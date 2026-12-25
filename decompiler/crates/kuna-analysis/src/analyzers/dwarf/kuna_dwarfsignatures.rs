@@ -6,7 +6,7 @@ use super::DieSnap;
 
 pub(super) fn has_signature_information(dies: &BTreeMap<usize, DieSnap>) -> bool {
     dies.values().any(|die| {
-        die.type_ref.is_some()
+        die.has_type_attribute
             || matches!(die.tag, gimli::DW_TAG_formal_parameter | gimli::DW_TAG_unspecified_parameters)
     })
 }
@@ -26,6 +26,8 @@ mod tests {
         assert!(has_signature_information(&dies));
         dies.remove(&2);
         dies.get_mut(&1).unwrap().type_ref = Some(3);
+        assert!(!has_signature_information(&dies), "a result that cannot be read states no signature");
+        dies.get_mut(&1).unwrap().has_type_attribute = true;
         assert!(has_signature_information(&dies));
     }
 }

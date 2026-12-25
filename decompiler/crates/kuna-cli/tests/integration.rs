@@ -645,6 +645,9 @@ mod spilled_stack_stores;
 #[path = "split_struct_params.rs"]
 mod split_struct_params;
 
+#[path = "stack_store_halves_cli.rs"]
+mod stack_store_halves_cli;
+
 #[path = "sse_minss_cli.rs"]
 mod sse_minss_cli;
 
@@ -1203,7 +1206,7 @@ mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
 
-#[path = "stack_store_halves_cli.rs"]
-mod stack_store_halves_cli;
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
