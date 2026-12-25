@@ -2263,3 +2263,10 @@ result of what the call left in ST0, and that a double loaded before the copy st
 do a maximum, a post-increment, a value before three copies and the float of a callee. A
 float the function reads after a call to an unknown callee is a result too when it stays in
 ST0 (#5), and an argument when it is stored for the next call (#6).
+
+`kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
+call with a locked prototype is that call's argument, and that the copy is printed as
+one when the callee has none.
+
+`kuna-reusedargument.xml` checks two copies to the same bytes of the stack for two calls:
+both are read or neither is, and a copy that walks down is not read.
