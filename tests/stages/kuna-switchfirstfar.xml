@@ -1,0 +1,22 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    The switch of kuna-switchfirstslot.xml with its cases 0x20000 bytes past the
+    dispatch. A table's one address may lie 0xffff bytes from its jump, and a
+    farther one is taken for a thunk, whose jump prints with no warning. So the
+    first slot is not followed there and the jump keeps its warning, which is what
+    says that the cases are missing.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">31c9b80200000083f8037710488d15ed000000486304824801d0ffe089c8c3</bytechunk>
+<bytechunk space="ram" offset="0x100100" readonly="true">00ff01000cff010017ff010024ff0100</bytechunk>
+<bytechunk space="ram" offset="0x120000" readonly="true">01f9b801000000e9fbfffdff0fafce4489c0e9f0fffdff83e909b803000000e9e3fffdff31f1e9f1fffdff</bytechunk>
+<symbol space="ram" offset="0x100000" name="state"/>
+</binaryimage>
+<script>
+  <com>load function state</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHFIRSTFAR #1: the unresolved jump keeps its warning" min="1" max="1">jump-as-call|Treating indirect jump as call</stringmatch>
+</decompilertest>

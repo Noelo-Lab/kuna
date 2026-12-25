@@ -81,7 +81,9 @@
 //!   a byte not in that set is a **read-before-write** and vetoes those bytes for
 //!   the whole callee.
 //! * Every path ENDS somewhere — at a `RETURN`, at a nested
-//!   `CALL`/`CALLIND`/`CALLOTHER`, at an unresolved `BRANCHIND`, at a `LOAD`/
+//!   `CALL`/`CALLIND`, at a `CALLOTHER` with no output or a system call's (one
+//!   that only computes a value, such as AArch64's fixed-point `scvtf`, is read
+//!   through), at an unresolved `BRANCHIND`, at a `LOAD`/
 //!   `STORE` naming the register space (an indexed register file), or at an
 //!   undecodable instruction — and the register must already be WRITTEN when it
 //!   does (a `CALLOTHER` with no output that a direct `CALL` handed a stack
@@ -99,8 +101,12 @@
 //!   positive one: the callee demonstrably CLOBBERS the register, so the value
 //!   the caller left there cannot be reaching it.
 //! * An instruction whose p-code contains an internal (constant-space) branch is
-//!   scored against the set it was ENTERED with and credits none of its writes:
-//!   a conditionally-executed write must not hide a later read.
+//!   scored against the set it was ENTERED with plus its writes no such branch
+//!   may skip, and credits no other: a conditionally-executed write must not hide
+//!   a later read.
+//! * A predicated instruction branches to the next one, and the walk goes on
+//!   down both paths. Each side of a conditional branch knows the condition, so
+//!   of two moves on opposite conditions no path skips both ([`flagpaths`]).
 //! * A walk that records NO terminator at all proves nothing either, and this
 //!   one is easy to read the wrong way round: the "written before every
 //!   terminator" test is a conjunction, so over an empty list it holds for every
@@ -144,11 +150,18 @@ const MAX_PROBE_INSTRUCTIONS: u32 = 192;
 /// declares itself incomplete.
 const MAX_WRITTEN_BYTES: usize = 4096;
 
+/// How often the walk takes one instruction for different flag values
+/// ([`flagpaths`]) before it stops telling them apart there.
+const MAX_FLAG_VISITS: usize = 4;
+
 /// How many cuts one summary keeps before declaring itself incomplete.
 const MAX_CUTS: usize = 64;
 
 mod byteset;
 use byteset::ByteSet;
+mod bitinsert;
+mod flagpaths;
+use flagpaths::FlagPath;
 mod stackargs;
 use stackargs::{FirstStackArg, Stored, Temps};
 
@@ -158,6 +171,12 @@ use stackargs::{FirstStackArg, Stored, Temps};
 /// the walk could not cover, so an incomplete summary never vetoes an argument.
 #[derive(Clone, Debug, Default)]
 pub struct CalleeEntryDead {
+    /// Every user op ends its path, one that only computes a value too.
+    stops_at_user_ops: bool,
+    /// Every path runs on as if nothing were known of the condition flags.
+    ignores_flags: bool,
+    /// Did the walk read on past a user op that computes a value?
+    past_user_op: bool,
     /// The `register` space's manager index — the only space this summary
     /// answers for. `-1` when the image has no register space.
     reg_idx: int4,
@@ -932,6 +951,9 @@ impl CalleeEntryDead {
             stored_top_bytes: ByteSet::new(),
             undecodable: false,
             prefix_read_bytes: ByteSet::new(),
+            stops_at_user_ops: false,
+            ignores_flags: false,
+            past_user_op: false,
             complete,
         }
     }
@@ -1069,6 +1091,14 @@ impl ForwardTransfer {
             return false;
         }
         self.cut_meet.as_ref().is_none_or(|c| (off..end).all(|b| c.contains(&(idx, b))))
+    }
+
+    /// Does a value the caller left in `[addr, addr+size)` reach a read of it in
+    /// some body of the closure?
+    pub fn reaches_read(&self, addr: &Address, size: int4) -> bool {
+        let same = addr.get_space().is_some_and(|sp| self.reg_idx >= 0 && sp.get_index() == self.reg_idx);
+        let off = addr.get_offset();
+        same && (off..off.saturating_add(size.max(0) as u64)).any(|b| self.forbidden.contains(&(self.reg_idx, b)))
     }
 }
 
@@ -1283,7 +1313,12 @@ fn taken_reads(
             match arch.default_fp().cloned() {
                 Some(model) if dead.complete => {
                     let regs = crate::p4_calls::kuna_passthrough::general_arg_registers(&model);
-                    let run = crate::p4_calls::kuna_passthrough::taken_run(&dead, through.as_ref(), &regs, full);
+                    let mut run = crate::p4_calls::kuna_passthrough::taken_run(&dead, through.as_ref(), &regs, full);
+                    // A variadic's prologue saves the registers behind the ones
+                    // it names, whatever its caller left there.
+                    if let Some(k) = arch.kuna_protoorder_variadic.get(&key).and_then(|named| named.named_general) {
+                        run.truncate(k as usize);
+                    }
                     let reads = through.as_ref().map_or(&dead.reads_live, |t| &t.reads_live);
                     reads.iter().filter(|r| run.iter().any(|(a, s)| overlaps_read(a, *s, r))).copied().collect()
                 }
@@ -1513,11 +1548,19 @@ struct Frame {
     written: ByteSet,
     pushed: Pushed,
     stored: Stored,
+    flags: FlagPath,
+}
+
+/// What a path had done when the walk took an instruction.
+struct Visit {
+    written: ByteSet,
+    flags: FlagPath,
+    pushed: Pushed,
 }
 
 /// The stack slots a path has pushed registers into, and which register bytes
 /// it never wrote went there, while nothing has read the slot back.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Pushed {
     /// The stack pointer the pushes moved, `(offset, size)` in the register space.
     sp: Option<(u64, u32)>,
@@ -1746,6 +1789,12 @@ pub(super) type Through = HashMap<(int4, u64), Option<ByteSet>>;
 
 /// [`probe_entry_with`], also recording, with `first`, each direct call the
 /// path hands a stack argument ([`stackargs`]).
+///
+/// A walk that reads on past a user op may run out of instructions where one
+/// that ends there would not: box2d's `b2UpdateBodyMassData` meets AArch64's
+/// `movi` early on. The shorter walk then answers. So does the one that does not
+/// tell the condition flags apart where only they lead a path into bytes that
+/// do not decode: such a path is no evidence against what the others read.
 #[allow(clippy::too_many_arguments)]
 fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
@@ -1758,7 +1807,37 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
     through: Option<&Through>,
 ) -> CalleeEntryDead {
-    let mut res = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
+    let probe = |stop, blind| probe_once(tr, entry, reg_idx, follow, traps, stack_args, first, raw_caller, through, stop, blind);
+    let res = probe(false, false);
+    if res.undecodable {
+        let blind = probe(false, true);
+        return if blind.answers() { blind } else { res };
+    }
+    if res.complete || !res.past_user_op {
+        return res;
+    }
+    let short = probe(true, false);
+    if short.complete { short } else { res }
+}
+
+/// [`probe_walk`], ending every path at a user op with `stops_at_user_ops`, and
+/// blind to the condition flags with `ignores_flags`.
+#[allow(clippy::too_many_arguments)]
+fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    reg_idx: int4,
+    follow: bool,
+    traps: &[uint4],
+    stack_args: &std::collections::BTreeMap<u64, usize>,
+    first: Option<&FirstStackArg>,
+    raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
+    through: Option<&Through>,
+    stops_at_user_ops: bool,
+    ignores_flags: bool,
+) -> CalleeEntryDead {
+    let fresh = || CalleeEntryDead { reg_idx, complete: true, stops_at_user_ops, ignores_flags, ..CalleeEntryDead::default() };
+    let mut res = fresh();
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
         return res;
@@ -1772,12 +1851,13 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         written: ByteSet::new(),
         pushed: Pushed::default(),
         stored: Stored::default(),
+        flags: FlagPath::default(),
     }];
     let mut skips = Vec::new();
     let skip_to = if follow { Skips::Aside(&mut skips) } else { Skips::Dropped };
     walk(tr, &mut res, start, skip_to, traps, stack_args, first, raw_caller, through);
     if res.complete && !skips.is_empty() {
-        let mut late = CalleeEntryDead { reg_idx, complete: true, ..CalleeEntryDead::default() };
+        let mut late = fresh();
         walk(tr, &mut late, skips, Skips::Walked, traps, stack_args, first, raw_caller, through);
         res.skipped = Some(Box::new(late));
     }
@@ -1832,7 +1912,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
     raw_caller: Option<&dyn Fn(&Address) -> Option<u32>>,
     through: Option<&Through>,
 ) {
-    let mut visited: HashMap<(int4, u64), ByteSet> = HashMap::new();
+    let mut visited: HashMap<(int4, u64), Vec<Visit>> = HashMap::new();
     let mut budget = MAX_PROBE_INSTRUCTIONS;
     let follow = !matches!(skips, Skips::Dropped);
     let mut found = Vec::new();
@@ -1852,19 +1932,27 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         let key = (sp.get_index(), offset);
         // A revisit whose incoming written set is a SUPERSET of one already
         // processed adds nothing: the earlier, more conservative pass recorded
-        // at least every read-before-write this one would.
-        if let Some(prev) = visited.get(&key) {
-            if prev.is_subset(&frame.written) {
-                frame.pushed.flush(res);
-                continue;
-            }
+        // at least every read-before-write this one would, where it allowed
+        // every flag value this one does.
+        let seen = visited.entry(key).or_default();
+        if seen.len() >= MAX_FLAG_VISITS {
+            frame.flags = FlagPath::default();
         }
-        visited.insert(key, frame.written.clone());
-        if budget == 0 || res.cuts.len() > MAX_CUTS || frame.written.len() > MAX_WRITTEN_BYTES {
+        if let Some(prev) = seen.iter().find(|v| v.written.is_subset(&frame.written) && v.flags.covers(&frame.flags)) {
+            // That pass also finds what reads back the same pushes.
+            if prev.pushed != frame.pushed {
+                frame.pushed.flush(res);
+            }
+            continue;
+        }
+        // Walked again for its flags alone, an instruction costs no budget.
+        let again = seen.iter().any(|v| v.written.is_subset(&frame.written));
+        seen.push(Visit { written: frame.written.clone(), flags: frame.flags.clone(), pushed: frame.pushed.clone() });
+        if (budget == 0 && !again) || res.cuts.len() > MAX_CUTS || frame.written.len() > MAX_WRITTEN_BYTES {
             res.complete = false;
             break;
         }
-        budget -= 1;
+        budget -= u32::from(!again);
         let mut emit = EntryEmit::default();
         let len = match tr.one_instruction(&mut emit, &frame.at) {
             Ok(n) if n > 0 => n,
@@ -1880,13 +1968,21 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         if expected_len.is_some_and(|expected| len as u32 != expected) {
             continue;
         }
+        if let Some(reg) = bitinsert::fills(tr, &emit, &frame.at, len, res.reg_idx) {
+            bitinsert::forget(&mut emit, &reg, res.reg_idx);
+        }
         let skip = if follow { Some(&mut found) } else { None };
-        let paths = (frame.pushed, frame.stored);
-        match step_instruction(
-            res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first,
-            raw_caller.is_some(), through,
-        ) {
-            Some(next) => todo.extend(next),
+        let paths = (frame.pushed, frame.stored, frame.flags);
+        match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first, through) {
+            // The path that skips a predicated write goes first: it has the
+            // smaller written set, so the one that ran it is a superset where
+            // the two meet, and costs no second walk of what follows.
+            Some(mut next) => {
+                if next.len() == 2 && next[0].at == next[1].at {
+                    next.reverse();
+                }
+                todo.extend(next)
+            }
             None => break,
         }
         match &mut skips {
@@ -1895,6 +1991,19 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
             Skips::Walked => todo.append(&mut found),
         }
     }
+}
+
+/// The first op the internal branch `op`, the instruction's op `k` of `len`,
+/// does not skip: past every one where it does not branch ahead inside the
+/// instruction.
+fn skip_end(op: &RawOp, k: usize, len: usize) -> usize {
+    let internal = |v: &&VarnodeData| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    op.ins
+        .first()
+        .filter(internal)
+        .and_then(|v| k.checked_add(usize::try_from(v.offset).ok()?))
+        .filter(|&end| end > k && end <= len)
+        .unwrap_or(usize::MAX)
 }
 
 /// Count a user op whose instruction then only computes and returns, and keep
@@ -1948,6 +2057,7 @@ fn end_at_return(
                     written: w.clone(),
                     pushed: Pushed::default(),
                     stored: Stored::default(),
+                    flags: FlagPath::default(),
                 }),
         ),
         _ => res.lost |= !targets.is_empty(),
@@ -2021,20 +2131,20 @@ fn step_instruction(
     res: &mut CalleeEntryDead,
     emit: &EntryEmit,
     written: ByteSet,
-    (mut pushed, mut stored): (Pushed, Stored),
+    (mut pushed, mut stored, mut flags): (Pushed, Stored, FlagPath),
     at: &Address,
     len: i32,
     skip: Option<&mut Vec<Frame>>,
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
-    raw_caller: bool,
     through: Option<&Through>,
 ) -> Option<Vec<Frame>> {
-    let incoming = written.clone();
     let mut cur = written;
+    let mut skipped_to = 0;
     let mut targets: Vec<Address> = Vec::new();
     let mut before: Vec<ByteSet> = Vec::new();
+    let mut taken: Vec<FlagPath> = Vec::new();
     let mut ends_flow = false;
     let multi_store = emit
         .ops
@@ -2073,10 +2183,9 @@ fn step_instruction(
     let mut moved = 0;
     for (k, op) in emit.ops.iter().enumerate() {
         let pushing = push.as_ref().is_some_and(|(_, ks)| ks.contains(&k));
-        // Reads. An instruction that branches inside itself is scored against
-        // the set it was entered with, since a conditionally-executed write
-        // earlier in the same instruction may not have run.
-        let base = if emit.internal_flow { &incoming } else { &cur };
+        // Reads. `cur` holds no write an instruction that branches inside itself
+        // may have skipped (see the writes below).
+        let base = &cur;
         let value_erasing = is_value_erasing(op);
         let formal = value_erasing || compares_with_itself(op);
         for (i, v) in op.ins.iter().enumerate() {
@@ -2161,6 +2270,7 @@ fn step_instruction(
                                         written: after,
                                         pushed: Pushed::default(),
                                         stored: Stored::default(),
+                                        flags: FlagPath::default(),
                                     }]);
                                 }
                                 // A call this walk cannot carry past, inside an
@@ -2188,6 +2298,21 @@ fn step_instruction(
                     && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4)))
                     && emit.ops[k + 1..].iter().any(|o| o.opc == OpCode::CPUI_CALL)
                     && first.is_some_and(|f| f.from_registers && stored.passes_stack_argument(f)) => {}
+            // A user op that computes a value runs no other code: AArch64's
+            // fixed-point `scvtf s1, s1, #8` is `CALLOTHER 0xcc` with an output.
+            // Its operands were read above, its output is written below, and the
+            // path goes on, where libtiff `TIFFCIELab16ToXYZ` stores through
+            // the `x4` and `x6` it was handed. A user op with no output may do
+            // anything (a barrier, a cache operation, a mode switch), and a
+            // system call's kernel reads registers no operand names: both still
+            // end the path.
+            OpCode::CPUI_CALLOTHER
+                if op.out.is_some()
+                    && !res.stops_at_user_ops
+                    && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4))) =>
+            {
+                res.past_user_op = true;
+            }
             OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND => {
                 pushed.flush(res);
                 if op.opc == OpCode::CPUI_CALLOTHER
@@ -2237,12 +2362,32 @@ fn step_instruction(
                     // whole instruction is being read anyway.
                     Some(sp) if sp.get_type() == spacetype::IPTR_CONSTANT => {}
                     Some(sp) => {
-                        targets.push(Address::new(Rc::clone(sp), op.ins[0].offset));
-                        if skip.is_some() || raw_caller {
-                            before.push(cur.clone());
-                        }
+                        let target = Address::new(Rc::clone(sp), op.ins[0].offset);
+                        // Each side of a conditional branch, a predicated
+                        // instruction's included, knows the condition from here on.
+                        let cond = op.ins.get(1).filter(|_| op.opc == OpCode::CPUI_CBRANCH && !emit.internal_flow);
+                        let on = |value: bool| match cond {
+                            Some(c) if !res.ignores_flags => flags.assume(&emit.ops[..k], c, value, res.reg_idx),
+                            _ => Some(flags.clone()),
+                        };
+                        let (jump, fall) = (on(true), on(false));
+                        let Some(jump) = jump else { continue };
+                        taken.push(jump);
+                        targets.push(target);
+                        // The path that takes the branch has run only the ops
+                        // before it: x86 `cmovnz %rsi,%rdi` is `CBRANCH
+                        // inst_next` and then the write of `rdi`, so on the
+                        // branch `rdi` still holds the caller's value.
+                        before.push(cur.clone());
                         if op.opc == OpCode::CPUI_BRANCH {
                             ends_flow = true;
+                        }
+                        match fall {
+                            Some(fall) => flags = fall,
+                            None => {
+                                ends_flow = true;
+                                break;
+                            }
                         }
                     }
                     None => {
@@ -2256,8 +2401,17 @@ fn step_instruction(
             }
             _ => {}
         }
-        // Writes, credited only for an instruction with no internal branching.
-        if !emit.internal_flow {
+        if let Some(o) = op.out.as_ref().filter(|o| o.space.as_ref().is_some_and(|s| s.get_index() == res.reg_idx)) {
+            flags.wrote(o.offset, o.size as u64);
+        }
+        // Writes. In an instruction that branches inside itself, those one of
+        // its branches may skip do not always run: Thumb's `mrs r1, IPSR` clears
+        // `r1`, and then ors a value into it where the mode is privileged.
+        // AArch64's `sdiv` writes its result past the end of the skip.
+        if emit.internal_flow && matches!(op.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH) {
+            skipped_to = skipped_to.max(skip_end(op, k, emit.ops.len()));
+        }
+        if k >= skipped_to {
             if let Some(o) = &op.out {
                 if let Some(sp) = o.space.as_ref() {
                     if sp.get_index() == res.reg_idx {
@@ -2276,19 +2430,23 @@ fn step_instruction(
             }
         }
     }
-    // On a raw Thumb IT skip, the writes after the branch never ran.
+    // A branch target starts from what was written when the branch was taken,
+    // not from the writes after it in the same instruction (a raw Thumb IT
+    // skip, x86 `cmov`, an ARM predicated instruction): those never ran there.
     let mut before = before.into_iter();
     let mut next: Vec<Frame> = targets
         .into_iter()
-        .map(|t| Frame {
+        .zip(taken)
+        .map(|(t, flags)| Frame {
             at: t,
-            written: if raw_caller { before.next().unwrap() } else { cur.clone() },
+            written: before.next().unwrap_or_else(|| cur.clone()),
             pushed: pushed.clone(),
             stored: stored.clone(),
+            flags,
         })
         .collect();
     if !ends_flow {
-        next.push(Frame { at: at + len as i64, written: cur, pushed, stored });
+        next.push(Frame { at: at + len as i64, written: cur, pushed, stored, flags });
     }
     Some(next)
 }
@@ -2578,8 +2736,26 @@ pub fn trial_is_dead_in_callee(
     if entry.is_invalid() {
         return false;
     }
+    // A register the callee's own recovered list names is a slot of it, and a
+    // call binds its arguments by slot: leaving this one out refuses every
+    // argument behind it. libtiff arm64 `_TIFFfreeExt(tif, p)` never reads
+    // `tif`, and gcc passes the NULL its caller means there in the `x0` a
+    // failed `_TIFFreallocExt` left it in. The registers a variadic save area
+    // only spills are no slots.
+    if data.kuna_protoorder_types(entry).is_some_and(|s| {
+        let saves = crate::p4_calls::kuna_passthrough::spills_registers(data.get_call_specs(call_idx).proto(), s);
+        s.inputs.iter().any(|(a, n, _)| {
+            a.get_space().zip(trial_addr.get_space()).is_some_and(|(x, y)| x.get_index() == y.get_index())
+                && a.get_offset() < trial_addr.get_offset().wrapping_add(trial_size as u64)
+                && trial_addr.get_offset() < a.get_offset().wrapping_add(*n as u64)
+                && !(saves && s.spilled.contains(a))
+        })
+    }) {
+        return false;
+    }
     let call = data.get_call_specs(call_idx);
-    let dead = match data.kuna_callee_entry_dead(entry) {
+    // A body that ran into bytes that do not decode proves nothing.
+    let dead = match data.kuna_callee_entry_dead(entry).filter(|d| d.answers()) {
         Some(d) if crate::kuna_armfloatargs::vfp_slot(data, call, trial_addr, trial_size) => {
             d.proves_dead_firmly(trial_addr, trial_size)
         }
@@ -2587,6 +2763,16 @@ pub fn trial_is_dead_in_callee(
         None => false,
     };
     if !dead {
+        return false;
+    }
+    // Nor is one in front of a register of its file the callee reads: no trial
+    // behind an unused one is an argument. mujs's `jsV_numbertostring(J, buf, f)`
+    // never reads `J`, and its calls lost `buf`.
+    if data.kuna_callee_entry_dead(entry).is_some_and(|d| {
+        crate::p4_calls::kuna_passthrough::registers_behind(call.proto(), trial_addr, trial_size)
+            .iter()
+            .any(|(a, n)| d.reads_low_byte(a, *n, true, true))
+    }) {
         return false;
     }
     let op = data.get_call_specs(call_idx).get_op();

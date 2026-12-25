@@ -22,7 +22,8 @@
     (calloverlap auto) each takes the four bytes setf reads. pass forwards
     its own xmm0 to half, which reads it: that trial is the caller's input,
     and in both passes the call passes it. vf tests al and saves every xmm
-    register, so the float getf leaves in xmm0 is not passed.
+    register, so the float getf leaves in xmm0 is not passed. Its body
+    returns the int it loads, which leftover returns in turn.
 
     The fixtures: floatret_wrap_gcc_O2's main calls set_gi_bits(-7.5f) after
     a pxor elsewhere in main. armfloatreturn_armhf.o (hard-float ARM) passes
@@ -96,7 +97,7 @@
 <stringmatch name="calleefloatreads #3: by default setf takes the float converted after the pxor" min="1" max="1">^  setf\(\(float4\)a0\);$</stringmatch>
 <stringmatch name="calleefloatreads #4: by default caller takes the int it converts" min="1" max="1">^void caller\(int4 a0\)$</stringmatch>
 <stringmatch name="calleefloatreads #5: both passes forward pass's own xmm0 to half" min="2" max="2">v1 = \(float8\)half\(a0\); // tail-call</stringmatch>
-<stringmatch name="calleefloatreads #6: neither pass hands a variadic callee the float getf left in xmm0" min="2" max="2">^  vf\(k\);$</stringmatch>
+<stringmatch name="calleefloatreads #6: neither pass hands a variadic callee the float getf left in xmm0" min="2" max="2">^  return vf\(k\);$</stringmatch>
 <stringmatch name="calleefloatreads #7: main takes argc alone" min="1" max="1">^int4 main\(int4 argc\)( // ternary)?$</stringmatch>
 <stringmatch name="calleefloatreads #8: main passes -7.5f to set_gi_bits" min="1" max="1">^  set_gi_bits\(dat_2070\);$</stringmatch>
 <stringmatch name="calleefloatreads #9: main passes the double it computes to wrapnegd" min="1" max="1">^  wrapnegd\(\(float8\)argc \* dat_2080\);$</stringmatch>

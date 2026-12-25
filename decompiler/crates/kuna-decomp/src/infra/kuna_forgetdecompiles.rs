@@ -77,8 +77,8 @@ impl Architecture {
     /// first decompile after `before` would: the statements a callee's
     /// recovery made for its callers, the whole-binary run's ledgers, the
     /// per-image caches, the lowered-switch cascades, the float scan's answer,
-    /// the decode modes the decompiles painted and the warnings the drives
-    /// published. A cache is read again on its next use. The comments are the
+    /// the decode modes the decompiles painted, the p-code of a recovered body
+    /// and the warnings the drives published. A cache is read again on its next use. The comments are the
     /// snapshot's: a comment directive's comment is seeded again when its
     /// function is decompiled, and a warning is published again by the drive
     /// that finds it, so neither stays from an earlier decompile. The
@@ -88,6 +88,7 @@ impl Architecture {
     pub fn kuna_forget_decompiles(&mut self, before: &KunaBeforeDecompiles) {
         // What each callee stated for the callers decompiled after it.
         self.kuna_protoorder_types.clear();
+        self.kuna_protoorder_variadic.clear();
         self.kuna_returned_outputs.clear();
         self.kuna_callret_types.clear();
         self.kuna_narrowret.clear();
@@ -119,6 +120,9 @@ impl Architecture {
         // The lowered-switch cascades a decompile found, which a later decompile
         // of the same function would apply from its first pass on.
         self.allacts.kuna_lowered_switch.borrow_mut().clear();
+        // The p-code of the last body a deobfuscator recovered, which every
+        // decode of its function's entry would read.
+        crate::kuna_deobf::uninstall(self);
         // What the load may state.
         self.kuna_float_globals = before.float_globals.clone();
         self.commentdb = before.commentdb.clone();
@@ -161,11 +165,11 @@ mod tests {
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
                 "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
-                "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_snapshot_cache", "kuna_stack_probes",
+                "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
                 "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",
                 "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
                 "loader_swift_enum_cases", "loader_transfer_sites", "mmio_field_masks", "msvcsig_import_slots",
-                "noreturn_import_slots", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
+                "noreturn_import_slots", "noreturn_refusals", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",

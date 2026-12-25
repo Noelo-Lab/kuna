@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}",
+    "--option",
+    "protoorder",
+    "off"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadlead_aarch64",
+    "binary_sha256": "a37ff0651adfbd0bd59b96acc5db1df2fb32a02abf01062a77b5b5055954a63e",
+    "binary_size": 1112,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadlead_aarch64",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_2101bc\\(dat_220268,a1 \\+ 1,a2\\);"
+    ],
+    "stdout_absent": [
+      "sub_2101bc\\(\\)"
+    ]
+  },
+  "notes": "mujs jsV_numbertostring(J, buf, f) never reads J, and clang leaves an earlier result in x0. That register was marked as no argument, and every argument behind it went with it: sub_2101bc().",
+  "probe_id": "p-fe234fad983c"
+}

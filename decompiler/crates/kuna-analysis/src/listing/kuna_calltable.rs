@@ -21,7 +21,8 @@
 //! handlers of a call table. Where [`super::kuna_dispatchframe`] proves a target
 //! is a block of the jumping function, the entries only the gap walk proposed do
 //! not vote and none of them on a case is a function; elsewhere they vote like
-//! any other, and one on a case is kept.
+//! any other, and one on a case is kept. On i386, where the walk does not decode
+//! the cases, what they run into is dropped too ([`crate::aif::kuna_casecode`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -116,6 +117,7 @@ pub fn scan(
         within: None,
     };
     let arm = object::Object::architecture(file) == object::Architecture::Arm;
+    let i386 = object::Object::architecture(file) == object::Architecture::I386;
     let mut calls: BTreeSet<u64> = BTreeSet::new();
     let mut cases: BTreeSet<u64> = BTreeSet::new();
     // An indexed call can only add an entry where a read-only word points at
@@ -162,22 +164,27 @@ pub fn scan(
     let reads: Vec<_> = reads
         .into_iter()
         .map(|(call, vma, owner, read)| {
-            let unsure = !call && read.cases.iter().any(|t| entries.contains(t) && !attested.contains(t));
+            let guess = |t: &u64| entries.contains(t) && !attested.contains(t);
+            let unsure = !call && (i386 && !guessed.is_empty() || read.cases.iter().any(guess));
             let own = unsure
                 && owner.zip(frames.as_mut()).is_some_and(|(owner, f)| f.shares_body(owner, vma, &read.cases));
-            (call, owner, read, own)
+            (call, vma, owner, read, own)
         })
         .collect();
     let mut own_cases: BTreeSet<u64> = BTreeSet::new();
-    for (call, owner, read, own) in &reads {
+    let mut case_code: HashSet<u64> = HashSet::new();
+    for (call, vma, owner, read, own) in &reads {
         if !call && !unchecked(*call, read) && !is_call_table(&read.cases, false, foreign(*owner, *own)) {
             cases.extend(read.cases.iter().copied());
             if *own {
                 own_cases.extend(read.cases.iter().copied());
+                if let Some((owner, f)) = owner.zip(frames.as_mut()).filter(|_| i386) {
+                    case_code.extend(f.case_code(owner, *vma, &read.cases));
+                }
             }
         }
     }
-    for (call, owner, read, own) in reads {
+    for (call, _, owner, read, own) in reads {
         if unchecked(call, &read) {
             let inside = |t: u64| cases.contains(&t) || (decoded.contains(&t) && !entries.contains(&t));
             let run = call_table_run(read.cases, arm, inside);
@@ -195,5 +202,8 @@ pub fn scan(
         .filter(|(&e, _)| !listing.is_called(e) && (!guessed.contains(&e) || own_cases.contains(&e)))
         .map(|(&e, _)| e)
         .collect();
+    let inside = guessed.iter().copied().filter(|e| case_code.contains(e) && !own_cases.contains(e)).collect();
+    let code_space = Rc::clone(&code_space);
+    out.case_entries.extend(crate::aif::kuna_casecode::unsupported(file, listing, translate, code_space, inside));
     out
 }

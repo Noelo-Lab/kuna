@@ -4890,7 +4890,11 @@ the translator's cache of it
 the forget puts the copy back. A MIPS image's unaligned load/store pairs, which
 the first flow after the load paints into the context once
 (`kuna_mipsunaligned (paint)`), go with it, and the forget lets the next flow
-paint them again. A table added to `Architecture` is cleared by the forget or
+paint them again. The p-code a deobfuscator installed for the last body it
+recovered is taken down (`decompiler/crates/kuna-decomp/src/deobf/kuna_deobf.rs
+(uninstall)`), so a request that reads instructions sees the program's own, while
+the recovered bodies stay: they depend on the image and the options alone.
+A table added to `Architecture` is cleared by the forget or
 named, with why it may stay, in the `KEPT` list of the module's tests: one of
 them reads the struct's fields and fails on a table in neither place.
 
