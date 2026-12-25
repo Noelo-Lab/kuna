@@ -5278,12 +5278,14 @@ impl JumpModel for JumpBasicModel {
         if addresstable.is_empty() {
             return Ok(true);
         }
-        let mut i = Self::reasonable_rows(fd, addresstable);
+        let unguarded = self.unguarded(fd);
+        let rows = if unguarded { Self::code_rows(fd, addresstable) } else { addresstable.as_slice() };
+        let mut i = Self::reasonable_rows(fd, rows);
         if i == 0 {
             return Ok(false);
         }
         self.run_on = false;
-        if self.unguarded(fd) {
+        if unguarded {
             if let Some(kept) = self.own_values(fd, addresstable) {
                 self.keep_values(kept);
                 return Ok(true);
@@ -5356,14 +5358,12 @@ impl JumpModel for JumpBasicModel {
 impl JumpBasicModel {
     /// The number of leading rows of a non-empty `addresstable` the sanity
     /// check keeps: none when the first is zero, else up to the first row that
-    /// is zero, or far from the first with no load-image data behind it, or no
-    /// code by [`Self::code_rows`].
+    /// is zero, or far from the first with no load-image data behind it.
     fn reasonable_rows(fd: &Funcdata, addresstable: &[Address]) -> usize {
         let addr0 = addresstable[0].get_offset();
         if addr0 == 0 {
             return 0;
         }
-        let addresstable = Self::code_rows(fd, addresstable);
         let mut i = 1;
         while i < addresstable.len() {
             let oi = addresstable[i].get_offset();
@@ -5383,7 +5383,9 @@ impl JumpBasicModel {
     /// that holds it is not executable. So a table of labels ends at the dynamic
     /// section behind it, whose tags and sizes are small numbers. Where the first
     /// row is no code either, the segments say nothing about this table, and every
-    /// row stays.
+    /// row stays. Only for a table that no guard bounds: a row that the code's own
+    /// check lets through is an entry, and code can lie in a segment that is made
+    /// executable at run time.
     fn code_rows<'a>(fd: &Funcdata, rows: &'a [Address]) -> &'a [Address] {
         let loader = fd.get_arch().loader.as_ref().and_then(|loader| loader.try_borrow().ok());
         let Some(loader) = loader else { return rows };
@@ -5432,7 +5434,7 @@ impl JumpBasicModel {
         }
         let wrap = values.iter().position(|&value| value < values[0])?;
         let ordered: Vec<Address> = rows[wrap..].iter().chain(&rows[..wrap]).cloned().collect();
-        let reasonable = Self::reasonable_rows(fd, &ordered);
+        let reasonable = Self::reasonable_rows(fd, Self::code_rows(fd, &ordered));
         let own = Self::own_rows(fd, &ordered[..reasonable])?;
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }

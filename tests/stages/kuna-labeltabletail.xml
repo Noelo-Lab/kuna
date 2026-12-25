@@ -11,6 +11,9 @@
     Fixed: five targets, and each dispatch is a switch over them.
     Before: the rows ran on into the dynamic section, and `run` got targets in the ELF
     header and in data, printed as "bad instruction data".
+
+    `pick` in guarded_row_x86_64.s checks its index, so each of its four rows is an entry,
+    also the one that lies in a segment that is not executable in the file.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 </binaryimage>
@@ -19,10 +22,16 @@
 <com>load file decompiler/crates/kuna-analysis/tests/fixtures/label_table_tail_x86_64.so</com>
 <com>read symbols</com>
 <com>load addr 0x12a0</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file decompiler/crates/kuna-analysis/tests/fixtures/guarded_row_x86_64</com>
+<com>read symbols</com>
+<com>load function pick</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="LABELTABLETAIL #1: no target lies outside the code" min="0" max="0">bad instruction data|unmapped memory</stringmatch>
-<stringmatch name="LABELTABLETAIL #2: each of the five dispatches is a switch" min="5" max="5">switch\(</stringmatch>
+<stringmatch name="LABELTABLETAIL #2: each of the five dispatches is a switch, and pick is one" min="6" max="6">switch\(</stringmatch>
 <stringmatch name="LABELTABLETAIL #3: the last label is the highest case" min="5" max="5">case 4:</stringmatch>
 <stringmatch name="LABELTABLETAIL #4: no row behind the table is a case" min="0" max="0">case ([5-9]|0x[0-9a-f]+|1[0-9]):</stringmatch>
+<stringmatch name="LABELTABLETAIL #5: a row that the code's own check lets through is an entry" min="1" max="1">^      return 0xc;$</stringmatch>
+<stringmatch name="LABELTABLETAIL #6: and so is the one behind it" min="1" max="1">^      return 0xd;$</stringmatch>
 </decompilertest>

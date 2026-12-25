@@ -3156,8 +3156,10 @@ the case targets.
    behind it, or (kuna) at the first one whose segment is not executable
    (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
    table, as the small numbers of a dynamic section do behind an interpreter's
-   labels. Where the code segment also maps the file's headers, such a number
-   still passes for code. The pass rejects the table outright if the *first*
+   labels. Only a table that no guard bounds ends there (`unguarded`): a row that
+   the code's own check lets through is an entry, and its code can lie in a segment
+   that is made executable at run time. Where the code segment also maps the file's
+   headers, a small number still passes for code. The pass rejects the table outright if the *first*
    entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant

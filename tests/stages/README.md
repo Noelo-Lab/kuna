@@ -1129,7 +1129,7 @@ in nulls and a switch whose mask is wider than its table are still switches.
 labels of a computed `goto` in writable memory, and an object file's constant
 table in `.data.rel.ro`. `kuna-labeltabletail.xml` checks that such a table ends at
 its last label where a dynamic section follows it, whose small numbers were read as
-addresses.
+addresses, and that a table whose index the code checks keeps every row.
 
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
