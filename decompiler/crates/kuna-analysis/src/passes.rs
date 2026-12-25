@@ -869,6 +869,22 @@ pub fn run_listing_consumers_replaying(
     )
 }
 
+/// The ARM32 literal pools the instructions of `listing` prove
+/// ([`pool_extents`](crate::listing::kuna_poolextents::pool_extents)), none for
+/// another processor.
+fn arm_pool_extents(listing: &crate::listing::Listing, arch: &Architecture) -> Vec<(u64, u64)> {
+    if !listing.has_assembly() || !crate::loadimage_object::is_arm32_language(&arch.archid) {
+        return Vec::new();
+    }
+    let Some(code_space) = arch.manage().get_default_code_space() else { return Vec::new() };
+    let mode = crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(code_space) };
+    crate::listing::kuna_poolextents::pool_extents(
+        listing,
+        &|at, operands| crate::aif::kuna_poolentry::literal_target(at, operands, &mode),
+        &crate::aif::kuna_poolentry::wide,
+    )
+}
+
 /// Observe the final accepted Listing once, without enabling a consumer or applying its output.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn run_listing_consumers_replaying_observed(
@@ -1458,8 +1474,9 @@ pub fn run_listing_consumers_replaying_observed(
     // disproves seeds nothing (`listing/kuna_returningname.rs`).
     let mut known = AnalysisOutput::default();
     if arch.analysis_listing && arch.analysis_noreturn_known {
-        known.returning_names =
-            crate::listing::kuna_returningname::returning_names(&file, bytes, &listing, noreturn_seeds);
+        known.returning_names = crate::listing::kuna_returningname::returning_names(
+            &file, bytes, &listing, noreturn_seeds, || arm_pool_extents(&listing, arch),
+        );
     }
     let noreturn_seeds: Vec<u64> =
         noreturn_seeds.iter().copied().filter(|at| !known.returning_names.contains(at)).collect();
@@ -1560,19 +1577,10 @@ pub fn run_listing_consumers_replaying_observed(
     // (kuna `poolextents`) The ARM32 literal pools the Listing's trusted
     // instructions prove, for the flow walk's `funcboundflow` bound. See
     // `listing/kuna_poolextents.rs`.
-    if arch.analysis_listing
-        && listing.has_assembly()
-        && crate::loadimage_object::is_arm32_language(&arch.archid)
-    {
-        if let Some(code_space) = arch.manage().get_default_code_space() {
-            let mode = crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(code_space) };
-            let mut pe_out = AnalysisOutput::default();
-            pe_out.arm_pool_extents = crate::listing::kuna_poolextents::pool_extents(
-                &listing,
-                &|at, operands| crate::aif::kuna_poolentry::literal_target(at, operands, &mode),
-                &crate::aif::kuna_poolentry::wide,
-            );
-            out.push(("poolextents", pe_out));
+    if arch.analysis_listing {
+        let arm_pool_extents = arm_pool_extents(&listing, arch);
+        if !arm_pool_extents.is_empty() {
+            out.push(("poolextents", AnalysisOutput { arm_pool_extents, ..Default::default() }));
         }
     }
 

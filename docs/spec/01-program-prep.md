@@ -14198,13 +14198,16 @@ the known names seed the Listing's rules, each function the image defines under 
 listed name is searched from its entry for a RETURN. A call is assumed to come back
 unless its callee is held to never return, a jump to an import returns to the
 caller, a trap that lifts to a call and a RETURN (`int3`) does not come back, and no
-computed jump is followed. A RETURN that is reached drops the name, at the function
+computed jump is followed. On ARM32 the literal pool after a function's last call is
+decoded too, so a RETURN that is reached only through a pool (`arm_pool_extents`) does
+not count. A RETURN that is reached drops the name, at the function
 and at the PLT stubs bound to it, and the search repeats until no other name falls.
 A body that shows no RETURN, or that cannot be read to its end, keeps the name. The
 names that hold by contract (`exit`, `longjmp`, `__stack_chk_fail`, `__cxa_throw`,
 `_Unwind_Resume` and the others in `BY_CONTRACT`) are not searched, since their
-bodies can hold a return that is never the caller's, and an import has no body to
-search. `AnalysisOutput::returning_names` carries the dropped addresses: a merge
+bodies can hold a return that is never the caller's, nor is a sanitizer's
+interceptor of a listed name, which enters libc's own through a pointer, and an
+import has no body to search. `AnalysisOutput::returning_names` carries the dropped addresses: a merge
 drops their no-return facts, and the flow-time name match
 ([02](02-lift-and-flow.md) §2.4) skips them. The rule needs the Listing, so a
 relocatable object keeps every name, and it reads the symbol table, so a function

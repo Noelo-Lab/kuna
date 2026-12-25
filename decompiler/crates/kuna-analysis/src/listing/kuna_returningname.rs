@@ -13,8 +13,16 @@
 //!
 //! The search assumes that a call comes back unless its callee is itself held to
 //! never return, and that a jump to an import comes back to the caller. It follows
-//! no computed jump, and no fall-through past the function's end.
+//! no computed jump, and neither the fall-through nor a skipped conditional
+//! instruction past the function's end.
+//!
+//! On ARM32 a function that ends in a call which does not come back is followed by
+//! its literal pool, and the walk decodes the pool: glibc's Thumb `__assert_fail`
+//! ends in `bl __assert_fail_base` and a constant that spells a `b` into other code.
+//! So a return counts there only if no literal pool ([`kuna_poolextents`](super::kuna_poolextents)) is on
+//! the way.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use object::{Object, ObjectSymbol, SymbolKind};
@@ -58,12 +66,14 @@ struct Defined {
 
 /// The addresses, of functions and of import stubs bound to them, at which a listed
 /// name does not mean "never returns". `noreturn` holds the addresses that the
-/// load-time passes state to never return.
+/// load-time passes state to never return. `pools` gives the image's literal pools,
+/// ascending.
 pub(crate) fn returning_names(
     file: &object::File<'_>,
     bytes: &[u8],
     listing: &Listing,
     noreturn: &[u64],
+    pools: impl Fn() -> Vec<(u64, u64)>,
 ) -> Vec<u64> {
     let descriptors = Descriptors::read(file);
     let mut returning = Vec::new();
@@ -76,10 +86,19 @@ pub(crate) fn returning_names(
     let mut held: HashSet<u64> = stated.chain(defined.iter().map(|f| f.code)).collect();
     let stubs = import_addresses(file, bytes);
     defined.retain(|f| !stubs.contains(&f.code));
+    // Reading the pools takes a pass over the whole Listing, so only a function that
+    // seems to return asks for them.
+    let found = OnceCell::new();
+    let returns = |f: &Defined, held: &HashSet<u64>| {
+        reaches_return(listing, f, held, &stubs, &[])
+            && match found.get_or_init(&pools).as_slice() {
+                [] => true,
+                pools => reaches_return(listing, f, held, &stubs, pools),
+            }
+    };
     // Each name that falls lets its callers' bodies be read past the call to it.
     loop {
-        let (fallen, kept): (Vec<_>, Vec<_>) =
-            defined.into_iter().partition(|f| reaches_return(listing, f, &held, &stubs));
+        let (fallen, kept): (Vec<_>, Vec<_>) = defined.into_iter().partition(|f| returns(f, &held));
         if fallen.is_empty() {
             return returning;
         }
@@ -100,11 +119,17 @@ fn import_addresses(file: &object::File<'_>, bytes: &[u8]) -> HashSet<u64> {
     stubs.chain(crate::loader::kuna_elfgotimports::function_slots(file).into_iter().map(|(at, _)| at)).collect()
 }
 
-/// The functions the image defines under a listed name, one per symbol.
+/// The functions the image defines under a listed name, one per symbol. A sanitizer's
+/// `abort` or `pthread_exit` calls libc's own through a pointer, so a function that is
+/// also named an interceptor is left out.
 fn defined(file: &object::File<'_>, descriptors: &Descriptors) -> Vec<Defined> {
+    let symbols = || file.symbols().chain(file.dynamic_symbols());
+    let intercepts = |name: &str| name.trim_start_matches('_').starts_with("interceptor_");
+    let interceptors: HashSet<u64> =
+        symbols().filter(|sym| sym.name().is_ok_and(intercepts)).map(|sym| sym.address()).collect();
     let mut out = Vec::new();
-    for sym in file.symbols().chain(file.dynamic_symbols()) {
-        if sym.kind() != SymbolKind::Text || !sym.is_definition() {
+    for sym in symbols() {
+        if sym.kind() != SymbolKind::Text || !sym.is_definition() || interceptors.contains(&sym.address()) {
             continue;
         }
         if !sym.name().is_ok_and(|name| is_judged(file, name)) {
@@ -130,22 +155,35 @@ fn is_judged(file: &object::File<'_>, name: &str) -> bool {
     })
 }
 
-/// Does the entry of `f` reach a return, when the functions `held` never return and
-/// the import `stubs` outside them do?
-fn reaches_return(listing: &Listing, f: &Defined, held: &HashSet<u64>, stubs: &HashSet<u64>) -> bool {
+/// Does the entry of `f` reach a return, when the functions `held` never return, the
+/// import `stubs` outside them do, and the literal `pools` are no code?
+fn reaches_return(
+    listing: &Listing,
+    f: &Defined,
+    held: &HashSet<u64>,
+    stubs: &HashSet<u64>,
+    pools: &[(u64, u64)],
+) -> bool {
     let mut budget = RETURN_SEARCH_LIMIT;
+    let is_data = |at: u64| {
+        let after = pools.partition_point(|&(lo, _)| lo <= at);
+        after > 0 && at < pools[after - 1].1
+    };
     ReturnSearch::default().find(f.code, &mut budget, false, |at, next| {
         if stubs.contains(&at) {
             return true;
         }
-        let Some(insn) = listing.instruction_at(at) else { return false };
+        let Some(insn) = listing.instruction_at(at).filter(|_| !is_data(at)) else { return false };
         if insn.flow.is_terminal {
             // `int3` lifts to a call of its handler and a RETURN, and does not come back.
             return !insn.flow.is_call;
         }
-        next.extend(insn.branches().iter().copied().filter(|to| !held.contains(to)));
+        let after = insn.fall_through.filter(|&to| f.end != Some(to) && listing.function_at(to).is_none());
+        // A conditional instruction that is skipped branches to the one after it.
+        let skips = |to: &u64| insn.fall_through == Some(*to);
+        next.extend(insn.branches().iter().copied().filter(|to| if skips(to) { after.is_some() } else { !held.contains(to) }));
         let leaves = insn.calls().iter().any(|to| held.contains(to));
-        next.extend(insn.fall_through.filter(|&to| !leaves && f.end != Some(to) && listing.function_at(to).is_none()));
+        next.extend(after.filter(|_| !leaves));
         false
     })
 }
