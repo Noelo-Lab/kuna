@@ -657,6 +657,9 @@ mod spilled_stack_stores;
 #[path = "split_struct_params.rs"]
 mod split_struct_params;
 
+#[path = "stack_store_halves_cli.rs"]
+mod stack_store_halves_cli;
+
 #[path = "sse_minss_cli.rs"]
 mod sse_minss_cli;
 
