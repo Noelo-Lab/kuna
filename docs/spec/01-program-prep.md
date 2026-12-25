@@ -3460,6 +3460,14 @@ of them, since a Thumb branch cannot reach A32 code without an exchange. Without
 check a Thumb walk over the zero padding before an A32 routine was accepted once its
 branches landed on the A32 instruction starts the extent now yields; an explicit `--isa` states the whole
 image's mode and turns the pass off.
+
+Where flow sets `TMode` at a function's entry it also clears `condit`, the Thumb IT
+state (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs`), over the 16 bytes
+the four instructions of an IT block can cover. Flow that runs on into a literal pool
+can decode a word there as `it`, which commits its condition to the next addresses, and
+no function starts inside an IT block. An `it` of the function itself commits its state
+again when flow decodes it.
+
 `decompiler/crates/kuna-analysis/src/loader/mips_markers.rs` carries the MIPS pair:
 `MipsIsaModePass` (`mips_isa`) paints `ISA_MODE` at MIPS16e/microMIPS entries
 (LSB-set or `st_other` STO-marked), and `MipsMarkerPass` (`mips_gp`) is a register
@@ -5286,7 +5294,36 @@ moves.
   zero origin used to be assumed everywhere, so gfortran's `real :: a(3)` read
   as `float a[4]` and `a(-8:-4)` as `float a[1]`;
   (3) stack locals — direct `DW_OP_fbreg` children become typelock|namelock stack
-  symbols at `call_frame_cfa + fbreg`, re-seeded per decompile (§1.1). A frame
+  symbols at the frame base plus `fbreg`, re-seeded per decompile (§1.1). The base
+  is the function's `DW_AT_frame_base`, placed from the stack pointer at entry by
+  `decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfframebase.rs`.
+  GCC states the call frame address, whose place is a constant per architecture;
+  in DWARF 2 it gives that address as a location list instead, a register plus an
+  offset for each stretch of code. A variable has one `fbreg` in all of them, so
+  the base must have one place in all of them: the first stretch starts at the
+  function's entry, each stretch has code and lies in the function's unwind record,
+  and at every row of that record it meets, its register plus its offset is the same
+  place (GCC states a stretch by addresses, not by offsets from the unit's start, in
+  strict DWARF 2 where a unit has code in more than one section);
+  clang adds a constant to it where a call's arguments are pushed. Otherwise clang
+  and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
+  record places. The record gives the call frame address as a register plus an
+  offset. For a frame pointer, every row that uses it must state the same offset.
+  A stack pointer that never moves is where it was at entry. One that does has the
+  offset it has where the line table says the prologue ends, and it is refused
+  where a frame appears only after that mark (a shrink-wrapped function) or the
+  line table is damaged. Nothing is placed from the records unless both sections
+  were read to their ends (`.eh_frame` ends at its zero length) and every record that
+  starts at the function's entry could be read and states the same rows. A record of
+  more than 16 KiB is not read. A record whose format is unknown is passed over: its
+  function is unknown too, and such a function's variables are left out. The length
+  of an entry that records share is checked before the entry is read. The sections
+  are loaded when a function's base first needs them, and one larger than 256 MiB
+  counts as one that cannot be read.
+  Subprograms can share an address and units a line table, so the records and the
+  line tables are each read for at most eight times their size in all, and a
+  register that needs more has no place. Any other list or expression, an absent base
+  and a register the record does not place install no variable. A frame
   location may include `DW_OP_plus_uconst` displacements, as emitted for interior
   equivalence views. Each unsigned LEB128 operand is decoded and added without
   signed overflow; truncated operands and dereference, piece, register, or value
@@ -11422,7 +11459,22 @@ proof takes eleven case blocks of coreutils `mv` (i386 without `.eh_frame`) out 
 the function list, three of which were there before the resumed walk. On the
 fixtures `gapwalkswitch_i386` (a frame) and `gapwalkloop_i386` (a loop and no frame) the function only the gap walk finds is listed and none of its case
 blocks is; on the fixture `calltailtable_x64` all six functions of the
-tail-call table are. On the fixture
+tail-call table are. The Listing does not decode the cases of an i386 switch, so
+there the gap walk also proposes blocks that no table names and only a case leads
+to. For a table the proof covers, i386 therefore drops the gap-walk entries in the
+code its cases run into (`Frames::case_code`): by falling through, and by branches
+made while the stack pointer is off its entry value; any other branch can be a tail
+call. Another function may follow a call that never returns, and a callee's nearest
+`ret` may be another function's, so the way to the jump and the way from it pass
+only direct calls whose callee is seen to return, itself read under the same rule
+(`Calls::Seen`). A call of an import ends the way. The proof prefers such a way to
+the jump too, and takes any other only where none exists: with a wrong stack height,
+handlers that tail-call their dispatcher look like blocks of a loop. An entry in the
+case code stays when it follows alignment padding, or when a near call's bytes reach
+it or a 32-bit word of a loaded segment spells its address
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_casecode.rs (unsupported)`).
+On the fixture `casecode_i386` one such block is no longer a function, and nine
+entries near it stay. On the fixture
 `calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped

@@ -8329,7 +8329,7 @@ fn commit_analysis_output(
     //    `IfcDecompile` (via `dwarf_locals_for` -> the `map addr`/`seed_mapped_symbols`
     //    path) — exactly how the console carries a hand-typed `map addr` stack
     //    symbol across the IR rebuild. `stack_offset` is already in stack-space
-    //    coordinates (`call_frame_cfa + fbreg`); the Address is built lazily at
+    //    coordinates (the frame base plus `fbreg`); the Address is built lazily at
     //    lookup so it binds the live stack space.
     for fact in out.locals {
         prog.dwarf_locals

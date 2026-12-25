@@ -3888,6 +3888,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+A constant for a register stays whole where its type is text: the string analysis takes a
+number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
+constant to memory is split, because `strcpy(buf, "null")` compiles to that.
+`kuna-cli/tests/pool_number_cli.rs` pins it.
 
 `ActionLaneDivide` scans the Varnodes of each laned storage location in
 location order and, as upstream does, starts the scan over after every split.
@@ -4518,10 +4522,12 @@ invocations must also preserve the function's existing high-level state.
 (RuleBoolSignShift)`, oppool1, fires on INT_SRIGHT. Pattern:
 `(b << k) s>> k` with the same non-byte-aligned `k` on both shifts (the
 byte-aligned case already belongs to `RuleLeftRight`), where the pre-shift
-value's known-nonzero mask fits entirely below the shifted-out bits — i.e. `b`
-is a boolean being smeared across the word. Rewrite: `INT_2COMP(b)` (`0 - b`,
-giving 0 or all-ones), which the surrounding compare rules then clean to a
-plain boolean test. Always on.
+value's known-nonzero mask fits entirely below the shifted-out bits. Where the
+top bit of the field is the only one that can be set, the value is 0 or that bit
+and becomes `INT_2COMP(b)` (`0 - b`): `(b & 1) << 31 s>> 31` is 0 or all-ones,
+which the surrounding compare rules then clean to a plain boolean test, and
+`(b & 2) << 30 s>> 30` is 0 or -2. Where the top bit is known clear the value is
+`b` itself. Any other field keeps its shifts. Always on.
 
 **cancelbytearithmetic** (repipe `cancelling-byte-arithmetic-splits`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_cancelbytearithmetic.rs`
@@ -4616,8 +4622,10 @@ in three cases: the dividend is a constant (`SIZE_MAX / n`, whose
 than 8 bytes), the divisor is a constant still extended from more bytes than the
 read takes (`n / 4` with a 32-bit `n` in a 64-bit divide), or the quotient has
 more than one reader. For a division, remainder, signed division or signed
-remainder of 16 or 8 bytes the rule shows that each operand is a constant, zero
-extension or sign extension that fits half the width, divides at that half and
+remainder of 8 to 16 bytes (a reader of a few bytes can have cut the 16-byte one,
+to 12 say) the rule shows that each operand is a constant, zero
+extension or sign extension that fits the lower half (4 bytes of 8, else 8),
+divides at that half and
 extends the result: `zext(a) / zext(b) => zext(a / b)`, `sext(a) s/ sext(b) =>
 sext(a s/ b)`, and the same for the remainders. `SUB164(ZEXT416(n) /
 ZEXT816(4),0)` prints as `n / 4`. A constant counts through the operations that

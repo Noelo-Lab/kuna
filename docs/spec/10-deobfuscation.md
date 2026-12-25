@@ -66,7 +66,14 @@ audit reads. Adopting a body installs the overlay, plants the literals as
 typelocked `char[N]` symbols, clears the function's declared extent, and hands
 the function the body. Bodies are cached by function entry
 (`Architecture::deobf_bodies`), since a restart follows the flow again; an
-option that changes what a deobfuscator recovers clears the cache.
+option that changes what a deobfuscator recovers clears the cache. The overlay of
+the last adopted body stays installed until the next flow, so the front takes it
+down before it asks a technique for a new body (`kuna_deobf.rs (front)`): the
+technique reads instructions through the translator, and would be served the body
+it recovered before in place of the program's bytes. A flow that replaces an
+earlier one also drops the header lines a technique published for the function
+(`kuna_deobf.rs (clear_stale_warnings)`), so none describes a body that is gone;
+other warnings and the user's comments stay.
 
 **The contract.** A recovered body is not compiler output, and the stages
 after the flow have to know where it differs. They read that from

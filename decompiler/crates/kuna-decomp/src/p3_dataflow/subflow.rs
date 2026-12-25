@@ -5196,6 +5196,20 @@ impl Rule for RuleSplitCopy {
         {
             return 0;
         }
+        // (kuna) A number of a literal pool whose bytes read as text has the type of a string
+        // there. In a register it is a number, unless the register only carries it to memory.
+        let chars = |ty: &Datatype| ty.get_metatype() == type_metatype::TYPE_ARRAY && ty.get_array_base().is_some_and(|base| base.is_char_print());
+        let text = |ty: &Datatype| chars(ty) || ty.get_metatype() == type_metatype::TYPE_PARTIALSTRUCT && ty.get_partial_base().is_some_and(|whole| chars(&whole));
+        let register = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|vn| vn.get_space().get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR && vn.get_space().get_name() == "register");
+        let to_memory = |op: OpId| data.obank().get(op).is_some_and(|op| match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => op.get_out().is_some_and(|vn| !register(vn)),
+            OpCode::CPUI_STORE => op.get_in(1) != Some(out),
+            _ => false,
+        });
+        let number = register(in0) || data.vbank().get(in0).is_some_and(|vn| vn.is_constant());
+        if number && register(out) && (text(&in_type) || text(&out_type)) && !data.descend_snapshot(out).into_iter().all(to_memory) {
+            return 0;
+        }
         let mut splitter = SplitDatatype::from_funcdata(data);
         match splitter.split_copy(data, op, &in_type, &out_type) {
             Ok(true) => 1,
