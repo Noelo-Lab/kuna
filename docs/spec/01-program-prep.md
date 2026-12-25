@@ -3460,6 +3460,14 @@ of them, since a Thumb branch cannot reach A32 code without an exchange. Without
 check a Thumb walk over the zero padding before an A32 routine was accepted once its
 branches landed on the A32 instruction starts the extent now yields; an explicit `--isa` states the whole
 image's mode and turns the pass off.
+
+Where flow sets `TMode` at a function's entry it also clears `condit`, the Thumb IT
+state (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs`), over the 16 bytes
+the four instructions of an IT block can cover. Flow that runs on into a literal pool
+can decode a word there as `it`, which commits its condition to the next addresses, and
+no function starts inside an IT block. An `it` of the function itself commits its state
+again when flow decodes it.
+
 `decompiler/crates/kuna-analysis/src/loader/mips_markers.rs` carries the MIPS pair:
 `MipsIsaModePass` (`mips_isa`) paints `ISA_MODE` at MIPS16e/microMIPS entries
 (LSB-set or `st_other` STO-marked), and `MipsMarkerPass` (`mips_gp`) is a register

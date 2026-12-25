@@ -831,6 +831,9 @@ mod zext_pair_returns;
 #[path = "common_allocation_cli.rs"]
 mod common_allocation_cli;
 
+#[path = "thumb_entry_it_cli.rs"]
+mod thumb_entry_it_cli;
+
 #[path = "call_outparam_snapshot.rs"]
 mod call_outparam_snapshot;
 
