@@ -792,16 +792,30 @@ pub(crate) fn park_proto_pieces(
 
 /// The three things a full `prototype` directive does: park the pieces for the
 /// callers, record the calling convention it named, and lock the signature onto
-/// the symbol itself.
+/// the symbol itself. `pieces` with an empty parameter list are first settled on
+/// what is stated already ([`crate::kuna_openparams`]); `false` when that leaves
+/// nothing to park.
 pub(crate) fn park_prototype(
     prog: &mut ConsoleProgram,
     target: &ProtoTarget,
     pieces: &mut PrototypePieces,
     model: Option<&Rc<ProtoModel>>,
-) {
+) -> bool {
+    // A list the platform states stays the platform's under a new return type.
+    let stated = crate::kuna_openparams::states_no_parameters(pieces)
+        .then(|| target.address().filter(|entry| prog.arch().is_stated_entry(entry)).cloned())
+        .flatten();
+    let Some(model) = crate::kuna_openparams::settle(prog, target, pieces, model) else { return false };
     park_proto_pieces(prog, target, pieces);
-    park_proto_model(prog, target, model);
-    lock_prototype_on_symbol(prog, target, pieces, model);
+    if let Some(entry) = stated {
+        prog.arch_mut().set_stated_entry_prototype_at(&entry, pieces.clone());
+    }
+    park_proto_model(prog, target, model.as_ref());
+    // A declaration of the return value alone has no signature to lock.
+    if pieces.outtype.is_some() {
+        lock_prototype_on_symbol(prog, target, pieces, model.as_ref());
+    }
+    true
 }
 
 /// `prototype <func> <C declaration>` — the in-process twin of `parse line
@@ -837,7 +851,9 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usiz
         .ok_or_else(|| "not a function declaration".to_string())?;
     let target = resolve_proto_target(prog, func)?;
     let model = declared_model(prog, &model);
-    park_prototype(prog, &target, &mut pieces, model.as_ref());
+    if !park_prototype(prog, &target, &mut pieces, model.as_ref()) {
+        return Ok(());
+    }
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
         kuna_decomp::kuna_callwide::DeclarationSource::Assertion);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Directive(slot));

@@ -1114,3 +1114,48 @@ fn callable_return_lock_void_first_without_parameters() {
 fn callable_return_lock_unknown_first_without_parameters() {
     check_callable_return_lock("void handler(void);", true);
 }
+
+/// `int f()` states the return type alone. What the program knows of the
+/// parameters stays: the C is the one without the declaration but for the
+/// return type, in the function itself, in a caller, in one whose callee debug
+/// information or the library table describes, and in `main`.
+#[test]
+fn an_empty_parameter_list_keeps_the_parameters_known_without_it() {
+    let render = |fixture: &str, function: &str, specs: &[&str]| {
+        let mut prog = load_fixture(fixture);
+        let parsed = specs.iter().map(|spec| kuna_console::assertsyntax::parse_directive(spec).expect("parses"));
+        prog.set_assertions(parsed.collect());
+        assertions::apply_program_scoped(&mut prog);
+        all_applied(&prog.assertion_outcomes());
+        let entry = prog.resolve_entry(&EntrySelector::Name(function.to_string())).expect("a function");
+        decompile_targets(&mut prog, vec![entry], false, false, false)[0].code.clone().expect("it decompiles")
+    };
+    for (fixture, function, spec) in [
+        ("fauxware", "authenticate", "prototype authenticate int authenticate()"),
+        ("fauxware", "main", "prototype authenticate int authenticate()"),
+        ("fauxware", "main", "prototype puts int puts()"),
+        ("fauxware", "main", "prototype main int main()"),
+        ("dwarf_enums_x86_64", "apply", "prototype apply int apply()"),
+        ("dwarf_enums_x86_64", "main", "prototype apply int apply()"),
+    ] {
+        let (stated, plain) = (render(fixture, function, &[spec]), render(fixture, function, &[]));
+        let past_the_type = |code: &str| code.split_once('(').map(|(_, rest)| rest.to_string());
+        assert_eq!(past_the_type(&stated), past_the_type(&plain), "{function} under {spec}");
+    }
+    let unsigned = render("dwarf_enums_x86_64", "apply", &["prototype apply unsigned int apply()"]);
+    assert!(unsigned.starts_with("uint4 apply(mode m,level l,int4 n)"), "{unsigned}");
+}
+
+/// A `callproto` states what one call passes, which an empty list does not say.
+#[test]
+fn a_call_site_prototype_with_an_empty_list_is_rejected() {
+    let mut prog = load_fixture("fauxware");
+    let puts = kuna_console::assertsyntax::parse_directive("callproto main::0x400739 int puts()").expect("parses");
+    prog.set_assertions(vec![puts]);
+    assertions::apply_program_scoped(&mut prog);
+    let entry = prog.resolve_entry(&EntrySelector::Name("main".to_string())).expect("main");
+    decompile_targets(&mut prog, vec![entry], false, false, false);
+    let outcome = &prog.assertion_outcomes()[0];
+    assert_eq!(outcome.status, "rejected");
+    assert!(outcome.detail.as_deref().is_some_and(|why| why.contains("write its parameters")), "{outcome:?}");
+}

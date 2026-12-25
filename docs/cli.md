@@ -1684,9 +1684,11 @@ the last member is read the same way. Not read, and reported as rejected: `sizeo
 constant expression, a flexible or zero-length array member that is not a
 struct's last member or sits in a union, a `#pragma pack` inside a record's
 braces, and an anonymous struct or union member. An empty parameter list
-(`int f()`) states no parameters and prints as `(...)`; write `int f(void)` for a
-function that takes none. Accepted wherever `--assert` is, with its limits: not with
-`--jobs` above 1 on a whole-binary run, and not with `--stream`.
+(`int f()`) states the return type alone: parameters that debug information, a library
+signature or an earlier declaration states stay, and otherwise they are recovered, as
+with no declaration. Write `int f(void)` for a function that takes none. Accepted
+wherever `--assert` is, with its limits: not with `--jobs` above 1 on a whole-binary
+run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in
 `decompile`, `decompile-all`, `decompile-project`, and `decompile-graph`. Use

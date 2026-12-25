@@ -3310,10 +3310,21 @@ the compiler spec never declared names nothing on that target and is rejected
 too, rather than resolving to a zero-sized type.
 
 An empty parameter list is C's too: `f()` states no parameters, and `f(void)`
-states that there are none (`CParse::parameter_type_list`). The first is stored
-as a list open from its first parameter (`first_var_arg_slot` 0), as debug
-information's unspecified parameters are, so a call keeps the arguments recovered
-for it.
+states that there are none (`CParse::parameter_type_list`). The parser gives the
+first as an empty list with a recovered tail
+(`PrototypePieces::RECOVERED_INPUT_TAIL`): no variadic definition matches `f()`, so a
+call through such a pointer passes its arguments by the convention for named ones.
+Its type prints as `f()` again (`FuncProto::states_no_parameters`).
+A declaration of a function is then settled on what is stated of it already
+(`decompiler/crates/kuna-console/src/kuna_openparams.rs (settle)`). As C composes two
+declarations of one function, a parameter list from debug information, a library
+signature or an earlier directive stays under the new return type. With none, only
+the return value is parked, as a `return` directive parks it, so the function's own
+parameters and the arguments of its calls are recovered as they are without the
+declaration. A `main` declared with the return type the C runtime gives it keeps the
+runtime's declaration. A value returned through a hidden pointer has no storage of
+its own to park, and keeps the open list. A `callproto` with an empty list is
+rejected: it would say nothing of the call.
 
 The Ghidra vocabulary is untouched and still wins: a run of exactly one keyword
 is resolved by `findByName` first, so `void`, `char` and any host-supplied type
