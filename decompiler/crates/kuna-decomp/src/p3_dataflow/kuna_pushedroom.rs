@@ -114,7 +114,9 @@ pub(super) fn forget(
 }
 
 /// Is `vn` a copy of what a register holds at entry that neither passes an argument nor is
-/// kept for the caller?
+/// kept for the caller? A stated prototype can leave out a register the function was handed:
+/// DWARF does not name i386's `regparm` and `fastcall`. So the model an unstated function
+/// gets is asked too.
 fn copies_nothing(fd: &Funcdata, mut vn: VarnodeId) -> bool {
     let register = fd.get_arch().manage().get_space_by_name("register").map(|space| space.get_index());
     for _ in 0..4 {
@@ -126,7 +128,8 @@ fn copies_nothing(fd: &Funcdata, mut vn: VarnodeId) -> bool {
                 && register.is_some()
                 && at.get_space().map(|space| space.get_index()) == register
                 && !v.is_unaffected()
-                && !proto.possible_input_param(at, size);
+                && !proto.possible_input_param(at, size)
+                && !fd.get_arch().eval_fp_current().is_some_and(|model| model.possible_input_param(at, size));
         };
         match (op.code(), op.get_in(0)) {
             (OpCode::CPUI_COPY, Some(input)) => vn = input,

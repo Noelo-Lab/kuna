@@ -2053,7 +2053,8 @@ slot `push rax` only made room with is cut into the locals stored in it, which h
 value before their own first store. A value stored there and read stays.
 
 `kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
-of its halves, and a callee, where a later push or store covers a part of the slot.
+of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
+`regparm` parameter whose stated prototype has it on the stack is stored for its two calls.
 
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.

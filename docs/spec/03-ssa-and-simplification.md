@@ -523,7 +523,9 @@ cut, where some path reads a byte of it before a narrower store has replaced tha
 (`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
 `movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
 in an address-wide slot whose address goes to a call before a narrower store follows
-counts as a push, because `push rax; f(&x); x = n;` writes the same.
+counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
+argument where the stated prototype has it or the model of an unstated function could: DWARF
+puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
 
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,

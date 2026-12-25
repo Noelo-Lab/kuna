@@ -24,6 +24,14 @@
 
     Only the callee `takes` reads the double that `escapes` stores. The two others print
     the upper half once more, as the count of a shift.
+
+    kept, 0x10120, is a regparm(3) function: gcc passes x in eax. Its stated prototype, as
+    DWARF gives it, has x on the stack, so eax looked like a register that holds nothing,
+    and x was not stored for either call:
+
+        push edi; push esi; push ebx; sub esp, 4; mov [esp], eax; <esi = edx, edi = esp>
+        push edi; call takes; mov ebx, eax; mov eax, esi; mov [esp + 5], al
+        push edi; call takes; <eax += ebx>; add esp, 12; pop ebx; pop esi; pop edi; ret
 -->
 <bytechunk space="ram" offset="0x10060" readonly="true">
 89e183c4f883e4f8f20f1104248b04248b54240489cc81fa0000e041730331d2
@@ -32,12 +40,17 @@ c389d15331db0fadc37406c703010000005b0fadd0d3eac383ec08f20f110424
 03010000005b0fadd0d3eac3909090908b442404dd00dd1d00000200c383ec08
 f20f11042489e050e8e3ffffff83c404c7442404070000008d44240450e8ceff
 ffff83c40cc3</bytechunk>
+<bytechunk space="ram" offset="0x10120" readonly="true">
+57565383ec0489042489d689e757e89dffffff89c389f08844240557e88fffff
+ff01d883c40c5b5e5fc3</bytechunk>
 <symbol space="ram" offset="0x10060" name="aligned"/>
 <symbol space="ram" offset="0x10098" name="plain"/>
 <symbol space="ram" offset="0x100d0" name="takes"/>
 <symbol space="ram" offset="0x100dd" name="escapes"/>
+<symbol space="ram" offset="0x10120" name="kept"/>
 </binaryimage>
 <script>
+  <com>parse line extern int4 kept(int4 x,char e);</com>
   <com>lo fu aligned</com>
   <com>decompile</com>
   <com>print C</com>
@@ -47,7 +60,11 @@ ffff83c40cc3</bytechunk>
   <com>lo fu escapes</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="PUSHEDVALUE #1: a double stored whole reaches the reads of its upper half" min="5" max="5">= .*v\d+ &gt;&gt; 0x20\)?;</stringmatch>
+<stringmatch name="PUSHEDVALUE #2: a parameter passed in a register the prototype does not name is stored" min="1" max="1">CONCAT11\(v\d+,\(char\)v\d+\);</stringmatch>
 </decompilertest>
