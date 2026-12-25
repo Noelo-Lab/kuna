@@ -955,6 +955,12 @@ pointer. A test of a body value, an unoptimized function's frame counter and a
 walk to a pointer argument stay do-while loops. `option looptest binary`
 restores every do-while.
 
+`kuna-looptest-address.xml` checks clang -O1 x86-64 loops whose test reads through
+the stepped pointer: a first field, a first field compared with 0 and an element of
+an array that is the first field. Each keeps its bottom test (`while (v1->k)`),
+where the plan printed the pointer itself (`while (p)`). A test that compares the
+pointer prints at the top.
+
 `kuna-switchmerge.xml` checks option `switchmerge`: two AArch64 range-checked
 jump tables on one selector, the second reached when the first's range check
 fails, print as one `switch` whose holes take the one `default:` arm. In `f`

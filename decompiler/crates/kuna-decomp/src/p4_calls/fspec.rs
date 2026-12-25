@@ -7219,6 +7219,13 @@ pub struct FuncCallSpecs {
     /// (kuna `pltlocal`) The PLT stub a call through it was built past, at the
     /// definition the stub is bound to. See [`crate::p4_calls::kuna_pltlocal`].
     plt_stub: Option<Address>,
+    /// (kuna `passthrough`) The call was an indirect transfer the decompile
+    /// turned direct: a destination override [`Self::deindirect`] planted, an
+    /// import slot, or a computed jump's one table destination. Its target was
+    /// read at run time, from memory the dynamic linker may fill with another
+    /// object's function. See [`crate::p4_calls::kuna_passthrough`]'s
+    /// `interposable`.
+    through_slot: bool,
     /// (kuna `gottailcall`) This is a PLT stub's own jump to the export the
     /// image binds the stub to, taken as a tail call: `ActionDefaultParams`
     /// gives it the export's whole prototype where that is proven
@@ -7302,6 +7309,7 @@ impl FuncCallSpecs {
             format_arity: None,              // (kuna) formatstring
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
+            through_slot: false,             // (kuna) passthrough
             bound_tail: false,               // (kuna) gottailcall
             bound_tail_doubt: None,          // (kuna) gottailcall
             callee_reg_model: None,
@@ -7349,6 +7357,7 @@ impl FuncCallSpecs {
         res.format_arity = self.format_arity;
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
+        res.through_slot = self.through_slot;
         res.bound_tail = self.bound_tail;
         res.bound_tail_doubt = self.bound_tail_doubt.clone();
         res.callee_reg_model = self.callee_reg_model.clone();
@@ -7732,6 +7741,18 @@ impl FuncCallSpecs {
         self.plt_stub = Some(stub);
     }
 
+    /// (kuna `passthrough`) Was this call an indirect transfer the decompile
+    /// turned direct ([`Self::set_through_slot`])?
+    pub fn through_slot(&self) -> bool {
+        self.through_slot
+    }
+
+    /// (kuna `passthrough`) Record that this call was an indirect transfer the
+    /// decompile turned direct, its target read at run time.
+    pub fn set_through_slot(&mut self) {
+        self.through_slot = true;
+    }
+
     /// The model the direct callee's register inputs select, if read.
     pub fn callee_reg_model(&self) -> Option<&Rc<ProtoModel>> {
         self.callee_reg_model.as_ref()
@@ -8100,6 +8121,7 @@ impl FuncCallSpecs {
         self.entryaddress = newfd_entry.clone();
         self.name = newfd_name.to_string();
         self.has_fd = true;
+        self.through_slot = true; // (kuna) passthrough
 
         // Convert the CALLIND into a direct CALL
         // carrying this call spec's fspec annotation (the indirect target Varnode in
