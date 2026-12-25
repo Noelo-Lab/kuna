@@ -3991,6 +3991,29 @@ stub does not cast its own result. Partial register results, multiple selected o
 resources do not establish this x87 scalar protocol. Value width remains ten
 bytes; stack slots retain the architecture's aligned object size.
 
+A push or pop moves every x87 register, so copies between them are bookkeeping.
+The 32-bit x86 processor specification says so in `<incidentalcopy>`
+(`infra/architecture.rs (decode_property_ranges)`). A load and a store of a double
+behind a call therefore do not turn what that call left in ST0 into a result: return
+recovery follows the copies back, and ST0 is a result only where one path ends in a
+value the function made or in a callee that returns a float
+(`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
+does not want. A callee returns a float where its prototype or its own recovery says
+so, and where the function itself reads what the call left in ST0, by storing it,
+comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
+because nothing stands there behind a callee that returns none.
+Where neither holds, the function prints as `void`, as it does without the load and
+the store, unless its own callers read a float from it. A result is then judged at its
+last copy, which upstream walks past: the copies count toward no depth limit, and the
+store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
+the same value, do not count against it.
+
+Upstream looks through these copies when it scores the arguments of a call, too. kuna
+does so only on the way to a RETURN (`funcdata_varnode.rs (moved_result)`): an x87
+argument is popped into its stack slot, so a call's float that is stored there is one
+(`g(ldexpl(x, 2))`), and the exchanges between several of them would reach the depth
+limit.
+
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_bejoin.rs (never_reached)`).

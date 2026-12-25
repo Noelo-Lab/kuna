@@ -2257,3 +2257,9 @@ slots, 16 bytes below where they stood when RBP was read as the call frame addre
 keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
 the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
 second variable of the structure is declared (#6).
+
+`kuna-x87moved.xml` checks that a double copied through the x87 stack behind a call makes no
+result of what the call left in ST0, and that a double loaded before the copy stays one, as
+do a maximum, a post-increment, a value before three copies and the float of a callee. A
+float the function reads after a call to an unknown callee is a result too when it stays in
+ST0 (#5), and an argument when it is stored for the next call (#6).
