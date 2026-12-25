@@ -222,8 +222,8 @@ pub struct NoReturnRefusal {
 ///
 /// `stack_offset` is already in **kuna stack-space coordinates** (the same space
 /// the console `map addr s<off> ...` directive addresses): the producing pass has
-/// applied the per-arch `call_frame_cfa` constant to the raw `DW_OP_fbreg` offset
-/// (`stack_offset = call_frame_cfa + fbreg`, faithful to Ghidra's
+/// added the place of the function's `DW_AT_frame_base` to the raw `DW_OP_fbreg`
+/// offset (for GCC's base, `stack_offset = call_frame_cfa + fbreg`, faithful to Ghidra's
 /// `DWARFExpressionEvaluator` — `DW_OP_call_frame_cfa` pushes a stack varnode at
 /// `getCallFrameCFA()`, then `DW_OP_fbreg` adds the LEB128 offset; see
 /// `x86-64.dwarf` `<call_frame_cfa value="8"/>`). It is the raw (signed) stack
@@ -244,7 +244,7 @@ pub struct LocalFact {
     /// The recovered kuna [`Datatype`](kuna_decomp::dtype::Datatype), mapped from
     /// the variable's `DW_AT_type` DIE by the typed-signature path's mapper.
     pub type_: std::rc::Rc<kuna_decomp::dtype::Datatype>,
-    /// The stack offset in kuna stack-space coordinates (`call_frame_cfa + fbreg`),
+    /// The stack offset in kuna stack-space coordinates (the frame base plus `fbreg`),
     /// signed; the commit wraps it to the unsigned stack address.
     pub stack_offset: i64,
 }

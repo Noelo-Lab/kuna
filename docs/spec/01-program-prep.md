@@ -5294,7 +5294,36 @@ moves.
   zero origin used to be assumed everywhere, so gfortran's `real :: a(3)` read
   as `float a[4]` and `a(-8:-4)` as `float a[1]`;
   (3) stack locals — direct `DW_OP_fbreg` children become typelock|namelock stack
-  symbols at `call_frame_cfa + fbreg`, re-seeded per decompile (§1.1). A frame
+  symbols at the frame base plus `fbreg`, re-seeded per decompile (§1.1). The base
+  is the function's `DW_AT_frame_base`, placed from the stack pointer at entry by
+  `decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfframebase.rs`.
+  GCC states the call frame address, whose place is a constant per architecture;
+  in DWARF 2 it gives that address as a location list instead, a register plus an
+  offset for each stretch of code. A variable has one `fbreg` in all of them, so
+  the base must have one place in all of them: the first stretch starts at the
+  function's entry, each stretch has code and lies in the function's unwind record,
+  and at every row of that record it meets, its register plus its offset is the same
+  place (GCC states a stretch by addresses, not by offsets from the unit's start, in
+  strict DWARF 2 where a unit has code in more than one section);
+  clang adds a constant to it where a call's arguments are pushed. Otherwise clang
+  and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
+  record places. The record gives the call frame address as a register plus an
+  offset. For a frame pointer, every row that uses it must state the same offset.
+  A stack pointer that never moves is where it was at entry. One that does has the
+  offset it has where the line table says the prologue ends, and it is refused
+  where a frame appears only after that mark (a shrink-wrapped function) or the
+  line table is damaged. Nothing is placed from the records unless both sections
+  were read to their ends (`.eh_frame` ends at its zero length) and every record that
+  starts at the function's entry could be read and states the same rows. A record of
+  more than 16 KiB is not read. A record whose format is unknown is passed over: its
+  function is unknown too, and such a function's variables are left out. The length
+  of an entry that records share is checked before the entry is read. The sections
+  are loaded when a function's base first needs them, and one larger than 256 MiB
+  counts as one that cannot be read.
+  Subprograms can share an address and units a line table, so the records and the
+  line tables are each read for at most eight times their size in all, and a
+  register that needs more has no place. Any other list or expression, an absent base
+  and a register the record does not place install no variable. A frame
   location may include `DW_OP_plus_uconst` displacements, as emitted for interior
   equivalence views. Each unsigned LEB128 operand is decoded and added without
   signed overflow; truncated operands and dereference, piece, register, or value
