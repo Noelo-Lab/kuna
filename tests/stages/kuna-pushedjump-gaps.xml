@@ -27,6 +27,10 @@
     returns 0x401 or 0x402. hand_call (0x4013c0) pushes 0x4013d1 and leaves by a
     jump to reached (0x401400), so 0x4013d1 is a function of its own. uncalled_pair
     (0x401410) has two blocks; the cleanup of the second, 0x40146c, was listed.
+    Only the code after the block of calls_after (0x401490) calls the four
+    functions at 0x4014e0 to 0x401510, which open alike, and so does the middle
+    of a function nothing calls (0x401530), which the reliable mode listed for
+    it; the aggressive mode, the second list, takes it as before.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -67,4 +71,6 @@ c3
 <stringmatch name="KUNA-PUSHEDJUMP-GAPS #4: an address a jump to another function returns to is a function" min="1" max="1">0x4013d1 sub_4013d1</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP-GAPS #5: whose code is printed" min="1" max="1">return 0x502;</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP-GAPS #6: a function goes on after both of its blocks" min="1" max="1">return 0x601;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #7: functions only the code after a block calls are listed" min="4" max="8">0x4014[ef]0 sub_|0x4015[01]0 sub_</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #8: but code that opens like them is only in the aggressive mode" min="1" max="1">0x401530 sub_</stringmatch>
 </decompilertest>

@@ -2002,7 +2002,8 @@ before, they were listed as functions and the function ended at the jump or the
 walk never reaches it, the function goes on too, with a warning that the target is
 assumed (#7, #9, #10). A callback whose
 address is pushed for a call stays a function (#2), and so does the target of a
-`push; ret`.
+`push; ret`. A call after a block and after a call through a pointer keeps the two
+arguments its callee pops, by a `ret 8` past a block of its own (#11).
 
 `kuna-pushedjump-gaps.xml` checks where such a jump is not followed. In a function
 nothing calls, neither the cleanup of a `finally` block nor the code after it is a
@@ -2010,7 +2011,9 @@ function, in the reliable mode and in the aggressive one (#1), and the function 
 on after its blocks (#2, #6); before, the search of the gaps took them for functions,
 as they open like known ones or like the code after known ones' blocks. A pushed
 address replaced through the frame register is followed to both values (#3), and one
-that a jump to another function returns to is a function of its own (#4, #5).
+that a jump to another function returns to is a function of its own (#4, #5). In the
+reliable mode, code that opens only like functions that nothing but the code after a
+block calls is not listed for it (#7, #8).
 
 `kuna-pushedjump-switch.xml` checks that a `switch` inside such a block is still
 recovered when the flow finds the block's `ret` first.

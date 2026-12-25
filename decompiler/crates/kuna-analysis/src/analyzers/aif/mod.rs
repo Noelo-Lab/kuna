@@ -587,6 +587,7 @@ fn build_fingerprint_histogram(
 ) -> BTreeMap<Fingerprint, usize> {
     let mut hist: BTreeMap<Fingerprint, usize> = BTreeMap::new();
     let entries = listing.functions().map(|(&entry, _)| entry);
+    let entries = entries.filter(|entry| !listing.past_pushes().contains(entry));
     for entry in entries.chain(crate::listing::kuna_callbackentry::followed_pushes(listing)) {
         if let Some(fp) = fingerprint_in_listing(listing, decoder, entry) {
             *hist.entry(fp).or_insert(0) += 1;

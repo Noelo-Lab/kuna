@@ -2084,7 +2084,9 @@ that address up. A site is proven when it takes such constants, each of them
 the address of code, on every path, and the walk read every path of the function:
 no other computed jump, a known switch included, no `ret` below, no code that does
 not decode, no path that runs into another function, and no end of the walk's
-budget. `flow.rs (take_pushed_jump)` then makes a site with
+budget. The walks of one function also share a budget (`FLOW_BUDGET`): once it is
+spent, the last walk's answer stands and the sites found later go by the handler
+after them, as the next paragraph says. `flow.rs (take_pushed_jump)` then makes a site with
 one address a BRANCH inside the function and gives a site with several a jump
 table of exactly those addresses.
 

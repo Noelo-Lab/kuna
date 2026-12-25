@@ -423,12 +423,13 @@ pub trait FlowEnvironment {
     }
 
     /// The jumps and returns of the function at `entry` that take an address it
-    /// pushed, `cases` being its recovered jump tables. See
-    /// [`kuna_pushedjump`](crate::kuna_pushedjump).
+    /// pushed, `cases` being its recovered jump tables. What finding them takes
+    /// comes off `budget`. See [`kuna_pushedjump`](crate::kuna_pushedjump).
     fn pushed_jumps(
         &self,
         _entry: &Address,
         _cases: &crate::kuna_pushedjump::Cases,
+        _budget: &mut usize,
     ) -> crate::kuna_pushedjump::PushedJumps {
         Default::default()
     }
@@ -913,6 +914,9 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// [`FlowEnvironment::pushed_jumps`] of this function, asked at its first
     /// computed jump or return, and again after more jump tables are recovered.
     pushed_jumps: Option<crate::kuna_pushedjump::PushedJumps>,
+    /// What is left for the walks behind [`Self::pushed_jumps`]. At 0 the last
+    /// answer stands, and later sites go by the handler after them.
+    pushed_budget: usize,
     /// The computed jumps given a table of pushed addresses that more flow may
     /// add to ([`Self::requeue_pushed_jumps`]).
     open_pushed_jumps: Vec<OpId>,
@@ -1028,6 +1032,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             applied_branch_overrides: std::collections::BTreeSet::new(),
             lr_branches: None,
             pushed_jumps: None,
+            pushed_budget: crate::kuna_pushedjump::FLOW_BUDGET,
             open_pushed_jumps: Vec::new(),
             flags: 0,
             qlst_count: 0,
@@ -2037,13 +2042,13 @@ following this call as a branch"
             return None;
         }
         let (env, entry) = (self.env, self.data.get_address());
-        let tables = self.data.jumpvec_slice();
+        let (tables, budget) = (self.data.jumpvec_slice(), &mut self.pushed_budget);
         let jumps = self.pushed_jumps.get_or_insert_with(|| {
             let cases = |table: &crate::jumptable::JumpTable| {
                 let to = table.address_table().iter().map(|case| case.get_offset()).collect();
                 (table.get_op_address().get_offset(), to)
             };
-            env.pushed_jumps(entry, &tables.iter().map(cases).collect())
+            env.pushed_jumps(entry, &tables.iter().map(cases).collect(), budget)
         });
         let (known, mut proven) = match jumps.get(&site.get_offset()) {
             Some(to) => (to.known.clone(), to.proven),
@@ -2066,6 +2071,7 @@ following this call as a branch"
         let Some((targets, proven)) = self.pushed_targets(op).filter(|(targets, _)| !targets.is_empty()) else {
             return Ok(());
         };
+        self.data.kuna_set_goes_on_at_push();
         if let ([target], true) = (targets.as_slice(), proven) {
             self.set_direct_target(op, target)?;
             self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
@@ -3216,7 +3222,9 @@ truncating the fall-through here"
                 }
                 let new_tables = self.recover_jump_tables(run_pipeline, &mut unresolved)?;
                 self.tablelist.clear();
-                self.pushed_jumps = None;
+                if self.pushed_budget > 0 {
+                    self.pushed_jumps = None;
+                }
                 let mark = self.data.obank().get_uniq_id();
                 let mut new_edges = Vec::new();
                 for jt_idx in new_tables {

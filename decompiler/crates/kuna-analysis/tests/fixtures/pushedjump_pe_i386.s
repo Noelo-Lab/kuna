@@ -297,10 +297,66 @@ function far_block
     ret
 2:  jmp handle_finally
     jmp 1b
-3:  movl $31, %eax
+3:  call passes_pushed
+    movl $31, %eax
     popl %ebx
     popl %ebp
     ret
+
+# After a call through a pointer, which may pop anything, the depth its registers are restored from is a guess: it can
+# be the slot of an argument it pushed. The callee takes two, by a ret past a block of its own.
+function passes_pushed
+    pushl %ebp
+    movl %esp, %ebp
+    subl $16, %esp
+    pushl %ebx
+    pushl %esi
+    pushl %edi
+    movl %eax, %esi
+    movl table, %edi
+    pushl $1
+    call *(%edi)
+    movl %eax, -8(%ebp)
+    try 2f
+    leave_try
+    pushl $3f
+1:  movl $cell, %eax
+    call release
+    ret
+2:  jmp handle_finally
+    jmp 1b
+3:  movl -8(%ebp), %eax
+    pushl %eax
+    pushl $2
+    movl %esi, %eax
+    call takes_two
+    movl $33, %eax
+    popl %edi
+    popl %esi
+    popl %ebx
+    movl %ebp, %esp
+    popl %ebp
+    ret
+
+# int __stdcall takes_two(int a, int b) { try { cell += a; } finally { release(&cell); } return b; }
+function takes_two
+    pushl %ebp
+    movl %esp, %ebp
+    pushl %ebx
+    try 2f
+    movl 8(%ebp), %eax
+    addl %eax, cell
+    leave_try
+    pushl $3f
+1:  movl $cell, %eax
+    call release
+    ret
+2:  jmp handle_finally
+    jmp 1b
+3:  movl 12(%ebp), %eax
+    popl %ebx
+    popl %ebp
+    ret $8
 
 .data
 .globl cell

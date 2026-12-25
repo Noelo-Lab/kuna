@@ -102,6 +102,18 @@ pub fn callee_return_pop(arch: &Architecture, entry: &Address) -> Option<u32> {
     crate::p4_calls::kuna_calleepurge::callee_return_pop(arch, entry)
 }
 
+/// Is the stack slot that ends at `end`, from the return address on, one the
+/// callee of the call `idx` provably takes, because its code reads it or its
+/// returns pop it, in a function whose flow goes on at an address it pushed
+/// ([`crate::kuna_pushedjump`])? A use of the pushed value after such a call
+/// comes from a stack depth that a call through a pointer left unproven: the
+/// code after a block restores the registers from that depth.
+pub fn takes_own_push(data: &Funcdata, idx: int4, end: i64) -> bool {
+    let fc = data.get_call_specs(idx);
+    let taken = fc.callee_stack_arg_bytes().map(|args| args.read).max(fc.callee_return_pop());
+    data.kuna_goes_on_at_push() && taken.is_some_and(|taken| end <= 4 + i64::from(taken))
+}
+
 /// Does the direct callee `entry` move its caller's stack pointer? The solver
 /// cannot follow such a call, so the stack offsets of every call in its caller
 /// are guesses, and no extent is applied there.

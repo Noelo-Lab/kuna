@@ -63,6 +63,10 @@ const PUSH: uintb = 5;
 /// included, takes 1, 1 for each slot it carries and 1 for each successor it queues.
 const BUDGET: usize = 1 << 16;
 
+/// What the walks of one function's flow may take together, one after each round of recovered jump tables. A
+/// function with hundreds of blocks the walk does not prove has as many rounds.
+pub(crate) const FLOW_BUDGET: usize = 1 << 18;
+
 /// What reading a callee takes of the budget.
 const CALLEE: usize = 32;
 
@@ -123,17 +127,22 @@ pub(crate) fn clear_stale_warnings(arch: &mut Architecture, entry: &Address, pen
 }
 
 /// The pushed-address jumps of the function at `entry`, whose tables known so far are `cases`; none off 32-bit
-/// Windows x86.
-pub(crate) fn of_function(arch: &Architecture, entry: &Address, cases: &Cases) -> PushedJumps {
-    Program::new(arch, entry).map(|code| proven_jumps(&code, entry.get_offset(), cases)).unwrap_or_default()
+/// Windows x86. The walk takes from `budget`, [`BUDGET`] at most.
+pub(crate) fn of_function(arch: &Architecture, entry: &Address, cases: &Cases, budget: &mut usize) -> PushedJumps {
+    let walk = |code| within(budget, |own| walk_function(&code, entry.get_offset(), cases, own).0);
+    Program::new(arch, entry).map(walk).unwrap_or_default()
 }
 
-/// [`of_function`] on any code.
-fn proven_jumps(code: &impl Code, entry: uintb, cases: &Cases) -> PushedJumps {
-    walk_function(code, entry, cases, &mut { BUDGET }).0
+/// Run `walk` on a budget of its own, [`BUDGET`] at most, taken off `budget`.
+fn within<T>(budget: &mut usize, walk: impl FnOnce(&mut usize) -> T) -> T {
+    let mut own = BUDGET.min(*budget);
+    *budget -= own;
+    let found = walk(&mut own);
+    *budget += own;
+    found
 }
 
-/// [`proven_jumps`], and each instruction read that pushes a constant.
+/// [`of_function`] on any code, and each instruction read that pushes a constant.
 fn walk_function(code: &impl Code, entry: uintb, cases: &Cases, budget: &mut usize) -> (PushedJumps, BTreeSet<uintb>) {
     let mut walk = Walk::run(code, entry, Some(cases), budget);
     for (at, &end) in &walk.lost {
@@ -260,10 +269,7 @@ impl<'a> Listed<'a> {
         let at = entry.get_offset();
         if !self.walks.contains_key(&at) {
             let Some(code) = self.program(entry).filter(|_| *budget > 0) else { return false };
-            let mut own = BUDGET.min(*budget);
-            *budget -= own;
-            let walk = walk_function(&code, at, &Cases::new(), &mut own);
-            *budget += own;
+            let walk = within(budget, |own| walk_function(&code, at, &Cases::new(), own));
             self.walks.insert(at, walk);
         }
         let (known, pushes) = &self.walks[&at];
@@ -273,10 +279,7 @@ impl<'a> Listed<'a> {
 
 /// [`from_push`] on any code.
 fn jumps_to(code: &impl Code, push: uintb, target: uintb, budget: &mut usize) -> Vec<uintb> {
-    let mut own = BUDGET.min(*budget);
-    *budget -= own;
-    let jumps = Walk::run(code, push, None, &mut own).jumps;
-    *budget += own;
+    let jumps = within(budget, |own| Walk::run(code, push, None, own).jumps);
     jumps.into_iter().filter(|(_, to)| to.proven && to.known.contains(&target)).map(|(at, _)| at).collect()
 }
 

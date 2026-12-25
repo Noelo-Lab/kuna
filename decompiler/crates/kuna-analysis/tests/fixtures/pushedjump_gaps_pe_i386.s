@@ -142,6 +142,7 @@ function takes_one
 
 function reached
     addl $3, cell
+    call calls_after
     ret
 
 # Nothing calls this one, which opens like the four and has two blocks. The cleanup of the second is aligned like a
@@ -188,6 +189,61 @@ function uncalled_pair
     jmp 4b
 6:  movl $0x601, %eax
     popl %ebp
+    ret
+
+# Only the code after its block calls the four functions of one opening.
+function calls_after
+    pushl %ebp
+    movl %esp, %ebp
+    xorl %eax, %eax
+    pushl %ebp
+    pushl $2f
+    pushl %fs:(%eax)
+    movl %esp, %fs:(%eax)
+    call work
+    xorl %eax, %eax
+    popl %edx
+    popl %ecx
+    popl %ecx
+    movl %edx, %fs:(%eax)
+    pushl $3f
+1:  movl $cell, %eax
+    call release
+    ret
+2:  jmp handle_finally
+    jmp 1b
+3:  call after_1
+    call after_2
+    call after_3
+    call after_4
+    popl %ebp
+    ret
+
+.irp n, 1,2,3,4
+function after_\n
+    pushl $1
+    pushl $2
+    movl cell, %ecx
+    leal \n(%ecx), %eax
+    popl %ecx
+    popl %ecx
+    ret
+.endr
+
+# Nothing calls this one, and no known function opens like it, but its middle is aligned and opens like those four.
+function middle
+    bswapl %ecx
+    cmpl $0, cell
+    je 1f
+    notl %ecx
+    jmp 1f
+.p2align 4, 0xcc
+1:  pushl $1
+    pushl $2
+    movl cell, %ecx
+    leal 7(%ecx), %eax
+    popl %ecx
+    popl %ecx
     ret
 
 .data

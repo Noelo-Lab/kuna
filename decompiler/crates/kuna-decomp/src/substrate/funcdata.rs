@@ -903,6 +903,9 @@ pub struct Funcdata {
     /// ([`crate::kuna_bejoin::join_order`]), so its calls' pairs are joined that
     /// way too.
     kuna_pairs_first_low: bool,
+    /// (kuna) This function's flow goes on at an address it pushed
+    /// ([`crate::kuna_pushedjump`]).
+    kuna_goes_on_at_push: bool,
     /// (kuna `calleevote`) The types every caller of this function passes for its
     /// inputs, copied off the `Architecture` after the flow build.
     kuna_calleevote_inputs: Option<std::rc::Rc<crate::kuna_calleevote::CallerTypes>>,
@@ -1255,6 +1258,7 @@ impl Funcdata {
             kuna_entry_reads: None,
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
+            kuna_goes_on_at_push: false,
             kuna_calleevote_inputs: None,
             kuna_structflow_unions: None,
             kuna_callerargs: None,
@@ -2605,6 +2609,16 @@ impl Funcdata {
     /// register low on an ABI that puts the high word first.
     pub fn kuna_set_pairs_first_low(&mut self, v: bool) {
         self.kuna_pairs_first_low = v;
+    }
+
+    /// (kuna) Record that this function's flow goes on at an address it pushed.
+    pub fn kuna_set_goes_on_at_push(&mut self) {
+        self.kuna_goes_on_at_push = true;
+    }
+
+    /// (kuna) Does this function's flow go on at an address it pushed?
+    pub fn kuna_goes_on_at_push(&self) -> bool {
+        self.kuna_goes_on_at_push
     }
 
     /// (kuna) Was this function's return pair joined first register low on an

@@ -10826,8 +10826,10 @@ With `fast_funcdisc`, the gap walk (`aif`) counts how such a target
 opens with the function starts it compares a gap's code to
 (`kuna_callbackentry.rs (followed_pushes)`), as it did when the target was listed
 as a function. Without it no pushed address is listed, so none is counted: the code
-after a block opens like an epilogue, and would make functions of those. The gap
-walk can still take a function, its block's cleanup and the code after it for
+after a block opens like an epilogue, and would make functions of those. For the same
+reason it leaves out the functions that only code after a block calls
+(`Listing::past_pushes`), which the walk did not reach before it followed the jumps.
+The gap walk can still take a function, its block's cleanup and the code after it for
 functions. An entry that nothing calls is dropped, whatever proposed it, where it is
 the cleanup that the push runs into, or where it has the block's handler before it
 and the walk decoded the exit of a block whose cleanup is no function

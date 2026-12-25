@@ -25,7 +25,11 @@
     instructions before its block than the walk reads, and its handler alone
     names the ret. entered_cleanup
     (0x40131f) is a cleanup another function calls, where that same ret is a
-    normal return. The callback at 0x401270 stays a function, and transfers (0x401280)
+    normal return. passes_pushed (0x4033f0) calls through a pointer, then pushes
+    two arguments after its block for takes_two (0x403450), whose `ret 8` is
+    past a block of its own. Its epilogue pops from a stack depth that is a
+    guess after that first call, where the arguments are, and they were taken
+    for saved registers. The callback at 0x401270 stays a function, and transfers (0x401280)
     goes to another function by push and ret, which kuna_pushimmediateret
     states: a tail call in a run over the program, that function's own code
     where the function is read alone.
@@ -71,6 +75,9 @@ c3
   <com>load function sub_401340</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function sub_4033f0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-PUSHEDJUMP #1: no address after a finally block is a function" min="0" max="0">0x(4010a7|4010e8|40113d|401143|401198|4011b9|4011fb|401249|4012d4|4033dd) sub_</stringmatch>
@@ -83,4 +90,5 @@ c3
 <stringmatch name="KUNA-PUSHEDJUMP #8: push and ret to another function goes on there" min="1" max="1">return (sub_401060\(\); // tail-call|\w+ \+ dat_404000;)</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #9: the code after those blocks is printed" min="3" max="3">return (\w+ \+ 0x1[37]|0x1f);</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #10: no jump is left unresolved" min="0" max="0">jump-as-call</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #11: a call after a block keeps the arguments the callee pops" min="1" max="1">sub_403450\(2,\w+\);</stringmatch>
 </decompilertest>

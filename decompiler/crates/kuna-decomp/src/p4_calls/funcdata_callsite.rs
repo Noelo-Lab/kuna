@@ -157,7 +157,8 @@ pub fn check_input_trial_use(
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if is_spacebase {
             // hasLocalAlias(vn): build the alias info lazily on first use.
-            let has_alias = !read_end.is_some_and(|end| trial_end <= end) && {
+            let own_push = crate::p4_calls::kuna_calleestackargs::takes_own_push(data, idx, trial_end);
+            let has_alias = !own_push && !read_end.is_some_and(|end| trial_end <= end) && {
                 let mut access = data.alias_gather_access();
                 aliascheck.has_local_alias(Some((vn_space.clone(), vn_offset)), &mut access)
             } && crate::p4_calls::kuna_directalias::aliases(data, aliascheck, vn_offset, vn_size);
@@ -209,7 +210,7 @@ pub fn check_input_trial_use(
                     // mutated trial back afterward.
                     let mut trial =
                         data.get_call_specs(idx).active_input().get_trial(i).clone();
-                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0);
+                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0) || own_push;
                     *data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i) = trial;
                     if only {
                         data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();

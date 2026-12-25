@@ -160,7 +160,7 @@ impl Listed {
     }
 
     fn proven(&self, cases: &Cases) -> PushedJumps {
-        proven_jumps(self, 0x1000, cases)
+        walk_function(self, 0x1000, cases, &mut { BUDGET }).0
     }
 }
 
@@ -362,6 +362,22 @@ fn the_cases_of_a_switch_share_one_state_and_are_charged() {
     // A case is queued for 1 and visited for 2, its slot's share included.
     assert!(BUDGET - budget > 3000);
     assert!(Rc::ptr_eq(&walk.seen[&0x2000], &walk.seen[&0x2001]));
+}
+
+#[test]
+fn the_walks_of_one_flow_share_a_budget() {
+    let f = Fx::new();
+    let long = Listed::new(&f, vec![(0x1000, vec![f.push(f.con(0x4010)); 8192])]);
+    let mut budget = FLOW_BUDGET;
+    let mut walks = 0;
+    while budget > 0 && walks < 100 {
+        within(&mut budget, |own| walk_function(&long, 0x1000, &Cases::new(), own));
+        walks += 1;
+    }
+    assert_eq!(walks, FLOW_BUDGET / BUDGET);
+    // With nothing left a walk reads nothing.
+    let short = Listed::new(&f, vec![f.block(0x1000, 0x9000), (0x9000, vec![f.ret()])]);
+    assert!(within(&mut budget, |own| walk_function(&short, 0x1000, &Cases::new(), own)).0.is_empty());
 }
 
 #[test]

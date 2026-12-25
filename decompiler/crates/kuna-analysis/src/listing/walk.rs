@@ -43,6 +43,8 @@ pub(super) struct WalkState {
     pub stack_callback_refs: BTreeMap<u64, u64>,
     /// Where [`follow_pushed_jumps`] went on, with the push of each address.
     pub pushed_code: BTreeMap<u64, u64>,
+    /// The functions only code past those addresses calls.
+    pub past_pushes: BTreeSet<u64>,
     /// The `(start, end, mode)` ARM decode-mode runs the commit paints over the
     /// context database (see [`super::kuna_flowmode`]).
     pub mode_runs: Vec<(u64, u64, u32)>,
@@ -492,9 +494,9 @@ pub(super) fn walk(
         a32_tables, a64_tables, memo,
     };
 
-    let followed = resumed.as_ref().map(|prior| prior.pushed_code.clone()).unwrap_or_default();
+    let followed = resumed.as_ref().map(|prior| (prior.pushed_code.clone(), prior.past_pushes.clone()));
     let mut st = walk_plain(&ctx, arch, seeds, seed_funcs, painter, plan, frames, arm_walk, resumed);
-    st.pushed_code = followed;
+    (st.pushed_code, st.past_pushes) = followed.unwrap_or_default();
     follow_pushed_jumps(&ctx, arch, &mut st);
     if let Some(tables) = x86_tables {
         st = super::kuna_x86listingswitch::reconcile(tables, &ctx, st);
@@ -593,6 +595,7 @@ fn follow_pushed_jumps(ctx: &StepCtx<'_>, arch: &Architecture, state: &mut WalkS
             break;
         }
         extend_x86(ctx, state, &edges, |_| true);
+        state.past_pushes.extend(state.funcs.keys().filter(|&at| !entries.contains(at)));
     }
     arch.kuna_callee_purge.borrow_mut().forget_walks();
 }
@@ -747,6 +750,7 @@ fn walk_serial(
         funcs,
         stack_callback_refs: callbacks.refs,
         pushed_code: BTreeMap::new(),
+        past_pushes: BTreeSet::new(),
         mode_runs,
     }
 }

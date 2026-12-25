@@ -607,8 +607,9 @@ impl FlowEnvironment for ArchFlowEnv {
         &self,
         entry: &Address,
         cases: &crate::kuna_pushedjump::Cases,
+        budget: &mut usize,
     ) -> crate::kuna_pushedjump::PushedJumps {
-        crate::kuna_pushedjump::of_function(self.arch(), entry, cases)
+        crate::kuna_pushedjump::of_function(self.arch(), entry, cases, budget)
     }
 
     fn leaves_block(&self, entry: &Address, jump: &Address) -> Option<u64> {

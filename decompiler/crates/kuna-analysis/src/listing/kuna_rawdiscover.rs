@@ -200,6 +200,7 @@ pub(super) fn measure_declared_roots(
         funcs: listing.funcs,
         stack_callback_refs: BTreeMap::new(),
         pushed_code: BTreeMap::new(),
+        past_pushes: BTreeSet::new(),
         mode_runs: Vec::new(),
     };
     let evidence = Listing::build_raw_resuming(

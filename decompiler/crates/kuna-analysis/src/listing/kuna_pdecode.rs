@@ -1203,6 +1203,7 @@ fn reconcile(
             funcs,
             stack_callback_refs: evidence.into_refs(),
             pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
         },
         shard_bytes,
