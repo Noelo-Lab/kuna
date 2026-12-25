@@ -1481,6 +1481,7 @@ mod tests {
             object_location: None,
             callee_hints: hints,
             ranges: Vec::new(),
+            flow: None,
             synth: None,
             pointerargs: None,
             stdarg: false,

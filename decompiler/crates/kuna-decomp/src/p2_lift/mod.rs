@@ -40,6 +40,7 @@ pub mod kuna_noreturnextern; // (kuna) angr tail-tail-bytes-ret-dup: undefined-e
 pub mod kuna_tailcalljump;
 pub mod kuna_gottailcall; // (kuna) a one-destination computed jump to a function is a tail call when the call loses nothing
 pub mod kuna_funcboundflow; // (kuna) bound fall-through at a known function entry (no cross-function merge)
+pub mod kuna_flowgraph; // (kuna) the control-flow graph a flow followed, at the level of its instructions
 pub mod kuna_mappedflowboundary;
 pub mod kuna_tailcallframe; // (kuna) recover a frame-teardown tail jump whose callee was never discovered
 pub mod kuna_tailcallsaved; // (kuna) a teardown that restores nothing the entry block saved is argument cleanup
