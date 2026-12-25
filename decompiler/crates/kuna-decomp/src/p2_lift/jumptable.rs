@@ -2140,6 +2140,35 @@ impl LabelRows {
 /// guard ([`JumpBasicModel::row_dispatch`]).
 const GUARD_EVALUATION_OPS: usize = 32;
 
+/// The one destination `vn` holds where read-only memory decides it: the word
+/// `vn` itself is, as C++ has it, or (kuna) a value computed from such words and
+/// constants. The second is a table of offsets while flow has found one index
+/// only, as before the back edges of a loop around the switch are decoded. A
+/// computed value past the reach of a table's one address, as the table would
+/// hold it ([`JumpBasicModel::destination`]), counts for nothing:
+/// [`JumpTable::sanity_check`] would call it a thunk, whose jump prints with no
+/// warning, though it can be the first case of a function over 64 KiB. Nor does a
+/// word past that reach that names the function's own code: a thunk's names another
+/// function.
+fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Option<uintb>> {
+    let (space, mask) = JumpBasicModel::destination_space(fd, jump);
+    let jump = fd.obank().get(jump).unwrap().get_addr().get_offset();
+    let local = |raw| {
+        let dest = JumpBasicModel::destination(&space, mask, raw).get_offset();
+        crate::kuna_constselectjump::kuna_destination_is_local(jump, dest)
+    };
+    let v = fd.vbank().get(vn).unwrap();
+    if v.is_read_only() {
+        let addr = Address::new(Rc::clone(v.get_space()), v.get_offset());
+        let raw = fd.get_arch().get_load_image_value(&addr, v.get_size())?;
+        let case = local(raw) || !crate::p2_lift::kuna_bytemaprows::own_code(fd, raw);
+        return Ok(case.then_some(raw));
+    }
+    let mut emul = EmulateFunction::new(fd);
+    emul.set_readonly_image_required(true);
+    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
+}
+
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
 
@@ -2522,12 +2551,8 @@ impl JumpBasicModel {
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
             // Check for jump through readonly variable.
             let vn = self.path_meld.get_varnode(0);
-            if fd.vbank().get(vn).unwrap().is_read_only() {
-                let spc = Rc::clone(fd.vbank().get(vn).unwrap().get_space());
-                let off = fd.vbank().get(vn).unwrap().get_offset();
+            if let Some(val) = fixed_destination(fd, vn, indirect)? {
                 let vsize = fd.vbank().get(vn).unwrap().get_size();
-                let addr = Address::new(spc, off);
-                let val = fd.get_arch().get_load_image_value(&addr, vsize)?;
                 self.varnode_index = 0;
                 let op0 = self.path_meld.get_op(0);
                 let jr = self.jrange_range_mut();

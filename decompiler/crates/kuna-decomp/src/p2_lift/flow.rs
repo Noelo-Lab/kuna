@@ -1974,8 +1974,13 @@ following this call as a branch"
             }
         }
         self.recover_tail_call(op, dest, "tailcalljump")?;
-        if let (Some(storage), Some(idx)) = (carrier, self.data.get_call_specs_index(op)) {
-            self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+        if let Some(idx) = self.data.get_call_specs_index(op) {
+            // (kuna `passthrough`) Its target is read at run time: a GOT slot's
+            // `jmp *f@GOTPCREL(%rip)`, AArch64's `br x16`.
+            self.data.get_call_specs_mut(idx).set_through_slot();
+            if let Some(storage) = carrier {
+                self.data.get_call_specs_mut(idx).set_jump_target_storage(storage);
+            }
         }
         Ok(())
     }
@@ -2302,6 +2307,7 @@ truncating the fall-through here"
             while let Some(next) = self.dead_next(*insn_ops.last().expect("non-empty")) {
                 insn_ops.push(next);
             }
+            crate::kuna_x86gotslot::mark_plain_immediate(&mut self.data, curaddr, step as usize, &insn_ops);
             crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
             if crate::kuna_retpushedhalf::pushes_value(&self.data, &insn_ops) {
                 let fallthrough = (curaddr + step as i64).get_offset();
@@ -3506,6 +3512,10 @@ truncating the fall-through here"
             // exactly as flow.cc:735-739 does after `applyIndirect`/`applyPrototype`.
             self.data.op_set_opcode_code(op, OpCode::CPUI_CALL);
             self.build_call_specs(op, entry.clone(), false)?;
+            // (kuna `passthrough`) Its target is read at run time.
+            if let Some(idx) = self.data.get_call_specs_index(op) {
+                self.data.get_call_specs_mut(idx).set_through_slot();
+            }
             self.qlst_count += 1;
             return self.check_for_flow_modification(op, &entry);
         }

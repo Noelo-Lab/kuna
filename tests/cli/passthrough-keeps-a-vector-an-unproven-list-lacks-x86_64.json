@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_mixedvec_x86_64.so",
+    "binary_sha256": "947b1981792c9812e30474e994853b634a5068d7e0b96ea510fab72691465ca5",
+    "binary_size": 13496,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_mixedvec_x86_64.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  sub_1000\\(a0,a1 \\+ dat_2000,a2 \\* 2,a2\\);"
+    ],
+    "stdout_absent": [
+      "sub_1000\\(a0 \\* 2",
+      "not printed"
+    ]
+  },
+  "notes": "mix(p * 2, a, d + 1, p): the callee's recovered list has no vector in xmm0. Bound to it, the call printed sub_1000(a0 * 2,a0), two of four arguments in the wrong places.",
+  "probe_id": "p-db754c5a0bd0"
+}

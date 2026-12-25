@@ -2849,14 +2849,23 @@ C has no scalar of 3, 5, 6, 7 or 9 to 15 bytes, and no form may compile to a
 different meaning, so those widths are handled by what the statement does.
 `printc.rs (PrintC::emit_wide_copy)` prints a plain `COPY` into such bytes, or
 into 16 bytes, as `__builtin_memset` when the source is a constant whose bytes
-are all equal and as `__builtin_memcpy` when it is another such piece or a
+are all equal and as `__builtin_memmove` when it is another such piece or a
 variable, with the exact byte count (`__builtin_memset(&v2,0,0x10);`,
-`__builtin_memcpy((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
+`__builtin_memmove((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
 variable that takes a copy out of such bytes is copied the same way, since an
 array cannot be assigned. They are the compiler's builtins, as the printer's
 other copies are, because they need no declaration: a program that never calls
 `memset` or `memcpy` imports neither, and its export declared neither, so a
-unit holding such a copy did not compile. A read of 3,
+unit holding such a copy did not compile. `printc.rs
+(PrintC::emit_wide_store)` prints a `STORE` through a pointer to an array of the
+stored size by the same rule, since C assigns no array either:
+`__builtin_memset((char (*)[16])&a0[1],0,0x10);` for a zeroed vector register,
+and `__builtin_memmove(a0,&v1,0x10);` for a variable. The copy is a memmove because
+the instruction reads all its bytes before it writes one and nothing proves that the
+pointer leads outside the source. A store through a pointer
+to a volatile array, and one of a value that has no address (an intrinsic's
+result, `*a0 = aesenc(*a1,v1);`), keep the assignment, which no compiler
+accepts. A read of 3,
 5, 6 or 7 bytes out of a scalar prints as the `SUB<in><out>(v,k)` intrinsic
 the surrounding output already uses for a truncation, `k` counted from the
 value's low end (the memory offset on a little-endian space, the bytes after
@@ -2940,7 +2949,16 @@ these address uses; direct storage loads/stores do not acquire this attribute.
 Named parameters and locals retain their symbol expressions. Return-address
 offsets below eight, negative local offsets, other compiler specs, calling
 models, architectures, and non-C output retain their existing handling; their
-ABI is not inferred from AMD64. Native GCC and Clang O0/O2 checks in
+ABI is not inferred from AMD64. AArch64 has its own rule: a function is entered
+with nothing pushed, so an address above its entry stack pointer is the
+caller's, and renders as `((char *)KUNA_ENTRY_SP + offset)` (the `argv` a
+startup function passes). The project header defines the macro
+(`kuna_callerstack.rs (ENTRY_SP_DEFINE)`): `__builtin_dwarf_cfa()`, which is the
+entry stack pointer under GCC, and `__builtin_sponentry()` under Clang, whose
+AArch64 lowering of the CFA builtin returns the frame pointer instead. The entry
+stack pointer itself, offset 0, keeps its storage name: it is both the end of
+the locals and the start of the caller's area, and which one the code means is
+not known. Native GCC and Clang O0/O2 checks in
 `decompiler/crates/kuna-cli/tests/caller_stack_cli.rs` compare actual entry
 addresses and sixteen-byte pipe payloads from adjacent caller storage, using
 both single-function and project output and direct same-translation-unit calls.

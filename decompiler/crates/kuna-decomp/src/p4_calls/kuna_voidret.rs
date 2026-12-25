@@ -1485,6 +1485,7 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_wide_return(own.and_then(|k| arch.kuna_voidret.wide.get(&k).cloned()));
     let withdrawn = own.is_some_and(|k| arch.kuna_voidret.withdrawn.contains(&k));
     data.kuna_set_float_return_withdrawn(withdrawn);
+    data.kuna_set_return_computed_with(own.is_some_and(|k| arch.kuna_voidret.used.contains_key(&k)));
     let Some((addr, size)) =
         own.filter(|_| !withdrawn).and_then(|k| handed_back(arch, k).or_else(|| arch.kuna_voidret.forced.get(&k).cloned()))
     else {
@@ -1546,16 +1547,17 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
         && !crate::kuna_armfloatreturn::forwarded_vfp_return(data, &addr, size)
     {
         claim_tail_callees(data, &addr, size);
-        return;
+        // A RETURN no call reaches hands back the forwarded argument itself, which `passthrough` leaves alone.
+        if !data.kuna_return_computed_with()
+            || live_returns(data).iter().all(|&r| crate::p4_calls::kuna_passthrough::producing_call(data, r).is_some())
+        {
+            return;
+        }
     }
     if touched_beyond(data, &addr, size) {
         return;
     }
-    let rets: Vec<crate::context::OpId> = data
-        .obank()
-        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
-        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
-        .collect();
+    let rets = live_returns(data);
     let nins: Vec<int4> = rets.iter().filter_map(|&r| data.obank().get(r).map(|o| o.num_input())).collect();
     if rets.is_empty() || nins.len() != rets.len() || nins.iter().any(|&n| n != nins[0]) {
         return;
@@ -1575,6 +1577,14 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
     data.kuna_note_forced_return_planted(addr, size);
 }
 
+/// The RETURNs that hand control back to the caller.
+fn live_returns(data: &Funcdata) -> Vec<crate::context::OpId> {
+    data.obank()
+        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
+        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
+        .collect()
+}
+
 /// File a read of `[addr, addr+size)` from each tail callee still recovered
 /// `void` whose call a live RETURN hands back, when `passthrough` claimed that
 /// register for the function's own arguments and no return trial is planted:
@@ -1583,12 +1593,7 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
 /// `boot_run`'s result. Forced in turn, the callee returns what it computes,
 /// and `passthrough` hands that result on once the callee states it.
 fn claim_tail_callees(data: &mut Funcdata, addr: &Address, size: int4) {
-    let rets: Vec<crate::context::OpId> = data
-        .obank()
-        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
-        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
-        .collect();
-    for r in rets {
+    for r in live_returns(data) {
         let Some(fc) = crate::p4_calls::kuna_passthrough::producing_call(data, r)
             .and_then(|c| data.get_call_specs_index(c))
             .map(|i| data.get_call_specs(i))
@@ -1781,7 +1786,14 @@ fn score_trial(
     {
         return false;
     }
+    let left = live.iter().filter(|&&r| leaves_argument(data, r, slot)).count();
+    if left == live.len() || (left > 0 && !data.kuna_return_computed_with()) {
+        return false;
+    }
     let every = live.iter().all(|&r| {
+        if leaves_argument(data, r, slot) {
+            return true;
+        }
         let Some(vn) = data.obank().get(r).and_then(|o| o.get_in(slot)) else { return false };
         let (killed, cond) = (active.get_trial(i).is_killed_by_call(), active.get_trial(i).has_cond_exe_effect());
         let mut ancestor = crate::funcdata_varnode::AncestorRealistic::new();
@@ -1799,6 +1811,23 @@ fn score_trial(
     }
     active.get_trial_mut(i).mark_active();
     true
+}
+
+/// Does the RETURN `r` hand back an argument just as it arrived? Where the first
+/// argument and the result share a register (AArch64 `x0`, ARM `r0`), `if (!p)
+/// return 0; return key(p);` compiles to `cbz x0,1f; b key; 1: ret`, and the
+/// path that sets nothing returns `p`. [`AncestorRealistic`] takes a register no
+/// op moves a value into for no parameter; a caller's read settles that here,
+/// but only beside a RETURN that sets the register: with none, a caller compiled
+/// with gcc's `-fipa-ra` may be reading its own value past the call. The caller has
+/// to compute with the value ([`used_storage`]) as well: `if (p) free(p);` compiles to the
+/// same code, and what `free` leaves in the register is often still there where a
+/// caller returns or passes it on.
+/// [`defined_width`] has already refused an entry value that is no argument.
+///
+/// [`AncestorRealistic`]: crate::funcdata_varnode::AncestorRealistic
+fn leaves_argument(data: &Funcdata, r: crate::context::OpId, slot: int4) -> bool {
+    data.obank().get(r).and_then(|o| o.get_in(slot)).and_then(|vn| data.vbank().get(vn)).is_some_and(|v| v.is_input())
 }
 
 /// Does a live RETURN read the trial as pieces that each merge on their own?
