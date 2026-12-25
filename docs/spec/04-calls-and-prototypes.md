@@ -3361,6 +3361,13 @@ classified:
   shows some path reading the register's low byte before writing it, for a
   value that can reach something.
 
+  Behind a full row of argument registers the list goes on in the stack slots in
+  which the callee's own `protoorder` list states parameters
+  (`kuna_calleereadarg.rs (stack_row)`). Three refused registers in a row end the
+  list before any stack slot, and gcc takes a pushed argument back with `pop %rdx`,
+  a second use of the slot itself: libpng's `png_get_IHDR` passed seven of the
+  eight arguments of `png_check_IHDR`.
+
   That read is narrower than the one `calleearitybody` takes, in five ways.
   The low byte matters because the walk records a read whole when any byte of
   it is unwritten, and a clang -Os callee that loads a byte into `cl` and then
@@ -10542,6 +10549,14 @@ vector registers from the first unnamed one at `R + 48 + 16*j`. Printed as
 code this was an `if (al) { … }` the source does not have, with every `xmm`
 and every general argument register as a parameter, so `mprintf(const char
 *fmt, ...)` decompiled with fourteen.
+
+A named register the function only hands on is named by no instruction, so a call
+got no trial for it: jansson's `json_unpack_ex(root, error, flags, fmt, ...)`
+printed `json_vunpack_ex()`. The `gp_offset` that `va_start` stores is eight bytes
+for each named general register (`kuna_varargsave.rs (sysv_named_general)`). Each
+of those in which the callee's own list states a parameter becomes an argument at
+a call that no other call runs before (`kuna_varargnamed.rs (hand_on)`, System V
+only).
 
 The fold runs from `ActionHeritage` right after the first heritage pass, when
 the registers are in SSA form and the stack is not yet: every save is still the

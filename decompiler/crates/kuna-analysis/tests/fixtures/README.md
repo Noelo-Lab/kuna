@@ -4383,3 +4383,32 @@ gcc $F -o startupmain_x86_64 startupmain.S
 gcc $F -DMUSL -o startupmain_musl_x86_64 startupmain.S
 gcc $F -m32 -o startupmain_i386 startupmain.S
 ```
+
+## stack_arguments_x86_64.so and stack_arguments_aarch64.so
+
+`stack_arguments_x86_64.so` (2112 bytes, SHA-256
+`8fd3264a33c17c86f81d0c11310ab575796ccd99a94cee7ceaea867c0939b2b1`) and `stack_arguments_aarch64.so` (1968 bytes,
+SHA-256 `a2058e69b470193576df7e143933358940afe7cdd520c619732cdf439effc82c`) are built from `stack_arguments.c` with
+zig 0.16.0 (clang/LLD 21.1):
+
+```
+zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--strip-debug \
+  -fomit-frame-pointer -fno-sanitize=undefined -o stack_arguments_x86_64.so stack_arguments.c
+```
+
+and the same with `-target aarch64-linux-gnu`. Its functions pass stack arguments whose value, or
+whose slot, they also use otherwise. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+## variadic_registers_x86_64.so
+
+`variadic_registers_x86_64.so` (2472 bytes, SHA-256
+`ac79b2002cfdd13b34f39042db58c1b92a3be175e508ae5cb40a7718e1ebabec`) is built from `variadic_registers.c` with
+zig 0.16.0 (clang/LLD 21.1):
+
+```
+zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--strip-debug \
+  -fomit-frame-pointer -fno-sanitize=undefined -o variadic_registers_x86_64.so variadic_registers.c
+```
+
+Its two variadic functions hand their named parameters and a `va_list` on to a function that
+takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.

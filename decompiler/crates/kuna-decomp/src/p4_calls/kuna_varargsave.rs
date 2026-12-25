@@ -186,15 +186,16 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     if fd.get_arch().vararg_floats != VarargFloats::VectorCount {
         return false;
     }
-    let plan = match find(fd) {
-        Some(Match::Fold(plan)) => plan,
-        Some(Match::Named(gp, vectors, stack)) => {
+    let Some((found, named)) = find(fd) else { return false };
+    let plan = match found {
+        Match::Fold(plan) => plan,
+        Match::Named(gp, vectors, stack) => {
             fd.kuna_vararg_named = Some((gp, vectors));
             fd.kuna_vararg_layout = Some((gp, vectors));
             note_sysv_named_stack(fd, stack);
+            crate::p4_calls::kuna_varargnamed::hand_on(fd, &named);
             return false;
         }
-        None => return false,
     };
     if fd.remove_branch(plan.guard, plan.edge).is_err()
         || fd.remove_unreachable_blocks(false, true).is_err()
@@ -209,6 +210,7 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     fd.kuna_vararg_save = true;
     fd.kuna_vararg_layout = Some(plan.named);
     note_sysv_named_stack(fd, plan.named_stack);
+    crate::p4_calls::kuna_varargnamed::hand_on(fd, &named);
     true
 }
 
@@ -1148,7 +1150,9 @@ fn overlaps(at: i64, size: i64, slots: &[(i64, i64)]) -> bool {
     slots.iter().any(|&(lo, hi)| at < hi && lo < at + size)
 }
 
-fn find(fd: &Funcdata) -> Option<Match<Plan>> {
+/// The System V prologue of `fd`, and the general registers its `va_list` states as named
+/// ([`sysv_named_general`]).
+fn find(fd: &Funcdata) -> Option<(Match<Plan>, Vec<Address>)> {
     let al = register(fd, "AL")?;
     let xmm: Vec<Reg> = XMM_ARGS
         .iter()
@@ -1218,18 +1222,49 @@ fn find(fd: &Funcdata) -> Option<Match<Plan>> {
     let gp_first = gp_saves.first().map_or(GP_ARGS.len() as u32, |&(k, _)| k);
     let vectors = xmm_saves.first().map_or(XMM_ARGS.len() as u32, |&(j, _)| j);
     let named_stack = sysv_named_stack_bytes(fd, &fr, area);
+    let named_general = sysv_named_general(fd, &fr, area);
     if body_reads_save_area(fd, &fr, sp, area, &saved) {
-        return Some(Match::Named(gp_first, vectors, named_stack));
+        return Some((Match::Named(gp_first, vectors, named_stack), named_general));
     }
     #[cfg(feature = "semcheck-hooks")]
     crate::kuna_semcheck_hooks::varargs_matched(fd, area, gp_saves.iter().map(|s| s.0), &xmm_saves);
-    Some(Match::Fold(Plan {
+    let plan = Plan {
         guard: candidate,
         edge: blocks.block(candidate).get_out_index(save_block),
         gp_stores: gp_saves.into_iter().map(|(_, op)| op).collect(),
         named: (gp_first, vectors),
         named_stack,
-    }))
+    };
+    Some((Match::Fold(plan), named_general))
+}
+
+/// The general registers that hold named parameters, as every `va_list` initialisation on
+/// the save area `area` states them: `gp_offset`, the four bytes [`VA_LIST_HEAD`] bytes
+/// before the field `reg_save_area` that `area` is stored in, is eight for each. None where
+/// two of them differ or no constant is stored there.
+fn sysv_named_general(fd: &Funcdata, fr: &Frame, area: i64) -> Vec<Address> {
+    let offset = |vn: VarnodeId| fr.values.get(&vn).and_then(|a| a.single());
+    let stores: Vec<(i64, VarnodeId)> = fr.uses.iter().filter(|&&(_, _, slot)| slot == 1).filter_map(|&(at, op, _)| {
+        let o = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE)?;
+        Some((offset(at)?, o.get_in(2)?))
+    }).collect();
+    let counts: HashSet<Option<u64>> = stores
+        .iter()
+        .filter(|&&(_, value)| offset(value) == Some(area))
+        .map(|&(field, _)| {
+            let &(_, head) = stores.iter().find(|&&(at, _)| at.checked_add(VA_LIST_HEAD) == Some(field))?;
+            copied_constant(fd, head).map(|c| c & 0xffff_ffff)
+        })
+        .collect();
+    let bytes = match counts.into_iter().collect::<Vec<_>>()[..] {
+        [Some(bytes)] if bytes % 8 == 0 && bytes <= 8 * GP_ARGS.len() as u64 => bytes,
+        _ => return Vec::new(),
+    };
+    let address = |name: &&str| {
+        let r = fd.get_arch().manage().register_lookup()?.probe_register(name)?;
+        Some(Address::new(r.space?, r.offset))
+    };
+    GP_ARGS[..(bytes / 8) as usize].iter().filter_map(address).collect()
 }
 
 /// The bytes of named arguments on the stack that a System V `va_list`

@@ -215,3 +215,34 @@ fn a_padded_callee_that_hands_r3_on_still_takes_the_callers_r3() {
     assert_eq!(arguments(cf4, "fwd4"), 4, "{cf4}");
     assert_eq!(arguments(cf4, "cf4"), 4, "{cf4}");
 }
+
+/// `ten` takes ten parameters, some of them on the stack. `stored` also stores each value it
+/// passes, so its registers were refused and the list ended before the stack; `popped`
+/// takes its last slot back into a register that it returns.
+#[test]
+fn a_stack_slot_the_callee_reads_is_an_argument() {
+    for (fixture, callers) in [
+        ("stack_arguments_x86_64.so", &["stored", "popped"][..]),
+        ("stack_arguments_aarch64.so", &["stored"]),
+    ] {
+        let (text, err, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
+        assert_eq!(code, 0, "{text}{err}");
+        for caller in callers {
+            let body = text.split(&format!("// Function: {caller} @")).nth(1).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(arguments(body, "ten"), 10, "{caller}: {body}");
+        }
+    }
+}
+
+/// `message` and `message_at` leave their named parameters in their registers for the call,
+/// and `va_start` states how many there are.
+#[test]
+fn a_variadic_function_hands_its_named_registers_on() {
+    let (text, err, code) =
+        common::run_kuna(&["decompile-all", &common::fixture("variadic_registers_x86_64.so")]);
+    assert_eq!(code, 0, "{text}{err}");
+    for (caller, callee, count) in [("message", "format", 5), ("message_at", "format_at", 7)] {
+        let body = text.split(&format!("// Function: {caller} @")).nth(1).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(arguments(body, callee), count, "{caller}: {body}");
+    }
+}

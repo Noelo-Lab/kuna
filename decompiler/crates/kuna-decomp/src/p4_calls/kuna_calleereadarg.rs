@@ -81,6 +81,11 @@
 //! alone, and the register then reads as the call's clobber, an uninitialised
 //! local.
 //!
+//! Behind a full row of registers the list goes on in the stack slots in which the
+//! callee's own list states parameters ([`stack_row`]): a run of refused registers ends
+//! the list before them, and a slot the caller pops into a register it reads later is
+//! refused itself.
+//!
 //! Floating-point registers are left alone: a callee that only moves its
 //! `double` (`lua_pushnumber` stores `xmm0`) is recovered with an integer
 //! parameter, and handing it the caller's `floor()` result reads that result as
@@ -397,6 +402,10 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         }
         any = row.iter().flatten().any(|s| s.reads);
     }
+    if !row.is_empty() {
+        row.extend(stack_row(data, fc));
+        any |= row.iter().flatten().any(|s| s.reads);
+    }
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
         .collect();
@@ -413,6 +422,27 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true) && f.writes_before_leaving(a, *s))
         .map(|(_, (a, _))| a.clone());
     any.then(|| PendingReadArg { pad, ..PendingReadArg::new(op, row, order, MAX_HOLES) })
+}
+
+/// The stack slots in which the callee of `fc` states a parameter, in order, each with the
+/// trial standing there (`None`: no trial of that place and at least that size). What the
+/// caller stored in one is the argument, whatever else it does with the value.
+fn stack_row(data: &Funcdata, fc: &FuncCallSpecs) -> Vec<Option<Slot>> {
+    let Some(stated) = data.kuna_binding_statement(fc.get_entry_address()) else { return Vec::new() };
+    let active = fc.active_input();
+    let slot = |at: &Address, width: int4| {
+        let index = (0..active.get_num_trials()).find(|&i| {
+            let t = active.get_trial(i);
+            t.get_address() == at && (t.get_size() == width || t.get_size() > width && !at.is_big_endian())
+        })?;
+        let t = active.get_trial(index);
+        let used = !t.is_definitely_not_used() && !t.is_unref() && t.get_slot() >= 1;
+        let vn = data.obank().get(fc.get_op()).filter(|_| used).and_then(|o| o.get_in(t.get_slot()));
+        let vn = vn.filter(|&v| data.vbank().get(v).is_some_and(|x| x.is_written() || x.is_constant()));
+        let refused = !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());
+        Some(Slot { index, addr: at.clone(), size: t.get_size(), width, vn, reads: refused && vn.is_some() })
+    };
+    stated.inputs.iter().filter(|(at, _, _)| !is_register(at)).map(|(at, width, _)| slot(at, *width)).collect()
 }
 
 /// Which slots of the general-purpose row extend the list, given the trial indices
@@ -456,6 +486,16 @@ pub fn extend_pending(data: &mut Funcdata, pending: &[PendingReadArg]) -> int4 {
     pending.iter().filter(|p| extend_one(data, p)).count() as int4
 }
 
+/// Keep the stack slot `vn` of an added argument from becoming a local, as upstream's
+/// `buildInputFromTrials` does for the ones it passes.
+fn unmap_stack_slot(data: &mut Funcdata, vn: VarnodeId) {
+    let Some(v) = data.vbank().get(vn) else { return };
+    let (space, offset, size) = (v.get_space().clone(), v.get_offset(), v.get_size());
+    if space.get_type() == kuna_base::space::spacetype::IPTR_SPACEBASE {
+        data.scope_local_mark_not_mapped(&space, offset, size, true);
+    }
+}
+
 /// [`extend_pending`] for one call.
 pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     let Some(idx) = data.get_call_specs_index(p.op) else { return false };
@@ -484,6 +524,7 @@ pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     }
     for s in &added {
         let Some(vn) = s.vn else { return false };
+        unmap_stack_slot(data, vn);
         let Some(vsize) = data.vbank().get(vn).map(|v| v.get_size()) else { return false };
         let arg = if vsize > s.width {
             match crate::p4_calls::kuna_passthrough::truncate_before(data, vn, s.width, p.op) {
