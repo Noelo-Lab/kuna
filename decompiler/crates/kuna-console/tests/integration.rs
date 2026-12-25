@@ -179,6 +179,9 @@ mod verify_dwarf_enums;
 #[path = "verify_dwarf_prototypes.rs"]
 mod verify_dwarf_prototypes;
 
+#[path = "verify_dwarfcrossunit.rs"]
+mod verify_dwarfcrossunit;
+
 #[path = "verify_eh_frame_full.rs"]
 mod verify_eh_frame_full;
 

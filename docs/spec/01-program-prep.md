@@ -4972,6 +4972,24 @@ moves.
   parameterless functions. Names from such minimal units retain their namespace
   qualification, so Rust `core::fmt::write` does not become a global `write`
   alias that could inherit the C import's incompatible signature.
+  A type may be in another unit: link-time optimization names it by its
+  `.debug_info` offset (`DW_FORM_ref_addr`), and `-fdebug-types-section` by the
+  signature of its type unit (`DW_FORM_ref_sig8`, or the `DW_AT_signature` of a
+  declaration). The importer reads that type, what it refers to in turn, and the
+  namespaces and classes that qualify its name
+  (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfcrossunit.rs`).
+  GCC defines a type unit's struct at the unit's top level, so its scope is that of
+  the declaration its `DW_AT_specification` refers to
+  (`kuna_dwarfstructs.rs (naming_scope)`).
+  Only an absent `DW_AT_type` means `void`. A reference it cannot follow leaves
+  the type unknown: the return is recovered from the code, and a C prototype with
+  such a parameter is not installed. A declaration whose signature no unit has is
+  unknown wherever it is used by value, and a pointer to it keeps its name. A type
+  is also unknown past two bounds that keep the work and the memory in proportion
+  to the file: a unit's DIEs are read at most about eight times over, which types
+  nested less deep never reach, and an abbreviation table that overlaps another is
+  refused. A function whose abstract origin or
+  specification is in another unit still takes no name or signature from it.
   The default-on `godwarfsig` arm
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_godwarfsig.rs`)
   recovers complete scalar/pointer contracts from Go compiler units on
