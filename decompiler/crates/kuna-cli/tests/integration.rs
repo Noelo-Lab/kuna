@@ -314,6 +314,9 @@ mod elfv1_entries;
 #[path = "pe_without_entry.rs"]
 mod pe_without_entry;
 
+#[path = "tested_part_cli.rs"]
+mod tested_part_cli;
+
 #[path = "elfv1_imports.rs"]
 mod elfv1_imports;
 
@@ -679,6 +682,9 @@ mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
+
+#[path = "handed_on_register_cli.rs"]
+mod handed_on_register_cli;
 
 #[path = "stack_object_lifetimes.rs"]
 mod stack_object_lifetimes;

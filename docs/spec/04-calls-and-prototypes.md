@@ -3064,6 +3064,17 @@ classified:
   extend an `int` argument themselves, so there the call writes the register
   and keeps `ext_i2((long)(int)n,7)`.
 
+- (kuna) **A register read in part and handed on is passed whole**
+  (`kuna_wholeinputarg.rs (widen_to_callee)`, always on). A caller that only reads `si`
+  and calls a function recovered to read `esi` passed `(unsigned short)a1`. Once the
+  argument lists are final, such an argument takes the width of the callee's parameter,
+  and so does the caller's own parameter (`kuna-cli/tests/handed_on_register_cli.rs`).
+  Where another part of the register is read as well, the call takes the low part of the
+  whole register, also where heritage already cut off the low byte or two. Only the register of the argument itself is
+  widened: `f(p,(unsigned char)a0)` reads `r0` for the parameter in `r1`.
+  A comparison of the low part, `(short)x == 0`,
+  puts no 0 in the call (`callee_reads_more`, `kuna-cli/tests/tested_part_cli.rs`).
+
 - **Callee-body evidence** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleedeadarg.rs`):
   every test above reasons on the *caller's* side of the call, and on that side
   a live argument register at an unprototyped callee is exactly what a real

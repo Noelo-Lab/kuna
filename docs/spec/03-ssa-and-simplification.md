@@ -4416,6 +4416,12 @@ pass, 04 §4.4). kuna stores the COPY in the slot that actually reads the
 varnode (`condconst.rs (propagate_constant)`); on a trimmed RETURN that is slot
 1, as upstream.
 
+(kuna) A CALL keeps its read when only the low part of an incoming register is known
+and the callee was recovered to read more of that register (`condconst.rs
+(propagate_constant)`, `kuna_wholeinputarg.rs (callee_reads_more)`). After
+`if ((unsigned short)x == 0)` the register is still handed on whole, and `h(0)` for
+`h(x)` lost the upper half. The call later takes the whole register (04).
+
 A block whose last op is a CBRANCH is read as a two-way branch, so
 `condconst.rs (condconst_apply)` skips one carrying fewer than two out-edges rather
 than indexing off the end of its edge list. The `funcboundflow` truncation used to
