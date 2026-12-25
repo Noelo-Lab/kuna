@@ -2044,7 +2044,8 @@ at an address the batch adds. A site whose table holds one
 address at the end of the flow becomes a BRANCH to it with a warning that the
 target was assumed (`settle_pushed_jumps`). A known function's entry is no
 target, and a site that is left with none is recovered or left unresolved as any
-computed jump is.
+computed jump is. A flow override stated at the site wins: the flow is then run
+again, and the first run's warnings about the site go (`clear_stale_warnings`).
 
 What the walk does not settle: a RETURN whose address it lost, with no such
 handler after it, reads as the function's normal return. So does one read before

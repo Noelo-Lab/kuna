@@ -93,6 +93,22 @@ pub fn applies(arch: &Architecture) -> bool {
     kuna_calleepurge::applies(arch)
 }
 
+/// Drop the warnings of an earlier flow of the function at `entry` that the flow raising `pending` does not repeat:
+/// that a jump goes on at a pushed address, and that the flow leaves the declared extent, which following one can
+/// cause. A flow the caller states at the jump replaces one that followed it.
+pub(crate) fn clear_stale_warnings(arch: &mut Architecture, entry: &Address, pending: &[(u32, Address, String)]) {
+    if !applies(arch) {
+        return;
+    }
+    arch.commentdb.retain_comments(|c| {
+        &c.func_addr != entry
+            || !["Jump taken to go on at 0x", "Function flow out of bounds: ", "Function flows out of bounds"]
+                .iter()
+                .any(|text| c.text.contains(text))
+            || pending.iter().any(|(tp, at, text)| *tp == c.tp && *at == c.addr && *text == c.text)
+    });
+}
+
 /// The pushed-address jumps of the function at `entry`, whose tables known so far are `cases`; none off 32-bit
 /// Windows x86.
 pub(crate) fn of_function(arch: &Architecture, entry: &Address, cases: &Cases) -> PushedJumps {
