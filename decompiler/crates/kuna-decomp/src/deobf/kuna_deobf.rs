@@ -159,10 +159,12 @@ fn first<T>(arch: &mut Architecture, mut ask: impl FnMut(&dyn Deobfuscator, &mut
 /// Decide what the flow follower lifts for `fd`: the body a selected technique
 /// recovers for it, the first that does, or its own bytes.  Installs the
 /// body's overlay (clearing a stale one otherwise) and hands `fd` its facts.
+/// An overlay an earlier flow installed is taken down before a technique is
+/// asked, which has to read the program's own instructions.
 pub fn front(arch: &mut Architecture, fd: &mut Funcdata) -> Option<Rc<RecoveredBody>> {
     let entry = fd.get_address().get_offset();
     let body = arch.deobf_bodies.get(&entry).cloned().or_else(|| {
-        install(arch, None);
+        uninstall(arch);
         let body = Rc::new(first(arch, |d, arch, how| d.front(arch, fd, how))?);
         arch.deobf_bodies.insert(entry, Rc::clone(&body));
         Some(body)
@@ -198,6 +200,15 @@ pub fn audit(arch: &Architecture, fd: &mut Funcdata) {
     }
 }
 
+/// Take down the overlay of the last recovered body, so the translator reads the
+/// program's own bytes at every address again.
+pub(crate) fn uninstall(arch: &mut Architecture) {
+    install(arch, None);
+}
+
+/// Drop the header lines a technique published for the function at `entry`, as a
+/// new flow of it states its own (`pending`).  The scan is skipped while no
+/// technique has published one ([`Architecture::deobf_reported`]).
 pub(crate) fn clear_stale_warnings(arch: &mut Architecture, entry: &Address, pending: &[(uint4, Address, String)]) {
     if arch.deobf_reported {
         drop_reports(&mut arch.commentdb, entry);
@@ -205,10 +216,12 @@ pub(crate) fn clear_stale_warnings(arch: &mut Architecture, entry: &Address, pen
     arch.deobf_reported |= pending.iter().any(|(kind, _, text)| is_report(*kind, text));
 }
 
+/// Remove the header lines techniques published for the function at `entry`.
 fn drop_reports(comments: &mut CommentDatabase, entry: &Address) {
     comments.retain_comments(|c| &c.func_addr != entry || !is_report(c.tp, &c.text));
 }
 
+/// Is this comment a header line that a technique's name heads?
 fn is_report(kind: uint4, text: &str) -> bool {
     let names_its_technique = |line: &str| DEOBFUSCATORS.iter().any(|d| line.strip_prefix(d.name()).is_some_and(|rest| rest.starts_with(": ")));
     kind == comment_type::warningheader && text.strip_prefix("WARNING: ").is_some_and(names_its_technique)

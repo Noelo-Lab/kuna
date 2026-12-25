@@ -966,6 +966,8 @@ pub struct Architecture {
     /// (kuna deobf) Recovered bodies by entry offset (restarts re-flow); an
     /// option that changes what a deobfuscator recovers clears it.
     pub deobf_bodies: std::collections::BTreeMap<u64, Rc<crate::kuna_body::RecoveredBody>>,
+    /// (kuna deobf) Has a flow published a header line of a deobfuscator? It
+    /// stays set, so a flow scans the comments for such lines only from then on.
     pub deobf_reported: bool,
     /// (kuna devirtualize) The image's executable sections large enough to hold
     /// an interpreter, computed once; detection never looks further without two.

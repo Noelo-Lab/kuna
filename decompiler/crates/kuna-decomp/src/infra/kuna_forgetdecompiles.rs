@@ -77,8 +77,8 @@ impl Architecture {
     /// first decompile after `before` would: the statements a callee's
     /// recovery made for its callers, the whole-binary run's ledgers, the
     /// per-image caches, the lowered-switch cascades, the float scan's answer,
-    /// the decode modes the decompiles painted and the warnings the drives
-    /// published. A cache is read again on its next use. The comments are the
+    /// the decode modes the decompiles painted, the p-code of a recovered body
+    /// and the warnings the drives published. A cache is read again on its next use. The comments are the
     /// snapshot's: a comment directive's comment is seeded again when its
     /// function is decompiled, and a warning is published again by the drive
     /// that finds it, so neither stays from an earlier decompile. The
@@ -118,6 +118,9 @@ impl Architecture {
         // The lowered-switch cascades a decompile found, which a later decompile
         // of the same function would apply from its first pass on.
         self.allacts.kuna_lowered_switch.borrow_mut().clear();
+        // The p-code of the last body a deobfuscator recovered, which every
+        // decode of its function's entry would read.
+        crate::kuna_deobf::uninstall(self);
         // What the load may state.
         self.kuna_float_globals = before.float_globals.clone();
         self.commentdb = before.commentdb.clone();
