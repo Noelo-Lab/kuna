@@ -1,0 +1,49 @@
+<decompilertest>
+<!--
+    kuna-owned correctness fix (no option): the x86 description
+    (specs/Ghidra/Processors/x86/data/languages/ia.sinc).
+
+    24 SSE and MMX instructions only write their destination, but their user
+    ops named it as the first source too:
+        pshuflw  $0x1b,%xmm5,%xmm0      xmm0 = pshuflw(xmm0, xmm5, 0x1b)
+    So each kept an old value of the register alive. After a call that value
+    was the call's result: `kept` stored `note(a0)`, though note returns
+    nothing, into the low half of a 16-byte local that the shuffle read, and
+    took a register nothing sets for an argument. libpng's
+    png_init_read_transformations did not compile for that reason.
+
+    one_source runs each of the 24 and stores its result. Every user op reads
+    its source and its immediate only (#1, #2). note() is a statement of its
+    own (#3), and pshufb, which does read its destination, still does (#4).
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+660f381cc10f1107660f381dc20f114710660f381ec30f114720f30f70c41b0f
+114730f20f70c51b0f1147400f70c11b0f7f47500f53c10f1147600f52c20f11
+4770660f51c30f1187800000000f51c40f118790000000660f3a08c5030f1187
+a0000000660f3a09c6030f1187b0000000660f3820060f1187c0000000660f38
+21c10f1187d0000000660f3822c20f1187e0000000660f3823c30f1187f00000
+00660f3824c40f118700010000660f3825c50f118710010000660f3830020f11
+8720010000660f3831c10f118730010000660f3832c20f118740010000660f38
+33c30f118750010000660f3834c40f118760010000660f3835c50f1187700100
+00c3534889fbe815000000f20f7003000f1103660f380043100f1143105bc390
+48893dd91e0000c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="one_source"/>
+<symbol space="ram" offset="0x100102" name="kept"/>
+<symbol space="ram" offset="0x100120" name="note"/>
+</binaryimage>
+<script>
+  <com>lo fu one_source</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ONESOURCE #1: 19 instructions read one operand" min="19" max="19">\b(pabs[bwd]|rcpps|rsqrtps|sqrtp[sd]|pmov[sz]x[bwd][wdq])\(\*?[av][0-9]+\)</stringmatch>
+<stringmatch name="ONESOURCE #2: 5 read one operand and their immediate" min="5" max="5">\b(pshuf[lh]?w|roundp[sd])\(v[0-9]+,(0x1b|3)\)</stringmatch>
+<stringmatch name="ONESOURCE #3: the call before a shuffle has no result" min="1" max="1">^  note\(a0\);</stringmatch>
+<stringmatch name="ONESOURCE #4: pshufb still reads its destination" min="1" max="1">pshufb\(v[0-9]+,.*a0\[1\]\)</stringmatch>
+</decompilertest>

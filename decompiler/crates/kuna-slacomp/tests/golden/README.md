@@ -280,3 +280,8 @@ Regenerate the XML fixture with the same compiler:
 "$oracle" -y decompiler/crates/kuna-slacomp/tests/golden/snips/xml_ops.slaspec /tmp/xml_ops.sla
 diff -u decompiler/crates/kuna-slacomp/tests/golden/xml_ops.xml /tmp/xml_ops.sla
 ```
+The three x86 digests come from `slacomp`. They changed when 24 SSE and MMX
+instructions that only write their destination (`PABSB/W/D`, `PSHUFHW/LW/W`,
+`RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS` and `PMOVSX/ZX`) stopped passing it to
+their user op as a source. `slacomp` reproduces the previous three digests on the
+previous sources. No line of `ia.sinc` moved.
