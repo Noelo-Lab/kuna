@@ -2370,7 +2370,9 @@ impl Rule for RuleDivOpt {
             xsize -= 1; // one less bit for signed, because of signbit
         }
         let divisor = Self::calc_divisor(n as uintb, &y, xsize);
-        if divisor == 0 {
+        // (kuna) A signed value is never divided by more than its type holds: the sign of
+        // `x * 0xc22e4507` is no quotient of `x` by a number that prints as negative.
+        if divisor == 0 || ext_opc == OpCode::CPUI_INT_SEXT && xsize < 64 && divisor >> xsize != 0 {
             return 0;
         }
         let mut out_size = size(data, out_vn(data, op));
