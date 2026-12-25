@@ -302,6 +302,9 @@ mod disassemble_cli;
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;
 
+#[path = "negative_index_cli.rs"]
+mod negative_index_cli;
+
 #[path = "elf_definition_selectors.rs"]
 mod elf_definition_selectors;
 

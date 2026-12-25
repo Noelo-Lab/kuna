@@ -2986,7 +2986,10 @@ the case targets.
    `find_smallest_normal` picks the candidate with the smallest reaching range
    as the normalized variable — refusing a 1-byte, 256-value candidate unless a
    table LOAD lies between it and the branch (a bare byte is not evidence of a
-   switch). One special case: if the meld is a single read-only Varnode, the
+   switch). (kuna) Upstream takes an index behind a signed check for positive.
+   Where the index is masked, the mask gives the rows: for `x <= 5`, `x & 7`
+   has 8, and -1 takes the last (`kuna-cli/tests/negative_index_cli.rs`). The
+   counter of a loop is taken for positive as before. One special case: if the meld is a single read-only Varnode, the
    "switch" is a jump through a read-only pointer; its value is read from the
    load image and the table has one entry. (kuna) So does a single Varnode
    computed from read-only words and constants alone (`jumptable.rs
