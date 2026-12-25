@@ -1,0 +1,43 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_slotwrite_x86_64.so",
+    "binary_sha256": "064625dc50b315e921f94917745a1684c3f639c8e865545a01c9caf8b3de239c",
+    "binary_size": 1816,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_slotwrite_x86_64.so",
+    "selector": "from_float",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "return sub_12d0\\(\\(double\\)v1,a1\\) \\+ 1;",
+      "return sub_12d0\\(\\(double\\)v1,3\\) \\+ 1;",
+      "return sub_12d0\\(v1,5\\) \\+ 2;",
+      "return sub_12d0\\(a1,a2\\);"
+    ],
+    "stdout_absent": [
+      "sub_12d0\\(a1\\) \\+ 1",
+      "sub_12d0\\(3\\)",
+      "sub_12d0\\(5\\)"
+    ]
+  },
+  "notes": "gcc writes all of xmm0 before a call reads its XMM0_Qa slot: pxor in front of cvtss2sd and cvtsi2sd, movq from a general register, movapd from another argument register. Heritage guards the whole register, and the stated callee's double registered no slot trial, so the int bound to the double (sub_12d0(3)).",
+  "probe_id": "p-5fca8da62701"
+}

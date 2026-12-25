@@ -686,6 +686,87 @@ pub(super) const LIBC_EXT: &[(&str, Sig)] = &[
 const BOUNDS_CHECKED: &[&str] =
     &["memcpy_s", "memmove_s", "memset_s", "sprintf_s", "strcat_s", "strcpy_s", "strncat_s", "strncpy_s"];
 
+/// The rows of [`LIBC_EXT`] that macOS declares otherwise: `<sys/xattr.h>` gives
+/// each a position, options or both, and `<string.h>`'s `strerror_r` is POSIX's.
+const DARWIN: &[(&str, Sig)] = &[
+    ("fgetxattr", Sig { ret: Ty::Long, params: &[Ty::Int, Ty::CharPtr, Ty::VoidPtr, Ty::Size, Ty::UInt, Ty::Int], vararg: -1 }),
+    ("flistxattr", Sig { ret: Ty::Long, params: &[Ty::Int, Ty::CharPtr, Ty::Size, Ty::Int], vararg: -1 }),
+    ("fsetxattr", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::CharPtr, Ty::VoidPtr, Ty::Size, Ty::UInt, Ty::Int], vararg: -1 }),
+    ("getxattr", Sig { ret: Ty::Long, params: &[Ty::CharPtr, Ty::CharPtr, Ty::VoidPtr, Ty::Size, Ty::UInt, Ty::Int], vararg: -1 }),
+    ("listxattr", Sig { ret: Ty::Long, params: &[Ty::CharPtr, Ty::CharPtr, Ty::Size, Ty::Int], vararg: -1 }),
+    ("removexattr", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::CharPtr, Ty::Int], vararg: -1 }),
+    ("setxattr", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::CharPtr, Ty::VoidPtr, Ty::Size, Ty::UInt, Ty::Int], vararg: -1 }),
+    ("strerror_r", Sig { ret: Ty::Int, params: &[Ty::Int, Ty::CharPtr, Ty::Size], vararg: -1 }),
+];
+
+/// The rows of [`LIBC_EXT`] that Windows declares otherwise: `unsigned long` has 4
+/// bytes there, and Winsock's `SOCKET` is a `UINT_PTR` and its lengths are `int`s,
+/// but for `inet_ntop`'s.
+const WINDOWS: &[(&str, Sig)] = &[
+    ("gethostname", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::Int], vararg: -1 }),
+    ("getsockopt", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int, Ty::Int, Ty::VoidPtr, Ty::VoidPtr], vararg: -1 }),
+    ("inet_ntop", Sig { ret: Ty::CharPtr, params: &[Ty::Int, Ty::VoidPtr, Ty::CharPtr, Ty::Size], vararg: -1 }),
+    ("listen", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int], vararg: -1 }),
+    ("recv", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("send", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("setsockopt", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int, Ty::Int, Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("shutdown", Sig { ret: Ty::Int, params: &[Ty::Size, Ty::Int], vararg: -1 }),
+    ("socket", Sig { ret: Ty::Size, params: &[Ty::Int, Ty::Int, Ty::Int], vararg: -1 }),
+    ("strtoul", Sig { ret: Ty::UInt, params: &[Ty::CharPtr, Ty::CharPtrPtr, Ty::Int], vararg: -1 }),
+];
+
+/// Whose declarations of the [`LIBC_EXT`] names a file's calls follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibcPlatform {
+    Glibc,
+    MacOs,
+    Windows,
+    /// Neither the format nor the file names one.
+    #[default]
+    Unnamed,
+}
+
+impl LibcPlatform {
+    /// By the format, and in an ELF by the libraries it names.
+    pub fn of(file: &object::File) -> Self {
+        use object::BinaryFormat::{Coff, MachO, Pe};
+        match file.format() {
+            MachO => Self::MacOs,
+            Pe | Coff if !loads_cygwin(file) => Self::Windows,
+            _ if super::kuna_libctypes::glibc::links_glibc(file) => Self::Glibc,
+            _ => Self::Unnamed,
+        }
+    }
+
+    /// The [`LIBC_EXT`] rows as this platform declares them. On Windows a `long`
+    /// result, and the count `read` or `recv` returns, is 4 bytes. `strerror_r`
+    /// returns `char *` in glibc and `int` elsewhere, so it is left out where no
+    /// platform is named.
+    pub(super) fn rows(self) -> impl Iterator<Item = (&'static str, Sig)> {
+        let windows = self == Self::Windows;
+        let own = match self {
+            Self::MacOs => DARWIN,
+            Self::Windows => WINDOWS,
+            Self::Glibc | Self::Unnamed => &[],
+        };
+        LIBC_EXT.iter()
+            .filter(move |(name, _)| *name != "strerror_r" || matches!(self, Self::MacOs | Self::Glibc))
+            .map(move |row| *own.iter().find(|(name, _)| *name == row.0).unwrap_or(row))
+            .map(move |(name, sig)| (name, if windows { windows_result(sig) } else { sig }))
+    }
+}
+
+/// `sig` with a `long` result, which has 4 bytes on Windows, declared as one.
+pub(super) fn windows_result(sig: Sig) -> Sig {
+    if matches!(sig.ret, Ty::Long) { Sig { ret: Ty::Int, ..sig } } else { sig }
+}
+
+/// Whether a PE loads Cygwin's or MSYS2's C library, whose `long` is a pointer
+/// wide on 64-bit Windows.
+fn loads_cygwin(file: &object::File) -> bool {
+    file.imports().into_iter().flatten().any(|import| matches!(import.library(), b"cygwin1.dll" | b"msys-2.0.dll"))
+}
+
 /// `double difftime(time_t, time_t)`. The `difftime` symbol takes a pointer-width
 /// `time_t`: glibc's `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit
 /// `time_t` on a 32-bit target to `__difftime64`, and msvcrt's `time_t` is 8 bytes
@@ -818,14 +899,20 @@ impl AnalysisPass for LibcSigsPass {
         let imported = super::loaded_function_names(ctx.file, ctx.bytes, &reloc_imports, true);
         let types = ctx.arch.types();
         let (_addr_size, word_size) = ctx.arch.data_org();
-        seed_named_prototypes(&mut out, &imported, LIBC_EXT, types, word_size, super::L);
+        let table: Vec<_> = LibcPlatform::of(ctx.file).rows().collect();
+        seed_named_prototypes(&mut out, &imported, &table, types, word_size, super::L);
         let defined = super::defined_function_names(ctx.file, ctx.bytes);
         let stubs: Vec<_> = resolved
             .iter()
             .filter(|(name, _)| !(BOUNDS_CHECKED.contains(&name.as_str()) && defined.contains(name)))
             .cloned()
             .collect();
-        seed_resolved_prototypes(&mut out, &stubs, LIBC_EXT, types, word_size, super::L);
+        // Winsock's functions are Windows', whichever C library the file loads beside it.
+        let winsock = crate::loader::pe_iat::winsock_imports(ctx.file, ctx.bytes);
+        let (sockets, stubs): (Vec<_>, Vec<_>) = stubs.into_iter().partition(|(_, addr)| winsock.contains(addr));
+        let windows: Vec<_> = LibcPlatform::Windows.rows().collect();
+        seed_resolved_prototypes(&mut out, &sockets, &windows, types, word_size, super::L);
+        seed_resolved_prototypes(&mut out, &stubs, &table, types, word_size, super::L);
         let complex_max = crate::analyzers::dwarf::kuna_dwarfcomplex::max_size(
             ctx.file.format(),
             ctx.file.architecture(),
@@ -909,6 +996,55 @@ mod tests {
         }
         for name in ["ftolsig_pe_i386.exe", "libmprotos_x64.so", "libmprotos_i386.so"] {
             assert_eq!(rows(name).len(), LIBM.len(), "{name}");
+        }
+    }
+
+    /// The row the platform of the fixture `file` has for `name`.
+    fn ext_row(file: &str, name: &str) -> Option<Sig> {
+        let path = format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(path).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        LibcPlatform::of(&file).rows().find(|(row, _)| *row == name).map(|(_, sig)| sig)
+    }
+
+    #[test]
+    fn a_macho_takes_the_rows_macos_declares() {
+        for (name, count) in [
+            ("getxattr", 6), ("fgetxattr", 6), ("setxattr", 6), ("fsetxattr", 6),
+            ("listxattr", 4), ("flistxattr", 4), ("removexattr", 3),
+        ] {
+            assert_eq!(ext_row("gotcall_macho_arm64", name).unwrap().params.len(), count, "{name}");
+        }
+        assert!(matches!(ext_row("gotcall_macho_arm64", "strerror_r").unwrap().ret, Ty::Int));
+        assert!(matches!(ext_row("gotcall_macho_arm64", "strtol").unwrap().ret, Ty::Long));
+        assert!(DARWIN.iter().all(|(name, _)| LIBC_EXT.iter().any(|(row, _)| row == name)));
+    }
+
+    #[test]
+    fn a_windows_image_takes_4_byte_longs_and_a_pointer_wide_socket() {
+        for name in ["atol", "ftell", "strtol", "read", "recv", "send"] {
+            assert!(matches!(ext_row("crtmain_x86_64.exe", name).unwrap().ret, Ty::Int), "{name}");
+        }
+        assert!(matches!(ext_row("crtmain_x86_64.exe", "strtoul").unwrap().ret, Ty::UInt));
+        assert!(matches!(ext_row("crtmain_x86_64.exe", "socket").unwrap().ret, Ty::Size));
+        for name in ["getsockopt", "listen", "recv", "send", "setsockopt", "shutdown"] {
+            let params = ext_row("crtmain_x86_64.exe", name).unwrap().params;
+            assert!(matches!(params[0], Ty::Size), "{name}: a SOCKET");
+        }
+        for (name, length) in [("gethostname", 1), ("recv", 2), ("send", 2), ("setsockopt", 4)] {
+            assert!(matches!(ext_row("crtmain_x86_64.exe", name).unwrap().params[length], Ty::Int), "{name}");
+        }
+        assert!(ext_row("crtmain_x86_64.exe", "strerror_r").is_none());
+        assert!(WINDOWS.iter().all(|(name, _)| LIBC_EXT.iter().any(|(row, _)| row == name)));
+    }
+
+    #[test]
+    fn only_a_file_that_names_glibc_takes_its_strerror_r() {
+        assert!(matches!(ext_row("fauxware", "strerror_r").unwrap().ret, Ty::CharPtr));
+        assert!(ext_row("plt_import_x86_64", "strerror_r").is_none());
+        for file in ["fauxware", "plt_import_x86_64"] {
+            assert!(matches!(ext_row(file, "strtol").unwrap().ret, Ty::Long), "{file}");
+            assert_eq!(ext_row(file, "removexattr").unwrap().params.len(), 2, "{file}");
         }
     }
 

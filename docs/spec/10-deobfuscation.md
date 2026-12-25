@@ -66,7 +66,14 @@ audit reads. Adopting a body installs the overlay, plants the literals as
 typelocked `char[N]` symbols, clears the function's declared extent, and hands
 the function the body. Bodies are cached by function entry
 (`Architecture::deobf_bodies`), since a restart follows the flow again; an
-option that changes what a deobfuscator recovers clears the cache.
+option that changes what a deobfuscator recovers clears the cache. The overlay of
+the last adopted body stays installed until the next flow, so the front takes it
+down before it asks a technique for a new body (`kuna_deobf.rs (front)`): the
+technique reads instructions through the translator, and would be served the body
+it recovered before in place of the program's bytes. A flow that replaces an
+earlier one also drops the header lines a technique published for the function
+(`kuna_deobf.rs (clear_stale_warnings)`), so none describes a body that is gone;
+other warnings and the user's comments stay.
 
 **The contract.** A recovered body is not compiler output, and the stages
 after the flow have to know where it differs. They read that from
@@ -1211,6 +1218,24 @@ the value from before the store, the earlier store loses its reader, and the
 C reads values the program has overwritten. With the guard, 519 more of the 999
 Tigress samples print C that computes what the source does. `tg_istore` in the
 Tigress-style fixture pins it.
+
+A STORE counts as one that may reach the stack only when it is marked as using a
+frame address, and the discovery follows a stack pointer through additions,
+copies and merges alone. In such a body `kuna_framestores.rs (mark)` marks every
+STORE whose address is computed from a stack pointer by any copy, merge,
+additive, bitwise, widening or splitting op, through stack slots the pass has
+not linked yet, but not through a LOAD. Themida computes one address on the two
+arms of an opaque branch as `(p ^ k1) + k2` and `p + k3` and decodes it after
+they join, so the address is no stack offset until the simplification has
+matched the two branches. By then the stack is in SSA form: the unguarded STORE
+became a write with no reader and was deleted, and SDL_themida lost the start of
+one list walk and the step of the other with no warning.
+
+The mark alone keeps no record of the range a STORE may write, which later passes
+also ask for. So when the discovery runs again after the renaming, it decides the
+STOREs `mark` returned once more: one it now reaches through an index gets its
+record (`heritage.rs (Heritage::reprocess_free_stores)`), and `mark` marks the
+rest again.
 
 On the stack's first pass a LOAD guard found through a spilled pointer forces
 the writes in its window only below the lowest slot above its base that a stack

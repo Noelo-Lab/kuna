@@ -757,17 +757,25 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
 
 /// (kuna, `disassembly-fabricates-zero-byte`) Record the end of mapped memory
 /// on a resolved region, so no walk over it can list a byte the image does not
-/// hold ([`mapped_run_end`]).
+/// hold ([`mapped_end`]).
 fn bound_to_image(prog: &ConsoleProgram, region: Region, raw: bool) -> Region {
-    let mapped_end = if raw {
+    let mapped_end = mapped_end(prog, region.start, raw);
+    Region { mapped_end, ..region }
+}
+
+/// (kuna) The end of the mapped memory a walk from `start` may read: on a raw
+/// image the section that holds `start`, and otherwise the run of mapped
+/// segments that holds it ([`mapped_run_end`]). `None` where nothing mapped
+/// holds `start`.
+pub(crate) fn mapped_end(prog: &ConsoleProgram, start: u64, raw: bool) -> Option<u64> {
+    if raw {
         // The raw loader describes its contiguous file as a single section.
-        prog.sections().into_iter().find_map(|(start, size, _)| {
-            (region.start >= start && region.start - start < size).then_some(start + size)
+        prog.sections().into_iter().find_map(|(section, size, _)| {
+            (start >= section && start - section < size).then_some(section + size)
         })
     } else {
-        mapped_run_end(prog, region.start).map(|(end, _)| end)
-    };
-    Region { mapped_end, ..region }
+        mapped_run_end(prog, start).map(|(end, _)| end)
+    }
 }
 
 /// Did the walk stop at the end of mapped memory with the caller's own request
