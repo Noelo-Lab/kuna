@@ -451,7 +451,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
 
 /// The stack slots in which the callee of `fc` states a parameter, in order, each with the
 /// trial standing there (`None`: no trial of that place and at least that size). What the
-/// caller stored in one is the argument, whatever else it does with the value.
+/// caller stored in one for this call is the argument, whatever else it does with the
+/// value ([`crate::p4_calls::kuna_stackargstores`]); a slot it did not store holds what an
+/// earlier call was handed, which a variadic callee's list states too.
 fn stack_row(data: &Funcdata, fc: &FuncCallSpecs) -> Vec<Option<Slot>> {
     let Some(stated) = data.kuna_binding_statement(fc.get_entry_address()) else { return Vec::new() };
     let active = fc.active_input();
@@ -461,7 +463,8 @@ fn stack_row(data: &Funcdata, fc: &FuncCallSpecs) -> Vec<Option<Slot>> {
             t.get_address() == at && (t.get_size() == width || t.get_size() > width && !at.is_big_endian())
         })?;
         let t = active.get_trial(index);
-        let used = !t.is_definitely_not_used() && !t.is_unref() && t.get_slot() >= 1;
+        let stored = data.kuna_stack_arg_stores().covers(fc.get_op(), at.get_offset() as i64, width);
+        let used = stored && !t.is_definitely_not_used() && !t.is_unref() && t.get_slot() >= 1;
         let vn = data.obank().get(fc.get_op()).filter(|_| used).and_then(|o| o.get_in(t.get_slot()));
         let vn = vn.filter(|&v| data.vbank().get(v).is_some_and(|x| x.is_written() || x.is_constant()));
         let refused = !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());

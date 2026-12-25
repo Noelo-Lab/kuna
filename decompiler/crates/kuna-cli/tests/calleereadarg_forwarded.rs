@@ -234,6 +234,24 @@ fn a_stack_slot_the_callee_reads_is_an_argument() {
     }
 }
 
+/// `set` is variadic, so its own list states every stack slot its `va_arg`s can reach. What
+/// `leftover` stored for `ten` still lies in the ones its later, shorter calls do not fill.
+#[test]
+fn a_stack_slot_stored_for_an_earlier_call_is_no_argument() {
+    let (text, err, code) =
+        common::run_kuna(&["decompile-all", &common::fixture("stale_stack_arguments_armhf.so")]);
+    assert_eq!(code, 0, "{text}{err}");
+    let body = |name: &str| {
+        text.split(&format!("// Function: {name} @")).nth(1).unwrap_or_else(|| panic!("{text}"))
+    };
+    let leftover = body("leftover");
+    assert_eq!(arguments(leftover, "ten"), 10, "{leftover}");
+    assert_eq!(arguments(leftover, "set"), 3, "{leftover}");
+    let second = leftover.split("set(").nth(2).map(|call| format!("set({call}")).unwrap_or_else(|| panic!("{leftover}"));
+    assert_eq!(arguments(&second, "set"), 5, "{leftover}");
+    assert_eq!(arguments(body("passed"), "set"), 7, "{text}");
+}
+
 /// `message` and `message_at` leave their named parameters in their registers for the call,
 /// and `va_start` states how many there are.
 #[test]

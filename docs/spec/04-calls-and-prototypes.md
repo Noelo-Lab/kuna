@@ -3368,6 +3368,13 @@ classified:
   a second use of the slot itself: libpng's `png_get_IHDR` passed seven of the
   eight arguments of `png_check_IHDR`.
 
+  Only a slot the caller stored after the call before is one
+  (`kuna_stackargstores.rs (read)`). A variadic callee that spills its registers
+  beneath the incoming stack states every slot its `va_arg`s can reach, and a
+  slot past the ones this call fills holds what an earlier call was handed:
+  libedit's `rl_initialize` passed `el_set` and `history` extra arguments that
+  way on 32-bit ARM.
+
   That read is narrower than the one `calleearitybody` takes, in five ways.
   The low byte matters because the walk records a read whole when any byte of
   it is unwritten, and a clang -Os callee that loads a byte into `cl` and then

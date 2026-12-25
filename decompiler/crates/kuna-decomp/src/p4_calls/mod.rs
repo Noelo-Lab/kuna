@@ -109,6 +109,7 @@ pub mod kuna_typedcallabi; // (kuna) a declared function-pointer prototype only 
 pub mod kuna_varargretreg; // (kuna) a variadic call's argument in the register its value returns in
 pub mod kuna_lockedreturnarg; // (kuna) a stated return register stays an input trial of the call
 pub mod kuna_wholeinputarg; // (kuna) a stated parameter the caller hands on whole is passed whole
+pub mod kuna_stackargstores; // (kuna) the stack-argument slots a caller stores into for one call
 mod kuna_varargnamed; // (kuna) the named registers a variadic function hands on to a callee that takes them
 pub mod kuna_varargsave; // (kuna) the x86-64 System V register-save prologue is va_start, not code
 pub mod kuna_homespill; // (kuna) a Windows x64 argument register spilled to its home slot is a parameter

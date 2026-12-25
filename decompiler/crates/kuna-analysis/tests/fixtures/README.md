@@ -4399,6 +4399,20 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 and the same with `-target aarch64-linux-gnu`. Its functions pass stack arguments whose value, or
 whose slot, they also use otherwise. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
 
+## stale_stack_arguments_armhf.so
+
+`stale_stack_arguments_armhf.so` (4672 bytes, SHA-256
+`ade8b58ee4391b3c10f8232e07a92ec3a8528ee9a22935376e4be2251786428d`) is built from `stale_stack_arguments.c` with
+Debian's arm-linux-gnueabihf-gcc 12.2.0:
+
+```
+arm-linux-gnueabihf-gcc -O2 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -s \
+  -fno-stack-protector -o stale_stack_arguments_armhf.so stale_stack_arguments.c
+```
+
+`leftover` passes a variadic function less than its earlier call left on the stack. Used by
+`kuna-cli/tests/calleereadarg_forwarded.rs`.
+
 ## variadic_registers_x86_64.so
 
 `variadic_registers_x86_64.so` (2472 bytes, SHA-256
