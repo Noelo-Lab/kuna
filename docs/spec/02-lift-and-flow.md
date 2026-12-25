@@ -256,12 +256,18 @@ to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
 An instruction of `AARCH64neon.sinc` with a 32-bit general destination (a float
-conversion, `FMOV`, `UMOV`, `SMOV`) ends in one write of the 64-bit register,
-`Rd_GPR64 = zext(Rd_GPR32)`, as the integer instructions do. A second write of
-the upper half alone would split the register into two values of 4 bytes, and a
-pointer passed in it on another path would lose its upper half. The half-precision
-fixed-point conversions multiply by two to the power of their fraction bits
-(`FBits16`), as the single and double ones do.
+conversion, `UMOV`, `SMOV`, `FMOV` from a half-precision register) ends in one
+write of the 64-bit register, `Rd_GPR64 = zext(Rd_GPR32)`, as the integer
+instructions do. A second write of the upper half alone would split the register
+into two values of 4 bytes, and a pointer passed in it on another path would lose
+its upper half. `FMOV` from a single-precision register keeps the two writes: the
+zero-extension of a vector register's low word becomes a mask of its low
+doubleword (`RuleSubZext`), and a `float` parameter whose bits a function takes
+apart would print as an `unsigned long`.
+
+The half-precision fixed-point conversions multiply by two to the power of their
+fraction bits (`FBits16`), as the single and double ones do. `FMOV` between a
+half-precision register and a general one copies the 16 bits and converts nothing.
 
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and

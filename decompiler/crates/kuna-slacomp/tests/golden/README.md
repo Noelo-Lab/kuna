@@ -59,9 +59,9 @@ C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
-instructions with a 32-bit general destination, and the scale of the half-precision
-fixed-point conversions. It was regenerated with `slacomp`,
-which reproduces the previous digest on the previous sources.
+instructions with a 32-bit general destination, the scale of the half-precision
+fixed-point conversions and the bit copy of the half-precision `FMOV`. It was
+regenerated with `slacomp`, which reproduces the previous digest on the previous sources.
 
 The x86 entries include the width-specific x87 integer-conversion operations,
 the control-word writes of `FXRSTOR` and `XRSTOR`/`XRSTORS`, and the signed
