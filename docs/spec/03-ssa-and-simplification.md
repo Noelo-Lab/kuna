@@ -2783,6 +2783,10 @@ the join, a shift by another amount) keeps the join and its branch. A join of
 one byte of each arm (`mov %ah` after which `%eax` stays live) and `abs` are
 not recognized.
 
+(kuna) `RuleDivOpt` divides no signed value by more than its type holds. The rounding term of
+`x / 43200` is the sign of `x * 0xc22e4507`, which printed as `x / -0x57400000`.
+`kuna-cli/tests/sign_of_product_cli.rs` pins it.
+
 ARM gcc computes the signed remainder `x % 2^n` the same way, without a shift:
 `rsbs r3,r0,#0; and r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0` with
 `m = 2^n - 1`, so the remainder is a MULTIEQUAL of `x & m` and `-(-x & m)` at

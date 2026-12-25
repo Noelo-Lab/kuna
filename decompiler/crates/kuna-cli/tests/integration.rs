@@ -209,6 +209,9 @@ mod stringcalls_round_trip;
 mod exitjoin_round_trip;
 #[path = "exitthread_round_trip.rs"]
 mod exitthread_round_trip;
+#[path = "sign_of_product_cli.rs"]
+mod sign_of_product_cli;
+
 #[path = "retbranch_round_trip.rs"]
 mod retbranch_round_trip;
 
