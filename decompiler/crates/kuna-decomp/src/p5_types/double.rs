@@ -5172,26 +5172,61 @@ impl RuleDoubleStore {
     }
 }
 
-/// (kuna) Does a LOAD, or a call, stand between the two stores? `mov [esp],eax;
-/// mov esi,[esp]; mov [esp+4],edx` reads the first half, and with both stored at the
-/// second one it read a slot that nothing had written.
-fn read_between(data: &Funcdata, a: OpId, b: OpId) -> bool {
-    let reaches = |from: OpId, to: OpId| {
-        let mut read = false;
-        let mut at = data.obank().get(from).and_then(|op| op.basic_neighbours().1);
-        while let Some(op) = at {
-            if op == to {
-                return Some(read);
-            }
-            read |= matches!(
-                op_code(data, op),
-                OpCode::CPUI_LOAD | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER
-            );
-            at = data.obank().get(op).and_then(|op| op.basic_neighbours().1);
+/// The value a pointer is computed from, `None` for a constant address, and the constant
+/// added to it.
+fn pointer_base(data: &Funcdata, mut ptr: VarnodeId) -> (Option<VarnodeId>, uintb) {
+    let mut offset: uintb = 0;
+    for _ in 0..16 {
+        if vn_is_constant(data, ptr) {
+            return (None, offset.wrapping_add(vn_get_offset(data, ptr)));
         }
-        None
-    };
-    reaches(a, b).or_else(|| reaches(b, a)).unwrap_or(false)
+        let Some(def) = vn_get_def(data, ptr) else { break };
+        match op_code(data, def) {
+            OpCode::CPUI_COPY => {}
+            OpCode::CPUI_INT_ADD if vn_is_constant(data, op_get_in(data, def, 1)) => {
+                offset = offset.wrapping_add(vn_get_offset(data, op_get_in(data, def, 1)));
+            }
+            _ => break,
+        }
+        ptr = op_get_in(data, def, 0);
+    }
+    (Some(ptr), offset)
+}
+
+/// (kuna) May the LOAD `load` read what the STORE `store` in front of it writes?  Not where
+/// both address one base at offsets that do not meet, nor through a pointer the function
+/// was given when the store is to its own frame.
+fn may_read_store(data: &Funcdata, load: OpId, store: OpId) -> bool {
+    let space = op_space_from_const_index(data, store, 0);
+    if op_space_from_const_index(data, load, 0) != space {
+        return false;
+    }
+    let (loadptr, storeptr) = (op_get_in(data, load, 1), op_get_in(data, store, 1));
+    let ((loadbase, loadoff), (storebase, storeoff)) = (pointer_base(data, loadptr), pointer_base(data, storeptr));
+    let mask = calc_mask(vn_get_size(data, storeptr));
+    if loadbase == storebase {
+        let loadsize = op_get_out(data, load).map_or(0, |out| vn_get_size(data, out)) as uintb;
+        let storesize = vn_get_size(data, op_get_in(data, store, 2)) as uintb;
+        let after = loadoff.wrapping_sub(storeoff) & mask;
+        let before = storeoff.wrapping_sub(loadoff) & mask;
+        return after < storesize || before < loadsize;
+    }
+    let input = |base: Option<VarnodeId>| base.and_then(|vn| data.vbank().get(vn)).filter(|vn| vn.is_input());
+    let in_frame = input(storebase).is_some_and(|vn| vn.is_spacebase()) && storeoff & mask > mask >> 1;
+    let given = input(loadbase).is_some_and(|vn| !vn.is_spacebase());
+    !(in_frame && given)
+}
+
+/// (kuna) Is the first of the two stores read back before the second?  `mov [esp],eax;
+/// mov esi,[esp]; mov [esp+4],edx` reads the first half, and with both stored at the
+/// second one it read a slot that nothing had written.  `no_write_conflict` has ruled out
+/// a call and placed both in one block.
+fn read_between(data: &Funcdata, a: OpId, b: OpId) -> bool {
+    let (first, second) = if op_get_order(data, a) < op_get_order(data, b) { (a, b) } else { (b, a) };
+    let next = |op: OpId| data.obank().get(op).and_then(|op| op.basic_neighbours().1);
+    std::iter::successors(next(first), |&op| next(op))
+        .take_while(|&op| op != second)
+        .any(|op| op_code(data, op) == OpCode::CPUI_LOAD && may_read_store(data, op, first))
 }
 
 impl Rule for RuleDoubleStore {

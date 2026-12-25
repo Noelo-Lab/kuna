@@ -34,3 +34,35 @@ fn a_half_that_is_read_back_is_stored_first() {
     assert!(code.contains("(unsigned long long)a0 * a0 >> 0x10"), "{code}");
     assert!(!code.contains("stack"), "{code}");
 }
+
+/// `void f(unsigned *d, unsigned *s, unsigned x, unsigned y)` stores the halves of `x * y`
+/// to `d[0]` and `d[1]`, with `load` between the two. ECX holds `d`.
+fn halves(load: &[u8]) -> String {
+    // push esi; push ebx; mov eax,[esp+0x18]; mul dword [esp+0x14]; mov ecx,[esp+0xc]; mov [ecx],eax
+    let mut bytes = vec![
+        0x56, 0x53, 0x8b, 0x44, 0x24, 0x18, 0xf7, 0x64, 0x24, 0x14, 0x8b, 0x4c, 0x24, 0x0c, 0x89, 0x01,
+    ];
+    bytes.extend(load);
+    bytes.extend([0x89, 0x51, 0x04, 0x5b, 0x5e, 0xc3]); // mov [ecx+4],edx; pop ebx; pop esi; ret
+    let output = decompile(&bytes, &[
+        "--raw-image", "--target", "x86:LE:32:default:gcc", "--base", "0x10000", "--entry", "0x10000",
+    ]);
+    body(&output, 0x10000).to_string()
+}
+
+#[test]
+fn a_load_that_may_read_the_first_half_keeps_both_stores() {
+    // mov eax,[ecx] reads the half back; mov eax,[esp+0x10]; mov eax,[eax] may read it.
+    for load in [&[0x8b, 0x01][..], &[0x8b, 0x44, 0x24, 0x10, 0x8b, 0x00]] {
+        let code = halves(load);
+        assert!(code.contains("*a0 = (int)"), "{load:02x?}: {code}");
+        assert!(code.contains("a0[1] = (int)"), "{load:02x?}: {code}");
+    }
+}
+
+#[test]
+fn a_load_beside_the_first_half_leaves_one_store() {
+    // mov eax,[ecx+0x14]
+    let code = halves(&[0x8b, 0x41, 0x14]);
+    assert!(code.contains("*a0 = (unsigned long long)a3 * a2;"), "{code}");
+}
