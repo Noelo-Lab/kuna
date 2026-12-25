@@ -145,6 +145,9 @@ mod thumb_forwarded_return;
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
+#[path = "odd_sign_extension_cli.rs"]
+mod odd_sign_extension_cli;
+
 #[path = "thumbswitch_guards.rs"]
 mod thumbswitch_guards;
 

@@ -9298,6 +9298,38 @@ impl PrintC {
         }
     }
 
+    /// (kuna) Print the sign extension `op` of 3, 5, 6 or 7 bytes with shifts, `(int)(x << 8) >> 8`.
+    /// C has no such type: `undefined3` is an `unsigned int`, and a cast of it extends nothing.
+    fn odd_sign_extension(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, outtype: &std::rc::Rc<crate::dtype::Datatype>) -> bool {
+        use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+        if self.options.nocasts || self.out_lang != crate::kuna_lang::OutLang::C {
+            return false;
+        }
+        let Some((input, size)) = fd.obank().get(op).and_then(|op| op.get_in(0)).and_then(|vn| Some((vn, fd.vbank().get(vn)?.get_size()))) else { return false };
+        let width = outtype.get_size();
+        if !matches!(size, 3 | 5..=7) || !matches!(width, 4 | 8) {
+            return false;
+        }
+        let (Ok(signed), Ok(wide)) = (arch.types().get_base(width, TYPE_INT), arch.types().get_base(width, TYPE_UINT)) else { return false };
+        let shift = (width - size) as u64 * 8;
+        self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+        self.push_cast_open(&signed, op);
+        self.push_op(&tokens::SHIFT_LEFT, Some(op_key(op)));
+        // `undefined3` is 4 bytes in C, and `undefined5` is 8.
+        let narrow = width == 8 && size == 3;
+        if narrow {
+            self.push_cast_open(&wide, op);
+        }
+        self.push_vn_ir(fd, arch, input, op);
+        if narrow {
+            self.push_cast_close(&wide);
+        }
+        self.push_constant_ir_fmt_sign(shift, 0, op, display_format::FORCE_DEC, false);
+        self.push_cast_close(&signed);
+        self.push_constant_ir_fmt_sign(shift, 0, op, display_format::FORCE_DEC, false);
+        true
+    }
+
     /// C++ `PrintC::opIntSext` (printc.cc:819): the sign-extension analogue of
     /// [`op_int_zext_ir`] — renders as an explicit `(intN)`/`(uintN)` cast
     /// (`isSextCast`), is hidden when implied, or falls back to `SEXT(x)`.
@@ -9327,6 +9359,9 @@ impl PrintC {
                 self.push_cast_close(&outtype);
                 return;
             }
+        }
+        if strat.is_sext_cast(&outtype, &intype) && self.odd_sign_extension(fd, arch, op, &outtype) {
+            return;
         }
         if strat.is_sext_cast(&outtype, &intype) {
             if self.options.hide_exts && self.is_extension_cast_implied(fd, &strat, op, read_op) {
