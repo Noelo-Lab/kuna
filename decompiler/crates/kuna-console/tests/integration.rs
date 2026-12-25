@@ -439,6 +439,9 @@ mod verify_ptrentry;
 #[path = "verify_raw_image.rs"]
 mod verify_raw_image;
 
+#[path = "verify_seededentry.rs"]
+mod verify_seededentry;
+
 #[path = "verify_relocrebase.rs"]
 mod verify_relocrebase;
 

@@ -95,7 +95,122 @@ use object::Object;
 use crate::listing::model::{Insn, RefKind};
 use crate::listing::Listing;
 use crate::loader::format::{ImportSym, ImportSymKind};
-use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, Phase};
+use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, NoReturnRefusal, Phase};
+
+mod kuna_resume;
+mod kuna_returnsite;
+mod kuna_unread;
+
+pub(crate) use kuna_resume::Resumption;
+pub(crate) use kuna_returnsite::ReturnSites;
+
+/// What a rule concludes about whether a function can return to its caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// A path may return, or the rule cannot tell: the default.
+    MayReturn,
+    /// No path returns, from the entry or from any point an exception resumes
+    /// the function at, and one ends at a call that does not come back.
+    NoReturn,
+    /// No path returns, and one ends in a loop that calls, here or in a callee,
+    /// whatever the other paths end at. An exception is a way out of the loop, so
+    /// it does not stand where one may be caught ([`Rules::caught`]).
+    Endless,
+    /// No path the rule walked returns, but the image's tables do not say where
+    /// an exception resumes the function, for this reason: the default stands.
+    Refused(&'static str),
+}
+
+/// The functions known not to return, and those of them whose proof rests on a
+/// loop ([`Verdict::Endless`]).
+#[derive(Clone, Copy)]
+struct Ends<'a> {
+    all: &'a BTreeSet<u64>,
+    endless: &'a BTreeSet<u64>,
+}
+
+static NO_LOOPS: BTreeSet<u64> = BTreeSet::new();
+
+impl<'a> Ends<'a> {
+    fn known(all: &'a BTreeSet<u64>) -> Self {
+        Ends { all, endless: &NO_LOOPS }
+    }
+}
+
+/// Where the paths of a function go, none of them to a return.
+#[derive(Default)]
+struct Paths {
+    /// Each step from one instruction to the next.
+    steps: Vec<(u64, u64)>,
+    /// The instructions a path ends at, in a call that ends the program, the
+    /// thread or the frame.
+    stops: Vec<u64>,
+    /// One ends at a call to an [`Verdict::Endless`] function.
+    looped: bool,
+}
+
+impl Paths {
+    /// The path at `from` ends at the no-return function `callee`.
+    fn end_at(&mut self, ends: Ends, from: u64, callee: u64) {
+        if ends.endless.contains(&callee) {
+            self.looped = true;
+        } else if ends.all.contains(&callee) {
+            self.stops.push(from);
+        }
+    }
+
+    /// The instructions of `visited` from which no path stops: a loop, and what
+    /// only leads there.
+    fn loops(&self, visited: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let mut into: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for &(from, to) in &self.steps {
+            into.entry(to).or_default().push(from);
+        }
+        let mut stopping: BTreeSet<u64> = self.stops.iter().copied().collect();
+        let mut todo = self.stops.clone();
+        while let Some(at) = todo.pop() {
+            for &from in into.get(&at).into_iter().flatten() {
+                if stopping.insert(from) {
+                    todo.push(from);
+                }
+            }
+        }
+        visited - &stopping
+    }
+}
+
+/// The verdict when no path returns: `looped` when the proof rests on a loop,
+/// `leavable` when an exception can leave that loop, `refused` when something
+/// about the function is unknown.
+///
+/// What the tables do not say holds back such a proof only. A function whose
+/// paths end at `abort` or a throw helper and whose handler kuna cannot decode
+/// almost always is what it looks like (`terminate`, `_inconsistency`, Delphi's
+/// `_Halt0`), so the plain proof stands unless the unknown is a catch block.
+fn closed(looped: bool, leavable: bool, refused: Option<&'static str>) -> Verdict {
+    match refused {
+        Some(reason) if looped || goes_on(reason) => Verdict::Refused(reason),
+        _ if leavable => Verdict::Endless,
+        _ => Verdict::NoReturn,
+    }
+}
+
+/// The refusals that name a way the function is known to go on.
+const HOLDS: [&str; 5] = [
+    kuna_resume::NOT_WALKED, kuna_resume::PAD_NOT_DECODED, kuna_resume::TRY_BLOCKS, WAIT_NOT_DECODED, COMPUTED_CASES,
+];
+
+/// Does `reason` name a way the function is known to go on, rather than
+/// something its tables do not say?
+pub(crate) fn goes_on(reason: &'static str) -> bool {
+    HOLDS.contains(&reason)
+}
+
+/// Is `KUNA_NORETURN_TRACE` set? Each rule's conclusions and refusals then go to
+/// stderr, one `noreturn-rule`/`noreturn-refused` line per function.
+pub fn tracing() -> bool {
+    std::env::var_os("KUNA_NORETURN_TRACE").is_some()
+}
 
 /// The structural no-return propagation consumer pass (the second Listing/xref
 /// consumer).
@@ -144,14 +259,31 @@ impl AnalysisPass for NoReturnPropagatePass {
         let excluded = inference_exclusions(ctx.file, &imports);
         // (kuna, ghidra port) The CFG-reachability rule (Ghidra's
         // `targetOnlyCallsNoReturn`) generalizes the tail-call rule to mid-body
-        // no-return calls, dead returns, and switch-of-no-return. Its own flag
+        // no-return calls and dead returns. Its own flag
         // (`--option noreturn_reach`, default-on, DIV-19); Listing-gated like the rest,
         // so every parity gate stays byte-identical.
         let reach = ctx.arch.analysis_noreturn_reach;
         let resuming_entry = crate::pclntab::kuna_gomcall::resuming_entry(ctx, listing);
-        for fact in propagate_noreturn(listing, &error_recog, reach, &excluded, resuming_entry, &terminal_sites) {
-            out.noreturn.push(fact);
+        // Where an exception can resume each function: every rule walks those
+        // points as roots, or refuses (see [`kuna_resume`]).
+        let resume = Resumption::of_image(ctx, listing);
+        if tracing() {
+            eprintln!("noreturn-tables propagate {}", resume.describe());
         }
+        // Which callees do not come back to their call (see [`kuna_returnsite`]).
+        let returns = ReturnSites::of_image(ctx);
+        let rules = Rules {
+            error_recog: &error_recog,
+            reach,
+            excluded: &excluded,
+            resuming_entry,
+            slot_sites: &terminal_sites,
+            resume: &resume,
+            returns: &returns,
+        };
+        let propagated = propagate_noreturn(listing, &rules);
+        out.noreturn.extend(propagated.facts);
+        out.noreturn_refusals.extend(propagated.refusals);
         // (kuna, Ghidra-gap) Emit every `call error(nonzero,…)` site so the decompile
         // flow follower ends this call with a no-return halt. The recognizer is
         // `disabled()` (no addresses) under `noreturn_known off`, so this yields an
@@ -222,7 +354,9 @@ struct ErrorRecognizer {
 }
 
 trait InstructionBody {
+    /// The instruction at `vma`, in the body or not.
     fn instruction_at(&self, vma: u64) -> Option<&Insn>;
+    fn starts_function(&self, vma: u64) -> bool;
     fn single_predecessor(&self, vma: u64, from: u64) -> bool;
     fn instruction_before(&self, vma: u64) -> Option<(u64, &Insn)>;
 }
@@ -254,11 +388,11 @@ impl<'a> InstructionBody for ListingInstructionBody<'a> {
     }
 
     fn instruction_at(&self, vma: u64) -> Option<&Insn> {
-        if self.contains(vma) {
-            self.listing.instruction_at(vma)
-        } else {
-            None
-        }
+        self.listing.instruction_at(vma)
+    }
+
+    fn starts_function(&self, vma: u64) -> bool {
+        self.listing.function_at(vma).is_some()
     }
 
     fn instruction_before(&self, vma: u64) -> Option<(u64, &Insn)> {
@@ -278,6 +412,10 @@ impl<'a> InstructionBody for BTreeMap<u64, &'a Insn> {
 
     fn instruction_at(&self, vma: u64) -> Option<&Insn> {
         self.get(&vma).copied()
+    }
+
+    fn starts_function(&self, _vma: u64) -> bool {
+        false
     }
 
     fn instruction_before(&self, vma: u64) -> Option<(u64, &Insn)> {
@@ -581,16 +719,24 @@ fn skip_candidate(
 ///
 /// Reads the function body `[entry, next_function_entry)` from the Listing and
 /// applies rules 1–4 (last-real-instruction is a terminal call/jump; no RETURN;
-/// no computed jump; no escaping/tail-skipping branch). Conservative: any
-/// uncertainty (a return path, an indirect jump, a branch out of the reachable
-/// body) leaves `entry` untouched.
+/// no computed jump; no escaping/tail-skipping branch), and rule 5: every point
+/// an exception resumes the body at (a landing pad, [`Resumption`]) is a decoded
+/// instruction inside the checked body `[entry, last_real]`, so rules 2–4 cover
+/// the code after it too. Rule 6: no call in the body goes to a callee seen to
+/// leave for somewhere else than the code after the call ([`ReturnSites`]).
+/// Conservative: any uncertainty (a return path, an
+/// indirect jump, a branch or landing pad out of the checked body) leaves `entry`
+/// untouched, and a landing pad the tables do not state refuses.
 fn function_is_no_return(
     listing: &Listing,
     entry: u64,
-    terminal: &BTreeSet<u64>,
+    ends: Ends,
     slot_sites: &BTreeSet<u64>,
     error_recog: &ErrorRecognizer,
-) -> bool {
+    resume: &Resumption,
+    returns: &ReturnSites,
+) -> Verdict {
+    let terminal = ends.all;
     let next = listing.next_function_after(entry).map(|f| f.entry);
     let body = ListingInstructionBody::new(listing, entry, next);
 
@@ -603,12 +749,12 @@ fn function_is_no_return(
         .find(|(_, insn)| !is_padding_nop(insn))
         .map(|(&vma, insn)| (vma, insn))
     else {
-        return false;
+        return Verdict::MayReturn;
     };
     // A mixed call/jump has successors whose execution relative to the call is
     // not recorded. Leave it to the reachability walk, which keeps those edges.
     if last.flow.is_conditional || (last.flow.is_call && last.flow.is_jump) {
-        return false;
+        return Verdict::MayReturn;
     }
     let last_is_terminal_transfer = if slot_sites.contains(&last_vma) {
         true
@@ -627,24 +773,35 @@ fn function_is_no_return(
     // per call site by the recognizer (arg0 is a nonzero literal).
     let last_is_terminal_error = error_recog.call_is_terminal_error(&body, last_vma, last);
     if !last_is_terminal_transfer && !last_is_terminal_error {
-        return false;
+        return Verdict::MayReturn;
     }
+    // A loop of its own beside such a call is the walk's to find.
+    let mut looped = false;
 
-    // Rules 2–4 over the reachable body (up to and including the last real
+    // Rules 2–6 over the reachable body (up to and including the last real
     // instruction; the padding tail past `last_vma` is unreachable, so it is not
     // scanned).
+    let mut refused = None;
+    let mut pads = Vec::new();
+    // The calls assumed to come back.
+    let mut assumed = Vec::new();
     for (&vma, insn) in listing.instructions_in_range(entry, next) {
         if vma > last_vma {
             break;
         }
         // Rule 2: any returning path disqualifies the function.
         if insn.flow.is_terminal {
-            return false;
+            return Verdict::MayReturn;
+        }
+        if insn.flow.is_call && !calls_only_noreturn(insn, terminal) {
+            assumed.push((vma, insn));
+        } else if insn.flow.is_call {
+            looped |= insn.calls().iter().any(|t| ends.endless.contains(t));
         }
         // Rule 3: a computed/indirect JUMP is control we cannot reason about
         // (a computed CALL is fine — calls are return-modeled).
         if insn.flow.is_jump && insn.flow.is_computed && !slot_sites.contains(&vma) {
-            return false;
+            return Verdict::MayReturn;
         }
         // Rule 4: every static jump target must stay within the reachable body
         // `[entry, last_vma]`, or be an already-no-return callee. A target outside
@@ -654,12 +811,34 @@ fn function_is_no_return(
             for &t in insn.branches() {
                 let in_body = t >= entry && t <= last_vma;
                 if !in_body && !terminal.contains(&t) {
-                    return false;
+                    return Verdict::MayReturn;
+                }
+                looped |= !in_body && ends.endless.contains(&t);
+            }
+        }
+        // Rule 5: where an exception from this instruction resumes the function.
+        pads.clear();
+        match resume.points(vma, insn, &mut pads) {
+            Err(reason) => {
+                refused.get_or_insert(reason);
+            }
+            Ok(()) => {
+                for &pad in &pads {
+                    if pad < entry || pad > last_vma {
+                        return Verdict::MayReturn;
+                    }
+                    if listing.instruction_at(pad).is_none() {
+                        refused.get_or_insert(kuna_resume::PAD_NOT_DECODED);
+                    }
                 }
             }
         }
     }
-    true
+    // Rule 6: a callee that leaves instead may return to this function's caller.
+    if assumed.iter().any(|&(vma, insn)| returns.leaves(vma, insn)) {
+        return Verdict::MayReturn;
+    }
+    closed(looped, looped, refused)
 }
 
 fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
@@ -669,67 +848,134 @@ fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
 /// **CFG-reachability no-return** — the port of Ghidra's
 /// `FindNoReturnFunctionsAnalyzer.targetOnlyCallsNoReturn` (the "Non-Returning
 /// Functions - Discovered" analyzer's reachability rule), the generalization the
-/// strict tail-call rule ([`function_is_no_return`], rules 1–4) misses.
+/// strict tail-call rule ([`function_is_no_return`], rules 1–5) misses.
 ///
 /// The strict rule requires the **last real instruction** to be a terminal
 /// call/jump, no `RETURN` anywhere, and no computed jump. That is a subset: it
 /// cannot conclude a wrapper whose no-return call is **mid-body** (with a dead
-/// tail after it), whose `RETURN` is present-but-**unreachable**, or that routes
-/// through a **switch** (indirect jump) whose every arm is no-return. Ghidra
-/// concludes all three by walking the CFG: a call to an already-no-return callee
+/// tail after it), or whose `RETURN` is present-but-**unreachable**. Ghidra
+/// concludes both by walking the CFG: a call to an already-no-return callee
 /// ends that path (its fall-through is dead), and the function is no-return iff
-/// **no `RETURN` is reachable from entry** and at least one reachable path ends at
-/// a no-return transfer. Iterated to a call-graph fixpoint by
-/// [`propagate_noreturn`], this converts e.g. openssh `sshpkt_vfatal` (a switch
-/// whose arms all `call` the log-die) → then `sshpkt_fatal` (whose *first* stmt is
-/// `call sshpkt_vfatal`, the write/return tail dead).
+/// **no `RETURN` is reachable**. Iterated to a call-graph fixpoint by
+/// [`propagate_noreturn`]. Ghidra also concludes through a **switch** whose every
+/// recovered arm is no-return (openssh `sshpkt_vfatal`); kuna does where the check
+/// that bounds the table is proven (x86-64) and refuses elsewhere, since a table
+/// read without a range check can miss the arm that returns.
+///
+/// The walk starts at the entry and at every point an exception can resume the
+/// function at ([`Resumption`]): a `catch` block returns normally after a throw
+/// the walk would otherwise end at. A function none of whose paths ends at a
+/// no-return transfer is an endless loop (musl `_Exit`: `syscall` in a `for (;;)`)
+/// and is no-return as well, as long as no edge, tail jump or landing pad leaves
+/// the loop, no unresolved indirect jump sits in it, and no exception that
+/// something can catch leaves it ([`Rules::caught`]).
+///
+/// Following a call to its fall-through assumes that the callee comes back there.
+/// A retpoline's does not: it replaces its return address, and the endless loop
+/// after the call only catches the processor's speculation. So the walk concludes
+/// nothing past a call whose callee is seen to leave ([`ReturnSites`]).
 ///
 /// Instruction-level reachability over the Listing body (kuna has no separate
 /// block CFG in this tier, but `Insn` carries `fall_through`, resolved call and
 /// branch targets, and flow flags). **Conservative by construction:** every uncertainty
 /// (a reachable `RETURN`/terminal, an unresolved indirect jump, a branch escaping
 /// the body to a possibly-returning neighbour, a call with no modelled
-/// fall-through that is not itself terminal) returns `false` — a false positive
+/// fall-through that is not itself terminal) returns may-return — a false positive
 /// would drop live caller code, so every doubt is a "returns".
 fn function_reaches_only_noreturn(
     listing: &Listing,
     entry: u64,
-    terminal: &BTreeSet<u64>,
+    ends: Ends,
     slot_sites: &BTreeSet<u64>,
     error_recog: &ErrorRecognizer,
-) -> bool {
-    let next = listing.next_function_after(entry).map(|f| f.entry);
+    resume: &Resumption,
+    returns: &ReturnSites,
+) -> Verdict {
+    // A landing pad often starts what discovery took for a function of its own,
+    // so the unwind table's extent of `entry` wins over the next entry.
+    let next = listing.next_function_after(entry).map(|f| f.entry).map(|next| next.max(resume.extent_from(entry)));
     let body = ListingInstructionBody::new(listing, entry, next);
-    reaches_only_noreturn_walk(&body, entry, next, terminal, slot_sites, error_recog)
+    reaches_only_noreturn_walk(&body, entry, (entry, next), ends, slot_sites, error_recog, resume, returns)
 }
 
-/// The reachability walk core (extracted for unit testing): from `entry`, walk the
-/// instruction-level reachable graph of `body` (bounded `[entry, next)`), treating
-/// a call/jump to a callee in `terminal` (or a value-conditional `error(nonzero,…)`
-/// tail) as a dead transfer, and return true iff **no `RETURN` is reachable** and at
-/// least one reachable path ends at such a transfer. Conservative: every uncertainty
-/// returns false. See [`function_reaches_only_noreturn`].
+/// The reach walk as a proof for a rule outside this pass: no import slot sites,
+/// no `error(status)` recognizer. `noreturn_disc` checks its promotions with it,
+/// and its call-site evidence only for a body an exception can resume. Evidence
+/// about any other body stands on its callers alone: neither this walk nor
+/// [`ReturnSites`] looks at it.
+pub(crate) fn proven_no_return(
+    listing: &Listing,
+    entry: u64,
+    terminal: &BTreeSet<u64>,
+    resume: &Resumption,
+    returns: &ReturnSites,
+) -> Verdict {
+    let slots = BTreeSet::new();
+    let ends = Ends::known(terminal);
+    function_reaches_only_noreturn(listing, entry, ends, &slots, &ErrorRecognizer::disabled(), resume, returns)
+}
+
+/// Does the unwind table end a function at `at`, or after the NOPs there? MinGW
+/// puts one after a call that ends a function.
+fn ends_function<B: InstructionBody + ?Sized>(body: &B, resume: &Resumption, mut at: Option<u64>) -> bool {
+    while let Some(to) = at {
+        if resume.ends_at(to) {
+            return true;
+        }
+        at = body.instruction_at(to).filter(|insn| is_padding_nop(insn)).and_then(|insn| insn.fall_through);
+    }
+    false
+}
+
+/// The reachability walk core (extracted for unit testing): from `start` and from
+/// each landing pad an instruction it visits names, walk the instruction-level
+/// reachable graph of `body` (`[entry, next)`, and what it jumps to that starts no
+/// other function), treating a call/jump to a
+/// callee in `terminal` (or a value-conditional `error(nonzero,…)` tail) as a dead
+/// transfer. No-return iff **no `RETURN` is reachable** and no path leaves the
+/// body for code that may return. Conservative: every uncertainty is may-return.
+/// See [`function_reaches_only_noreturn`].
+#[allow(clippy::too_many_arguments)]
 fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     body: &B,
-    entry: u64,
-    next: Option<u64>,
-    terminal: &BTreeSet<u64>,
+    start: u64,
+    (entry, next): (u64, Option<u64>),
+    ends: Ends,
     slot_sites: &BTreeSet<u64>,
     error_recog: &ErrorRecognizer,
-) -> bool {
+    resume: &Resumption,
+    returns: &ReturnSites,
+) -> Verdict {
     let in_body = |vma: u64| vma >= entry && next.map_or(true, |n| vma < n);
-    if body.instruction_at(entry).is_none() {
-        return false;
-    }
+    let terminal = ends.all;
 
     let mut visited: BTreeSet<u64> = BTreeSet::new();
-    let mut todo: Vec<u64> = vec![entry];
-    let mut hit_noreturn = false;
+    let mut todo: Vec<u64> = vec![start];
+    // Landing pads, walked last: `before_pads` is about the code before an exception.
+    let mut pads: Vec<u64> = Vec::new();
+    // Code the Listing has not read, and the computed jumps it has no case of.
+    // Both cost a decode, so they wait until nothing else on the walk returns.
+    let mut unread: Vec<u64> = Vec::new();
+    let mut dispatches: Vec<u64> = Vec::new();
+    // The proven tables' check-to-jump chains, and every branch target taken.
+    let mut chains: Vec<(u64, u64)> = Vec::new();
+    let mut entered: Vec<u64> = Vec::new();
+    let mut paths = Paths::default();
+    // Did a path stop before any pad? A cleanup pad's `_Unwind_Resume` does not
+    // tell: it hands the exception to the caller. A walk of a cleanup pad alone
+    // has none of that code.
+    let mut before_pads = resume.cleanups().contains(&start).then_some(true);
+    let mut landing_pads: BTreeSet<u64> = BTreeSet::new();
+    // The instructions after a wait for an interrupt (see below).
+    let mut after_waits: BTreeSet<u64> = BTreeSet::new();
+    let mut refused: Option<&'static str> = None;
+    let mut points = Vec::new();
+    // The calls the walk goes on past, assuming the callee comes back.
+    let mut assumed: Vec<u64> = Vec::new();
 
     // Push a control successor, resolving whether it stays in the body, lands on an
     // already-no-return callee (a dead transfer), or escapes to a neighbour.
-    // Returns false iff the successor escapes to a possibly-returning neighbour
-    // (which disqualifies the whole function).
+    // An escape to a possibly-returning neighbour disqualifies the whole function.
     enum Succ {
         Follow(u64),
         NoReturn,
@@ -740,23 +986,90 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
             Succ::Follow(vma)
         } else if terminal.contains(&vma) {
             Succ::NoReturn
-        } else {
+        } else if body.starts_function(vma) {
             Succ::Escape
+        } else {
+            // GCC splits a function: its landing pads jump into the middle of
+            // its `.cold` part, and that part back.
+            Succ::Follow(vma)
         }
     };
 
-    while let Some(vma) = todo.pop() {
-        if !visited.insert(vma) {
+    loop {
+        let (vma, from_image) = if let Some(vma) = todo.pop() {
+            if !visited.insert(vma) {
+                continue;
+            }
+            if body.instruction_at(vma).is_none() {
+                unread.push(vma);
+                continue;
+            }
+            (vma, None)
+        } else if let Some(vma) = unread.pop() {
+            let Some(insn) = returns.unread().at(vma) else {
+                // Only the unwinder enters a landing pad, and the Listing stops at
+                // a wait for an interrupt: what follows them is then unknown.
+                if landing_pads.contains(&vma) {
+                    refused.get_or_insert(kuna_resume::PAD_NOT_DECODED);
+                } else if after_waits.contains(&vma) {
+                    refused.get_or_insert(WAIT_NOT_DECODED);
+                } else {
+                    return Verdict::MayReturn;
+                }
+                continue;
+            };
+            (vma, Some(insn))
+        } else if let Some(vma) = dispatches.pop() {
+            // Unresolved, unless the check that bounds its table is proven.
+            let Some((first, cases)) = returns.unread().cases(&visited, vma) else { return Verdict::MayReturn };
+            chains.push((first, vma));
+            for case in cases {
+                entered.push(case);
+                match classify(case) {
+                    Succ::Follow(v) => {
+                        paths.steps.push((vma, v));
+                        todo.push(v);
+                    }
+                    Succ::NoReturn => paths.end_at(ends, vma, case),
+                    Succ::Escape => return Verdict::MayReturn,
+                }
+            }
             continue;
-        }
-        let Some(insn) = body.instruction_at(vma) else {
-            // Fell out of the body without a modelled transfer (should be caught by
-            // the successor classifier, but stay safe).
-            return false;
+        } else if !pads.is_empty() {
+            before_pads.get_or_insert(!paths.stops.is_empty());
+            todo.append(&mut pads);
+            continue;
+        } else {
+            break;
+        };
+        let Some(insn) = from_image.as_deref().or_else(|| body.instruction_at(vma)) else {
+            return Verdict::MayReturn;
         };
 
         if insn.flow.is_terminal {
-            return false;
+            return Verdict::MayReturn;
+        }
+
+        // An exception this instruction raises, or lets through from a callee,
+        // resumes the function at each landing pad the tables name for it.
+        points.clear();
+        match resume.points(vma, insn, &mut points) {
+            Err(reason) => {
+                refused.get_or_insert(reason);
+            }
+            Ok(()) => {
+                for &pad in &points {
+                    match classify(pad) {
+                        Succ::Follow(v) => {
+                            if landing_pads.insert(v) {
+                                pads.push(v);
+                            }
+                        }
+                        Succ::NoReturn => paths.looped |= ends.endless.contains(&pad),
+                        Succ::Escape => return Verdict::MayReturn,
+                    }
+                }
+            }
         }
 
         // Only a call with no branch or predicate can kill the instruction's
@@ -769,55 +1082,236 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                 && (calls_only_noreturn(insn, terminal)
                     || error_recog.call_is_terminal_error(body, vma, insn)))
         {
-            hit_noreturn = true;
+            if calls_only_noreturn(insn, terminal) {
+                insn.calls().iter().for_each(|&t| paths.end_at(ends, vma, t));
+            } else {
+                paths.stops.push(vma);
+            }
             continue;
+        }
+        if insn.flow.is_call {
+            assumed.push(vma);
         }
 
         if insn.flow.is_jump {
             let computed = insn.flow.is_computed || insn.flow.is_indirect;
             // For a mixed computed transfer the flag does not tell us whether an
             // indirect branch is unresolved, even if static branch targets exist.
-            if computed && (insn.flow.is_call || insn.flow.is_conditional || insn.branches().is_empty()) {
-                return false;
+            if computed && (insn.flow.is_call || insn.flow.is_conditional) {
+                return Verdict::MayReturn;
+            }
+            if computed && insn.branches().is_empty() {
+                dispatches.push(vma);
+                continue;
+            }
+            // A computed jump's cases are what the Listing read from its table, and
+            // nothing tells the walk the table is complete: a table without a range
+            // check is read until a word that is not code, so a case that returns
+            // can be missing, whatever the recovered cases and the other paths do.
+            // The walk goes on, so a reachable return still says may-return, but
+            // it cannot conclude through the jump.
+            if computed {
+                refused.get_or_insert(COMPUTED_CASES);
             }
             for &target in insn.branches() {
+                entered.push(target);
                 match classify(target) {
-                    Succ::Follow(v) => todo.push(v),
-                    Succ::NoReturn => hit_noreturn = true,
-                    Succ::Escape => return false,
+                    Succ::Follow(v) => {
+                        paths.steps.push((vma, v));
+                        todo.push(v);
+                    }
+                    Succ::NoReturn => paths.end_at(ends, vma, target),
+                    Succ::Escape => return Verdict::MayReturn,
                 }
             }
             if !insn.flow.has_fallthrough && insn.fall_through.is_none() {
                 if insn.branches().is_empty() {
-                    return false;
+                    return Verdict::MayReturn;
+                }
+                // A branch to itself is how SLEIGH spells a wait for an interrupt
+                // (x86 `HLT` is `goto inst_start`). An interrupt ends the wait, so
+                // the next instruction can run: follow it, as a fall-through.
+                if !insn.flow.is_conditional && insn.branches() == [vma] && !returns.unread().is_jump(insn) {
+                    let after = vma.wrapping_add(u64::from(insn.len));
+                    match classify(after) {
+                        Succ::Follow(v) => {
+                            after_waits.insert(v);
+                            paths.steps.push((vma, v));
+                            todo.push(v);
+                        }
+                        Succ::NoReturn => paths.end_at(ends, vma, after),
+                        Succ::Escape => return Verdict::MayReturn,
+                    }
                 }
                 continue;
             }
+        }
+
+        // A pad's last call with nothing of the function after it: the compiler
+        // knew the callee does not return. `__terminate` and
+        // `__cxa_call_unexpected` end in calls to each other this way, so
+        // neither can be proven first.
+        if before_pads == Some(true) && insn.flow.is_call && ends_function(body, resume, insn.fall_through) {
+            paths.stops.push(vma);
+            continue;
         }
 
         // Follow the recorded continuation of a straight-line instruction, call,
         // or conditional branch.
         match insn.fall_through {
             Some(ft) => match classify(ft) {
-                Succ::Follow(v) => todo.push(v),
-                Succ::NoReturn => hit_noreturn = true,
-                Succ::Escape => return false,
+                Succ::Follow(v) => {
+                    paths.steps.push((vma, v));
+                    todo.push(v);
+                }
+                Succ::NoReturn => paths.end_at(ends, vma, ft),
+                Succ::Escape => return Verdict::MayReturn,
             },
             // No fall-through and not terminal: end of the reachable stream with no
             // return and no transfer — cannot conclude.
-            None => return false,
+            None => return Verdict::MayReturn,
         }
     }
 
-    hit_noreturn
+    // A branch into a proven chain past its start skips the check.
+    if chains.iter().any(|&(first, jump)| entered.iter().any(|&to| first < to && to <= jump)) {
+        return Verdict::MayReturn;
+    }
+
+    // The code after a call the walk went past may never run: its callee can leave
+    // for code that returns to this function's caller.
+    let leaves = |site| match body.instruction_at(site) {
+        Some(insn) => returns.leaves(site, insn),
+        None => returns.unread().at(site).is_some_and(|insn| returns.leaves(site, &insn)),
+    };
+    if assumed.iter().any(|&site| leaves(site)) {
+        return Verdict::MayReturn;
+    }
+
+    // Every reachable path ends at a no-return transfer or runs in a loop with no
+    // way out: no path returns. A loop raises what the calls in it let through, or
+    // where plain code faults into an exception, anything.
+    let looping = paths.loops(&visited);
+    let leavable = paths.looped || !looping.is_empty() && (resume.faults() || assumed.iter().any(|at| looping.contains(at)));
+    closed(paths.looped || !looping.is_empty(), leavable, refused)
 }
+
+/// The refusal when the code after a branch to itself is not decoded. SLEIGH
+/// spells x86 `hlt` and `jmp .` alike, so the text names both.
+pub(crate) const WAIT_NOT_DECODED: &str = "the code after its branch to itself (a hlt wait or a jmp . loop) is not decoded";
+
+/// The refusal when an exception can leave the loop, for a caller that may catch
+/// it.
+pub(crate) const CAUGHT: &str = "an exception can leave its endless loop, and the file catches exceptions";
+
+/// The refusal when a path passes a computed jump, whose recovered cases need
+/// not be all its targets.
+pub(crate) const COMPUTED_CASES: &str = "a computed jump's recovered cases may not be all its targets";
 
 /// (kuna #1288) The propagation of [`propagate_noreturn`] seeded from the DOS
 /// exit interrupts `sites` instead of the Known list: a function is no-return
 /// when every path it can take ends at one, or at a call to a function already
-/// concluded.
+/// concluded. An MS-DOS image has no unwinder, so no function resumes after an
+/// exception.
 pub(crate) fn propagate_exits(listing: &Listing, sites: &[u64], reach: bool) -> Vec<NoReturnFact> {
-    propagate_noreturn(listing, &ErrorRecognizer::dos_exits(sites), reach, &BTreeSet::new(), None, &BTreeSet::new())
+    let error_recog = ErrorRecognizer::dos_exits(sites);
+    let none = BTreeSet::new();
+    let resume = Resumption::none();
+    let returns = ReturnSites::none();
+    let rules = Rules {
+        error_recog: &error_recog,
+        reach,
+        excluded: &none,
+        resuming_entry: None,
+        slot_sites: &none,
+        resume: &resume,
+        returns: &returns,
+    };
+    propagate_noreturn(listing, &rules).facts
+}
+
+/// What every propagation rule reads besides the Listing and the terminal set.
+struct Rules<'a> {
+    error_recog: &'a ErrorRecognizer,
+    /// The CFG-reachability rule (`noreturn_reach`) runs as well as the strict one.
+    reach: bool,
+    /// Entries never concluded (import stubs, interposable definitions).
+    excluded: &'a BTreeSet<u64>,
+    /// A Go scheduler entry can resume its caller without a machine return.
+    resuming_entry: Option<u64>,
+    slot_sites: &'a BTreeSet<u64>,
+    resume: &'a Resumption,
+    returns: &'a ReturnSites<'a>,
+}
+
+impl Rules<'_> {
+    /// The verdict on `entry` against `terminal`, and the rule that gave it: the
+    /// strict tail rule first (cheap, proven), then, when enabled, the walk.
+    fn judge(&self, listing: &Listing, entry: u64, ends: Ends) -> (Verdict, &'static str) {
+        let strict = function_is_no_return(
+            listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
+        );
+        if !self.reach || strict == Verdict::Endless {
+            return (strict, "strict");
+        }
+        let walk = function_reaches_only_noreturn(
+            listing, entry, ends, self.slot_sites, self.error_recog, self.resume, self.returns,
+        );
+        // Only the walk tells a loop beside the call that closes the body, or
+        // before its cleanup pad's `_Unwind_Resume`.
+        if strict == Verdict::NoReturn && walk != Verdict::Endless {
+            return (strict, "strict");
+        }
+        (walk, "walk")
+    }
+
+    /// The functions of `endless` a caller can go on after. An exception is the way
+    /// out of `for (;;) step(next());`, and `try { loop(); } catch (Done&) {} rest();`
+    /// runs `rest()`. A compiler often gives the catch block and the loop's return
+    /// one address, so a caller that ends at the call loses code that runs. The
+    /// caller need not name the function: it calls through the GOT, a table or a
+    /// pointer. So an endless function stands only when nothing in the file catches
+    /// an exception. The others leave `terminal`.
+    fn caught(&self, listing: &Listing, terminal: &mut BTreeSet<u64>, mut endless: BTreeSet<u64>) -> BTreeSet<u64> {
+        let goes_on = |&pad: &u64| {
+            let Some(from) = listing.function_containing(pad).map(|f| f.entry) else { return true };
+            let next = listing.next_function_after(from).map(|f| f.entry);
+            let (body, ends) = (ListingInstructionBody::new(listing, from, next), Ends { all: terminal, endless: &endless });
+            let walk = reaches_only_noreturn_walk(
+                &body, pad, (from, next), ends, self.slot_sites, self.error_recog, self.resume, self.returns,
+            );
+            !matches!(walk, Verdict::NoReturn | Verdict::Endless)
+        };
+        if endless.is_empty() || !self.resume.catches() && !self.resume.cleanups().iter().any(goes_on) {
+            return BTreeSet::new();
+        }
+        // A sweep can take code that ends at a callee it has not concluded yet for
+        // a loop, so ask again with every callee known.
+        let mut open = true;
+        while open {
+            open = false;
+            for entry in endless.clone() {
+                terminal.remove(&entry);
+                endless.remove(&entry);
+                let (verdict, _) = self.judge(listing, entry, Ends { all: terminal, endless: &endless });
+                terminal.insert(entry);
+                if verdict == Verdict::NoReturn {
+                    open = true;
+                } else {
+                    endless.insert(entry);
+                }
+            }
+        }
+        terminal.retain(|entry| !endless.contains(entry));
+        endless
+    }
+}
+
+/// What [`propagate_noreturn`] concluded, and the functions it would have
+/// concluded but for a resumption point the tables do not state.
+struct Propagated {
+    facts: Vec<NoReturnFact>,
+    refusals: Vec<NoReturnRefusal>,
 }
 
 /// Run the call-graph no-return propagation over the Listing and return the
@@ -827,17 +1321,12 @@ pub(crate) fn propagate_exits(listing: &Listing, sites: &[u64], reach: bool) -> 
 /// (`has_no_return`), then sweep the candidate functions to a fixpoint: each
 /// newly-concluded function joins the terminal set so a caller whose last act is a
 /// call to *it* is re-evaluated next sweep (a wrapper-of-a-wrapper converges).
-/// A Go scheduler entry can resume its caller without a machine return.
+/// The set only grows, so the last sweep judged every candidate against the final
+/// set, and its refusals are the ones reported.
 /// Keyed by entry VMA (a `BTreeMap` ⇒ address-ordered, deduped).
-fn propagate_noreturn(
-    listing: &Listing,
-    error_recog: &ErrorRecognizer,
-    reach: bool,
-    excluded: &BTreeSet<u64>,
-    resuming_entry: Option<u64>,
-    slot_sites: &BTreeSet<u64>,
-) -> Vec<NoReturnFact> {
+fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
+    let mut refused: BTreeMap<u64, &'static str> = BTreeMap::new();
     // The "already no-return" anchor set: the Known-seeded functions plus
     // everything propagated so far. A call to one of these is a terminal transfer
     // for its caller.
@@ -847,8 +1336,13 @@ fn propagate_noreturn(
         .map(|(&entry, _)| entry)
         .collect();
 
+    let mut endless: BTreeSet<u64> = BTreeSet::new();
 
     let candidates: Vec<u64> = listing.functions().map(|(&entry, _)| entry).collect();
+    let skip = |entry: u64, terminal: &BTreeSet<u64>| {
+        Some(entry) == rules.resuming_entry || skip_candidate(listing, entry, terminal, rules.excluded)
+    };
+    let trace = tracing();
 
     // Fixpoint: keep sweeping while a sweep concludes a new no-return function. The
     // `terminal` set growing each round is what lets the propagation converge.
@@ -859,26 +1353,69 @@ fn propagate_noreturn(
         changed = false;
         sweeps += 1;
         for &entry in &candidates {
-            if Some(entry) == resuming_entry || skip_candidate(listing, entry, &terminal, excluded) {
+            if skip(entry, &terminal) {
                 continue;
             }
-            // The strict tail-call rule first (cheap, proven); then, if enabled, the
-            // CFG-reachability generalization (Ghidra's `targetOnlyCallsNoReturn`).
-            let concluded = function_is_no_return(listing, entry, &terminal, slot_sites, error_recog)
-                || (reach && function_reaches_only_noreturn(listing, entry, &terminal, slot_sites, error_recog));
-            if concluded {
-                let name = listing
-                    .function_at(entry)
-                    .and_then(|f| f.name.clone())
-                    .unwrap_or_else(|| format!("sub_{entry:x}"));
-                discovered.insert(entry, NoReturnFact { addr: entry, name });
-                terminal.insert(entry);
-                changed = true;
+            let ends = Ends { all: &terminal, endless: &endless };
+            match rules.judge(listing, entry, ends) {
+                (verdict @ (Verdict::NoReturn | Verdict::Endless), rule) => {
+                    if verdict == Verdict::Endless {
+                        endless.insert(entry);
+                    }
+                    let name = listing
+                        .function_at(entry)
+                        .and_then(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("sub_{entry:x}"));
+                    if trace {
+                        eprintln!("noreturn-rule {entry:#x} propagate/{rule}");
+                    }
+                    discovered.insert(entry, NoReturnFact { addr: entry, name });
+                    terminal.insert(entry);
+                    refused.remove(&entry);
+                    changed = true;
+                }
+                (Verdict::Refused(reason), _) => {
+                    refused.insert(entry, reason);
+                }
+                (Verdict::MayReturn, _) => {
+                    refused.remove(&entry);
+                }
             }
         }
     }
 
-    discovered.into_values().collect()
+    if trace {
+        // Which verdicts the resumption points decided: the walk without them.
+        let none = Resumption::none();
+        let bare = Rules { resume: &none, ..*rules };
+        for &entry in &candidates {
+            if skip(entry, &terminal) {
+                continue;
+            }
+            let ends = Ends { all: &terminal, endless: &endless };
+            if matches!(bare.judge(listing, entry, ends).0, Verdict::NoReturn | Verdict::Endless) {
+                let reason = refused.get(&entry).copied().unwrap_or("a landing pad it walked may return");
+                eprintln!("noreturn-pads {entry:#x} propagate {reason}");
+            }
+        }
+    }
+
+    // Withdrawn here and not refused in the sweeps, so that each function whose
+    // proof ends at one of them is found `Endless` and withdrawn as well.
+    let caught = rules.caught(listing, &mut terminal, endless);
+    for &entry in &caught {
+        discovered.remove(&entry);
+        refused.insert(entry, CAUGHT);
+    }
+    if !caught.is_empty() {
+        // One that returns once the loop it calls may come back needs no reason.
+        refused.retain(|&entry, _| rules.judge(listing, entry, Ends::known(&terminal)).0 != Verdict::MayReturn);
+    }
+
+    Propagated {
+        facts: discovered.into_values().collect(),
+        refusals: refused.into_iter().map(|(addr, reason)| NoReturnRefusal { addr, reason }).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -944,7 +1481,8 @@ mod tests {
         let terminal: BTreeSet<u64> = [0x100].into_iter().collect();
         let recog = super::ErrorRecognizer::disabled();
         assert!(
-            !super::reaches_only_noreturn_walk(&body, 0x0, Some(0x100), &terminal, &BTreeSet::new(), &recog),
+            super::reaches_only_noreturn_walk(&body, 0x0, (0x0, Some(0x100)), Ends::known(&terminal), &BTreeSet::new(), &recog, &Resumption::none(), &ReturnSites::none())
+                != Verdict::NoReturn,
             "a function that returns on the conditional-jump fall-through must NOT be no-return"
         );
 
@@ -953,7 +1491,8 @@ mod tests {
         let only = vec![mk_insn(0x0, None, ujump, vec![0x100])];
         let body2: BTreeMap<u64, &crate::listing::model::Insn> = only.iter().map(|i| (i.addr, i)).collect();
         assert!(
-            super::reaches_only_noreturn_walk(&body2, 0x0, Some(0x100), &terminal, &BTreeSet::new(), &recog),
+            super::reaches_only_noreturn_walk(&body2, 0x0, (0x0, Some(0x100)), Ends::known(&terminal), &BTreeSet::new(), &recog, &Resumption::none(), &ReturnSites::none())
+                == Verdict::NoReturn,
             "an unconditional jump whose only target is no-return IS no-return"
         );
     }
@@ -1124,9 +1663,7 @@ mod tests {
         );
         let body = ListingInstructionBody::new(&listing, 0x100, Some(0x200));
 
-        assert!(body.instruction_at(0x80).is_none());
         assert!(body.instruction_at(0x100).is_some());
-        assert!(body.instruction_at(0x200).is_none());
         assert!(body.instruction_before(0x100).is_none());
         assert!(body.instruction_before(0x200).is_none());
 
@@ -1182,7 +1719,7 @@ mod tests {
 
     /// Build an `Insn` with explicit flow shape for the reachability walk tests.
     #[allow(clippy::too_many_arguments)]
-    fn rinsn(
+    pub(super) fn rinsn(
         addr: u64,
         fall_through: Option<u64>,
         flows: Vec<u64>,
@@ -1216,10 +1753,28 @@ mod tests {
     /// Run [`reaches_only_noreturn_walk`] over a hand-built body. `entry`=0x100,
     /// `next`=0x200; `ABORT`=0x50 is the seeded terminal (no-return) callee.
     fn walk(insns: &[Insn]) -> bool {
+        matches!(walk_with(insns, &Resumption::none()), Verdict::NoReturn | Verdict::Endless)
+    }
+
+    /// [`walk`] with the image's resumption points `resume`.
+    fn walk_with(insns: &[Insn], resume: &Resumption) -> Verdict {
+        walk_past(insns, resume, &ReturnSites::none())
+    }
+
+    /// [`walk_with`], where `returns` says which callees do not come back.
+    fn walk_past(insns: &[Insn], resume: &Resumption, returns: &ReturnSites) -> Verdict {
         const NEXT: u64 = 0x200;
         let body: BTreeMap<u64, &Insn> = insns.iter().map(|i| (i.addr, i)).collect();
         let terminal: BTreeSet<u64> = [0x50u64].into_iter().collect();
-        reaches_only_noreturn_walk(&body, 0x100, Some(NEXT), &terminal, &BTreeSet::new(), &ErrorRecognizer::disabled())
+        reaches_only_noreturn_walk(&body, 0x100, (0x100, Some(NEXT)), Ends::known(&terminal), &BTreeSet::new(), &ErrorRecognizer::disabled(), resume, returns)
+    }
+
+    /// The facts [`propagate_noreturn`] concludes over `listing`.
+    fn propagated(listing: &Listing, recog: &ErrorRecognizer, excluded: &BTreeSet<u64>, slots: &BTreeSet<u64>) -> Vec<u64> {
+        let resume = Resumption::none();
+        let returns = ReturnSites::none();
+        let rules = Rules { error_recog: recog, reach: true, excluded, resuming_entry: None, slot_sites: slots, resume: &resume, returns: &returns };
+        propagate_noreturn(listing, &rules).facts.iter().map(|f| f.addr).collect()
     }
     const ABORT: u64 = 0x50;
 
@@ -1254,7 +1809,7 @@ mod tests {
         );
         let recog = ErrorRecognizer::disabled();
         let concluded = |stubs: &BTreeSet<u64>| -> Vec<u64> {
-            propagate_noreturn(&listing, &recog, true, stubs, None, &BTreeSet::new()).iter().map(|f| f.addr).collect()
+            propagated(&listing, &recog, stubs, &BTreeSet::new())
         };
         assert_eq!(concluded(&BTreeSet::new()), vec![0x10]);
         assert!(concluded(&[0x10, 0x20].into_iter().collect()).is_empty());
@@ -1284,7 +1839,7 @@ mod tests {
             let recog = ErrorRecognizer::disabled();
             let concluded = |slots: &[u64]| -> Vec<u64> {
                 let slots: BTreeSet<u64> = slots.iter().copied().collect();
-                propagate_noreturn(&listing, &recog, true, &BTreeSet::new(), None, &slots).iter().map(|f| f.addr).collect()
+                propagated(&listing, &recog, &BTreeSet::new(), &slots)
             };
             assert_eq!(concluded(&[0x15]), vec![0x10], "call={is_call}");
             assert!(concluded(&[]).is_empty(), "call={is_call}: no slot is terminal");
@@ -1303,8 +1858,10 @@ mod tests {
         let body: BTreeMap<u64, &Insn> = b.iter().map(|i| (i.addr, i)).collect();
         let sites: BTreeSet<u64> = [0x106, 0x110].into_iter().collect();
         let none = BTreeSet::new();
-        assert!(reaches_only_noreturn_walk(&body, 0x100, Some(0x200), &none, &sites, &ErrorRecognizer::disabled()));
-        assert!(!reaches_only_noreturn_walk(&body, 0x100, Some(0x200), &none, &none, &ErrorRecognizer::disabled()));
+        let resume = Resumption::none();
+        let recog = ErrorRecognizer::disabled();
+        assert_eq!(reaches_only_noreturn_walk(&body, 0x100, (0x100, Some(0x200)), Ends::known(&none), &sites, &recog, &resume, &ReturnSites::none()), Verdict::NoReturn);
+        assert_eq!(reaches_only_noreturn_walk(&body, 0x100, (0x100, Some(0x200)), Ends::known(&none), &none, &recog, &resume, &ReturnSites::none()), Verdict::MayReturn);
     }
 
     #[test]
@@ -1366,8 +1923,9 @@ mod tests {
         let terminal = [skip].into();
         let slots = BTreeSet::new();
         let errors = ErrorRecognizer::disabled();
-        assert!(!function_is_no_return(&listing, entry, &terminal, &slots, &errors));
-        assert!(!function_reaches_only_noreturn(&listing, entry, &terminal, &slots, &errors));
+        let resume = Resumption::none();
+        assert_eq!(function_is_no_return(&listing, entry, Ends::known(&terminal), &slots, &errors, &resume, &ReturnSites::none()), Verdict::MayReturn);
+        assert_eq!(function_reaches_only_noreturn(&listing, entry, Ends::known(&terminal), &slots, &errors, &resume, &ReturnSites::none()), Verdict::MayReturn);
     }
 
     #[test]
@@ -1391,8 +1949,10 @@ mod tests {
     }
 
     #[test]
-    fn reach_switch_of_noreturn_is_noreturn() {
-        // A switch (computed jump) whose every arm calls a no-return function.
+    fn reach_switch_of_noreturn_is_refused() {
+        // A switch (computed jump) whose every recovered arm calls a no-return
+        // function: the table read can miss an arm that returns, so the walk
+        // refuses rather than concluding.
         // 0x100: jmp [table]  (computed, flows=[0x110,0x120])
         // 0x110: call ABORT   0x120: call ABORT
         let b = [
@@ -1400,7 +1960,7 @@ mod tests {
             rinsn(0x110, Some(0x115), vec![ABORT], true, false, false, false, false, true),
             rinsn(0x120, Some(0x125), vec![ABORT], true, false, false, false, false, true),
         ];
-        assert!(walk(&b), "a switch whose every arm ends in call abort is no-return");
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
     }
 
     #[test]
@@ -1462,6 +2022,264 @@ mod tests {
         let foo = 0x60;
         let b = [rinsn(0x100, None, vec![foo], true, false, false, false, false, false)];
         assert!(!walk(&b), "a call with no fall-through to a non-terminal callee ⇒ reject");
+    }
+
+    // --- endless loops, waits and landing pads -------------------------------------
+
+    /// A straight-line instruction at `addr` of length 1.
+    fn straight(addr: u64) -> Insn {
+        rinsn(addr, Some(addr + 1), vec![], false, false, false, false, false, true)
+    }
+
+    /// An unconditional jump at `addr` to `target`.
+    fn jump(addr: u64, target: u64) -> Insn {
+        rinsn(addr, None, vec![target], false, true, false, false, false, false)
+    }
+
+    fn ret(addr: u64) -> Insn {
+        rinsn(addr, None, vec![], false, false, true, false, false, false)
+    }
+
+    /// musl `_Exit`: `exit_group`, then `for (;;) exit` — no path leaves the loop.
+    #[test]
+    fn an_endless_loop_is_no_return() {
+        let b = [straight(0x100), straight(0x101), jump(0x102, 0x101)];
+        assert!(walk(&b), "a loop no edge leaves never returns");
+    }
+
+    #[test]
+    fn a_loop_with_an_exit_to_a_return_may_return() {
+        let mut test = rinsn(0x101, Some(0x102), vec![0x110], false, true, false, false, false, true);
+        test.flow.is_conditional = true;
+        let b = [straight(0x100), test, jump(0x102, 0x100), ret(0x110)];
+        assert!(!walk(&b));
+    }
+
+    #[test]
+    fn a_loop_that_tail_jumps_out_may_return() {
+        let mut test = rinsn(0x101, Some(0x102), vec![0x9999], false, true, false, false, false, true);
+        test.flow.is_conditional = true;
+        let b = [straight(0x100), test, jump(0x102, 0x100)];
+        assert!(!walk(&b), "a conditional tail jump leaves the loop");
+    }
+
+    /// x86 `HLT` lifts to `goto inst_start`. An interrupt ends the wait, so the
+    /// `ret` after it runs: kernel code returns from `hlt; ret`.
+    #[test]
+    fn a_wait_for_an_interrupt_continues_after_it() {
+        let hlt = jump(0x100, 0x100);
+        assert!(!walk(&[hlt.clone(), ret(0x101)]), "hlt; ret returns after an interrupt");
+        assert!(walk(&[hlt, jump(0x101, 0x100)]), "for (;;) hlt; never returns");
+    }
+
+    /// `for (;;) hlt;` where the Listing stopped at the `hlt`: the code after the
+    /// wait is unknown, which refuses.
+    #[test]
+    fn a_wait_whose_next_instruction_is_undecoded_refuses() {
+        assert_eq!(walk_with(&[jump(0x100, 0x100)], &Resumption::none()), Verdict::Refused(WAIT_NOT_DECODED));
+    }
+
+    /// `for (;;) switch (op) { case 0: ...; case 1: ...; }`: a computed jump whose
+    /// recovered cases all lead back into the loop proves nothing, since a table
+    /// read without a range check can miss the case that returns. A path that ends
+    /// at a no-return call refuses too.
+    #[test]
+    fn a_loop_only_a_computed_jump_closes_refuses() {
+        let dispatch = |addr| rinsn(addr, None, vec![0x100, 0x102], false, true, false, true, true, false);
+        let b = [straight(0x100), dispatch(0x101), straight(0x102), jump(0x103, 0x100)];
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
+        // A path that ends at a no-return call proves nothing about the case the
+        // table read missed: one recovered case calling abort leaves the others
+        // as unknown as before.
+        let exit = rinsn(0x102, Some(0x103), vec![ABORT], true, false, false, false, false, true);
+        let b = [straight(0x100), dispatch(0x101), exit, jump(0x103, 0x100)];
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
+        // A return the walk reaches still says may-return.
+        let b = [straight(0x100), dispatch(0x101), ret(0x102)];
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::MayReturn);
+    }
+
+    /// A retpoline: `call 2f; 1: pause; jmp 1b; 2: mov %r11,(%rsp); ret`. The
+    /// callee does not come back, so the loop after the call proves nothing, on its
+    /// own or beside a path that ends at a no-return call.
+    #[test]
+    fn a_loop_after_a_call_that_does_not_come_back_proves_nothing() {
+        const THUNK: u64 = 0x300;
+        let call = |addr, to| rinsn(addr, Some(addr + 1), vec![to], true, false, false, false, false, true);
+        let trap = [call(0x100, THUNK), straight(0x101), jump(0x102, 0x101)];
+        assert!(walk(&trap), "a callee that comes back leaves the loop as the only way on");
+        let none = Resumption::none();
+        let leaving = ReturnSites::leaving(&[(0x100, THUNK), (0x101, THUNK)]);
+        assert_eq!(walk_past(&trap, &none, &leaving), Verdict::MayReturn);
+
+        let mut test = rinsn(0x100, Some(0x101), vec![0x110], false, true, false, false, false, true);
+        test.flow.is_conditional = true;
+        let mixed = [test, call(0x101, THUNK), straight(0x102), jump(0x103, 0x102), call(0x110, ABORT)];
+        assert_eq!(walk_past(&mixed, &none, &leaving), Verdict::MayReturn);
+        // Only the callee that leaves is one: the same body around another callee.
+        assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[(0x101, 0x400)])), Verdict::Endless);
+    }
+
+    /// `if (..) abort(); for (;;) step();` rests on its loop, which an exception can
+    /// leave. `for (;;) if (..) abort();` does not: every pass of that loop can reach
+    /// the abort. Nor does a loop that calls nothing, whatever comes before it.
+    #[test]
+    fn a_loop_with_no_way_to_the_exit_beside_it_is_endless() {
+        let test = |addr| {
+            let mut test = rinsn(addr, Some(addr + 1), vec![0x110], false, true, false, false, false, true);
+            test.flow.is_conditional = true;
+            test
+        };
+        let abort = rinsn(0x110, Some(0x111), vec![ABORT], true, false, false, false, false, true);
+        let none = Resumption::none();
+        let step = |addr| rinsn(addr, Some(addr + 1), vec![0x300], true, false, false, false, false, true);
+        let before = [test(0x100), step(0x101), jump(0x102, 0x101), abort.clone()];
+        assert_eq!(walk_with(&before, &none), Verdict::Endless);
+        let silent = [step(0x100), test(0x101), straight(0x102), jump(0x103, 0x102), abort.clone()];
+        assert_eq!(walk_with(&silent, &none), Verdict::NoReturn);
+        let inside = [straight(0x100), test(0x101), jump(0x102, 0x100), abort];
+        assert_eq!(walk_with(&inside, &none), Verdict::NoReturn);
+    }
+
+    /// `call 1f; 1: pop %ebx` drops its return address, but control goes on there.
+    #[test]
+    fn a_call_to_the_next_instruction_goes_on_there() {
+        let pc = rinsn(0x100, Some(0x101), vec![0x101], true, false, false, false, false, true);
+        let body = [pc, straight(0x101), jump(0x102, 0x101)];
+        assert_eq!(walk_past(&body, &Resumption::none(), &ReturnSites::leaving(&[(0x100, 0x101)])), Verdict::Endless);
+    }
+
+    /// An unresolved indirect jump in the loop: x86 `UD2` lifts to one.
+    #[test]
+    fn a_loop_through_an_unresolved_jump_may_return() {
+        let ud2 = rinsn(0x101, None, vec![], false, true, false, true, true, false);
+        assert!(!walk(&[straight(0x100), ud2]));
+    }
+
+    fn landing(start: u64, end: u64, at: u64) -> Resumption {
+        use kuna_resume::{Cover, Region, Site};
+        let sites = vec![Site { start, end, at, cleanup: false }];
+        Resumption::from_regions(vec![Region { start: 0x100, end: 0x200, cover: Cover::Sites(sites) }], vec![], None)
+    }
+
+    /// `int caught(int x) { try { throw x; } catch (int v) { return v + 1; } }`:
+    /// the throw's landing pad returns.
+    #[test]
+    fn a_catch_block_that_returns_makes_the_thrower_return() {
+        let b = [rinsn(0x100, Some(0x105), vec![ABORT], true, false, false, false, false, true), ret(0x105)];
+        assert!(walk(&b), "without its landing pad the throw ends every path");
+        assert_eq!(walk_with(&b, &landing(0x100, 0x105, 0x105)), Verdict::MayReturn);
+    }
+
+    /// A cleanup pad that ends by resuming the unwind (`_Unwind_Resume`) leaves
+    /// the function no-return.
+    #[test]
+    fn a_cleanup_pad_that_rethrows_keeps_it_no_return() {
+        let call = |addr| rinsn(addr, Some(addr + 5), vec![ABORT], true, false, false, false, false, true);
+        let b = [call(0x100), call(0x105)];
+        assert_eq!(walk_with(&b, &landing(0x100, 0x105, 0x105)), Verdict::NoReturn);
+    }
+
+    /// `__terminate`: `(*handler)(); abort();`, whose pad ends the function with
+    /// a call to `__cxa_call_unexpected`, not yet known to come back to nothing.
+    #[test]
+    fn a_pad_whose_last_call_ends_the_function_returns_nowhere() {
+        use kuna_resume::{Cover, Region, Site};
+        let call = |addr, to| rinsn(addr, Some(addr + 5), vec![to], true, false, false, false, false, true);
+        let ending = |end| {
+            let sites = vec![Site { start: 0x100, end: 0x105, at: 0x105, cleanup: false }];
+            Resumption::from_regions(vec![Region { start: 0x100, end, cover: Cover::Sites(sites) }], vec![], None)
+        };
+        let b = [call(0x100, ABORT), call(0x105, 0x60)];
+        assert_eq!(walk_with(&b, &ending(0x10a)), Verdict::NoReturn);
+        let mut nop = straight(0x10a);
+        nop.mnemonic = "NOP".into();
+        let padded = [call(0x100, ABORT), call(0x105, 0x60), nop];
+        assert_eq!(walk_with(&padded, &ending(0x10b)), Verdict::NoReturn);
+        assert_eq!(walk_with(&b, &ending(0x10b)), Verdict::MayReturn);
+    }
+
+    #[test]
+    fn a_landing_pad_without_code_or_tables_refuses() {
+        let b = [rinsn(0x100, Some(0x105), vec![ABORT], true, false, false, false, false, true)];
+        assert_eq!(walk_with(&b, &landing(0x100, 0x105, 0x140)), Verdict::Refused(kuna_resume::PAD_NOT_DECODED));
+        let unknown = Resumption::from_regions(
+            vec![kuna_resume::Region { start: 0x100, end: 0x200, cover: kuna_resume::Cover::Unknown("no table") }],
+            vec![],
+            None,
+        );
+        assert_eq!(walk_with(&b, &unknown), Verdict::NoReturn, "a path that ends at abort stands without tables");
+        let looped = [straight(0x100), jump(0x101, 0x100)];
+        assert_eq!(walk_with(&looped, &unknown), Verdict::Refused("no table"));
+    }
+
+    /// `for (;;) step();`, and `if (..) abort(); loop();` that calls it: an exception
+    /// comes out of both, and a caller the Listing does not know may catch it, so
+    /// neither is concluded in a file that catches, nor is `loop(); abort();`.
+    /// A pad that only cleans up catches nothing unless its code goes on, and a loop
+    /// that calls nothing raises nothing. The reason stays with the functions that reach no return of their own.
+    #[test]
+    fn a_loop_an_exception_can_leave_returns_in_a_file_that_catches() {
+        use crate::listing::model::DiscoveredFunction;
+        use kuna_resume::{Cover, Region, Site};
+        let call = |addr, to| rinsn(addr, Some(addr + 1), vec![to], true, false, false, false, false, true);
+        let test = |addr| {
+            let mut insn = rinsn(addr, Some(addr + 1), vec![addr + 2], false, true, false, false, false, true);
+            insn.flow.is_conditional = true;
+            insn
+        };
+        let insns = vec![
+            ret(ABORT),
+            call(0x100, 0x180), jump(0x101, 0x100),
+            test(0x120), call(0x121, ABORT), call(0x122, 0x100), ret(0x123),
+            call(0x140, 0x120), ret(0x141),
+            straight(0x160), jump(0x161, 0x160),
+            call(0x170, 0x160), ret(0x171),
+            ret(0x180),
+            test(0x190), call(0x191, ABORT), call(0x192, 0x160), ret(0x193),
+            call(0x1a0, 0x100), call(0x1a1, ABORT), ret(0x1a2),
+            straight(0x300), call(0x310, ABORT), ret(0x320), call(0x33f, 0x180),
+        ];
+        let funcs = [ABORT, 0x100, 0x120, 0x140, 0x160, 0x170, 0x180, 0x190, 0x1a0, 0x300].map(|entry| DiscoveredFunction {
+            entry, name: None, from_symbol: true, has_no_return: entry == ABORT, call_fixup: None,
+        });
+        let listing = Listing::from_model_for_test(insns, funcs.to_vec(), Vec::new(), vec![(0, 0x400)]);
+        let concluded = |at, cleanup| {
+            let cover = Cover::Sites(vec![Site { start: 0x300, end: 0x301, at, cleanup }]);
+            let resume = Resumption::from_regions(vec![Region { start: 0x300, end: 0x340, cover }], vec![], None);
+            let (none, recog, returns) = (BTreeSet::new(), ErrorRecognizer::disabled(), ReturnSites::none());
+            let rules = Rules {
+                error_recog: &recog, reach: true, excluded: &none, resuming_entry: None, slot_sites: &none, resume: &resume, returns: &returns,
+            };
+            let got = propagate_noreturn(&listing, &rules);
+            (got.facts.iter().map(|f| f.addr).collect::<Vec<_>>(), got.refusals.iter().map(|r| (r.addr, r.reason)).collect::<Vec<_>>())
+        };
+        let caught = (vec![0x160, 0x170, 0x190], vec![(0x100, CAUGHT), (0x1a0, CAUGHT)]);
+        assert_eq!(concluded(0x310, false), caught);
+        assert_eq!(concluded(0x320, true), caught);
+        assert_eq!(concluded(0x33f, true), concluded(0x310, true));
+        assert_eq!(concluded(0x310, true), (vec![0x100, 0x120, 0x140, 0x160, 0x170, 0x190, 0x1a0], vec![]));
+    }
+
+    #[test]
+    fn a_landing_pad_in_the_cold_part_is_walked() {
+        let b = [rinsn(0x100, Some(0x105), vec![ABORT], true, false, false, false, false, true)];
+        assert_eq!(walk_with(&b, &landing(0x100, 0x105, 0x400)), Verdict::Refused(kuna_resume::PAD_NOT_DECODED));
+        let cold = [b[0].clone(), jump(0x400, 0x401), ret(0x401)];
+        assert_eq!(walk_with(&cold, &landing(0x100, 0x105, 0x400)), Verdict::MayReturn);
+        let cold = [b[0].clone(), jump(0x400, 0x401), rinsn(0x401, Some(0x406), vec![ABORT], true, false, false, false, false, true)];
+        assert_eq!(walk_with(&cold, &landing(0x100, 0x105, 0x400)), Verdict::NoReturn);
+    }
+
+    /// A refusal never hides a return: a reachable `ret` still says may-return.
+    #[test]
+    fn a_return_wins_over_a_refusal() {
+        let unknown = Resumption::from_regions(
+            vec![kuna_resume::Region { start: 0x100, end: 0x200, cover: kuna_resume::Cover::Unknown("no table") }],
+            vec![],
+            None,
+        );
+        assert_eq!(walk_with(&[straight(0x100), ret(0x101)], &unknown), Verdict::MayReturn);
     }
 
     #[test]

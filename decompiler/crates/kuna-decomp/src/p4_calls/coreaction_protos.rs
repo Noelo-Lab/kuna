@@ -1607,8 +1607,15 @@ impl Action for ActionActiveParam {
         // (kuna) `importtestedarg`: then an undeclared import's tested arguments,
         // which no callee body speaks for.
         crate::p4_calls::kuna_importtestedarg::extend_pending(data, &pending_import);
-        // (kuna) `passthrough`: last of all, so it only ever adds to a final list.
+        // (kuna) `passthrough`: after every scoring rule, it binds the settled list
+        // to the callee's statement, forwarded registers in their stated slots.
         crate::p4_calls::kuna_passthrough::extend_pending(data, &pending_pass);
+        // (kuna) Then every call to a callee that states its list is bound to it
+        // by position, refusing an argument no slot binds truthfully; with
+        // `passthrough off` the lists stay as upstream's scoring left them.
+        if finalized && data.get_arch().pass_through {
+            crate::p4_calls::kuna_passthrough::bind_to_statement(data);
+        }
         // (kuna) The MSVC frame cookie and the frame slots above it leave every
         // call once no call scores trials any more.
         if finalized {
@@ -2180,6 +2187,7 @@ impl Action for ActionInputPrototype {
             }
             crate::kuna_homespill::mark(data, &mut active);
             crate::kuna_varargsave::mark_named(data, &mut active);
+            crate::kuna_varargsave::mark_unnamed(data, &mut active);
             crate::kuna_armfloatargs::mark_own_reads(&mut active, data);
             let manager = data.get_arch().manage.clone();
             let _ = data.get_func_proto_mut().resolve_model(&active);
