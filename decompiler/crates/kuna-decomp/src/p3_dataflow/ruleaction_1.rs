@@ -2143,6 +2143,14 @@ impl RulePushMulti {
     }
 }
 
+/// (kuna) `vn` is read from now on for all that the values `replaced` were read for.
+fn read_as_well(data: &mut Funcdata, vn: VarnodeId, replaced: &[VarnodeId]) {
+    let read = replaced.iter().filter_map(|&old| data.vbank().get(old)).fold(0, |bits, old| bits | old.get_consume());
+    if let Some(v) = data.vbank_mut().get_mut(vn) {
+        v.set_consume(v.get_consume() | read);
+    }
+}
+
 impl Rule for RulePushMulti {
     fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
         if !grouplist.contains(&self.group) {
@@ -2238,6 +2246,8 @@ impl Rule for RulePushMulti {
                 .expect("RulePushMulti: stale substitute")
                 .get_out()
                 .expect("RulePushMulti: substitute has no output");
+            // (kuna) An existing merge gets new readers, and may have been read in part so far.
+            read_as_well(data, subout, &[outvn]);
             data.total_replace(outvn, subout).expect("RulePushMulti: totalReplace (COPY case)");
             data.op_destroy(op);
             return 1;
@@ -2300,6 +2310,7 @@ impl Rule for RulePushMulti {
                 .expect("RulePushMulti: stale substitute")
                 .get_out()
                 .expect("RulePushMulti: substitute has no output");
+            read_as_well(data, subout, &[buf1[0], buf2[0]]);
             data.op_set_input(op1, subout, slot1).expect("RulePushMulti: op1 slot1 input");
             // Complete move of unified op into merge block
             data.op_insert_after(op1, substitute);

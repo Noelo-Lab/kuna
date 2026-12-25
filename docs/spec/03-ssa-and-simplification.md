@@ -3036,6 +3036,11 @@ chapter 06 keeps the copy as its own variable, so
 `r = gi; *pp2 = p + 1; return r[1];` keeps `r` where the binary loads it rather
 than reading `gi` after the second store.
 
+(kuna) Where `RulePushMulti` hands new readers to an existing `MULTIEQUAL`, that value is from then on
+read for all that the replaced values were read for (`read_as_well`). Without that, `v % 10` read a
+value of which only the low five bits had been used so far, and as those are zero, the whole value
+was taken for zero. `kuna-cli/tests/new_reader_cli.rs` pins it.
+
 These questions are asked again every time the rule pool visits a reader
 (issue #818). One search for an earlier value read after the store first sets
 aside every value of the global written at or after the store. Each of those

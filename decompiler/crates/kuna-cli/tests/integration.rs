@@ -239,6 +239,9 @@ mod ctypes_per_arch;
 #[path = "decompile_budget_cli.rs"]
 mod decompile_budget_cli;
 
+#[path = "new_reader_cli.rs"]
+mod new_reader_cli;
+
 #[path = "dos_dgroup_cli.rs"]
 mod dos_dgroup_cli;
 
