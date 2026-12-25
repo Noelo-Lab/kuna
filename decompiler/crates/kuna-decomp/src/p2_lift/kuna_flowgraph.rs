@@ -40,11 +40,14 @@
 //! middle of another instruction's p-code or an op outside the entry's space,
 //! has no graph: [`capture`] answers `None` rather than a partial one.
 //!
+//! Building the graph costs about one percent of a decompile, so it is built
+//! only on a thread whose caller asked for it ([`keep`]).
+//!
 //! A decompile can fail after its flow, and its `Funcdata` goes with it. Its
 //! instructions were decoded all the same, so a driver that reports the failure
 //! asks a [`Watch`] for them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -139,7 +142,20 @@ impl Exit {
 type Watched = (Address, Option<Arc<FlowGraph>>);
 
 thread_local! {
+    static KEEP: Cell<bool> = const { Cell::new(false) };
     static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+}
+
+/// Keep the graph of each flow this thread follows, or stop. A decompile made
+/// while nothing is kept has no graph.
+pub fn keep(on: bool) {
+    KEEP.with(|keep| keep.set(on));
+}
+
+/// Whether this thread keeps its flows' graphs.
+#[inline]
+pub(crate) fn kept() -> bool {
+    KEEP.with(Cell::get)
 }
 
 /// Keeps the graph of the flow a function's own decompile follows, on this

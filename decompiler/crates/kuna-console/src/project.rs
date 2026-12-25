@@ -137,7 +137,8 @@ pub struct FuncResult {
     pub ranges: Vec<(u64, u64)>,
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// the decompile followed, addresses in the units of `address`
-    /// ([`crate::kuna_coverage::output_flow`]). Kept when the C fails to
+    /// ([`crate::kuna_coverage::output_flow`]). `None` unless the thread asked
+    /// for it with [`kuna_decomp::kuna_flowgraph::keep`]. Kept when the C fails to
     /// render, and when the decompile fails after its flow; `None` when it
     /// failed before that or never ran, and for a flow that cannot be read as
     /// instructions

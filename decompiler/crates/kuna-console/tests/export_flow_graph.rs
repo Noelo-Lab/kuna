@@ -7,7 +7,7 @@ use kuna_base::address::Address;
 use kuna_console::engine::{bootstrap_from_object, ArmIsa, ConsoleProgram};
 use kuna_console::project::decompile_export_targets;
 use kuna_decomp::decompile_drive::build_and_follow_flow;
-use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph, Watch};
+use kuna_decomp::kuna_flowgraph::{self, EdgeKind, Exit, FlowBlock, FlowGraph, Watch};
 use std::path::PathBuf;
 
 fn repo_root() -> PathBuf {
@@ -55,7 +55,16 @@ fn an_export_carries_each_functions_flow_graph_by_instruction() {
         .expect("bootstrap fixture with built processor specs");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
     let targets = prog.function_entries_executable();
+    // Nothing is kept until this thread asks.
+    let unasked = decompile_export_targets(&mut prog, targets.clone());
+    assert!(!unasked.is_empty() && unasked.iter().all(|r| r.flow.is_none()));
+    kuna_flowgraph::keep(true);
     let results = decompile_export_targets(&mut prog, targets);
+    kuna_flowgraph::keep(false);
+    let codes = |results: &[kuna_console::project::FuncResult]| {
+        results.iter().map(|r| r.code.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(&unasked), codes(&results), "keeping the graphs changes no C");
     let scale = results.iter().find(|r| r.name == "scale").expect("scale is exported");
     let graph: &FlowGraph = scale.flow.as_deref().expect("scale's flow has a graph");
     assert_eq!(graph.instructions, SCALE);
@@ -110,7 +119,9 @@ fn on_raw_image<T>(
     .unwrap();
     prog.commit_pending_analysis().unwrap();
     let space = prog.arch().manage().get_default_code_space().unwrap().clone();
+    kuna_flowgraph::keep(true);
     let ran = run(&mut prog, Address::new(space, base));
+    kuna_flowgraph::keep(false);
     std::fs::remove_file(path).unwrap();
     ran
 }

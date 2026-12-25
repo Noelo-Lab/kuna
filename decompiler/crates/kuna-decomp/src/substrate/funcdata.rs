@@ -4770,7 +4770,9 @@ impl Funcdata {
 
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// that built this function's IR, in engine byte offsets, or `None` before
-    /// the flow runs and for a flow that cannot be read as instructions
+    /// the flow runs, on a thread that keeps no graphs
+    /// ([`crate::kuna_flowgraph::keep`]), and for a flow that cannot be read as
+    /// instructions
     /// ([`crate::kuna_flowgraph`]).
     pub fn flow_graph(&self) -> Option<&std::sync::Arc<crate::kuna_flowgraph::FlowGraph>> {
         self.kuna_flow_graph.as_ref()

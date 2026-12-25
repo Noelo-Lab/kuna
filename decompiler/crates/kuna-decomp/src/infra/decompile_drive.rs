@@ -1354,11 +1354,11 @@ fn generate_flow_once(
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
-    data.kuna_flow_graph =
-        crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
     // A callee followed inside a caller's contract is held to the caller's
     // extent, so its flow is not the function's own.
-    if CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+    if crate::kuna_flowgraph::kept() && CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+        data.kuna_flow_graph =
+            crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
         crate::kuna_flowgraph::note_followed(data.get_address(), data.kuna_flow_graph.as_ref());
     }
     data.switch_over_jump_tables(|fd, addr| {

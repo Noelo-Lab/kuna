@@ -632,8 +632,8 @@ leaves the map alone and adds none. The ranges outlive the simplifications that
 later drop a dead block, and are what a decompile reports as its function's body
 (§1, *coverage*).
 
-(kuna `flowgraph`) Beside the decoded ranges, the drive keeps the control-flow
-graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
+(kuna `flowgraph`) Beside the decoded ranges, the drive keeps on request the
+control-flow graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
 `Funcdata::flow_graph`), read from the same `visited` map right after
 `generate_blocks`. Flow's blocks are p-code blocks, and one can start inside a
 machine instruction: an x86 `REP` prefix branches back to its own first op, and
@@ -657,7 +657,8 @@ synthetic return one byte past its jump, where no instruction is decoded: it is
 the jump's own exit, not a step. A flow the projection cannot read as
 instructions, such as a branch into the middle of another instruction's p-code,
 keeps no graph rather than a partial one. Nothing
-prints the graph. A decompile reports it as `FuncResult::flow` in the target's
+prints the graph, and it is built only on a thread that asked for it with
+`kuna_flowgraph::keep(true)`. A decompile made on one reports it as `FuncResult::flow` in the target's
 address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
 the result store as the ranges go, and keeps it when only the C failed to render.
 It keeps it too when the decompile fails after its flow: the failure drops the
