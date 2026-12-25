@@ -1914,8 +1914,24 @@ impl JumpBasic {
             } else {
                 max_value = 0;
             }
+        } else if let Some(top) = Self::cut_down(fd, vn).filter(|&top| top < 0xff) {
+            max_value = top + 1;
         }
         max_value
+    }
+
+    /// (kuna) The highest value of `vn`, `x >> #n` or `x / #n`, given what `x` can hold.
+    fn cut_down(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
+        let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
+        if op.code() == OpCode::CPUI_INT_ZEXT {
+            return Self::cut_down(fd, op.get_in(0)?);
+        }
+        if !matches!(op.code(), OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_DIV) {
+            return None;
+        }
+        let by = fd.vbank().get(op.get_in(1)?).filter(|by| by.is_constant())?.get_offset();
+        let most = coveringmask(fd.vbank().get(op.get_in(0)?)?.get_nz_mask());
+        if op.code() == OpCode::CPUI_INT_DIV { most.checked_div(by) } else { Some(most.checked_shr(by as u32).unwrap_or(0)) }
     }
 
     /// Return \b true if all array elements are the same Varnode

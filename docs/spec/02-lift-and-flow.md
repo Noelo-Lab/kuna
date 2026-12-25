@@ -2969,7 +2969,11 @@ the case targets.
    (JumpBasicModel::calc_range)` seeds a range from what the Varnode itself
    proves (a constant; a boolean output = {0,1}; an AND-mask bound + power-of-2
    stride from the non-zero mask) and intersects every matching guard range;
-   ranges still larger than 0x10000 are assumed positive. After that existing
+   ranges still larger than 0x10000 are assumed positive. (kuna) A shift or a division
+   by a constant bounds the Varnode as well when it leaves fewer than 256 values
+   (`jumptable.rs (JumpBasic::cut_down)`): gcc checks no bound for the eight cases of
+   `switch (x >> 29)`, and the table was not recovered
+   (`kuna-cli/tests/shifted_index_cli.rs`). After that existing
    domain narrowing, matching guards are intersected again by
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_switchguardrange.rs (intersect)`.
    Two circular guard ranges whose first intersection needed two intervals may
