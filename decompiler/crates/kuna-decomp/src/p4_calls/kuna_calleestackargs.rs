@@ -102,16 +102,82 @@ pub fn callee_return_pop(arch: &Architecture, entry: &Address) -> Option<u32> {
     crate::p4_calls::kuna_calleepurge::callee_return_pop(arch, entry)
 }
 
-/// Is the stack slot that ends at `end`, from the return address on, one the
-/// callee of the call `idx` provably takes, because its code reads it or its
-/// returns pop it, in a function whose flow goes on at an address it pushed
+/// Is the stack slot of `vn`, which ends at `end` from the return address on,
+/// one the callee of the call `idx` provably takes, because its code reads it or
+/// its returns pop it, in a function whose flow goes on at an address it pushed
 /// ([`crate::kuna_pushedjump`])? A use of the pushed value after such a call
 /// comes from a stack depth that a call through a pointer left unproven: the
-/// code after a block restores the registers from that depth.
+/// code after a block restores the registers from that depth. A word that an
+/// earlier call took ([`taken_before`]) is not this call's, and nor is what lies
+/// above one: the list of arguments would be filled up to it.
 pub fn takes_own_push(data: &Funcdata, idx: int4, end: i64) -> bool {
     let fc = data.get_call_specs(idx);
     let taken = fc.callee_stack_arg_bytes().map(|args| args.read).max(fc.callee_return_pop());
-    data.kuna_goes_on_at_push() && taken.is_some_and(|taken| end <= 4 + i64::from(taken))
+    if !data.kuna_goes_on_at_push() || !taken.is_some_and(|taken| end <= 4 + i64::from(taken)) {
+        return false;
+    }
+    let Some(op) = data.obank().get(fc.get_op()) else { return false };
+    let trials = fc.active_input();
+    !(0..trials.get_num_trials()).map(|t| trials.get_trial(t)).any(|trial| {
+        let vn = op.get_in(trial.get_slot()).filter(|&vn| {
+            data.vbank().get(vn).is_some_and(|v| v.get_space().get_type() == spacetype::IPTR_SPACEBASE)
+        });
+        (trial.get_address().get_offset() as i64) < end && vn.is_some_and(|vn| taken_before(data, idx, vn))
+    })
+}
+
+/// Did a call that the stack value `vn` passed on its way to the call `idx`
+/// take it, on some path? The solver gives a call that pops one of two pushed
+/// words both or none, and the next call's slot is then the one the first took.
+fn taken_before(data: &Funcdata, idx: int4, vn: VarnodeId) -> bool {
+    reached(data, vn).into_iter().any(|v| {
+        let Some(value) = data.vbank().get(v) else { return false };
+        let Some(op) = value.get_def().and_then(|d| data.obank().get(d)) else { return false };
+        if op.code() != OpCode::CPUI_INDIRECT {
+            return false;
+        }
+        let cause = op.get_in(1).and_then(|iop| data.vbank().get(iop));
+        let call = cause.map(|iop| crate::funcdata_varnode::op_iop_decode(iop.get_offset()));
+        let other = call.and_then(|call| data.get_call_specs_index(call)).filter(|&other| other != idx);
+        other.is_some_and(|other| takes_slot(data, other, value.get_offset()))
+    })
+}
+
+/// Does the call `idx` take the stack slot at `off` of its caller? Its callee
+/// pops it, or declares a parameter there; or the callee pops others, and the
+/// call was given this one with them, so one of the two calls has it wrongly.
+fn takes_slot(data: &Funcdata, idx: int4, off: uintb) -> bool {
+    let fc = data.get_call_specs(idx);
+    let base = fc.get_spacebase_offset();
+    if base == crate::fspec::OFFSET_UNKNOWN {
+        return false;
+    }
+    // The offsets are of 32 bits, as this is only asked on x86-32.
+    let at = i64::from(off.wrapping_sub(base) as u32 as i32);
+    if fc.proto().is_input_locked() {
+        return at >= 4 && crate::p4_calls::kuna_varargstale::named_end(data, fc).is_some_and(|end| at < end);
+    }
+    let stated = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(fc).extra_pop();
+    let popped = stated.max(fc.callee_return_pop().map(|pop| pop as int4 + 4)).map(i64::from);
+    if popped.is_some_and(|end| (4..end).contains(&at)) {
+        return true;
+    }
+    popped.is_some_and(|end| end > 4) && was_given(data, idx, off)
+}
+
+/// Is the stack slot at `off` an argument the call `idx` already has?
+fn was_given(data: &Funcdata, idx: int4, off: uintb) -> bool {
+    let fc = data.get_call_specs(idx);
+    let Some(op) = data.obank().get(fc.get_op()) else { return false };
+    let at = |slot: int4| {
+        let input = op.get_in(slot).and_then(|vn| data.vbank().get(vn));
+        input.is_some_and(|v| v.get_space().get_type() == spacetype::IPTR_SPACEBASE && v.get_offset() == off)
+    };
+    if !fc.is_input_active() {
+        return (1..op.num_input()).any(at);
+    }
+    let trials = fc.active_input();
+    (0..trials.get_num_trials()).map(|t| trials.get_trial(t)).any(|trial| trial.is_active() && at(trial.get_slot()))
 }
 
 /// Does the direct callee `entry` move its caller's stack pointer? The solver

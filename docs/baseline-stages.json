@@ -2370,6 +2370,8 @@
     "data:KUNA-PROTOTYPE-CALLS-WIN64 #5: and passes them to callee",
     "data:KUNA-PUSHEDJUMP #10: no jump is left unresolved",
     "data:KUNA-PUSHEDJUMP #11: a call after a block keeps the arguments the callee pops",
+    "data:KUNA-PUSHEDJUMP #12: a call has the pushed word it pops",
+    "data:KUNA-PUSHEDJUMP #13: and the next call does not have that word again",
     "data:KUNA-PUSHEDJUMP #1: no address after a finally block is a function",
     "data:KUNA-PUSHEDJUMP #2: a callback whose address is pushed for a call is a function",
     "data:KUNA-PUSHEDJUMP #3: pop and jmp go on after the block",

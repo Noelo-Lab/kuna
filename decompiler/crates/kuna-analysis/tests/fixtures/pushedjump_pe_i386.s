@@ -298,6 +298,7 @@ function far_block
 2:  jmp handle_finally
     jmp 1b
 3:  call passes_pushed
+    call shares_pushes
     movl $31, %eax
     popl %ebx
     popl %ebp
@@ -355,6 +356,46 @@ function takes_two
     jmp 1b
 3:  movl 12(%ebp), %eax
     popl %ebx
+    popl %ebp
+    ret $8
+
+# pops_two gets 0x46 and 0x44, as pops_one takes only 0x45.
+function shares_pushes
+    pushl %ebp
+    movl %esp, %ebp
+    pushl $0x44
+    pushl $0x45
+    call pops_one
+    pushl $0x46
+    call pops_two
+    try 2f
+    leave_try
+    pushl $3f
+1:  movl $cell, %eax
+    call release
+    ret
+2:  jmp handle_finally
+    jmp 1b
+3:  movl $35, %eax
+    popl %ebp
+    ret
+
+# void __stdcall pops_one(int a) { release(&a); } and pops_two(int a, int b) { release(&a); release(&b); }, by a pointer:
+# only the ret says what they take.
+function pops_one
+    pushl %ebp
+    movl %esp, %ebp
+    leal 8(%ebp), %eax
+    call *table
+    popl %ebp
+    ret $4
+function pops_two
+    pushl %ebp
+    movl %esp, %ebp
+    leal 8(%ebp), %eax
+    call *table
+    leal 12(%ebp), %eax
+    call *table
     popl %ebp
     ret $8
 

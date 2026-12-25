@@ -2086,7 +2086,8 @@ no other computed jump, a known switch included, no `ret` below, no code that do
 not decode, no path that runs into another function, and no end of the walk's
 budget. The walks of one function also share a budget (`FLOW_BUDGET`): once it is
 spent, the last walk's answer stands and the sites found later go by the handler
-after them, as the next paragraph says. `flow.rs (take_pushed_jump)` then makes a site with
+after them, as the next paragraph says. The function then has a header warning that
+code after such a jump may be missing. `flow.rs (take_pushed_jump)` then makes a site with
 one address a BRANCH inside the function and gives a site with several a jump
 table of exactly those addresses.
 

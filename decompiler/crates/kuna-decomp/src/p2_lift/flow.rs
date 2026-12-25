@@ -2098,7 +2098,7 @@ following this call as a branch"
 
     /// Say of each jump whose known pushed addresses are not proven to be its only
     /// ones that they are assumed, and make one that has a single one direct. No
-    /// more flow is to come.
+    /// more flow is to come. Say too that the search for them ended early.
     fn settle_pushed_jumps(&mut self) -> KunaResult<()> {
         for op in std::mem::take(&mut self.open_pushed_jumps) {
             let Some(idx) = self.data.find_jump_table_index(op) else { continue };
@@ -2115,6 +2115,11 @@ following this call as a branch"
                 _ => format!("Jump taken to go on at one of the {} addresses found pushed for it", targets.len()),
             };
             self.data.warning(&text, &site);
+        }
+        if self.pushed_budget == 0 {
+            self.data.warning_header(
+                "Too much code to find every jump to a pushed address: code after one may be missing",
+            );
         }
         Ok(())
     }

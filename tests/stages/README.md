@@ -2021,7 +2021,8 @@ walk never reaches it, the function goes on too, with a warning that the target 
 assumed (#7, #9, #10). A callback whose
 address is pushed for a call stays a function (#2), and so does the target of a
 `push; ret`. A call after a block and after a call through a pointer keeps the two
-arguments its callee pops, by a `ret 8` past a block of its own (#11).
+arguments its callee pops, by a `ret 8` past a block of its own (#11). Of two words pushed together, the one the first call
+pops is not printed for the next call too (#12, #13).
 
 `kuna-pushedjump-gaps.xml` checks where such a jump is not followed. In a function
 nothing calls, neither the cleanup of a `finally` block nor the code after it is a

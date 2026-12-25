@@ -29,7 +29,9 @@
     two arguments after its block for takes_two (0x403450), whose `ret 8` is
     past a block of its own. Its epilogue pops from a stack depth that is a
     guess after that first call, where the arguments are, and they were taken
-    for saved registers. The callback at 0x401270 stays a function, and transfers (0x401280)
+    for saved registers. shares_pushes (0x4034a0) pushes 0x44 and 0x45, calls
+    pops_one (0x4034f0), which takes only 0x45, pushes 0x46 and calls pops_two
+    (0x403500), which takes 0x46 and 0x44. It was given 0x46 and 0x45. The callback at 0x401270 stays a function, and transfers (0x401280)
     goes to another function by push and ret, which kuna_pushimmediateret
     states: a tail call in a run over the program, that function's own code
     where the function is read alone.
@@ -78,6 +80,9 @@ c3
   <com>load function sub_4033f0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function sub_4034a0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-PUSHEDJUMP #1: no address after a finally block is a function" min="0" max="0">0x(4010a7|4010e8|40113d|401143|401198|4011b9|4011fb|401249|4012d4|4033dd) sub_</stringmatch>
@@ -91,4 +96,6 @@ c3
 <stringmatch name="KUNA-PUSHEDJUMP #9: the code after those blocks is printed" min="3" max="3">return (\w+ \+ 0x1[37]|0x1f);</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #10: no jump is left unresolved" min="0" max="0">jump-as-call</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #11: a call after a block keeps the arguments the callee pops" min="1" max="1">sub_403450\(2,\w+\);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #12: a call has the pushed word it pops" min="1" max="1">  sub_4034f0\(0x45\);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #13: and the next call does not have that word again" min="0" max="0">sub_403500\(0x46,(0x45|v\d+)\)</stringmatch>
 </decompilertest>

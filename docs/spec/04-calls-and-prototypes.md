@@ -2626,7 +2626,11 @@ classified:
   nor `onlyOpUse` refuses it (`kuna_calleestackargs.rs (takes_own_push)`). A
   call through a pointer before it can leave the stack depth a guess, and the
   code after the block then restores its registers from the argument's slot,
-  which reads as a second use of the pushed value.
+  which reads as a second use of the pushed value. A word that a call in between
+  took keeps both tests, and so do the slots above it (`taken_before`): its callee
+  pops or declares it, or pops others and was given this one with them. Where a
+  callee pops one of two pushed words, the solver gives the call both or none, and
+  the next call's slot is the one already taken.
 - **Jump-target register** (kuna, `tailcalljump on`): a tail call that flow
   recovered from a veneer's computed jump (chapter 02) records the register the
   jump read its target from (`fspec.rs (FuncCallSpecs::carries_jump_target)`).
