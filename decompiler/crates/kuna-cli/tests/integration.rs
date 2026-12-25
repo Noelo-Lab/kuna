@@ -130,6 +130,9 @@ mod arm_isa_cli;
 #[path = "arm_variadic_returns.rs"]
 mod arm_variadic_returns;
 
+#[path = "cut_division_cli.rs"]
+mod cut_division_cli;
+
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
 
@@ -822,6 +825,9 @@ mod zext_pair_returns;
 #[path = "common_allocation_cli.rs"]
 mod common_allocation_cli;
 
+#[path = "thumb_entry_it_cli.rs"]
+mod thumb_entry_it_cli;
+
 #[path = "call_outparam_snapshot.rs"]
 mod call_outparam_snapshot;
 
@@ -1203,7 +1209,7 @@ mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
 
-#[path = "thumb_entry_it_cli.rs"]
-mod thumb_entry_it_cli;
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

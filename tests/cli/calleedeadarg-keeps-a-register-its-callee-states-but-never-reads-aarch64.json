@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadfirst_aarch64.so",
+    "binary_sha256": "8883b17200763f852b7a427585c448f6445a767bf827eff986d5cfca0764a257",
+    "binary_size": 1688,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unreadfirst_aarch64.so",
+    "selector": "grow",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  free_ext\\(0,a0\\);"
+    ],
+    "stdout_absent": [
+      "free_ext\\(a0\\);",
+      "not printed"
+    ]
+  },
+  "notes": "free_ext(ctx, p) is libtiff _TIFFfreeExt's mov x0,x1; b release, which never reads ctx, and grow passes NULL there in the x0 a failed realloc_ext returned. free_ext's recovered list names x0, so the veto keeps it and p binds to its own slot.",
+  "probe_id": "p-ad8eaf283f17"
+}

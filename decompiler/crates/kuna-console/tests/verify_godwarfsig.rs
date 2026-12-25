@@ -106,6 +106,73 @@ fn rejected_signatures_preserve_inference() {
     assert_eq!(decompile(&binary, &names, false, &[]), decompile(&binary, &names, true, &[]));
 }
 
+/// A parameter or result that points at something the importer cannot describe,
+/// here the runtime's `timer`, `hchan`, `ChanType`, `p` and `m`, or that is a
+/// function value, costs its own type and nothing else. The other types, the count and
+/// the presence of a result are what the source declares.
+#[test]
+fn a_pointer_it_cannot_describe_keeps_the_rest_of_the_signature() {
+    let binary = root().join("tests/fixtures/go-pair-results/go1.27.3-pair");
+    let names = ["runtime.selectnbsend", "runtime.chansend1", "runtime.(*timer).stop",
+        "runtime.makechan", "runtime.allocm", "runtime.typesEqual"];
+    let header = |body: &String| body.lines().find(|line| line.starts_with("func ")).unwrap().to_string();
+    let on: Vec<String> = decompile(&binary, &names, true, &[]).iter().map(header).collect();
+    let off: Vec<String> = decompile(&binary, &names, false, &[]).iter().map(header).collect();
+    assert!(on[0].starts_with("func selectnbsend(c ") && on[0].contains(", elem unsafe.Pointer) bool {"), "{}", on[0]);
+    assert!(on[1].starts_with("func chansend1(c ") && on[1].contains(", elem unsafe.Pointer) {"), "{}", on[1]);
+    assert!(on[2].contains("stop(t ") && on[2].contains(") bool {"), "{}", on[2]);
+    assert!(on[3].starts_with("func makechan(t ") && on[3].contains(", size int64) "), "{}", on[3]);
+    assert!(on[4].starts_with("func allocm(pp ") && on[4].contains(", fn ") && on[4].contains(", id int64) "), "{}", on[4]);
+    assert!(on[5].starts_with("func typesEqual(t ") && on[5].contains(", seen ") && on[5].contains(") bool {"), "{}", on[5]);
+    assert!(!off[0].contains(") bool {") && !off[1].contains(") {"), "{off:?}");
+}
+
+/// A receive the importer does not prove to be a status-only one keeps its call
+/// and its scratch slot. The channel there points at a record DWARF gives no
+/// fields, and it still has its name, its place and the function's result. The
+/// call passes the whole channel, although the function returns the low byte of
+/// the register that holds it.
+#[test]
+fn a_channel_it_cannot_describe_keeps_its_name_and_the_result() {
+    let binary = root().join("tests/fixtures/go-channel-status/status-elf");
+    let names = ["main.discardStatus", "main.otherSlot", "main.widerElement", "main.otherCallee"];
+    let on = decompile(&binary, &names, true, &[]);
+    let tested = |call: &str| format!("  return func(value byte) bool {{ return value != 0 }}({call})");
+    let expected = [
+        ("func discardStatus(c unsafe.Pointer) {", "  runtime.chanrecv2(c,v1)".to_string()),
+        ("func otherSlot(c unsafe.Pointer) bool {", tested("runtime.chanrecv2(c,v1)")),
+        ("func widerElement(c unsafe.Pointer) bool {", tested("runtime.chanrecv2(c,v1)")),
+        ("func otherCallee(c unsafe.Pointer) bool {", tested("localReceive(c,v1)")),
+    ];
+    for (body, (header, call)) in on.iter().zip(&expected) {
+        let lines: Vec<&str> = body.lines().collect();
+        assert!(lines.contains(header) && lines.contains(&call.as_str()), "{}", on.join("\n"));
+    }
+}
+
+/// A word the user states by its size alone is passed whole too, and is declared
+/// with the type its use gives it.
+#[test]
+fn a_parameter_of_stated_size_alone_is_passed_whole() {
+    let binary = root().join("tests/fixtures/go-channel-status/status-elf");
+    let code = decompile(&binary, &["main.otherSlot"], true,
+        &["map prototype main.otherSlot bool otherSlot(xunknown8 c);"]);
+    assert!(code[0].contains("func otherSlot(c uint64) bool {"), "{}", code[0]);
+    assert!(code[0].contains("(runtime.chanrecv2(c,v1))"), "{}", code[0]);
+}
+
+/// DWARF says that such a parameter is a pointer, so it is declared as one: where
+/// the body only passes it on, as `selectnbsend` does, and where a caller passes a
+/// pointer of its own, as `newTable` does to `reset`.
+#[test]
+fn a_pointer_it_cannot_describe_is_never_declared_as_an_integer() {
+    let binary = root().join("tests/fixtures/go-pair-results/go1.27.3-pair");
+    let names = ["runtime.selectnbsend", "internal/runtime/maps.newTable"];
+    let code = decompile(&binary, &names, true, &["option outlang c"]);
+    assert!(code[0].contains("selectnbsend(void *c,void *elem)"), "{}", code[0]);
+    assert!(code[1].contains(".reset(t,"), "{}", code[1]);
+}
+
 #[test]
 fn explicit_prototype_overrides_recovered_signature() {
     let code = decompile(&fixture("compressed"), &["main.fromWord"], true,

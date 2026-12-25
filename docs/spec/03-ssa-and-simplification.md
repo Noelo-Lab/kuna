@@ -3704,7 +3704,10 @@ to be extension); outside flag-sized traces (logical size ≥ 8 bits), a varnode
 whose *consumed* bits extend beyond the mask — unless the caller is in
 aggressive mode — because outside consumption means the container is probably
 one real variable, not a packing; a type-locked varnode whose locked size
-differs from the flow size; and for function inputs, no sub-byte flags and no
+differs from the flow size; (kuna) an input the prototype states with its size
+alone (`undefined8`), whose type is never locked, when that size differs from
+the flow size, so that a call resolved later can still take the whole word; and
+for function inputs, no sub-byte flags and no
 mask that is not anchored at bit 0 (either would fabricate an input register
 slice the ABI cannot name). Terminal ops (CALL/RETURN/BRANCHIND boundaries) do
 not refuse but *patch*: the trace records a pull/push patch at the boundary
@@ -4596,6 +4599,11 @@ It leaves all 675 datatest assertions unchanged.
 no `SUB13x` reads);
 `gh275-spillargtrial.xml` independently exercises a 12-byte packed-double tree.
 
+**Common subexpressions** — `decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs
+(cse_eliminate_list)` merges two equal readers of one value. An op that reads the value
+twice (`x s>> x`) is in the list twice and is not merged with itself, which would count
+as a change on every pass.
+
 **Division width** (always on) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divnarrow.rs
 (RuleDivNarrow)`, in the repeated analysis pool after `modopt`. A hardware
@@ -4608,8 +4616,10 @@ in three cases: the dividend is a constant (`SIZE_MAX / n`, whose
 than 8 bytes), the divisor is a constant still extended from more bytes than the
 read takes (`n / 4` with a 32-bit `n` in a 64-bit divide), or the quotient has
 more than one reader. For a division, remainder, signed division or signed
-remainder of 16 or 8 bytes the rule shows that each operand is a constant, zero
-extension or sign extension that fits half the width, divides at that half and
+remainder of 8 to 16 bytes (a reader of a few bytes can have cut the 16-byte one,
+to 12 say) the rule shows that each operand is a constant, zero
+extension or sign extension that fits the lower half (4 bytes of 8, else 8),
+divides at that half and
 extends the result: `zext(a) / zext(b) => zext(a / b)`, `sext(a) s/ sext(b) =>
 sext(a s/ b)`, and the same for the remainders. `SUB164(ZEXT416(n) /
 ZEXT816(4),0)` prints as `n / 4`. A constant counts through the operations that
