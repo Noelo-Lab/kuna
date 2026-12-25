@@ -2082,6 +2082,15 @@ scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xfffffff
 option `rulecache` `off` and `far`: the C, the live IR and the number of ops
 created are the same.
 
+`kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
+wider write filled before, stays when that half's address goes to a call, and that a
+slot `push rax` only made room with is cut into the locals stored in it, which have no
+value before their own first store. A value stored there and read stays.
+
+`kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
+of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
+`regparm` parameter whose stated prototype has it on the stack is stored for its two calls.
+
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
 
