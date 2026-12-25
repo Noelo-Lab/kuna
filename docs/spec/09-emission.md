@@ -7229,3 +7229,71 @@ the one printed right before the step in the same block. `v = *p; p = &p[1];`
 prints `v = *p++;`, `*d = c; d = &d[1];` prints `*d++ = c;`. A step that goes
 through a copy the loop also compares (`v2 = &a0[1]; v1 += *a0; a0 = v2;`) is
 left as it is (`tests/stages/kuna-postinc.xml`).
+
+## 9.10 Syntax records of a plain C render (`kuna_syntaxtree`, `kuna_typerecords`)
+
+An embedder that needs a function's expression tree, its declared variables or
+the types a header defines would otherwise parse the printed C back. Two
+modules keep what the printer already knows instead. Neither changes any
+output: nothing is kept unless a caller asks.
+
+**The syntax of a render.** After `kuna_syntaxtree::keep(true)` on a thread,
+each plain-text C render on that thread (`decompile_drive::print_c`) keeps a
+`Document`, which `kuna_syntaxtree::take()` returns by function entry:
+
+- the text the render wrote;
+- a node for each operator and leaf pushed on the printer's reverse-Polish
+  stack, with the operator it is an operand of. The stack's own nesting is the
+  tree, so an operator's operands are the nodes pushed after it until it
+  completes;
+- an event for each run of text written, naming the node whose token it is
+  (none for a direct write such as a keyword or a brace), and for each group
+  opened and closed: the function, the prototype, a declaration, a statement,
+  a block, and the expression printed for one op;
+- each variable the render declares, a parameter or a local, with its type's
+  spelling and size, the storage the engine places it in, and the key that
+  names it and no other variable of the function, or why none does.
+
+A constant leaf carries the value the printer printed: its size, the integer
+or the float's encoding, and whether the printer read it as a pointer. A name
+that holds only part of an enumeration constant (one of several names, or a
+name under `~` or `>>`) carries none. An object named for its address, as an
+array, a function or the operand of `&` is, carries that address as a pointer,
+and any other named object no value: the varnode behind it is its offset in its
+space. A field leaf carries the field's byte offset, which its token does not:
+the token has the field's `ident`. Where a condition spells `x != 0` as `x`
+(`truthycond`), the operand's node names the comparison's op. Markup and
+line-broken renders are never kept.
+
+**A variable's key** (`p6_variables/kuna_variablekeys.rs`). A printed name
+follows the output, so a caller cannot find `v1` again by it in the next render.
+The key is where the function keeps the variable and its first definition there:
+the lowest address of an instruction that writes it in that register, or in the
+stack bytes from its first one to the end of the widest instance that starts
+there. A `MULTIEQUAL` and an `INDIRECT` are no definition, and a variable no
+instruction writes has none. A register's variable has exactly the register's
+width. A parameter's key is that of its own Symbol, or where it has none, of the
+high that holds the incoming value: a local kept in the same register later is
+another variable. Each home of a variable is tried in order, and a key is given
+only where one variable of the function matches it. There is none for a variable
+in a stack object or a join, for two that share a place and a definition, or
+where code is addressed in words. The record then says which.
+
+**The types a header defines.** `kuna_typerecords::records(arch)` follows the
+`decompile-project` header's own walk (`PrintC::doc_type_definitions`) and
+returns a record for each type it defines: the name, the kind (a typedef with
+the class of the type it names), the size and alignment, the C the header
+prints for that type alone, and a structure's fields or an enumeration's named
+values.
+
+**Tests.** `kuna_syntaxtree/tests.rs` and `kuna_typerecords/tests.rs` drive the
+printer directly. `tests/syntax_records_e2e.rs` decompiles the
+`decompile_e2e.rs` datatest functions and `divopt`'s, set up as the console
+sets them up, with a render kept, and checks each document against the C
+`print_c` returns: the same text, every parent an earlier operator, the writes
+in order with each leaf spelled by its own, the groups nested, every
+declared name in the C, and no key shared by two variables. It checks the keys
+of two functions given as machine code: one that keeps a local in its
+parameter's register, and one with a buffer it reaches only by its address. It
+also checks two trees: `boolless`'s `dat_52 <= 10`
+over its `INT_LESSEQUAL`, and `divoptu`'s division by 81 over its `INT_DIV`.
