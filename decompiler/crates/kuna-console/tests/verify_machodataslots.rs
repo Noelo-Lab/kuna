@@ -143,3 +143,40 @@ fn data_import_slot_values_render_the_import_address_only_when_on() {
         "importdata on:\n{on}"
     );
 }
+
+/// A data-import slot is no stub and no entry, but its record still names the
+/// import it holds, with the table's spelling and the binding of that
+/// undefined symbol, as the plain `imported_counter` slot's does (`otool -Iv`:
+/// the `__got` slots hold `_OBJC_CLASS_$_NSObject`, `_$sSSN`,
+/// `__ZNSt3__15ctypeIcE2idE` and `_imported_counter`).
+#[test]
+fn a_data_import_slot_names_its_import() {
+    use object::{Object, ObjectSymbol};
+    const HELD: [(u64, &str); 4] = [
+        (0x100004000, "_OBJC_CLASS_$_NSObject"),
+        (0x100004008, "_$sSSN"),
+        (0x100004010, "__ZNSt3__15ctypeIcE2idE"),
+        (0x100004018, "_imported_counter"),
+    ];
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(BIN);
+    let bytes = std::fs::read(path).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let prog = boot();
+    let entries: Vec<u64> = prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()).collect();
+    for (slot, spelling) in HELD {
+        let symbol = file
+            .symbols()
+            .find(|s| s.is_undefined() && s.name() == Ok(spelling))
+            .unwrap_or_else(|| panic!("{spelling} is an undefined symbol"));
+        let object::SymbolFlags::MachO { n_desc } = symbol.flags() else { panic!("a Mach-O symbol") };
+        let binding = if n_desc & object::macho::N_WEAK_REF != 0 { "weak" } else { "global" };
+        let record = prog.import_slot_records().iter().find(|r| r.addr == slot).unwrap_or_else(|| panic!("{slot:#x}"));
+        let (name, origin) = record.import.as_ref().unwrap_or_else(|| panic!("{slot:#x} names its import"));
+        assert_eq!(name, &spelling[1..], "{slot:#x}");
+        assert_eq!(origin.raw_name(name), spelling, "{slot:#x}");
+        assert_eq!(record.binding, Some(binding), "{slot:#x}");
+        if slot != 0x100004018 {
+            assert!(!entries.contains(&slot), "the data slot {slot:#x} is no entry");
+        }
+    }
+}

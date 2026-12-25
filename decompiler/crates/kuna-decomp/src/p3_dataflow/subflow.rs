@@ -92,6 +92,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::action::{ActionGroupList, Rule, RuleSpec};
 use crate::dtype::{type_class, type_metatype, Datatype, TypeFactory};
+use super::kuna_rulecache::Start;
 use crate::funcdata::Funcdata;
 use crate::op::pcodeop_flags;
 use crate::context::{ArchHandle, OpId, TypeOp, VarnodeId};
@@ -346,14 +347,14 @@ impl SubvariableFlow {
     /// Return \e slot of constant if INT_OR op sets all bits in mask, otherwise -1
     /// (C++ `SubvariableFlow::doesOrSet`).
     fn does_or_set(data: &Funcdata, orop: OpId, mask: uintb) -> int4 {
-        let o = data.obank().get(orop).expect("does_or_set: stale op");
+        let o = data.read_op(orop).expect("does_or_set: stale op");
         let in1 = o.get_in(1).expect("does_or_set: missing in1");
-        let index: int4 = if data.vbank().get(in1).expect("vn").is_constant() { 1 } else { 0 };
+        let index: int4 = if data.read_vn(in1).expect("vn").is_constant() { 1 } else { 0 };
         let inx = o.get_in(index).expect("does_or_set: missing in[index]");
-        if !data.vbank().get(inx).expect("vn").is_constant() {
+        if !data.read_vn(inx).expect("vn").is_constant() {
             return -1;
         }
-        let orval = data.vbank().get(inx).expect("vn").get_offset();
+        let orval = data.read_vn(inx).expect("vn").get_offset();
         if (mask & (!orval)) == 0u64 {
             // Are all masked bits one
             return index;
@@ -364,14 +365,14 @@ impl SubvariableFlow {
     /// Return \e slot of constant if INT_AND op clears all bits in mask, otherwise -1
     /// (C++ `SubvariableFlow::doesAndClear`).
     fn does_and_clear(data: &Funcdata, andop: OpId, mask: uintb) -> int4 {
-        let o = data.obank().get(andop).expect("does_and_clear: stale op");
+        let o = data.read_op(andop).expect("does_and_clear: stale op");
         let in1 = o.get_in(1).expect("does_and_clear: missing in1");
-        let index: int4 = if data.vbank().get(in1).expect("vn").is_constant() { 1 } else { 0 };
+        let index: int4 = if data.read_vn(in1).expect("vn").is_constant() { 1 } else { 0 };
         let inx = o.get_in(index).expect("does_and_clear: missing in[index]");
-        if !data.vbank().get(inx).expect("vn").is_constant() {
+        if !data.read_vn(inx).expect("vn").is_constant() {
             return -1;
         }
-        let andval = data.vbank().get(inx).expect("vn").get_offset();
+        let andval = data.read_vn(inx).expect("vn").get_offset();
         if (mask & andval) == 0u64 {
             // Are all masked bits zero
             return index;
@@ -399,7 +400,7 @@ impl SubvariableFlow {
             return (None, false);
         }
         // Already seen before
-        if data.vbank().get(vn).expect("set_replacement: stale vn").is_mark() {
+        if data.read_vn(vn).expect("set_replacement: stale vn").is_mark() {
             let res = *self.varmap.get(&vn).expect("marked vn must be in varmap");
             let inworklist = false;
             if self.rv(res).mask != mask {
@@ -408,7 +409,7 @@ impl SubvariableFlow {
             return (Some(res), inworklist);
         }
 
-        let v = data.vbank().get(vn).expect("set_replacement: stale vn");
+        let v = data.read_vn(vn).expect("set_replacement: stale vn");
 
         if v.is_constant() {
             let inworklist = false;
@@ -430,6 +431,13 @@ impl SubvariableFlow {
         }
 
         if v.is_addr_force() && (v.get_size() != self.flowsize) {
+            return (None, false);
+        }
+
+        // (kuna) A parameter the prototype states with its size alone
+        // (`undefined8`) is never type-locked, so the refusals below do not see
+        // it, but its size is as stated as a typed parameter's.
+        if v.is_input() && v.is_locked_input() && v.get_size() != self.flowsize {
             return (None, false);
         }
 
@@ -509,8 +517,8 @@ impl SubvariableFlow {
             } else if mask == 1 {
                 let bool_out = if is_written {
                     let defop =
-                        data.vbank().get(vn).expect("vn").get_def().expect("written vn has def");
-                    data.obank().get(defop).expect("stale def").is_bool_output()
+                        data.read_vn(vn).expect("vn").get_def().expect("written vn has def");
+                    data.read_op(defop).expect("stale def").is_bool_output()
                 } else {
                     false
                 };
@@ -536,7 +544,7 @@ impl SubvariableFlow {
         // The defining op of the *original*
         // Varnode the placeholder shadows (callers only reach here on real vns).
         let vn = self.rv(outrvn).vn.expect("createOp: outrvn has no vn");
-        let op = data.vbank().get(vn).expect("createOp: stale outrvn vn").get_def();
+        let op = data.read_vn(vn).expect("createOp: stale outrvn vn").get_def();
         self.oplist.push(ReplaceOp {
             op,
             replacement: None,
@@ -593,7 +601,7 @@ impl SubvariableFlow {
         }
         if !self.aggressive {
             let vn = self.rv(rvn).vn.expect("try_call_pull: rvn vn");
-            if (data.vbank().get(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
+            if (data.read_vn(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
                 // If there's something outside the mask being consumed
                 return Ok(false); // Don't truncate
             }
@@ -654,6 +662,10 @@ impl SubvariableFlow {
         // same value -- it deletes the other register, which is where a Rust
         // `Result`/`Option` keeps its payload.
         if let Some(vn) = self.rv(rvn).vn {
+            if data.read_vn(vn).is_some_and(|v| v.get_addr().is_join()) {
+                // The pair recognizers read past what the trace notes.
+                data.drop_rule_reads();
+            }
             if crate::kuna_rustabi::holds_scalar_pair(data, vn) {
                 return Ok(false);
             }
@@ -668,7 +680,7 @@ impl SubvariableFlow {
             // If there's something outside the mask being consumed, don't truncate.
             let vn = self.rv(rvn).vn.expect("try_return_pull: rvn vn");
             let rmask = self.rv(rvn).mask;
-            if (data.vbank().get(vn).expect("try_return_pull: stale rvn vn").get_consume() & !rmask)
+            if (data.read_vn(vn).expect("try_return_pull: stale rvn vn").get_consume() & !rmask)
                 != 0
             {
                 return Ok(false);
@@ -683,7 +695,7 @@ impl SubvariableFlow {
             let return_ops: Vec<OpId> = data.obank().iter_code(OpCode::CPUI_RETURN).collect();
             for retop in return_ops {
                 let (halt, retvn) = {
-                    let o = match data.obank().get(retop) {
+                    let o = match data.read_op(retop) {
                         Some(o) => o,
                         None => continue,
                     };
@@ -703,7 +715,7 @@ impl SubvariableFlow {
                 };
                 if inworklist {
                     self.worklist.push(rep);
-                } else if data.vbank().get(retvn).expect("try_return_pull: stale retvn").is_constant()
+                } else if data.read_vn(retvn).expect("try_return_pull: stale retvn").is_constant()
                     && retop != op
                 {
                     // Trace won't revisit this RETURN, so generate the patch now.
@@ -754,7 +766,7 @@ impl SubvariableFlow {
     ) -> KunaResult<bool> {
         if !self.aggressive {
             let vn = self.rv(rvn).vn.expect("try_call_return_push: rvn vn");
-            if (data.vbank().get(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
+            if (data.read_vn(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
                 return Ok(false);
             }
         }
@@ -786,7 +798,7 @@ impl SubvariableFlow {
             return false; // Logical value must be justified
         }
         let vn = self.rv(rvn).vn.expect("try_switch_pull: rvn vn");
-        if (data.vbank().get(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
+        if (data.read_vn(vn).expect("vn").get_consume() & !self.rv(rvn).mask) != 0 {
             // If there's something outside the mask being consumed
             return false; //  we can't trim
         }
@@ -812,10 +824,10 @@ impl SubvariableFlow {
             return Ok(false); // Logical value must be justified
         }
         let vn = self.rv(rvn).vn.expect("try_int2float_pull: rvn vn");
-        if (data.vbank().get(vn).expect("vn").get_nz_mask() & !self.rv(rvn).mask) != 0 {
+        if (data.read_vn(vn).expect("vn").get_nz_mask() & !self.rv(rvn).mask) != 0 {
             return Ok(false); // Everything outside the logical value must be zero
         }
-        if data.vbank().get(vn).expect("vn").get_size() == self.flowsize {
+        if data.read_vn(vn).expect("vn").get_size() == self.flowsize {
             return Ok(false); // There must be some (zero) extension
         }
         // The pullModification refinement reads TypeOpFloatInt2Float::preferredZextSize.
@@ -852,10 +864,10 @@ impl SubvariableFlow {
     /// (kuna `regnarrow`) Does the zero-extended flow trace `rvn`'s definition
     /// back through a narrower copy of it, rather than reading it as a leaf?
     fn traceable_def(&self, data: &Funcdata, rvn: RvId) -> bool {
-        let Some(v) = self.rv(rvn).vn.and_then(|vn| data.vbank().get(vn)) else { return false };
-        let Some(o) = v.get_def().and_then(|d| data.obank().get(d)) else { return true };
+        let Some(v) = self.rv(rvn).vn.and_then(|vn| data.read_vn(vn)) else { return false };
+        let Some(o) = v.get_def().and_then(|d| data.read_op(d)) else { return true };
         let mask = self.rv(rvn).mask;
-        let constant = |k: int4| o.get_in(k).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant());
+        let constant = |k: int4| o.get_in(k).and_then(|c| data.read_vn(c)).is_some_and(|c| c.is_constant());
         match o.code() {
             OpCode::CPUI_COPY
             | OpCode::CPUI_MULTIEQUAL
@@ -867,7 +879,7 @@ impl SubvariableFlow {
             | OpCode::CPUI_INT_SEXT => true,
             OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_MULT => (mask & 1) != 0,
             OpCode::CPUI_INT_LEFT => constant(1),
-            OpCode::CPUI_SUBPIECE => o.get_in(1).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.get_offset() == 0),
+            OpCode::CPUI_SUBPIECE => o.get_in(1).and_then(|c| data.read_vn(c)).is_some_and(|c| c.get_offset() == 0),
             _ => false,
         }
     }
@@ -881,11 +893,11 @@ impl SubvariableFlow {
     /// per path; a user-op's register operand (a syscall number) keeps the
     /// register's width.
     fn zext_route(&self, data: &Funcdata, op: OpId, vn: VarnodeId, mask: uintb) -> ZextRoute {
-        let Some(o) = data.obank().get(op) else { return ZextRoute::Abort };
+        let Some(o) = data.read_op(op) else { return ZextRoute::Abort };
         let read_low = |x: Option<VarnodeId>| {
-            x.and_then(|x| data.vbank().get(x)).is_some_and(|x| (x.get_consume() & !mask) == 0)
+            x.and_then(|x| data.read_vn(x)).is_some_and(|x| (x.get_consume() & !mask) == 0)
         };
-        let plain_out = o.get_out().and_then(|x| data.vbank().get(x)).is_none_or(|x| {
+        let plain_out = o.get_out().and_then(|x| data.read_vn(x)).is_none_or(|x| {
             !x.is_addr_tied() && !x.is_persist() && !x.is_addr_force()
         });
         if !plain_out {
@@ -894,7 +906,7 @@ impl SubvariableFlow {
                 _ => ZextRoute::Extend,
             };
         }
-        let constant = |k: int4| o.get_in(k).and_then(|c| data.vbank().get(c)).filter(|c| c.is_constant());
+        let constant = |k: int4| o.get_in(k).and_then(|c| data.read_vn(c)).filter(|c| c.is_constant());
         match o.code() {
             OpCode::CPUI_MULTIEQUAL => ZextRoute::Trace,
             OpCode::CPUI_SUBPIECE => {
@@ -946,7 +958,7 @@ impl SubvariableFlow {
     /// would be converted by C from whatever sign it is declared with, so such
     /// a web is not narrowed.
     fn narrow_param(&self, data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
-        let Some(slot) = data.obank().get(op).map(|o| o.get_slot(vn)).filter(|&s| s >= 1) else { return false };
+        let Some(slot) = data.read_op(op).map(|o| o.get_slot(vn)).filter(|&s| s >= 1) else { return false };
         let Some(idx) = data.get_call_specs_index(op) else { return false };
         data.get_call_specs(idx).proto().get_param(slot - 1).is_some_and(|p| p.get_size() <= self.flowsize)
     }
@@ -959,8 +971,8 @@ impl SubvariableFlow {
     /// sign-extended trace); a call argument does when its parameter is no
     /// wider; every other reader takes the sign extension of the narrow value.
     fn sext_route(&self, data: &Funcdata, op: OpId, vn: VarnodeId) -> ZextRoute {
-        let Some(o) = data.obank().get(op) else { return ZextRoute::Abort };
-        let plain_out = o.get_out().and_then(|x| data.vbank().get(x)).is_none_or(|x| {
+        let Some(o) = data.read_op(op) else { return ZextRoute::Abort };
+        let plain_out = o.get_out().and_then(|x| data.read_vn(x)).is_none_or(|x| {
             !x.is_addr_tied() && !x.is_persist() && !x.is_addr_force()
         });
         if !plain_out {
@@ -969,7 +981,7 @@ impl SubvariableFlow {
                 _ => ZextRoute::Extend,
             };
         }
-        let constant = |k: int4| o.get_in(k).and_then(|c| data.vbank().get(c)).filter(|c| c.is_constant());
+        let constant = |k: int4| o.get_in(k).and_then(|c| data.read_vn(c)).filter(|c| c.is_constant());
         match o.code() {
             OpCode::CPUI_INDIRECT | OpCode::CPUI_RETURN | OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND => {
                 ZextRoute::Abort
@@ -984,7 +996,7 @@ impl SubvariableFlow {
             | OpCode::CPUI_INT_AND => ZextRoute::Trace,
             OpCode::CPUI_INT_SRIGHT if constant(1).is_some() && o.get_in(0) == Some(vn) => ZextRoute::Trace,
             OpCode::CPUI_SUBPIECE => {
-                let out = o.get_out().and_then(|x| data.vbank().get(x)).map(|x| x.get_size());
+                let out = o.get_out().and_then(|x| data.read_vn(x)).map(|x| x.get_size());
                 if constant(1).is_some_and(|c| c.get_offset() == 0) && out.is_some_and(|n| n <= self.flowsize) {
                     ZextRoute::Trace
                 } else {
@@ -1005,16 +1017,16 @@ impl SubvariableFlow {
     /// (kuna `regnarrow`) Does a RETURN read `vn`, the copy heritage places
     /// in front of a returned value?
     fn returned(data: &Funcdata, vn: Option<VarnodeId>) -> bool {
-        vn.and_then(|vn| data.vbank().get(vn)).is_some_and(|v| {
+        vn.and_then(|vn| data.read_vn(vn)).is_some_and(|v| {
             v.descend_iter()
-                .any(|op| data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN))
+                .any(|op| data.read_op(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN))
         })
     }
 
     /// (kuna `regnarrow`) The first input slot of `op` holding `vn` that no
     /// zero-extension patch has claimed yet.
     fn unpatched_slot(&self, data: &Funcdata, op: OpId, vn: VarnodeId) -> Option<int4> {
-        let o = data.obank().get(op)?;
+        let o = data.read_op(op)?;
         (0..o.num_input()).find(|&k| {
             o.get_in(k) == Some(vn)
                 && !self
@@ -1038,23 +1050,23 @@ impl SubvariableFlow {
         let rvn_vn = self.rv(rvn).vn.expect("trace_forward: rvn vn");
         let descend: Vec<OpId> = data.descend_snapshot(rvn_vn);
         for (idx, &op) in descend.iter().enumerate() {
-            let outvn = data.obank().get(op).expect("stale op").get_out();
-            let is_call = data.obank().get(op).expect("stale op").is_call();
+            let outvn = data.read_op(op).expect("stale op").get_out();
+            let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.vbank().get(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
                     continue;
                 }
             }
             dcount += 1; // Count this descendant
-            let mut slot = data.obank().get(op).expect("stale op").get_slot(rvn_vn);
-            let code = data.obank().get(op).expect("stale op").code();
+            let mut slot = data.read_op(op).expect("stale op").get_slot(rvn_vn);
+            let code = data.read_op(op).expect("stale op").code();
             if self.zext_uses {
                 let mask = self.rv(rvn).mask;
                 match self.zext_route(data, op, rvn_vn, mask) {
                     ZextRoute::Trace => {}
                     ZextRoute::Abort => return Ok(false),
                     ZextRoute::Extend => {
-                        if !self.zero_above(data.vbank().get(rvn_vn).expect("vn"), mask) {
+                        if !self.zero_above(data.read_vn(rvn_vn).expect("vn"), mask) {
                             return Ok(false);
                         }
                         let Some(k) = self.unpatched_slot(data, op, rvn_vn) else { return Ok(false) };
@@ -1075,7 +1087,7 @@ impl SubvariableFlow {
                 | OpCode::CPUI_MULTIEQUAL
                 | OpCode::CPUI_INT_NEGATE
                 | OpCode::CPUI_INT_XOR => {
-                    let numin = data.obank().get(op).expect("stale op").num_input();
+                    let numin = data.read_op(op).expect("stale op").num_input();
                     let rop = self.create_op_down(code, numin, op, rvn, slot);
                     let mask = self.rv(rvn).mask;
                     if !self.create_link(data, rop, mask, -1, outvn.expect("outvn"))? {
@@ -1095,20 +1107,20 @@ impl SubvariableFlow {
                     hcount += 1;
                 }
                 OpCode::CPUI_INT_AND => {
-                    let in1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    let in1c = data.vbank().get(in1).expect("vn").is_constant();
-                    let in1off = data.vbank().get(in1).expect("vn").get_offset();
+                    let in1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    let in1c = data.read_vn(in1).expect("vn").is_constant();
+                    let in1off = data.read_vn(in1).expect("vn").get_offset();
                     let mask = self.rv(rvn).mask;
                     if in1c && (in1off == mask) {
                         let ov = outvn.expect("outvn");
-                        let outsize = data.vbank().get(ov).expect("vn").get_size();
+                        let outsize = data.read_vn(ov).expect("vn").get_size();
                         if (outsize == self.flowsize) && ((mask & 1) != 0) {
                             self.add_terminal_patch(op, rvn);
                             hcount += 1;
                             continue;
                         }
                         // Is the small variable getting zero padded into something that is fully consumed
-                        let outconsume = data.vbank().get(ov).expect("vn").get_consume();
+                        let outconsume = data.read_vn(ov).expect("vn").get_consume();
                         if (!self.aggressive) && ((outconsume & mask) != outconsume) {
                             self.add_extension_patch(rvn, op, -1);
                             hcount += 1;
@@ -1136,11 +1148,11 @@ impl SubvariableFlow {
                     if (self.rv(rvn).mask & 1) == 0 {
                         return Ok(false); // Cannot account for carry
                     }
-                    let other = data.obank().get(op).expect("stale op").get_in(1 - slot).expect("in");
-                    let mut sa = leastsigbit_set(data.vbank().get(other).expect("vn").get_nz_mask());
+                    let other = data.read_op(op).expect("stale op").get_in(1 - slot).expect("in");
+                    let mut sa = leastsigbit_set(data.read_vn(other).expect("vn").get_nz_mask());
                     sa &= !7; // Should be nearest multiple of 8
                     if sa < 0 || self.bitsize + sa > uintb::BITS as int4
-                        || self.bitsize + sa > 8 * data.vbank().get(rvn_vn).expect("vn").get_size() {
+                        || self.bitsize + sa > 8 * data.read_vn(rvn_vn).expect("vn").get_size() {
                         return Ok(false);
                     }
                     let rop = self.create_op_down(OpCode::CPUI_INT_MULT, 2, op, rvn, slot);
@@ -1157,8 +1169,8 @@ impl SubvariableFlow {
                     if (self.bitsize & 7) != 0 {
                         return Ok(false); // Must be a whole number of bytes
                     }
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                     if !Self::is_zero_extended(data, i0, self.flowsize)? {
                         return Ok(false);
                     }
@@ -1197,17 +1209,17 @@ impl SubvariableFlow {
                         hcount += 1;
                         continue;
                     }
-                    let in1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    if !data.vbank().get(in1).expect("vn").is_constant() {
+                    let in1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    if !data.read_vn(in1).expect("vn").is_constant() {
                         return Ok(false); // Dynamic shift
                     }
-                    let sa = data.vbank().get(in1).expect("vn").get_offset();
+                    let sa = data.read_vn(in1).expect("vn").get_offset();
                     if sa >= uintb::BITS as uintb {
                         return Ok(false);
                     }
                     let sa = sa as int4;
                     let ov = outvn.expect("outvn");
-                    let outsize = data.vbank().get(ov).expect("vn").get_size();
+                    let outsize = data.read_vn(ov).expect("vn").get_size();
                     let mask = self.rv(rvn).mask;
                     let newmask = (mask << sa) & calc_mask(outsize);
                     if newmask == 0 {
@@ -1217,7 +1229,7 @@ impl SubvariableFlow {
                         return Ok(false); // subvar is clipped
                     }
                     // Is the small variable getting zero padded into something that is consumed beyond the variable
-                    let outconsume = data.vbank().get(ov).expect("vn").get_consume();
+                    let outconsume = data.read_vn(ov).expect("vn").get_consume();
                     if ((mask & 1) != 0)
                         && (sa + self.bitsize == 8 * outsize)
                         && ((outconsume & !newmask) != 0)
@@ -1245,11 +1257,11 @@ impl SubvariableFlow {
                         hcount += 1;
                         continue;
                     }
-                    let in1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    if !data.vbank().get(in1).expect("vn").is_constant() {
+                    let in1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    if !data.read_vn(in1).expect("vn").is_constant() {
                         return Ok(false);
                     }
-                    let sa = data.vbank().get(in1).expect("vn").get_offset();
+                    let sa = data.read_vn(in1).expect("vn").get_offset();
                     if sa >= uintb::BITS as uintb {
                         return Ok(false);
                     }
@@ -1266,16 +1278,16 @@ impl SubvariableFlow {
                         return Ok(false);
                     }
                     let ov = outvn.expect("outvn");
-                    let outsize = data.vbank().get(ov).expect("vn").get_size();
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                    let i0nz = data.vbank().get(i0).expect("vn").get_nz_mask();
+                    let outsize = data.read_vn(ov).expect("vn").get_size();
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                    let i0nz = data.read_vn(i0).expect("vn").get_nz_mask();
                     if (outsize == self.flowsize) && ((newmask & 1) == 1) && (i0nz == mask) {
                         self.add_terminal_patch(op, rvn);
                         hcount += 1;
                         continue;
                     }
                     // Is the small variable getting zero padded into something that is consumed beyond the variable
-                    let outconsume = data.vbank().get(ov).expect("vn").get_consume();
+                    let outconsume = data.read_vn(ov).expect("vn").get_consume();
                     if ((newmask & 1) == 1)
                         && (sa + self.bitsize == 8 * outsize)
                         && ((outconsume & !newmask) != 0)
@@ -1291,14 +1303,14 @@ impl SubvariableFlow {
                     hcount += 1;
                 }
                 OpCode::CPUI_SUBPIECE => {
-                    let in1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    let byte_offset = data.vbank().get(in1).expect("vn").get_offset();
+                    let in1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    let byte_offset = data.read_vn(in1).expect("vn").get_offset();
                     if byte_offset >= (uintb::BITS / 8) as uintb {
                         return Ok(false);
                     }
                     let sa = byte_offset as int4 * 8;
                     let ov = outvn.expect("outvn");
-                    let outsize = data.vbank().get(ov).expect("vn").get_size();
+                    let outsize = data.read_vn(ov).expect("vn").get_size();
                     let mask = self.rv(rvn).mask;
                     let newmask = (mask >> sa) & calc_mask(outsize);
                     if newmask == 0 {
@@ -1326,11 +1338,11 @@ impl SubvariableFlow {
                     hcount += 1;
                 }
                 OpCode::CPUI_PIECE => {
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                     let mask = self.rv(rvn).mask;
                     let newmask = if rvn_vn == i0 {
-                        let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                        let i1size = data.vbank().get(i1).expect("vn").get_size();
+                        let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                        let i1size = data.read_vn(i1).expect("vn").get_size();
                         if !(1..8).contains(&i1size) {
                             return Ok(false);
                         }
@@ -1350,19 +1362,19 @@ impl SubvariableFlow {
                 }
                 OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL => {
                     let othervn =
-                        data.obank().get(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
+                        data.read_op(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
                     let mask = self.rv(rvn).mask;
-                    let rvn_nz = data.vbank().get(rvn_vn).expect("vn").get_nz_mask();
+                    let rvn_nz = data.read_vn(rvn_vn).expect("vn").get_nz_mask();
                     if (!self.aggressive) && ((rvn_nz | mask) != mask) {
                         return Ok(false); // Everything but logical variable must definitely be zero
                     }
-                    if data.vbank().get(othervn).expect("vn").is_constant() {
-                        let ooff = data.vbank().get(othervn).expect("vn").get_offset();
+                    if data.read_vn(othervn).expect("vn").is_constant() {
+                        let ooff = data.read_vn(othervn).expect("vn").get_offset();
                         if (mask | ooff) != mask {
                             return Ok(false); // Must compare only bits of logical variable
                         }
                     } else {
-                        let onz = data.vbank().get(othervn).expect("vn").get_nz_mask();
+                        let onz = data.read_vn(othervn).expect("vn").get_nz_mask();
                         if (!self.aggressive) && ((mask | onz) != mask) {
                             return Ok(false); // unused bits of otherside must be zero
                         }
@@ -1374,20 +1386,20 @@ impl SubvariableFlow {
                 }
                 OpCode::CPUI_INT_NOTEQUAL | OpCode::CPUI_INT_EQUAL => {
                     let othervn =
-                        data.obank().get(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
+                        data.read_op(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
                     let mask = self.rv(rvn).mask;
                     if self.bitsize != 1 {
-                        let rvn_nz = data.vbank().get(rvn_vn).expect("vn").get_nz_mask();
+                        let rvn_nz = data.read_vn(rvn_vn).expect("vn").get_nz_mask();
                         if (!self.aggressive) && ((rvn_nz | mask) != mask) {
                             return Ok(false);
                         }
-                        if data.vbank().get(othervn).expect("vn").is_constant() {
-                            let ooff = data.vbank().get(othervn).expect("vn").get_offset();
+                        if data.read_vn(othervn).expect("vn").is_constant() {
+                            let ooff = data.read_vn(othervn).expect("vn").get_offset();
                             if (mask | ooff) != mask {
                                 return Ok(false);
                             }
                         } else {
-                            let onz = data.vbank().get(othervn).expect("vn").get_nz_mask();
+                            let onz = data.read_vn(othervn).expect("vn").get_nz_mask();
                             if (!self.aggressive) && ((mask | onz) != mask) {
                                 return Ok(false);
                             }
@@ -1397,14 +1409,14 @@ impl SubvariableFlow {
                         }
                     } else {
                         // Movement of boolean variables
-                        if !data.vbank().get(othervn).expect("vn").is_constant() {
+                        if !data.read_vn(othervn).expect("vn").is_constant() {
                             return Ok(false);
                         }
-                        let newmask = data.vbank().get(rvn_vn).expect("vn").get_nz_mask();
+                        let newmask = data.read_vn(rvn_vn).expect("vn").get_nz_mask();
                         if newmask != mask {
                             return Ok(false);
                         }
-                        let ooff = data.vbank().get(othervn).expect("vn").get_offset();
+                        let ooff = data.read_vn(othervn).expect("vn").get_offset();
                         let mut booldir = if ooff == 0u64 {
                             true
                         } else if ooff == newmask {
@@ -1430,7 +1442,7 @@ impl SubvariableFlow {
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                     callcount += 1;
                     if callcount > 1 {
-                        let o = data.obank().get(op).expect("stale op");
+                        let o = data.read_op(op).expect("stale op");
                         slot = o.get_repeat_slot(rvn_vn, slot, &descend[..idx], op);
                     }
                     if !self.try_call_pull(data, op, rvn, slot)? {
@@ -1486,7 +1498,7 @@ impl SubvariableFlow {
         }
         if dcount != hcount {
             // Must account for all descendants of an input
-            if data.vbank().get(rvn_vn).expect("vn").is_input() {
+            if data.read_vn(rvn_vn).expect("vn").is_input() {
                 return Ok(false);
             }
         }
@@ -1501,11 +1513,11 @@ impl SubvariableFlow {
     /// (C++ `SubvariableFlow::traceBackward`).
     fn trace_backward(&mut self, data: &mut Funcdata, rvn: RvId) -> KunaResult<bool> {
         let rvn_vn = self.rv(rvn).vn.expect("trace_backward: rvn vn");
-        let op = match data.vbank().get(rvn_vn).expect("vn").get_def() {
+        let op = match data.read_vn(rvn_vn).expect("vn").get_def() {
             Some(o) => o,
             None => return Ok(true), // If vn is input
         };
-        let code = data.obank().get(op).expect("stale op").code();
+        let code = data.read_op(op).expect("stale op").code();
         let mask = self.rv(rvn).mask;
 
         match code {
@@ -1513,10 +1525,10 @@ impl SubvariableFlow {
             | OpCode::CPUI_MULTIEQUAL
             | OpCode::CPUI_INT_NEGATE
             | OpCode::CPUI_INT_XOR => {
-                let numin = data.obank().get(op).expect("stale op").num_input();
+                let numin = data.read_op(op).expect("stale op").num_input();
                 let rop = self.create_op(data, code, numin, rvn);
                 for i in 0..numin {
-                    let ini = data.obank().get(op).expect("stale op").get_in(i).expect("in");
+                    let ini = data.read_op(op).expect("stale op").get_in(i).expect("in");
                     if !self.create_link(data, rop, mask, i, ini)? {
                         return Ok(false);
                     }
@@ -1527,12 +1539,12 @@ impl SubvariableFlow {
                 let sa = Self::does_and_clear(data, op, mask);
                 if sa != -1 {
                     let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
-                    let insa = data.obank().get(op).expect("stale op").get_in(sa).expect("in");
+                    let insa = data.read_op(op).expect("stale op").get_in(sa).expect("in");
                     self.add_constant(data, Some(rop), mask, 0, insa);
                 } else {
                     let rop = self.create_op(data, OpCode::CPUI_INT_AND, 2, rvn);
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                     if !self.create_link(data, rop, mask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1546,12 +1558,12 @@ impl SubvariableFlow {
                 let sa = Self::does_or_set(data, op, mask);
                 if sa != -1 {
                     let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
-                    let insa = data.obank().get(op).expect("stale op").get_in(sa).expect("in");
+                    let insa = data.read_op(op).expect("stale op").get_in(sa).expect("in");
                     self.add_constant(data, Some(rop), mask, 0, insa);
                 } else {
                     let rop = self.create_op(data, OpCode::CPUI_INT_OR, 2, rvn);
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                     if !self.create_link(data, rop, mask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1562,8 +1574,8 @@ impl SubvariableFlow {
                 Ok(true)
             }
             OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => {
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                let i0size = data.vbank().get(i0).expect("vn").get_size();
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                let i0size = data.read_vn(i0).expect("vn").get_size();
                 if (mask & calc_mask(i0size)) != mask {
                     if (mask & 1) != 0 && self.flowsize > i0size {
                         self.add_push(data, op, rvn)?;
@@ -1587,8 +1599,8 @@ impl SubvariableFlow {
                 } else {
                     self.create_op(data, OpCode::CPUI_INT_ADD, 2, rvn)
                 };
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                 if !self.create_link(data, rop, mask, 0, i0)? {
                     return Ok(false);
                 }
@@ -1598,11 +1610,11 @@ impl SubvariableFlow {
                 Ok(true)
             }
             OpCode::CPUI_INT_LEFT => {
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                if !data.vbank().get(i1).expect("vn").is_constant() {
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                if !data.read_vn(i1).expect("vn").is_constant() {
                     return Ok(false); // break -- Dynamic shift
                 }
-                let sa = data.vbank().get(i1).expect("vn").get_offset();
+                let sa = data.read_vn(i1).expect("vn").get_offset();
                 if sa >= uintb::BITS as uintb {
                     return Ok(false);
                 }
@@ -1616,7 +1628,7 @@ impl SubvariableFlow {
                 }
                 if (newmask << sa) == mask {
                     let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                     if !self.create_link(data, rop, newmask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1626,26 +1638,26 @@ impl SubvariableFlow {
                     return Ok(false); // Can't assume zeroes are shifted into least sig bits
                 }
                 let rop = self.create_op(data, OpCode::CPUI_INT_LEFT, 2, rvn);
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                 if !self.create_link(data, rop, mask, 0, i0)? {
                     return Ok(false);
                 }
-                let i1size = data.vbank().get(i1).expect("vn").get_size();
+                let i1size = data.read_vn(i1).expect("vn").get_size();
                 self.add_constant(data, Some(rop), calc_mask(i1size), 1, i1); // Preserve the shift amount
                 Ok(true)
             }
             OpCode::CPUI_INT_RIGHT => {
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                if !data.vbank().get(i1).expect("vn").is_constant() {
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                if !data.read_vn(i1).expect("vn").is_constant() {
                     return Ok(false); // break -- Dynamic shift
                 }
-                let sa = data.vbank().get(i1).expect("vn").get_offset();
+                let sa = data.read_vn(i1).expect("vn").get_offset();
                 if sa >= uintb::BITS as uintb {
                     return Ok(false);
                 }
                 let sa = sa as int4;
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                let i0size = data.vbank().get(i0).expect("vn").get_size();
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                let i0size = data.read_vn(i0).expect("vn").get_size();
                 let newmask = (mask << sa) & calc_mask(i0size);
                 if newmask == 0 {
                     // Subvariable filled with shifted zero
@@ -1663,17 +1675,17 @@ impl SubvariableFlow {
                 Ok(true)
             }
             OpCode::CPUI_INT_SRIGHT => {
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                if !data.vbank().get(i1).expect("vn").is_constant() {
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                if !data.read_vn(i1).expect("vn").is_constant() {
                     return Ok(false); // break -- Dynamic shift
                 }
-                let sa = data.vbank().get(i1).expect("vn").get_offset();
+                let sa = data.read_vn(i1).expect("vn").get_offset();
                 if sa >= uintb::BITS as uintb {
                     return Ok(false);
                 }
                 let sa = sa as int4;
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                let i0size = data.vbank().get(i0).expect("vn").get_size();
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                let i0size = data.read_vn(i0).expect("vn").get_size();
                 let newmask = (mask << sa) & calc_mask(i0size);
                 if (newmask >> sa) != mask {
                     return Ok(false); // break -- subvariable is truncated by shift
@@ -1687,14 +1699,14 @@ impl SubvariableFlow {
             OpCode::CPUI_INT_MULT => {
                 let sa = leastsigbit_set(mask);
                 if sa != 0 {
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    let sa2 = leastsigbit_set(data.vbank().get(i1).expect("vn").get_nz_mask());
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    let sa2 = leastsigbit_set(data.read_vn(i1).expect("vn").get_nz_mask());
                     if sa2 < sa {
                         return Ok(false); // Cannot deal with carries into logical multiply
                     }
                     let newmask = mask >> sa;
                     let rop = self.create_op(data, OpCode::CPUI_INT_MULT, 2, rvn);
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                     if !self.create_link(data, rop, newmask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1707,8 +1719,8 @@ impl SubvariableFlow {
                     } else {
                         self.create_op(data, OpCode::CPUI_INT_MULT, 2, rvn)
                     };
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                     if !self.create_link(data, rop, mask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1725,8 +1737,8 @@ impl SubvariableFlow {
                 if (self.bitsize & 7) != 0 {
                     return Ok(false); // Must be a whole number of bytes
                 }
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
                 if !Self::is_zero_extended(data, i0, self.flowsize)? {
                     return Ok(false);
                 }
@@ -1743,8 +1755,8 @@ impl SubvariableFlow {
                 Ok(true)
             }
             OpCode::CPUI_SUBPIECE => {
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                let byte_offset = data.vbank().get(i1).expect("vn").get_offset();
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                let byte_offset = data.read_vn(i1).expect("vn").get_offset();
                 if byte_offset >= (uintb::BITS / 8) as uintb {
                     return Ok(false);
                 }
@@ -1754,15 +1766,15 @@ impl SubvariableFlow {
                     return Ok(false);
                 }
                 let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                 if !self.create_link(data, rop, newmask, 0, i0)? {
                     return Ok(false);
                 }
                 Ok(true)
             }
             OpCode::CPUI_PIECE => {
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                let i1size = data.vbank().get(i1).expect("vn").get_size();
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                let i1size = data.read_vn(i1).expect("vn").get_size();
                 if (mask & calc_mask(i1size)) == mask {
                     let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
                     if !self.create_link(data, rop, mask, 0, i1)? {
@@ -1777,7 +1789,7 @@ impl SubvariableFlow {
                 let newmask = mask >> sa;
                 if (newmask << sa) == mask {
                     let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
-                    let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                    let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                     if !self.create_link(data, rop, newmask, 0, i0)? {
                         return Ok(false);
                     }
@@ -1835,16 +1847,16 @@ impl SubvariableFlow {
         let rvn_vn = self.rv(rvn).vn.expect("trace_forward_sext: rvn vn");
         let descend: Vec<OpId> = data.descend_snapshot(rvn_vn);
         for (idx, &op) in descend.iter().enumerate() {
-            let outvn = data.obank().get(op).expect("stale op").get_out();
-            let is_call = data.obank().get(op).expect("stale op").is_call();
+            let outvn = data.read_op(op).expect("stale op").get_out();
+            let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.vbank().get(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
                     continue;
                 }
             }
             dcount += 1;
-            let mut slot = data.obank().get(op).expect("stale op").get_slot(rvn_vn);
-            let code = data.obank().get(op).expect("stale op").code();
+            let mut slot = data.read_op(op).expect("stale op").get_slot(rvn_vn);
+            let code = data.read_op(op).expect("stale op").code();
             let mask = self.rv(rvn).mask;
             if self.zext_uses {
                 match self.sext_route(data, op, rvn_vn) {
@@ -1871,7 +1883,7 @@ impl SubvariableFlow {
                 | OpCode::CPUI_INT_XOR
                 | OpCode::CPUI_INT_OR
                 | OpCode::CPUI_INT_AND => {
-                    let numin = data.obank().get(op).expect("stale op").num_input();
+                    let numin = data.read_op(op).expect("stale op").num_input();
                     let rop = self.create_op_down(code, numin, op, rvn, slot);
                     if !self.create_link(data, rop, mask, -1, outvn.expect("outvn"))? {
                         return Ok(false);
@@ -1887,25 +1899,25 @@ impl SubvariableFlow {
                     hcount += 1;
                 }
                 OpCode::CPUI_INT_SRIGHT => {
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    if !data.vbank().get(i1).expect("vn").is_constant() {
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    if !data.read_vn(i1).expect("vn").is_constant() {
                         return Ok(false); // Right now we only deal with constant shifts
                     }
                     let rop = self.create_op_down(OpCode::CPUI_INT_SRIGHT, 2, op, rvn, 0);
                     if !self.create_link(data, rop, mask, -1, outvn.expect("outvn"))? {
                         return Ok(false); // Keep the same mask size
                     }
-                    let i1size = data.vbank().get(i1).expect("vn").get_size();
+                    let i1size = data.read_vn(i1).expect("vn").get_size();
                     self.add_constant(data, Some(rop), calc_mask(i1size), 1, i1); // Preserve the shift amount
                     hcount += 1;
                 }
                 OpCode::CPUI_SUBPIECE => {
-                    let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                    if data.vbank().get(i1).expect("vn").get_offset() != 0 {
+                    let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                    if data.read_vn(i1).expect("vn").get_offset() != 0 {
                         return Ok(false); // Only allow proper truncation
                     }
                     let ov = outvn.expect("outvn");
-                    let outsize = data.vbank().get(ov).expect("vn").get_size();
+                    let outsize = data.read_vn(ov).expect("vn").get_size();
                     if outsize > self.flowsize {
                         return Ok(false);
                     }
@@ -1923,7 +1935,7 @@ impl SubvariableFlow {
                 | OpCode::CPUI_INT_EQUAL
                 | OpCode::CPUI_INT_NOTEQUAL => {
                     let othervn =
-                        data.obank().get(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
+                        data.read_op(op).expect("stale op").get_in(1 - slot).expect("in"); // The OTHER side
                     if !self.create_compare_bridge(data, op, rvn, slot, othervn)? {
                         return Ok(false);
                     }
@@ -1932,7 +1944,7 @@ impl SubvariableFlow {
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                     callcount += 1;
                     if callcount > 1 {
-                        let o = data.obank().get(op).expect("stale op");
+                        let o = data.read_op(op).expect("stale op");
                         slot = o.get_repeat_slot(rvn_vn, slot, &descend[..idx], op);
                     }
                     if !self.try_call_pull(data, op, rvn, slot)? {
@@ -1958,7 +1970,7 @@ impl SubvariableFlow {
             }
         }
         if dcount != hcount {
-            if data.vbank().get(rvn_vn).expect("vn").is_input() {
+            if data.read_vn(rvn_vn).expect("vn").is_input() {
                 return Ok(false);
             }
         }
@@ -1973,11 +1985,11 @@ impl SubvariableFlow {
     /// (C++ `SubvariableFlow::traceBackwardSext`).
     fn trace_backward_sext(&mut self, data: &mut Funcdata, rvn: RvId) -> KunaResult<bool> {
         let rvn_vn = self.rv(rvn).vn.expect("trace_backward_sext: rvn vn");
-        let op = match data.vbank().get(rvn_vn).expect("vn").get_def() {
+        let op = match data.read_vn(rvn_vn).expect("vn").get_def() {
             Some(o) => o,
             None => return Ok(true), // If vn is input
         };
-        let code = data.obank().get(op).expect("stale op").code();
+        let code = data.read_op(op).expect("stale op").code();
         let mask = self.rv(rvn).mask;
 
         match code {
@@ -1987,10 +1999,10 @@ impl SubvariableFlow {
             | OpCode::CPUI_INT_XOR
             | OpCode::CPUI_INT_AND
             | OpCode::CPUI_INT_OR => {
-                let numin = data.obank().get(op).expect("stale op").num_input();
+                let numin = data.read_op(op).expect("stale op").num_input();
                 let rop = self.create_op(data, code, numin, rvn);
                 for i in 0..numin {
-                    let ini = data.obank().get(op).expect("stale op").get_in(i).expect("in");
+                    let ini = data.read_op(op).expect("stale op").get_in(i).expect("in");
                     if !self.create_link(data, rop, mask, i, ini)? {
                         return Ok(false);
                     }
@@ -1998,8 +2010,8 @@ impl SubvariableFlow {
                 Ok(true)
             }
             OpCode::CPUI_INT_ZEXT => {
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                if data.vbank().get(i0).expect("vn").get_size() < self.flowsize {
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                if data.read_vn(i0).expect("vn").get_size() < self.flowsize {
                     // zero extension from a smaller size still acts as a signed extension
                     self.add_push(data, op, rvn)?;
                     return Ok(true);
@@ -2007,8 +2019,8 @@ impl SubvariableFlow {
                 Ok(false) // break
             }
             OpCode::CPUI_INT_SEXT => {
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
-                if self.flowsize != data.vbank().get(i0).expect("vn").get_size() {
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
+                if self.flowsize != data.read_vn(i0).expect("vn").get_size() {
                     return Ok(false);
                 }
                 let rop = self.create_op(data, OpCode::CPUI_COPY, 1, rvn);
@@ -2019,17 +2031,17 @@ impl SubvariableFlow {
             }
             OpCode::CPUI_INT_SRIGHT => {
                 // A sign-extended logical value is arithmetically right-shifted
-                let i1 = data.obank().get(op).expect("stale op").get_in(1).expect("in1");
-                if !data.vbank().get(i1).expect("vn").is_constant() {
+                let i1 = data.read_op(op).expect("stale op").get_in(1).expect("in1");
+                if !data.read_vn(i1).expect("vn").is_constant() {
                     return Ok(false);
                 }
                 let rop = self.create_op(data, OpCode::CPUI_INT_SRIGHT, 2, rvn);
-                let i0 = data.obank().get(op).expect("stale op").get_in(0).expect("in0");
+                let i0 = data.read_op(op).expect("stale op").get_in(0).expect("in0");
                 if !self.create_link(data, rop, mask, 0, i0)? {
                     return Ok(false); // Keep the same mask
                 }
                 if self.oplist[rop].input.len() == 1 {
-                    let i1size = data.vbank().get(i1).expect("vn").get_size();
+                    let i1size = data.read_vn(i1).expect("vn").get_size();
                     self.add_constant(data, Some(rop), calc_mask(i1size), 1, i1); // Preserve the shift amount
                 }
                 Ok(true)
@@ -2139,7 +2151,7 @@ impl SubvariableFlow {
         slot: uint4,
         constvn: VarnodeId,
     ) -> RvId {
-        let constoff = data.vbank().get(constvn).expect("add_constant: stale const vn").get_offset();
+        let constoff = data.read_vn(constvn).expect("add_constant: stale const vn").get_offset();
         // Calculate the actual constant value
         let sa = leastsigbit_set(mask);
         let val = (mask & constoff) >> sa;
@@ -2280,7 +2292,7 @@ impl SubvariableFlow {
     /// Used by `getReplaceVarnode` inside [`SubvariableFlow::do_replacement`].
     fn use_same_address(&self, data: &Funcdata, rvn: RvId) -> bool {
         let vn = self.rv(rvn).vn.expect("use_same_address: rvn vn");
-        let v = data.vbank().get(vn).expect("vn");
+        let v = data.read_vn(vn).expect("vn");
         if v.is_input() {
             return true;
         }
@@ -2314,7 +2326,7 @@ impl SubvariableFlow {
     /// Used by `getReplaceVarnode` inside [`SubvariableFlow::do_replacement`].
     fn get_replacement_address(&self, data: &Funcdata, rvn: RvId) -> KunaResult<Address> {
         let vn = self.rv(rvn).vn.expect("get_replacement_address: rvn vn");
-        let v = data.vbank().get(vn).expect("vn");
+        let v = data.read_vn(vn).expect("vn");
         let base = v.get_addr().clone();
         let vsize = v.get_size();
         let sa = leastsigbit_set(self.rv(rvn).mask) / 8; // Number of bytes value is shifted into container
@@ -2333,7 +2345,7 @@ impl SubvariableFlow {
     /// logical input (C++ `SubvariableFlow::replaceInput`, subflow.cc:1258).
     fn replace_input(&mut self, data: &mut Funcdata, rvn: RvId) -> KunaResult<()> {
         let vn = self.rv(rvn).vn.expect("replace_input: rvn vn");
-        let size = data.vbank().get(vn).expect("replace_input: stale vn").get_size();
+        let size = data.read_vn(vn).expect("replace_input: stale vn").get_size();
         let newvn = data.new_unique(size, None);
         let newvn = data.set_input_varnode(newvn)?;
         data.total_replace(vn, newvn)?;
@@ -2361,7 +2373,7 @@ impl SubvariableFlow {
             return Ok(repl);
         }
         let vn = self.rv(rvn).vn.expect("get_replace_varnode: rvn vn");
-        if data.vbank().get(vn).expect("get_replace_varnode: stale vn").is_constant() {
+        if data.read_vn(vn).expect("get_replace_varnode: stale vn").is_constant() {
             let val = self.rv(rvn).val;
             let new_vn = data.new_constant(self.flowsize, val);
             // STUB(W4): EquateSymbol propagation — getSymbolEntry is null in the W4
@@ -2370,7 +2382,7 @@ impl SubvariableFlow {
             return Ok(new_vn);
         }
 
-        let isinput = data.vbank().get(vn).expect("get_replace_varnode: stale vn").is_input();
+        let isinput = data.read_vn(vn).expect("get_replace_varnode: stale vn").is_input();
         if self.use_same_address(data, rvn) {
             let addr = self.get_replacement_address(data, rvn)?;
             if isinput {
@@ -2414,7 +2426,7 @@ impl SubvariableFlow {
         }
         if self.zext_uses && self.rv(rvn).def.is_none() && !self.traceable_def(data, rvn) {
             let vn = self.rv(rvn).vn.expect("process_next_work: rvn vn");
-            let v = data.vbank().get(vn).expect("process_next_work: stale vn");
+            let v = data.read_vn(vn).expect("process_next_work: stale vn");
             if !self.can_be_leaf(v, self.rv(rvn).mask) {
                 return Ok(false);
             }
@@ -3057,10 +3069,22 @@ impl Rule for RuleSubvarCompZero {
 /// flow would rebuild a register web the program keeps as an `int`; the
 /// declined web's phis are remembered so that no narrower flow rebuilds it.
 fn run_subflow_keeping_webs(data: &mut Funcdata, root: VarnodeId, mask: uintb) -> int4 {
+    let start = Start { root, mask, aggr: false, sext: false, big: false, keep: true };
+    if data.trace_declines(&start) {
+        return 0;
+    }
+    let applied = trace_keeping_webs(data, root, mask);
+    data.finish_trace(start, applied == 0);
+    applied
+}
+
+fn trace_keeping_webs(data: &mut Funcdata, root: VarnodeId, mask: uintb) -> int4 {
     let Ok(mut subflow) = SubvariableFlow::new(data, root, mask, false, false, false) else { return 0 };
     if !matches!(subflow.do_trace(data), Ok(true)) {
         return 0;
     }
+    // What follows reads, records or rewrites more than the trace notes.
+    data.drop_rule_reads();
     let traced: Vec<VarnodeId> = subflow.varmap.keys().copied().collect();
     if crate::kuna_flagwidth::keeps_int(data, &traced) {
         let webs: Vec<VarnodeId> = traced
@@ -3247,7 +3271,7 @@ impl Rule for RuleSubvarSext {
 /// it, and a zeroed `RDX` is usually `-fzero-call-used-regs` scrubbing it after
 /// an `int` function.
 fn returns_integer_pair(data: &Funcdata, vn: VarnodeId) -> bool {
-    let Some(v) = data.vbank().get(vn) else { return false };
+    let Some(v) = data.read_vn(vn) else { return false };
     let size = v.get_size();
     if size > 8 {
         return false;
@@ -3357,6 +3381,23 @@ fn run_subflow_returning(
     sext: bool,
     big: bool,
 ) -> (int4, bool) {
+    let start = Start { root, mask, aggr, sext, big, keep: false };
+    if data.trace_declines(&start) {
+        return (0, false);
+    }
+    let applied = trace_subflow(data, root, mask, aggr, sext, big);
+    data.finish_trace(start, applied.0 == 0);
+    applied
+}
+
+fn trace_subflow(
+    data: &mut Funcdata,
+    root: VarnodeId,
+    mask: uintb,
+    aggr: bool,
+    sext: bool,
+    big: bool,
+) -> (int4, bool) {
     let mut subflow = match SubvariableFlow::new(data, root, mask, aggr, sext, big) {
         Ok(sf) => sf,
         Err(_) => return (0, false), // construction reached a stub (e.g. sext constant check)
@@ -3369,6 +3410,7 @@ fn run_subflow_returning(
     if crate::kuna_flagwidth::holds(data, mask, subflow.varmap.keys().copied()) {
         return (0, false);
     }
+    data.drop_rule_reads();
     match subflow.do_replacement(data) {
         Ok(()) => (1, subflow.returns_traversed),
         // C++ doReplacement() returns void; a structured error (e.g. a residual
@@ -7082,6 +7124,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stated_parameter_keeps_its_size_when_only_its_low_byte_is_read() {
+        // A Go function returning `bool` whose 8-byte `rax` parameter is stated by
+        // its size alone: until the call it is handed to is resolved, only `al` is
+        // read. Cutting the input there left the call no whole word to take.
+        for stated in [false, true] {
+            let mut fd = build_fd();
+            let input = mk_input(&mut fd, 0x40, 8);
+            fd.vbank_mut().get_mut(input).unwrap().set_consume(0xff);
+            if stated {
+                fd.vbank_mut().get_mut(input).unwrap().set_locked_input();
+            }
+            let zero = fd.new_constant(4, 0);
+            let op = mk_op(&mut fd, 0x1000, 2, OpCode::CPUI_SUBPIECE);
+            wire_in(&mut fd, op, input, 0);
+            wire_in(&mut fd, op, zero, 1);
+            let low = mk_reg(&mut fd, 0x40, 1);
+            wire_out(&mut fd, op, low);
+            for aggressive in [false, true] {
+                let mut flow = SubvariableFlow::new(&mut fd, input, 0xff, aggressive, false, false).unwrap();
+                assert_eq!(flow.do_trace(&mut fd).unwrap(), !stated, "stated {stated}, aggressive {aggressive}");
+            }
+        }
+    }
+
+    #[test]
     fn subvariable_trigger_rules_reject_oversized_offsets() {
         for code in [OpCode::CPUI_SUBPIECE, OpCode::CPUI_INT_RIGHT] {
             for offset in [64, 65, 0x1000_0000, 1u64 << 32, u64::MAX] {
@@ -7357,6 +7424,55 @@ mod tests {
             }
             assert!(fast.varmap.keys().all(|&v| !fd.vbank().get(v).unwrap().is_mark()));
         }
+    }
+
+    #[test]
+    fn a_kept_decline_lasts_until_something_it_read_changes() {
+        let mut fd = build_fd();
+        let mut last = mk_input(&mut fd, 0x40, 4);
+        let mut copies = Vec::new();
+        for i in 0..60 {
+            let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+            let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+            wire_in(&mut fd, copy, last, 0);
+            last = wire_out(&mut fd, copy, out);
+            copies.push((copy, last));
+        }
+        let (root, long, other) = (copies[19].1, copies[58].1, copies[59].1);
+        for vn in [root, long, other] {
+            low_bit_pull(&mut fd, vn);
+        }
+        let start = |root| Start { root, mask: 1, aggr: false, sext: false, big: false, keep: false };
+        let decline = |fd: &mut Funcdata, root| assert_eq!(run_subflow(fd, root, 1, false, false, false), 0);
+
+        fd.start_rule_pass(1);
+        decline(&mut fd, root);
+        assert!(!fd.trace_declines(&start(root)), "a short run keeps nothing");
+        fd.start_rule_pass(8);
+        decline(&mut fd, root);
+        fd.start_rule_pass(9);
+        assert!(fd.trace_declines(&start(root)));
+
+        // The second trace stops at the path the first one proved, without reading it.
+        decline(&mut fd, long);
+        assert!(fd.trace_declines(&start(long)));
+        decline(&mut fd, other);
+        assert!(!fd.trace_declines(&start(other)));
+
+        fd.vbank_mut().get_mut(copies[10].1).unwrap().set_nz_mask(0xff);
+        assert!(!fd.trace_declines(&start(root)), "a mask on the path changed");
+
+        decline(&mut fd, root);
+        assert!(fd.trace_declines(&start(root)));
+        let three = fd.new_constant(4, 3);
+        fd.op_set_input(copies[3].0, three, 0).unwrap();
+        assert!(!fd.trace_declines(&start(root)), "the path now starts at a constant");
+
+        fd.op_set_input(copies[3].0, copies[2].1, 0).unwrap();
+        decline(&mut fd, root);
+        assert!(fd.trace_declines(&start(root)));
+        fd.start_rule_pass(1);
+        assert!(!fd.trace_declines(&start(root)), "a new run starts empty");
     }
 
     #[test]

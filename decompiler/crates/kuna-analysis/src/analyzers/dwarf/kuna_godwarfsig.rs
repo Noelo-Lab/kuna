@@ -249,9 +249,18 @@ impl Default for Facts {
 pub struct Materialized {
     pub entry: u64,
     pub pieces: PrototypePieces,
+    /// (kuna) The DIE's own spelling of `pieces.name` where sanitizing rewrote
+    /// it; `None` when the name is that spelling.
+    pub raw_name: Option<String>,
     pub status_site: Option<u64>,
     pub pointer_receiver: Option<kuna_decomp::kuna_gopointermethod::Receiver>,
     pub string_input: Option<GoStringInput>,
+}
+
+/// (kuna) The name a subprogram's DIE states: its own, else its abstract
+/// origin's.
+fn stated_name<'a>(sub: &'a DieSnap, origin: Option<&'a DieSnap>) -> Option<&'a str> {
+    if sub.name.is_empty() { origin.map(|origin| origin.name.as_str()) } else { Some(&sub.name) }
 }
 
 impl fmt::Debug for Facts {
@@ -332,13 +341,17 @@ impl Facts {
             }
             let entry = die.low_pc?;
             let unique = !repeated.contains(&entry);
+            // The arm64 prototype keeps a name only where the symbol table
+            // spells it as the DIE does.
+            let stated = stated_name(die, die.origin_ref.and_then(|origin| self.dies.get(&origin)))?;
             let (pieces, status_site, pointer_receiver, string_input) = if let Some(entries) = arm64_entries {
                 let (name, size) = entries.get(&entry)?.as_ref()?;
                 (self.arm64_scalar_prototype(*offset, arch, unique, name, *size)?, None, None, None)
             } else {
                 self.prototype(*offset, arch, unique, methods.get(&entry))?
             };
-            Some(Materialized { entry, pieces, status_site, pointer_receiver, string_input })
+            let raw_name = (pieces.name != stated).then(|| stated.to_owned());
+            Some(Materialized { entry, pieces, raw_name, status_site, pointer_receiver, string_input })
         }).collect()
     }
 
@@ -426,7 +439,7 @@ impl Facts {
         {
             return None;
         }
-        let name = if sub.name.is_empty() { &origin?.name } else { &sub.name };
+        let name = stated_name(sub, origin)?;
         if name.is_empty() || hidden_context(name) {
             return None;
         }
@@ -537,7 +550,8 @@ impl Facts {
                 output_count = 2;
                 continue;
             }
-            let scalar = self.scalar(type_ref, &mut BTreeSet::new(), &mut 256)?;
+            let scalar = self.scalar(type_ref, &mut BTreeSet::new(), &mut 256)
+                .or_else(|| self.opaque_pointer(type_ref))?;
             let registers = if scalar.float { FLOAT_REGISTERS } else { INTEGER_REGISTERS };
             if result {
                 let index = output_count;
@@ -575,6 +589,9 @@ impl Facts {
         let types = arch.types();
         let mut walk = TypeWalk::new();
         let mut materialize = |offset, scalar: Scalar| {
+            if scalar.meta == type_metatype::TYPE_UNKNOWN {
+                return types.get_type_pointer(scalar.size, types.get_type_void().ok()?, 1).ok();
+            }
             let ty = build_datatype(Some(offset), &self.dies, types, 1, &mut walk, false)?;
             (ty.get_size() == scalar.size && ty.get_metatype() == scalar.meta
                 && self.built_matches(offset, &ty, 64)).then_some(ty)
@@ -799,6 +816,37 @@ impl Facts {
             if !kind_matches(kind, meta, size) { return None; }
         }
         Some(Scalar { size, meta, float: meta == type_metatype::TYPE_FLOAT })
+    }
+
+    /// (kuna) A pointer, map, channel or function value that [`Self::scalar`]
+    /// cannot describe. Whatever it points at, it is one machine word in one
+    /// integer register, so the rest of the signature is still known. It is marked
+    /// `TYPE_UNKNOWN` and declared `void *`, for DWARF states that it is a pointer
+    /// even where the body only passes it on or compares it. A type that is not provably such a word, or whose target is missing,
+    /// is refused. Kind 0 states nothing: Go's linker leaves it on the pointers it
+    /// makes itself, such as the `*hchan<int>` a channel is.
+    fn opaque_pointer(&self, mut offset: usize) -> Option<Scalar> {
+        let word = Scalar { size: 8, meta: type_metatype::TYPE_UNKNOWN, float: false };
+        for _ in 0..64 {
+            let die = self.dies.get(&offset)?;
+            let extra = self.extras.get(&offset)?;
+            if extra.invalid || die.declaration || !matches!(die.byte_size, None | Some(8))
+                || !matches!(extra.kind, None | Some(0 | 18 | 19 | 21 | 22))
+            {
+                return None;
+            }
+            match die.tag {
+                gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {
+                    offset = die.type_ref?;
+                }
+                gimli::DW_TAG_pointer_type => {
+                    return die.type_ref.is_some_and(|target| self.dies.contains_key(&target)).then_some(word);
+                }
+                gimli::DW_TAG_subroutine_type => return (extra.kind == Some(19)).then_some(word),
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn record_pointee(&self, offset: usize, visited: &mut BTreeSet<usize>, budget: &mut usize) -> Option<()> {
@@ -1095,6 +1143,51 @@ mod tests {
         facts.dies.get_mut(&2).unwrap().children.pop();
         facts.dies.get_mut(&3).unwrap().type_ref = Some(4);
         assert!(!accepts(&facts, 4), "recursive record terminates");
+    }
+
+    #[test]
+    fn a_pointer_that_cannot_be_described_is_one_word_of_unknown_type() {
+        let word = |facts: &Facts, offset| facts.opaque_pointer(offset)
+            .map(|word| (word.size, word.meta == type_metatype::TYPE_UNKNOWN, word.float));
+        let mut facts = scalar_facts();
+        let mut array = DieSnap::new(gimli::DW_TAG_array_type, 1);
+        array.byte_size = Some(64);
+        insert(&mut facts, 2, array, Some(17));
+        let mut pointer = DieSnap::new(gimli::DW_TAG_pointer_type, 1);
+        pointer.type_ref = Some(2);
+        insert(&mut facts, 3, pointer, Some(22));
+        let mut channel = DieSnap::new(gimli::DW_TAG_typedef, 1);
+        channel.type_ref = Some(3);
+        insert(&mut facts, 4, channel, Some(18));
+        assert!(!accepts(&facts, 3) && !accepts(&facts, 4), "neither is described");
+        for offset in [3, 4] {
+            assert_eq!(word(&facts, offset), Some((8, true, false)), "{offset}");
+        }
+        facts.extras.get_mut(&3).unwrap().kind = Some(0);
+        assert_eq!(word(&facts, 4), Some((8, true, false)), "a channel of a pointer the linker made");
+        for offset in [1, 2, 9999] {
+            assert_eq!(word(&facts, offset), None, "no pointer at {offset}");
+        }
+        facts.extras.get_mut(&4).unwrap().kind = Some(23);
+        assert_eq!(word(&facts, 4), None, "a slice is three words");
+        facts.extras.get_mut(&4).unwrap().kind = Some(21);
+        facts.dies.get_mut(&4).unwrap().byte_size = Some(16);
+        assert_eq!(word(&facts, 4), None, "wider than a word");
+        facts.dies.get_mut(&4).unwrap().byte_size = None;
+        facts.dies.get_mut(&4).unwrap().type_ref = Some(4);
+        assert_eq!(word(&facts, 4), None, "a cycle ends");
+        facts.dies.get_mut(&3).unwrap().type_ref = Some(9999);
+        assert_eq!(word(&facts, 3), None, "missing target");
+        insert(&mut facts, 5, DieSnap::new(gimli::DW_TAG_subroutine_type, 1), Some(19));
+        let mut function = DieSnap::new(gimli::DW_TAG_typedef, 1);
+        function.type_ref = Some(5);
+        insert(&mut facts, 6, function, None);
+        assert_eq!(word(&facts, 6), Some((8, true, false)), "a function value is one word");
+        facts.extras.get_mut(&5).unwrap().kind = None;
+        assert_eq!(word(&facts, 6), None, "code that no Go kind calls a value");
+        facts.dies.get_mut(&3).unwrap().type_ref = Some(2);
+        facts.extras.get_mut(&3).unwrap().invalid = true;
+        assert_eq!(word(&facts, 3), None, "unreadable reference");
     }
 
     fn compressed(bytes: &[u8]) -> Deferred {

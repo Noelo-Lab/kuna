@@ -213,6 +213,10 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_definition(&self, entry: &Address) -> Option<Address> {
         crate::p4_calls::kuna_pltlocal::definition(self.arch(), entry)
     }
+    fn query_stub_definition(&self, entry: &Address) -> Option<Address> {
+        let arch = self.arch();
+        (!arch.kuna_gottailcall.rounds).then(|| crate::p4_calls::kuna_pltlocal::bound_definition(arch, entry)).flatten()
+    }
     fn query_call_register_model(&self, entry: &Address) -> Option<Rc<crate::fspec::ProtoModel>> {
         crate::p4_calls::kuna_calleereginputs::callee_register_model(self.arch(), entry)
     }
@@ -1284,6 +1288,10 @@ fn generate_flow_once(
     for line in recovered.iter().flat_map(|body| &body.header) {
         fd.warning_header(line);
     }
+    // (kuna `noreturn_propagate`) A no-return rule refused this function.
+    if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
+        fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
     if let Some((baddr, eaddr)) = range {
@@ -1346,6 +1354,13 @@ fn generate_flow_once(
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
+    // A callee followed inside a caller's contract is held to the caller's
+    // extent, so its flow is not the function's own.
+    if crate::kuna_flowgraph::kept() && CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+        data.kuna_flow_graph =
+            crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
+        crate::kuna_flowgraph::note_followed(data.get_address(), data.kuna_flow_graph.as_ref());
+    }
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
@@ -1547,6 +1562,11 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
     let mut contract_root: Option<Box<dyn Action>> = None;
     let mut contract_budget = MAX_CONTRACT_CALLEES;
     let seeded_store = fd.get_func_proto().has_store();
+    // (kuna) What a re-flowed pass starts from: the structures the first pass
+    // found minted. The discarded pass's own structures would otherwise answer
+    // the next pass's lookups, so a restarted function would type and number
+    // its structures otherwise than a decompile that needs no restart.
+    let mint_mark = crate::kuna_structsynth::shard::MintMark::take(arch);
     loop {
         let res = {
             let deadline = arch.kuna_fn_deadline;
@@ -1658,6 +1678,7 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
         // re-perform.  `clear()` resets the restart flag, so a fresh request must
         // come from the re-flowed pass to loop again.
         let armed = fd.kuna_callee_contract_armed();
+        crate::kuna_structsynth::shard::discard_since(arch, &mint_mark);
         refollow_flow(arch, fd)?;
         fd.kuna_set_callee_contract_armed(armed);
         if !seeded_store {
@@ -1829,6 +1850,12 @@ thread_local! {
     /// 0 on the function the caller asked for; 1 while its direct callees'
     /// contracts are being recovered, so their own decompiles do not recurse.
     static CONTRACT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// (kuna `gottailcall`) Set while a bound PLT stub's export is decompiled as
+    /// its own decompile ([`recover_own_export`]). That drive starts no other: a
+    /// call through a stub in the export's body is already a call to the stub's
+    /// export (`kuna_pltlocal`), stated as any tail callee is, and an export that
+    /// is itself a bound stub states its own export the same way.
+    static OWN_EXPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type StatedMap = HashMap<(int4, kuna_base::types::uintb), Rc<crate::kuna_protoorder::RecoveredTypes>>;
@@ -1963,7 +1990,14 @@ const MAX_TAIL_CALLEE_INSTRUCTIONS: u32 = 512;
 /// ([`with_caller_return_types`]).  At most [`MAX_TAIL_CONTRACTS`] callees of
 /// at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried, tail
 /// callees first.  Inert under `protoorder off`.
-fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
+///
+/// (kuna `gottailcall`) The one exception is the export a bound PLT stub jumps
+/// to, whose statement is the stub's whole prototype: it is decompiled the way
+/// its own decompile on the same surface (`purpose`) is
+/// ([`recover_own_export`]), so a stub decompiled alone prints what its export
+/// prints decompiled alone, and is refused where that decompile fails or
+/// states nothing.
+fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata, purpose: DrivePurpose) {
     if !arch.protoorder.is_on() || root.num_calls() == 0 {
         return;
     }
@@ -1981,7 +2015,14 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     let entry_of = |op: OpId| root.get_call_specs_index(op).map(|i| root.get_call_specs(i).get_entry_address().clone());
     let tails = eligible_callees(arch, tail_calls.iter().filter_map(|&op| entry_of(op)).collect(), root.get_address());
     let mut tried = tails.clone();
-    let used = state_contracts(arch, tails, MAX_TAIL_CONTRACTS);
+    let export = crate::kuna_gottailcall::bound_export(arch, root).filter(|_| !OWN_EXPORT.with(|own| own.get()));
+    let (own, tails): (Vec<Address>, Vec<Address>) = tails.into_iter().partition(|e| export.as_ref() == Some(e));
+    for entry in &own {
+        if let Some((key, types)) = recover_own_export(arch, entry, purpose) {
+            arch.kuna_protoorder_types.insert(key, types);
+        }
+    }
+    let used = own.len() + state_contracts(arch, tails, MAX_TAIL_CONTRACTS.saturating_sub(own.len()));
     let fed = |arch: &Architecture, op: OpId| {
         entry_of(op)
             .and_then(|e| crate::p4_calls::kuna_protoorder::stated_key(&e))
@@ -2093,18 +2134,25 @@ pub fn with_caller_return_types(
                 continue;
             }
             let Some(size) = callee_bound(key.1, call.get_name()) else { continue };
-            let stated = recover_isolated_callee(arch, entry, size, Some(MAX_TAIL_CALLEE_INSTRUCTIONS), |_, callee| {
-                if !kuna_callerreads::has_complete_value(callee)
-                    || (0..callee.num_calls()).any(|i| {
-                        let target = callee.get_call_specs(i).get_entry_address();
-                        target == root.get_address() || target == entry
-                    })
-                {
-                    return None;
-                }
-                let stated = kuna_callrettype::recovered_return(callee, true)?;
-                (stated.addr == storage.0 && stated.size == storage.1).then(|| Rc::new(stated))
-            });
+            let stated = recover_isolated_callee(
+                arch,
+                entry,
+                size,
+                Some(MAX_TAIL_CALLEE_INSTRUCTIONS),
+                Nesting::Contract,
+                |_, callee| {
+                    if !kuna_callerreads::has_complete_value(callee)
+                        || (0..callee.num_calls()).any(|i| {
+                            let target = callee.get_call_specs(i).get_entry_address();
+                            target == root.get_address() || target == entry
+                        })
+                    {
+                        return None;
+                    }
+                    let stated = kuna_callrettype::recovered_return(callee, true)?;
+                    (stated.addr == storage.0 && stated.size == storage.1).then(|| Rc::new(stated))
+                },
+            );
             if let Some(stated) = stated {
                 statements.push((key, stated));
             }
@@ -2151,7 +2199,7 @@ fn recover_one_contract(
     instruction_limit: Option<u32>,
 ) -> Option<(Option<Rc<crate::kuna_protoorder::RecoveredTypes>>, Vec<Address>)> {
     arch.kuna_protoorder_types = prior.clone();
-    recover_isolated_callee(arch, entry, 0, instruction_limit, |arch, callee| {
+    recover_isolated_callee(arch, entry, 0, instruction_limit, Nesting::Contract, |arch, callee| {
         let calls = (0..callee.num_calls())
             .filter_map(|i| {
                 let entry = callee.get_call_specs(i).get_entry_address();
@@ -2173,13 +2221,67 @@ fn recover_one_contract(
     })
 }
 
+/// (kuna `gottailcall`) Decompile `entry`, the export a bound PLT stub being
+/// decompiled alone or in a selection jumps to, as the export's own decompile
+/// on that surface does: `purpose`'s drive at depth 0, which arms its own
+/// callees' contracts and states its own tail callees first, with no
+/// instruction bound but the run's, and with the format sites the loader parked
+/// for it. Its statement is the stub's whole prototype, so the stub prints what
+/// the export decompiled alone does, and is unproven where that decompile fails
+/// or states nothing. The drive sees only the statements made before it, and
+/// only the export's own statement and the outputs it returned are kept.
+fn recover_own_export(
+    arch: &mut Architecture,
+    entry: &Address,
+    purpose: DrivePurpose,
+) -> Option<(StatedKey, Rc<crate::kuna_protoorder::RecoveredTypes>)> {
+    let key = crate::p4_calls::kuna_protoorder::stated_key(entry)?;
+    let prior = std::mem::take(&mut arch.kuna_protoorder_types);
+    arch.kuna_protoorder_types = prior.clone();
+    let returned = arch.kuna_returned_outputs.clone();
+    OWN_EXPORT.with(|own| own.set(true));
+    let stated = recover_isolated_callee(arch, entry, 0, None, Nesting::Own(purpose), |arch, export| {
+        let name = format!("sub_{:x}", entry.get_offset());
+        let _ = crate::p4_calls::kuna_protoorder::park_recovered(
+            arch,
+            entry,
+            &name,
+            export,
+            export.get_func_proto(),
+            crate::p4_calls::kuna_protoorder::ProtoOrderMode::Types,
+        );
+        arch.kuna_protoorder_types.get(&key).cloned()
+    });
+    OWN_EXPORT.with(|own| own.set(false));
+    arch.kuna_protoorder_types = prior;
+    arch.kuna_returned_outputs = returned;
+    stated.map(|types| (key, types))
+}
+
+/// How a nested drive stands to the function the caller asked for.
+#[derive(Clone, Copy)]
+enum Nesting {
+    /// A callee whose contract the caller recovers: a batch drive one level
+    /// down ([`CONTRACT_DEPTH`] 1), which recovers nothing of its own callees.
+    Contract,
+    /// (kuna `gottailcall`) A bound PLT stub's export, decompiled as its own
+    /// decompile on the stub's surface is: `purpose`'s drive at depth 0
+    /// ([`recover_own_export`]).
+    Own(DrivePurpose),
+}
+
 fn recover_isolated_callee<T>(
     arch: &mut Architecture,
     entry: &Address,
     size: int4,
     instruction_limit: Option<u32>,
+    nesting: Nesting,
     extract: impl FnOnce(&mut Architecture, &Funcdata) -> Option<T>,
 ) -> Option<T> {
+    let (depth, purpose) = match nesting {
+        Nesting::Contract => (1, DrivePurpose::Batch),
+        Nesting::Own(purpose) => (0, purpose),
+    };
     let saved_deadline = arch.kuna_fn_deadline;
     let saved_action = arch.allacts.get_current_name().to_string();
     let saved_max_instructions = arch.max_instructions;
@@ -2189,6 +2291,16 @@ fn recover_isolated_callee<T>(
     let staged_model = arch.kuna_pending_proto_model.take();
     let saved_record_names = arch.kuna_record_names;
     let saved_prior_names = std::mem::take(&mut arch.kuna_prior_names);
+    // (kuna `formatstring static`) The callee's own decompile, the console's
+    // decompile step, installs the per-call-site overrides the load-time resolver
+    // parked for it, withdraws those its first drive contradicts, adds those the
+    // format loop finds in that drive (`formatstring full`) and drives it again.
+    // This drive does the same, with the console's own audit and loop: without
+    // the overrides its statement typed a `printf("%d", x)` argument `unsigned
+    // int` where the callee's own decompile says `int`, and a bound PLT stub,
+    // whose export this drive decompiles ([`recover_own_export`]), printed
+    // another prototype than its export.
+    let mut sites = parked_format_sites(arch, entry);
     let saved_format_sites = std::mem::take(&mut arch.format_override_callpoints);
     let saved_readonly = arch.readonlypropagate;
     let name = format!("sub_{:x}", entry.get_offset());
@@ -2200,12 +2312,29 @@ fn recover_isolated_callee<T>(
         arch.flowoptions &= !crate::flow::flow_flags::ignore_outofbounds;
         arch.flowoptions |= crate::flow::flow_flags::error_outofbounds;
     }
-    CONTRACT_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    CONTRACT_DEPTH.with(|d| d.set(d.get() + depth));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let callee = decompile_func(arch, &name, entry.clone(), size).ok()?;
+        let mut callee = drive_with_format_sites(arch, &name, entry, size, &sites, &[], purpose).ok()?;
+        let withdrawn = match arch.format_site_audit {
+            Some(audit) if !sites.is_empty() => audit(arch, &callee, &sites),
+            _ => Vec::new(),
+        };
+        let mut discovered: Vec<(Address, crate::fspec::PrototypePieces)> = Vec::new();
+        if let Some(discover) = arch.format_site_discovery {
+            for (callpoint, pieces) in discover(arch, &callee) {
+                let at = callpoint.get_offset();
+                if !sites.iter().any(|site| site.callpoint == at) && !discovered.iter().any(|(a, _)| a.get_offset() == at) {
+                    discovered.push((callpoint, pieces));
+                }
+            }
+        }
+        if !withdrawn.is_empty() || !discovered.is_empty() {
+            sites.retain(|site| !withdrawn.contains(&site.callpoint));
+            callee = drive_with_format_sites(arch, &name, entry, size, &sites, &discovered, purpose).ok()?;
+        }
         extract(arch, &callee)
     }));
-    CONTRACT_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    CONTRACT_DEPTH.with(|d| d.set(d.get() - depth));
     arch.kuna_fn_deadline = saved_deadline;
     let _ = arch.allacts.set_current(&saved_action);
     arch.max_instructions = saved_max_instructions;
@@ -2218,6 +2347,54 @@ fn recover_isolated_callee<T>(
     arch.format_override_callpoints = saved_format_sites;
     arch.readonlypropagate = saved_readonly;
     result.ok().flatten()
+}
+
+/// The call-site overrides the load-time format resolver parked for the
+/// function at `entry` (`formatstring static`), which the console's decompile
+/// step installs on that function's own decompile; none where the console's
+/// audit of them ([`Architecture::format_site_audit`]) is not there to run.
+fn parked_format_sites(arch: &Architecture, entry: &Address) -> Vec<crate::kuna_formatstring::ParkedFormatSite> {
+    if !arch.analysis_formatstring.statik() || arch.format_site_audit.is_none() || entry.get_space().is_none() {
+        return Vec::new();
+    }
+    arch.format_call_overrides.get(&entry.get_offset()).cloned().unwrap_or_default()
+}
+
+/// One nested drive of the function at `entry` for `purpose`, with the parked
+/// format `sites` and the `discovered` overrides of the format loop installed as
+/// prototype overrides at their call points.
+fn drive_with_format_sites(
+    arch: &mut Architecture,
+    name: &str,
+    entry: &Address,
+    size: int4,
+    sites: &[crate::kuna_formatstring::ParkedFormatSite],
+    discovered: &[(Address, crate::fspec::PrototypePieces)],
+    purpose: DrivePurpose,
+) -> KunaResult<Funcdata> {
+    let mut overrides: Vec<(Address, crate::fspec::PrototypePieces)> = entry.get_space().map_or_else(Vec::new, |space| {
+        sites.iter().map(|site| (Address::new(Rc::clone(space), site.callpoint), site.pieces.clone())).collect()
+    });
+    overrides.extend(discovered.iter().cloned());
+    arch.format_override_callpoints = sites
+        .iter()
+        .map(|site| site.callpoint)
+        .chain(discovered.iter().map(|(at, _)| at.get_offset()))
+        .collect();
+    decompile_func_full_with_override_dyn(
+        arch,
+        name,
+        entry.clone(),
+        size,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        &overrides,
+        &[],
+        purpose,
+    )
 }
 
 /// The direct-callee statements whose callee lies on a call cycle with the root
@@ -2479,7 +2656,8 @@ fn decompile_func_full_with_objects_inner(
         (Some(outer), Some(requested)) => Some(outer.min(requested)),
         (outer, requested) => outer.or(requested),
     };
-    let _deadline_scope = DeadlineScope::enter(arch.kuna_fn_deadline);
+    let drive_deadline = arch.kuna_fn_deadline;
+    let _deadline_scope = DeadlineScope::enter(drive_deadline);
     // (ghidra-mode, Phase 4) Take the staged name recommendations UP FRONT so
     // an early flow failure can never leak them into a later drive.
     let staged_name_recs = std::mem::take(&mut arch.kuna_pending_name_recs);
@@ -2487,8 +2665,10 @@ fn decompile_func_full_with_objects_inner(
     let staged_proto_model = arch.kuna_pending_proto_model.take();
     let prior_names = arch.kuna_prior_names.clone();
     let record_names = arch.kuna_record_names;
-    // (kuna `elfmain`) The C runtime's declaration for this function when it is
-    // an executable's own symbol-named `main` that no other stream declares.
+    // (kuna `elfmain`, `machomain`) The C runtime's declaration for this function
+    // when it is an executable's own `main` (symbol-named, or the Mach-O
+    // `LC_MAIN` convention's) that no other stream declares.
+    let image_apple = arch.image_apple;
     let elfmain_rt = match &arch.elfmain_main_decl {
         Some((at, pieces))
             if pending_proto.is_none()
@@ -2624,9 +2804,15 @@ fn decompile_func_full_with_objects_inner(
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
             // their own recovery goes (`kuna_elfmaindecl`).
+            // (kuna `machomain`) Except those of a Mach-O's that takes them locked.
+            let through = if image_apple { crate::kuna_mainargs::seed(arch, &mut fd, &rt.slots) } else { None };
+            let stated = through.filter(|_| !rt.is_locked()).map(|through| rt.stated(through));
+            let rt = stated.as_ref().unwrap_or(rt);
             fd.apply_locked_prototype_with_model(&rt.output, None)?;
-            fd.get_func_proto_mut().set_input_lock(false);
-            fd.kuna_set_elfmain(Some(rt.fresh()));
+            if !rt.is_locked() {
+                fd.get_func_proto_mut().set_input_lock(false);
+                fd.kuna_set_elfmain(Some(rt.fresh()));
+            }
         } else if let Some(model) =
             fd.get_arch().bound_proto_model(&entry_addr)
         {
@@ -2738,7 +2924,7 @@ fn decompile_func_full_with_objects_inner(
         if (purpose == DrivePurpose::SingleFunction || arch.kuna_tail_callee_batch)
             && CONTRACT_DEPTH.with(|d| d.get()) == 0
         {
-            bootstrap_tail_callees(arch, &fd);
+            bootstrap_tail_callees(arch, &fd, purpose);
         }
         // (kuna `protoorder types`) The parameter types callees decompiled earlier stated.
         crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, &mut fd);
@@ -2795,10 +2981,16 @@ fn decompile_func_full_with_objects_inner(
     // (kuna `stackstoreguard`) Likewise without runs over the zero stores after an
     // array, once a layout with one spoiled at that window.
     let mut zero_runs = true;
+    // (kuna `machomain`) What was left of the budget when the kept run ended.
+    let mut render_left = None;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
-        // runtime seed typed and named is decompiled again without the seed.
-        let mut elfmain = elfmain_rt.as_ref();
+        // runtime seed typed and named is decompiled again without the seed. (kuna
+        // `machomain`) A Mach-O's is decompiled again with the declaration locked
+        // through the last argument it reads, if there is time for it; the first
+        // run's result is kept where that fails, and its time to print either way.
+        let mut elfmain = elfmain_rt.clone();
+        let mut first_main = None;
         let result = loop {
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
@@ -2808,7 +3000,7 @@ fn decompile_func_full_with_objects_inner(
             // it prints fewer loops and no more gotos.
             let mut threaded: Option<(KunaResult<Funcdata>, (usize, int4))> = None;
             let mut thread_judged = false;
-            let result = loop {
+            let mut result = loop {
                 let latch_join = joined.is_none();
                 let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
@@ -2828,7 +3020,7 @@ fn decompile_func_full_with_objects_inner(
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, narrow, zero_runs, None, &seed, elfmain, latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2861,7 +3053,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
+                    match attempt(None, unguarded, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }
@@ -2894,9 +3086,23 @@ fn decompile_func_full_with_objects_inner(
                     }
                 }
             };
-            if elfmain.is_some() && !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
-                elfmain = None;
-                continue;
+            if let Some(rt) = elfmain.take() {
+                if let Some(first) = first_main.take() {
+                    if result.is_err() {
+                        result = first;
+                    }
+                } else if let Some(fd) = result.as_ref().ok().filter(|_| image_apple) {
+                    let left = drive_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+                    elfmain = crate::kuna_elfmaindecl::restated(&rt, fd)
+                        .filter(|_| crate::kuna_elfmaindecl::rerun_fits(now.elapsed() + followed, left));
+                    if elfmain.is_some() {
+                        render_left = left;
+                        first_main = Some(result);
+                        continue;
+                    }
+                } else if !result.as_ref().is_ok_and(crate::kuna_elfmaindecl::settled) {
+                    continue;
+                }
             }
             break result;
         };
@@ -2919,7 +3125,7 @@ fn decompile_func_full_with_objects_inner(
     // (kuna decompile-all watchdog) Disarm the deadline once the drive is over so
     // no later, non-drive pipeline run (console sub-queries) consults a stale one;
     // what is left of it goes with the function to bound its rendering.
-    let left = arch.kuna_fn_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+    let left = drive_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())).max(render_left);
     arch.kuna_fn_deadline = outer_deadline;
     result.and_then(|mut fd| {
         crate::kuna_stackobjectasserts::validate(&fd).map_err(KunaError::lowlevel)?;
@@ -3303,7 +3509,9 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
 /// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
-/// for a bit reinterpretation ([`crate::kuna_compactc`]).
+/// for a bit reinterpretation ([`crate::kuna_compactc`]), and for AArch64
+/// `KUNA_ENTRY_SP`, the stack pointer a function was entered with
+/// ([`crate::kuna_callerstack`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
@@ -3313,6 +3521,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
     if arch.print().options.compact_c.bitcast_macro() {
         out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
+    if crate::kuna_callerstack::is_aarch64(arch) {
+        out.push_str(crate::kuna_callerstack::ENTRY_SP_DEFINE);
     }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves

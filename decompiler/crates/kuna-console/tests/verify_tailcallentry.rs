@@ -32,6 +32,7 @@
 //! rule — the one the proposal measured at 39% precision — accepts every one of
 //! them.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use kuna_analysis::listing::kuna_tailcallentry::tail_call_entries;
@@ -81,6 +82,9 @@ fn bootstrap(on: bool) -> kuna_console::engine::ConsoleProgram {
     prog.arch_mut()
         .set_kuna_option("tailcallentry", if on { "on" } else { "off" })
         .expect("tailcallentry flips");
+    // `helper` ends in the endless loop SPIN, so the reach rule states that it does
+    // not return and `_start` ends at its call, before the tail call under test.
+    prog.arch_mut().set_kuna_option("noreturn_reach", "off").expect("noreturn_reach flips off");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
     prog
 }
@@ -214,7 +218,7 @@ fn a_partition_only_listing_yields_no_tail_call_entries() {
     let full = build(ListingDetail::FULL);
     let lean = build(ListingDetail::PARTITION_ONLY);
 
-    let accepted = tail_call_entries(&file, &full, &Default::default());
+    let accepted = tail_call_entries(&file, &full, &BTreeSet::new(), &BTreeSet::new());
     assert!(
         accepted.contains(&TAIL_VMA),
         "the full build must accept {TAIL_VMA:#x} or the comparison is vacuous \
@@ -228,7 +232,7 @@ fn a_partition_only_listing_yields_no_tail_call_entries() {
         lean.num_instructions()
     );
     assert!(
-        tail_call_entries(&file, &lean, &Default::default()).is_empty(),
+        tail_call_entries(&file, &lean, &BTreeSet::new(), &BTreeSet::new()).is_empty(),
         "a partition-only Listing carries neither model the guards read, so the \
          pass must yield nothing rather than accept on vacuous evidence"
     );

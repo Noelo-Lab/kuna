@@ -235,6 +235,15 @@ pub fn check_input_trial_use(
             trial.set_ancestor_solid();
             trial.mark_active();
         } else if {
+            // (kuna `machomain`) `main`'s own argument, which the callee takes.
+            let t = data.get_call_specs(idx).active_input().get_trial(i);
+            crate::p4_calls::kuna_mainargs::hands_on(data, idx, vn, t.get_address(), t.get_size())
+        } {
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            trial.set_ancestor_realistic();
+            trial.set_ancestor_solid();
+            trial.mark_active();
+        } else if {
             let t = data.get_call_specs(idx).active_input().get_trial(i);
             data.get_call_specs(idx).carries_jump_target(t.get_address(), t.get_size())
         } {
@@ -366,6 +375,11 @@ pub fn check_input_trial_use(
                     {
                         data.get_call_specs_mut(idx).get_active_input().mark_needs_final_check();
                     }
+                } else if crate::p4_calls::kuna_passthrough::stated_taken(data, idx, i, true) {
+                    // (kuna `passthrough`) A float slot the callee states and
+                    // its body reads holds the argument whatever else the value
+                    // does past the call; see the function.
+                    data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
                 } else if !crate::p4_calls::kuna_varargformat::activate_trial(
                     data, idx, i, &format_arguments,
                 ) {
@@ -376,6 +390,8 @@ pub fn check_input_trial_use(
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,
             ) {
+            } else if crate::p4_calls::kuna_passthrough::stated_taken(data, idx, i, false) {
+                data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
             } else if vn_is_input || {
                 // (kuna) `passthrough`: the incoming register carried past calls
                 // that leave it alone, to a callee whose recovered prototype

@@ -2090,6 +2090,9 @@ impl Heritage {
             {
                 effecttype = effect_type::KILLEDBYCALL;
             }
+            if effecttype == effect_type::UNKNOWN_EFFECT && fd.kuna_returns_member(op, &trans_addr, size) {
+                effecttype = effect_type::KILLEDBYCALL;
+            }
             if readonly && effecttype == effect_type::UNKNOWN_EFFECT {
                 effecttype = effect_type::UNAFFECTED;
             }
@@ -5949,8 +5952,12 @@ impl Heritage {
             self.pointer_spills.truncate(found.1);
             self.direct_spills.truncate(found.2);
         }
-        if unknown_stack_storage && check_free_stores {
-            return self.protect_free_stores(fd, spc, free_stores);
+        let frame_stores = super::kuna_framestores::mark(fd, spc);
+        if unknown_stack_storage && check_free_stores && self.protect_free_stores(fd, spc, free_stores) {
+            // The rerun after renaming decides these again, so that a STORE it
+            // finds at an indexed address still gets its guard record.
+            free_stores.extend(frame_stores);
+            return true;
         }
         false
     }

@@ -2202,6 +2202,14 @@ the local variable. It also applies to filtered selections, `--jobs`, and
 from the output supplies no declaration for this conversion. Standalone and
 streamed output do not perform this batch reconciliation.
 
+An import's stub, whose jump kuna cannot follow, is defined as
+`unsigned long strfry(KUNA_ANY_ARGS)`: kuna does not know what the import takes,
+and `(void)` would say it takes nothing. The header of a `decompile-project`
+export or a unit defines the macro; the text of `decompile-all` and the `code` of
+the JSON documents only name it. `kuna decompile` without `--json` prints `(void)`
+there. To state the parameters, name them:
+`--assert 'prototype strfry char *strfry(char *s)'`.
+
 ### `--option protoorder` — decompile callees first (on by default)
 
 `decompile-all` used to decompile in address order, so each function was typed
@@ -3189,10 +3197,15 @@ Behaviors specific to `decompile-all`:
     or table, and neither does a serial run that is not callee-first. The
     register arguments a serial run recovers by default on a 32-bit MSVC image
     (`calleereginputs usercall`) need every caller and callee too, so a pool
-    does not print them. Under
-    `--jobs N` with the default, the parent prints a note and call-argument
-    types, those arguments and array globals can differ from the serial run; add
-    `--option protoorder off` to both to compare them byte for byte.
+    does not print them. A PLT stub's own tail call to the export the image
+    binds it to takes the export's whole prototype where that is proven; where
+    the export declares none, the proof is the export's recovered statement,
+    which a pool worker does not hold, so the pool prints that tail call with a
+    warning, as a serial run with `--option protoorder off` does. Under
+    `--jobs N` with the default, the parent prints a note and
+    call-argument types, those arguments, array globals and those stubs can
+    differ from the serial run; add `--option
+    protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*
@@ -5710,10 +5723,10 @@ it needs to drive it.
 | `jvm` | `docs/jvm.md` | the JVM engine: its inputs, the JDK it reads, the options worth knowing, Kotlin output, failures, its limits |
 | `options-jvm` | `docs/options-jvm.md` | the generated `jvm_*` option catalog |
 
-`docs/options.md` is generated (`kuna catalog --markdown > docs/options.md`) and dominates
-the embedded bytes at ~281 KB. A test asserts the embedded copy is byte-identical to the file
-on disk, so a rebuild cannot ship a stale catalog — the same hazard
-`kuna-decomp/tests/options_md_fresh.rs` guards for the file itself.
+The `options` topic is not embedded: `kuna docs options` renders the catalog in-process
+from the registry the binary was built with (the bytes of `kuna catalog --markdown`), so
+it cannot be stale. `docs/options.md` holds the same bytes for reading on GitHub, and
+`kuna-decomp/tests/options_md_fresh.rs` fails when a PR leaves it behind the registry.
 
 Exit codes: `0` ok, `2` unknown topic (the message lists the valid ones).
 

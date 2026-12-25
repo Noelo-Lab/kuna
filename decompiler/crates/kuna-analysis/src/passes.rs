@@ -152,13 +152,18 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // name on every GUI or console PE; the commit applies each to the function
         // that carries the name, whichever source named it.
         Box::new(crate::entry::kuna_entrymainproto::EntryMainProtoPass),
-        // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype: the load
-        // command whose `entryoff` field is documented as the offset of `main()`
-        // names that routine `main` and declares it `int main(int, char **)`, so a
-        // stripped Mach-O stops reporting its program entry as one more `sub_<addr>`
-        // in an inventory of them. Registered always (the pass self-gates on a
-        // Mach-O `MH_EXECUTE` carrying `LC_MAIN` whose entry is unnamed, so it emits
-        // nothing anywhere else). After EntryDiscoveryPass, whose commit
+        // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype:
+        // `LC_MAIN`'s `entryoff` is the linker's entry symbol, which Apple's `ld`,
+        // LLVM's `ld64.lld` and Zig's default to `_main`. Where the image's version
+        // command is one of theirs and no Go marker is present, the pass
+        // names that routine `main` and declares it `int main(int, char **, ...)` as
+        // far as its body reads or hands on the arguments, so a stripped Mach-O
+        // stops reporting its program entry as one more `sub_<addr>` in an
+        // inventory of them. The image does not record `-e`, so an entry
+        // linked with it is named `main` all the same (the module doc's limit).
+        // Registered always (the pass self-gates on a Mach-O `MH_EXECUTE` carrying
+        // `LC_MAIN` whose entry is unnamed and whose linker is one of those, so it
+        // emits nothing anywhere else). After EntryDiscoveryPass, whose commit
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.
         Box::new(crate::entry::kuna_machomain::MachoMainPass),
@@ -907,6 +912,19 @@ pub fn run_listing_consumers_replaying_observed(
         let go = crate::pclntab::function_entries(&file);
         seeds.retain(|seed| go.binary_search(seed).is_err());
     }
+    if !arch.kuna_seeded_entries.is_empty() {
+        let execs = crate::entry::executable_sections(&file);
+        let seeded: Vec<u64> = arch
+            .kuna_seeded_entries
+            .iter()
+            .copied()
+            .filter(|&vma| crate::entry::in_executable_section(&execs, vma))
+            .collect();
+        vouched.extend(seeded.iter().copied());
+        seeds.extend(seeded);
+        seeds.sort_unstable();
+        seeds.dedup();
+    }
     let bracket_evidence = std::cell::OnceCell::new();
     let bracket = |exec: &[(u64, u64)]| {
         Some(bracket_evidence.get_or_init(|| crate::aif::kuna_aifbracket::BracketEvidence::from_object(&file, exec)))
@@ -1051,10 +1069,30 @@ pub fn run_listing_consumers_replaying_observed(
             );
         }
     }
-    // (kuna `thunkentry`, `addrtakenentry`) Where the walk's own function set is
-    // committed (`funcdisc_recursive`, `fast_funcdisc`).
+    // (kuna `thunkentry`, `ptrrange`, `addrtakenentry`) Where the walk's own
+    // function set is committed (`funcdisc_recursive`, `fast_funcdisc`).
     let walk_committed = (arch.analysis_listing && arch.analysis_funcstart_patterns)
         || arch.analysis_fast_funcdisc;
+    // (kuna `ptrrange`) The functions of a pointer table a call is given both
+    // ends of, such as a C runtime's initializers, re-seed the walk.
+    // See `listing/kuna_ptrrange.rs`.
+    if walk_committed {
+        if let Some(ranges) = crate::listing::kuna_ptrrange::PointerRanges::new(&file) {
+            for _ in 0..crate::listing::kuna_ptrrange::MAX_ROUNDS {
+                let found = ranges.entries(&listing);
+                if found.is_empty() {
+                    break;
+                }
+                vouched.extend(found.iter().copied());
+                seeds.extend(found);
+                seeds.sort_unstable();
+                seeds.dedup();
+                listing = listing.resume(
+                    &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
+                );
+            }
+        }
+    }
     // (kuna `addrtakenentry`) Code whose address the program takes and no flow
     // reaches re-seeds the walk, which resumes from the Listing it already has.
     // See `aif/kuna_addrtakenentry.rs`.
@@ -1386,7 +1424,15 @@ pub fn run_listing_consumers_replaying_observed(
                 seeds.extend(guessed.iter().copied());
                 seeds.sort_unstable();
                 seeds.dedup();
-                if seeds.len() != before {
+                // The code the gap walk found to be a block of another function is
+                // walked for what it calls, and is no function itself.
+                let mut blocks: std::collections::BTreeSet<u64> = checked.blocks.iter().copied()
+                    .filter(|at| seeds.binary_search(at).is_err() && listing.function_at(*at).is_none())
+                    .collect();
+                if seeds.len() != before || !blocks.is_empty() {
+                    let mut roots = seeds.clone();
+                    roots.extend(blocks.iter().copied());
+                    roots.sort_unstable();
                     use crate::listing::kuna_armwalkmode::{misread_callees, misread_entries};
                     let misread = if crate::loadimage_object::is_arm32_language(&arch.archid) {
                         misread_entries(&listing, arch, code_space, guessed.iter().copied())
@@ -1394,8 +1440,10 @@ pub fn run_listing_consumers_replaying_observed(
                         Vec::new()
                     };
                     listing = listing.resume(
-                        &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
+                        &file, arch, translate, &roots, &funcsym_seeds, &seed_names, detail, plan,
                     );
+                    blocks.retain(|&at| !listing.is_called(at));
+                    listing.forget_functions(&blocks);
                     if !misread.is_empty() {
                         listing.forget_functions(&misread_callees(&listing, arch, code_space, misread, &seeds));
                     }
@@ -1462,8 +1510,24 @@ pub fn run_listing_consumers_replaying_observed(
     if arch.analysis_listing && arch.analysis_tailcallentry {
         let mut tce_out = AnalysisOutput::default();
         tce_out.entries =
-            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed);
+            crate::listing::kuna_tailcallentry::tail_call_entries(&file, &listing, &guessed, &vouched);
         out.push(("tailcallentry", tce_out));
+    }
+
+    // (kuna `sizedend`) A function that ends in a call the walk does not know to be
+    // no-return runs on, in the walk, into the code after it, and a function there
+    // that nothing calls directly is absorbed. The symbol table states where the
+    // first one ends; this starts a function past its end and padding, reading the
+    // completed walk and emitting entries only. See `listing/kuna_sizedend.rs`.
+    if arch.analysis_listing && arch.analysis_sizedend {
+        let mode = arch
+            .manage()
+            .get_default_code_space()
+            .map(|space| crate::aif::kuna_poolentry::DecodeMode { arch, code_space: std::rc::Rc::clone(space) });
+        let entries = crate::listing::kuna_sizedend::sized_end_entries(&file, &listing, &|at, operands| {
+            crate::aif::kuna_poolentry::literal_target(at, operands, mode.as_ref()?)
+        });
+        out.push(("sizedend", AnalysisOutput { entries, ..Default::default() }));
     }
 
     // (kuna `calltable`) Call tables add their targets as entries; a discovered
@@ -1572,7 +1636,7 @@ pub fn run_listing_consumers_replaying_observed(
                 candidates.extend(o.entries.iter().copied());
                 no_return.extend(o.noreturn.iter().map(|f| f.addr));
                 pools.extend(o.arm_pool_extents.iter().copied());
-                if matches!(*id, "ptrentry" | "calltable") {
+                if matches!(*id, "ptrentry" | "calltable" | "sizedend") {
                     vouched.extend(o.entries.iter().copied());
                 }
             }
