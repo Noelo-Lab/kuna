@@ -4413,6 +4413,19 @@ arm-linux-gnueabihf-gcc -O2 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-i
 `leftover` passes a variadic function less than its earlier call left on the stack. Used by
 `kuna-cli/tests/calleereadarg_forwarded.rs`.
 
+## variadic_error_win64.dll
+
+`variadic_error_win64.dll` (3072 bytes, SHA-256
+`5fd7ccd6861fbc7466ddb81fb3443fa718b009aeb69f8aec0b528c2228697cf3`) is built from `variadic_error.c` with
+x86_64-w64-mingw32-gcc 16.2.0:
+
+```
+x86_64-w64-mingw32-gcc -O2 -fno-asynchronous-unwind-tables -nostdlib -shared -s \
+  -Wl,--no-insert-timestamp -Wl,-e,0 variadic_error.c -o variadic_error_win64.dll
+```
+
+`fail` is variadic and does not return. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
 ## variadic_registers_x86_64.so
 
 `variadic_registers_x86_64.so` (2472 bytes, SHA-256

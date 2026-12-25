@@ -263,6 +263,15 @@ pub(crate) fn may_save_varargs(own: &CalleeEntryDead, (a, s): &(Address, int4)) 
     own.proves_read(a, *s) && !own.reads_low_byte(a, *s, false, false) && !own.stores_below_another(a, *s)
 }
 
+/// Does the calling function's own entry walk `own`, finished or not, show `last` saved
+/// and used no other way? [`may_save_varargs`] needs a finished walk, and that of a
+/// variadic function which ends in a call that does not return stops early (mujs
+/// `js_error` on Windows x64). The `va_list` it hands on in `last` would make every
+/// register it saves a parameter, and its callers forward registers they never set.
+fn only_saves_last(own: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    own.saves_low_byte(a, *s) && !own.prefix_reads_low_byte(a, *s)
+}
+
 /// Record the calls this rule must leave alone, before heritage folds the
 /// writes that identify them away: each call the function sets up as variadic
 /// (SysV's `xor %eax,%eax` vector-register count), and every call of a function
@@ -329,9 +338,10 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let list: Vec<(Address, int4)> = data
         .kuna_binding_statement(entry)
         .map_or_else(Vec::new, |s| s.inputs.iter().map(|(a, size, _)| (a.clone(), *size)).collect());
-    let last_taken =
-        last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|(l, walk)| takes_last(walk, &list, l));
     let own = data.kuna_callee_entry_dead(data.get_address()).filter(|_| !declared_fixed(data));
+    let last_taken = last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|(l, walk)| {
+        takes_last(walk, &list, l) && !own.is_some_and(|own| only_saves_last(own, l))
+    });
     if let (Some(own), Some(last)) = (own, last.as_ref()) {
         if may_save_varargs(own, last) {
             return None;

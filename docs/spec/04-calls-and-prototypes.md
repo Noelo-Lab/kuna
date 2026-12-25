@@ -3453,7 +3453,11 @@ classified:
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
-  `cliPrintfva` its saved `r1`-`r3`). A register-save prologue only stores
+  `cliPrintfva` its saved `r1`-`r3`). A walk of the entry that stops early
+  answers too where the callee takes the last register
+  (`kuna_calleereadarg.rs (only_saves_last)`): mujs `js_error` on Windows x64
+  ends in a call that does not return, and with its `va_list` passed on in
+  `r9`, `js_pop` printed as a function of four parameters. A register-save prologue only stores
   the registers, so an entry that reads the last one some other way takes it
   as a named parameter and the function is not variadic on that account:
   clang keeps a sixth `int` parameter with `mov %r9d,%ebx`, and the function

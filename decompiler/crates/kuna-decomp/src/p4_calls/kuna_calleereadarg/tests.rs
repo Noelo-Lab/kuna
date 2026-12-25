@@ -91,6 +91,19 @@ fn a_callee_whose_list_lacks_the_last_register_does_not_take_it() {
     assert!(!takes_last(&body(&[0x80, 0x88], true), &[loc(&reg, 0x80)], &loc(&reg, 0x88)));
 }
 
+/// mujs `js_error` on Windows x64 stores `r9` in its home slot and ends in a call that
+/// does not return, so its walk is abandoned; a function that also computes with the
+/// register has it as a named parameter.
+#[test]
+fn an_abandoned_walk_still_shows_a_save_of_the_last_register() {
+    let last = loc(&reg_space(), 0x88);
+    let save = body(&[0x80], true).with_saved_byte(0x88).abandoned();
+    assert!(!may_save_varargs(&save, &last));
+    assert!(only_saves_last(&save, &last));
+    let named = body(&[0x80, 0x88], true).with_saved_byte(0x88).abandoned();
+    assert!(!only_saves_last(&named, &last));
+}
+
 /// A walk that did not cover the body proves no read.
 #[test]
 fn an_incomplete_walk_declines() {

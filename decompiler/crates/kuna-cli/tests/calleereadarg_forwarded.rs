@@ -252,6 +252,19 @@ fn a_stack_slot_stored_for_an_earlier_call_is_no_argument() {
     assert_eq!(arguments(body("passed"), "set"), 7, "{text}");
 }
 
+/// `fail` is variadic and ends in a call that does not return, so the walk of its own entry
+/// stops early. Handing its `va_list` on in `r9` would make `r8` and `r9` parameters of
+/// `fail`, and then of `pop`, which sets neither.
+#[test]
+fn a_variadic_function_that_does_not_return_keeps_its_saved_registers() {
+    let (text, err, code) =
+        common::run_kuna(&["decompile-all", &common::fixture("variadic_error_win64.dll")]);
+    assert_eq!(code, 0, "{text}{err}");
+    let pop = text.split("// Function: pop @").nth(1).unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(arguments(pop, "pop"), 2, "{pop}");
+    assert_eq!(arguments(pop, "fail"), 2, "{pop}");
+}
+
 /// `message` and `message_at` leave their named parameters in their registers for the call,
 /// and `va_start` states how many there are.
 #[test]
