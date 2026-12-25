@@ -1825,7 +1825,7 @@ only (`tests/stages/kuna-testjoin-entry.xml`).
 (ActionIteRegion)`. *Pattern:* the assignment diamond a source ternary
 compiles to — a 3-component `BlockIf` with no goto, whose condition leaf's
 only printed op is the `CBRANCH` and whose two arms are each a single `COPY`
-to the same storage. *Transform:* **print-only** — set the `kuna_iteregion`
+to the same variable. *Transform:* **print-only** — set the `kuna_iteregion`
 addl-flag on the matched CBRANCH; the S9 printer
 (`decompiler/crates/kuna-decomp/src/p9_emit/printc.rs`, via
 `kuna_iteregion.rs (match_ite_assignment)`) re-derives the match and emits
@@ -1833,10 +1833,11 @@ addl-flag on the matched CBRANCH; the S9 printer
 genuinely new piece (upstream printc has no ternary operator). No p-code is
 touched; the arm COPYs stay live so later uses render unchanged. *Failure:*
 declines any deviation — multi-statement arms, different destinations, a
-side effect riding the condition. The two arms must assign one variable: the
-same storage, or two storages of one high variable, which the printer names as
-one variable (an optimizing compiler often builds the value in `eax` in one arm
-and `ebx` in the other, joined by a register copy). **`iteexpr` (option,
+side effect riding the condition. The two arms must assign one high variable
+(`kuna_iteregion.rs (same_high)`), whatever its storage: an optimizing compiler
+often builds the value in `eax` in one arm and `ebx` in the other, joined by a
+register copy, and `if (c) a = x; else b = y;` can build both values in `eax`
+(`tests/stages/kuna-iteregion-twovariables.xml`). **`iteexpr` (option,
 default on)** broadens
 `single_assign_arm` from a plain `COPY` arm to any single **computed** pure-value
 op (`v = *p`, `v = b + 5` — a `LOAD`/`INT_*`/`PTR*`/`CAST`/`SUBPIECE`, whose
@@ -1865,7 +1866,7 @@ guess with what the binary records (see *iteregion auto* below).
 (ActionIteBoolean)`. *Pattern:* the boolean **materialization** diamond a source
 `x = a && b;` compiles to at `-O0` — a 3-component `BlockIf` with no goto whose
 two arms are each a single `COPY` of the constants `1` and `0` (in either order)
-to the same integral storage, and whose condition component is either a clean
+to one integral variable, and whose condition component is either a clean
 `CBRANCH` leaf or the folded short-circuit `BlockCondition` chain. *Transform:*
 **print-only** — set the `kuna_iteboolean` addl-flag on the condition's terminal
 `CBRANCH`; the S9 printer (via `kuna_iteboolean.rs (match_ite_boolean)`)
