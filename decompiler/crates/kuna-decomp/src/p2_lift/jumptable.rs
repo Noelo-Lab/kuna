@@ -68,6 +68,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, uint4, uint8, uintb, Wrap};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::section_flags;
 
 use crate::block::{block_get_start, BlockKind};
 use crate::funcdata::Funcdata;
@@ -5277,12 +5278,14 @@ impl JumpModel for JumpBasicModel {
         if addresstable.is_empty() {
             return Ok(true);
         }
-        let mut i = Self::reasonable_rows(fd, addresstable);
+        let unguarded = self.unguarded(fd);
+        let rows = if unguarded { Self::code_rows(fd, addresstable) } else { addresstable.as_slice() };
+        let mut i = Self::reasonable_rows(fd, rows);
         if i == 0 {
             return Ok(false);
         }
         self.run_on = false;
-        if self.unguarded(fd) {
+        if unguarded {
             if let Some(kept) = self.own_values(fd, addresstable) {
                 self.keep_values(kept);
                 return Ok(true);
@@ -5376,6 +5379,23 @@ impl JumpBasicModel {
         i
     }
 
+    /// (kuna) The leading rows that may be code. A row is none where the segment
+    /// that holds it is not executable. So a table of labels ends at the dynamic
+    /// section behind it, whose tags and sizes are small numbers. Where the first
+    /// row is no code either, the segments say nothing about this table, and every
+    /// row stays. Only for a table that no guard bounds: a row that the code's own
+    /// check lets through is an entry, and code can lie in a segment that is made
+    /// executable at run time.
+    fn code_rows<'a>(fd: &Funcdata, rows: &'a [Address]) -> &'a [Address] {
+        let loader = fd.get_arch().loader.as_ref().and_then(|loader| loader.try_borrow().ok());
+        let Some(loader) = loader else { return rows };
+        let is_no_code = |row: &Address| {
+            loader.backing_segment_flags(row.get_offset()).is_some_and(|flags| flags & section_flags::CODE == 0)
+        };
+        let end = rows.iter().position(is_no_code).filter(|&end| end > 0);
+        &rows[..end.unwrap_or(rows.len())]
+    }
+
     /// (kuna `switchrunon`) Whether no guard bounds the table: the model
     /// recorded none, or (`switchrunonguard`) the variable the table was
     /// sized from can still take the largest value its width allows, so the
@@ -5414,7 +5434,7 @@ impl JumpBasicModel {
         }
         let wrap = values.iter().position(|&value| value < values[0])?;
         let ordered: Vec<Address> = rows[wrap..].iter().chain(&rows[..wrap]).cloned().collect();
-        let reasonable = Self::reasonable_rows(fd, &ordered);
+        let reasonable = Self::reasonable_rows(fd, Self::code_rows(fd, &ordered));
         let own = Self::own_rows(fd, &ordered[..reasonable])?;
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }
