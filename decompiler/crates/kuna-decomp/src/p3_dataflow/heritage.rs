@@ -5949,9 +5949,12 @@ impl Heritage {
             self.pointer_spills.truncate(found.1);
             self.direct_spills.truncate(found.2);
         }
-        super::kuna_framestores::mark(fd, spc);
-        if unknown_stack_storage && check_free_stores {
-            return self.protect_free_stores(fd, spc, free_stores);
+        let frame_stores = super::kuna_framestores::mark(fd, spc);
+        if unknown_stack_storage && check_free_stores && self.protect_free_stores(fd, spc, free_stores) {
+            // The rerun after renaming decides these again, so that a STORE it
+            // finds at an indexed address still gets its guard record.
+            free_stores.extend(frame_stores);
+            return true;
         }
         false
     }

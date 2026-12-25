@@ -1224,6 +1224,12 @@ matched the two branches. By then the stack is in SSA form: the unguarded STORE
 became a write with no reader and was deleted, and SDL_themida lost the start of
 one list walk and the step of the other with no warning.
 
+The mark alone keeps no record of the range a STORE may write, which later passes
+also ask for. So when the discovery runs again after the renaming, it decides the
+STOREs `mark` returned once more: one it now reaches through an index gets its
+record (`heritage.rs (Heritage::reprocess_free_stores)`), and `mark` marks the
+rest again.
+
 On the stack's first pass a LOAD guard found through a spilled pointer forces
 the writes in its window only below the lowest slot above its base that a stack
 pointer was spilled to (`heritage.rs (Heritage::spill_guard_maximum)`). In a

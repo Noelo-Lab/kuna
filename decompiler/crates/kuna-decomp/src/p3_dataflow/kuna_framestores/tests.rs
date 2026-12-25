@@ -130,3 +130,43 @@ fn a_frame_address_is_followed_through_a_slot_not_yet_linked() {
     let store = f.store(decoded);
     assert!(f.marked(store));
 }
+
+#[test]
+fn only_the_stores_marked_here_are_returned() {
+    let mut f = Function::new(true);
+    let address = f.slot_address();
+    let guarded = f.store(address);
+    f.fd.op_mark_spacebase_ptr(guarded);
+    let encoded = f.encoded(address);
+    let decoded = f.encoded(encoded);
+    let store = f.store(decoded);
+    let stack = Rc::clone(&f.stack);
+    assert_eq!(mark(&mut f.fd, &stack), [store]);
+    assert!(mark(&mut f.fd, &stack).is_empty());
+}
+
+#[test]
+fn an_unlinked_read_is_found_by_any_byte_it_shares() {
+    let mut f = Function::new(true);
+    let mut reads = Vec::new();
+    for (offset, size) in [(0x10, 4), (0x14, 4), (0x18, 8), (0x20, 1), (0xffff_fffc, 4)] {
+        let slot = Address::new(Rc::clone(&f.stack), offset);
+        let read = f.fd.new_varnode(size, &slot, None);
+        f.value(OpCode::CPUI_COPY, &[read]);
+        reads.push(read);
+    }
+    let unread = Address::new(Rc::clone(&f.stack), 0x14);
+    f.fd.new_varnode(4, &unread, None);
+    let index = UnlinkedReads::of(&f.fd, &f.stack);
+    let over = |offset, size| {
+        let mut found = Vec::new();
+        index.over(offset, size, &mut found);
+        found
+    };
+    assert_eq!(over(0x10, 4), [reads[0]]);
+    assert_eq!(over(0x13, 2), [reads[0], reads[1]]);
+    assert_eq!(over(0x1f, 1), [reads[2]]);
+    assert_eq!(over(0x1c, 8), [reads[2], reads[3]]);
+    assert!(over(0x21, 0x40).is_empty());
+    assert_eq!(over(0xffff_ffff, 1), [reads[4]]);
+}
