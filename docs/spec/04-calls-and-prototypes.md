@@ -3998,11 +3998,21 @@ behind a call therefore do not turn what that call left in ST0 into a result: re
 recovery follows the copies back, and ST0 is a result only where one path ends in a
 value the function made or in a callee that returns a float
 (`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
-does not want. Where nothing is known of the callee, the function prints as `void`,
-as it does without the load and the store, unless its own callers read a float from
-it. A result is then judged at its last copy, which upstream walks past: the copies
-count toward no depth limit, and the store of `o = *p; *p = o + 1; return o;` or the
-compare of `a > b ? a : b`, which read the same value, do not count against it.
+does not want. A callee returns a float where its prototype or its own recovery says
+so, and where the function itself reads what the call left in ST0, by storing it,
+comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
+because nothing stands there behind a callee that returns none.
+Where neither holds, the function prints as `void`, as it does without the load and
+the store, unless its own callers read a float from it. A result is then judged at its
+last copy, which upstream walks past: the copies count toward no depth limit, and the
+store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
+the same value, do not count against it.
+
+Upstream looks through these copies when it scores the arguments of a call, too. kuna
+does so only on the way to a RETURN (`funcdata_varnode.rs (moved_result)`): an x87
+argument is popped into its stack slot, so a call's float that is stored there is one
+(`g(ldexpl(x, 2))`), and the exchanges between several of them would reach the depth
+limit.
 
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored

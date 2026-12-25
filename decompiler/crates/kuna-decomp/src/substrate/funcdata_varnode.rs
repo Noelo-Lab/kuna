@@ -2419,10 +2419,7 @@ impl Funcdata {
                             .map(|ov| ov.get_space().get_type() == spacetype::IPTR_INTERNAL)
                             .unwrap_or(false);
                         let in0 = o.get_in(0);
-                        let in0_incid = in0
-                            .and_then(|iv| self.vbank().get(iv))
-                            .map(|iv| iv.is_incidental_copy())
-                            .unwrap_or(false);
+                        let in0_incid = in0.is_some_and(|iv| self.moved_result(opmatch, iv));
                         if !out_internal && !o.is_incidental_copy() && !in0_incid {
                             cur_flags |= traverse_flags::actionalt;
                         }
@@ -2589,6 +2586,17 @@ impl Funcdata {
         found
     }
 
+    /// Is a copy out of `vn` bookkeeping on the way to `reader`, a RETURN: is `vn` one of the
+    /// registers `<incidentalcopy>` lists?
+    ///
+    /// (kuna) Upstream looks through these copies on the way to a call as well. An argument is
+    /// popped into its stack slot, so what a call left in ST0 is one (`g(ldexpl(x, 2))`), and the
+    /// `fxch`s between several of them would use up `maxlevel`.
+    fn moved_result(&self, reader: OpId, vn: VarnodeId) -> bool {
+        self.vbank().get(vn).is_some_and(|v| v.is_incidental_copy())
+            && self.obank().get(reader).is_some_and(|o| o.code() == OpCode::CPUI_RETURN)
+    }
+
     /// The C++ `ancestorOpUse` body for one Varnode, recursing through
     /// [`ancestor_op_use_in`](Self::ancestor_op_use_in).
     #[allow(clippy::too_many_arguments)]
@@ -2629,8 +2637,10 @@ impl Funcdata {
         match code {
             OpCode::CPUI_INDIRECT => {
                 if self.obank().get(def).map(|o| o.is_indirect_creation()).unwrap_or(false) {
-                    let result = self.kuna_forced_scoring() || crate::kuna_x87return::left_by_call(self, def);
-                    return Ancestry::of(result && self.only_op_use(invn, op, trial, main_flags));
+                    return Ancestry::of(
+                        (self.moved_result(op, invn) && crate::kuna_x87return::left_by_call(self, def))
+                            || (self.kuna_forced_scoring() && self.only_op_use(invn, op, trial, main_flags)),
+                    );
                 }
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
                 if let Some(in0) = in0 {
@@ -2708,10 +2718,7 @@ impl Funcdata {
                     .unwrap_or(false);
                 let incidental = self.obank().get(def).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
-                let in0_incid = in0
-                    .and_then(|v| self.vbank().get(v))
-                    .map(|v| v.is_incidental_copy())
-                    .unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.moved_result(op, v));
                 if space_internal || incidental {
                     if let Some(in0) = in0 {
                         return self.ancestor_op_use_in(memo, maxlevel - 1, in0, op, trial, offset, main_flags);
@@ -2788,10 +2795,7 @@ impl Funcdata {
                     .map(|v| v.get_space().get_type() == spacetype::IPTR_INTERNAL)
                     .unwrap_or(false);
                 let incidental = self.obank().get(def).map(|o| o.is_incidental_copy()).unwrap_or(false);
-                let in0_incid = in0
-                    .and_then(|v| self.vbank().get(v))
-                    .map(|v| v.is_incidental_copy())
-                    .unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.moved_result(op, v));
                 let overlap_match = in0
                     .map(|in0v| {
                         let (inv, in0vn) = (self.vbank().get(invn), self.vbank().get(in0v));
@@ -3304,8 +3308,7 @@ impl AncestorRealistic {
                     .unwrap_or(false);
                 let incid = fd.obank().get(op).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = fd.obank().get(op).and_then(|o| o.get_in(0));
-                let in0_incid =
-                    in0.and_then(|v| fd.vbank().get(v)).map(|v| v.is_incidental_copy()).unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.reader.is_some_and(|reader| fd.moved_result(reader, v)));
                 let in1_off = fd
                     .obank()
                     .get(op)
@@ -3361,8 +3364,7 @@ impl AncestorRealistic {
                     .unwrap_or(false);
                 let incid = fd.obank().get(op).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = fd.obank().get(op).and_then(|o| o.get_in(0));
-                let in0_incid =
-                    in0.and_then(|v| fd.vbank().get(v)).map(|v| v.is_incidental_copy()).unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.reader.is_some_and(|reader| fd.moved_result(reader, v)));
                 let same_addr = {
                     let out = fd.obank().get(op).and_then(|o| o.get_out());
                     match (out.and_then(|v| fd.vbank().get(v)), in0.and_then(|v| fd.vbank().get(v))) {

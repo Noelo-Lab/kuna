@@ -8,19 +8,54 @@ use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::FxHashSet;
 use kuna_num::opcodes::OpCode;
 
-/// Did the call that the INDIRECT creation `def` guards return a float in ST0? The caller has
-/// to pop a float it does not want, so one that still stands there at a RETURN is its result.
+/// Did the call that the INDIRECT creation `def` guards return a float in ST0? Either its callee is
+/// known to, or the function reads what the call left there (`if (0 < len) ..; return len;`), which
+/// is an empty register behind a callee that returns none. The caller has to pop a float it does not
+/// want, so one that still stands there at a RETURN is its result.
 pub(crate) fn left_by_call(data: &Funcdata, def: OpId) -> bool {
     let Some(creation) = data.obank().get(def) else { return false };
-    let in_top = data
-        .get_arch()
-        .x87_empty_storage
-        .as_ref()
-        .zip(creation.get_out())
-        .is_some_and(|(storage, out)| crate::kuna_x87emptyreturn::overlaps(data, out, &storage.top));
-    in_top
-        && crate::kuna_voidret::call_of(data, creation)
+    let (Some(storage), Some(out)) = (data.get_arch().x87_empty_storage.as_ref(), creation.get_out()) else {
+        return false;
+    };
+    crate::kuna_x87emptyreturn::overlaps(data, out, &storage.top)
+        && (crate::kuna_voidret::call_of(data, creation)
             .is_some_and(|callee| crate::kuna_voidret::returns_float(data, callee))
+            || is_read(data, out, storage))
+}
+
+/// Does the function store, compare or compute with the x87 register `vn`, or with a copy that a
+/// push or pop makes of it?
+fn is_read(data: &Funcdata, vn: VarnodeId, storage: &crate::kuna_x87emptyreturn::Storage) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut open = vec![vn];
+    while let Some(vn) = open.pop() {
+        if !seen.insert(vn) || crate::decompile_drive::budget_probe() {
+            continue;
+        }
+        let Some(node) = data.vbank().get(vn) else { continue };
+        for op in node.descend_iter().filter_map(|id| data.obank().get(id)).filter(|op| !op.is_dead()) {
+            match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => {
+                    let Some(out) = op.get_out() else { continue };
+                    let in_bank = storage.bank.iter().any(|reg| crate::kuna_x87emptyreturn::overlaps(data, out, reg));
+                    let internal = data
+                        .vbank()
+                        .get(out)
+                        .is_some_and(|v| v.get_space().get_type() == kuna_base::space::spacetype::IPTR_INTERNAL);
+                    if !in_bank && !internal {
+                        return true;
+                    }
+                    open.push(out);
+                }
+                OpCode::CPUI_STORE => return true,
+                code if (OpCode::CPUI_FLOAT_EQUAL as u32..=OpCode::CPUI_FLOAT_ROUND as u32).contains(&(code as u32)) => {
+                    return true
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Does the x87 register `vn` hold, on some path, a value the function made or a float that a call
