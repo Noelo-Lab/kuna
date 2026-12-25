@@ -1120,6 +1120,15 @@ reach: the jump stays unresolved and says so. `kuna-switchfirstfarword.xml` chec
 it with a table of addresses, and `kuna-switchfirsttag.xml` where only the alignment
 of the destination puts the case out of reach.
 
+`kuna-parttable.xml` checks a jump through a table of functions with an entry
+inside the index's bound that is not in the file: filled by a relocation of an
+import, by a store, or a null between two functions. It stays a call through the
+table, where it was a call of the one entry that was read. A table whose rows end
+in nulls and a switch whose mask is wider than its table are still switches.
+`kuna-parttable-labels.xml` checks that two more such tables stay switches: the
+labels of a computed `goto` in writable memory, and an object file's constant
+table in `.data.rel.ro`.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.

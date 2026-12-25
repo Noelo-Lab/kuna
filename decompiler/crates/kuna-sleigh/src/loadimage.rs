@@ -127,6 +127,12 @@ pub trait LoadImage {
     /// Whether the linked ELF binds this literal slot to an undefined function symbol.
     fn is_elf_import_slot(&self, _entry: &Address) -> bool { false }
 
+    /// (kuna) Whether a load-time fixup fills a word that starts in the `size` bytes
+    /// at `addr` with a value this image does not hold, such as an import's address.
+    /// The bytes read there are then not the run-time value. `false` also where the
+    /// loader lists no fixups.
+    fn is_unresolved_fixup(&self, _addr: &Address, _size: u32) -> bool { false }
+
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }
 

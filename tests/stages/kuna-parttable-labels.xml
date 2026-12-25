@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Tables shorter than their mask that are complete all the same.
+
+    `goto *t[w & 7]` reads six labels of its own function from writable memory.
+    The two nulls behind them are the table's end, as no store puts anything but
+    a label there, so the switch keeps its six cases. The words are the ones of
+      and edi,7; jmp [0x200000+rdi*8]; l0: mov eax,0x10; ret; ... l5
+
+    `by_tail` of an object file calls through a constant table of two functions
+    with a 2-bit mask. The section `.data.rel.ro` is writable only until it is
+    relocated, so the nulls in it are the table's end too.
+
+    One pass, no option. A jump through a writable table of functions, or through
+    one that ends in an import, is in kuna-parttable.xml.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+83e707ff24fd00002000b810000000c3b811000000c3b812000000c3b813000000c3b814000000c3b815000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x200000">
+0a00100000000000100010000000000016001000000000001c0010000000000022001000000000002800100000000000
+0000000000000000000000000000000000000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="labels"/>
+</binaryimage>
+<script>
+  <com>load function labels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@object@@</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/partial_table_x86_64.o</com>
+  <com>read symbols</com>
+  <com>load function by_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PARTTABLELABELS #1: both jumps are switches" min="2" max="2">switch\(</stringmatch>
+<stringmatch name="PARTTABLELABELS #2: the last label is a case" min="1" max="1">return 0x15;</stringmatch>
+<stringmatch name="PARTTABLELABELS #3: no jump is a call" min="0" max="0">jump-as-call</stringmatch>
+</decompilertest>

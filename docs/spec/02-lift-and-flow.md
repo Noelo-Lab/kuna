@@ -3160,6 +3160,38 @@ the case targets.
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
 
+   **A table read in part (always on).** (kuna) The code's own bound can admit
+   more rows than the sanity pass keeps. That is normal where a mask is wider than
+   the table (`switch (x & 7)` over six cases): the words after a read-only table
+   are no entries, and the cut is the table's end. A table of functions is
+   different: in `static rel_t rel[2] = { keep, free }` the word of the imported
+   `free` is empty in the file, and the one row left made `rel[w & 1](p)` a call of
+   `keep`. `jumptable.rs (JumpTable::refuse_part_of_a_table)` therefore fails the
+   recovery, so that the jump stays an unresolved indirect call, when a cut row is
+   one the bound and the guards let through
+   (`jumptable.rs (JumpTable::cut_rows_dispatched)`) and one of these holds:
+
+   - a load-time fixup writes the word of the first such row and the image does not
+     hold its value (`kuna-sleigh`'s `LoadImage::is_unresolved_fixup`: an import, or
+     a relocation kind kuna does not apply, in the ELF and chained-fixup Mach-O
+     images `kuna_dynrelocs.rs (resolve)` reads);
+   - the table's first word is not in read-only memory while the jump itself is,
+     so a store can fill the cut word at run time. An image that marks no code
+     read-only says nothing about its data either, and keeps the cut. A table in
+     `.data.rel.ro` is constant also where the image leaves the section writable,
+     as an object file does;
+   - the first row and a cut row are both entries of known functions, so the word
+     between them is a hole and not the end.
+
+   A table with one of the function's own labels in a kept row (`goto *t[x & 7]`)
+   is complete wherever it lies, as no store puts anything but a label there; it is
+   refused by the same tests only when a cut row is a label too, a hole in the table.
+
+   Null entries at the end of a read-only table of functions are cut as before. The
+   check needs a bound: a table with one row for every value of its index's width
+   (a byte index with no guard) is cut as before, and so is one whose rows run on
+   into other functions, described next.
+
    **Run-on rows (`kuna_switchrunon.rs`, always on).** A table whose model
    found no guard at all (`selectguards` empty) has as many rows as its
    selector's bits allow: 256 for a byte. That is how a compiler that knows
