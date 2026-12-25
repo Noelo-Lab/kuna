@@ -1136,6 +1136,8 @@ table in `.data.rel.ro`.
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
+The conditions around a one-destination jump, and the code behind them, are still
+printed (#4, #5).
 
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
@@ -2012,6 +2014,32 @@ eight to `internal_r`. Under `option passthrough off` the call has none.
 which zeroes a dead local at `8(r1)` through `r10` before calling the
 seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
 counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
+
+`kuna-pushedjump.xml` checks a jump to an address the function itself pushed, how
+32-bit Delphi leaves a `finally` block, on i386 PE assembly in the fast mode. By
+`pop eax; jmp eax`, by `ret`, with two exits and with one block inside another the
+function goes on to its end (#3 to #6), and no pushed address is a function (#1);
+before, they were listed as functions and the function ended at the jump or the
+`ret`. After a cleanup that calls through a pointer, in a switch case, and where the
+walk never reaches it, the function goes on too, with a warning that the target is
+assumed (#7, #9, #10). A callback whose
+address is pushed for a call stays a function (#2), and so does the target of a
+`push; ret`. A call after a block and after a call through a pointer keeps the two
+arguments its callee pops, by a `ret 8` past a block of its own (#11). Of two words pushed together, the one the first call
+pops is not printed for the next call too (#12, #13).
+
+`kuna-pushedjump-gaps.xml` checks where such a jump is not followed. In a function
+nothing calls, neither the cleanup of a `finally` block nor the code after it is a
+function, in the reliable mode and in the aggressive one (#1), and the function goes
+on after its blocks (#2, #6); before, the search of the gaps took them for functions,
+as they open like known ones or like the code after known ones' blocks. A pushed
+address replaced through the frame register is followed to both values (#3), and one
+that a jump to another function returns to is a function of its own (#4, #5). In the
+reliable mode, code that opens only like functions that nothing but the code after a
+block calls is not listed for it (#7, #8).
+
+`kuna-pushedjump-switch.xml` checks that a `switch` inside such a block is still
+recovered when the flow finds the block's `ret` first.
 
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled

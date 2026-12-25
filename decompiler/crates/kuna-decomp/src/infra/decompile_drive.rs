@@ -613,6 +613,19 @@ impl FlowEnvironment for ArchFlowEnv {
         self.arch().stated_jump_targets.get(site)
     }
 
+    fn pushed_jumps(
+        &self,
+        entry: &Address,
+        cases: &crate::kuna_pushedjump::Cases,
+        budget: &mut usize,
+    ) -> crate::kuna_pushedjump::PushedJumps {
+        crate::kuna_pushedjump::of_function(self.arch(), entry, cases, budget)
+    }
+
+    fn leaves_block(&self, entry: &Address, jump: &Address) -> Option<u64> {
+        crate::kuna_pushedjump::leaves_block(self.arch(), entry, jump)
+    }
+
     fn stated_callee_site(&self, fd: &Funcdata, site: &Address) -> bool {
         crate::kuna_calleeoverride::is_stated(self.arch(), fd, site)
     }
@@ -1452,6 +1465,7 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
         }
         let pending = data.drain_pending_comments();
         crate::kuna_gottailcall::clear_stale_warnings(arch, &func_addr, &pending);
+        crate::kuna_pushedjump::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_deobf::clear_stale_warnings(arch, &func_addr, &pending);
         for (tp, ad, txt) in pending {
             arch.commentdb.add_comment_no_duplicate(tp, &func_addr, &ad, &txt);

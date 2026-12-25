@@ -2191,7 +2191,10 @@ that machinery.
   itself is not recorded as stack-moving. Every reachable return
   has to agree. An indirect jump, an undecodable instruction, a call target
   that is an import's address-table slot, or a walk past its
-  2048-instruction budget states nothing. In Ghidra mode the local database
+  2048-instruction budget states nothing. The `ret` or jump that leaves a
+  Delphi `finally` block is no return: the walk goes on at the address pushed
+  for it ([P2](02-lift-and-flow.md), `kuna_pushedjump.rs (leaves_block)`), so
+  the callee's own `ret 8` after the block is what it pops. In Ghidra mode the local database
   holds no import slots, so the slot test asks the host's symbols
   (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
   slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
@@ -2616,6 +2619,18 @@ classified:
   dropped with an outer call's pushes, which is why this is an option. The call
   whose by-value argument the pointer builds still fails the trial on its first
   slot and takes nothing.
+- **Arguments after a pushed address** (kuna, always on): in a 32-bit Windows
+  function whose flow goes on at an address it pushed
+  ([P2](02-lift-and-flow.md)), a stack trial that lies within what the callee
+  reads or its returns pop is the call's argument, and neither the alias test
+  nor `onlyOpUse` refuses it (`kuna_calleestackargs.rs (takes_own_push)`). A
+  call through a pointer before it can leave the stack depth a guess, and the
+  code after the block then restores its registers from the argument's slot,
+  which reads as a second use of the pushed value. A word that a call in between
+  took keeps both tests, and so do the slots above it (`taken_before`): its callee
+  pops or declares it, or pops others and was given this one with them. Where a
+  callee pops one of two pushed words, the solver gives the call both or none, and
+  the next call's slot is the one already taken.
 - **Jump-target register** (kuna, `tailcalljump on`): a tail call that flow
   recovered from a veneer's computed jump (chapter 02) records the register the
   jump read its target from (`fspec.rs (FuncCallSpecs::carries_jump_target)`).
