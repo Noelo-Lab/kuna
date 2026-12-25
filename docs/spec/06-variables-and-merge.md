@@ -1599,6 +1599,14 @@ This is a correctness fix and is unconditional: two distinct variables under
 one identifier make the emitted C read and write the wrong object, and make a
 `name` assertion ambiguous.
 
+A root whose name representative is a function input is the parameter itself: `if
+(c) v = *p;` on a `struct S { short a, b; }` splits the copy into `v.a = p->a;` and
+`v.b = p->b;`. The pieces are visited first, since a piece sorts in front of its
+root, so the root is looked up at the input's usepoint, where the parameter Symbol is
+in scope, as upstream's `linkSymbol` does. With a new `v1` instead, the path without
+the copy read a variable that nothing had set. `tests/stages/kuna-splitparam.xml` pins
+it.
+
 `kuna_fputruncviews.rs` (always on) separates a numerical `FLOAT_TRUNC` result from an
 inferred floating storage view of the same-width bits. After address-tied
 recovery, an unlocked, unmapped conversion result that meets a floating view

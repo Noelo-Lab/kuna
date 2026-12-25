@@ -30,8 +30,8 @@
 //! target's memory order on every architecture.
 //!
 //! C has no scalar of 3, 5, 6, 7 or 9 to 15 bytes. A plain store or copy of such
-//! a width prints as `memset`/`memcpy` of exactly its bytes (the statement form
-//! lives in the printer); a read of 3, 5, 6 or 7 bytes out of a scalar prints as
+//! a width prints as `__builtin_memset`/`__builtin_memmove` of exactly its bytes
+//! (the statement form lives in the printer); a read of 3, 5, 6 or 7 bytes out of a scalar prints as
 //! the `SUB<in><out>(v, k)` intrinsic the surrounding output already uses for a
 //! truncation, with `k` the byte offset counted from the value's low end. Any
 //! other access of such a width keeps Ghidra's token, which no compiler accepts,

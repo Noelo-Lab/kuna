@@ -40,6 +40,7 @@ use kuna_decomp::fspec::PrototypePieces;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ModelFact, Phase};
 
+pub mod abi;
 mod kuna_crtcdecl;
 mod kuna_crtsigs;
 pub mod kuna_libgcc;
@@ -49,6 +50,8 @@ pub mod kuna_libctypes;
 pub mod kuna_win32sigs;
 pub mod kuna_wintypes;
 pub mod kuna_x87intrinsics;
+
+pub use abi::{LibcFamily, LibcNaming};
 
 /// Port of `ApplyDataArchiveAnalyzer`: seed built-in libc prototypes onto matching
 /// FunctionSymbols so call arguments get typed.
@@ -233,11 +236,15 @@ const LIBC: &[(&str, Sig)] = &[
 ];
 
 /// Build the kuna [`Datatype`] for a [`Ty`] using the architecture's type factory.
+///
+/// `naming` is the image-resolved ABI policy; a [`Ty::NamedPtr`] the policy
+/// does not admit degrades to the width-stable `void *` so a layout measured
+/// for another ABI is never minted.
 fn build_ty(
     t: Ty,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_libctypes::Layout,
+    naming: LibcNaming,
 ) -> KunaResult<Rc<Datatype>> {
     let ptr = types.get_size_of_pointer();
     match t {
@@ -291,11 +298,19 @@ fn build_ty(
         Ty::Float => types.get_base(4, type_metatype::TYPE_FLOAT),
         Ty::Double => types.get_base(8, type_metatype::TYPE_FLOAT),
         Ty::NamedPtr(n) => {
-            let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
+            if !naming.admits(n) {
+                return build_ty(Ty::VoidPtr, types, word_size, naming);
+            }
+            let s = kuna_libctypes::named_aggregate(n, types, word_size, naming)?;
             types.get_type_pointer(ptr, s, word_size)
         }
         Ty::NamedPtrPtr(n) => {
-            let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
+            if !naming.admits(n) {
+                let v = types.get_type_void()?;
+                let vp = types.get_type_pointer(ptr, v, word_size)?;
+                return types.get_type_pointer(ptr, vp, word_size);
+            }
+            let s = kuna_libctypes::named_aggregate(n, types, word_size, naming)?;
             let p = types.get_type_pointer(ptr, s, word_size)?;
             types.get_type_pointer(ptr, p, word_size)
         }
@@ -303,17 +318,18 @@ fn build_ty(
 }
 
 /// Build [`PrototypePieces`] for a single table entry.
-fn build_pieces(
+fn build_pieces<N: Into<LibcNaming>>(
     name: &str,
     sig: &Sig,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_libctypes::Layout,
+    naming: N,
 ) -> KunaResult<PrototypePieces> {
-    let outtype = Some(build_ty(sig.ret, types, word_size, layout)?);
+    let naming = naming.into();
+    let outtype = Some(build_ty(sig.ret, types, word_size, naming)?);
     let mut intypes = Vec::with_capacity(sig.params.len());
     for p in sig.params {
-        intypes.push(build_ty(*p, types, word_size, layout)?);
+        intypes.push(build_ty(*p, types, word_size, naming)?);
     }
     let innames = vec![String::new(); intypes.len()];
     Ok(PrototypePieces {
@@ -328,26 +344,6 @@ fn build_pieces(
         kuna_library_table: true,
         void_prototype_source: None,
     })
-}
-
-/// (kuna) The named-aggregate layout this image's built-in prototypes are built
-/// under: the `libctypes` gate, narrowed by whether the aggregate widths are
-/// true of THIS object (`Off` when they are not) and then by whether the
-/// published glibc layouts are.
-///
-/// The decision `LibcTypesPass` makes, factored out so a second consumer
-/// (`formatstring static`, which must spell `fprintf`'s `FILE *` exactly as the
-/// callee's own parked prototype does) cannot drift from it.
-pub(crate) fn effective_libctypes_layout(
-    file: &object::File,
-) -> kuna_decomp::kuna_libctypes::LibcTypesLayout {
-    use kuna_decomp::kuna_libctypes::LibcTypesLayout as L;
-    match kuna_decomp::kuna_libctypes::libctypes_layout() {
-        L::Off => L::Off,
-        _ if !kuna_libctypes::glibc::target_takes_the_widths(file) => L::Off,
-        L::Glibc if kuna_libctypes::glibc::target_is_glibc_x86_64(file) => L::Glibc,
-        _ => L::Opaque,
-    }
 }
 
 /// (kuna `libctypes`) The prototype a PE's stream import `name` was given with
@@ -384,16 +380,17 @@ const NOT_FORMAT_VARIADICS: &[&str] = &["execl", "execle", "execlp"];
 /// `layout` selects the same named-aggregate spelling the load-time prototype
 /// passes install, so a `fprintf` override carries the very `FILE *` the callee's
 /// own parked prototype does.
-pub(crate) fn variadic_format_prototype(
+pub(crate) fn variadic_format_prototype<N: Into<LibcNaming>>(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_decomp::kuna_libctypes::LibcTypesLayout,
+    naming: N,
 ) -> Option<(PrototypePieces, usize)> {
+    let naming = naming.into();
     if NOT_FORMAT_VARIADICS.contains(&name) {
         return None;
     }
-    let named = if layout == kuna_libctypes::Layout::Off {
+    let named = if naming == LibcNaming::Off {
         None
     } else {
         kuna_libctypes::declared_named_prototype(name)
@@ -414,7 +411,7 @@ pub(crate) fn variadic_format_prototype(
     if !matches!(sig.params[slot], Ty::CharPtr) {
         return None;
     }
-    let pieces = build_pieces(name, sig, types, word_size, layout).ok()?;
+    let pieces = build_pieces(name, sig, types, word_size, naming).ok()?;
     Some((pieces, slot))
 }
 
@@ -431,19 +428,20 @@ pub(crate) fn resolved_import_addrs(file: &object::File, bytes: &[u8]) -> Vec<(S
 
 /// Add address-keyed prototypes for the resolver entries whose names occur in
 /// `table`. The compatible by-name streams are emitted separately by each pass.
-fn seed_resolved_prototypes(
+fn seed_resolved_prototypes<N: Into<LibcNaming>>(
     out: &mut AnalysisOutput,
     imports: &[(String, u64)],
     table: &[(&str, Sig)],
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_libctypes::Layout,
+    naming: N,
 ) {
+    let naming = naming.into();
     for (name, addr) in imports {
         let Some((_, sig)) = table.iter().find(|(candidate, _)| *candidate == name) else {
             continue;
         };
-        if let Ok(pieces) = build_pieces(name, sig, types, word_size, layout) {
+        if let Ok(pieces) = build_pieces(name, sig, types, word_size, naming) {
             out.prototypes_at.push((*addr, pieces));
         }
     }
@@ -451,19 +449,20 @@ fn seed_resolved_prototypes(
 
 /// Add compatible by-name prototypes for names which may be resolved without
 /// ambiguity. Address-keyed prototypes are emitted separately.
-fn seed_named_prototypes(
+fn seed_named_prototypes<N: Into<LibcNaming>>(
     out: &mut AnalysisOutput,
     names: &HashSet<String>,
     table: &[(&str, Sig)],
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_libctypes::Layout,
+    naming: N,
 ) {
+    let naming = naming.into();
     for (name, sig) in table {
         if !names.contains(*name) {
             continue;
         }
-        if let Ok(pieces) = build_pieces(name, sig, types, word_size, layout) {
+        if let Ok(pieces) = build_pieces(name, sig, types, word_size, naming) {
             out.prototypes.push(pieces);
         }
     }
@@ -483,12 +482,17 @@ fn seed_named_prototypes(
 /// restriction exists because a *coincidental* spelling must not retype a function
 /// the image defines itself — a judgement about evidence, and the evidence is
 /// different when a human or an agent has named the entry outright.
-pub fn declared_libc_prototype(
+///
+/// `platform` picks the measured extension's rows, as it does for an import
+/// ([`kuna_libcsigs::LibcPlatform`]). It is the caller's for the reason `naming` is.
+pub fn declared_libc_prototype<N: Into<LibcNaming>>(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: kuna_decomp::kuna_libctypes::LibcTypesLayout,
+    naming: N,
+    platform: kuna_libcsigs::LibcPlatform,
 ) -> Option<PrototypePieces> {
+    let naming = naming.into();
     // (kuna `libctypes`) The named-aggregate form of the same signature when that
     // gate is on, so a declared `fopen` agrees with what the load-time pass parks
     // on an imported one. A named signature that cannot be built -- the image
@@ -496,30 +500,26 @@ pub fn declared_libc_prototype(
     // one rather than withdrawing the prototype, which is what the load-time pass
     // does too (it skips the named slot and the `void *` seeding still stands).
     //
-    // `layout` is the CALLER's, and the only caller that may pass `Glibc` is the
-    // console, which passes on the load-time pass's own target decision
-    // (`AnalysisOutput::libctypes_glibc`). It cannot be re-derived here: the
-    // object file is out of reach by the time a `--define-function` directive is
-    // answered, and the program alone cannot stand in for it -- a MIPS32 image's
-    // DWARF `stat` also puts `st_dev` at offset 0. `Off` is how the console
-    // passes on a target whose ABI the aggregate widths are not measured for.
-    let named = if layout == kuna_libctypes::Layout::Off {
+    // `naming` is the CALLER's resolved ABI policy. The only caller that may pass
+    // `Glibc`/`Lp64Portable` is the console, which reconstructs the load-time pass's
+    // own decision carried in `AnalysisOutput`: it cannot re-derive the ABI here
+    // because the object file is out of reach by the time a `--define-function`
+    // directive is answered, and the program alone cannot stand in for it -- a
+    // MIPS32 image's DWARF `stat` also puts `st_dev` at offset 0. `Off` is how
+    // the console passes on a target whose ABI names nothing.
+    let named = if naming == LibcNaming::Off {
         None
     } else {
         kuna_libctypes::declared_named_prototype(name)
     };
     if let Some(sig) = named {
-        if let Ok(pieces) = build_pieces(name, sig, types, word_size, layout) {
+        if let Ok(pieces) = build_pieces(name, sig, types, word_size, naming) {
             return Some(pieces);
         }
     }
-    let sig = LIBC
-        .iter()
-        .chain(kuna_libcsigs::LIBC_EXT.iter())
-        .chain(kuna_crtsigs::CRT.iter())
-        .find(|(n, _)| *n == name)
-        .map(|(_, sig)| sig)?;
-    build_pieces(name, sig, types, word_size, layout).ok()
+    let (_, sig) =
+        LIBC.iter().copied().chain(platform.rows()).chain(kuna_crtsigs::CRT.iter().copied()).find(|(n, _)| *n == name)?;
+    build_pieces(name, &sig, types, word_size, naming).ok()
 }
 
 /// Collect the set of FUNC symbol names present in the object — the names the
@@ -1135,18 +1135,18 @@ mod tests {
         // table, so it must reach BOTH tables: the imports-only restriction on the
         // measured extension is about a coincidental spelling, and an operator who
         // named the entry outright is not a coincidence.
-        let types = kuna_decomp::dtype::TypeFactoryImpl::new();
-        types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
-        types.setup_sizes(Some(4), 4, 4);
-        let _ = types.cache_core_types();
-        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("base table name");
+        let types = fmt_factory();
+        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("base table name");
         assert_eq!(base.name, "ptrace");
         assert_eq!(base.intypes.len(), 4);
-        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("extension table name");
+        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("extension table name");
         assert_eq!(ext.intypes.len(), 3, "ssize_t read(int, void *, size_t)");
+        for (platform, count) in [(kuna_libcsigs::LibcPlatform::MacOs, 3), (kuna_libcsigs::LibcPlatform::Glibc, 2)] {
+            let own = declared_libc_prototype("removexattr", &types, 1, kuna_libctypes::Layout::Opaque, platform).expect("removexattr");
+            assert_eq!(own.intypes.len(), count, "{platform:?}");
+        }
         assert!(
-            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).is_none(),
+            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).is_none(),
             "a name neither table knows is left alone"
         );
     }

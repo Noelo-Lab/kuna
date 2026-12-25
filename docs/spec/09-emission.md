@@ -2846,11 +2846,24 @@ to this rendering: the variable keeps the declaration it had.
 C has no scalar of 3, 5, 6, 7 or 9 to 15 bytes, and no form may compile to a
 different meaning, so those widths are handled by what the statement does.
 `printc.rs (PrintC::emit_wide_copy)` prints a plain `COPY` into such bytes, or
-into 16 bytes, as `memset` when the source is a constant whose bytes are all
-equal and as `memcpy` when it is another such piece or a variable, with the
-exact byte count (`memset(&v2,0,0x10);`, `memcpy((char *)&v1 + 0x10,(char
-*)&d + 0x10,0x38);`); a whole array variable that takes a copy out of such
-bytes is copied the same way, since an array cannot be assigned. A read of 3,
+into 16 bytes, as `__builtin_memset` when the source is a constant whose bytes
+are all equal and as `__builtin_memmove` when it is another such piece or a
+variable, with the exact byte count (`__builtin_memset(&v2,0,0x10);`,
+`__builtin_memmove((char *)&v1 + 0x10,(char *)&d + 0x10,0x38);`); a whole array
+variable that takes a copy out of such bytes is copied the same way, since an
+array cannot be assigned. They are the compiler's builtins, as the printer's
+other copies are, because they need no declaration: a program that never calls
+`memset` or `memcpy` imports neither, and its export declared neither, so a
+unit holding such a copy did not compile. `printc.rs
+(PrintC::emit_wide_store)` prints a `STORE` through a pointer to an array of the
+stored size by the same rule, since C assigns no array either:
+`__builtin_memset((char (*)[16])&a0[1],0,0x10);` for a zeroed vector register,
+and `__builtin_memmove(a0,&v1,0x10);` for a variable. The copy is a memmove because
+the instruction reads all its bytes before it writes one and nothing proves that the
+pointer leads outside the source. A store through a pointer
+to a volatile array, and one of a value that has no address (an intrinsic's
+result, `*a0 = aesenc(*a1,v1);`), keep the assignment, which no compiler
+accepts. A read of 3,
 5, 6 or 7 bytes out of a scalar prints as the `SUB<in><out>(v,k)` intrinsic
 the surrounding output already uses for a truncation, `k` counted from the
 value's low end (the memory offset on a little-endian space, the bytes after
@@ -2934,7 +2947,16 @@ these address uses; direct storage loads/stores do not acquire this attribute.
 Named parameters and locals retain their symbol expressions. Return-address
 offsets below eight, negative local offsets, other compiler specs, calling
 models, architectures, and non-C output retain their existing handling; their
-ABI is not inferred from AMD64. Native GCC and Clang O0/O2 checks in
+ABI is not inferred from AMD64. AArch64 has its own rule: a function is entered
+with nothing pushed, so an address above its entry stack pointer is the
+caller's, and renders as `((char *)KUNA_ENTRY_SP + offset)` (the `argv` a
+startup function passes). The project header defines the macro
+(`kuna_callerstack.rs (ENTRY_SP_DEFINE)`): `__builtin_dwarf_cfa()`, which is the
+entry stack pointer under GCC, and `__builtin_sponentry()` under Clang, whose
+AArch64 lowering of the CFA builtin returns the frame pointer instead. The entry
+stack pointer itself, offset 0, keeps its storage name: it is both the end of
+the locals and the start of the caller's area, and which one the code means is
+not known. Native GCC and Clang O0/O2 checks in
 `decompiler/crates/kuna-cli/tests/caller_stack_cli.rs` compare actual entry
 addresses and sixteen-byte pipe payloads from adjacent caller storage, using
 both single-function and project output and direct same-translation-unit calls.
@@ -5236,42 +5258,84 @@ These names are left out:
   target, a type, a global);
 - a C keyword or a name that is not a C identifier.
 
-**A jump stub takes any arguments in an export.** kuna decompiles an import's
+**A jump stub takes any arguments.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
 import's arguments, so `main`'s `strfry(&v1)` against `unsigned long
-strfry(void)` did not compile. In a `decompile-project` export with C output,
-`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` gives a jump
-stub that kuna recovered no parameters for the parameter list `(KUNA_ANY_ARGS)`
-in place of `(void)`, in its prototype and its definition line alike, or in
-neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
+strfry(void)` did not compile, and `(void)` states that the stub takes no
+arguments, which kuna has not shown. In every C render
+`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` serves (a
+`decompile-project` export, `decompile-all`, `decompile --json` and
+`decompile-graph`), a jump stub whose jump kuna could not follow, and that it
+recovered no parameters for, takes the parameter list `(KUNA_ANY_ARGS)` in place
+of `(void)`, in its prototype and its definition line alike, or in neither
+(`kuna_unitcalls.rs (unknown_stub_params)`), so the function a render prints and
+the prototype an export declares for it agree. The recompile prelude defines
+`KUNA_ANY_ARGS` (above), and only a header carries the prelude: a project
+export's, and a unit's. The plain text of `decompile-all`, like its
+`undefinedN` types and helper calls, names the macro without defining it, so
+that text alone is not C a compiler takes; what compiles is the export or the
+unit, with its header. kuna could not follow the jump
+where the flow treated it as a call through the slot (`Treating indirect jump as
+call`), as at an import's PLT stub, or where the stub took a tail call to the
+export its image binds it to whose arguments nothing proved (gottailcall's note
+at the call; `kuna_unitcalls.rs (stub_forwards_unknown)`). A stub whose jump kuna
+resolved keeps the prototype kuna proved: the flow followed a one-destination
+table into the destination's body, or gottailcall took a tail call to a function
+a callee-first run filed as taking and returning nothing, or whose statement it
+checked, as `void tick(void)` tail-calls `bump` through its GOT slot in an
+`-fno-plt` build. The render captures the stub's prototype for that even where its caller
+asks for none, and keeps it only where the caller asked. A token map
+(`--tokens`) follows the edit (`inspect.rs (FuncDetail::follow_stub_params)`):
+the `void` token reads `KUNA_ANY_ARGS`, as punctuation with no type or
+declaration role, and the tokens after it on the line move right. A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
-entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
-that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
-`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
-in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
-entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
-shape is the loader crate's
-(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
-`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
-so the linker's instruction layout stays in one crate. It matches by encoding
-and compares no immediate, so it proves the shape and does not prove the
-`ldr` and `add` offsets agree. The shape alone is not enough: a function with
-the same four instructions that the loader did not name for an import keeps
-`(void)`. A call that passes such an
+one jump), or a PE or Mach-O import thunk. An ELF PLT header, the lazy-binding
+trampoline at the start of `.plt`, is one too: a lazily bound stub jumps to it
+with its caller's arguments still in registers, and the dynamic linker's
+resolver hands them on. On x86 it is `push [GOT+8]` (`ff 35`, or `ff b3` from
+`%ebx` in i386 position-independent code), perhaps after `endbr64` or
+`endbr32`, then one indirect jump (`project.rs (is_x86_plt_header)`). On an
+AArch64 image a stub is code that has the shape GNU ld and lld write for a PLT
+entry (`project.rs (is_aarch64_plt_entry)`): `adrp x16; ldr x17, [x16, #off];
+add x16, x16, #off; br x17`, after a `bti c` in a BTI entry, with `autia1716`
+or `autib1716` before the branch in a PAC entry, or `braa x17, x16` as the
+branch in lld's PAuth ABI entry, and the header is that shape after `stp x16,
+x30, [sp, #-16]!`. The shape is the loader crate's (`elf_plt.rs
+(aarch64_plt_forwards)`, which starts from the same `bti c; adrp; ldr` rule
+that names the entry), and the export only asks it, so the linker's instruction
+layout stays in one crate. It matches by encoding and compares no immediate, so
+it proves the shape and does not prove the `ldr` and `add` offsets agree. The
+shape is enough, as x86's one indirect jump is: a function with the same four
+instructions that jumps through a pointer kuna cannot read forwards what its
+caller passed, whether or not the loader named it for an import. An entry the
+image binds to its own export (`kuna_pltlocal`) is not taken by the shape:
+what it forwards is its export's, which gottailcall's bound tail call settles
+(`kuna_gottailcall`). On every architecture, whatever its code's shape, a
+function is a stub too where its decompile does nothing but a jump kuna could
+not follow (`kuna_unitcalls.rs (only_forwards)`: its one call is that jump, and
+it stores nothing to memory and runs no user-defined operation) and the image
+links it as a stub (`project.rs (is_forwarding_stub)`): the loader named it for
+an import (`ObjectLoadImage::is_elf_import_entry`), it lies in an import-stub
+section (ELF `.plt`, `.plt.got`, `.plt.sec`, `.iplt` or `.MIPS.stubs`; Mach-O
+`__stubs`, `__auth_stubs` or `__stub_helper`), or its jump reads a fixed slot of
+a section the dynamic linker fills (`.got`, `.got.plt`, PowerPC64's `.plt`,
+Mach-O `__got` and the symbol pointers; `kuna_unitcalls.rs (forwarded_slot)`).
+That takes an ARM32, RISC-V or PowerPC PLT or call stub, PowerPC64's
+`__glink_PLTresolve`, a Mach-O arm64 or IFUNC stub and Mach-O's
+`dyld_stub_binder` helper, and leaves a thunk through a pointer in the
+program's own data, and an entry bound to its own export, as they are. A call that passes such an
 import its arguments compiles. A stub kuna recovered parameters for keeps
 them, and so does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a
-decompiled function is not a stub, and neither is a Mach-O arm64 stub
-(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+decompiled function is not a stub. gcc before
 13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
 reads the definition `f()` as taking nothing, so there a call with arguments
-that follows the stub's definition still fails. The open parameter list is
-written only in C project exports. Function bodies and every other prototype
-do not change with it, and neither does the output of `kuna decompile` and
-`decompile-all`, with one exception that sits in the loader, not the export:
+that follows the stub's definition still fails. Function bodies and every
+other prototype do not change with it. `kuna decompile` without `--json` prints
+through the console's `print C`, which this rule does not reach, so that text
+still states `(void)`. One more change sits in the loader, not the render:
 the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
 and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
 that loads an ELF sees that name and address, so `kuna decompile` and
@@ -6548,6 +6612,71 @@ therefore prints `__arm_mte_set_tag(a0);` for its first granule and
 exist only when the same option has set the `ShowMemTag` context (chapter
 02). `off` restores the SLEIGH names and the tag-free lift. Pinned by
 `tests/stages/kuna-acleintrinsics.xml`.
+
+### TLS base-read folding (`stackguard fold`)
+
+**(kuna) `option stackguard on|off|fold`, default `on`; the `fold` value is
+C-only and its register folding is verified on AArch64 and x86-64 (the
+64-bit `base + 0x28` layouts), with the base folding in
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (target_for_vn)` and
+the `PrintC` hooks in `printc.rs`, plus the §7.3 structural epilogue cut.**
+`on` strips the whole canary (§7.3) and `off` prints the raw lifted
+instructions; `fold` is the IDA/Hex-Rays view: the epilogue compare and
+`__stack_chk_fail` are removed structurally (the same proven cut as `on`,
+without releasing the cookie slot) and the surviving TLS base is folded into
+the prologue cookie read. Two base lowerings are recognised against
+`kuna_stackguard::stack_guard_base_register_names`:
+
+- AArch64 `mrs xN, tpidr_el0` is a `BUILTIN_VOLATILE_READ` of the register
+  (its pspec register range is volatile). Peeling `COPY`/`CAST` to that
+  CALLOTHER's register annotation and matching the resolved name renders the
+  annotation through the ordinary printer, giving `tpidr_el0`.
+- x86-64 `mov rax, fs:0x28` addresses the slot off the segment-base register
+  `FS_OFFSET` (SLEIGH `ia.sinc` defines `FS_OFFSET`/`GS_OFFSET` at offset
+  `0x110`) used directly in the `INT_ADD`, with no CALLOTHER. The root
+  register varnode is matched by `translate().get_register_name` and the
+  canonical table name `FS_OFFSET` is pushed as a leaf atom.
+
+In both cases `base = <reg>; *(base + 0x28)` becomes
+`*(T *)(<reg> + 0x28)` — e.g. `*(long *)(tpidr_el0 + 0x28)` on AArch64 and
+`*(int8 *)(FS_OFFSET + 0x28)` on the minimal x86-64 fixture. This is
+expression folding, not an IDA emulation: it keeps the SLEIGH register name
+and kuna's C types (not `_ReadStatusReg`/`__readfsqword` or `_QWORD`). The
+base's assignment and declaration are left out.
+
+What folds is a variable, chosen once per function by
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_tlsfold.rs (plan)`. Every
+instance must be the value of the same table register and sit in storage the
+program cannot name: `glob = tpidr_el0`, `v = tpidr_el0; f(&v)`, a value
+assigned on one arm of a branch and one half of a 16-byte return are the
+program's own assignments and print. The
+value must still be the register's where it is used: the function writes no
+thread pointer, and every statement an `mrs` value prints in, under whatever
+operators, is in the read's own block before the next call. With no such statement the
+assignment is the value's only trace and prints, as when a function returns the register
+in a half of a wide value kuna does not see. A read only the removed check used
+(`Funcdata::kuna_guard_reads`) is the exception and prints nothing. So
+`old = tpidr_el0; set_tp(new); return new - old;` keeps `old`. The prologue's
+cookie read has that shape once the epilogue is cut; a function that also reaches
+its own thread-locals from the same base after a call keeps the variable. The names are exact registers
+(`kuna_stackguard::stack_guard_base_register_names`), and leave out `tpidr_el1`, a
+kernel's per-CPU base. The base fold is print-time and the epilogue cut is the opt-in
+P7 action; `fold` is never the default, so the default `on` and `off` outputs
+are unchanged, and the 675 datatests stay byte-identical.
+`tests/stages/kuna-stackguard-fold-aarch64.xml` and
+`kuna-stackguard-fold-x86_64.xml` pin the off-vs-fold epilogue elision,
+including `min=0` assertions that no `_ReadStatusReg`/`_QWORD` token appears.
+The register fold is gated to AArch64 and x86-64 (`x86:LE:64`); on every
+other architecture `fold` renders like `off` for the base spelling. The
+structural cut itself stays architecture-neutral but is pinned to the
+`<base> + 0x28` shape, so it simply does not fire where the ABI differs:
+x86-32 reads `%gs:0x14` (verified on an NDK i686 `-fstack-protector-all`
+binary), while ARM32 Bionic and RISC-V64 resolve a global
+`__stack_chk_guard` GOT slot and MIPS/PPC use their own TP/GPR layouts.
+Those checks are therefore retained (correct, conservative — no false cut),
+and supporting them is a separate per-architecture follow-up, not part of
+this fold. ARM32/MIPS specialized/generic `coproc_*`/`getHWRegister` userops
+and PPC32 `r13` plain-GPR high variables are likewise not folded.
 
 ### Rust formatting macros
 

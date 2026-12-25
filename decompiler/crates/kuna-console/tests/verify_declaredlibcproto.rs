@@ -32,10 +32,13 @@ fn repo_root() -> PathBuf {
 
 /// Bootstrap the fixture.
 fn load() -> ConsoleProgram {
+    load_fixture("declaredlibcproto_i386")
+}
+
+fn load_fixture(name: &str) -> ConsoleProgram {
     let root = repo_root();
     let spec_roots = vec![root.join("specs").to_str().unwrap().to_string()];
-    let bin =
-        root.join("decompiler/crates/kuna-analysis/tests/fixtures/declaredlibcproto_i386");
+    let bin = root.join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
     let mut prog = bootstrap_from_object(bin.to_str().expect("UTF-8 fixture path"), "", &spec_roots)
         .expect("bootstrap fixture with built processor specs");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
@@ -51,7 +54,7 @@ fn code_addr(prog: &ConsoleProgram, vma: u64) -> Address {
 fn caller_body() -> String {
     let mut prog = load();
     let wrapper = code_addr(&prog, WRAPPER);
-    let name = prog.declare_function(wrapper, Some("ptrace"), 0).expect("the declaration lands");
+    let name = prog.declare_function(wrapper, Some("ptrace"), 0, kuna_console::engine::NameSource::Declared).expect("the declaration lands");
     assert_eq!(name, "ptrace");
 
     let entry = code_addr(&prog, CALLER);
@@ -81,13 +84,27 @@ fn a_declared_libc_name_types_the_call_it_names() {
     );
 }
 
+/// A declared name takes the signature of the image's own platform, as an import of
+/// it does: macOS's `removexattr` has an options parameter that glibc's has not.
+#[test]
+fn a_declared_name_takes_its_platforms_signature() {
+    for (fixture, entry, parameters) in [("gotcall_macho_arm64", 0x1310, 3), ("declaredlibcproto_i386", WRAPPER, 2)] {
+        let mut prog = load_fixture(fixture);
+        let addr = code_addr(&prog, entry);
+        prog.declare_function(addr.clone(), Some("removexattr"), 0, kuna_console::engine::NameSource::Declared)
+            .expect("the declaration lands");
+        let parked = prog.arch().symboltab.function_proto_pieces_across_scopes(&addr).expect("a parked signature");
+        assert_eq!(parked.intypes.len(), parameters, "{fixture}");
+    }
+}
+
 /// A declared name neither table knows is left exactly alone — the lookup must not
 /// invent a prototype for `stage1`.
 #[test]
 fn a_name_the_tables_do_not_know_parks_nothing() {
     let mut prog = load();
     let wrapper = code_addr(&prog, WRAPPER);
-    prog.declare_function(wrapper, Some("stage1"), 0).expect("the declaration lands");
+    prog.declare_function(wrapper, Some("stage1"), 0, kuna_console::engine::NameSource::Declared).expect("the declaration lands");
 
     let entry = code_addr(&prog, CALLER);
     let step = decompile_one(

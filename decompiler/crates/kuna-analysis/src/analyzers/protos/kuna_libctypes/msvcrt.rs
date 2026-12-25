@@ -33,7 +33,7 @@ use kuna_base::types::{int4, uint4};
 use kuna_decomp::dtype::{flags, type_metatype, Datatype, TypeFactory};
 use kuna_decomp::fspec::PrototypePieces;
 
-use super::super::{build_pieces, kuna_crtsigs, kuna_libcsigs, Sig, Ty, LIBC};
+use super::super::{build_pieces, kuna_crtsigs, kuna_libcsigs, LibcNaming, Sig, Ty, LIBC};
 use super::glibc::{build_fields, FTy, GlibcField};
 use super::Layout;
 use crate::pass::{AnalysisCtx, AnalysisOutput};
@@ -163,7 +163,7 @@ fn file_type(types: &dyn TypeFactory, word_size: uint4) -> KunaResult<Rc<Datatyp
     if kuna_decomp::kuna_libctypes::libctypes_layout() == Layout::Glibc {
         let rows = if size == 48 { IOBUF_64 } else { IOBUF_32 };
         types.kuna_mark_libc_layout("FILE");
-        let fields = build_fields(rows, types, word_size, None)?;
+        let fields = build_fields(rows, types, word_size, None, LibcNaming::Off)?;
         return types.set_fields_struct_raw(&shell, fields, Vec::new(), size, align, 0);
     }
     types.set_fields_struct_raw(&shell, Vec::new(), Vec::new(), size, align, flags::type_incomplete)
@@ -204,7 +204,7 @@ pub(crate) fn stream_prototype(
     if slots.iter().any(|&s| !matches!(at(s), Some(Ty::VoidPtr))) {
         return None;
     }
-    let mut pieces = build_pieces(name, sig, types, word_size, Layout::Off).ok()?;
+    let mut pieces = build_pieces(name, &kuna_libcsigs::windows_result(*sig), types, word_size, Layout::Off).ok()?;
     let ptr = types.get_type_pointer(types.get_size_of_pointer(), Rc::clone(file), word_size).ok()?;
     for &s in slots.iter() {
         if s < 0 {

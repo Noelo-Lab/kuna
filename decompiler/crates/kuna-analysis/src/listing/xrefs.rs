@@ -1090,11 +1090,12 @@ fn descend(
     let preserved = kuna_switchtable::preserved_registers(arch);
     // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
     let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
-    let displacements = super::kuna_regoffset::has_displacements_only(view);
+    let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
     // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
     let records = translate.get_register_data("FPUInstructionPointer").ok();
-    // On MIPS the row waits in `beside` for the walk to show what the register holds.
-    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32);
+    // In position-independent MIPS code the row waits in `beside` for the walk to show what the register holds.
+    let mips = matches!(view.architecture(), object::Architecture::Mips | object::Architecture::Mips64 | object::Architecture::Mips64_N32)
+        && super::kuna_regoffset::has_displacements_only(view, false);
     let pages = (displacements && mips).then(|| super::kuna_mipspage::Pages::new(view, pool.as_ref())).flatten();
     let displacements = displacements && !mips;
     let mut beside: Vec<(u64, u64)> = Vec::new();
@@ -1525,6 +1526,7 @@ fn descend(
                         fingerprint_contexts.as_ref(),
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
+                        st.refs.iter().filter(|r| matches!(r.kind, XrefKind::Data | XrefKind::Read)).map(|r| r.to).collect(),
                     );
                     if let Some(file) = view.object().filter(|_| !interior_walks) {
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
@@ -2393,11 +2395,15 @@ fn gap_entries(
     contexts: Option<&super::kuna_fingerprintcontext::FingerprintContexts>,
     frame: Option<&super::Listing>,
     bracket: Option<&crate::aif::kuna_aifbracket::BracketEvidence>,
+    named: BTreeSet<u64>,
 ) -> Vec<u64> {
     if funcs.len() < AIF_MIN_FUNCTIONS || partition.is_empty() {
         return Vec::new();
     }
     let mut listing = partition_listing(partition, funcs, coverage);
+    // (kuna `aiflinear`) The words decoded code reads or forms as a value are
+    // data, a switch's table among them: the linear decode stops at one.
+    listing.set_named_data(named);
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     render_fingerprints(&mut listing, funcs, arch, translate, code_space, partition, contexts);
     let poolslide = (arch.analysis_aifpoolslide && crate::loadimage_object::is_arm32_language(&arch.archid))
@@ -2597,7 +2603,7 @@ struct InteriorInsn {
 }
 
 /// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
-fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+pub(super) fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
     let mut out: Vec<(u64, u8)> = file
         .symbols()
         .filter_map(|sym| {

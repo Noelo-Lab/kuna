@@ -92,9 +92,11 @@ fn function(tokens: Vec<CodeToken>) -> FuncResult {
         object_location: None,
         callee_hints: Vec::new(),
         ranges: Vec::new(),
+        flow: None,
         synth: None,
         pointerargs: None,
         stdarg: false,
+        input_locked: None,
         warnings: Vec::new(),
         detail: Some(Box::new(FuncDetail { tokens, token_globals, ..Default::default() })),
     }

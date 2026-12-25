@@ -230,6 +230,7 @@ pub fn run(
     let bodies = crate::entry::kuna_pdatainterior::eligible_pdata_bodies(bytes);
     crate::entry::kuna_fdeinterior::suppress_interior_entries(&mut entries, &bodies);
     let mut crt_names = identify(arch, bytes, &table, &mut memo, &entries, exec);
+    let mut crt_known_bodies = Vec::new();
     if arch.analysis_crtbehave {
         let named = |name: &str| crt_names.iter().find(|(_, given)| given == name).map(|(at, _)| *at);
         let known = Image {
@@ -243,10 +244,12 @@ pub fn run(
         let mut behaved =
             kuna_crtbehave::identify(translate, space, &*image, &known, &mut memo, &entries, has_name);
         behaved.retain(|(_, name)| crt_names.iter().all(|(_, given)| given != name));
+        crt_known_bodies = behaved.iter().map(|(at, _)| *at).collect();
+        crt_known_bodies.sort_unstable();
         crt_names.extend(behaved.into_iter().map(|(at, name)| (at, name.to_owned())));
         crt_names.sort_unstable();
     }
-    let mut out = AnalysisOutput { crt_names, ..AnalysisOutput::default() };
+    let mut out = AnalysisOutput { crt_names, crt_known_bodies, ..AnalysisOutput::default() };
     if follow {
         out.entries = out.crt_names.iter().map(|(addr, _)| *addr).collect();
     }

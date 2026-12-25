@@ -3572,6 +3572,70 @@ its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
 (`funcdata_op.rs (Funcdata::cse_join_consume)`).
 
+`RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
+member offer: the first offer already collects, sorts and eliminates the whole
+group, while each of the other siblings repeats the identical descend scan. On
+a flattened dispatcher where thousands of `SUBPIECE`/`INT_SRIGHT` ops read one
+shared varnode this is quadratic in the group size and dominated the dataflow
+pool (a 59k-instruction VM interpreter spent over 100 s in the rule). The rule
+therefore memoizes a completed group keyed by `(in0, opcode)` together with the
+root varnode's structural dirty generation
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (Varnode::dirty_gen)`).
+The generation advances on every descend-link add/erase/clear (membership moves,
+which already covers an in0 edge being added or removed) and, through one
+`Funcdata::bump_cse_root` helper at each mutation chokepoint, whenever a reader
+op's opcode, any non-root input, or its output is rewritten
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs`): the CSE hash
+reads the opcode, every input identity/constant and the output size, and the
+heritaged predicate reads the output address, so attaching or replacing an
+output must invalidate the group too. Slot insertion/removal that renumbers a
+later input into in0 bumps both the displaced and the new root. Only a scan that
+eliminated nothing is memoized. One scan merges a run of equal ops in disjoint
+adjacent pairs, so a run of four leaves two that the next sibling's offer
+merges, and calling the group settled after the first scan would keep both
+(`tests/stages/kuna-selectcse-run.xml`). The memo is cleared on `Rule::reset`
+and when the heritage pass epoch changes, because the heritaged test on an
+output address can then give another answer.
+
+Option `rulecache` (default `far`) keeps the declines of the subvariable trigger
+rules described below
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_rulecache.rs`). Each of them traces a
+value across the function before most declines, and every pass of a pool run
+offers it every op of its opcodes. A flattened function runs the pool for tens
+or hundreds of passes, in most of which nearly every trace reads the same graph
+as before. From the 8th pass of a run on, such a trace notes what it reads:
+the subvariable flow reads the graph through `Funcdata::read_vn` and
+`Funcdata::read_op`, which cost a flag test when nothing is noting. When it
+declines, `Funcdata::finish_trace` keeps, under the root, the mask and the kind
+of trace, the change counter of each Varnode read (`Varnode::dirty_gen`, which
+also advances when the definition or the non-zero or consumed mask changes) and
+of the first input of each op read. Every change to an op's opcode, output or
+inputs advances that counter too: the reader links of input 0 count a change of
+input 0 itself, and `Funcdata::bump_cse_root` counts the rest, before the change
+where the change can fail part way. A later trace from the same start whose
+counters all still match is a decline without running it. A trace that rewrites
+is never kept, and the order in which rules are offered ops does not change.
+Before the 8th pass neither this option nor the CSE memo above remembers
+anything, so `bump_cse_root` does nothing there, and the CSE memo is cleared
+between two long runs as well.
+
+A decline that depended on anything the counters do not cover is not kept: the
+trace calls `Funcdata::drop_rule_reads` where it consults the returned-pair
+recognizers, where its low-bit lookahead stops at a path an earlier trace
+proved, before `flagwidth` records a web, and where the pull of a RETURN notes a
+zero-extended word for `voidret`, which a skipped trace would not note again.
+What only other actions change
+(call prototypes, heritage, storage flags, locked types) cannot make an entry
+stale, because a new pool run starts with none. The cheap tests in front of a
+trace are not cached, and neither are other rules: a local test costs about as
+much as the lookup, and the decline of `RuleDoubleIn`, for one, also depends on
+state the counters do not cover.
+
+Noting costs time, so a flattened function whose traces are short, or whose
+graph moves in every pass, runs up to about 3% more instructions than with
+`off`. A switch interpreter, where long traces repeat unchanged, runs about 20%
+fewer.
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow
@@ -3640,7 +3704,10 @@ to be extension); outside flag-sized traces (logical size ≥ 8 bits), a varnode
 whose *consumed* bits extend beyond the mask — unless the caller is in
 aggressive mode — because outside consumption means the container is probably
 one real variable, not a packing; a type-locked varnode whose locked size
-differs from the flow size; and for function inputs, no sub-byte flags and no
+differs from the flow size; (kuna) an input the prototype states with its size
+alone (`undefined8`), whose type is never locked, when that size differs from
+the flow size, so that a call resolved later can still take the whole word; and
+for function inputs, no sub-byte flags and no
 mask that is not anchored at bit 0 (either would fabricate an input register
 slice the ABI cannot name). Terminal ops (CALL/RETURN/BRANCHIND boundaries) do
 not refuse but *patch*: the trace records a pull/push patch at the boundary
@@ -3821,6 +3888,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+A constant for a register stays whole where its type is text: the string analysis takes a
+number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
+constant to memory is split, because `strcpy(buf, "null")` compiles to that.
+`kuna-cli/tests/pool_number_cli.rs` pins it.
 
 `ActionLaneDivide` scans the Varnodes of each laned storage location in
 location order and, as upstream does, starts the scan over after every split.
@@ -4451,10 +4522,12 @@ invocations must also preserve the function's existing high-level state.
 (RuleBoolSignShift)`, oppool1, fires on INT_SRIGHT. Pattern:
 `(b << k) s>> k` with the same non-byte-aligned `k` on both shifts (the
 byte-aligned case already belongs to `RuleLeftRight`), where the pre-shift
-value's known-nonzero mask fits entirely below the shifted-out bits — i.e. `b`
-is a boolean being smeared across the word. Rewrite: `INT_2COMP(b)` (`0 - b`,
-giving 0 or all-ones), which the surrounding compare rules then clean to a
-plain boolean test. Always on.
+value's known-nonzero mask fits entirely below the shifted-out bits. Where the
+top bit of the field is the only one that can be set, the value is 0 or that bit
+and becomes `INT_2COMP(b)` (`0 - b`): `(b & 1) << 31 s>> 31` is 0 or all-ones,
+which the surrounding compare rules then clean to a plain boolean test, and
+`(b & 2) << 30 s>> 30` is 0 or -2. Where the top bit is known clear the value is
+`b` itself. Any other field keeps its shifts. Always on.
 
 **cancelbytearithmetic** (repipe `cancelling-byte-arithmetic-splits`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_cancelbytearithmetic.rs`
@@ -4532,6 +4605,11 @@ It leaves all 675 datatest assertions unchanged.
 no `SUB13x` reads);
 `gh275-spillargtrial.xml` independently exercises a 12-byte packed-double tree.
 
+**Common subexpressions** — `decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs
+(cse_eliminate_list)` merges two equal readers of one value. An op that reads the value
+twice (`x s>> x`) is in the list twice and is not merged with itself, which would count
+as a change on every pass.
+
 **Division width** (always on) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divnarrow.rs
 (RuleDivNarrow)`, in the repeated analysis pool after `modopt`. A hardware
@@ -4544,8 +4622,10 @@ in three cases: the dividend is a constant (`SIZE_MAX / n`, whose
 than 8 bytes), the divisor is a constant still extended from more bytes than the
 read takes (`n / 4` with a 32-bit `n` in a 64-bit divide), or the quotient has
 more than one reader. For a division, remainder, signed division or signed
-remainder of 16 or 8 bytes the rule shows that each operand is a constant, zero
-extension or sign extension that fits half the width, divides at that half and
+remainder of 8 to 16 bytes (a reader of a few bytes can have cut the 16-byte one,
+to 12 say) the rule shows that each operand is a constant, zero
+extension or sign extension that fits the lower half (4 bytes of 8, else 8),
+divides at that half and
 extends the result: `zext(a) / zext(b) => zext(a / b)`, `sext(a) s/ sext(b) =>
 sext(a s/ b)`, and the same for the remainders. `SUB164(ZEXT416(n) /
 ZEXT816(4),0)` prints as `n / 4`. A constant counts through the operations that

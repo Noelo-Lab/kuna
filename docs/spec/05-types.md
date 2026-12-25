@@ -2154,6 +2154,23 @@ Three (kuna) escapes hook exactly here; the first two are always on:
   number *anywhere*, which `ActionConstantPtr::apply` collects once per pass from
   the constant snapshot it already takes
   (`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs`).
+
+  In a position-independent x86-64 ELF the instruction settles it, for this
+  escape and for every other constant: a number the instruction spells in a 32-bit
+  immediate or displacement does not move with the image, so it is a number even
+  where a function starts at that value (libtiff passes the tag `0x10000`, where
+  `TIFFReadDirEntryDataAndRealloc` starts, and a page size of `0x1000` is where GNU
+  ld often puts `_init`). A RIP-relative operand spells the distance to its address
+  and never the address, and SLEIGH folds `lea rsi,[rip+d]` into the same constant,
+  so `decompiler/crates/kuna-decomp/src/p2_lift/kuna_x86gotslot.rs
+  (mark_plain_immediate)` reads the instruction as flow lifts it, takes the
+  immediate and the displacement from where its encoding puts them (`fields32`; a
+  four-byte window across two fields can spell the address the `lea` forms), and
+  sets the per-varnode literal marker of chapter 01, which `ActionConstantPtr` and the
+  printer honour and a copy of the constant keeps. It marks nothing when the
+  image's load-time fixups are not all known, when one lies in the instruction,
+  or in an i386 image, whose text relocations can fill the same field. A value
+  computed from several constants loses the marker and is judged as before.
 - **(kuna `blobs`)** The embedded-file escape: a constant equal to the first
   address of an embedded image or archive (chapter 01, `blobs`) skips both the
   pointer-lower-bound rejection and the bit-transitions rejection
@@ -2712,6 +2729,17 @@ no record at all (101 functions of `git` and 61 of `python3.10` lost every
 field access to it), and below it a lookup cost the whole ledger.
 Every mint declines on an error rather than propagating one: `find_add` rejects
 a second, different definition of a held name.
+
+A host that decides several functions one after another, each as the only
+function decompiled since the load, hides what the earlier ones minted
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs
+(hide_minted)`). Until the guard it returns drops, the ledger files no hidden
+structure, so one answers no lookup, merges with nothing and supersedes nothing,
+and the index is read again when a hiding begins or ends. A hidden structure
+keeps its name, so a mint takes the next free number and no name is defined
+twice. A unit decided that way states for each function what a request for it
+alone states, and two of its functions can each declare a structure of one
+layout, under two names.
 
 Two functions rarely read all of one record. `ls`'s two `fileinfo`
 comparators (`rev_strcmp_size` and `rev_strcmp_df_size`) are one record read
@@ -4527,6 +4555,14 @@ the accesses that type that pointer and the record it walks, and one
 sixteen-byte string load would leave the pointer an integer with fewer field
 accesses than with the option off. Two loads from a constant address read by
 nothing else still merge, and the string prints as one load.
+
+(kuna) The one store stands where the later of the two did, so a LOAD between them must not
+read what the earlier one writes: `mov [esp],eax; mov esi,[esp]; mov [esp+4],edx` read a slot
+that nothing had written, and `d[0] = v; r = *s; d[1] = v >> 32;` read `*s` too early
+(`double.rs (read_between)`). A LOAD that cannot read it leaves the join alone: one from
+another space, from the same base at an offset that does not meet the store, or through a
+pointer the function was given when the store is to its own frame.
+`kuna-cli/tests/stack_store_halves_cli.rs` pins it.
 
 LOADs originating in the short frame byte-copy expansion of chapter 03 keep
 their original byte widths. Their source pointer need only be byte-aligned;

@@ -38,7 +38,8 @@
 //! decompilable by name. The flow-repair half ("schedule myself to run again,
 //! disassemble the body") is the caller's: `passes::run_listing_consumers`
 //! resumes the Listing walk from the accepted entries, so the functions they
-//! call directly become functions too.
+//! call directly become functions too. It walks the blocks [`kuna_aifrunin`]
+//! refuses as well, for their callees alone.
 //!
 //! # Origin (upstream Ghidra, the tree kuna was ported from)
 //!
@@ -110,10 +111,13 @@ use kuna_sleigh::translate::Translate;
 use crate::listing::{decode::{decode_one_with_assembly, Decoded}, FlowKind, Listing};
 
 pub(crate) mod kuna_addrtakenentry;
+pub(crate) mod kuna_casecode;
 pub mod kuna_aifbracket;
 pub mod kuna_aifcorroborate;
+mod kuna_aiflinear;
 pub mod kuna_aifnoppad;
 mod kuna_aifpoolslide;
+mod kuna_aifrunin;
 pub mod kuna_aifstrict;
 pub mod kuna_poolentry;
 pub(crate) mod kuna_entrychecks;
@@ -226,6 +230,8 @@ struct GapDecoder<'a> {
     /// When collected, every address an accepted AIF body runs into by
     /// fall-through or a conditional branch, and every address of a refused body.
     straight_line: Option<BTreeSet<u64>>,
+    /// (kuna, `aifrunin`) The starts of the blocks of other functions found in gaps.
+    blocks: Vec<u64>,
     scratch: Decoded,
     mnemonics: Vec<Rc<str>>,
     visited: HashSet<u64>,
@@ -276,7 +282,8 @@ impl LinearRun {
 struct ProbedInsn {
     /// Traversal and occupied bytes, including executed delay slots.
     len: u32,
-    /// Width of the first encoding for section-slot admission.
+    /// Width of the first encoding, without the delay slots `len` folds in:
+    /// section-slot admission and the linear decode ([`kuna_aiflinear`]).
     encoded_len: u32,
     kind: FlowKind,
     is_call: bool,
@@ -309,9 +316,9 @@ impl<'a> GapDecoder<'a> {
     ) -> Self {
         GapDecoder {
             translate, code_space, exec_ranges, prior_partition: None, cache: BTreeMap::new(),
-            measure_encoded_len: translate.translate_base().section_instruction_stride.is_some() && translate.may_have_delay_slots(),
+            measure_encoded_len: translate.may_have_delay_slots(),
             spare: None, frame_instructions: None, memo: None, full_capture: None, keep_ops: true,
-            frame_probe: false, prologue_starts: None, straight_line: None, scratch: Decoded::default(), mnemonics: Vec::new(),
+            frame_probe: false, prologue_starts: None, straight_line: None, blocks: Vec::new(), scratch: Decoded::default(), mnemonics: Vec::new(),
             visited: HashSet::new(), worklist: Vec::new(), linear_run: None, linear_events: VecDeque::new(),
             #[cfg(test)]
             peak_cache_len: 0,
@@ -929,10 +936,11 @@ pub fn run_aif(
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
 ) -> Vec<u64> {
     run_aif_sharing(listing, translate, code_space, exec_ranges, aifstrict, aifcorroborate, aifbracket,
-        aifpoolslide, None)
+        aifpoolslide, None, &mut Vec::new())
 }
 
-/// [`run_aif`] over decodes shared through `memo`.
+/// [`run_aif`] over decodes shared through `memo`. `blocks` receives the starts of
+/// the code found in gaps that is a block of another function.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_aif_sharing(
     listing: &Listing,
@@ -944,6 +952,7 @@ pub(crate) fn run_aif_sharing(
     aifbracket: Option<&kuna_aifbracket::BracketEvidence>,
     aifpoolslide: Option<&kuna_decomp::architecture::Architecture>,
     memo: Option<&Rc<crate::listing::kuna_decodememo::DecodeMemo>>,
+    blocks: &mut Vec<u64>,
 ) -> Vec<u64> {
     let _probe = arm_gap_probe_scope(translate);
     let poolslide = aifpoolslide.map(|arch| (arch, Rc::clone(&code_space)));
@@ -953,7 +962,9 @@ pub(crate) fn run_aif_sharing(
         strict: aifstrict, corroborate: aifcorroborate, bracket: aifbracket, noppad: true,
         poolslide,
     };
-    aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None)
+    let entries = aif_candidates(listing, listing, &mut decoder, policy, &BTreeMap::new(), None, None);
+    blocks.append(&mut decoder.blocks);
+    entries
 }
 
 /// Retain pre-frame validation extents while admitting starts only in current gaps.
@@ -1107,7 +1118,22 @@ fn aif_candidates(
     let mut section_start = 0;
     let mut scan_end = 0;
     let mut gap_hi = u64::MAX;
+    // (kuna, `aiflinear`) A declared slot grid has no interior slots to split, and
+    // the frame-root walk starts only at prologues.
+    let mut linear = (stride.is_none() && roots.is_none() && frames.is_empty())
+        .then(kuna_aiflinear::LinearDecode::default);
+    // (kuna, `aifrunin`) The end of the last body claimed.
+    let mut consumed = 0;
     while let Some(gap_start) = cursor {
+        // Follow the linear decode up to the cursor before the decoder retires the
+        // addresses below it. A hole opens where the decoded code stopped falling
+        // through.
+        if let Some(chain) = &mut linear {
+            if kuna_aifstrict::is_hole_start(listing, gap_start) {
+                chain.restart_at_hole(gap_start);
+            }
+            chain.reach(decoder, listing, literals.as_ref(), gap_start);
+        }
         decoder.retire_before(gap_start);
         while frame_spans.peek().is_some_and(|&(&start, &len)| {
             start.saturating_add(u64::from(len)) <= gap_start
@@ -1161,7 +1187,8 @@ fn aif_candidates(
         // A trained fingerprint can have the right total length while its first
         // instruction exceeds the slot. Check before classifying or walking the body.
         let probe_here = allowed && listing.is_undefined(gap_start) && !claimed.overlaps(gap_start, last)
-            && stride.is_none_or(|width| decoder.probe(gap_start).is_some_and(|insn| insn.encoded_len <= width.get()));
+            && stride.is_none_or(|width| decoder.probe(gap_start).is_some_and(|insn| insn.encoded_len <= width.get()))
+            && !bracket.is_some_and(|evidence| evidence.in_switch_table(listing, gap_start));
         // (kuna, `aifnoppad`) No entry starts on filler: filler in front of a known
         // function or zero fill is not probed, and an accept moves past padding.
         let filler = match &mut padding {
@@ -1185,7 +1212,12 @@ fn aif_candidates(
                 (None, kuna_aifnoppad::Filler::Before(at)) => Some(at),
                 _ => None,
             };
-            let probe = if (pool_end.is_none() && filler == kuna_aifnoppad::Filler::Blocked)
+            // (kuna, `aiflinear`) The entry an accept would state may not split an
+            // instruction of the linear decode; refusing it claims no body.
+            let planned = pool_end.or(padding_entry).unwrap_or(gap_start);
+            let splits = linear.as_mut()
+                .is_some_and(|chain| chain.splits(decoder, listing, literals.as_ref(), planned));
+            let probe = if splits || (pool_end.is_none() && filler == kuna_aifnoppad::Filler::Blocked)
                 || padding_entry.is_some_and(|at| !entry_allowed(decoder, at)) {
                 Probe::Reject
             } else {
@@ -1210,6 +1242,26 @@ fn aif_candidates(
                 }) => Probe::Uncorroborated(body),
                 other => other,
             };
+            // (kuna, `aifrunin`) So is a candidate the code in front of it, in the
+            // same hole, falls through into.
+            let mut run_in = None;
+            let probe = match (probe, bracket) {
+                (Probe::Accept(body), Some(evidence)) => {
+                    let at = padding_entry.unwrap_or(gap_start);
+                    match kuna_aifrunin::run_in(listing, decoder, evidence, consumed, at, gap_hi) {
+                        kuna_aifrunin::RunIn::No => Probe::Accept(body),
+                        kuna_aifrunin::RunIn::Block(start) => {
+                            decoder.blocks.push(start);
+                            Probe::Uncorroborated(body)
+                        }
+                        kuna_aifrunin::RunIn::Function(start, whole) => {
+                            run_in = Some(start);
+                            Probe::Accept(whole)
+                        }
+                    }
+                }
+                (other, _) => other,
+            };
             // (kuna, `aifpoolslide`) A candidate on a literal-pool word plants its
             // accept on the code after the pool; it is refused, consuming its body,
             // when that is data, and rejected when its body never decoded there.
@@ -1224,7 +1276,7 @@ fn aif_candidates(
                 (_, Some(_)) => Probe::Reject,
                 (probe, None) => probe,
             };
-            let mut entry = pool_end.or(padding_entry).unwrap_or(gap_start);
+            let mut entry = pool_end.or(run_in).or(padding_entry).unwrap_or(gap_start);
             if let Probe::Accept(body) = &mut probe {
                 if roots.is_none() && entry == gap_start {
                     if let Some(prefix) = kuna_sparcprologue::prefix(decoder, listing, &claimed, entry) {
@@ -1248,6 +1300,12 @@ fn aif_candidates(
                     claimed.insert(at, last);
                 }
                 advanced = body.last().copied().unwrap_or(gap_start).saturating_add(1);
+                // (kuna, `aiflinear`) The cursor resumes after the start of the
+                // body's last instruction, which is decoded code.
+                if let (Some(chain), Some(&last)) = (&mut linear, body.last()) {
+                    chain.restart(last);
+                }
+                consumed = body.last().map_or(consumed, |&at| at.saturating_add(u64::from(decoder.recorded(at).len)));
             }
             match probe
             {

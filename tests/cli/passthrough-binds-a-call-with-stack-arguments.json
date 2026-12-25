@@ -1,0 +1,43 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_stackargs_x86_64.so",
+    "binary_sha256": "92213d0128307ec5524c2ca6d35d4633e7ee9d41278cbd31f5b60c7be56aa963",
+    "binary_size": 2968,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_stackargs_x86_64.so",
+    "selector": "call_sc9",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "double call_sc9\\(double a0\\)",
+      "return sub_1430\\(a0,1,2,3,4,5,6,7,8,9\\) \\+ dat_318;",
+      "long call_mix9\\(long a0\\)",
+      "v1 = sub_14d0\\(a0,2,3,4,5,6,7,8,9,dat_320\\);",
+      "v1 = sub_14d0\\(1,2,3,4,5,6,7,8,9,dat_320\\);"
+    ],
+    "stdout_absent": [
+      "sub_1430\\(1,2,3",
+      "sub_14d0\\(dat_320"
+    ]
+  },
+  "notes": "Each call passes stack arguments behind its registers, which both binding paths skipped: call_sc9 hands its double on and printed sub_1430(1,2,...,9), the 1 bound to the double; call_mix9 and call_mix9b pass a 2.5 that mix9 hands on and its printed list lacks: it printed first, bound to the first integer, and now follows the nine.",
+  "probe_id": "p-b75cd8951b94"
+}

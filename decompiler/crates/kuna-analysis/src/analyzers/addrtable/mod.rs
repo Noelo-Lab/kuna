@@ -390,6 +390,7 @@ fn emit_facts(tables: &[AddrTable], ptr_size: usize) -> AnalysisOutput {
             addr: t.addr,
             name: format!("AddrTable{:08x}", t.addr),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         let body_end = t.addr + (t.len as u64) * (ptr_size as u64);
         out.readonly.push((t.addr, body_end));

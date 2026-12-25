@@ -1766,6 +1766,19 @@ impl Sleigh {
         f(&mut **db)
     }
 
+    /// (kuna) A copy of the context database and its cache as they stand, for
+    /// [`Self::kuna_restore_context`].
+    pub fn kuna_context_snapshot(&self) -> crate::kuna_contextscope::ContextSnapshot {
+        crate::kuna_contextscope::ContextSnapshot::of(&self.context_db, &self.cache)
+    }
+
+    /// (kuna) Put back the context database and its cache `snapshot` copied, so
+    /// every later decode reads the context values and boundaries they held.
+    /// Not inside a decode: an open decode journal is dropped with the database.
+    pub fn kuna_restore_context(&self, snapshot: &crate::kuna_contextscope::ContextSnapshot) {
+        snapshot.restore(&self.context_db, &self.cache);
+    }
+
     /// Resolve a register by name to its [`VarnodeData`] storage (C++
     /// `Translate::getRegister(name)`).  Used by `set track` to record the tracked
     /// register's location.
@@ -2951,6 +2964,11 @@ impl Translate for Sleigh {
         baseaddr: &Address, context: &mut Option<Vec<u32>>,
     ) -> KunaResult<i32> {
         self.one_instruction_with_map(pcode, baseaddr, None, Some(assembly), Some(context))
+    }
+    fn one_instruction_keyed(
+        &self, pcode: &mut dyn PcodeEmit, baseaddr: &Address, context: &mut Option<Vec<u32>>,
+    ) -> KunaResult<i32> {
+        self.one_instruction_with_map(pcode, baseaddr, None, None, Some(context))
     }
 
     fn matches_decode_context(&self, addr: &Address, context: &[u32]) -> bool {

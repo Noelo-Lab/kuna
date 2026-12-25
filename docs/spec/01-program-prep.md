@@ -748,6 +748,24 @@ non-executable is **not** exempt: there the flag is a statement about those byte
 and kuna answers it by naming the cause and the `--define-function` that overrides
 it (§1.9), rather than overriding it silently.
 
+(kuna) **A segment keeps the access its format states**
+(`decompiler/crates/kuna-analysis/src/loadimage_object.rs (segment_access)`).
+The segment flags speak only for execute (`CODE`) and write (`READONLY`), so a
+segment the image declares unreadable, such as a `PT_LOAD` with no flags, a PE
+section without `MEM_READ` or a Mach-O `__PAGEZERO`, looked like any other
+non-writable data. The loader reads ELF `p_flags`, Mach-O `initprot` or a PE
+section's `Characteristics` once per segment, derives the flags from it, and
+keeps read, write and execute for `ObjectLoadImage::segment_records`, which
+reaches the console as `ConsoleProgram::segment_records`. The header page above
+is read-only there, as Windows maps it, even where its flags say `CODE`.
+When SectionAlignment is below 0x1000 or not a multiple of it, loaders map a PE image with one protection or merge sections that share a page, so no region's access is stated: the header's and every section's access is unknown.
+Wine maps such an image flat, readable, writable and executable
+(`IMAGE_FLAGS_ImageMappedFlat`), and ReactOS ORs the protections of the sections
+that share a page (`MmspPageAlignSegments`); the segment flags still come from the
+Characteristics (`loadimage_object.rs (pe_access_unstated)`). An ELF or COFF
+relocatable object is laid out by section and lists no segment; a Mach-O
+`MH_OBJECT` keeps its one segment.
+
 (kuna) **A segment's zero-filled tail is mapped, not a hole**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (Segment::mapped_size)`).
 Every format states a segment's RAM footprint separately from the bytes the file
@@ -839,7 +857,8 @@ identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
 reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
 each component's edges, which put libtiff's static `_TIFFVSetField` under its
 export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
-definitions with one name. It is not the default because the most common
+definitions with one name. One that would begin with a digit begins with `_`
+(`??2@YAPAXI@Z` gives `_2_YAPAXI_Z`). It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the
@@ -873,7 +892,9 @@ entry with a non-zero `st_size`, deduplicated by address, `.symtab` before
 `.dynsym`. Zero-size entries are dropped because the linker's section-boundary
 markers (`__bss_start`, `_edata`, `_end`) are exactly the sizeless ones, and a
 sizeless symbol would plant a name on the first byte of whatever object follows
-it. Each surviving entry becomes a named `undefined<size>` global — the same
+it; the data records still list each of them that names a mapped address in a
+data section, as a data marker (`00-overview.md`, `loadimage_object.rs
+(data_markers)`), and nothing installs one. Each surviving entry becomes a named `undefined<size>` global — the same
 shape §1.4's DWARF data globals use, and for the same reason: a size-1 entry does
 not contain a 4- or 8-byte access, so the printer's covering-symbol query would
 miss and fall back to `dat_<addr>`. The behavior matches IDA Pro and Ghidra,
@@ -3478,6 +3499,14 @@ of them, since a Thumb branch cannot reach A32 code without an exchange. Without
 check a Thumb walk over the zero padding before an A32 routine was accepted once its
 branches landed on the A32 instruction starts the extent now yields; an explicit `--isa` states the whole
 image's mode and turns the pass off.
+
+Where flow sets `TMode` at a function's entry it also clears `condit`, the Thumb IT
+state (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs`), over the 16 bytes
+the four instructions of an IT block can cover. Flow that runs on into a literal pool
+can decode a word there as `it`, which commits its condition to the next addresses, and
+no function starts inside an IT block. An `it` of the function itself commits its state
+again when flow decodes it.
+
 `decompiler/crates/kuna-analysis/src/loader/mips_markers.rs` carries the MIPS pair:
 `MipsIsaModePass` (`mips_isa`) paints `ISA_MODE` at MIPS16e/microMIPS entries
 (LSB-set or `st_other` STO-marked), and `MipsMarkerPass` (`mips_gp`) is a register
@@ -4073,11 +4102,20 @@ moves.
   width is not fixed by the data model. With `float` and `double` in the
   vocabulary (4- and 8-byte IEEE on every target the tables apply to) the same
   rule admits `strtod`, `strtof`, `sqrt`, `pow`, `ceil`, `log2` and `modf`, and
-  still rejects `strtold` (`long double` has no fixed width). `strtod_l` is
+  still rejects `strtold` (`long double` has no fixed width). The rows are
+  glibc's, and `LibcPlatform` gives a file the ones its platform declares: macOS's
+  `getxattr` family takes a position, options or both, and its `strerror_r`
+  returns `int`; on Windows a `long` result and the count `read` or `recv`
+  returns are 4 bytes, and a Winsock function takes and returns a pointer-wide
+  `SOCKET` and takes `int` lengths; and
+  `strerror_r` has no row where the file names neither glibc nor macOS, since
+  musl's returns `int`. `strtod_l` is
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
-  converted it by value. `difftime` has a row of its own
+  converted it by value. An import of `ws2_32.dll` or
+  `wsock32.dll` takes the Windows row at its own slot and thunk also in a file that
+  loads Cygwin's C library (`loader/pe_iat.rs (winsock_imports)`). `difftime` has a row of its own
   (`kuna_libcsigs.rs (DIFFTIME)`). Its `time_t` has no spelling in the
   vocabulary, but the `difftime` symbol always takes a pointer-width one: glibc's
   `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit `time_t` on a
@@ -4233,8 +4271,10 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
-  takes its stdio from `msvcrt.dll`, inert on every other target,
+  default glibc; an x86-64 ELF against glibc gets the whole table, a Linux ELF
+  for AArch64, RISC-V 64, PPC64, S390X or MIPS64 a narrow portable set of it, a
+  PE that takes its stdio from `msvcrt.dll` the stream record, and every other
+  target nothing,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4312,7 +4352,7 @@ moves.
   addresses `&act.sa_mask` of one record; the further slots were not re-measured
   under that layout and stay out.
 
-  Nine decisions shape the pass.
+  These decisions shape the pass.
 
   *The retarget is enumerated slot by slot, never applied in bulk.* The last
   `void *` of `vasprintf`, `vsnprintf`, `__vasprintf_chk`, `__vfprintf_chk`,
@@ -4349,29 +4389,74 @@ moves.
   a return slot, and no `rethidden` appears in either arm — but the table does
   not forbid the wider case; the width is what would answer it correctly.
 
-  *The widths are glibc's x86-64 ones, so nothing is named on another ABI.* A
-  width is a claim about the caller's frame too, not only about offsets inside
-  the shell. A named pointer handed the address of a frame object gives that
-  object the aggregate's width, so the object grows to the declared width
-  wherever frame recovery had seen less of it. On x86-64 against glibc the growth
-  is right, and it does happen: `char v1 [12]` becomes `termios v1` when the
-  program touched only twelve bytes of the 60-byte struct `tcgetattr` fills. On
-  another ABI the same growth runs past the real object and folds the caller's
+  *The widths are the ABI's.* A width is a claim about the caller's frame too, not only about
+  offsets inside the shell. A named pointer handed the address of a frame object
+  gives that object the aggregate's width, so the object grows to the declared
+  width wherever frame recovery had seen less of it. On x86-64 against glibc the
+  growth is right, and it does happen: `char v1 [12]` becomes `termios v1` when
+  the program touched only twelve bytes of the 60-byte struct `tcgetattr` fills.
+  On another ABI the same growth runs past the real object and folds the caller's
   neighbouring locals into it. An i386 `struct timespec` is 8 bytes; handed to
   `clock_getres` as a 16-byte one, it swallowed the two `int` locals above it
   (`v1._12_4_ = a0 + 2`), and an `int k[12]` beside an i386 obstack became a
-  field of an 88-byte one. So the pass runs only where the widths are the ABI's:
-  an ELF for x86-64 that is not dynamically linked against another C library —
-  no `.dynstr` at all (a relocatable object, a static link), or one naming glibc
+  field of an 88-byte one. So `LibcNaming::resolve`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/abi.rs`) decides once
+  per image which names the target's ABI supports:
+
+  | Image | Names |
+  | --- | --- |
+  | x86-64 ELF naming glibc in `.dynstr` | the whole table, with fields |
+  | x86-64 ELF without a `.dynstr` (object, static link) | the whole table, as sized shells |
+  | AArch64, RISC-V 64, PPC64, S390X, MIPS64 ELF showing a Linux libc | the portable set, with fields |
+  | the same on AArch64 showing bionic | the portable set and bionic's `addrinfo` |
+  | anything else | none: the shipped `void *` tables, as `libctypes off` gives |
+
+  The third and fourth rows require the target's pointer and `long` to be 8 bytes
+  each (the type factory's widths, not an architecture name), which refuses MIPS
+  N32. An explicit `opaque` keeps their names and widths and installs no fields.
+  `formatstring static` resolves the same decision, and the declared-name path
+  below is handed it as a fact about the image. The PE's one record is described
+  next.
+
+  *The portable set is what every Linux libc lays out alike.* It is two closed
+  lists: records the kernel fixes, `iovec` (16), `msghdr` (56), `timeval` and
+  `timespec` (16), `pollfd` (8), `fd_set` (128), `rlimit` (16), `itimerval`
+  (32), `utimbuf` (16), `rusage` (144), `utsname` (390), `dirent` (280) and the
+  fieldless `sockaddr` (16); and POSIX records glibc, musl and bionic agree on,
+  `tm` (56), `passwd` (48), `group` (32), `option` (32), `hostent` (32),
+  `servent` (32) and the fieldless `lconv` (96). Every width and offset was
+  compared with the target's own headers
+  (`docs/features/libctypes/abi-profiles.md`), and
+  `lp64_uapi_mints_verified_layouts` pins them. Any other name is refused where
+  the type would be minted (`resolve_named_aggregate`) and prints as `void *`:
+  `stat` is 128 bytes on AArch64, `pthread_mutex_t` 48 there on glibc and 40 on
+  bionic, `sigaction` 32 on bionic.
+
+  *Being LP64 is not enough.* SPARC64's `tv_usec` is 4 bytes, so `timeval` would
+  read its padding. FreeBSD's `passwd` holds `pw_dir` where Linux's ends, and its
+  `d_name` is at 24, so `pw->pw_dir` would print as `pw[1].pw_name`. The libc is
+  therefore read from the image
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs
-  (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
-  `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
-  and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives — save the one PE record described next. `formatstring static` reads the same decision
-  (`effective_libctypes_layout`), and the declared-name path below is handed it as
-  a fact about the image. Scaling the table per architecture would need a
-  measured width for every row on every ABI, and is not attempted.
-  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+  (libc_family)`): glibc by a `GLIBC_` symbol version (`libc.so.6` is QNX's soname too)
+  or, in a static link, GNU's `.note.ABI-tag` for Linux; bionic by `.note.android.ident`, the
+  `/system/bin/linker` loader or a `LIBC` symbol version; musl by the `ld-musl-*` loader or
+  the soname `libc.musl-*`. An object file counts only when it calls a name that
+  glibc's headers alone produce (`__isoc99_*`, `__isoc23_*`, `__ctype_b_loc`,
+  `__printf_chk`): clang writes `.note.GNU-stack` for bare metal and the BSDs too,
+  and `__errno_location` is also Fuchsia's. An image that shows none of these (a
+  BSD's `libc.so.7`, Fuchsia's `libc.so`, most object files) gets no names. Neither
+  does a big-endian musl image, where `msghdr`'s two 4-byte lengths sit at 28 and 44.
+
+  *bionic's `addrinfo` has its own rows.* The record is 48 bytes everywhere, but
+  bionic puts `ai_canonname` at 0x18 and `ai_addr` at 0x20, the reverse of glibc
+  and musl. `kuna_libctypes::bionic_arm64` holds widths and rows that replace the
+  shared table's for an image that shows bionic; elsewhere off x86-64 `addrinfo`
+  stays unnamed. `libc.so` and `liblog.so` do not select these rows: the first is
+  also musl's and Fuchsia's soname, and a vendor may ship the second.
+
+  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness, and
+  `tests/stages/kuna-libctypes-aarch64.xml` the bionic one (`addrinfo` and
+  `msghdr`).
 
   *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
   width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
@@ -4385,9 +4470,9 @@ moves.
   stream slots named `FILE *`
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
   the slots of the signature the shipped tables already give each import, whose
-  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
-  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
-  the named table applies there. Under `glibc` the record carries the eight
+  `size_t` spellings are kept and whose `long` result has 4 bytes, plus `fgetc`,
+  `freopen`, `rewind`, `setbuf` and `vfprintf`, which only the named table
+  declared. Nothing else of the named table applies there. Under `glibc` the record carries the eight
   members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
   `struct _iobuf`, that the image's debug info already holds at that width is
   used as it is; a different type under either name declines. `formatstring
@@ -4585,17 +4670,22 @@ moves.
   A name the operator declares by hand (`--define-function 0x…=fopen`) arrives
   long after load, with the image out of reach, so it cannot re-run that target
   gate — and it does not re-derive one either. The gate's own answer is carried
-  forward as a fact about the image (`AnalysisOutput::libctypes_glibc`, kept by
-  the console across the load), and the declared-name path is simply told: the
-  gate accepted this target, or it did not. Nothing about the program stands in
-  for that. The member names the kernel ABI fixes are shared by every libc and
-  every architecture — `st_dev` is at offset 0 of a 32-bit MIPS `stat` and a musl
-  `stat` alike — so a program that looks glibc-shaped from the inside is not
-  evidence that its `FILE` is 216 bytes with `_fileno` at `0x70`. An image the
-  gate refused gets the opaque shell for a declared name too, whatever it holds
-  and whatever the run asked for. The width gate travels the same way
-  (`AnalysisOutput::libctypes_refused`): on an image it refused, a declared
-  `fopen` gets the width-stable `void *` signature, as an imported one does.
+  forward as facts about the image (`AnalysisOutput::libctypes_glibc`,
+  `libctypes_refused`, `libctypes_lp64_portable` and
+  `libctypes_lp64_opaque`, kept by the console across the load), and the
+  declared-name path rebuilds the same `LibcNaming` from them: refused →
+  `off`, LP64 opaque → `lp64-opaque`, LP64 portable → `lp64-portable`,
+  glibc → `glibc`, otherwise `opaque`. It is then simply told which profile
+  the target resolved to.
+  Nothing about the program stands in for that. The member names the kernel ABI
+  fixes are shared by every libc and every architecture — `st_dev` is at offset
+  0 of a 32-bit MIPS `stat` and a musl `stat` alike — so a program that looks
+  glibc-shaped from the inside is not evidence that its `FILE` is 216 bytes with
+  `_fileno` at `0x70`. An image the gate refused gets the opaque shell for a
+  declared name too, whatever it holds and whatever the run asked for. The width
+  gate travels the same way (`AnalysisOutput::libctypes_refused`): on an image
+  it refused, a declared `fopen` gets the width-stable `void *` signature, as an
+  imported one does.
 
   The default is `glibc`. No datatest loads a file, so the 675 assertions
   cannot see this tier either way; the stage corpus can, and
@@ -4743,7 +4833,8 @@ moves.
   `VariantChangeType` and `WSAStartup` are absent because each takes a by-value
   `VARTYPE`/`USHORT`/`WORD`. The reduction rule is the one above, with the
   Windows spellings named — handles and `LPVOID` are `void *`, `DWORD`/`UINT`/`LCID` are unsigned
-  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` pointer-width, `LPCSTR` a `char *`,
+  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` and `WPARAM` pointer-width, `LRESULT` and
+  `LPARAM` signed and pointer-width, `LPCSTR` a `char *`,
   `LPCWSTR` a `wchar_t *` at the compiler spec's `wchar_size`, `LPDWORD` an
   `unsigned int *` — and a declaration with a slot that has no honest spelling is
   rejected, which is why `SetFilePointerEx` and the `RtlVirtualUnwind` family are
@@ -4911,12 +5002,38 @@ moves.
   table carries is deliberately lifted here: it exists so a *coincidental* spelling
   cannot retype a function the image defines itself, which is a judgement about
   evidence, and the evidence is different once a human or an agent has identified
-  the entry outright. The lookup runs after the declaration is registered and before
-  any assertion is applied, so an explicit `--assert prototype` on the same function
-  still wins. The base table carries `ptrace` for this reason: glibc *declares* it
+  the entry outright. The measured table's rows are the ones the image's platform
+  declares (`LibcPlatform`, read off the image at load), so a Mach-O function declared
+  `removexattr` takes macOS's three parameters, as an import does. The lookup runs after
+  the declaration is registered and before any assertion is applied, so an explicit
+  `--assert prototype` on the same function still wins. The base table carries `ptrace`
+  for this reason: glibc *declares* it
   `long ptrace(enum __ptrace_request, …)` and fetches the rest with `va_arg`, so the
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
-  come from a table.
+  come from a table. An entry whose prototype something states keeps it: a
+  `prototype` directive, debug information, or the table for the import the loader
+  binds at a stub, since a new name does not change what the stub reaches. For the
+  same reason such a stub returns or not by the import's name
+  (`kuna_calleenoreturn.rs`).
+- **(kuna) What states a prototype** (`PrototypeSource`,
+  `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (state_prototype_source)`):
+  the analysis commit and a `prototype` directive name the source of the prototype
+  they park at an entry, and `Database::stated_prototype` reads the two back.
+  - `DebugInfo`: an address-keyed DWARF prototype, unless functions folded onto the
+    entry disagree on its input count, variadic slot or printed return type; a Go one
+    only with an input per declared formal.
+  - `LibraryTable`: a built-in signature parked by address. Three are left out:
+    `ptrace`'s, which glibc declares variadic and the table does not; one at a PLT
+    stub bound to a function the image defines (`Architecture::plt_local`); and one
+    of an ELF import that the file ties to no library the tables describe
+    (`ConsoleProgram::is_unproven_import`, `loader/elf_plt.rs (unproven_imports)`).
+    Each stub and slot is judged by its own symbol: its version names another library,
+    it has none where glibc's functions have one, or the version tables cannot be read.
+  - `Declared`: a `prototype` directive that resolves to an entry.
+
+  Every park clears the source, so a prototype that was recovered, copied to a thunk
+  or bound by name alone has none
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as
@@ -4939,6 +5056,24 @@ moves.
   parameterless functions. Names from such minimal units retain their namespace
   qualification, so Rust `core::fmt::write` does not become a global `write`
   alias that could inherit the C import's incompatible signature.
+  A type may be in another unit: link-time optimization names it by its
+  `.debug_info` offset (`DW_FORM_ref_addr`), and `-fdebug-types-section` by the
+  signature of its type unit (`DW_FORM_ref_sig8`, or the `DW_AT_signature` of a
+  declaration). The importer reads that type, what it refers to in turn, and the
+  namespaces and classes that qualify its name
+  (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfcrossunit.rs`).
+  GCC defines a type unit's struct at the unit's top level, so its scope is that of
+  the declaration its `DW_AT_specification` refers to
+  (`kuna_dwarfstructs.rs (naming_scope)`).
+  Only an absent `DW_AT_type` means `void`. A reference it cannot follow leaves
+  the type unknown: the return is recovered from the code, and a C prototype with
+  such a parameter is not installed. A declaration whose signature no unit has is
+  unknown wherever it is used by value, and a pointer to it keeps its name. A type
+  is also unknown past two bounds that keep the work and the memory in proportion
+  to the file: a unit's DIEs are read at most about eight times over, which types
+  nested less deep never reach, and an abbreviation table that overlaps another is
+  refused. A function whose abstract origin or
+  specification is in another unit still takes no name or signature from it.
   The default-on `godwarfsig` arm
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_godwarfsig.rs`)
   recovers complete scalar/pointer contracts from Go compiler units on
@@ -5004,6 +5139,18 @@ moves.
   bitfields and invalid extents are refused. Materialized pointees and fields
   must still match the validated graph; a generic void-pointer fallback cannot
   silently satisfy a typed contract.
+
+  A pointer, map or channel whose target these rules cannot describe, and a
+  function value (a kind-19 subroutine type), do not refuse the signature. Each
+  is one machine word in one integer register whatever it refers to, and DWARF
+  states that it is a pointer, so it is imported as `void *`, and every other
+  formal keeps its declared type. `runtime.selectnbsend` declares a pointer to
+  `runtime.hchan` and a `bool` result: refusing the pointer would leave the
+  result to inference, which prints `void`. A body that only passes such a
+  pointer on would make an integer of it, so it is not left to inference. A type
+  whose target is missing, that is wider than a word, or that a Go kind says is
+  something else still refuses the whole signature
+  (`kuna_godwarfsig.rs (opaque_pointer)`).
 
   A unique function with a scalar or void result may also import up to two Go
   string inputs as their ABI words. Each input needs a Go kind-24, 16-byte
@@ -5222,7 +5369,36 @@ moves.
   zero origin used to be assumed everywhere, so gfortran's `real :: a(3)` read
   as `float a[4]` and `a(-8:-4)` as `float a[1]`;
   (3) stack locals — direct `DW_OP_fbreg` children become typelock|namelock stack
-  symbols at `call_frame_cfa + fbreg`, re-seeded per decompile (§1.1). A frame
+  symbols at the frame base plus `fbreg`, re-seeded per decompile (§1.1). The base
+  is the function's `DW_AT_frame_base`, placed from the stack pointer at entry by
+  `decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfframebase.rs`.
+  GCC states the call frame address, whose place is a constant per architecture;
+  in DWARF 2 it gives that address as a location list instead, a register plus an
+  offset for each stretch of code. A variable has one `fbreg` in all of them, so
+  the base must have one place in all of them: the first stretch starts at the
+  function's entry, each stretch has code and lies in the function's unwind record,
+  and at every row of that record it meets, its register plus its offset is the same
+  place (GCC states a stretch by addresses, not by offsets from the unit's start, in
+  strict DWARF 2 where a unit has code in more than one section);
+  clang adds a constant to it where a call's arguments are pushed. Otherwise clang
+  and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
+  record places. The record gives the call frame address as a register plus an
+  offset. For a frame pointer, every row that uses it must state the same offset.
+  A stack pointer that never moves is where it was at entry. One that does has the
+  offset it has where the line table says the prologue ends, and it is refused
+  where a frame appears only after that mark (a shrink-wrapped function) or the
+  line table is damaged. Nothing is placed from the records unless both sections
+  were read to their ends (`.eh_frame` ends at its zero length) and every record that
+  starts at the function's entry could be read and states the same rows. A record of
+  more than 16 KiB is not read. A record whose format is unknown is passed over: its
+  function is unknown too, and such a function's variables are left out. The length
+  of an entry that records share is checked before the entry is read. The sections
+  are loaded when a function's base first needs them, and one larger than 256 MiB
+  counts as one that cannot be read.
+  Subprograms can share an address and units a line table, so the records and the
+  line tables are each read for at most eight times their size in all, and a
+  register that needs more has no place. Any other list or expression, an absent base
+  and a register the record does not place install no variable. A frame
   location may include `DW_OP_plus_uconst` displacements, as emitted for interior
   equivalence views. Each unsigned LEB128 operand is decoded and added without
   signed overflow; truncated operands and dereference, piece, register, or value
@@ -9198,38 +9374,107 @@ answer needs no recovery at all. A stripped Mach-O executable answers
 `kuna functions` with an inventory of `sub_<addr>` and nothing else, so the one
 function an agent needs first — where the program starts — is indistinguishable
 from the other twenty-three, and finding it means reading bodies until one looks
-like a prompt loop. The image already says which it is, and says it somewhere
-`strip` does not reach: `LC_MAIN` is a load command whose `entryoff` field is
-documented as the file offset of `main()`, `ld64` emits it for every
-normally-linked executable, and `dyld` calls `__TEXT.vmaddr + entryoff` as
-`main(argc, argv, envp, apple)`. The name is therefore a restatement of the
-container rather than an inference, and it is applied through the same
-`entry_names` overlay the dynamic `_INIT_<i>`/`_DT_INIT` names ride (§1.6), so
-the commit's idempotent cross-scope probe still lets a real symbol win. It is
-spelled `main`, not `_main`: the underscore is the Mach-O assembler's C-symbol
-decoration, and the C name is what was asked for.
+like a prompt loop. `LC_MAIN` is a load command that `strip` does not reach, and
+`dyld` calls `__TEXT.vmaddr + entryoff` as `main(argc, argv, envp, apple)`. Its
+header comment calls `entryoff` the offset of `main()`, but the command holds only
+an address: the linker writes there whatever its entry symbol is. Go's linker
+points it at the runtime's `_rt0_arm64_darwin`, and `-e` points it anywhere. The
+name `main` is a fact only through the linker's default entry symbol. Apple's `ld`
+takes `_main` when no `-e` names another (`apple-oss-distributions/ld64`,
+`src/ld/Options.cpp`, `Options::reconfigureDefaults`, the `LC_MAIN` case:
+`if ( fEntryName == NULL ) fEntryName = "_main";`), and so does LLVM's `ld64.lld`
+(`lld/MachO/Driver.cpp` at `llvmorg-21.1.8`, `link()`:
+`if (config->outputType == MH_EXECUTE) config->entry =
+symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"), ...)`). Zig's own linker
+has the same default. The pass therefore names the entry in an image whose
+`LC_BUILD_VERSION` lists one of those linkers (tool `LD`, 3, or `LLD`, 4, in
+`mach-o/loader.h`, or Zig's 5), and in one with no `LC_BUILD_VERSION` that has an
+`LC_VERSION_MIN_*` command: Apple's `ld` and `ld64.lld` write that command, which
+names no tool, for macOS 10.13 and earlier. It refuses an image whose
+`LC_BUILD_VERSION` lists any other tool or none (Go's linker writes it with no
+tools), and one with neither command. It also refuses one that carries a Go
+section (`__gopclntab`, `__go_buildinfo`) whatever linked it, and one whose load
+commands do not all read, or whose `LC_BUILD_VERSION` counts more tool records
+than it holds: only a scan that finishes can license the name. The name's source
+is its own, `NameSource::LcMainConvention`, not a composed name. The limit: the
+image does not record `-e`, so an entry linked with `-e _other` is named `main` all
+the same (`tests/fixtures/macho-lc-main/c-x86_64-entry-other-stripped`). The name
+is applied through the same `entry_names` overlay the dynamic
+`_INIT_<i>`/`_DT_INIT` names ride (§1.6), with its source in
+`entry_name_sources`. The commit's idempotent cross-scope probe still lets a real
+symbol win, and the canonical inventory reports a name any source states before
+this one (§0.1). It is spelled `main`, not `_main`: the underscore is the Mach-O
+assembler's C-symbol decoration, and the C name is what was asked for.
 
-The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
-recovery has nothing to find in a `main` that ignores its arguments — but it is
-spelled with two parameters on purpose. `LC_MAIN` *is* the POSIX `main` by
-definition, so the spelling is `int main(int argc, char **argv)`, which also lets a
-string literal render through `argv[i]`. `envp` is deliberately
-not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
-unused slots cost more noise than they buy, and a `main` that really reads `envp`
-still shows the third argument register in its body.
+The declaration rides the same fact, but as a convention, not a fact about the
+function: with the `-e` limit above the entry may be any function. So the pass
+hands `int main(int argc, char **argv, char **envp, char **apple)` over by the entry's
+address through `AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a
+symbol-named `main` (§1.5 below), and locks no input (but for the two cases below),
+where `entrymainproto` applies a PE `main`'s declaration locked because a source
+names that function. The drive locks only the `int` return, and a parameter the
+function's own analysis recovers takes its runtime name and type only where the
+inputs the body reads are exactly the first runtime arguments
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs`). A `main`
+that reads only `argc` declares `int main(int argc)`, and the `-e _other` image's
+entry, `other(int argc)`, declares the same with no input locked
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(the_convention_locks_no_input)`). Where the pass names the entry at all, the
+linker's default made it the C `main` (with the `-e` limit), so the runtime's
+`int` and `char **` are the honest types for what the body reads, which also
+lets a string literal render through `argv[i]`. `envp` and `apple` are declared
+because `dyld` passes them: a `main` that ignores them declares neither, and one that
+reads either keeps the names of all before it.
 
-The refusals are what keep the claim honest, and on the 23 Mach-O images of the
-RE corpus they account for every one of the 15 the pass declines: 12 already
-carry a `_main` symbol at that address (a named entry has a better name coming
-from whatever named it, and the pass never overwrites one), and 3 are
-`LC_UNIXTHREAD`-only pre-10.8 images whose entry is the crt's `start`, not
-`main`, so nothing is claimed. It also refuses anything that is not an
-`MH_EXECUTE` Mach-O, an entry outside every executable section, and an image that
-already defines a symbol spelled `main`, which would make the by-name prototype
-park ambiguous. Of the 8 that fire, 6 change only the declaration line; 2 also
-gain one spurious argument at an unprototyped callee
-(`___chkstk_darwin(CONCAT44(v7,argc))`): a live argument register at a callee with
-no prototype, under a declaration that is not marked as `entrymainproto`'s are. Structurally inert on every ELF, PE and
+Two kinds of `main` do not fit that. One's reads are not the first arguments, such as
+one that reads `argv` and never `argc`: it would take no name. The other leaves an
+argument in its register for a call that takes it, or may
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_mainargs.rs`, chapter 4): it reads
+nothing, and `int main(void)` would drop that call's arguments. Both take the declaration
+locked through the last argument the body reads or a call takes, so they print
+`int main(int argc,char **argv)` with `puts(argv[1])`, and with `run(argc,argv)`.
+`kuna_mainargs::seed` finds that argument in the lifted instructions, before the pipeline
+runs, so such a `main` is decompiled once
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(a_main_that_skips_an_argument_is_declared_through_the_last_it_reads,
+a_main_that_hands_on_or_skips_an_argument_is_decompiled_once)`,
+`tests/cli/mach-o-main-*.json`).
+
+In two cases only the finished function says which argument is the last, and the drive
+decompiles `main` a second time
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs (restated)`), locked
+through the last argument its analysis kept, or through `argv` where it kept only parameter
+storage none of the four arrives in. The instructions can read an argument whose value
+nothing uses: unoptimized code spills every argument, so a `main` that uses only `argv`
+still reads `argc` first. And a recovered call can pass an `envp` or `apple` that the
+callee's instructions left unknown, as for a function that takes all six x86-64 argument
+registers. Both runs share the function's time budget. The second
+starts only while at least twice the time already spent is left (`rerun_fits`), the first
+result stands if the second fails, and the printer gets the time that was left when the
+first ended.
+
+Declaring `main` without a lock loses two things a locked declaration gave. Both print
+correct C. Unoptimized arm64 compiles a `switch (argc)` of few or sparse cases to compares.
+Such a `main` prints them as an `if` chain, as any other function does, where a locked
+`argc` printed a `switch`. And a program that calls its own `main` learns no type for
+`argv` from it: the caller of `main(2,&v1)` may declare `unsigned long v1` for `char *v1`.
+
+The refusals are what keep the claim honest. The pass refuses anything that is
+not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only
+image's entry is the crt's `start`, not `main`), an entry outside every
+executable section, an entry a symbol, stub or export already names (a named
+entry has a better name coming from whatever named it, and the Mach-O import
+resolver registers the export trie, which `llvm-strip` keeps), an image that
+already defines a symbol spelled `main`, which would give two functions one
+name, and every image the linker rule above refuses
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs
+(entry_main_vma)`, the linker rule last). A sweep of the 23 Mach-O images of the
+RE corpus predates the linker rule. Then the pass fired on 8 and declined 15: 12
+already carried a `_main` symbol at that address and 3 were `LC_UNIXTHREAD`-only
+pre-10.8 images. The rule only adds a refusal, so those 15 are still declined. On
+the 29 Mach-O images of the crackme corpus the rule refuses none that the pass
+named before it: `crackme0x04` lists tool `LD`, and the three built for macOS
+10.11 or earlier have `LC_VERSION_MIN_MACOSX`. Structurally inert on every ELF, PE and
 COFF target, which is also why neither parity corpus can observe it in either
 direction: both are symbol-less ELF bytechunks.
 
@@ -9502,7 +9747,10 @@ reachability walk rooted there returns nothing. The helper rebases only the
 falls through to the raw field otherwise, so an `LC_UNIXTHREAD` image does not have
 `__TEXT.vmaddr` added to an address that already carries it. A `0` entry is
 reported as absent rather than as `0x0`, because a relocatable declares no entry
-and `0` is a real address there. The loader keeps that answer, after the ELFv1
+and `0` is a real address there. A PE `AddressOfEntryPoint` of `0` is absent too:
+`object` adds `ImageBase` to the field, so the helper reads the header's own field
+(`decompiler/crates/kuna-analysis/src/loader/pe_headers.rs (declared_entry_rva)`)
+rather than report a resource-only DLL's image base as its entry. The loader keeps that answer, after the ELFv1
 descriptor resolution of §1.3 and the ARM Thumb-bit fold, as
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage::image_entry)`,
 and every reporting surface reads it from the loaded program's image metadata
@@ -10076,6 +10324,23 @@ both hand-written assembly rather than compiler output: a pushed return address
 table in `.text` whose first byte is `0xc3` reads as an empty function. Off restores
 the previous discovery set exactly.
 
+(kuna) **Pointer tables a call is given both ends of**
+(`decompiler/crates/kuna-analysis/src/listing/kuna_ptrrange.rs (PointerRanges)`,
+always on) are what names such functions on i386. A C runtime keeps the routines it
+runs at start and exit in tables, and MSVC's startup passes the ends of each one:
+`push offset __xi_z ; push offset __xi_a ; call _initterm_e`. A word of the table is
+a function when the two instructions before a decoded direct call push its end and
+then its start, both aligned and in one read-only section; every word between them
+is null or an executable address; and the routine called, behind any jump thunk,
+calls through a pointer or is an import. The last condition is what separates the
+table from a pair of addresses handed to a routine that copies or counts. The
+entries re-seed the walk the way `addrtakenentry`'s do, for at most four rounds,
+since the UCRT's own initializers pass further tables. It applies wherever the
+walk's own set is committed. Without it the initializers and all that only they call
+are holes the gap walk starts functions in the middle of. Over 49 MSVC x86 programs
+scored against their linker maps, 1,513 of the 1,641 table words are functions of the
+map and the other 128 incremental-link thunks.
+
 (kuna) The caller-return filing
 (`decompiler/crates/kuna-analysis/src/listing/kuna_callerreads.rs (call_returns)`,
 always on) reads the completed walk for the decompiler rather than for the inventory: every
@@ -10463,6 +10728,97 @@ reaches and no seed names stays undiscovered, and `--define-function` remains
 the way to assert it. Raw-container only, so every object-format result is
 byte-identical.
 
+(kuna) **A library caller can seed discovery with function entries of its own,
+and remove a function from the inventory**
+(`seededentry`, API only;
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (EntrySeed)`,
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (ConsoleProgram::seed_function)`,
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (ConsoleProgram::remove_function)`).
+A declaration (`declare_function`, `--define-function`) lists a function but
+starts no discovery: the object walk's roots are the load-time oracles, and the
+raw sweep seeds only from `--entry` or the load map's entries. A seed given as an
+`Address` is one more root of the object walk, or one more entry of the raw
+sweep, so the functions it calls are found and its calls set the modes of their
+targets as any root's do. The commit then declares it, keeping any name or extent
+it already has.
+
+A seed can state SLEIGH processor context instead (`EntrySeed::context`, for
+example `"TMode"` on 32-bit ARM, `"ISA_MODE"` on MIPS16e/microMIPS, or `"vle"` on
+PowerPC VLE). A variable the language does not define, or a value too wide for
+it, is refused before any state changes. Such a seed never changes how the rest of
+the image reads. The commit runs as if the seed were absent, and what the image's
+functions then decode is final
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (CodeCover)`):
+every listed function decoded from its entry in the committed context. In a function
+with a computed jump, the instructions of the commit's own object walk count too, since
+that walk knows the jump tables. Elsewhere they do not: it also decodes from starts the
+commit does not list. A table that walk could not read leaves its cases open to a seed.
+Where the commit kept no such walk (a raw image or a memory map, or a seed that came
+after the commit on a target other than ARM and MIPS), a reference walk over the
+loader's sections reads the tables
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (Switches)`), and a
+function with a table it cannot read to the end is closed to the seeds up to the next
+function start, since its cases can be anywhere in there. An entry whose bytes do not
+decode holds no code. The seed is walked afterwards in the context it states
+(`decompiler/crates/kuna-analysis/src/listing/kuna_seedflow.rs (seed_flow)`), through
+fall-through, direct branches and direct calls, over the executable sections (or
+segments, on a sectionless image) outside that code. When the image reads the seed's own
+address in another context, the walk also takes over that function, up to the next
+function start. A call or branch whose `globalset` switches the mode (ARM `blx`, MIPS
+`jalx`) is followed into the mode it switches to. The instruction after an unconditional
+direct call is held back until the walk shows that the callee reaches a return (or an
+indirect jump, or a call of itself), since the bytes after a call that never comes back
+are often another function in another mode. The instructions the walk decoded are
+painted and the functions they call are listed, unless an exact boundary
+(`ConsoleProgram::set_exact_boundaries`) leaves them out. A walk that decodes nothing
+only lists the seed.
+
+The function at a seed (what the walk reaches from it without a call, up to the next
+function start or seed) is as final as the image's own. Every seed is first walked
+on its own over the image without any seed, which gives those functions. A walk
+that reads bytes of another seed's function in another context is done again, and
+stops there. The next seed ends only what the others must leave alone: the walk
+itself goes on past it, up to the next function start, so a seed inside another
+one's function in the same context changes nothing. The order the seeds were given
+in changes nothing either, on either side of the commit. Of two seeds at one
+address the later replaces the earlier. Where two walks read a function no seed
+names in two contexts, the one from the higher address decides. A seed without a
+context counts as a function of the image. What runs before the commit
+(`pending_raw_listing_for_fid`, `raw_mode_scope`) ignores the seeds with a context.
+
+A walk depends only on the image and the seeds' functions it meets. A seed that comes
+or goes after the commit is therefore walked alone, and with it only the walks that
+decoded its function in another context (`SeedFlow::meets`) or were turned back by it
+(`SeedFlow::turned_back`). The walks share the decodes that a context key certifies
+(`DecodeMemo`). The listing follows the walks: after a removal it holds what the
+remaining seeds call, apart from the removed function itself.
+
+A decompile can write the modes its calls commit over functions nobody decompiled yet.
+Whether the image already has a seed's function in the stated context is therefore read
+from the live context when the seed comes, and a seed that is stated again is painted
+again.
+
+One case is left. When the image misreads a callee that never returns, a walk cannot
+tell and runs on into the function behind the call, which then counts as part of the
+seeded one. Another seed that calls that function in its real mode does not enter it.
+Seeding the function too settles it.
+
+The walk follows no jump table, and the commit's other facts about a function, such as
+signature names, do not cover the functions only a seed adds. Decoding the image's
+functions a second time makes a commit with such seeds take 1.1 to 1.7 times the
+instructions of one without. Seeded after the commit, an entry is listed and painted at
+once, and the functions it calls are not listed.
+
+`remove_function` is the inverse: it removes the function's symbol (including odd
+loader symbols on architectures that encode mode in bit 0, such as ARM Thumb and
+MIPS16/microMIPS), every inventory name, lazy entry (`lazy_entry_starts`), pending
+synthetic or pre-commit analysis entry at its engine VMA, its measured raw flow
+end, call entry cache, and loader size/body records, the declaration's extent,
+name and byte records, and a seed with the callees only it added and its context,
+restoring what the image held per variable over bytes no other seed covers (when
+called before commit, discovery from other roots may still rediscover a called
+target). With nothing seeded, no result changes.
+
 (kuna) **On an MS-DOS executable the sweep keeps only the calls a DOS program
 can make** (`mzsweep`, always on;
 `decompiler/crates/kuna-analysis/src/listing/kuna_mzsweep.rs (MzEvidence)`). An
@@ -10681,6 +11037,51 @@ also *recovers* entries rather than only removing them, because an accept advanc
 the cursor past the accepted body — a phantom accepted one halfword inside a literal
 pool consumes the real function behind it. `aif on` uses the ordinary byte-granular cursor unless the processor specifies a slot width.
 
+(kuna) Neither cursor states a function inside an instruction of the linear decode
+from the hole's last known boundary
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aiflinear.rs`, always on
+with `aif`). When the real function at a hole's code start fails the fingerprint
+test, the slide walks on into its body, and an aligned address inside one of its
+instructions reads the tail of one encoding and the head of the next. A stripped
+static musl x86-64 `pthread_create` that nothing calls opens with the rare pair
+`push r15; pxor xmm0,xmm0`; its `push r14` (`41 56`) at +0xb puts `56` at the
+aligned +0xc, where `56 41 55` reads as `push rsi; push r13`, a pair five
+discovered functions open with, and the accept stated a function there whose body
+ran to the end of `pthread_create`. So the walk decodes each hole the way the
+processor would from its last known boundary — the last instruction of a body the
+walk accepted or consumed, the end of a run of literal-pool words, or padding that
+aligns code (an `int3`, or a `nop` of more than one byte) — and refuses a candidate
+whose entry (the code after a padding run or a pool, else the candidate itself)
+lies strictly inside one of those instructions. The processor goes on to the next
+instruction only where the one before falls through, so at a hole's first byte,
+which follows a return or a jump, and after every instruction that does not fall
+through, the decode refuses nothing until it has passed such padding: the bytes
+there may be data. MSVC puts an i386 switch's jump table right after the
+function, and the table's last word, `0x0040xxxx`, ends in `00`, which decodes as
+`add r/m8, r8` and takes the next function's `55 8b` as its operand. A one-byte
+`nop` and the `lea` and `mov` self-moves (MSVC's `npad`, which also aligns jump
+tables) are skipped without counting; any other instruction stops the decode. The
+padding ends where GCC, Clang and MSVC align an x86 function, on a 16-byte
+boundary, or it was a pattern in data: a case address whose low byte is `cc` reads
+as `int3`, and `0x00401f0f` as `nop dword [eax+0]`. The boundary is 16 on every
+target, so where functions are aligned less (GCC aligns ARM and Thumb functions to
+4 bytes) the decode stops after padding unless the next function starts
+16-aligned. And the decode stops at any byte decoded code
+reads or forms as a value (the reference walk's `Read` and `Data` rows), so the
+words of a jump table the Listing read, whose base the dispatch names, are never
+taken for padding or code. The refusal claims no body. The decode refuses only while it has
+evidence: it stops until the next boundary at an undecodable byte, at zero fill
+(whose end need not be an instruction boundary: x86 decodes `00 00` pairs, so an
+odd run swallows the next function's first byte), at an instruction that straddles
+decoded code or a literal word, and at the edge of the decoder's windows. An
+instruction spans its own encoding: `one_instruction` folds a delay slot into its
+branch's length, but the slot is the decode's next instruction, so a SPARC `save`
+in the delay slot of a `call` that only the gap's bytes suggest keeps its
+candidate. A declared instruction-slot width has no interior slots to split, and
+the frame-root walk starts only at prologues, so neither uses the decode. The rule
+finds no entry in place of the refused one: `pthread_create` has no reference and a
+rare pair, so nothing places it.
+
 A processor spec can declare a positive byte width with
 `kuna.aif.sectionInstructionStride`. When the object provides section headers,
 the gap walk probes slots counted from each executable section's start, including
@@ -10737,6 +11138,42 @@ it removes 1,291 to 2,874 mid-body entries per corpus and mode (ARM ELF, i386 PE
 without losing or gaining a true function start; most of the mid-body entries that
 remain never touch decoded code — the tail of a function that ends in its own return
 — and are outside what a flow-join proof can see.
+
+(kuna) On i386 the code in front of a candidate in the same hole can refuse it too
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifrunin.rs (run_in)`, always
+on with `aif`). A function the walk has no edge to makes a hole whose first instruction
+is that function's start. When too few functions share its prologue the cursor slides
+on, and the next 4-byte boundary that opens with a common pair (`push eax ; call`)
+passes both acceptance tests in the middle of it. So the routine that starts where the
+hole does, past any filler, is validated the same way. When it is a valid subroutine and
+one of its instructions falls through into the candidate, the entry goes to the
+routine's start instead. That instruction must not be a call, which may not return, a
+user operation or filler. The routine is itself a block of another function when a
+computed jump opens its hole, when it uses a frame it never built (`foreign_frame`, as
+for `tailcallentry`), or when the bracket rule above refuses it; then nothing is planted
+and its body is consumed, as for the undecoded exception filters and handlers between
+the blocks of an MSVC function. The block is real code all the same, so the resumed walk
+(above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
+
+Compilers also keep data in `.text` in front of a function, and most of it decodes as
+code that runs into the function: switch tables, strings, the floating-point factors
+Delphi reads and COM's interface identifiers. The candidate is then a real entry, so it
+stays unless every byte in front of it is shown to be code. Three things have to hold.
+Nothing says that data lies there (`BracketEvidence::holds_data`): no address in the
+hole, other than the routine's own start, is the value of a word anywhere in the code,
+aligned or not, or of an aligned word of the data; none belongs to a constant that an
+instruction a little in front reads, to a string, to an identifier COM itself defines
+(`...-C000-000000000046`) or to the text `VC20XC00` in front of MSVC's
+`_except_handler3`; and no two neighbouring words are code addresses. The instructions
+cover the bytes from the routine's start to the candidate without a break, and each is
+one a compiler writes, since other data soon decodes to a `sti`, an `outsb` or an `add
+byte ptr [eax],al`. And the candidate builds no frame itself (`push ebp ; mov ebp,esp`),
+unless all that is in front of it is the `mov edi,edi` of a hot-patchable function. The
+filler skipped in front of the routine includes MASM's five-byte `add eax,0`. Nor does
+the gap walk probe a word of the switch table behind a function
+(`BracketEvidence::in_switch_table`): it and a neighbour hold addresses inside that
+function. The other architectures are left to the ordinary walk: an ARM literal pool
+decodes as code that runs into the next function.
 
 (kuna, GH-299) No gap entry starts on filler
 (`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_aifnoppad.rs`, always on
@@ -11097,7 +11534,22 @@ proof takes eleven case blocks of coreutils `mv` (i386 without `.eh_frame`) out 
 the function list, three of which were there before the resumed walk. On the
 fixtures `gapwalkswitch_i386` (a frame) and `gapwalkloop_i386` (a loop and no frame) the function only the gap walk finds is listed and none of its case
 blocks is; on the fixture `calltailtable_x64` all six functions of the
-tail-call table are. On the fixture
+tail-call table are. The Listing does not decode the cases of an i386 switch, so
+there the gap walk also proposes blocks that no table names and only a case leads
+to. For a table the proof covers, i386 therefore drops the gap-walk entries in the
+code its cases run into (`Frames::case_code`): by falling through, and by branches
+made while the stack pointer is off its entry value; any other branch can be a tail
+call. Another function may follow a call that never returns, and a callee's nearest
+`ret` may be another function's, so the way to the jump and the way from it pass
+only direct calls whose callee is seen to return, itself read under the same rule
+(`Calls::Seen`). A call of an import ends the way. The proof prefers such a way to
+the jump too, and takes any other only where none exists: with a wrong stack height,
+handlers that tail-call their dispatcher look like blocks of a loop. An entry in the
+case code stays when it follows alignment padding, or when a near call's bytes reach
+it or a 32-bit word of a loaded segment spells its address
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_casecode.rs (unsupported)`).
+On the fixture `casecode_i386` one such block is no longer a function, and nine
+entries near it stay. On the fixture
 `calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped
@@ -11112,7 +11564,7 @@ start, and over 320 generated multi-file non-PIE gcc, clang and i386 programs
 1,944 and none. A table reached only through an unchecked jump is no longer
 found by running into it from the table before.
 
-**Tail-call entries** (`tailcallentry`, on by default, ARM-only; kuna;
+**Tail-call entries** (`tailcallentry`, on by default, 32-bit ARM and i386; kuna;
 `decompiler/crates/kuna-analysis/src/listing/kuna_tailcallentry.rs (tail_call_entries)`)
 closes the walk's other structural blind spot. The recursive-descent walk
 (`decompiler/crates/kuna-analysis/src/listing/walk.rs`) makes a new function entry
@@ -11136,8 +11588,8 @@ conditional-branch predecessor means the caller's straight-line code runs into i
 which is ordinary intra-function flow); the branch must **leave the caller's
 entry-ordered function region**, so at least one other discovered entry lies
 between the branch and its target (one only the gap walk proposed and no call
-names is often a block of the very loop the branch closes, so it counts only when
-the target pushes registers in its first four instructions or the branch follows a
+names is often a block of the very loop the branch closes, so on ARM it counts only
+when the target pushes registers in its first four instructions or the branch follows a
 pop that restores `lr`, as a tail call does); the target's flow region must reach a `RETURN`
 or a computed jump, the same terminating-routine validity `ptrentry` uses and with
 the same absence of a length floor; and the target must not open with a stack
@@ -11157,9 +11609,84 @@ the full model rejects. So the pass checks for both models up front and yields
 nothing without them. In production the gate that enables the pass is the same
 one that enables the models, so the check is invisible there; it is what keeps a
 later change to either gate from quietly reducing the four guards to the rule
-they replaced. Output-changing (more functions), hence default-off; ARM-only and Listing-tier, so
-it is a strict no-op on every other architecture, with `listing off`, and on the
-XML datatest path.
+they replaced. Output-changing (more functions), hence default-off; Listing-tier, so
+it is a strict no-op with `listing off` and on the XML datatest path, as it is on
+every architecture but the two.
+
+On i386 the plain case is MSVC's entry point, `call __security_init_cookie ; jmp
+__scrt_common_main_seh`: nothing else names that function. The same four guards hold,
+read more strictly, because MSVC keeps blocks of one function (a `__finally` body, an
+exception handler, the code behind either) apart from its straight line and jumps
+between them. An entry bounds a region only where a symbol, another oracle or a direct
+call vouches for it, not where the walk was merely seeded by a prologue pattern, and
+never where only the gap walk proposed it, even if another of its guesses calls it; a
+`__finally` body its own function calls and then jumps over (`call L ; jmp end ; L: ...
+; ret ; end:`) bounds none. And the target must not use a stack frame it never built
+(`decompiler/crates/kuna-analysis/src/listing/kuna_foreignframe.rs (foreign_frame)`): on
+some path, up to its first call, it reads memory through `ebp` or executes `leave` or
+`mov esp,ebp` before it has set `ebp`, or returns with the stack above where it started.
+Nor may the target be the code up to one instruction's length behind a call of the very
+routine that jumps there: a protector writes `call L ; db 0x39 ; target:`, and `L` drops
+its return address and jumps to `target`, which is the middle of the calling function.
+Nor may its code go on, past its calls and short of any other function's start, to the
+middle of the function that jumps to it: that is a block a profile-guided build moved
+behind other functions, and as a function of its own it would take its registers and
+locals from nowhere.
+
+**Entries after sized symbols** (`sizedend`, on by default; kuna;
+`decompiler/crates/kuna-analysis/src/listing/kuna_sizedend.rs (sized_end_entries)`)
+closes the gap a no-return call the walk does not know leaves. The walk follows the
+fall-through of every call it has not proven no-return, so a function whose last
+instruction calls such a routine (a wrapper around `__throw_length_error`, a
+`[[noreturn]]` helper of the same image) runs on, in the walk, into whatever the
+linker placed after it. A function there that nothing calls directly, as a static
+routine reached only through a pointer a `RegisterNatives` table stores, is absorbed:
+it prints no C, its neighbour's `size` runs over it, and the neighbour's C carries its
+body after the call. The symbol table states where the neighbour ends, and an
+exported function keeps its `.dynsym` `st_size` in a stripped image. From
+`st_value + st_size` the pass steps over fill (padding, a zero word, an `ori` of a
+register into itself, or a jump of at most 32 bytes over such fill) that only the
+instruction before each reaches and that is no known entry, and takes the first other
+instruction the walk decoded as an entry when ten guards hold: it is not already an
+entry, a sized symbol's start or inside one; the symbol's last instruction does not
+fall through into its end unless it is a call; no branch or non-call reference of the
+symbol lands in the fill or in the candidate's flow other than on the candidate (a
+switch case or a branch into the code after a size that is short); that flow, stopping
+at known entries, never reaches back into the symbol (an out-of-line block); its
+straight-line code does not restore a stack frame before building one (the symbol's
+own epilogue after a call that returns, under a size that is short); the flow
+closes within 16,384 instructions; the fill holds no zero bytes on x86, where they
+align a constant table that hand-written assembly keeps in `.text`, and on ARM and
+AArch64 no `$d` mapping symbol covers the candidate and no PC-relative load of the
+symbol reads the fill, the candidate or its flow, which would be the literal pool armcc
+and hand-written assembly leave out of the size (`kuna_sizedend.rs (reads_as_pool)`); the
+candidate is no AArch64 `b` over a whole number of 4 KiB, with which GNU ld opens the
+stubs of its Cortex-A53 843419 fix; no code but the candidate's own enters it by a
+conditional branch, or by a jump made while the frame of the function that jumps is
+up (`kuna_sizedend.rs (entered)`); and on x86 the first instruction of the candidate
+to name a register its caller owns saves it (`kuna_sizedend.rs (inherits_registers)`).
+The last two keep out another function's out-of-line block, which a compiler or an
+assembler places after an unrelated function: a branch of its owner leads to glibc's
+MIPS syscall error jump and to a `.cold` piece, and only the unwind tables lead to an
+exception cleanup, which opens on its owner's registers. A jump after the frame is
+gone is a tail call and says nothing against the candidate, but on x86 only when the
+candidate lies on a 16-byte boundary: compilers align functions to one and pack the
+`.cold` pieces. A MIPS jump gives its frame back in the delay slot, so there the
+callee's address just loaded into `t9` marks the tail call. The functions a later
+stage finds are not decoded yet, so on x86 a relative `JMP` or `Jcc` in bytes the walk
+did not decode refuses its target too, whose jumper's frame is unknown
+(`kuna_sizedend.rs (undecoded_x86_branches)`). Like `tailcallentry` it reads the
+completed walk, emits entries only, and never rebuilds the Listing, so no entry can be
+lost; the `falseentry` consumer treats them as attested, as it does `ptrentry`'s, and
+`funcboundflow` then stops the neighbour's flow at the new entry.
+It needs the reference model and the disassembly text and yields nothing without them.
+Over 868 ELF fixtures stripped to `.dynsym` it adds three entries, two of them
+`.symtab` function starts and the third the code after `leaves` in
+`gotslot_ppc_rules.so`, which its source describes as having no symbol and no caller;
+over 876 of the images unstripped it adds that one and the two static functions whose
+symbols `bejoin_unreach_hidden_arm32_be_O2` discards; no entry is lost in either. Over
+15 stripped Android libraries it adds four entries, every one a function IDA lists,
+and `kuna functions` time moves by under 3%.
 
 **Literal-pool inference** (`poolentry`, on by default, ARM-only; kuna;
 `decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_poolentry.rs`) is aimed at
@@ -12744,7 +13271,8 @@ the same spread an A/A run shows. Recomputing the forms costs 6 to 24 ns per
 decoded instruction, 0.1–0.4% of the walk over the x86-64, AArch64 and ARM C
 libraries and bash. Emitted C is unchanged.
 
-(kuna) **Register offsets** (always on). The constant scan asks only whether a
+(kuna) **Register offsets** (always on; option `regoffset` widens the second
+rule, below). The constant scan asks only whether a
 constant is large enough and lands in a mapped section, not what the instruction
 does with it, so it filed two kinds of offset as addresses
 (`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs`). PowerPC
@@ -12827,6 +13355,33 @@ instructions on eight images. The CLI probes
 `tests/cli/xrefs-*-is-no-*reference.json` fail without the rule; the stage case
 `kuna-regoffset.xml` pins the decompiled fixture, since no console command
 prints a reference row.
+
+(kuna) **`regoffset`** (`pic` by default, `all`) chooses the images the second
+rule covers (`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs (has_displacements_only)`).
+`pic` is the rule as stated. `all` extends it to every ELF image of the same
+machines, so `lhz r3,0x3268(r3)` in an executable linked at fixed addresses
+files no row either. The index is shared, so the commands that consult it
+(`strings`, `crypto`, `blobs`, the call graph) see the same rows go. `all` is
+an estimate, which is why it is not the default: `lis r9,0; lhz
+r3,0x3268(r9)`, a low table indexed through a register and an address formed
+by adding a shifted immediate to a register (`addis r3,r3,0xc000` in a kernel
+linked at 0xc0000000) all lose their rows with it, because one instruction
+does not show that the register holds zero or an index. A constant moved whole
+or added to the zero register stays a reference under both values, and
+position-independent MIPS code is decided by the proof above under both. The two
+values answer alike unless a displacement or a shifted immediate lands in a
+mapped section. Over the 145 fixed-address executables and 205 relocatable
+objects of those machines in the corpus above and the in-tree fixtures, 1,952
+sampled `--from` queries answer the same 1,847 rows under both values; the
+images the option is for are kernels, boot code and firmware linked at or near
+zero, of which that corpus has none. The probes
+`tests/cli/xrefs-regoffset-all-*.json` show the row going, the zero-base
+control staying and the zero-high-half pair lost; `kuna-regoffset.xml` pins
+the default and that the other value is taken, since no console command
+prints a reference row. On an ARM executable linked
+at fixed addresses the whole-image walk executes 366,405,203 instructions
+before the option existed, 366,443,585 under `pic` and 366,419,932 under
+`all`: within 0.011% either way.
 
 (kuna) **PLT stubs** (always on). A GNU ld A32 PLT entry builds its GOT slot's address in
 `ip` and jumps through it: `add ip,pc,#0,12` (SLEIGH renders it `adr r12,...`),
@@ -13837,7 +14392,15 @@ the path from the conditional check to `runtime.gopanic`.
 DIV-22 as in Ghidra): a callee is concluded no-return when at least **3** of its
 call sites (`EVIDENCE_THRESHOLD`) show no valid fall-through, plus a bounded
 fixpoint promotion for a caller whose body contains a terminal call to an
-already-concluded callee and no RETURN anywhere. The threshold buys robustness to
+already-concluded callee and no RETURN anywhere. (kuna) The reachability walk
+below, from the entry and the landing pads, checks each conclusion: a promotion
+stands only when no path returns, which also rejects a branch that leaves the body
+for code that may return; and the evidence alone concludes a callee only when no
+exception can resume it inside its body (*Exception resumption points* below), else
+the walk must prove it or the callee is refused; tables that do not say where the
+exception resumes it leave the evidence as it is. Neither rule concludes the Go
+scheduler's `runtime.mcall`, which resumes its caller (as the propagation skips
+it). The threshold buys robustness to
 disassembly noise at the price of blindness to rarely-called functions; and the
 predicate has a structural blind spot: a no-return call followed by alignment **NOP
 padding** reads as a valid fall-through and contributes no evidence at all.
@@ -13964,13 +14527,77 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   `targetOnlyCallsNoReturn` rule of Ghidra's discovered analyzer,
   `function_reaches_only_noreturn`): the tail rule is a subset — it cannot conclude
   a wrapper whose no-return call is mid-body with a dead tail after it (openssh
-  `sshpkt_fatal`), whose RETURN is present but unreachable, or that routes through
-  a switch whose every arm is no-return (`sshpkt_vfatal`). The generalization walks
-  the instruction-level reachable graph from entry, treating a transfer to a
-  terminal callee as ending its path, and concludes no-return iff no RETURN is
-  reachable and at least one path ends at such a transfer. Every uncertainty — a
-  reachable RETURN, an unresolved indirect jump, an escape to a possibly-returning
-  neighbour, a call with no modelled fall-through — answers "returns". Only a plain
+  `sshpkt_fatal`), or whose RETURN is present but unreachable. The generalization walks
+  the instruction-level reachable graph from the entry and from every point an
+  exception resumes the function at, treating a transfer to a terminal callee as
+  ending its path, and concludes no-return iff no RETURN is reachable. Every
+  uncertainty — a reachable RETURN, an unresolved indirect jump, an escape to a
+  possibly-returning neighbour, a call with no modelled fall-through — answers
+  "returns". (kuna) A function none of whose paths ends at such a transfer is an
+  endless loop, and does not return either: musl's `_Exit` is `exit_group`, then
+  `exit` in a `for (;;)`, and its stripped static callers — `exit` and every
+  function ending in `call exit` — used to run past the call into alignment
+  padding and the next function with a funcboundflow warning. The walk proves the
+  loop closed: no edge or conditional tail call leaves it, no unresolved indirect
+  jump sits in it, and no landing pad of it may return.
+
+  An exception is still a way out of a loop, and `try { pump(); } catch (Done&) {}
+  rest();` runs `rest()`, which the compiler often places right after the call. So a
+  loop that calls something is a verdict of its own, `Endless`: some instruction the
+  walk reaches has no path to a call that ends the program, the thread or the frame,
+  and one such instruction is a call that may come back, or a path ends at a call to
+  a function already found `Endless`. So `if (bad(x)) abort(); pump(x);` is
+  `Endless` as well, however many wrappers down the loop is. `for (;;) if (bad(x))
+  abort();` is not: every instruction of it can reach the `abort`. A loop that calls
+  nothing raises nothing and is no-return, except on PE and in Go, where a fault in
+  plain code raises an exception too.
+
+  The caller that catches need not name the function: MIPS libraries and `-fno-plt`
+  code call through the GOT, others through a table or a pointer. So kuna does not
+  look for the callers. An `Endless` function stands only when nothing in the file
+  catches (`Resumption::catches`), as in a C library. A landing pad with action 0 in
+  its LSDA only cleans up and does not count, unless a walk from it can return, as
+  an Objective-C `@finally { return x; }` does. Any other pad, a PE scope with an
+  `__except` or `__finally` block, an x64 unwind handler that is not a C++ one, a Go
+  recovery point, a table kuna cannot read and, on 32-bit x86 PE, any function that
+  registers a frame do. In a file that catches, every `Endless` function is withdrawn once the call-graph fixpoint is
+  reached and it has been judged again with every callee known (`Rules::caught`;
+  "an exception can leave its endless loop, and the file catches exceptions").
+
+  Known limits. These leave a loop in ways no table states, so the code after the
+  call is lost: `__builtin_setjmp` in the caller, whose receiver is an address only
+  the jump buffer holds (`setjmp` and `sigsetjmp` return a second time at their call
+  and are followed); hand-written assembly that pops its own return address inside
+  the loop; the fallback address of a TSX transaction (`xbegin`); the restart jump of
+  the old i386 vdso `sysenter` sequence; a loop whose exit is written into its own
+  code at run time; a GNU C nested function's `goto` to a label of its parent; a
+  Linux kernel `__ex_table` fixup; and a signal handler that throws out of a loop
+  that calls nothing (`-fnon-call-exceptions`). A static ELF without
+  `PT_GNU_EH_FRAME` whose `.eh_frame` section has another name reads as an image
+  that catches nothing.
+
+  A branch to itself with no fall-through is SLEIGH's spelling of a wait for an
+  interrupt (x86 `HLT` is `goto inst_start`), which ends the wait, so the walk goes
+  on at the next instruction and a kernel's `hlt; ret` idle returns. The mnemonic
+  tells a wait from a jump: `for (;;);` (`jmp .`, `b .`) is an endless loop. An x86
+  `UD2` stays an unresolved transfer, so it answers "returns".
+
+  Code the Listing has not decoded is read from the image for the walk
+  (`kuna_unread.rs`): a landing pad, the code after a wait, a case of a jump table.
+  Not on 32-bit ARM, where an address no flow reaches has no decode mode. A jump
+  that leaves the body for an address no function starts at is followed too, since
+  GCC puts the ends of landing pads in the function's `.cold` part.
+
+  (kuna) A computed jump with no recovered case is unresolved, except where the
+  x86-64 switch proof (`BoundedSwitches`) shows the check that bounds its table and
+  no branch enters between the check and the jump: every case is then walked, so
+  openssh's `sshpkt_vfatal`, a switch whose every case ends in `fatal`, is
+  concluded. Cases the Listing recovered by itself are not known to be all of them,
+  since a table without a range check is read until a word that is not code. So a
+  walk that passes such a jump goes on, so a reachable RETURN still answers
+  "returns", and is refused otherwise ("a computed jump's recovered cases may not be
+  all its targets").
+  Only a plain
   call (no branch, no predicate) to terminal callees ends a path; a jump follows
   each static target, any of which may end at a terminal entry, and an instruction
   that also models a return, as a SPARC call does, counts as a reachable RETURN.
@@ -13979,11 +14606,130 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   an unconditional transfer, skipping the returning fall-through arm and marking
   the whole `quotearg_*` family no-return; a conditional jump now walks both arms,
   the returning shape IDA Pro and Ghidra both produce.
+- **(kuna) A callee that does not come back**
+  (`decompiler/crates/kuna-analysis/src/analyzers/noreturn_propagate/kuna_returnsite.rs`).
+  Both rules above, and the walk that checks the discovered rules, follow a call to
+  its fall-through. A retpoline's callee never goes there: `call 2f; 1: pause; lfence;
+  jmp 1b; 2: mov %r11,(%rsp); ret` replaces the return address its call pushed, so the
+  loop at 1 is run only by the processor's speculation, and the thunk returns when its
+  target does. Reading the loop as the only way on stated every retpoline no-return,
+  and every caller lost its code after the call. So where a rule went past a call, it
+  concludes only if the callee is not seen to leave: the callee's p-code is
+  interpreted from its entry (at most 16 instructions), with the return address the
+  call pushed, as a number, in its stack word. A `RETURN` or a jump to that number
+  comes back, whether the callee read it from the word, carried it in a register,
+  wrote the same value over it (`orl $0,(%esp)`) or names the instruction after the
+  call; one to another number computed from it leaves (`addl $5,(%esp); ret`). Any
+  other transfer leaves only once the address is out of reach, in no register and in
+  no stack word at or above the stack pointer: a `RETURN` to the target written over
+  it, or through the word above it (`lea 8(%rsp),%rsp; ret`), or a jump (`add
+  $8,%rsp; jmp *%r11`). A direct branch with the address out of reach is followed.
+  While the address is in reach the code transferred to may still go back, so a
+  callee with a frame, one that pops the address and branches before it jumps back,
+  one that jumps by `push %reg; ret`, and an import stub's jump all come back; a value
+  the scan cannot name (part of the address, or an undescribed operation's result)
+  counts as in reach. A call to the next instruction (`call 1f; 1: pop %ebx`) comes
+  back too. Whether a call pushes its return address is read from the call
+  instruction's own p-code, for a direct call and for one through a pointer the
+  Listing resolved, so a link-register call is not looked at, and the answer is kept
+  per call and callee. A callee that replaces its return address after a transfer with
+  the address in reach, or through a pointer the scan cannot place on the stack, is
+  still assumed to come back. `KUNA_NORETURN_TRACE` prints each callee that leaves,
+  and each instruction the scan could not decode with the reason.
 - **(kuna) DOS exits** (#1288; `propagate_exits`): on a real-mode raw or MZ
   image the fixpoint runs over the raw discovery's Listing seeded from the DOS
   exit interrupts (§1.6, *A DOS program exit ends the flow*) rather than the
   Known list; an exit site is a terminal call site to both rules, the way a
   qualifying `error(nonzero,…)` call is.
+
+**(kuna) Exception resumption points**
+(`decompiler/crates/kuna-analysis/src/analyzers/noreturn_propagate/kuna_resume.rs`).
+A function that calls `__cxa_throw` on every path can still return: when the call
+sits in a `try` block, the unwinder resumes the function at its landing pad, and the
+`catch` code there returns normally. No branch reaches the pad, only the unwinder,
+so a walk from the entry alone states that `int caught(int x) { try { throw x; }
+catch (int v) { return v + 1; } }` never returns, and every caller then loses its
+code after the call. So no rule above states that a function does not return unless
+it has walked, as further roots, every point the image's exception tables say an
+exception resumes the function at. A point it cannot walk refuses the function.
+Tables that do not say where the points are refuse a proof that rests on an endless
+loop only: a function
+whose paths end at `abort` or a throw helper stands without them, as before this
+rule (`HOLDS`, `closed`). Over 120 Windows programs every such function with an
+undecoded handler was one that does not return (`terminate`, `_inconsistency`,
+Delphi's `_Halt0`, libstdc++'s `__throw_*` in stripped MinGW programs). A refused
+function keeps the default (its calls return), the refusal and its reason are
+recorded (`AnalysisOutput::noreturn_refusals`, dropped at the commit for a function
+another rule concluded), and its C opens with `noreturn: assumed to return because
+<reason>`. The tail rule cannot walk a pad past the instruction it checks last, so
+a pad outside that range sends the function to the reachability walk. The points
+come from the tables the image's own unwinder reads:
+
+- `.eh_frame` (ELF, Mach-O `__eh_frame`, MinGW PE): each FDE's LSDA call-site
+  table in `.gcc_except_table` names a landing pad per call-site range, and a
+  call-site record with pad 0 resumes nowhere. A function no FDE covers cannot be
+  unwound into, so it has none. A stripped PE names the section `.eh_fram`, since its
+  header holds 8 bytes. On 32-bit ARM ELF the EHABI `.ARM.exidx` entry
+  answers instead: `EXIDX_CANTUNWIND` and a compact entry with no exception
+  descriptors have none, a generic entry carries an LSDA after its unwind
+  opcodes, and compact descriptors are refused.
+- Mach-O `__unwind_info`: an entry whose encoding has `UNWIND_HAS_LSDA` finds its
+  LSDA through the section's LSDA index, and a DWARF-mode entry names its FDE.
+- PE `.pdata` with a MinGW personality carries an LSDA as its handler data. A
+  handler the image does not name counts as one when its data reads as an LSDA of
+  the function whose landing-pad base is omitted (first byte 0xff).
+- PE `.pdata` (x64, ARM64, ARMNT): unwind data with no exception handler has none.
+  An x64 entry with an unwind handler alone has none either, but it can hold a
+  `__finally` block, so the file catches.
+  A `__C_specific_handler` scope with a jump target is an `__except` block that
+  resumes at that target. A `__CxxFrameHandler3`/`4` or `__GSHandlerCheck_EH*`
+  function whose `FuncInfo` holds no try block (FH3 `nTryBlocks` 0, an FH4 header
+  without a try-block map) has none; a try block is refused, because its catch
+  funclet computes the continuation.
+- 32-bit x86 PE: a function that writes `fs:[0]`, or calls the `_SEH_prolog` or
+  `_EH_prolog` helper (by name, or the one function that stores `fs:[0]` and
+  returns), registers a frame-based handler and is refused.
+- Linux static keys: an entry of `__jump_table` names a NOP and the address it is
+  patched to jump to (`asm goto`), so the NOP is one more point the function goes on
+  from. Every pair of words in the section that names two code addresses, each
+  relative to its own word, is taken for an entry, since the entry's size varies. A
+  relocatable object with such a section (a kernel module) is refused: its words are
+  relocations.
+- Go: a function whose `_func.deferreturn` is nonzero resumes at that offset when
+  a deferred call recovers a panic; the point adds to the unwind tables'. An image
+  without build info is Go when it holds its own `pclntab`. An unreadable `pclntab`
+  refuses every function.
+
+What does not decode refuses the functions it covers: an LSDA or unwind record that
+does not parse, a handler kuna does not know, an image that unwinds with
+setjmp/longjmp frames (`_Unwind_SjLj_Register`), and a relocatable object whose
+tables are not relocated. A landing pad neither the Listing nor the image reader
+above decodes refuses every kind of function. A pad's last call, with nothing of the
+function after it, ends its path: libstdc++'s `__terminate` and
+`__cxa_call_unexpected` end in calls to each other. The function's extent is its
+table entry's, not the next entry's, since discovery can take a pad for a function.
+The undecoded tables include an ELF image whose `.eh_frame` kuna cannot find: without a
+section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
+one. An `.eh_frame` the image names but kuna cannot read refuses the same way (a
+section whose bytes lie outside the file, a `PT_GNU_EH_FRAME` whose header or table
+does not read), and an `.ARM.exidx` table whose bytes kuna cannot read is a
+rejected table (below): the unwinder finds neither through the section headers. A
+table the image names is never read as absent. Tables
+that put one address in more than 8 ranges refuse every function (no
+image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
+table out of order, an `__unwind_info` page its index names twice, and pages
+whose entry arrays leave the section or together hold more rows than the section
+has 4-byte words (distinct page headers can name one array): the unwinder searches
+them as they lie. Any platform table its reader rejects (`.ARM.exidx`,
+`__unwind_info`, `.pdata`) refuses every function, an address an FDE covers
+included: the unwinder reads the rejected table, so an FDE's answer is not the
+unwinder's, and no index is built for a refused image. So do tables that give more than 2^22 call-site and
+scope records, each charged before it is decoded and every time it is read, a
+table that fails to parse included: once the budget is spent, the tables read
+before the limit stand beside tables that were not read, so no region of the
+image is trusted. The last `.ARM.exidx` entry runs to the top of the 32-bit
+address space, across every executable section after it, as it does for libgcc
+and libunwind.
 
 Finally, (angr) **flow-time extern matching** closes the case no address-keyed fact
 can reach: in an ET_REL `.o`, a libc no-return is a UND symbol with no address and

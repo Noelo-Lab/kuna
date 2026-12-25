@@ -6,15 +6,16 @@
 
 use std::io::{BufWriter, Write};
 
-use kuna_console::engine::{EntryProvenance, ObjectLocation};
+use kuna_console::engine::{EntryProvenance, NameOrigin, NameSource, ObjectLocation};
 use kuna_console::project::FuncResult;
 use kuna_decomp::decompile_drive::{GlobalInfo, LineMapping, TypeInfo, VarInfo};
 use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
+use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
 
 use super::TargetSpec;
 
-const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
+const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC4";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES21";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -85,6 +86,48 @@ fn provenance_of(code: u8) -> Option<EntryProvenance> {
     }
 }
 
+fn source_code(source: NameSource) -> u8 {
+    match source {
+        NameSource::SymbolTable => 1,
+        NameSource::OrdinalTable => 2,
+        NameSource::DebugInfo => 3,
+        NameSource::RuntimeMetadata => 4,
+        NameSource::Signature => 5,
+        NameSource::KnownBody => 6,
+        NameSource::Composed => 7,
+        NameSource::Placeholder => 8,
+        NameSource::Declared => 9,
+        NameSource::LcMainConvention => 10,
+    }
+}
+
+fn source_of(code: u8) -> Option<NameSource> {
+    match code {
+        1 => Some(NameSource::SymbolTable),
+        2 => Some(NameSource::OrdinalTable),
+        3 => Some(NameSource::DebugInfo),
+        4 => Some(NameSource::RuntimeMetadata),
+        5 => Some(NameSource::Signature),
+        6 => Some(NameSource::KnownBody),
+        7 => Some(NameSource::Composed),
+        8 => Some(NameSource::Placeholder),
+        9 => Some(NameSource::Declared),
+        10 => Some(NameSource::LcMainConvention),
+        _ => None,
+    }
+}
+
+/// `0` for none, else the source's code and the raw spelling.
+fn put_origin(out: &mut Vec<u8>, origin: Option<&NameOrigin>) {
+    match origin {
+        Some(origin) => {
+            out.push(source_code(origin.source));
+            put_opt_str(out, origin.raw.as_deref());
+        }
+        None => out.push(0),
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -144,6 +187,16 @@ impl<'a> Reader<'a> {
         Some(out)
     }
 
+    fn origin(&mut self) -> Option<Option<NameOrigin>> {
+        match self.u8()? {
+            0 => Some(None),
+            code => {
+                let source = source_of(code)?;
+                Some(Some(NameOrigin { source, raw: self.opt_string()? }))
+            }
+        }
+    }
+
     fn object_location(&mut self) -> Option<Option<ObjectLocation>> {
         match self.u8()? {
             0 => Some(None),
@@ -175,6 +228,8 @@ pub(super) fn encode_spec(targets: &[TargetSpec]) -> Vec<u8> {
         put_object_location(&mut out, t.object_location.as_ref());
         out.push(provenance_code(t.provenance));
         put_opt_str(&mut out, t.binding.as_deref());
+        put_origin(&mut out, t.origin.as_ref());
+        put_opt_str(&mut out, t.import.as_deref());
         match &t.synth {
             Some(answers) => {
                 out.push(1);
@@ -215,6 +270,8 @@ pub(super) fn decode_spec(bytes: &[u8]) -> Option<Vec<TargetSpec>> {
         let object_location = r.object_location()?;
         let provenance = provenance_of(r.u8()?)?;
         let binding = r.opt_string()?;
+        let origin = r.origin()?;
+        let import = r.opt_string()?;
         let synth = match r.u8()? {
             0 => None,
             1 => {
@@ -236,6 +293,8 @@ pub(super) fn decode_spec(bytes: &[u8]) -> Option<Vec<TargetSpec>> {
             object_location,
             provenance,
             binding,
+            origin,
+            import,
             synth,
         });
     }
@@ -386,6 +445,14 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         put_u64(&mut body, start);
         put_u64(&mut body, end);
     }
+    // (kuna `flowgraph`) The instruction-level graph of the decompile's flow.
+    match &r.flow {
+        Some(graph) => {
+            body.push(1);
+            put_flow(&mut body, graph);
+        }
+        None => body.push(0),
+    }
     match &r.synth {
         Some(record) => {
             body.push(1);
@@ -414,10 +481,86 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
     }
     put_detail(&mut body, r.detail.as_deref());
     body.push(u8::from(r.stdarg));
+    body.push(match r.input_locked {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
     if let Some(facts) = &r.android_calls {
         serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
     body
+}
+
+/// (kuna `flowgraph`) A flow graph: its instructions as address and length,
+/// then each block's bounds, exit and edges, the kinds as one byte each.
+fn put_flow(body: &mut Vec<u8>, graph: &FlowGraph) {
+    put_u32(body, graph.instructions.len() as u32);
+    for &(at, len) in &graph.instructions {
+        put_u64(body, at);
+        put_u32(body, len);
+    }
+    put_u32(body, graph.blocks.len() as u32);
+    for block in &graph.blocks {
+        put_u64(body, block.start);
+        put_u64(body, block.end);
+        body.push(match block.exit {
+            None => 0,
+            Some(Exit::Return) => 1,
+            Some(Exit::Halt) => 2,
+            Some(Exit::Undecoded) => 3,
+            Some(Exit::Unresolved) => 4,
+        });
+        put_u32(body, block.edges.len() as u32);
+        for &(to, kind) in &block.edges {
+            put_u64(body, to);
+            body.push(match kind {
+                None => 0,
+                Some(EdgeKind::True) => 1,
+                Some(EdgeKind::False) => 2,
+                Some(EdgeKind::Unconditional) => 3,
+                Some(EdgeKind::Indirect) => 4,
+            });
+        }
+    }
+}
+
+fn read_flow(r: &mut Reader<'_>) -> Option<FlowGraph> {
+    let count = r.u32()? as usize;
+    let mut instructions = r.sized(count);
+    for _ in 0..count {
+        instructions.push((r.u64()?, r.u32()?));
+    }
+    let count = r.u32()? as usize;
+    let mut blocks = r.sized(count);
+    for _ in 0..count {
+        let start = r.u64()?;
+        let end = r.u64()?;
+        let exit = match r.u8()? {
+            0 => None,
+            1 => Some(Exit::Return),
+            2 => Some(Exit::Halt),
+            3 => Some(Exit::Undecoded),
+            4 => Some(Exit::Unresolved),
+            _ => return None,
+        };
+        let edges_count = r.u32()? as usize;
+        let mut edges = r.sized(edges_count);
+        for _ in 0..edges_count {
+            let to = r.u64()?;
+            let kind = match r.u8()? {
+                0 => None,
+                1 => Some(EdgeKind::True),
+                2 => Some(EdgeKind::False),
+                3 => Some(EdgeKind::Unconditional),
+                4 => Some(EdgeKind::Indirect),
+                _ => return None,
+            };
+            edges.push((to, kind));
+        }
+        blocks.push(FlowBlock { start, end, edges, exit });
+    }
+    Some(FlowGraph { instructions, blocks })
 }
 
 /// A worker result file: every complete record, and the chunk position the
@@ -587,6 +730,11 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     for _ in 0..nr {
         ranges.push((r.u64()?, r.u64()?));
     }
+    let flow = match r.u8()? {
+        0 => None,
+        1 => Some(std::sync::Arc::new(read_flow(&mut r)?)),
+        _ => return None,
+    };
     let synth = match r.u8()? {
         0 => None,
         1 => {
@@ -629,6 +777,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     }
     let detail = read_detail(&mut r)?;
     let stdarg = match r.u8()? { 0 => false, 1 => true, _ => return None };
+    let input_locked = match r.u8()? { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None };
     let android_calls = if r.pos == body.len() {
         None
     } else {
@@ -657,9 +806,11 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         object_location,
         callee_hints,
         ranges,
+        flow,
         synth,
         pointerargs,
         stdarg,
+        input_locked,
         warnings,
         detail,
     })

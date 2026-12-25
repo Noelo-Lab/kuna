@@ -217,14 +217,66 @@ fn two_escaped_addresses_stay_two_objects() {
     assert!(!regex::Regex::new(r"\._[0-9]+_[0-9]+_").unwrap().is_match(&code), "{code}");
 }
 
+/// A 16-byte store through a pointer to an array is the compiler's
+/// `__builtin_memset`, or `__builtin_memmove` from a variable, which the pointer may
+/// lead into: C assigns no array. A value with no address to copy from keeps the assignment.
+#[test]
+fn wide_stores_through_a_pointer_print_as_c() {
+    let fixture = common::fixture("widestore_x86_64.so");
+    let (code, stderr, status) = common::run_kuna(&["decompile-all", &fixture, "--mode", "aggressive"]);
+    assert_eq!(status, 0, "{stderr}");
+    for want in [
+        "  __builtin_memset((char (*)[16])&a0[1],0,0x10);",
+        "    __builtin_memset(a0++,0,0x10);",
+        "  __builtin_memmove(a0,&v1,0x10);\n  __builtin_memmove(a2,&v1,0x10);",
+        "  *a0 = aesenc(*a1,v1);",
+    ] {
+        assert!(code.contains(want), "missing `{want}`:\n{code}");
+    }
+    let zeroing = code.split("// Function: store_twice").next().unwrap();
+    let source = common::scratch_file("wide-store", "c");
+    let executable = common::scratch_file("wide-store", "out");
+    std::fs::write(
+        &source,
+        format!(
+            "{zeroing}
+int main(void) {{
+  unsigned char bytes[56];
+  for (int i = 0; i < 56; i++) bytes[i] = 1;
+  clear_words((void *)bytes);
+  for (int i = 0; i < 56; i++) if (bytes[i] != (i >= 24)) return 1;
+  clear_range((void *)(bytes + 24), (void *)(bytes + 40));
+  for (int i = 0; i < 56; i++) if (bytes[i] != (i >= 40)) return 2;
+  return 0;
+}}"
+        ),
+    )
+    .unwrap();
+    for cc in compilers() {
+        let compiled = Command::new(cc)
+            .args(["-std=gnu11", "-Wall", "-Werror", "-fno-strict-aliasing", "-o"])
+            .args([&executable, &source])
+            .capped_output()
+            .unwrap();
+        assert!(compiled.status.success(), "{cc}: {}\n{code}", String::from_utf8_lossy(&compiled.stderr));
+        let run = Command::new(&executable).capped_output().unwrap();
+        assert!(run.status.success(), "{cc}: {}\n{code}", run.status);
+    }
+}
+
 /// A 16-byte piece reads through `unsigned __int128`, a plain 16-byte store or
-/// copy is `memset`/`memcpy`, and nothing prints an array-typed value.
+/// copy is the compiler's `__builtin_memset`/`__builtin_memmove`, which need no
+/// declaration, and nothing prints an array-typed value.
 #[test]
 fn wide_pieces_print_as_c() {
     let vm = common::fixture("arraycoverwidth_x86_64");
     let (code, stderr, status) = common::run_kuna(&["decompile", &vm, "vm"]);
     assert_eq!(status, 0, "{stderr}");
-    for want in ["memset(&v2,0,0x10);", "memcpy(&v2,&v3[0],0x10);", "memcpy(&v1,&v2,0x10);"] {
+    for want in [
+        "  __builtin_memset(&v2,0,0x10);",
+        "  __builtin_memmove(&v2,&v3[0],0x10);",
+        "  __builtin_memmove(&v1,&v2,0x10);",
+    ] {
         assert!(code.contains(want), "missing `{want}`:\n{code}");
     }
     let pair = common::fixture("zerofillfwd_a64.o");

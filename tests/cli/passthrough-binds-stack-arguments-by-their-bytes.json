@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_words_i386",
+    "binary_sha256": "eb568648a5cac16c0c5b2218c5333cf71db99336e34626e93abb5d09f76fe1f3",
+    "binary_size": 8664,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_words_i386",
+    "selector": "sub_8049047",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  sub_8049000\\(\\(double\\)\\(.*\\),0x44d,0x44e,0x8051000\\);"
+    ],
+    "stdout_absent": [
+      "not printed"
+    ]
+  },
+  "notes": "top passes one 8-byte double at stack:4, take states two 4-byte words there. The call's list holds every stated byte, in order; matched by index, the second word refused the three arguments behind the double.",
+  "probe_id": "p-63cdfa446641"
+}
