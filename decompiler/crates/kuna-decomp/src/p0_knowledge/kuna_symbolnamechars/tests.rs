@@ -128,7 +128,7 @@ fn ident_folds_the_clone_suffixes_safe_leaves_alone() {
     assert_eq!(ident(b"err_fatal.constprop.0"), "err_fatal_constprop_0");
     assert_eq!(ident(b"main.part.1"), "main_part_1");
     assert_eq!(ident(b"add_fdes.cold"), "add_fdes_cold");
-    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "0000001b_plt_call_printf_GLIBC_2_17");
+    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "_0000001b_plt_call_printf_GLIBC_2_17");
     // `::` survives as scope structure in both modes.
     assert_eq!(ident(b"a::b::c::Deep"), "a::b::c::Deep");
     assert_eq!(safe(b"a::b::c::Deep"), "a::b::c::Deep");
