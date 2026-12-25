@@ -1318,6 +1318,7 @@ impl Funcdata {
         self.start_cast_phase();
         crate::p9_emit::kuna_stackversions::prepare(self);
         crate::kuna_stackviews::prepare_casts(self);
+        self.settle_declared_types();
         let tlst = match self.get_arch().types_rc() {
             Some(t) => t as Rc<dyn crate::dtype::TypeFactory>,
             None => return 0,
@@ -1412,6 +1413,35 @@ impl Funcdata {
             }
         }
         count
+    }
+
+    /// (kuna) Give each variable whose declaration states its symbol's locked type
+    /// that type, so that every use is checked against what is printed. Merging can
+    /// leave it another one: a record pointer that a loop walks word by word merges
+    /// as a `long *`, and its step printed `&p[1]` under the declaration `record *p`.
+    /// A member that is locked already, as a parameter's is, decides the type itself.
+    fn settle_declared_types(&mut self) {
+        let declared: Vec<_> = self
+            .high_bank()
+            .iter()
+            .filter_map(|(high, _)| Some((high, crate::printc::locked_scalar_local_type(self, high)?)))
+            .collect();
+        for (high, ty) in declared {
+            let members: Vec<_> = self.high_bank().get(high).map_or_else(Vec::new, |h| {
+                (0..h.num_instances()).map(|i| h.get_instance(i)).collect()
+            });
+            if members.iter().any(|&vn| self.vbank().get(vn).is_some_and(|v| v.is_type_lock())) {
+                continue;
+            }
+            for vn in members {
+                if let Some(v) = self.vbank_mut().get_mut(vn) {
+                    v.update_type_locked(Rc::clone(&ty), true, true);
+                }
+            }
+            if let Some(h) = self.high_bank_mut().get_mut(high) {
+                h.type_dirty();
+            }
+        }
     }
 
     /// PTRADD that no longer fits its pointer (coreaction.cc:2830-2836).
