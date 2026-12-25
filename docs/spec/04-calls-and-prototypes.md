@@ -3401,7 +3401,15 @@ classified:
   the index `env_removevar` reads in `r1` straight after that push
   (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
   dead registers stores `r2` beneath a higher register as well, and
-  still declines. This weighs only the entry walk's own reads: a list
+  still declines. A callee takes that register as a parameter when its own list
+  states it and its walk uses the value, on any path it decoded, without also
+  saving it (`kuna_calleereadarg.rs (takes_last)`): zlib's `inflate_table`
+  keeps its sixth with `mov %r9,%r13`, and its calls printed without it while
+  any read counted. A variadic callee can do both, because clang computes with
+  the `va_arg` still in the register that it has just saved, and its recovered
+  list states that register although a call need not pass it. A use of a register
+  the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
   `i2c_OLED_send_byte` recovers four), and a read only that list shows

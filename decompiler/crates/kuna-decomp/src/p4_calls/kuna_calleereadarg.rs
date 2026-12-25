@@ -49,7 +49,11 @@
 //! * the callee reads the LAST general-purpose argument register: a variadic
 //!   register-save prologue reads every one through the last, and an LLVM `-Oz`
 //!   prologue that reserves stack by pushing dead registers takes them downward
-//!   from the first saved one, so it reaches the last argument register first;
+//!   from the first saved one, so it reaches the last argument register first.
+//!   The register is a parameter only where the callee's own list states it and
+//!   its walk uses the value without also saving it (`takes_last`): clang
+//!   computes with the `va_arg` still in a register that it has just saved, and
+//!   a system-call shim moves a register that its list does not state;
 //! * the caller set the call up as variadic (SysV's `xor %eax,%eax`): gcc saves
 //!   only the registers `va_arg` can reach, so gnulib `open_safer(char const *,
 //!   int, ...)` reads `rdx` alone;
@@ -218,9 +222,21 @@ pub(crate) fn reads_as_argument(
 /// entry walk's own reads are weighed this way: the list `protoorder` states
 /// for a padded callee is that callee's own recovery, which takes the pushed
 /// `r3` as a parameter (cleanflight's two-argument `i2c_OLED_send_byte`
-/// recovers four), so a stated read still declines on any read of `last`.
+/// recovers four), so a stated read still declines on any read of `last` in a
+/// callee that does not take it ([`takes_last`]).
 pub(crate) fn reads_last(live: &CalleeEntryDead, last: &(Address, int4)) -> bool {
     live.proves_read(&last.0, last.1) && !pads(live, last)
+}
+
+/// Is `last`, the final argument register, a parameter of the callee whose own list
+/// is `stated`? Its entry `walk`, finished or not, has to use the value (zlib
+/// `inflate_table`'s `mov %r9,%r13`) and not save it as well: a variadic callee does
+/// both where clang computes with the `va_arg` it has just saved (`str r3, [sp, #4]`
+/// beside `add r1, r3, r3, lsl #1`). A use alone is no parameter either: PowerPC
+/// `subfe r10,r10,r10` reads no value, and glibc's `syscall` moves an `x7` that its
+/// list lacks.
+fn takes_last(walk: &CalleeEntryDead, stated: &[(Address, int4)], (a, s): &(Address, int4)) -> bool {
+    crate::kuna_entryreads::overlaps(stated, a, *s) && walk.prefix_reads_low_byte(a, *s) && !walk.saves_low_byte(a, *s)
 }
 
 /// Does the callee summary `live` store `last` beneath a higher register with
@@ -310,6 +326,11 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let last = regs
         .last()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()));
+    let list: Vec<(Address, int4)> = data
+        .kuna_binding_statement(entry)
+        .map_or_else(Vec::new, |s| s.inputs.iter().map(|(a, size, _)| (a.clone(), *size)).collect());
+    let last_taken =
+        last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|(l, walk)| takes_last(walk, &list, l));
     let own = data.kuna_callee_entry_dead(data.get_address()).filter(|_| !declared_fixed(data));
     if let (Some(own), Some(last)) = (own, last.as_ref()) {
         if may_save_varargs(own, last) {
@@ -329,6 +350,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
                 e.get_size(),
             )
     });
+    let takes = |f: &CalleeEntryDead, a: &Address, s: int4| {
+        reads_as_argument(f, a, s, last.as_ref(), stores) || (last_taken && f.reads_low_byte(a, s, stores, true))
+    };
     let active = fc.active_input();
     // A callee only the alignment-pad exception admits was `passthrough`'s
     // alone, and a register `passthrough` forwards to it stays so, with that
@@ -376,13 +400,14 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             !t.is_used() && !t.is_active() && (t.has_ancestor_realistic() || t.has_ancestor_solid());
         let as_argument = match (live, &seen) {
             (Some(f), _) => {
-                reads_as_argument(f, &addr, size, last.as_ref(), stores)
+                takes(f, &addr, size)
                     || (stated(&addr)
                         && crate::kuna_entryreads::overlaps(&passes, &addr, size)
-                        && last.as_ref().is_some_and(|(a, s)| !f.proves_read(a, *s)))
+                        && last.as_ref().is_some_and(|(a, s)| last_taken || !f.proves_read(a, *s)))
             }
             (None, Some(r)) => {
-                callee_reads && last.as_ref().is_some_and(|(a, s)| !crate::kuna_entryreads::overlaps(r, a, *s))
+                callee_reads
+                    && last.as_ref().is_some_and(|(a, s)| last_taken || !crate::kuna_entryreads::overlaps(r, a, *s))
             }
             _ => false,
         };
@@ -390,7 +415,7 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             padded && vn.is_some_and(|v| crate::p4_calls::kuna_passthrough::forwards(data, fc, v, &addr, size));
         let reads = refused && vn.is_some() && as_argument && !forwarded;
         any |= reads;
-        fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores));
+        fresh |= reads && !live.is_some_and(|f| takes(f, &addr, size));
         row.push(Some(Slot { index: i, addr, size, width, vn, reads }));
     }
     if fresh {

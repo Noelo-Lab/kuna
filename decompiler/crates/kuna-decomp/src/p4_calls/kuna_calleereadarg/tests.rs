@@ -57,6 +57,40 @@ fn a_callee_that_reads_the_last_register_of_the_class_declines() {
     assert!(!reads_as_argument(&live, &a, s, Some(&loc(&reg, 0x88)), true));
 }
 
+/// zlib `inflate_table(type, lens, codes, table, bits, work)` keeps `work` with
+/// `mov %r9,%r13`, and its own list states `r9`: that is its sixth parameter, also
+/// where the walk stops before the end of the body.
+#[test]
+fn a_callee_that_states_and_uses_the_last_register_takes_it() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let stated = [loc(&reg, 0x80), loc(&reg, 0x88)];
+    assert!(takes_last(&body(&[0x80, 0x88], true), &stated, &last));
+    assert!(takes_last(&body(&[0x80, 0x88], true).abandoned(), &stated, &last));
+}
+
+/// clang -O2 for ARM, `int a1(int fd, const char *s, int fl, ...)` reading one
+/// `va_arg`: `str r3, [sp, #12]` saves the register and `and r3, r3, ...` computes with
+/// it. Its recovered list states `r3`, which a call need not pass.
+#[test]
+fn a_callee_that_saves_and_uses_the_last_register_does_not_take_it() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let stated = [loc(&reg, 0x80), loc(&reg, 0x88)];
+    let walk = body(&[0x80, 0x88], true).with_saved_byte(0x88);
+    assert!(!takes_last(&walk, &stated, &last));
+    assert!(!takes_last(&walk.abandoned(), &stated, &last));
+}
+
+/// PowerPC `subfe r10,r10,r10` writes a mask from the carry alone, and glibc's
+/// AArch64 `syscall` moves `x7` for the kernel: both walks use the last register, and
+/// neither callee's list states it.
+#[test]
+fn a_callee_whose_list_lacks_the_last_register_does_not_take_it() {
+    let reg = reg_space();
+    assert!(!takes_last(&body(&[0x80, 0x88], true), &[loc(&reg, 0x80)], &loc(&reg, 0x88)));
+}
+
 /// A walk that did not cover the body proves no read.
 #[test]
 fn an_incomplete_walk_declines() {
