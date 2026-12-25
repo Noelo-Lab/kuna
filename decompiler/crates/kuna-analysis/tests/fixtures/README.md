@@ -4399,10 +4399,10 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 and the same with `-target aarch64-linux-gnu`. Its functions pass stack arguments whose value, or
 whose slot, they also use otherwise. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
 
-## stale_stack_arguments_armhf.so
+## stale_stack_arguments_armhf.so, stale_stack_arguments_aarch64.so
 
 `stale_stack_arguments_armhf.so` (4672 bytes, SHA-256
-`ade8b58ee4391b3c10f8232e07a92ec3a8528ee9a22935376e4be2251786428d`) is built from `stale_stack_arguments.c` with
+`eb7cd0a1e9fc3902d5edbee169b169a1a2f34a408f62880ae025b7f40c0ae2ac`) is built from `stale_stack_arguments.c` with
 Debian's arm-linux-gnueabihf-gcc 12.2.0:
 
 ```
@@ -4410,8 +4410,11 @@ arm-linux-gnueabihf-gcc -O2 -fPIC -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-i
   -fno-stack-protector -o stale_stack_arguments_armhf.so stale_stack_arguments.c
 ```
 
-`leftover` passes a variadic function less than its earlier call left on the stack. Used by
-`kuna-cli/tests/calleereadarg_forwarded.rs`.
+`stale_stack_arguments_aarch64.so` (5000 bytes, SHA-256
+`9d52d02796e0639e5429fbe6f07661c0fb7ee5b6cebe188a92c9f25e5196d016`) is the same with
+aarch64-linux-gnu-gcc 12.2.0 and `-Wl,-z,max-page-size=4096`. Its functions call a variadic
+function while an earlier call's arguments, or their own locals, lie where a `va_arg` could be
+read. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
 
 ## variadic_error_win64.dll
 

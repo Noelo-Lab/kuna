@@ -234,22 +234,30 @@ fn a_stack_slot_the_callee_reads_is_an_argument() {
     }
 }
 
-/// `set` is variadic, so its own list states every stack slot its `va_arg`s can reach. What
-/// `leftover` stored for `ten` still lies in the ones its later, shorter calls do not fill.
+/// `set` and `set_far` are variadic, so their own lists state every stack slot their
+/// `va_arg`s can reach. What an earlier call was handed still lies in the ones a shorter
+/// call does not fill, and `locals` keeps its own array there. AArch64's `set_far` has
+/// eight named parameters and saves no register, so only the caller's stores tell.
 #[test]
-fn a_stack_slot_stored_for_an_earlier_call_is_no_argument() {
-    let (text, err, code) =
-        common::run_kuna(&["decompile-all", &common::fixture("stale_stack_arguments_armhf.so")]);
-    assert_eq!(code, 0, "{text}{err}");
-    let body = |name: &str| {
-        text.split(&format!("// Function: {name} @")).nth(1).unwrap_or_else(|| panic!("{text}"))
+fn a_stack_slot_a_variadic_callee_could_reach_is_no_argument() {
+    let decompile = |fixture: &str| {
+        let (text, err, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
+        assert_eq!(code, 0, "{text}{err}");
+        text
     };
-    let leftover = body("leftover");
-    assert_eq!(arguments(leftover, "ten"), 10, "{leftover}");
-    assert_eq!(arguments(leftover, "set"), 3, "{leftover}");
+    let body = |text: &str, name: &str| {
+        text.split(&format!("// Function: {name} @")).nth(1).unwrap_or_else(|| panic!("{text}")).to_string()
+    };
+    let arm = decompile("stale_stack_arguments_armhf.so");
+    let leftover = body(&arm, "leftover");
+    assert_eq!(arguments(&leftover, "ten"), 10, "{leftover}");
+    assert_eq!(arguments(&leftover, "set"), 3, "{leftover}");
     let second = leftover.split("set(").nth(2).map(|call| format!("set({call}")).unwrap_or_else(|| panic!("{leftover}"));
     assert_eq!(arguments(&second, "set"), 5, "{leftover}");
-    assert_eq!(arguments(body("passed"), "set"), 7, "{text}");
+    assert_eq!(arguments(&body(&arm, "locals"), "set"), 3, "{arm}");
+    let far = body(&decompile("stale_stack_arguments_aarch64.so"), "leftover_far");
+    assert_eq!(arguments(&far, "twelve"), 12, "{far}");
+    assert_eq!(arguments(&far, "set_far"), 9, "{far}");
 }
 
 /// `fail` is variadic and ends in a call that does not return, so the walk of its own entry

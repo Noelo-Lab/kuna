@@ -3368,12 +3368,15 @@ classified:
   a second use of the slot itself: libpng's `png_get_IHDR` passed seven of the
   eight arguments of `png_check_IHDR`.
 
-  Only a slot the caller stored after the call before is one
-  (`kuna_stackargstores.rs (read)`). A variadic callee that spills its registers
-  beneath the incoming stack states every slot its `va_arg`s can reach, and a
-  slot past the ones this call fills holds what an earlier call was handed:
-  libedit's `rl_initialize` passed `el_set` and `history` extra arguments that
-  way on 32-bit ARM.
+  A variadic callee states every slot its `va_arg`s can reach, and what lies in
+  one past the arguments of this call is something else: what an earlier call was
+  handed (libedit's `rl_initialize` calling `el_set` and `history` on 32-bit ARM),
+  the caller's own locals, or the `gp` that MIPS o32 code saves at `16(sp)`
+  (sqlite's `sqlite3_initialize` calling `sqlite3_config`). So a callee whose entry
+  saves its last argument register adds no stack slot, except under the x86-64
+  System V convention, whose callers mark a variadic call. A callee with every
+  register named saves none, and there only a slot the caller stored after the call
+  before counts (`kuna_stackargstores.rs (read)`).
 
   That read is narrower than the one `calleearitybody` takes, in five ways.
   The low byte matters because the walk records a read whole when any byte of

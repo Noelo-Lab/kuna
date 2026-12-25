@@ -437,7 +437,11 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         }
         any = row.iter().flatten().any(|s| s.reads);
     }
-    if !row.is_empty() {
+    // A variadic callee states every slot its `va_arg`s can reach, and only the System V
+    // x86-64 convention marks a variadic call: the caller's own locals may lie there.
+    let may_be_variadic = data.get_arch().vararg_floats != crate::p4_calls::kuna_varargretreg::VarargFloats::VectorCount
+        && last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|((a, s), walk)| walk.saves_low_byte(a, *s));
+    if !row.is_empty() && !may_be_variadic {
         row.extend(stack_row(data, fc));
         any |= row.iter().flatten().any(|s| s.reads);
     }
