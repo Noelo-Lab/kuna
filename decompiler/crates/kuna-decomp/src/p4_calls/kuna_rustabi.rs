@@ -407,9 +407,9 @@ pub struct CalleeReturnWrites {
     /// `mov eax,[rip+X]` lifts to a `ram` varnode)?
     reads_offstack_memory: bool,
     writes_stack_outside_return: bool,
-    /// Did an incomplete walk stop at a returning direct call, with nothing
-    /// else unresolved up to that point?
-    stopped_at_call: bool,
+    /// Did an incomplete walk stop at a returning direct call or at its bounds, with
+    /// nothing else unresolved up to that point?
+    stopped_short: bool,
 }
 
 impl CalleeReturnWrites {
@@ -486,10 +486,11 @@ impl CalleeReturnWrites {
         self.complete
     }
 
-    /// Did an incomplete walk stop at a returning direct call, with nothing
-    /// else unresolved on the paths it had read?
-    pub fn stopped_at_call(&self) -> bool {
-        self.stopped_at_call
+    /// Did an incomplete walk stop where [`probe_body_through_calls`] reads on: at a
+    /// returning direct call or at its bounds, with nothing else unresolved on the
+    /// paths it had read?
+    pub fn stopped_short(&self) -> bool {
+        self.stopped_short
     }
 
     /// The direct call targets the walk met, each with whether it was read as
@@ -576,7 +577,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
-            stopped_at_call: false,
+            stopped_short: false,
         }
     }
 
@@ -629,7 +630,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
-            stopped_at_call: false,
+            stopped_short: false,
         }
     }
 }
@@ -657,6 +658,11 @@ pub fn call_model(proto: &crate::fspec::FuncProto) -> Option<&crate::fspec::Prot
 /// "may write" almost surely, and the bound is what keeps the probe off the
 /// critical path.
 const MAX_PROBE_INSTRUCTIONS: u32 = 192;
+
+/// The same for one body of a call tree ([`probe_body_through_calls`]). That walk stops
+/// at the first write to the register it is about, so reading further costs little:
+/// zlib's `send_tree` leaves `x0` alone in all of its 343 instructions.
+const MAX_TREE_BODY_INSTRUCTIONS: u32 = 1024;
 
 /// How many write records one summary keeps before it declares itself
 /// incomplete. A body that writes this many distinct locations is not the leaf
@@ -958,6 +964,15 @@ pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?S
     walk_body(tr, entry, userops, no_return, Some(stop))
 }
 
+/// Move the elements of `from` that `to` does not hold into it.
+fn add_new<T: PartialEq>(to: &mut Vec<T>, from: &mut Vec<T>) {
+    for item in from.drain(..) {
+        if !to.contains(&item) {
+            to.push(item);
+        }
+    }
+}
+
 fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
     entry: &Address,
@@ -977,7 +992,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         reads_nonreturn_memory: false,
         reads_offstack_memory: false,
         writes_stack_outside_return: false,
-        stopped_at_call: false,
+        stopped_short: false,
     };
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
@@ -993,7 +1008,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         .collect();
     let mut seen: std::collections::HashSet<(int4, u64)> = std::collections::HashSet::new();
     let mut todo: Vec<Address> = vec![entry.clone()];
-    let mut budget = MAX_PROBE_INSTRUCTIONS;
+    let mut budget = if through_calls.is_some() { MAX_TREE_BODY_INSTRUCTIONS } else { MAX_PROBE_INSTRUCTIONS };
     while let Some(at) = todo.pop() {
         let Some(sp) = at.get_space() else {
             res.complete = false;
@@ -1004,6 +1019,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         }
         if budget == 0 || res.writes.len() > MAX_PROBE_WRITES {
             res.complete = false;
+            res.stopped_short = true;
             break;
         }
         budget -= 1;
@@ -1033,28 +1049,16 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
                     })
             })
         });
-        res.writes.append(&mut emit.writes);
+        add_new(&mut res.writes, &mut emit.writes);
         res.through_mode_switch |= emit.mode_switched;
-        for t in emit.return_targets.drain(..) {
-            if !res.return_targets.contains(&t) {
-                res.return_targets.push(t);
-            }
-        }
-        for sp in emit.store_spaces.drain(..) {
-            if !res.store_spaces.contains(&sp) {
-                res.store_spaces.push(sp);
-            }
-        }
+        add_new(&mut res.return_targets, &mut emit.return_targets);
+        add_new(&mut res.store_spaces, &mut emit.store_spaces);
         if emit.unresolved || hits_stop || (through_calls.is_none() && !emit.returning_calls.is_empty()) {
             res.complete = false;
-            res.stopped_at_call = !emit.unresolved && !hits_stop;
+            res.stopped_short = !emit.unresolved && !hits_stop;
             break;
         }
-        for target in emit.returning_calls.drain(..) {
-            if !nested.contains(&target) {
-                nested.push(target);
-            }
-        }
+        add_new(&mut nested, &mut emit.returning_calls);
         todo.append(&mut emit.targets);
         if !emit.ends_flow {
             todo.push(&at + len as i64);
@@ -1193,7 +1197,7 @@ pub fn seed_callee_write_probe(
         }
         if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
             data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
-            if w.stopped_at_call {
+            if w.stopped_short {
                 let storage = crate::p4_calls::kuna_callkeep::return_storage(data, data.get_call_specs(i).proto());
                 crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
             }

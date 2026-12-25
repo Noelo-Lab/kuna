@@ -7567,8 +7567,9 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
-A walk that stopped at a returning direct call and nowhere else records that
-it did (`CalleeReturnWrites::stopped_at_call`), and for such a callee the
+A walk that stopped at a returning direct call or at its bounds (192
+instructions, 512 writes), and nowhere else, records that it did
+(`CalleeReturnWrites::stopped_short`), and for such a callee the
 driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
 (seed)`): each body of the tree is decoded once more, past its returning
 direct calls (`kuna_rustabi.rs (probe_body_through_calls)`), and the union of
@@ -7579,7 +7580,8 @@ is reused as it is. The tree is not read when the walk
 already wrote some of the call's return storage, and a body's decode stops,
 incomplete, at its first write to that storage (`kuna_callkeep.rs
 (return_storage)`): the only rule that reads the tree needs all of it
-untouched, and most callees return a value. The walk's own summary is unchanged,
+untouched, and most callees return a value. As it stops so early, it may read
+1,024 instructions of a body (zlib's `send_tree` has 343). The walk's own summary is unchanged,
 so every rule that reads it answers as before; only the return-storage proof
 of chapter 03 reads the tree.
 
@@ -7595,7 +7597,7 @@ op, a return, an indirect jump or its fourth direct call; the scan stops after
 reader the scan recorded past the earlier call (`kuna_argkeep.rs
 (scanned_to)`), which keeps the bodies out of every call that carries nothing.
 For each register so
-carried, the tree of a callee whose walk stopped at a returning call is read
+carried, the tree of a callee whose walk stopped short is read
 with its decode stopping at the first write of that register
 (`kuna_callkeep.rs (read_register_tree)`), and cached per image by callee and
 register apart from the return-storage trees. The scan also records which call

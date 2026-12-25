@@ -1,0 +1,58 @@
+<decompilertest>
+<!--
+    kuna-owned correctness fix (no option): the P4 callee-body proof for the
+    call's return storage (p4_calls/kuna_callkeep.rs, p4_calls/kuna_rustabi.rs).
+
+    A caller keeps a value in EAX across a call of a function that never
+    writes EAX (gcc's -fipa-ra; see kuna-callkeep.xml). The proof read at most
+    192 instructions of the callee, and zlib's send_tree, whose caller keeps
+    its first argument in x0, has 343: the read after the call became the void
+    callee's result.
+        k_void:  lea (%rdi,%rdi),%eax ; mov $7,%edi ; call long_void
+                 add %eax,%eax ; ret
+    long_void is 300 nops and a write to memory. k_void returns four times its
+    argument and gives long_void no result (#1, #2). long_late writes EAX
+    after its 300 nops, so k_late doubles long_late's result (#3).
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+8d043fbf07000000e81300000001c0c38d043fbf07000000e83601000001c0c3
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+909090909090909090909090013dae1e0000c390909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+9090909090909090909090909090909090909090909090909090909090909090
+909090909090909090909090909090909090909090909090909090909090908b
+057b1d0000c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="k_void"/>
+<symbol space="ram" offset="0x100010" name="k_late"/>
+<symbol space="ram" offset="0x100020" name="long_void"/>
+<symbol space="ram" offset="0x100153" name="long_late"/>
+</binaryimage>
+<script>
+  <com>lo fu k_void</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu k_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CALLKEEP-LONG #1: a long void callee has no result" min="1" max="1">^  long_void\(7\);</stringmatch>
+<stringmatch name="CALLKEEP-LONG #2: the value kept across it is returned" min="1" max="1">return a0 \* 4;</stringmatch>
+<stringmatch name="CALLKEEP-LONG #3: a late write of the register is a result" min="1" max="1">return long_late\(7\) \* 2;</stringmatch>
+</decompilertest>

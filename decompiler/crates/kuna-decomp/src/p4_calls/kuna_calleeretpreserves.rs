@@ -333,7 +333,7 @@ pub(crate) fn callee_never_writes(
 }
 
 /// The void-helper arm over the callee's whole call tree, for a callee whose
-/// own walk stopped at a returning call
+/// own walk stopped at a returning call or at its bounds
 /// ([`callkeep`](crate::p4_calls::kuna_callkeep)).
 fn tree_never_writes(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
     match addr.get_space() {
