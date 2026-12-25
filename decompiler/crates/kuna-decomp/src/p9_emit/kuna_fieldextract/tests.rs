@@ -119,7 +119,6 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     let mut excluded = vec![];
     for kind in [
         type_metatype::TYPE_FLOAT,
-        type_metatype::TYPE_PTR,
         type_metatype::TYPE_BOOL,
         type_metatype::TYPE_UNKNOWN,
     ] {
@@ -146,6 +145,21 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     let (fd, op) = slice(false, &whole, target, 8);
     for offset in [-1, 5, i64::MAX] {
         assert!(plan(&fd, op, &whole, 1, offset).is_none());
+    }
+}
+
+/// The low half of a pointer member is cast, its high half is shifted as an integer first,
+/// and the whole pointer keeps its spelling.
+#[test]
+fn a_half_of_a_pointer_is_read_as_an_integer() {
+    let whole = structure(Rc::new(Datatype::new(8, type_metatype::TYPE_PTR)));
+    for (big, low) in [(false, 0), (true, 4)] {
+        for (size, offset, taken) in [(4, low, Some((0, false))), (4, 4 - low, Some((32, true))), (8, 0, None)] {
+            let target = Rc::new(Datatype::new(size, type_metatype::TYPE_INT));
+            let (fd, op) = slice(big, &whole, target, 8 + offset);
+            let extraction = plan(&fd, op, &whole, 1, offset).map(|e| (e.shift, e.pointer));
+            assert_eq!(extraction, taken, "big={big} size={size} offset={offset}");
+        }
     }
 }
 

@@ -43,7 +43,7 @@
 //! * whose condition block is a **single leaf** whose only printed op is the
 //!   `CBRANCH` (no side-effecting statement rides on the condition),
 //! * whose true- and else-clauses are each a **single leaf** whose only printed op
-//!   is a `COPY` writing to the **same variable** (same storage) — the post-SSA
+//!   is a `COPY` writing to the **same variable** (one high variable) — the post-SSA
 //!   instances of the diamond's merge.
 //!
 //! The match is **print-only**: the pass mutates *no* p-code.  It sets the
@@ -99,7 +99,7 @@ pub struct IteAssignMatch {
     /// value.  `None` for an `if` without an `else` that `iteregion auto`
     /// prints as a conditional value: the `:` value is `dest` itself.
     pub else_op: Option<OpId>,
-    /// The assignment target (`true_op`'s output; storage-equal to `else_op`'s).
+    /// The assignment target (`true_op`'s output; `else_op`'s is of the same high variable).
     pub dest: VarnodeId,
     /// `else_op` is the condition leaf's last statement, which the select
     /// replaces ([`crate::p8_structure::kuna_truthselect`]).
@@ -215,9 +215,10 @@ pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
 /// (which re-derives the same match to emit the ternary), so the schema is defined
 /// once.
 ///
-/// Both arms must write one variable: the same storage, or two storages of
-/// one high variable (a value the compiler builds in a different register in
-/// each arm), which the printer names once.
+/// Both arms must write one high variable, which the printer names once. Its
+/// storage may differ (a value the compiler builds in a different register in
+/// each arm), and one storage is not enough: `if (c) a = x; else b = y;` can
+/// build both values in `eax`.
 ///
 /// Under `iteregion auto` the branch's record in an unoptimized function
 /// decides ([`crate::p8_structure::kuna_o0select`]): a recorded statement never
@@ -275,18 +276,17 @@ fn match_ite_select(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     }
     let (else_op, dest_else) = single_assign_arm(data, blk.get_block(2), value)?;
 
-    // Both arms must write the SAME variable (the post-SSA merge target), so the
-    // ternary has one well-defined destination.  Arms whose outputs sit in
-    // different registers but belong to one high variable print as that one
-    // variable, so the conditional assigns what each arm assigned.
-    if !same_storage(data, dest_true, dest_else) && !same_high(data, dest_true, dest_else) {
+    // Both arms must write the SAME variable, so the ternary has one destination
+    // and assigns what each arm assigned.
+    if !same_high(data, dest_true, dest_else) {
         return None;
     }
 
     Some(IteAssignMatch { cond_block, cbranch, true_op, else_op: Some(else_op), dest: dest_true, hoisted: false })
 }
 
-fn same_high(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
+/// Do `a` and `b` belong to one high variable, so that both print under its name?
+pub(crate) fn same_high(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
     let high = |v: VarnodeId| data.vbank().get(v).filter(|v| !v.is_implied()).and_then(|v| v.get_high());
     high(a).is_some() && high(a) == high(b)
 }
@@ -430,20 +430,6 @@ pub(crate) fn printed_ops(data: &Funcdata, bb: BlockId) -> Vec<OpId> {
         }
     }
     out
-}
-
-/// Do two varnodes render as the **same variable** — same storage space, offset,
-/// and size?  (The two post-SSA COPY outputs of a merged diamond share storage.)
-pub(crate) fn same_storage(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
-    let (ra, rb) = match (data.vbank().get(a), data.vbank().get(b)) {
-        (Some(x), Some(y)) => (x, y),
-        _ => return false,
-    };
-    let aa = ra.get_addr();
-    let ab = rb.get_addr();
-    let a_space = aa.get_space().map(|s| s.get_name().to_string());
-    let b_space = ab.get_space().map(|s| s.get_name().to_string());
-    a_space == b_space && aa.get_offset() == ab.get_offset() && ra.get_size() == rb.get_size()
 }
 
 //===========================================================================

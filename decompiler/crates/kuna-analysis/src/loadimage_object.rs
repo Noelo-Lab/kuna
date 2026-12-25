@@ -919,6 +919,9 @@ pub struct ObjectLoadImage {
     ///
     /// Empty for a non-ELF linked image, and with both gates off.
     dynreloc_const: Vec<(u64, u64)>,
+    /// (kuna) The slots of a linked image that a load-time fixup fills with a value
+    /// the image does not hold ([`crate::loader::kuna_dynrelocs::DynRelocs::unresolved`]).
+    unresolved_fixups: std::collections::BTreeSet<u64>,
     /// (kuna) The image's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words a run-time loader fills with a
     /// resolved import address. [`Self::funcsyms`] carries a `FunctionSymbol` at
@@ -2142,6 +2145,7 @@ impl ObjectLoadImage {
             flash_objects,
             const_ranges,
             dynreloc_const,
+            unresolved_fixups: dynrelocs.unresolved,
             import_slots,
             import_stubs,
             import_slot_names,
@@ -2371,6 +2375,8 @@ impl ObjectLoadImage {
                 .into_iter()
                 .chain(got_range.into_iter().flat_map(|range| outside(range, &import_slots)))
                 .collect(),
+            // The layout pass gives an undefined symbol an address of its own.
+            unresolved_fixups: Default::default(),
             // A pre-link object has no Import Address Table: its external calls
             // are relocations, resolved by the layout pass. A MIPS object's
             // undefined weak symbols keep GOT entries the run-time loader fills.
@@ -2833,6 +2839,12 @@ impl LoadImage for ObjectLoadImage {
         self.fixups.clone()
     }
 
+    fn is_unresolved_fixup(&self, addr: &Address, size: u32) -> bool {
+        let start = addr.get_offset();
+        self.in_code_space(addr)
+            && self.unresolved_fixups.range(start..start.saturating_add(u64::from(size))).next().is_some()
+    }
+
     fn arm_vfp_args(&self) -> bool { self.arm_vfp_args }
 
     fn float_arg_registers(&self) -> Option<bool> { self.float_arg_registers }
@@ -3070,6 +3082,7 @@ impl LoadImage for ObjectLoadImage {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
         }
+        self.unresolved_fixups = self.unresolved_fixups.iter().map(|slot| slot.wadd(badjust)).collect();
         for r in &mut self.nullable_relocations {
             r.field = r.field.wadd(badjust);
             r.symbol = r.symbol.wadd(badjust);
@@ -5060,6 +5073,9 @@ mod tests {
         assert_eq!(read_u64(&mut img, 0x4008), 0x4008, ".data RELATIVE slot");
         // The undefined GLOB_DAT / JUMP_SLOT imports keep the linker's bytes.
         assert_eq!(read_u64(&mut img, 0x3fd8), 0, "__libc_start_main GLOB_DAT untouched");
+        let unresolved = |vma: u64| img.is_unresolved_fixup(&Address::new(Rc::clone(&ram), vma), 8);
+        assert!(unresolved(0x3fd8), "the import's address is not in the image");
+        assert!(!unresolved(0x3d78) && !unresolved(0x4008), "an applied RELATIVE slot holds its value");
 
         assert_eq!(
             img.dynreloc_const_ranges(),

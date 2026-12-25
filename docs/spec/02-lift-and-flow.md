@@ -2061,6 +2061,66 @@ The flow override changes only the current function's graph: it never registers
 or decodes the constant target as a function, because an unpacker destination
 can still be encrypted in the static image.
 
+**(kuna) Jumps to an address the function pushed — always on
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_pushedjump.rs`).** 32-bit
+Delphi leaves a `finally` block by pushing the address of the code after it,
+running the cleanup and jumping there, by `pop eax; jmp eax` or by `ret`. On
+x86-32 under a model that leaves the callee's pop unknown (the Windows models),
+the first computed jump or RETURN of a function, and the first after each round
+of recovered jump tables, walks it from its entry
+(`kuna_pushedjump.rs (of_function)`), through the tables known so far, and keeps
+for each instruction the constants every stack slot up to 0x100 above the stack
+pointer and every register popped from one can hold, up to 16 for each. Paths
+that meet keep a slot only when all of them know it, with the constants of all.
+A call moves the stack pointer by what `kuna_calleepurge` proves; one it proves
+nothing for, an indirect one included, forgets every slot. A register that holds
+a stack address keeps its distance from the slots, so a store off the frame
+register replaces the slot it goes to. Once such a call has lost that distance, a
+store below the frame register may have gone to any slot held, and what a jump then
+takes is not proven. A jump to another function's entry is a tail call and ends the
+path.
+Copying a stack address to another register or to memory forgets the slots from
+that address up. A site is proven when it takes such constants, each of them
+the address of code, on every path, and the walk read every path of the function:
+no other computed jump, a known switch included, no `ret` below, no code that does
+not decode, no path that runs into another function, and no end of the walk's
+budget. The walks of one function also share a budget (`FLOW_BUDGET`): once it is
+spent, the last walk's answer stands and the sites found later go by the handler
+after them, as the next paragraph says. The function then has a header warning that
+code after such a jump may be missing. `flow.rs (take_pushed_jump)` then makes a site with
+one address a BRANCH inside the function and gives a site with several a jump
+table of exactly those addresses.
+
+A site the walk does not prove is followed too, with a warning, where every path
+read brings it an address, or where it leaves a `finally` block, whose exception
+handler starts right after the site: a jump out, a jump back to the cleanup, and
+then the address that the instruction before the cleanup, or any other the walk
+read, pushes. It becomes a computed jump, a RETURN too, whose jump table holds
+the addresses the paths bring and the one after the handler. Any other site that
+some path brings no address, or whose addresses are all other functions'
+entries, is left as it was: a RETURN is the function's, and a jump is recovered
+or left unresolved as any computed jump is. A cleanup that is the function's own
+entry returns to its caller, so its RETURN stays one. When the flow followed
+since brings such a site another address, `flow.rs (requeue_pushed_jumps)` adds
+it. In a batch of jump tables these come after the others, which are read off a
+copy of the flow that has no code at an address the batch adds. A site whose
+table holds one address at the end of the flow becomes a BRANCH to it with a
+warning that the target was assumed, and one with several gets a warning that
+these are the ones found (`settle_pushed_jumps`). A known function's entry is no
+target. A flow override stated at the site wins: the flow is then run again, and
+the first run's warnings about the site go (`clear_stale_warnings`).
+
+What the walk does not settle: a RETURN whose address it lost, with no such
+handler after it, reads as the function's normal return. So does one read before
+a round of jump tables shows the case that pushes its address. So does a jump or
+RETURN that one path brings an address and another something unknown: the address
+may be a message's still on the stack (`push offset message; call fatal`, where
+nothing says that `fatal` does not return). An `except` body, which only the runtime
+enters, may push another address and jump to an outer cleanup: the walk does not
+see it, so the cleanup's jump is given only the addresses of the normal paths.
+A site with a flow override or stated targets is left to them. The listing uses
+the same walk ([01](01-program-prep.md)).
+
 The RET-transfer walks, including the chain extension of an `override flow`
 call, and the bounded out-of-band raw decoder shared by `calltrampoline`,
 `callpopret` and the `funcboundflow` entry and padding checks use a private
@@ -3159,6 +3219,38 @@ the case targets.
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+
+   **A table read in part (always on).** (kuna) The code's own bound can admit
+   more rows than the sanity pass keeps. That is normal where a mask is wider than
+   the table (`switch (x & 7)` over six cases): the words after a read-only table
+   are no entries, and the cut is the table's end. A table of functions is
+   different: in `static rel_t rel[2] = { keep, free }` the word of the imported
+   `free` is empty in the file, and the one row left made `rel[w & 1](p)` a call of
+   `keep`. `jumptable.rs (JumpTable::refuse_part_of_a_table)` therefore fails the
+   recovery, so that the jump stays an unresolved indirect call, when a cut row is
+   one the bound and the guards let through
+   (`jumptable.rs (JumpTable::cut_rows_dispatched)`) and one of these holds:
+
+   - a load-time fixup writes the word of the first such row and the image does not
+     hold its value (`kuna-sleigh`'s `LoadImage::is_unresolved_fixup`: an import, or
+     a relocation kind kuna does not apply, in the ELF and chained-fixup Mach-O
+     images `kuna_dynrelocs.rs (resolve)` reads);
+   - the table's first word is not in read-only memory while the jump itself is,
+     so a store can fill the cut word at run time. An image that marks no code
+     read-only says nothing about its data either, and keeps the cut. A table in
+     `.data.rel.ro` is constant also where the image leaves the section writable,
+     as an object file does;
+   - the first row and a cut row are both entries of known functions, so the word
+     between them is a hole and not the end.
+
+   A table with one of the function's own labels in a kept row (`goto *t[x & 7]`)
+   is complete wherever it lies, as no store puts anything but a label there; it is
+   refused by the same tests only when a cut row is a label too, a hole in the table.
+
+   Null entries at the end of a read-only table of functions are cut as before. The
+   check needs a bound: a table with one row for every value of its index's width
+   (a byte index with no guard) is cut as before, and so is one whose rows run on
+   into other functions, described next.
 
    **Run-on rows (`kuna_switchrunon.rs`, always on).** A table whose model
    found no guard at all (`selectguards` empty) has as many rows as its
@@ -4302,6 +4394,10 @@ sources, checked in order:
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_noreturnextern.rs
    (matches_noreturn_extern_name)`: an exact-match check against a closed,
    hard-coded ELF no-return name set with the same namespace guard.
+
+Neither match applies at an address in `Architecture::returning_names`, where the
+analysis saw the listed function return ([01](01-program-prep.md) §1.7, *A name
+against its body*).
 
 Both name matchers exist for the case the address-keyed analysis pass
 structurally cannot reach: in an ET_REL `.o`, `__stack_chk_fail` is an

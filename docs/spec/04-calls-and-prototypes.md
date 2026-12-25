@@ -2195,7 +2195,10 @@ that machinery.
   itself is not recorded as stack-moving. Every reachable return
   has to agree. An indirect jump, an undecodable instruction, a call target
   that is an import's address-table slot, or a walk past its
-  2048-instruction budget states nothing. In Ghidra mode the local database
+  2048-instruction budget states nothing. The `ret` or jump that leaves a
+  Delphi `finally` block is no return: the walk goes on at the address pushed
+  for it ([P2](02-lift-and-flow.md), `kuna_pushedjump.rs (leaves_block)`), so
+  the callee's own `ret 8` after the block is what it pops. In Ghidra mode the local database
   holds no import slots, so the slot test asks the host's symbols
   (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
   slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
@@ -2665,6 +2668,18 @@ classified:
   dropped with an outer call's pushes, which is why this is an option. The call
   whose by-value argument the pointer builds still fails the trial on its first
   slot and takes nothing.
+- **Arguments after a pushed address** (kuna, always on): in a 32-bit Windows
+  function whose flow goes on at an address it pushed
+  ([P2](02-lift-and-flow.md)), a stack trial that lies within what the callee
+  reads or its returns pop is the call's argument, and neither the alias test
+  nor `onlyOpUse` refuses it (`kuna_calleestackargs.rs (takes_own_push)`). A
+  call through a pointer before it can leave the stack depth a guess, and the
+  code after the block then restores its registers from the argument's slot,
+  which reads as a second use of the pushed value. A word that a call in between
+  took keeps both tests, and so do the slots above it (`taken_before`): its callee
+  pops or declares it, or pops others and was given this one with them. Where a
+  callee pops one of two pushed words, the solver gives the call both or none, and
+  the next call's slot is the one already taken.
 - **Jump-target register** (kuna, `tailcalljump on`): a tail call that flow
   recovered from a veneer's computed jump (chapter 02) records the register the
   jump read its target from (`fspec.rs (FuncCallSpecs::carries_jump_target)`).
@@ -4039,6 +4054,29 @@ it creates) keeps the type its callee's prototype gives it, so a forwarding
 stub does not cast its own result. Partial register results, multiple selected outputs and SIMD
 resources do not establish this x87 scalar protocol. Value width remains ten
 bytes; stack slots retain the architecture's aligned object size.
+
+A push or pop moves every x87 register, so copies between them are bookkeeping.
+The 32-bit x86 processor specification says so in `<incidentalcopy>`
+(`infra/architecture.rs (decode_property_ranges)`). A load and a store of a double
+behind a call therefore do not turn what that call left in ST0 into a result: return
+recovery follows the copies back, and ST0 is a result only where one path ends in a
+value the function made or in a callee that returns a float
+(`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
+does not want. A callee returns a float where its prototype or its own recovery says
+so, and where the function itself reads what the call left in ST0, by storing it,
+comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
+because nothing stands there behind a callee that returns none.
+Where neither holds, the function prints as `void`, as it does without the load and
+the store, unless its own callers read a float from it. A result is then judged at its
+last copy, which upstream walks past: the copies count toward no depth limit, and the
+store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
+the same value, do not count against it.
+
+Upstream looks through these copies when it scores the arguments of a call, too. kuna
+does so only on the way to a RETURN (`funcdata_varnode.rs (moved_result)`): an x87
+argument is popped into its stack slot, so a call's float that is stored there is one
+(`g(ldexpl(x, 2))`), and the exchanges between several of them would reach the depth
+limit.
 
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored

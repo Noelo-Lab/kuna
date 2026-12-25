@@ -1,0 +1,76 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna issue testcase: where a jump to a pushed address is not followed, and
+    functions with a finally block that nothing calls (kuna_pushedjump, always
+    on).
+
+    Issue:      in a Delphi program of 500 KB and more, whose mode is reliable,
+                the search of the gaps between functions took the code after a
+                finally block, an epilogue or a switch case for a function,
+                because it compared them with the code after other blocks. Where
+                it found a function and the code after its block together, both
+                were listed. A pushed address replaced through the frame register
+                was followed to its old value, and one that a jump to another
+                function returns to was printed nowhere.
+    Stage:      P1 - `listing/kuna_callbackentry.rs (followed_pushes,
+                after_blocks, left_out)`; P2 lift -
+                `p2_lift/kuna_pushedjump.rs`.
+    P0 assert:  none (a correctness fix).
+
+    pushedjump_gaps_pe_i386.exe (clean-room asm, build notes and every
+    function's purpose in pushedjump_gaps_pe_i386.s): the code after the blocks
+    of the four known functions, of rare (its code after the block 0x401321) and
+    of uncalled (0x401330, 0x401370) opens alike. rare opens like no other
+    function and is not found, and nor is the code after its block. uncalled is
+    found and goes on after its block. rewritten (0x401390)
+    returns 0x401 or 0x402. hand_call (0x4013c0) pushes 0x4013d1 and leaves by a
+    jump to reached (0x401400), so 0x4013d1 is a function of its own. uncalled_pair
+    (0x401410) has two blocks; the cleanup of the second, 0x40146c, was listed.
+    Only the code after the block of calls_after (0x401490) calls the four
+    functions at 0x4014e0 to 0x401510, which open alike, and so does the middle
+    of a function nothing calls (0x401530), which the reliable mode listed for
+    it; the aggressive mode, the second list, takes it as before.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/pushedjump_gaps_pe_i386.exe</com>
+  <com>mode reliable</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/pushedjump_gaps_pe_i386.exe</com>
+  <com>mode aggressive</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>load function sub_401330</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401390</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4013c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4013d1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #1: no cleanup and no address after a finally block is a function in either mode" min="0" max="0">0x4(010da|0112d|0117d|011cd|01321|01370|0146c|01481) sub_</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #2: a function nothing calls goes on after its block, and the cleanup of the next one is its own" min="2" max="2">  (return )?sub_401380\(</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #3: an address replaced through the frame register is followed to both values" min="2" max="2">return 0x40[12];</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #4: an address a jump to another function returns to is a function" min="1" max="1">0x4013d1 sub_4013d1</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #5: whose code is printed" min="1" max="1">return 0x502;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #6: a function goes on after both of its blocks" min="1" max="1">return 0x601;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #7: functions only the code after a block calls are listed" min="4" max="8">0x4014[ef]0 sub_|0x4015[01]0 sub_</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP-GAPS #8: but code that opens like them is only in the aggressive mode" min="1" max="1">0x401530 sub_</stringmatch>
+</decompilertest>

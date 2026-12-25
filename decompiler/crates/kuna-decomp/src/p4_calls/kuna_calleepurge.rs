@@ -518,6 +518,9 @@ const UNKNOWN: Summary = Summary {
 /// lie (Delphi puts it right after the `ret` and two `jmp`s).
 const CONTINUATION_SLACK: uintb = 0x40;
 
+/// The bytes of a finally block's exception handler, two jumps, at most.
+const BLOCK_HANDLER: uintb = 10;
+
 /// One instruction's p-code and length.
 pub(crate) type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
 
@@ -907,7 +910,7 @@ fn host_bytes(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb, size: usize
 }
 
 /// Does a function the symbol table or the lazy entry set knows start at `at`?
-fn is_entry(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
+pub(crate) fn is_entry(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
     arch.is_lazy_entry(at) || arch.symboltab.find_function_across_scopes(&Address::new(space.clone(), at)).is_some()
 }
 
@@ -1590,6 +1593,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let mut returns = false;
     let mut returns_stack = false;
     let mut pushed: Vec<(uintb, uintb)> = Vec::new();
+    let mut handlers: Vec<uintb> = Vec::new();
     let track = arch.kuna_calleeargs;
     let mut steps = 0usize;
     while let Some((at, incoming)) = work.pop() {
@@ -1626,6 +1630,24 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             if let Some(next) = crate::p4_calls::kuna_delphiregister::after_finally(&pushed, at) {
                 work.push((next, s.state));
                 continue;
+            }
+        }
+        // A `ret` or jump out of a finally block goes on at the address pushed for it.
+        let exits = s.ret_pop == Some(4) || s.unknown && s.ret.is_none() && s.call.is_none();
+        if exits && !pushed.is_empty() {
+            let here = Address::new(Rc::clone(&space), at);
+            if let Some((_, code)) = arch.kuna_callee_purge.borrow_mut().recording.last_mut() {
+                code.push((at, len + BLOCK_HANDLER));
+            }
+            if let Some(after) = crate::kuna_pushedjump::leaves_block(arch, entry, &here) {
+                if let Some((_, post)) = s.ret.take() {
+                    s.state.0[SP] = Some(post);
+                }
+                s.ret_pop = None;
+                s.unknown = false;
+                s.falls_through = false;
+                s.targets.push(after);
+                handlers.push(at.wrapping_add(*len));
             }
         }
         writes |= s.writes;
@@ -1773,6 +1795,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let continues = returns
         && pushed.iter().any(|&(_, c)| {
             c > entry.get_offset() && c <= last.saturating_add(CONTINUATION_SLACK) && !seen.contains_key(&c)
+                && !handlers.contains(&c)
         });
     let own_pop = ret_pops.filter(|_| !incomplete && !mixed && !strayed);
     unknown |= incomplete;

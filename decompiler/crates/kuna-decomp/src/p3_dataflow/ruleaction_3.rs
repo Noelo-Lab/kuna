@@ -932,6 +932,7 @@ impl Rule for RuleMultiCollapse {
                     if let Some(substitute) = substitute {
                         // Already copied: use the copy's output as substitute.
                         let subout = op_out(data, substitute).expect("substitute has no output");
+                        data.join_consume(copyr, subout);
                         data.total_replace(copyr, subout).expect("RuleMultiCollapse: totalReplace");
                         data.op_destroy(cur_op);
                     } else {

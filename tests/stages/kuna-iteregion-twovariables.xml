@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    kuna `option iteregion on`, P8: an if/else whose arms assign
+    two different variables is no conditional value, even where both arms build
+    the value in one register (p8_structure/kuna_iteregion.rs same_high).
+
+    clang 21 -O0 for i386 (-fno-pic -fno-stack-protector) of
+        static __attribute__((noinline)) int two(int a, int b) { return a * 3 + b; }
+        int arms(int a, int b, int c) { if (c) a = a * 5 - 7; else b = a * 3 + 2; return two(a, b); }
+        int one(int a, int b, int c) { if (c) a = a * 5 - 7; else a = b * 3 + 2; return two(a, b); }
+    Every arm computes in EAX and stores EAX to the parameter's slot. It
+    printed arms as `a0 = (a2) ? a0 * 5 + -7 : a0 * 3 + 2;`, so the second value
+    reached a0 and a1 kept its old one. arms keeps its if/else (#1, #2), one
+    prints its conditional value (#3), and nothing else does (#4).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">5589e583ec088b45108b450c8b4508837d1000740c6b45080583e807894508eb0a6b45080383c00289450c8b4d088b450c890c2489442404e81300000083c4085dc3662e0f1f8400000000000f1f40005589e58b450c8b45086b45080303450c5dc3662e0f1f8400000000000f1f40005589e583ec088b45108b450c8b4508837d1000740c6b45080583e807894508eb0a6b450c0383c0028945088b4d088b450c890c2489442404e8a3ffffff83c4085dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="arms"/>
+<symbol space="ram" offset="0x100050" name="two"/>
+<symbol space="ram" offset="0x100070" name="one"/>
+</binaryimage>
+<script>
+  <com>option iteregion on</com>
+  <com>lo fu arms</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ITEREGION TWO VARIABLES #1: the true arm assigns a0" min="1" max="1">^    a0 = a0 \* 5 \+ -7;$</stringmatch>
+<stringmatch name="ITEREGION TWO VARIABLES #2: the false arm assigns a1" min="1" max="1">^    a1 = a0 \* 3 \+ 2;$</stringmatch>
+<stringmatch name="ITEREGION TWO VARIABLES #3: one variable keeps its select" min="1" max="1">^  a0 = \(a2\) \? a0 \* 5 \+ -7 : a1 \* 3 \+ 2;</stringmatch>
+<stringmatch name="ITEREGION TWO VARIABLES #4: no second select" min="1" max="1"> \? </stringmatch>
+</decompilertest>

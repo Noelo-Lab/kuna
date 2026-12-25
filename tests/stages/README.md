@@ -221,6 +221,10 @@ max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
 
+`kuna-iteregion-twovariables.xml` checks option `iteregion on` on clang -O0
+i386: an if/else whose arms assign two parameters, both through EAX, keeps its
+branches, and the one whose arms assign one parameter prints as `?:`.
+
 `kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
 pointer the compiler set to null before a test and the test's one clause
 overwrote with a call prints the null as the `else` arm, and an integer zero
@@ -1120,9 +1124,20 @@ reach: the jump stays unresolved and says so. `kuna-switchfirstfarword.xml` chec
 it with a table of addresses, and `kuna-switchfirsttag.xml` where only the alignment
 of the destination puts the case out of reach.
 
+`kuna-parttable.xml` checks a jump through a table of functions with an entry
+inside the index's bound that is not in the file: filled by a relocation of an
+import, by a store, or a null between two functions. It stays a call through the
+table, where it was a call of the one entry that was read. A table whose rows end
+in nulls and a switch whose mask is wider than its table are still switches.
+`kuna-parttable-labels.xml` checks that two more such tables stay switches: the
+labels of a computed `goto` in writable memory, and an object file's constant
+table in `.data.rel.ro`.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
+The conditions around a one-destination jump, and the code behind them, are still
+printed (#4, #5).
 
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
@@ -1614,7 +1629,10 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-importslotvalues.xml` | `-fPIC` code that stores an import's address loads it from the import's ELF `GLOB_DAT` slot, and the slot's own value printed as the slot (`g_read = dat_2530`) | P9 emission (`p9_emit/printc.rs` `import_slot_address` prints the value of a slot whose symbol `elfgotimports` found typed a function as the import and one typed data as `&import`; an untyped weak import keeps its slot and is the control) | `option importdata off` = the bug, the default = the fix |
 | `kuna-vcallthis.xml` | a virtual call loads its target from a slot of a table the object's first word points to and passes the object in rdi; rdi is read by that load too, so only_op_use rejected its trial and `obj->vfn(obj)` printed with no arguments | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs` activates the first argument register's trial at a CALLIND whose target is two loads rooted at the value it holds; a first register holding another value and a one-load call are controls) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-vcallthis-a64.xml` | the AArch64 twin of `kuna-vcallthis.xml`, with the object in x0 | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs`) | `option vcallthis off` = the bug, the default = the fix |
+| `kuna-dataname.xml` | naming a global took `data <addr> <decl>`, which also states and locks a type; `map data-name` states the name alone, and `dat_f00` prints as `ticks` with the rest of the C unchanged (hand-assembled x86-64) | P9 naming-policy (`p9_emit/printc.rs (global_data_name)`, `kuna-console/src/kuna_dataname.rs`) | the first decompile, before the directive |
+| `kuna-dataname-alias.xml` | an authored SPARC function that walks a structure passed by value through its pointer; `map data-name` gives data the name that pointer's local would take (`node_addr`), so the local is `node_addr_1` | P9 emission (`p9_emit/printc.rs (emit_indirect_input_aliases, global_names_taken)`) | always on |
 | `kuna-restart-mints.xml` | a function restarted to recover a lowered switch typed its first parameter with the structure the restarted pass minted after the one the discarded pass left (`struct_1 *`), where a decompile with no restart typed it `struct_0 *` | P5 structure synthesis across a restart (`p5_types/kuna_structsynth/shard.rs (discard_since)` destroys the discarded pass's structures before the re-flow, `infra/decompile_drive.rs (run_pipeline)`) | the first decompile before the fix = the bug; `option loweredswitch off`, which needs no restart, gives `struct_0 *` |
+| `kuna-openparams.xml` | `extern int scale();` was refused as bad syntax; it states the return type alone, so a caller that passes its own second parameter on keeps it (`scale(a0 + 1,a1)`), the function keeps the parameters its body reads, and a list stated before it stays (hand-assembled x86-64) | P4 prototype-source (`kuna-console/src/kuna_openparams.rs`) | the first decompile, before the declaration |
 
 `kuna-storecopyeffects.xml` pins the AArch64 address-spill store across calls,
 repeated stores, a load between calls, and a truly dead-store control. The
@@ -1965,6 +1983,12 @@ times: with the default, with the option on and with it off.
 - The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
   The array keeps `int` in every pass.
 
+`kuna-noreturnnames.xml` checks that a listed no-return name yields to the body the
+image gives it. The program's own `panic`, `err` and `verr` return, so their callers
+go on (#1 to #3), called directly and through PLT stubs; before, each caller ended
+at the call. Its `errx` loops and keeps its name (#4), and so does an import whose thunk
+has a symbol (#5).
+
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
 with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
@@ -1990,6 +2014,32 @@ eight to `internal_r`. Under `option passthrough off` the call has none.
 which zeroes a dead local at `8(r1)` through `r10` before calling the
 seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
 counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
+
+`kuna-pushedjump.xml` checks a jump to an address the function itself pushed, how
+32-bit Delphi leaves a `finally` block, on i386 PE assembly in the fast mode. By
+`pop eax; jmp eax`, by `ret`, with two exits and with one block inside another the
+function goes on to its end (#3 to #6), and no pushed address is a function (#1);
+before, they were listed as functions and the function ended at the jump or the
+`ret`. After a cleanup that calls through a pointer, in a switch case, and where the
+walk never reaches it, the function goes on too, with a warning that the target is
+assumed (#7, #9, #10). A callback whose
+address is pushed for a call stays a function (#2), and so does the target of a
+`push; ret`. A call after a block and after a call through a pointer keeps the two
+arguments its callee pops, by a `ret 8` past a block of its own (#11). Of two words pushed together, the one the first call
+pops is not printed for the next call too (#12, #13).
+
+`kuna-pushedjump-gaps.xml` checks where such a jump is not followed. In a function
+nothing calls, neither the cleanup of a `finally` block nor the code after it is a
+function, in the reliable mode and in the aggressive one (#1), and the function goes
+on after its blocks (#2, #6); before, the search of the gaps took them for functions,
+as they open like known ones or like the code after known ones' blocks. A pushed
+address replaced through the frame register is followed to both values (#3), and one
+that a jump to another function returns to is a function of its own (#4, #5). In the
+reliable mode, code that opens only like functions that nothing but the code after a
+block calls is not listed for it (#7, #8).
+
+`kuna-pushedjump-switch.xml` checks that a `switch` inside such a block is still
+recovered when the flow finds the block's `ret` first.
 
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled
@@ -2063,6 +2113,15 @@ scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xfffffff
 `kuna-rulecache.xml` decompiles a small flattened loop (gcc -O2 PowerPC) with
 option `rulecache` `off` and `far`: the C, the live IR and the number of ops
 created are the same.
+
+`kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
+wider write filled before, stays when that half's address goes to a call, and that a
+slot `push rax` only made room with is cut into the locals stored in it, which have no
+value before their own first store. A value stored there and read stays.
+
+`kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
+of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
+`regparm` parameter whose stated prototype has it on the stack is stored for its two calls.
 
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
@@ -2246,3 +2305,20 @@ slots, 16 bytes below where they stood when RBP was read as the call frame addre
 keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
 the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
 second variable of the structure is declared (#6).
+
+`kuna-x87moved.xml` checks that a double copied through the x87 stack behind a call makes no
+result of what the call left in ST0, and that a double loaded before the copy stays one, as
+do a maximum, a post-increment, a value before three copies and the float of a callee. A
+float the function reads after a call to an unknown callee is a result too when it stays in
+ST0 (#5), and an argument when it is stored for the next call (#6).
+
+`kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
+call with a locked prototype is that call's argument, and that the copy is printed as
+one when the callee has none.
+
+`kuna-reusedargument.xml` checks two copies to the same bytes of the stack for two calls:
+both are read or neither is, and a copy that walks down is not read.
+
+`kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
+an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
+the high four bytes on a big-endian target.

@@ -10919,6 +10919,42 @@ callback contributes both bodies to one project inventory. Other code-looking
 immediates, targets already claimed by a body, and targets that only happen to
 decode without a valid return path remain unpromoted.
 
+**(kuna)** On 32-bit Windows x86 a pushed address the same function jumps to is
+no callback but the rest of that function: Delphi leaves a `finally` block so.
+Before the walk's result is used, `listing/walk.rs (follow_pushed_jumps)` follows
+each such push whose target is not decoded yet and decodes the target as the
+successor of the jump that takes it. That is the jump or `ret` whose `finally`
+block the target comes after, handler and all (`kuna_pushedjump.rs
+(before_handler)`, chapter [02](02-lift-and-flow.md)). Without a handler it is one
+that provably takes the pushed value on the way from the push (`from_push`), unless
+the function's own walk reads the push and does not find that jump to go there
+(`agrees`): its flow would not either, and the push stays a candidate. A jump to
+another function ends these walks. It repeats for the
+pushes this finds and runs again after the jump tables are read. The target is
+then an existing instruction, so the rule above leaves it alone and it counts to
+the function's size.
+
+With `fast_funcdisc`, the gap walk (`aif`) counts how such a target
+opens with the function starts it compares a gap's code to
+(`kuna_callbackentry.rs (followed_pushes)`), as it did when the target was listed
+as a function. Without it no pushed address is listed, so none is counted: the code
+after a block opens like an epilogue, and would make functions of those. For the same
+reason it leaves out the functions that only code after a block calls
+(`Listing::past_pushes`), which the walk did not reach before it followed the jumps.
+The gap walk can still take a function, its block's cleanup and the code after it for
+functions. An entry that nothing calls is dropped, whatever proposed it, where it is
+the cleanup that the push runs into, or where it has the block's handler before it
+and the walk decoded the exit of a block whose cleanup is no function
+(`after_blocks`). In turn, a
+followed target that no function goes on at once the inventory is complete is listed
+(`left_out`): an entry found after the walk took the jump to it.
+
+A pushed address that a call pops, or that the walk loses, stays a candidate. A
+push's walk has a budget, and all those of one pass share another
+(`PUSHED_JUMP_BUDGET`), charged for each instruction, slot, successor and callee
+read; the walks of whole functions share a third (`PUSHED_FUNCTION_BUDGET`). At the
+end of either the remaining pushes stay candidates, as without this rule.
+
 Candidate provenance is deduplicated by target before storage and bounded to
 4,096 target/source pairs per walk. Only a constant STORE value earns the
 on-demand mnemonic decode, preserving the reference-free Listing detail used by
@@ -14347,6 +14383,29 @@ after it. Neither `_stack_chk_fail_local`, `stack_chk_fail_local` nor a helper
 the image defines matches: a linked image's own helper is no-return only when
 its body shows it.
 Name-based: free, exact, and useless on stripped custom wrappers.
+
+**A name against its body** (kuna, under `noreturn_known` with the Listing,
+`decompiler/crates/kuna-analysis/src/listing/kuna_returningname.rs
+(returning_names)`): a program may define a `panic` or an `err` of its own that
+returns, and the name alone then drops the code after every call to it. So before
+the known names seed the Listing's rules, each function the image defines under a
+listed name is searched from its entry for a RETURN. A call is assumed to come back
+unless its callee is held to never return, a jump to an import returns to the
+caller, a trap that lifts to a call and a RETURN (`int3`) does not come back, and no
+computed jump is followed. On ARM32 the literal pool after a function's last call is
+decoded too, so a RETURN that is reached only through a pool (`arm_pool_extents`) does
+not count. A RETURN that is reached drops the name, at the function
+and at the PLT stubs bound to it, and the search repeats until no other name falls.
+A body that shows no RETURN, or that cannot be read to its end, keeps the name. The
+names that hold by contract (`exit`, `longjmp`, `__stack_chk_fail`, `__cxa_throw`,
+`_Unwind_Resume` and the others in `BY_CONTRACT`) are not searched, since their
+bodies can hold a return that is never the caller's, nor is a sanitizer's
+interceptor of a listed name, which enters libc's own through a pointer, and an
+import has no body to search. `AnalysisOutput::returning_names` carries the dropped addresses: a merge
+drops their no-return facts, and the flow-time name match
+([02](02-lift-and-flow.md) §2.4) skips them. The rule needs the Listing, so a
+relocatable object keeps every name, and it reads the symbol table, so a function
+that only a PDB or a signature names keeps its.
 
 `decompiler/crates/kuna-analysis/src/loader/kuna_rustnoreturn.rs` additionally
 recognizes the complete legacy-mangled `std::process::exit` path in a Rust ELF.

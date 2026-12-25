@@ -655,7 +655,12 @@ fn float_call_result(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
     if !data.obank().get(d).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)) {
         return false;
     }
-    let Some(fc) = data.get_call_specs_index(d).map(|i| data.get_call_specs(i)) else { return false };
+    data.get_call_specs_index(d).is_some_and(|i| returns_float(data, data.get_call_specs(i)))
+}
+
+/// Does the callee of `fc` return a float: a locked float output, or a float return it was last
+/// recovered with?
+pub(super) fn returns_float(data: &Funcdata, fc: &crate::p4_calls::fspec::FuncCallSpecs) -> bool {
     let proto = fc.proto();
     if proto.is_output_locked() {
         return proto.get_output_type().is_some_and(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT);
@@ -2195,7 +2200,7 @@ fn void_results(data: &Funcdata, vn: crate::context::VarnodeId) -> Vec<((int4, u
 }
 
 /// The call an INDIRECT creation guards.
-fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Option<&'a crate::p4_calls::fspec::FuncCallSpecs> {
+pub(super) fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Option<&'a crate::p4_calls::fspec::FuncCallSpecs> {
     let call = ind
         .get_in(1)
         .and_then(|i| data.vbank().get(i))
