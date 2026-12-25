@@ -2232,4 +2232,5 @@ the fields after the join (#3), a constant (#4) and the structure passed on (#5)
 second variable of the structure is declared (#6).
 
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
-an integer.
+an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
+the high four bytes on a big-endian target.

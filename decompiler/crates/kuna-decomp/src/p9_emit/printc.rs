@@ -9470,6 +9470,10 @@ impl PrintC {
                                         let extraction = super::kuna_fieldextract::plan(
                                             fd, op, &ct, idx, off2,
                                         );
+                                        let word = extraction.as_ref()
+                                            .filter(|taken| taken.pointer && !self.options.nocasts)
+                                            .and_then(|_| arch.types()
+                                                .get_base(f.field_type.get_size(), type_metatype::TYPE_UINT).ok());
                                         if off2 == 0 || extraction.is_some() {
                                             if let Some(extraction) = &extraction {
                                                 if !self.options.nocasts {
@@ -9477,6 +9481,9 @@ impl PrintC {
                                                 }
                                                 if extraction.shift != 0 {
                                                     self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+                                                }
+                                                if let Some(word) = &word {
+                                                    self.push_cast_open(word, op);
                                                 }
                                             }
                                             let fname = f.name.clone();
@@ -9495,6 +9502,9 @@ impl PrintC {
                                                 op_key(op),
                                             ));
                                             if let Some(extraction) = &extraction {
+                                                if let Some(word) = &word {
+                                                    self.push_cast_close(word);
+                                                }
                                                 if extraction.shift != 0 {
                                                     self.push_constant_ir(extraction.shift, 4, op);
                                                 }

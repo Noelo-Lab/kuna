@@ -148,16 +148,17 @@ fn unsupported_fields_and_invalid_ranges_keep_the_existing_path() {
     }
 }
 
-/// The low half of a pointer member is cast; its high half and the whole pointer are not.
+/// The low half of a pointer member is cast, its high half is shifted as an integer first,
+/// and the whole pointer keeps its spelling.
 #[test]
-fn only_the_low_bytes_of_a_pointer_are_cast() {
+fn a_half_of_a_pointer_is_read_as_an_integer() {
     let whole = structure(Rc::new(Datatype::new(8, type_metatype::TYPE_PTR)));
     for (big, low) in [(false, 0), (true, 4)] {
-        for (size, offset, cast) in [(4, low, true), (4, 4 - low, false), (8, 0, false)] {
+        for (size, offset, taken) in [(4, low, Some((0, false))), (4, 4 - low, Some((32, true))), (8, 0, None)] {
             let target = Rc::new(Datatype::new(size, type_metatype::TYPE_INT));
             let (fd, op) = slice(big, &whole, target, 8 + offset);
-            let shift = plan(&fd, op, &whole, 1, offset).map(|extraction| extraction.shift);
-            assert_eq!(shift, cast.then_some(0), "big={big} size={size} offset={offset}");
+            let extraction = plan(&fd, op, &whole, 1, offset).map(|e| (e.shift, e.pointer));
+            assert_eq!(extraction, taken, "big={big} size={size} offset={offset}");
         }
     }
 }

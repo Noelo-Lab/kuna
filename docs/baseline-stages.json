@@ -7673,6 +7673,8 @@
     "data:the gather prefetch names its dword elements",
     "data:the helper forwards the double unchanged",
     "data:the helper negates the shared double",
+    "data:the high bytes of a big-endian pointer field are shifted as an integer",
+    "data:the high bytes of a pointer field are shifted as an integer",
     "data:the high half of the length shifts len",
     "data:the indirect call never passes the ABI pointer",
     "data:the indirect write is retained",
