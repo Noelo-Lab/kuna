@@ -1105,16 +1105,6 @@ fn callable_return_lock_unknown_first() {
     check_callable_return_lock("void handler(int4 input);", true);
 }
 
-#[test]
-fn callable_return_lock_void_first_without_parameters() {
-    check_callable_return_lock("void handler(void);", false);
-}
-
-#[test]
-fn callable_return_lock_unknown_first_without_parameters() {
-    check_callable_return_lock("void handler(void);", true);
-}
-
 /// `int f()` states the return type alone. What the program knows of the
 /// parameters stays: the C is the one without the declaration but for the
 /// return type, in the function itself, in a caller, in one whose callee debug
@@ -1158,4 +1148,14 @@ fn a_call_site_prototype_with_an_empty_list_is_rejected() {
     let outcome = &prog.assertion_outcomes()[0];
     assert_eq!(outcome.status, "rejected");
     assert!(outcome.detail.as_deref().is_some_and(|why| why.contains("write its parameters")), "{outcome:?}");
+}
+
+#[test]
+fn callable_return_lock_void_first_without_parameters() {
+    check_callable_return_lock("void handler(void);", false);
+}
+
+#[test]
+fn callable_return_lock_unknown_first_without_parameters() {
+    check_callable_return_lock("void handler(void);", true);
 }

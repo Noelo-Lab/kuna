@@ -333,7 +333,7 @@ pub(super) fn collect_fbreg_locals(
     dies: &BTreeMap<usize, DieSnap>,
     types: &dyn TypeFactory,
     word_size: uint4,
-    cfa: i64,
+    frame_base: i64,
     out: &mut Vec<crate::pass::LocalFact>,
 ) {
     let mut walk = TypeWalk::new();
@@ -364,7 +364,7 @@ pub(super) fn collect_fbreg_locals(
             func_addr,
             name,
             type_: ty,
-            stack_offset: cfa.wrapping_add(fbreg),
+            stack_offset: frame_base.wrapping_add(fbreg),
         });
     }
 }

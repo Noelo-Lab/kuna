@@ -32,8 +32,8 @@
 //! whose two clauses share a maximal common **prefix** of *leaf* blocks
 //! ([`BlockCopy`](crate::block::BlockKind::Copy)/[`BlockBasic`](crate::block::BlockKind::Basic))
 //! that emit **identical C** (the same printed-op sequence, matching constants by
-//! value, named storage by location, and call targets by resolved callee — see
-//! [`leaves_emit_same_c`]).  It then **hoists** that shared prefix out of both arms
+//! value, named storage by location and C variable, and call targets by resolved
+//! callee — see [`leaves_emit_same_c`]).  It then **hoists** that shared prefix out of both arms
 //! into the parent's component list immediately *before* the `if`, deleting the
 //! redundant copy from the second arm.
 //!
@@ -55,6 +55,7 @@
 //! (`dedup_ite_tail`, default-ON per DIV-14) — when off, [`ActionDedupIteTail::apply`]
 //! early-returns and output is byte-identical.
 
+use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
@@ -63,7 +64,8 @@ use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyRes
 use crate::block::{block_flags, BlockType};
 use crate::funcdata::Funcdata;
 use crate::options::on_or_off;
-use crate::context::{BlockId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
+use crate::varnode::Varnode;
 
 use kuna_base::marshal::ElementId;
 
@@ -78,6 +80,11 @@ pub const ELEM_DEDUPITETAIL: ElementId = ElementId::new("dedupitetail", 4109);
 pub const MAX_HOISTED_LEAVES: usize = 8;
 /// Maximum number of printed p-code ops compared per leaf-equivalence check.
 pub const MAX_LEAF_OPS: usize = 64;
+/// How many expressions deep an operand computed before the leaf is compared.
+const MAX_EXPRESSION_DEPTH: usize = 8;
+
+/// The variables two leaves assign, by the position of the op that does.
+type Paired = std::collections::HashMap<VarnodeId, VarnodeId>;
 
 /// \brief Deduplicate a cloned `if/else` head: hoist the maximal common leaf
 /// *prefix* shared by both arms out of the `if`, emitting one copy instead of two
@@ -401,8 +408,8 @@ fn leaf_bb(data: &Funcdata, id: BlockId) -> Option<BlockId> {
 
 /// Decide whether two leaf bblocks `a` and `b` emit **identical C**: the same printed
 /// p-code op sequence where each op has the same opcode and input count, and every
-/// corresponding varnode pair is render-equivalent (see [`vn_equiv`]).  Conservative —
-/// declines (returns `false`) on the first mismatch, on an unresolved op, on a `STORE`
+/// corresponding varnode pair is render-equivalent (see [`input_equiv`] and
+/// [`output_equiv`]).  Conservative — declines (returns `false`) on the first mismatch, on an unresolved op, on a `STORE`
 /// pair that cannot be proven identical, or when either block exceeds [`MAX_LEAF_OPS`]
 /// printed ops.
 ///
@@ -420,44 +427,34 @@ fn leaves_emit_same_c(data: &Funcdata, a: BlockId, b: BlockId) -> bool {
     if aops.len() > MAX_LEAF_OPS {
         return false;
     }
-    // Positional unique-temp correspondence: a block-local temporary in A maps to the
-    // temporary at the same producing position in B.  Built up as we walk; any
-    // mismatch in the correspondence (a temp used before defined, or mapped two ways)
-    // declines.
-    let mut tmap: std::collections::HashMap<VarnodeId, VarnodeId> = std::collections::HashMap::new();
-    for (&oa, &ob) in aops.iter().zip(bops.iter()) {
-        let (opa, opb) = match (data.obank().get(oa), data.obank().get(ob)) {
-            (Some(x), Some(y)) => (x, y),
-            _ => return false,
-        };
-        let code = opa.code();
-        if code != opb.code() || opa.num_input() != opb.num_input() {
-            return false;
-        }
-        // A direct CALL's fspec input (slot 0) is resolved op-wise to the callee entry
-        // address (the fspec varnode offset is a per-call-site `qlst` index that always
-        // differs); two CALLs match iff they resolve to the same callee.
-        let is_call = matches!(
-            code,
-            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER
-        );
-        if is_call && !callee_op_equiv(data, oa, ob) {
-            return false;
-        }
-        // Compare each input (skipping the CALL fspec slot 0, handled above), then out.
-        for s in 0..opa.num_input() {
-            if is_call && s == 0 {
-                continue;
-            }
-            if !vn_equiv(data, opa.get_in(s), opb.get_in(s), code, s, &mut tmap) {
-                return false;
-            }
-        }
-        if !vn_equiv(data, opa.get_out(), opb.get_out(), code, -1, &mut tmap) {
-            return false;
-        }
+    // The variables and temporaries the two leaves have assigned so far, paired by the
+    // position of the op that does.
+    let mut tmap: Paired = Paired::new();
+    aops.iter().zip(bops.iter()).all(|(&oa, &ob)| ops_equiv(data, oa, ob, &mut tmap, 0))
+}
+
+/// Do ops `oa` and `ob` print alike?  Their outputs are paired in `tmap` for the reads that
+/// follow.
+fn ops_equiv(data: &Funcdata, oa: OpId, ob: OpId, tmap: &mut Paired, depth: usize) -> bool {
+    let (opa, opb) = match (data.obank().get(oa), data.obank().get(ob)) {
+        (Some(x), Some(y)) => (x, y),
+        _ => return false,
+    };
+    let code = opa.code();
+    if code != opb.code() || opa.num_input() != opb.num_input() {
+        return false;
     }
-    true
+    // A direct CALL's fspec input (slot 0) is resolved op-wise to the callee entry
+    // address (the fspec varnode offset is a per-call-site `qlst` index that always
+    // differs); two CALLs match iff they resolve to the same callee.
+    let is_call = matches!(code, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER);
+    if is_call && !callee_op_equiv(data, oa, ob) {
+        return false;
+    }
+    (0..opa.num_input())
+        .filter(|&s| !is_call || s != 0)
+        .all(|s| input_equiv(data, opa.get_in(s), opb.get_in(s), tmap, depth))
+        && output_equiv(data, opa.get_out(), opb.get_out(), tmap)
 }
 
 /// The printed (statement-bearing) ops of bblock `bb`, in order.  Skips
@@ -468,7 +465,7 @@ fn leaves_emit_same_c(data: &Funcdata, a: BlockId, b: BlockId) -> bool {
 /// artifact, not a difference in printed code.  A `CPUI_CBRANCH` (a conditional, the
 /// terminator of an `if`-condition block) *is* kept — it distinguishes condition
 /// blocks, which must match exactly.
-fn printed_ops(data: &Funcdata, bb: BlockId) -> Vec<crate::context::OpId> {
+fn printed_ops(data: &Funcdata, bb: BlockId) -> Vec<OpId> {
     let mut out = Vec::new();
     let mut op = data.bb_op_head(bb);
     while let Some(o) = op {
@@ -483,30 +480,26 @@ fn printed_ops(data: &Funcdata, bb: BlockId) -> Vec<crate::context::OpId> {
     out
 }
 
-/// Are two varnodes `a`/`b` (operands of corresponding ops at input slot `slot`,
-/// `-1` for the output, with op `code`) **render-equivalent** — i.e. would the C
-/// printer emit the same token for both?
+/// Would the printer write the same storage for `a` and `b`?  Two temporaries of the
+/// `unique` space have no storage in common and match by size.
+fn same_storage(a: &Varnode, b: &Varnode) -> bool {
+    let (aa, ab) = (a.get_addr(), b.get_addr());
+    let name = |addr: &Address| addr.get_space().map(|s| s.get_name().to_string());
+    let (sa, sb) = (name(aa), name(ab));
+    a.get_size() == b.get_size()
+        && sa == sb
+        && sa.as_deref() != Some("fspec")
+        && (sa.as_deref() == Some("unique") || aa.get_offset() == ab.get_offset())
+}
+
+/// Does the printer emit the same token for the operands `a` and `b`?  It does when both
+/// are absent, or constants of one value and size, or assigned by the same op of the two
+/// leaves (`tmap`), or the same C variable.  An operand printed as an expression that was
+/// computed before the leaf has to be the same expression.
 ///
-/// Render-equivalence holds when:
-/// * both `None` (no operand), or
-/// * both constants of equal value+size, or
-/// * the `fspec` (call-spec) operands of a CALL resolve to the same callee, or
-/// * both non-constant varnodes at the same storage [`Address`] (so the same C
-///   variable / fixed expression), or
-/// * both are block-local temporaries already paired (or newly paired here) by the
-///   positional correspondence `tmap` — the SSA temps that the printer inlines, whose
-///   raw offsets differ between the two physical copies but render the same.
-///
-/// Declines on anything else (an `iop`/marker pair that is not a resolvable callee, a
-/// storage-location mismatch, or a temp paired inconsistently).
-fn vn_equiv(
-    data: &Funcdata,
-    a: Option<VarnodeId>,
-    b: Option<VarnodeId>,
-    code: OpCode,
-    slot: int4,
-    tmap: &mut std::collections::HashMap<VarnodeId, VarnodeId>,
-) -> bool {
+/// Two values of one register can be two variables, `v5` in one arm and `v6` in the other,
+/// so storage alone does not decide.
+fn input_equiv(data: &Funcdata, a: Option<VarnodeId>, b: Option<VarnodeId>, tmap: &mut Paired, depth: usize) -> bool {
     let (va, vb) = match (a, b) {
         (None, None) => return true,
         (Some(x), Some(y)) => (x, y),
@@ -516,55 +509,60 @@ fn vn_equiv(
         (Some(x), Some(y)) => (x, y),
         _ => return false,
     };
-    let aa = ra.get_addr();
-    let ab = rb.get_addr();
-    let aspace = aa.get_space();
-    let bspace = ab.get_space();
-    let a_space_name = aspace.map(|s| s.get_name().to_string());
-    let b_space_name = bspace.map(|s| s.get_name().to_string());
-    // A CALL's `fspec` operand (slot 0) lives in the `fspec` space; its offset is a
-    // per-call-site call-spec index.  That slot is resolved op-wise to the callee
-    // *before* this function is called (see `callee_op_equiv`) and skipped here.  An
-    // fspec varnode reaching `vn_equiv` (any other slot) cannot be compared without its
-    // op — conservatively decline.
-    let _ = (code, slot);
-    if a_space_name.as_deref() == Some("fspec") || b_space_name.as_deref() == Some("fspec") {
+    if ra.is_constant() || rb.is_constant() {
+        return ra.is_constant()
+            && rb.is_constant()
+            && ra.get_offset() == rb.get_offset()
+            && ra.get_size() == rb.get_size();
+    }
+    if let Some(&mapped) = tmap.get(&va) {
+        return mapped == vb;
+    }
+    if tmap.values().any(|&m| m == vb) || !same_storage(ra, rb) || ra.is_implied() != rb.is_implied() {
         return false;
     }
-    // Constants render by value: equal value + size.
-    if ra.is_constant() || rb.is_constant() {
-        if !(ra.is_constant() && rb.is_constant()) {
-            return false;
-        }
-        return ra.get_offset() == rb.get_offset() && ra.get_size() == rb.get_size();
+    if va == vb {
+        return true;
     }
-    // A block-local SSA temporary (unique space) renders inline; its raw offset
-    // differs between the two physical copies.  Pair them positionally via `tmap`.
-    let a_is_unique = a_space_name.as_deref() == Some("unique");
-    let b_is_unique = b_space_name.as_deref() == Some("unique");
-    if a_is_unique || b_is_unique {
-        if !(a_is_unique && b_is_unique) {
-            return false;
-        }
-        if ra.get_size() != rb.get_size() {
-            return false;
-        }
-        return match tmap.get(&va) {
-            Some(&mapped) => mapped == vb,
-            None => {
-                // First sighting: pair them (one-to-one; reject if vb already taken).
-                if tmap.values().any(|&m| m == vb) {
-                    return false;
-                }
-                tmap.insert(va, vb);
-                true
-            }
-        };
+    if !ra.is_implied() {
+        return ra.get_high() == rb.get_high();
     }
-    // Any other non-constant operand (register / stack / ram global) renders by its
-    // storage location — require the same space + offset + size so the printer emits
-    // the same C name / fixed reference.
-    a_space_name == b_space_name && aa.get_offset() == ab.get_offset() && ra.get_size() == rb.get_size()
+    match (ra.get_def(), rb.get_def()) {
+        (Some(da), Some(db)) => depth < MAX_EXPRESSION_DEPTH && ops_equiv(data, da, db, tmap, depth + 1),
+        _ => false,
+    }
+}
+
+/// Do two ops assign the same C variable?  Two variables will do where nothing outside the
+/// leaf reads either.
+fn output_equiv(data: &Funcdata, a: Option<VarnodeId>, b: Option<VarnodeId>, tmap: &mut Paired) -> bool {
+    let (va, vb) = match (a, b) {
+        (None, None) => return true,
+        (Some(x), Some(y)) => (x, y),
+        _ => return false,
+    };
+    let (ra, rb) = match (data.vbank().get(va), data.vbank().get(vb)) {
+        (Some(x), Some(y)) => (x, y),
+        _ => return false,
+    };
+    if !same_storage(ra, rb) || ra.is_implied() != rb.is_implied() {
+        return false;
+    }
+    let same = va == vb
+        || ra.is_implied()
+        || ra.get_high() == rb.get_high()
+        || (stays_in_block(data, ra) && stays_in_block(data, rb));
+    if same {
+        tmap.insert(va, vb);
+    }
+    same
+}
+
+/// Is `vn` read only in the block that assigns it?
+fn stays_in_block(data: &Funcdata, vn: &Varnode) -> bool {
+    let parent = |op: OpId| data.obank().get(op).and_then(|op| op.get_parent());
+    let home = vn.get_def().and_then(parent);
+    home.is_some() && !vn.is_addr_tied() && vn.descend_iter().all(|op| parent(op) == home)
 }
 
 /// Do two CALL ops `oa`/`ob` resolve to the same callee?  Each op's call-spec index
@@ -573,7 +571,7 @@ fn vn_equiv(
 /// match iff their [`FuncCallSpecs`](crate::fspec::FuncCallSpecs) entry addresses are
 /// equal and valid.  An indirect call (invalid/empty entry address) conservatively
 /// declines — it would need a same-function-pointer-storage proof we don't attempt.
-fn callee_op_equiv(data: &Funcdata, oa: crate::context::OpId, ob: crate::context::OpId) -> bool {
+fn callee_op_equiv(data: &Funcdata, oa: OpId, ob: OpId) -> bool {
     let ia = match data.get_call_specs_index(oa) {
         Some(i) => i,
         None => return false,

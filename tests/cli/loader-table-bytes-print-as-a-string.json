@@ -31,7 +31,7 @@
     "stdout_matches": [
       "puts\\(\\(char \\*\\)0x4a3\\)",
       "puts\\(\\(char \\*\\)0x320\\)",
-      "puts\\(&__abi_tag\\[0x14\\]\\)"
+      "puts\\(\\(char \\*\\)0x3a0\\)"
     ],
     "stdout_absent": [
       "puts\\(\"uts\"\\)",
@@ -39,6 +39,6 @@
       "puts\\(\"\\\\x03\"\\)"
     ]
   },
-  "notes": "Loader metadata in .dynstr, .interp and .note.ABI-tag must not become string literals. The ABI-tag address 0x3a0 is retained symbolically as &__abi_tag[0x14] (symbol base 0x38c). Source beside the fixture.",
-  "probe_id": "p-02aabaca0026"
+  "notes": "Loader metadata in .dynstr, .interp and .note.ABI-tag must not become string literals. The program passes each as a plain number, which does not move with the image, so 0x3a0 is not the address of the ABI tag there. Source beside the fixture.",
+  "probe_id": "p-df1196ab14b3"
 }

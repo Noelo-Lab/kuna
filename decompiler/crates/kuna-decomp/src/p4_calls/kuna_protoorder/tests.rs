@@ -322,7 +322,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
         result: None,
         vararg_tail: Vec::new(),
         reads: Vec::new(),
-        passes: Vec::new(),
+        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(), cut_short: false,
         priors: Vec::new(),
         made: Vec::new(),
     }
@@ -1142,6 +1142,40 @@ mod kept_statement {
             && same(&now.returned, &expected.returned)
             && same(&now.narrow, &expected.narrow)
             && print(&now) == print(expected)
+    }
+
+    /// A superseded structure takes the type off a stated parameter, never the
+    /// parameter: a caller decompiled again before its callee (mujs
+    /// `jsV_tointeger`, in one cycle with `jsV_tonumber`) still passes it.
+    #[test]
+    fn a_superseded_structure_leaves_the_stated_registers() {
+        let (mut arch, (_, _, k)) = (program(), function());
+        let f = arch.types_impl();
+        f.set_default_alignment_map();
+        f.set_core_type("undefined", 1, type_metatype::TYPE_UNKNOWN, false).unwrap();
+        f.set_core_type("undefined8", 8, type_metatype::TYPE_UNKNOWN, false).unwrap();
+        f.set_core_type("char", 1, type_metatype::TYPE_INT, true).unwrap();
+        f.set_core_type("int8", 8, type_metatype::TYPE_INT, false).unwrap();
+        f.set_core_type("code", 1, type_metatype::TYPE_CODE, false).unwrap();
+        f.cache_core_types().unwrap();
+        let reg = reg_space();
+        let list = [(at(&reg, 0x38), 8, ptr_to(named_struct("struct_1"))), (at(&reg, 0x30), 8, int8())];
+        let mut held = stated(&list);
+        held.output = Some((at(&reg, 0), 8, ptr_to(named_struct("struct_1"))));
+        let output = held.output.clone();
+        arch.kuna_protoorder_types.insert(k, Rc::new(held));
+        let named = NamedParams { params: list.to_vec(), named_general: Some(2), named_vector: None, stack_named: false, output };
+        arch.kuna_protoorder_variadic.insert(k, Rc::new(named));
+        forget_statements_naming(&mut arch, &["struct_1".to_string()]);
+        let now = statement(&arch, k).expect("the statement stands");
+        let storage: Vec<_> = now.inputs.iter().map(|(a, n, _)| (a.get_offset(), *n)).collect();
+        assert_eq!(storage, vec![(0x38, 8), (0x30, 8)]);
+        assert_eq!(now.inputs[0].2.get_metatype(), type_metatype::TYPE_UNKNOWN);
+        assert_eq!(now.inputs[1].2.get_metatype(), type_metatype::TYPE_INT);
+        assert!(now.output.is_none(), "the return names the superseded structure");
+        let named = &arch.kuna_protoorder_variadic[&k];
+        assert_eq!(named.params[0].2.get_metatype(), type_metatype::TYPE_UNKNOWN);
+        assert_eq!((named.params.len(), named.output.is_none()), (2, true));
     }
 
     #[test]
