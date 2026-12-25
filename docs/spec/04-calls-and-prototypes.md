@@ -2279,8 +2279,9 @@ that machinery.
   call of a constructor's leaves its stack pointer unknown. Where the flow has not
   reached that address yet, the `ret` still leaves the stack as it was before the `try`
   pushed its frame (`push ebp; push handler; push fs:[eax]`), which settles the calls
-  inside. A callee that moves its return address down to pass an argument to the
-  routine it jumps to releases what that routine's `ret` states. A call whose caller removes
+  inside. A string helper that moves its return address down a word to pass an argument to the
+  routine it jumps to (`xchg [esp],ecx; push ecx`) releases one word less than that
+  routine's `ret` states. A call whose caller removes
   more after it keeps its pop open in its prototype, which bounds its arguments, unless
   the callee releases every stack word it touches
   (`kuna_calleepurge.rs (releases_all_it_touches)`): then the pops free locals. A word that a call releases is its argument though the slot was part of a
@@ -2293,13 +2294,15 @@ that machinery.
   that holds such a word no use (`holds_removed_argument`), and the call the words its
   callee releases and those its caller removes, and none above them (`removed_end`). An
   entry found in the middle of the callee does not end the callee, and what an error
-  exit reads after it popped its own return address is no argument. **A loop of pushes** clears
+  exit reads after it popped its own return address is no argument. A call that has its
+  stack argument still gains the registers its callee reads (`calleereadarg`): in this
+  convention a stack argument does not mean that the registers are full. **A loop of pushes** clears
   many locals in a prologue (`mov ecx,15; L: push 0; push 0; dec ecx; jnz L`). The
   stack pointer has no one value in it; the solver gives the merge at its head the last
   round's value (`last_push_round`, in `StackSolver::build`), so the frame below the
   loop is right. The clears of the earlier rounds do not print.
 
-  On 22 Delphi programs, against an argument count from the machine code, 91.6% of the
+  On 22 Delphi programs, against an argument count from the machine code, 92.4% of the
   direct calls of functions with stack arguments print the right number of arguments
   (51.0% without these rules).
 

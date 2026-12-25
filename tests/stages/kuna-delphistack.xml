@@ -9,7 +9,7 @@
                 loop that clears locals or after a method call landed on locals, a call
                 through a class's table lost its object, or the argument pushed for it
                 where a `finally` follows, and a nested routine that is hard to read passed
-                its parent's frame on to the next call.
+                its parent's frame on to the next call or lost its register argument.
     Stage:      `kuna_delphiregister.rs (settle_pops, argument_pops, last_push_round, removed_end)`,
                 and `fspec.rs (ParamEntry::get_type)` for the object.
     P0 assert:  none (a correctness fix).
@@ -32,21 +32,23 @@
                calls a routine that clears two pages of stack
       0x401250 function Make(K: Integer): TThing: constructs one, then reads a local
       0x401280 procedure Plain(var R: Integer; A, B: Integer)
-      0x401290 procedure Store(var R: Integer; A, B, C: Integer), ret 4
-      0x4012a0 procedure Assign(var R: Integer; const S: string): a runtime helper that
+      0x401290 procedure Store(var R: Integer; A, B, C: Integer), ret 4: calls Visit
+      0x4012b0 procedure Assign(var R: Integer; const S: string): a runtime helper that
                moves its return address down to pass Store a stack argument, and jumps to it
-      0x4012c0 procedure TThing.Save(S: string): a virtual call with a stack argument, then
+      0x4012d0 procedure TThing.Save(S: string): a virtual call with a stack argument, then
                Assign, in try .. finally, so the pops of both are open
-      0x401340 procedure Visit(P: Pointer): calls through EBP between push ebp and pop ebp
-      0x401350 function Inner: Integer, inside Both: calls Visit, then reads its parent's
-               frame; 0x40135b, in its middle, is taken for a function
-      0x401360 function Last(A, B: Integer): Integer, whose caller removes B
-      0x401370 function Both(T: TThing; V: Integer): Integer: pushes the B of Last before
+      0x401350 procedure Visit(P: Pointer): calls through EBP between push ebp and pop ebp
+      0x401360 function Inner: Integer, inside Both: calls Visit, then reads its parent's
+               frame; 0x40136b, in its middle, is taken for a function
+      0x401370 function Last(A, B: Integer): Integer, whose caller removes B
+      0x401380 function Both(T: TThing; V: Integer): Integer: pushes the B of Last before
                it calls Inner
-      0x4013a0 procedure Halt: reports the address it was called from
-      0x4013c0 function Find(T: TThing; I: Integer): Integer: pops its own return address
+      0x4013b0 procedure Halt: reports the address it was called from
+      0x4013d0 function Find(T: TThing; I: Integer): Integer: pops its own return address
                and jumps to Halt when it finds nothing
-      0x4013e0 procedure Keep(T: TThing): saves EAX on the stack around the call of Find
+      0x4013f0 procedure Keep(T: TThing): saves EAX on the stack around the call of Find
+      0x401420 function Note(S: Integer): Integer, inside Ask
+      0x401440 function Ask(T: TThing): Integer: hands Note the result of a virtual call
 -->
 <bytechunk space="ram" offset="0x401000" readonly="true">
 5589e58b55080342fc5dc38d742600900fafc2c38db426000000008d74260090
@@ -69,19 +71,21 @@ ff30648920894e048b550c8956088b550889560ce8a7ffffff31c05a59596489
 1068361240008d45fce882feffffc3e9dcfeffffebf089f084db740a648f0500
 00000083c40c89f05e5b595dc20800cc5383c4f889c3890424546a00b9070000
 00b201a120304000e873ffffff8b1424895018595a5bc3cccccccccccccccccc
-01ca8910c3cccccccccccccccccccccc5589e501ca03550889105dc20400cccc
-31c985d2740a8b4afc66837af6027502ebce870c24510fb74af4874c2404ebd0
-5589e583c4f8535689c389d631c055682813400064ff306489206a0889f1ba03
-00000089d88b18ff531c8d45fc5089f0b9ffffff7fba01000000e891ffffff8b
-55fc89f0e897ffffff31c05a5959648910682f13400089f0ba01000000b90200
-0000e859ffffffc3e9e3fdffffebe75e5b59595dc3cccccccccccccccccccccc
-5589c5ff55005dc3cccccccccccccccc5589e5e8e8ffffff8b45088b40fc5dc3
-5589e50345085dc3cccccccccccccccc5589e551538955fc89c38b4304505589
-d8e8caffffff59e8d4ffffff595b595dc3cccccccccccccccccccccccccccccc
-5589e58b5504891540304000e88fffffff5dc3cccccccccccccccccccccccccc
-5389d3e83800000085c089d85b750359ebcec3cccccccccccccccccccccccccc
-5389c38b43045089d8ba05000000e8cdffffff89c2588950105bc3cccccccccc
-0fafc2c3
+01ca8910c3cccccccccccccccccccccc5589e501ca0355088910e8b10000005d
+c20400cccccccccccccccccccccccccc31c985d2740a8b4afc66837af6027502
+ebbe870c24510fb74af4874c2404ebc05589e583c4f8535689c389d631c05568
+3813400064ff306489206a0889f1ba0300000089d88b18ff531c8d45fc5089f0
+b9ffffff7fba01000000e881ffffff8b55fc89f0e897ffffff31c05a59596489
+10683f13400089f0ba01000000b902000000e849ffffffc3e9d3fdffffebe75e
+5b59595dc3cccccccccccccccccccccc5589c5ff55005dc3cccccccccccccccc
+5589e5e8e8ffffff8b45088b40fc5dc35589e50345085dc3cccccccccccccccc
+5589e551538955fc89c38b4304505589d8e8caffffff59e8d4ffffff595b595d
+c3cccccccccccccccccccccccccccccc5589e58b5504891540304000e88fffff
+ff5dc3cccccccccccccccccccccccccc5389d3e83800000085c089d85b750359
+ebcec3cccccccccccccccccccccccccc5389c38b43045089d8ba05000000e8cd
+ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
+5589e55389c38b5508895af88b43045b5dc3cccccccccccccccccccccccccccc
+5589e583c4f85389c35589d88b10ff5234e8caffffff598b45f85b59595dc3
 </bytechunk>
 <symbol space="ram" offset="0x401000" name="nested"/>
 <symbol space="ram" offset="0x401010" name="mul"/>
@@ -97,16 +101,18 @@ d8e8caffffff59e8d4ffffff595b595dc3cccccccccccccccccccccccccccccc
 <symbol space="ram" offset="0x401250" name="make"/>
 <symbol space="ram" offset="0x401280" name="plain"/>
 <symbol space="ram" offset="0x401290" name="store"/>
-<symbol space="ram" offset="0x4012a0" name="assign"/>
-<symbol space="ram" offset="0x4012c0" name="save"/>
-<symbol space="ram" offset="0x401340" name="visit"/>
-<symbol space="ram" offset="0x401350" name="inner"/>
-<symbol space="ram" offset="0x40135b" name="middle"/>
-<symbol space="ram" offset="0x401360" name="last"/>
-<symbol space="ram" offset="0x401370" name="both"/>
-<symbol space="ram" offset="0x4013a0" name="halt"/>
-<symbol space="ram" offset="0x4013c0" name="find"/>
-<symbol space="ram" offset="0x4013e0" name="keep"/>
+<symbol space="ram" offset="0x4012b0" name="assign"/>
+<symbol space="ram" offset="0x4012d0" name="save"/>
+<symbol space="ram" offset="0x401350" name="visit"/>
+<symbol space="ram" offset="0x401360" name="inner"/>
+<symbol space="ram" offset="0x40136b" name="middle"/>
+<symbol space="ram" offset="0x401370" name="last"/>
+<symbol space="ram" offset="0x401380" name="both"/>
+<symbol space="ram" offset="0x4013b0" name="halt"/>
+<symbol space="ram" offset="0x4013d0" name="find"/>
+<symbol space="ram" offset="0x4013f0" name="keep"/>
+<symbol space="ram" offset="0x401420" name="note"/>
+<symbol space="ram" offset="0x401440" name="ask"/>
 </binaryimage>
 <script>
   <com>mode fast</com>
@@ -137,6 +143,12 @@ d8e8caffffff59e8d4ffffff595b595dc3cccccccccccccccccccccccccccccc
   <com>load function keep</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option protoorder cycles</com>
+  <com>load function note</com>
+  <com>decompile</com>
+  <com>load function ask</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-DELPHISTACK #1: the nested routine has its parent's frame, the next call no third argument" min="1" max="1">mul\(nested\(5,[^,()]+\),a1\);</stringmatch>
@@ -157,4 +169,5 @@ d8e8caffffff59e8d4ffffff595b595dc3cccccccccccccccccccccccccccccc
   \*v3 = v1;</stringmatch>
 <stringmatch name="KUNA-DELPHISTACK #9: a nested routine that calls through EBP has its parent's frame, the next call its own argument" min="1" max="1">last\(inner\(a0,&amp;[^,()]+\),v1\);</stringmatch>
 <stringmatch name="KUNA-DELPHISTACK #10: a value saved around a call that can pop its return address is no argument" min="1" max="1">= find\(a0,5\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #11: a nested routine whose stated list ends on the stack keeps its register argument" min="1" max="1">note\(\(\*v1\)\(.*\),.*\);</stringmatch>
 </decompilertest>

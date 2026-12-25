@@ -2080,8 +2080,8 @@ call after it, a stack argument after a loop of pushes that clears locals, two c
 that pop an Int64 above a local, two calls through a class's table that pass their
 object, a call through a pointer between two saved registers, a constructor with a
 `try`, a call through a class's table with a stack argument before a `finally`, a nested
-routine that calls through EBP, and a value saved around a call that can pop its own
-return address.
+routine that calls through EBP, a value saved around a call that can pop its own
+return address, and a nested routine that takes the result of a virtual call.
 
 `kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
 and x64, whose runtime helpers have no symbols. With the option off the i386

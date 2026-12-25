@@ -1578,7 +1578,10 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let mut refuted = false;
     let mut arg_end: i64 = 4;
     let mut touched_end: i64 = 4;
+    let delphi = crate::p4_calls::kuna_delphiregister::applies(arch);
     let mut left: HashSet<uintb> = HashSet::default();
+    let mut moved: HashSet<uintb> = HashSet::default();
+    let stack_pointer = arch.translate().get_register_data("ESP").ok().filter(|_| delphi);
     let mut ret_pops: Option<int4> = None;
     let (mut mixed, mut strayed) = (false, false);
     let mut need = 0u8;
@@ -1588,7 +1591,6 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
     let mut returns_stack = false;
     let mut pushed: Vec<(uintb, uintb)> = Vec::new();
     let track = arch.kuna_calleeargs;
-    let delphi = crate::p4_calls::kuna_delphiregister::applies(arch);
     let mut steps = 0usize;
     while let Some((at, incoming)) = work.pop() {
         let state = match seen.get(&at) {
@@ -1636,6 +1638,11 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         if !leaves {
             touched_end = touched_end.max(s.arg_end);
         }
+        // Delphi's string helpers move the return address one word down, to put an argument
+        // there for the routine they jump to: `xchg [esp],ecx; push ecx`.
+        let at_return = |state: &State| state.0[SP].and_then(Val::as_exact) == Some(0);
+        let moves = stack_pointer.as_ref().is_some_and(|sp| at_return(&state) && at_return(&s.state) && stores_through(ops, sp));
+        let moved_here = moves || moved.contains(&at);
         if s.ret.is_some() || s.call.is_some() {
             for (r, v) in s.state.0.iter().enumerate() {
                 if r != SP {
@@ -1643,7 +1650,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
                 }
             }
         }
-        if let Some(p) = s.ret_pop {
+        if let Some(p) = s.ret_pop.map(|p| if moved_here { p - 4 } else { p }) {
             if (4..=MAX_EXTRAPOP as i64).contains(&p) {
                 mixed |= ret_pops.is_some_and(|q| q != p as int4);
                 ret_pops = Some(ret_pops.map_or(p as int4, |q| q.max(p as int4)));
@@ -1663,9 +1670,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             returns = true;
             returns_stack |= CALLER_SAVED.iter().any(|&r| s.state.0[r].is_some() || s.state.lost(r));
             match (pre.as_exact(), post.as_exact()) {
-                // Delphi's string helpers move the return address down to pass an argument to
-                // the routine they jump to.
-                (Some(pre), Some(ep)) if pre == 0 || (delphi && pre < 0 && ep >= 4) => {
+                (Some(pre), Some(ep)) if pre == if moved_here { -4 } else { 0 } => {
                     let ep = ep as int4;
                     if !(4..=MAX_EXTRAPOP).contains(&ep) || ep % 4 != 0 {
                         unbalanced = true;
@@ -1757,6 +1762,9 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
         if leaves {
             left.extend(work[queued..].iter().map(|next| next.0));
+        }
+        if moved_here {
+            moved.extend(work[queued..].iter().map(|next| next.0));
         }
     }
     let whole_words = |end: i64| (((end + 3) & !3) - 4) as u32;
