@@ -4063,11 +4063,20 @@ moves.
   width is not fixed by the data model. With `float` and `double` in the
   vocabulary (4- and 8-byte IEEE on every target the tables apply to) the same
   rule admits `strtod`, `strtof`, `sqrt`, `pow`, `ceil`, `log2` and `modf`, and
-  still rejects `strtold` (`long double` has no fixed width). `strtod_l` is
+  still rejects `strtold` (`long double` has no fixed width). The rows are
+  glibc's, and `LibcPlatform` gives a file the ones its platform declares: macOS's
+  `getxattr` family takes a position, options or both, and its `strerror_r`
+  returns `int`; on Windows a `long` result and the count `read` or `recv`
+  returns are 4 bytes, and a Winsock function takes and returns a pointer-wide
+  `SOCKET` and takes `int` lengths; and
+  `strerror_r` has no row where the file names neither glibc nor macOS, since
+  musl's returns `int`. `strtod_l` is
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
-  converted it by value. `difftime` has a row of its own
+  converted it by value. An import of `ws2_32.dll` or
+  `wsock32.dll` takes the Windows row at its own slot and thunk also in a file that
+  loads Cygwin's C library (`loader/pe_iat.rs (winsock_imports)`). `difftime` has a row of its own
   (`kuna_libcsigs.rs (DIFFTIME)`). Its `time_t` has no spelling in the
   vocabulary, but the `difftime` symbol always takes a pointer-width one: glibc's
   `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit `time_t` on a
@@ -4422,9 +4431,9 @@ moves.
   stream slots named `FILE *`
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
   the slots of the signature the shipped tables already give each import, whose
-  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
-  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
-  the named table applies there. Under `glibc` the record carries the eight
+  `size_t` spellings are kept and whose `long` result has 4 bytes, plus `fgetc`,
+  `freopen`, `rewind`, `setbuf` and `vfprintf`, which only the named table
+  declared. Nothing else of the named table applies there. Under `glibc` the record carries the eight
   members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
   `struct _iobuf`, that the image's debug info already holds at that width is
   used as it is; a different type under either name declines. `formatstring
@@ -4785,7 +4794,8 @@ moves.
   `VariantChangeType` and `WSAStartup` are absent because each takes a by-value
   `VARTYPE`/`USHORT`/`WORD`. The reduction rule is the one above, with the
   Windows spellings named — handles and `LPVOID` are `void *`, `DWORD`/`UINT`/`LCID` are unsigned
-  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` pointer-width, `LPCSTR` a `char *`,
+  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` and `WPARAM` pointer-width, `LRESULT` and
+  `LPARAM` signed and pointer-width, `LPCSTR` a `char *`,
   `LPCWSTR` a `wchar_t *` at the compiler spec's `wchar_size`, `LPDWORD` an
   `unsigned int *` — and a declaration with a slot that has no honest spelling is
   rejected, which is why `SetFilePointerEx` and the `RtlVirtualUnwind` family are
@@ -4953,12 +4963,38 @@ moves.
   table carries is deliberately lifted here: it exists so a *coincidental* spelling
   cannot retype a function the image defines itself, which is a judgement about
   evidence, and the evidence is different once a human or an agent has identified
-  the entry outright. The lookup runs after the declaration is registered and before
-  any assertion is applied, so an explicit `--assert prototype` on the same function
-  still wins. The base table carries `ptrace` for this reason: glibc *declares* it
+  the entry outright. The measured table's rows are the ones the image's platform
+  declares (`LibcPlatform`, read off the image at load), so a Mach-O function declared
+  `removexattr` takes macOS's three parameters, as an import does. The lookup runs after
+  the declaration is registered and before any assertion is applied, so an explicit
+  `--assert prototype` on the same function still wins. The base table carries `ptrace`
+  for this reason: glibc *declares* it
   `long ptrace(enum __ptrace_request, …)` and fetches the rest with `va_arg`, so the
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
-  come from a table.
+  come from a table. An entry whose prototype something states keeps it: a
+  `prototype` directive, debug information, or the table for the import the loader
+  binds at a stub, since a new name does not change what the stub reaches. For the
+  same reason such a stub returns or not by the import's name
+  (`kuna_calleenoreturn.rs`).
+- **(kuna) What states a prototype** (`PrototypeSource`,
+  `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (state_prototype_source)`):
+  the analysis commit and a `prototype` directive name the source of the prototype
+  they park at an entry, and `Database::stated_prototype` reads the two back.
+  - `DebugInfo`: an address-keyed DWARF prototype, unless functions folded onto the
+    entry disagree on its input count, variadic slot or printed return type; a Go one
+    only with an input per declared formal.
+  - `LibraryTable`: a built-in signature parked by address. Three are left out:
+    `ptrace`'s, which glibc declares variadic and the table does not; one at a PLT
+    stub bound to a function the image defines (`Architecture::plt_local`); and one
+    of an ELF import that the file ties to no library the tables describe
+    (`ConsoleProgram::is_unproven_import`, `loader/elf_plt.rs (unproven_imports)`).
+    Each stub and slot is judged by its own symbol: its version names another library,
+    it has none where glibc's functions have one, or the version tables cannot be read.
+  - `Declared`: a `prototype` directive that resolves to an entry.
+
+  Every park clears the source, so a prototype that was recovered, copied to a thunk
+  or bound by name alone has none
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as

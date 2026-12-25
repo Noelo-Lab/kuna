@@ -255,6 +255,10 @@ pub struct Materialized {
     pub status_site: Option<u64>,
     pub pointer_receiver: Option<kuna_decomp::kuna_gopointermethod::Receiver>,
     pub string_input: Option<GoStringInput>,
+    /// (kuna) Whether `pieces` hold one input per input the DIE declares, and no
+    /// other DIE states the entry. Not so where a string is passed as its two
+    /// words, or a channel receive returns its status.
+    pub as_declared: bool,
 }
 
 /// (kuna) The name a subprogram's DIE states: its own, else its abstract
@@ -350,9 +354,21 @@ impl Facts {
             } else {
                 self.prototype(*offset, arch, unique, methods.get(&entry))?
             };
+            let as_declared = unique && status_site.is_none()
+                && self.declared_inputs(die) == pieces.intypes.len();
             let raw_name = (pieces.name != stated).then(|| stated.to_owned());
-            Some(Materialized { entry, pieces, raw_name, status_site, pointer_receiver, string_input })
+            Some(Materialized { entry, pieces, raw_name, status_site, pointer_receiver, string_input, as_declared })
         }).collect()
+    }
+
+    /// (kuna) How many of a subprogram's formals are inputs: a formal is a
+    /// result where it, or the formal it is an instance of, says so.
+    fn declared_inputs(&self, sub: &DieSnap) -> usize {
+        let result = |formal: usize| self.extras.get(&formal).and_then(|extra| extra.result);
+        sub.children.iter().filter(|&child| self.dies.get(child).is_some_and(|die| {
+            die.tag == gimli::DW_TAG_formal_parameter
+                && result(*child).or_else(|| result(die.origin_ref?)) != Some(true)
+        })).count()
     }
 
     fn arm64_scalar_prototype(&self, offset: usize, arch: &Architecture, unique: bool, name: &str, size: u64)

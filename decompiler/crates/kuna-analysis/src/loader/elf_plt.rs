@@ -55,7 +55,8 @@ pub(crate) struct PltSym {
     pub addr: u64,
     /// Imported function name (raw `.dynstr` bytes, `@VERSION` stripped).
     pub name: Vec<u8>,
-    /// The GOT slot the stub jumps through, when it was decoded from the stub.
+    /// The GOT slot the stub jumps through, when it was decoded from the stub, or
+    /// a MIPS stub's own by the GOT layout.
     pub slot: Option<u64>,
     /// (kuna) What states `name`: the symbol table, or the loader for an IFUNC
     /// stub's `ifunc_<resolver>`, which it composes and no symbol names.
@@ -1043,7 +1044,7 @@ fn resolve_mips_imports(file: &object::File) -> Vec<PltSym> {
             out.push(PltSym {
                 addr: ext.stub_addr,
                 name: ext.name,
-                slot: None,
+                slot: Some(ext.slot_addr),
                 source: crate::kuna_namesource::NameSource::SymbolTable,
             });
         }
@@ -1078,38 +1079,120 @@ pub(crate) fn mips_glibc_import_names(file: &object::File) -> HashSet<Vec<u8>> {
     if !super::kuna_mipsabi::is_mips(file.architecture()) {
         return HashSet::new();
     }
-    match file {
-        object::File::Elf32(elf) => requiring_glibc(elf),
-        object::File::Elf64(elf) => requiring_glibc(elf),
-        _ => HashSet::new(),
-    }
-}
-
-fn requiring_glibc<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> HashSet<Vec<u8>>
-where
-    Elf: object::read::elf::FileHeader,
-    R: object::ReadRef<'data>,
-{
-    let endian = elf.endian();
-    let Ok(Some(versions)) = elf.elf_section_table().versions(endian, elf.data()) else {
-        return HashSet::new();
-    };
+    let required = required_versions(file).unwrap_or_default();
     let (mut glibc, mut other) = (HashSet::new(), HashSet::new());
-    for sym in elf.dynamic_symbols() {
+    if required.is_empty() {
+        return glibc;
+    }
+    for sym in file.dynamic_symbols() {
         if sym.kind() != object::SymbolKind::Text || !sym.is_undefined() {
             continue;
         }
         let Ok(name) = sym.name_bytes() else { continue };
-        let required = versions.version(versions.version_index(endian, sym.index())).ok().flatten();
-        let by_glibc = required.is_some_and(|version| {
-            version.file().is_some_and(|file| GLIBC_LIBRARIES.contains(&file))
-                && version.name().starts_with(b"GLIBC_")
-                && version.name() != b"GLIBC_PRIVATE"
-        });
+        let by_glibc = required.get(&sym.index().0).is_some_and(is_public_glibc);
         if by_glibc { &mut glibc } else { &mut other }.insert(strip_version(name));
     }
     glibc.retain(|name| !other.contains(name));
     glibc
+}
+
+/// Whether a library `file` at `version` is glibc's public interface.
+fn is_public_glibc(&(file, version): &(&[u8], &[u8])) -> bool {
+    GLIBC_LIBRARIES.contains(&file) && version.starts_with(b"GLIBC_") && version != b"GLIBC_PRIVATE"
+}
+
+/// The other libraries whose functions the built-in signatures describe, each by
+/// its file name before `.so`: another system's or architecture's C library, the
+/// C++ and compiler runtimes, libcrypt and libselinux.
+const DESCRIBED_LIBRARIES: &[&[u8]] = &[
+    b"libc", b"libm", b"libdl", b"libthr", b"libcrypt", b"libselinux", b"libgcc_s", b"libstdc++", b"libc++",
+    b"libc++abi", b"libcxxrt",
+];
+
+/// Whether the built-in signatures describe the functions a library `file` defines
+/// at `version`.
+fn is_described(required: &(&[u8], &[u8])) -> bool {
+    let (file, version) = *required;
+    let stem = file.windows(3).position(|at| at == b".so").map_or(file, |end| &file[..end]);
+    is_public_glibc(required) || (DESCRIBED_LIBRARIES.contains(&stem) && version != b"GLIBC_PRIVATE")
+}
+
+/// The library file and version each undefined dynamic symbol requires, by the
+/// symbol's index.
+type RequiredVersions<'data> = HashMap<usize, (&'data [u8], &'data [u8])>;
+
+/// The [`RequiredVersions`] of an ELF image, empty where no import requires one, or
+/// `None` where the image has version tables that cannot be read.
+fn required_versions<'data>(file: &object::File<'data>) -> Option<RequiredVersions<'data>> {
+    match file {
+        object::File::Elf32(elf) => read_versions(elf),
+        object::File::Elf64(elf) => read_versions(elf),
+        _ => Some(HashMap::new()),
+    }
+}
+
+/// [`required_versions`] for one ELF class. The section table is what the tables
+/// are read by, so a dynamic segment that names them without it is unreadable.
+fn read_versions<'data, Elf, R>(
+    elf: &object::read::elf::ElfFile<'data, Elf, R>,
+) -> Option<RequiredVersions<'data>>
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    use object::read::elf::{Dyn, ProgramHeader};
+    let endian = elf.endian();
+    let mut required = HashMap::new();
+    let Some(versions) = elf.elf_section_table().versions(endian, elf.data()).ok()? else {
+        let mut dynamic = elf.elf_program_headers().iter()
+            .filter_map(|segment| segment.dynamic(endian, elf.data()).ok().flatten())
+            .flatten();
+        let named = dynamic.any(|entry| {
+            matches!(entry.tag(endian), object::elf::DT_VERSYM | object::elf::DT_VERNEED)
+        });
+        return (!named).then_some(required);
+    };
+    for sym in elf.dynamic_symbols().filter(|sym| sym.is_undefined()) {
+        let index = versions.version_index(endian, sym.index());
+        if let Some(version) = versions.version(index).ok()? {
+            required.insert(sym.index().0, (version.file()?, version.name()));
+        }
+    }
+    Some(required)
+}
+
+/// The dynamic symbol each GOT slot is bound to, by its index: a relocation's, or
+/// on MIPS the GOT layout's.
+fn slot_symbols(file: &object::File) -> HashMap<u64, usize> {
+    let mut symbols = HashMap::new();
+    for (slot, reloc) in file.dynamic_relocations().into_iter().flatten() {
+        if let RelocationTarget::Symbol(index) = reloc.target() {
+            symbols.entry(slot).or_insert(index.0);
+        }
+    }
+    if super::kuna_mipsabi::is_mips(file.architecture()) {
+        symbols.extend(mips_external_got_entries(file).iter().map(|ext| (ext.slot_addr, ext.symbol_index as usize)));
+    }
+    symbols
+}
+
+/// The addresses, of `stubs` and GOT slots, whose import nothing ties to a library
+/// the built-in signatures describe, so its name alone states nothing: the version of
+/// the slot's own symbol names another library, or it has none where glibc's functions
+/// have one, or the version tables cannot be read. A C library without versions leaves
+/// the name (musl's functions stay bare beside libgcc's versioned ones).
+pub(crate) fn unproven_imports(file: &object::File, stubs: &[PltSym]) -> HashSet<u64> {
+    let symbols = slot_symbols(file);
+    let required = required_versions(file);
+    let glibc = required.as_ref().is_some_and(|required| required.values().any(is_public_glibc));
+    let proven = |slot: Option<u64>| required.as_ref().is_some_and(|required| {
+        slot.and_then(|slot| required.get(symbols.get(&slot)?)).map_or(!glibc, is_described)
+    });
+    let slots = symbols.keys().map(|&slot| (slot, Some(slot)));
+    stubs.iter().map(|stub| (stub.addr, stub.slot)).chain(slots)
+        .filter(|&(_, slot)| !proven(slot))
+        .map(|(addr, _)| addr)
+        .collect()
 }
 
 /// The MIPS GOT external slots' `[start, stop]` (inclusive) byte ranges, to be
@@ -1312,6 +1395,41 @@ mod tests {
             bound.sort_unstable();
             assert_eq!(imports.len(), 3, "{image}");
             assert_eq!(bound, if glibc { imports } else { Vec::new() }, "{image}");
+            // Without versions the name is all there is; another library's is no proof.
+            let stubs = resolve_mips_imports(&file);
+            let unproven = unproven_imports(&file, &stubs);
+            let named = glibc || image == "n32-unversioned.elf";
+            assert!(stubs.iter().all(|stub| unproven.contains(&stub.addr) != named), "{image}");
+        }
+    }
+
+    /// The dynamic segment still names the version tables of an image that has lost
+    /// its section table, so its imports are not taken for ones without versions.
+    #[test]
+    fn version_tables_without_a_section_table_are_unreadable() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fauxware");
+        let mut bytes = std::fs::read(fixture).expect("fixture");
+        let file = object::File::parse(bytes.as_slice()).expect("ELF");
+        assert_eq!(required_versions(&file).expect("readable")[&8], (&b"libc.so.6"[..], &b"GLIBC_2.2.5"[..]));
+        // e_shoff, then e_shnum and e_shstrndx.
+        bytes[0x28..0x30].fill(0);
+        bytes[0x3c..0x40].fill(0);
+        let file = object::File::parse(bytes.as_slice()).expect("ELF");
+        assert!(required_versions(&file).is_none());
+    }
+
+    #[test]
+    fn a_library_is_described_by_its_file_name_and_public_version() {
+        for (file, version, described) in [
+            ("libc.so.6", "GLIBC_2.34", true),
+            ("libc.so.6", "GLIBC_PRIVATE", false),
+            ("libc.so.7", "FBSD_1.0", true),
+            ("libstdc++.so.6", "CXXABI_1.3", true),
+            ("libutil.so.1", "GLIBC_2.2.5", true),
+            ("libutil.so.1", "UTIL_1.0", false),
+            ("libapp.so", "APP_1.0", false),
+        ] {
+            assert_eq!(is_described(&(file.as_bytes(), version.as_bytes())), described, "{file} {version}");
         }
     }
 
