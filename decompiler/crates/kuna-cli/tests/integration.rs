@@ -1107,6 +1107,9 @@ mod rust_integer_conversions;
 #[path = "rust_boolean_conversions.rs"]
 mod rust_boolean_conversions;
 
+#[path = "shifted_index_cli.rs"]
+mod shifted_index_cli;
+
 #[path = "rust_boolean_expressions.rs"]
 mod rust_boolean_expressions;
 
