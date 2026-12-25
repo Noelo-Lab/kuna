@@ -2268,6 +2268,7 @@
     "data:KUNA-CONSOLE #6: phase map resolves the GH-558 sub-phase",
     "data:KUNA-CONSOLE #7: phase status reports the active pipeline variant",
     "data:KUNA-CONSOLE #8: phase status reports kuna sub-phase option defaults (DIV-2: original)",
+    "data:KUNA-CSE-SELF-MATCH #1: the shift prints",
     "data:KUNA-DECLAREDLIBCPROTO #1: the declared name renders",
     "data:KUNA-DECLAREDLIBCPROTO #2: the callee never falls back to its anonymous name",
     "data:KUNA-DECLAREDLIBCPROTO #3: the arguments never go untyped",

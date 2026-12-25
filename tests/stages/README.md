@@ -2162,6 +2162,10 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
 
+`kuna-cse-self-match.xml` checks that a signed shift of a value by itself
+decompiles: the shift reads one value twice and was merged with itself, a change
+that never ended.
+
 `kuna-countedwalk.xml` checks option `countedwalk` (default `off`) on ChaCha20
 built for AArch64 Android, whose 64-byte keystream block at `sp + 0x40` an
 8-byte loop and a byte loop walk with post-indexed loads, each ended by a

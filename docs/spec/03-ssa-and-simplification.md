@@ -4599,6 +4599,11 @@ It leaves all 675 datatest assertions unchanged.
 no `SUB13x` reads);
 `gh275-spillargtrial.xml` independently exercises a 12-byte packed-double tree.
 
+**Common subexpressions** — `decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs
+(cse_eliminate_list)` merges two equal readers of one value. An op that reads the value
+twice (`x s>> x`) is in the list twice and is not merged with itself, which would count
+as a change on every pass.
+
 **Division width** (always on) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divnarrow.rs
 (RuleDivNarrow)`, in the repeated analysis pool after `modopt`. A hardware
