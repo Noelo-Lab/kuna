@@ -2192,4 +2192,5 @@ selector is never negative there. The signed low bytes of two loaded words compa
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
 
 `kuna-x87moved.xml` checks that a double copied through the x87 stack behind a call makes no
-result of what the call left in ST0, and that a double loaded before the copy stays one.
+result of what the call left in ST0, and that a double loaded before the copy stays one, as
+do a maximum, a post-increment, a value before three copies and the float of a callee.

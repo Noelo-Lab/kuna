@@ -3960,12 +3960,16 @@ bytes; stack slots retain the architecture's aligned object size.
 
 A push or pop moves every x87 register, so copies between them are bookkeeping.
 The 32-bit x86 processor specification says so in `<incidentalcopy>`
-(`infra/architecture.rs (decode_property_ranges)`), and return recovery walks
-through them. A load and a store of a double behind a call therefore do not turn
-what that call left in ST0 into a result. It is one where the callee returns a
-float (`kuna_x87return.rs (left_by_call)`): a caller pops a float it does not
-want. Where nothing is known of the callee, the function prints as `void`, as it
-does without the load and the store.
+(`infra/architecture.rs (decode_property_ranges)`). A load and a store of a double
+behind a call therefore do not turn what that call left in ST0 into a result: return
+recovery follows the copies back, and ST0 is a result only where one path ends in a
+value the function made or in a callee that returns a float
+(`kuna_x87return.rs (holds_result, left_by_call)`), because a caller pops a float it
+does not want. Where nothing is known of the callee, the function prints as `void`,
+as it does without the load and the store, unless its own callers read a float from
+it. A result is then judged at its last copy, which upstream walks past: the copies
+count toward no depth limit, and the store of `o = *p; *p = o + 1; return o;` or the
+compare of `a > b ? a : b`, which read the same value, do not count against it.
 
 A RETURN reached only along branch edges whose conditions literals already
 decide the other way is not scored

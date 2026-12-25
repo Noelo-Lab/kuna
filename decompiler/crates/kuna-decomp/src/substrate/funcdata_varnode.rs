@@ -2712,10 +2712,16 @@ impl Funcdata {
                     .and_then(|v| self.vbank().get(v))
                     .map(|v| v.is_incidental_copy())
                     .unwrap_or(false);
-                if space_internal || incidental || in0_incid {
+                if space_internal || incidental {
                     if let Some(in0) = in0 {
                         return self.ancestor_op_use_in(memo, maxlevel - 1, in0, op, trial, offset, main_flags);
                     }
+                }
+                // (kuna) Upstream walks on through this copy too. A few x87 pushes and pops then
+                // reach `maxlevel`, and the value's other uses, a store or a compare, count
+                // against the result.
+                if in0_incid && !in0.is_some_and(|vn| crate::kuna_x87return::holds_result(self, vn)) {
+                    return Ancestry::NONE;
                 }
                 if crate::p4_calls::kuna_laneglue::clears_bank(self, def) {
                     return Ancestry::NONE;

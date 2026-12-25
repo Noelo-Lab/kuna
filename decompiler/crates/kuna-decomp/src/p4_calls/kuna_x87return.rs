@@ -1,10 +1,11 @@
 //! Recover the scalar type of a finalized, otherwise untyped native x87 result, and the
 //! result a function hands on by leaving it on the x87 stack.
 
-use crate::context::OpId;
+use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_class, type_metatype};
 use crate::fspec::ParamActive;
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashSet;
 use kuna_num::opcodes::OpCode;
 
 /// Did the call that the INDIRECT creation `def` guards return a float in ST0? The caller has
@@ -20,6 +21,44 @@ pub(crate) fn left_by_call(data: &Funcdata, def: OpId) -> bool {
     in_top
         && crate::kuna_voidret::call_of(data, creation)
             .is_some_and(|callee| crate::kuna_voidret::returns_float(data, callee))
+}
+
+/// Does the x87 register `vn` hold, on some path, a value the function made or a float that a call
+/// returned? A push or pop copies every x87 register, so what a call or the function's own caller
+/// left there gets a new write without becoming a result. Where the callers read a float here
+/// (`kuna_voidret`), what any call left counts.
+pub(crate) fn holds_result(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut open = vec![vn];
+    while let Some(vn) = open.pop() {
+        if !seen.insert(vn) || crate::decompile_drive::budget_probe() {
+            continue;
+        }
+        let Some(node) = data.vbank().get(vn) else { continue };
+        let Some(id) = node.get_def() else {
+            if !node.is_input() || node.is_type_lock() {
+                return true;
+            }
+            continue;
+        };
+        let Some(def) = data.obank().get(id) else { continue };
+        match def.code() {
+            OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
+                if data.kuna_forced_scoring() || left_by_call(data, id) {
+                    return true;
+                }
+            }
+            OpCode::CPUI_INDIRECT => open.extend(def.get_in(0)),
+            OpCode::CPUI_COPY
+                if def.get_in(0).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_incidental_copy()) =>
+            {
+                open.extend(def.get_in(0))
+            }
+            OpCode::CPUI_MULTIEQUAL => open.extend((0..def.num_input()).filter_map(|slot| def.get_in(slot))),
+            _ => return true,
+        }
+    }
+    false
 }
 
 pub fn type_returns(data: &mut Funcdata, active: &ParamActive) {

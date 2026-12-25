@@ -4843,6 +4843,8 @@
     "data:X87INTRINSICS #8: the imported _CIcos reads nothing off the caller's stack",
     "data:X87MOVED #1: what a call left in ST0 is no result after a double is copied",
     "data:X87MOVED #2: a double loaded before the copy is the result",
+    "data:X87MOVED #3: a result keeps through a compare, a store, three copies and as a callee's float",
+    "data:X87MOVED #4: what a void callee left in ST0 is no result",
     "data:XADD writes the second operand",
     "data:ZCMP #1: keep has no float store",
     "data:ZCMP #2: keep has no jump-as-call epilogue",

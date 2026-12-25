@@ -19,23 +19,63 @@
         pop  %ebx
         ret
 
-    `second` returns the first double it loads, which the second one moved the same way.
+    `second` returns the first double it loads, which the second one moved the same way. So do
+    these, though their value has other uses or moves more often, and `normal` with the float
+    of its callee. Return recovery walked past the copies and lost them:
+
+        larger:   fldl 12(%esp); fldl 4(%esp); fucomi; fcmovbe %st(1),%st; fstp %st(1); ret
+        postinc:  fldl (%eax); fld1; fadd %st(1),%st; fstpl (%eax); ret
+        shift:    fldl (%eax); then three doubles copied down by eight bytes; ret
+        normal:   call length; if (0 < %st) two doubles divided by it in place; ret
+
+    `after` copies two doubles behind a callee declared `void`, and returns nothing.
 -->
 <bytechunk space="ram" offset="0x10060" readonly="true">
 538b5c240cff5424088b4c2410dd01dd1b5bc390909090909090909090909090
-8b442404dd00dd4008dd5810c3</bytechunk>
+8b442404dd00dd4008dd5810c3909090dd44240cdd442404dbe9dad1ddd9c390
+8b442404dd00d9e8d8c1dd18c39090908b442404dd00dd4008dd18dd4010dd58
+08dd4018dd5810c39090909090909090d9e8c390909090909090909090909090
+538b5c2408e8e6ffffffd9eedfe9730edd03d8f1dd1bdd4308d8f1dd5b085bc3
+c3909090909090909090909090909090538b5c2408e8e6ffffffdd03dd5b08dd
+4310dd5b185bc3</bytechunk>
 <symbol space="ram" offset="0x10060" name="moves"/>
 <symbol space="ram" offset="0x10080" name="second"/>
+<symbol space="ram" offset="0x10090" name="larger"/>
+<symbol space="ram" offset="0x100a0" name="postinc"/>
+<symbol space="ram" offset="0x100b0" name="shift"/>
+<symbol space="ram" offset="0x100d0" name="length"/>
+<symbol space="ram" offset="0x100e0" name="normal"/>
+<symbol space="ram" offset="0x10100" name="nothing"/>
+<symbol space="ram" offset="0x10110" name="after"/>
 </binaryimage>
 <script>
+  <com>parse line extern double length(void);</com>
+  <com>parse line extern void nothing(void);</com>
   <com>lo fu moves</com>
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu second</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu larger</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu postinc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu normal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu after</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="X87MOVED #1: what a call left in ST0 is no result after a double is copied" min="1" max="1">void moves\(</stringmatch>
 <stringmatch name="X87MOVED #2: a double loaded before the copy is the result" min="1" max="1">float10 second\(</stringmatch>
+<stringmatch name="X87MOVED #3: a result keeps through a compare, a store, three copies and as a callee's float" min="4" max="4">float10 (larger|postinc|shift|normal)\(</stringmatch>
+<stringmatch name="X87MOVED #4: what a void callee left in ST0 is no result" min="1" max="1">void after\(</stringmatch>
 </decompilertest>
