@@ -955,6 +955,12 @@ pointer. A test of a body value, an unoptimized function's frame counter and a
 walk to a pointer argument stay do-while loops. `option looptest binary`
 restores every do-while.
 
+`kuna-looptest-address.xml` checks clang -O1 x86-64 loops whose test reads through
+the stepped pointer: a first field, a first field compared with 0 and an element of
+an array that is the first field. Each keeps its bottom test (`while (v1->k)`),
+where the plan printed the pointer itself (`while (p)`). A test that compares the
+pointer prints at the top.
+
 `kuna-switchmerge.xml` checks option `switchmerge`: two AArch64 range-checked
 jump tables on one selector, the second reached when the first's range check
 fails, print as one `switch` whose holes take the one `default:` arm. In `f`
@@ -1287,6 +1293,9 @@ writeup, not here.
 | `gh9230-memsetseq.xml` | [GH-9230](https://github.com/NationalSecurityAgency/ghidra/issues/9230) | S5 const-sequence (constant-fill run) | `option memsetrecover on\|off` |
 | `gh1537-simd-memset.xml` | [GH-1537](https://github.com/NationalSecurityAgency/ghidra/issues/1537) | S5 const-sequence (same sub-stage, global/SIMD form — pure routing, zero new code) | `option memsetrecover on\|off` |
 | `gh9001-hcs12brn.xml` | [GH-9001](https://github.com/NationalSecurityAgency/ghidra/issues/9001) | S1 decode-table (HCS12 spec-fix, no option) | SLEIGH `:BRN rel8` consumes its operand |
+| `kuna-noreturnloop.xml` | a function whose only way on is an endless loop, musl's `_Exit`, was read as returning, so `exit` and each function ending in `call exit` ran past the call into padding and the next function with a funcboundflow warning (assembly, the fixture `noreturn_loop_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate`: the reachability walk concludes no-return when no path returns; `hlt; ret`, a loop exit, a conditional tail call out of the loop, an unresolved indirect jump and `ud2` are the controls) | none: a strict fix |
+| `kuna-noreturnpads.xml` | a C++ function that calls a throwing function inside `try` and returns from its `catch` was stated no-return, so its caller and the program's `_start` lost their code after the call (authored C++, clang -O2, the fixture `noreturn_landingpad_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate/kuna_resume.rs`: each FDE's LSDA landing pads are walked as roots; a pad no flow decoded is read from the image; a cleanup pad that resumes unwinding keeps its function no-return; an endless loop an exception can leave keeps returning in a file that catches, on the fixture `noreturn_caughtloop_x86_64`, and behind wrappers with an exit, through a pointer, through the GOT on MIPS and AArch64, on PE x64 and 32-bit x86 PE, and past a static key, on `noreturn_caughtwrap_*`) | none: a strict fix |
+| `kuna-retpoline.xml` | a retpoline thunk (`call 2f; 1: pause; lfence; jmp 1b; 2: mov %r11,(%rsp); ret`) was stated no-return, because the walk followed its call to the loop only speculation runs, so every caller lost its code after the call (assembly, the fixture `retpoline_x86_64` loaded whole) | P1 no-return family (`noreturn_propagate/kuna_returnsite.rs`: a callee that replaces or drops the return address its call pushed does not come back, so the code after the call proves nothing; a loop after an ordinary callee, or after one that reads its return address, writes the same value over it, or carries it in a register across a branch, is the control) | none: a strict fix |
 | `kuna-aiflinear.xml` | the gap walk stated a function at the 4-aligned byte inside a `push r14` of a function nothing calls, where `56 41 55` reads as the common pair `push rsi; push r13`, and its body swallowed the rest of the function (assembly, the fixture `aif_inside_insn_x86_64` loaded whole, after musl's `pthread_create`) | P1 code/data partition, AIF candidate filter (`aif/kuna_aiflinear.rs`: no candidate inside an instruction of the linear decode from the hole's last known boundary; the unreferenced function at an instruction boundary is the control) | none: a strict fix, so `aif strict` and `aif on` both list no entry inside the instruction |
 
 | `gh1243-8051-addc.xml` | [GH-1243](https://github.com/NationalSecurityAgency/ghidra/issues/1243) | S2 pcode-lift (8051 spec-fix, no option) | SLEIGH ADDC carry-in computed in a 2-byte temp (`do_addc`) so the carry-out survives |

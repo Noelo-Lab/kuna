@@ -160,6 +160,9 @@ mod test_selection_cli;
 #[path = "broken_pipe.rs"]
 mod broken_pipe;
 
+#[path = "tail_variables_cli.rs"]
+mod tail_variables_cli;
+
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
 
@@ -1203,7 +1206,7 @@ mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
 
-#[path = "tail_variables_cli.rs"]
-mod tail_variables_cli;
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

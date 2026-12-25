@@ -2408,8 +2408,12 @@ An implied expression of the condition that computes a latch input again --
 the same pure ops over the same varnodes, reading no memory, such as `&v2[1]`
 beside `v1 = &v2[1]` -- has that input's value, so it prints as the carried
 variable while the condition is printed, and the entry test reads that
-variable's entry value in its place. A leaf that the body assigns without a
-header MULTIEQUAL carrying it (the body never reads the old value) may also
+variable's entry value in its place. An address the condition reads through (the
+pointer of a LOAD, PTRSUB or PTRADD) is not replaced: `&q->k` has the value of
+`p` when `k` is the first field, but not its type, and the printed access
+carries the dereference. So `do { ...; q = &p[1]; p = &p[1]; } while (q->k)`
+keeps its bottom test instead of testing the pointer (`while (p)`). A leaf that
+the body assigns without a header MULTIEQUAL carrying it (the body never reads the old value) may also
 print at the top when the guard in front of the loop tests that same variable:
 `v2 = l->n; if (0 < v2) { i = 0; do { ...; v2 = l->n; i++; } while (i < v2); }
 use(v2);` prints `v2 = l->n; i = 0; while (i < v2) { ...; v2 = l->n; i++; }`

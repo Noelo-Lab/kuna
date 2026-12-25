@@ -439,6 +439,9 @@ mod verify_ptrentry;
 #[path = "verify_raw_image.rs"]
 mod verify_raw_image;
 
+#[path = "verify_seededentry.rs"]
+mod verify_seededentry;
+
 #[path = "verify_relocrebase.rs"]
 mod verify_relocrebase;
 
@@ -617,6 +620,9 @@ mod verify_immutable_got;
 
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
+
+#[path = "export_flow_graph.rs"]
+mod export_flow_graph;
 
 #[path = "verify_xref_rebuild.rs"]
 mod verify_xref_rebuild;
