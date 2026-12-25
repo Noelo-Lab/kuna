@@ -24,7 +24,12 @@ use std::path::PathBuf;
 
 use kuna_console::assertions::{self, Body, Directive, Outcome};
 use kuna_console::engine::{bootstrap_from_file, bootstrap_from_object, ConsoleProgram, EntrySelector};
+use kuna_console::ifacedecomp::{execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE};
+use kuna_console::ifaceterm::ConsoleCommands;
+use kuna_console::kuna_console::register_kuna_commands;
 use kuna_console::project::decompile_targets;
+use kuna_console::kuna_asmscope::TailScope;
+use kuna_console::project_stream::{render_data_tail, render_selection_data_tail};
 
 const TARGET: &str = "authenticate";
 
@@ -1113,4 +1118,238 @@ fn callable_return_lock_void_first_without_parameters() {
 #[test]
 fn callable_return_lock_unknown_first_without_parameters() {
     check_callable_return_lock("void handler(void);", true);
+}
+
+/// `dwarf_globals_x86_64`'s `bump`, which reads and writes two of its globals,
+/// and those globals: `long g_total` and, after it, `int g_counter`.
+const BUMP: u64 = 0x1160;
+const G_TOTAL: u64 = 0x4020;
+const G_COUNTER: u64 = 0x4028;
+
+/// Decompile the function at `entry` of `fixture` under the directives `specs`
+/// spell: the program and the C.
+fn render_fixture(fixture: &str, entry: u64, specs: &[&str]) -> (ConsoleProgram, String) {
+    let mut prog = load_fixture(fixture);
+    let parsed = specs.iter().map(|spec| {
+        kuna_console::assertsyntax::parse_directive(spec).unwrap_or_else(|e| panic!("{spec}: {e}"))
+    });
+    prog.set_assertions(parsed.collect());
+    assertions::apply_program_scoped(&mut prog);
+    let entry = prog.resolve_entry(&EntrySelector::Numeric(entry)).expect("a mapped address");
+    let code = decompile_targets(&mut prog, vec![entry], false, false, false)[0].code.clone();
+    (prog, code.expect("the function decompiles"))
+}
+
+/// `data-name` on a global with a symbol: the C differs in the name alone, and
+/// the caller's name stands in for the one debug information gives.
+#[test]
+fn a_data_name_changes_a_named_global_s_name_alone() {
+    let (_, plain) = render_fixture("dwarf_globals_x86_64", BUMP, &[]);
+    assert!(plain.contains("g_counter"), "{plain}");
+    let (prog, named) =
+        render_fixture("dwarf_globals_x86_64", BUMP, &["data-name 0x4028 ticks"]);
+    all_applied(&prog.assertion_outcomes());
+    assert_eq!(named, plain.replace("g_counter", "ticks"));
+    assert!(prog.has_symbol_named("ticks") && !prog.has_symbol_named("g_counter"));
+    assert_eq!(prog.lookup_data_alias("ticks"), Some(G_COUNTER));
+}
+
+/// An address no symbol covers gets the name and no symbol, so nothing but the
+/// placeholder's spelling changes. The last name stated is the one it has.
+#[test]
+fn a_data_name_replaces_the_placeholder_of_unnamed_data() {
+    const WRAPPER: u64 = 0x140001030;
+    const LIST: u64 = 0x140002100;
+    let (_, plain) = render_fixture("pe_rexthunk_x86_64.exe", WRAPPER, &[]);
+    assert!(plain.contains("&dat_140002100"), "{plain}");
+    let specs = ["data-name 0x140002100 first", "data-name 0x140002100 thread_list"];
+    let (prog, named) = render_fixture("pe_rexthunk_x86_64.exe", WRAPPER, &specs);
+    all_applied(&prog.assertion_outcomes());
+    assert_eq!(named, plain.replace("dat_140002100", "thread_list"));
+    assert!(!prog.has_symbol_named("thread_list"), "a symbol would have a size");
+    let tail = render_data_tail(&prog, &Default::default());
+    let label = "\nthread_list:  ; 0x140002100\n";
+    assert!(tail.contains(label), "the assembly labels it too: {tail}");
+    // A narrowed export's assembly does where its C names it or its code points at it.
+    let narrowed = |scope: TailScope| render_selection_data_tail(&prog, &Default::default(), &scope).contains(label);
+    assert!(narrowed(TailScope { names: ["thread_list".to_string()].into(), ..TailScope::default() }));
+    assert!(narrowed(TailScope { operands: [LIST].into(), ..TailScope::default() }));
+    assert!(!narrowed(TailScope { names: ["main".to_string()].into(), operands: [LIST + 8].into() }));
+}
+
+/// A stated name that the function gives a parameter or a local too stands for
+/// the data alone, whether or not a symbol is at the address.
+#[test]
+fn a_data_name_a_function_s_variable_has_too_names_the_data_alone() {
+    let cookie = |specs: &[&str]| render_fixture("pe_cookiecheck_x86_64.exe", 0x140001080, specs).1;
+    let plain = cookie(&[]);
+    assert!(plain.contains("a0 != dat_1400020c8"), "{plain}");
+    assert_eq!(cookie(&["data-name 0x1400020c8 cookie"]), plain.replace("dat_1400020c8", "cookie"));
+    assert_eq!(cookie(&["data-name 0x1400020c8 a0"]), plain.replace("dat_1400020c8", "::a0"));
+    let (_, code) = render_fixture("dwarf_globals_x86_64", BUMP, &["data-name 0x4028 v1"]);
+    assert!(code.contains("v1_1 = v1 + n;"), "{code}");
+}
+
+/// What a name alone cannot state is rejected with why, and changes nothing.
+#[test]
+fn a_data_name_that_cannot_be_stated_is_rejected_with_why() {
+    let cases = [
+        ("data-name 0x1160 entry", "a function starts at 0x1160"),
+        ("data-name 0x1168 inner", "0x1168 is inside the code of `bump`"),
+        ("data-name 0x9000000 nowhere", "no byte of the image is at 0x9000000"),
+        ("data-name 0x4024 upper", "0x4024 is inside the object at 0x4020"),
+        ("data-name 0x4028 9lives", "`9lives` is not a C identifier"),
+        ("data-name 0x4028 int", "`int` is not a C identifier"),
+        ("data-name 0x4028 pair", "`pair` names a type"),
+        ("data-name 0x4028 undefined4", "`undefined4` names a type"),
+        ("data-name 0x4028 PAIR_ONE", "`PAIR_ONE` names an enumeration's constant"),
+        ("data-name 0x4028 asm", "`asm` is not a C identifier"),
+        ("data-name 0x4028 NULL", "`NULL` is a macro of the exported C's header"),
+        ("data-name 0x4028 g_total", "`g_total` is the name of something else"),
+        ("data-name 0x4028 bump", "`bump` is the name of something else"),
+        ("data-name 0x4028 dat_4020", "`dat_4020` is the name of something else"),
+    ];
+    let mut specs = vec!["typedef struct pair { int a; int b; };", "typedef enum { PAIR_ONE = 1 } pair_count;"];
+    specs.extend(cases.map(|(spec, _)| spec));
+    let (_, plain) = render_fixture("dwarf_globals_x86_64", BUMP, &[]);
+    let (prog, code) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    assert_eq!(code, plain);
+    let outcomes = prog.assertion_outcomes();
+    for ((spec, why), outcome) in cases.iter().zip(&outcomes[2..]) {
+        assert_eq!(outcome.status, "rejected", "{spec}");
+        assert!(outcome.detail.as_deref().is_some_and(|detail| detail.contains(why)), "{spec}: {outcome:?}");
+    }
+
+    let slot = "data-name 0x140002050 slot";
+    let (prog, _) = render_fixture("pe_rexthunk_x86_64.exe", 0x140001030, &[slot]);
+    let outcome = &prog.assertion_outcomes()[0];
+    assert!(outcome.detail.as_deref().is_some_and(|detail| detail.contains("import's slot")), "{outcome:?}");
+}
+
+/// A statement after a `data-name` that declares something else at its address
+/// removes the name, and the `data-name`'s outcome says so; one that gives
+/// something else the name is rejected, as it is in the other order.
+#[test]
+fn a_later_declaration_replaces_a_data_name_or_is_rejected_for_it() {
+    let detail = |prog: &ConsoleProgram, slot: usize| {
+        let outcome = prog.assertion_outcomes()[slot].clone();
+        (outcome.status, outcome.detail.unwrap_or_default())
+    };
+    for later in ["function 0x4028", "function 0x4020-0x4030", "data 0x4028 int hits"] {
+        let (prog, code) = render_fixture("dwarf_globals_x86_64", BUMP, &["data-name 0x4028 ticks", later]);
+        let (status, why) = detail(&prog, 0);
+        assert_eq!((status, detail(&prog, 1).0), ("applied", "applied"), "{later}: {why}");
+        assert!(why.contains("a later declaration at or over 0x4028"), "{later}: {why}");
+        assert!(!code.contains("ticks"), "{later}: {code}");
+        assert!(!prog.has_symbol_named("ticks"), "{later}");
+        assert!(later.starts_with("data") || prog.has_symbol_named("g_counter"), "{later}: the earlier name is back");
+        assert_eq!(prog.lookup_data_alias("ticks"), None, "{later}");
+    }
+
+    for later in [
+        "function 0x1160=ticks",
+        "data 0x4020 long ticks",
+        "import 0x4020 ticks",
+        "typedef typedef int ticks;",
+        "typedef typedef struct { int a; } ticks;",
+        "typedef struct ticks { int a; };",
+        "typedef enum { ticks = 1 } count;",
+        "prototype bump int bump(struct ticks *n)",
+    ] {
+        let (prog, code) = render_fixture("dwarf_globals_x86_64", BUMP, &["data-name 0x4028 ticks", later]);
+        let (status, why) = detail(&prog, 1);
+        assert_eq!(status, "rejected", "{later}");
+        assert!(why.contains("`ticks` is the name stated for the data at 0x4028"), "{later}: {why}");
+        assert_eq!(detail(&prog, 0), ("applied", String::new()), "{later}");
+        assert!(code.contains("ticks"), "{later}: {code}");
+    }
+    // A member has a scope of its own.
+    let specs = ["data-name 0x4028 ticks", "typedef struct count { int ticks; };"];
+    all_applied(&render_fixture("dwarf_globals_x86_64", BUMP, &specs).0.assertion_outcomes());
+    // The name is free again once nothing has it.
+    let specs = ["data-name 0x4028 ticks", "data-name 0x4028 hits", "data-name 0x4020 ticks"];
+    let (prog, _) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    all_applied(&prog.assertion_outcomes());
+    assert!(detail(&prog, 0).1.contains("names the data at 0x4028 `hits`"));
+}
+
+/// A symbol that only a typed `data` made has its own name again once an import
+/// is declared at its address, however often it was renamed.
+#[test]
+fn an_import_over_renamed_data_gives_it_its_own_name_back() {
+    let specs = ["data 0x4028 int hits", "data-name 0x4028 one", "data-name 0x4028 ticks", "import 0x4028 foo"];
+    let (prog, _) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    all_applied(&prog.assertion_outcomes());
+    assert!(prog.has_symbol_named("hits"));
+    assert!(!prog.has_symbol_named("one") && !prog.has_symbol_named("ticks"));
+    let why = prog.assertion_outcomes()[2].detail.clone().unwrap_or_default();
+    assert!(why.contains("a later declaration at or over 0x4028"), "{why}");
+}
+
+/// A name the image gives a renamed object stays that object's: other data
+/// cannot take it, and the object can take it back. Two addresses without a
+/// symbol cannot share a name either.
+#[test]
+fn a_data_name_that_other_data_has_is_rejected() {
+    let status = |fixture: &str, entry: u64, specs: &[&str]| -> Vec<&'static str> {
+        let outcomes = render_fixture(fixture, entry, specs).0.assertion_outcomes();
+        outcomes.iter().map(|outcome| outcome.status).collect()
+    };
+    let specs = ["data-name 0x4028 ticks", "data-name 0x4020 g_counter", "data-name 0x4028 g_counter"];
+    assert_eq!(status("dwarf_globals_x86_64", BUMP, &specs), ["applied", "rejected", "applied"]);
+    let specs = ["data-name 0x140002100 list", "data-name 0x140002108 list"];
+    assert_eq!(status("pe_rexthunk_x86_64.exe", 0x140001030, &specs), ["applied", "rejected"]);
+}
+
+/// The `map address` command replaces a stated name as `data` does, and the
+/// name is free for other data after it.
+#[test]
+fn map_address_replaces_a_data_name() {
+    let commands = [
+        "map data-name 0x4028 ticks",
+        "map address 0x4028 int hits",
+        "map data-name 0x4020 ticks",
+        "map data-name 0x4030 name",
+        "function bounds 0x402c 0x4038",
+    ];
+    let mut status = ConsoleCommands::into_status(commands.iter().map(|line| line.to_string()).collect());
+    register_decomp_commands(&mut status);
+    register_kuna_commands(&mut status);
+    let data = status.get_data_mut(DECOMPILE_MODULE).expect("the decompile module");
+    let dcp = data.as_any_mut().downcast_mut::<IfaceDecompData>().expect("its data");
+    dcp.conf = Some(load_fixture("dwarf_globals_x86_64"));
+    for _ in commands {
+        execute(&mut status);
+    }
+    let data = status.get_data_mut(DECOMPILE_MODULE).expect("the decompile module");
+    let dcp = data.as_any_mut().downcast_mut::<IfaceDecompData>().expect("its data");
+    let prog = dcp.conf.as_ref().expect("the program");
+    assert_eq!(prog.lookup_data_alias("ticks"), Some(G_TOTAL));
+    assert_eq!(prog.lookup_data_alias("name"), None);
+}
+
+/// A `data` or an `import` whose extent covers a stated name's address removes
+/// the name, as it is refused in the other order. A symbol of its own keeps the
+/// name inside a `data` object, and so does a `data` of the same name there.
+#[test]
+fn a_later_object_over_a_data_name_removes_it() {
+    let pair = "typedef struct pair { int a; int b; long long tail; };";
+    for later in ["data 0x1400020f8 pair state", "import 0x1400020fc foo"] {
+        let specs = [pair, "data-name 0x140002100 thread_list", later];
+        let (prog, code) = render_fixture("pe_rexthunk_x86_64.exe", 0x140001030, &specs);
+        let outcomes = prog.assertion_outcomes();
+        let why = outcomes[1].detail.clone().unwrap_or_default();
+        assert!(why.contains("a later declaration at or over 0x140002100"), "{later}: {outcomes:?}");
+        assert!(!code.contains("thread_list"), "{later}: {code}");
+        assert_eq!(prog.lookup_data_alias("thread_list"), None, "{later}");
+    }
+    let specs = ["data-name 0x4028 ticks", "data 0x4028 int ticks"];
+    let (prog, code) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    assert!(code.contains("ticks"), "{code}");
+    assert_eq!(prog.assertion_outcomes()[0].detail, None);
+    let specs = ["data-name 0x4028 ticks", "data 0x4020 long state[2]"];
+    let (prog, _) = render_fixture("dwarf_globals_x86_64", BUMP, &specs);
+    all_applied(&prog.assertion_outcomes());
+    assert_eq!(prog.assertion_outcomes()[0].detail, None);
+    assert_eq!(prog.lookup_data_alias("ticks"), Some(G_COUNTER));
 }

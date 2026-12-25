@@ -2800,6 +2800,7 @@ lowering) and applied by
 | `typedef <C declaration>` | `parse line` | P5 type-propagation |
 | `prototype <func> <C declaration>` | `map prototype` | P4 prototype-source |
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
+| `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
@@ -3750,6 +3751,39 @@ any resolution of kuna's own, so the statement outranks a destination kuna
 would have recovered (the import a GOT-slot call loads). Two `callee`
 directives for one call site leave the later one planted; the same function
 reports the earlier one rejected.
+
+A `data-name` directive states the name of program data and nothing else of it
+(`decompiler/crates/kuna-console/src/kuna_dataname.rs`). `data` declares a
+global, so it states a type, an extent and a lock, and each changes the C. Here
+a symbol that starts at the address is put in the global scope under the name
+with the type and locks it has. An address no symbol covers gets no symbol, as
+one of any size would split or join the accesses there: the name is kept in
+`Architecture::stated_data_names`, by offset in the default data space, and
+`printc.rs (global_data_name)` prints it where it would spell `dat_<address>`.
+The map also has the scope and the name a symbol there had before. A lookup by
+name (`ConsoleProgram::lookup_data_alias`) finds the address. The last name
+stated is the one the address has. A `data`, `import` or `function` directive
+after it that is declared at or over the address (`kuna_dataname::forget_under`),
+or a function whose extent covers it, removes the name, and a symbol there takes
+back the name it had before the first `data-name` (`StatedDataName::before`)
+when it is code or an import that is declared. Data with a
+symbol of its own keeps its name inside a `data` object. The `data-name`'s
+outcome stays `applied` and its detail says that it no longer holds
+(`kuna_dataname::settle`). A later directive of those three that gives something
+else the name is rejected, as the name is in the other order, and so is a C
+declaration that gives it to a type or an enumeration's constant
+(`grammar.rs (CParse::check_not_data)`). `kuna decompile` runs the directives as a
+console script and keeps no program, so it reads the detail off the directives
+(`assertions.rs (note_replaced_data_names)`): a later one at the address, or a
+function whose stated range has it, but not a wider object that starts before it.
+Rejected, each with why: an address with no byte of the image, in a function's
+code, in an import's slot, or inside a larger object; a name that is no C
+identifier, names a type or an enumeration's constant, is a macro of the
+exported header (`kuna_callprototypes::header_macros`), or is something else's in
+the program; and a target whose data is in a space of its own or is addressed by
+words. A function's parameter or local may still have the name. Its C then
+qualifies the data's (`::name`) or gives the local a suffix (`v1_1`), as it does
+beside a symbol.
 
 An `import` directive states what the loader would have read from an import
 table entry: the pointer word at `<slot>` holds the address of the external

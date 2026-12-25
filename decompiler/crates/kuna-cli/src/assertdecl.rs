@@ -172,6 +172,7 @@ pub(crate) fn console_form(
             };
             (Slot::Program, line)
         }
+        Body::DataName { addr, name } => (Slot::Program, format!("map data-name {addr:#x} {name}")),
         Body::Import { addr, name } => (Slot::Program, format!("map import {addr:#x} {name}")),
         Body::MmioMask { addr, size, mask, name } => {
             (Slot::Program, format!("map mmio-mask {addr:#x} {size} {mask:#x} {name}"))
@@ -424,6 +425,9 @@ mod tests {
             "callee 0x147a handle_open extra",
             "callproto 0x13b0",
             "callproto report void f(void)",
+            "data-name 0x601040",
+            "data-name notahex sneaky",
+            "data-name 0x601040 char *sneaky",
             "import 0x403064",
             "import notahex memset",
             "import 0x403064 memset extra",
@@ -468,6 +472,10 @@ mod tests {
         assert_eq!(
             lowered("data 0x601040 char *sneaky"),
             (Slot::Program, "map address 0x601040 char *sneaky".into())
+        );
+        assert_eq!(
+            lowered("data-name 0x601040 sneaky"),
+            (Slot::Program, "map data-name 0x601040 sneaky".into())
         );
         assert_eq!(
             lowered("import 0x403064 memset"),

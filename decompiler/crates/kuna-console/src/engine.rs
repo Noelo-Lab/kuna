@@ -1730,7 +1730,7 @@ impl ConsoleProgram {
         if !self.anonymous_entries.is_empty() {
             return self.compact_entries_containing(vmas);
         }
-        let entries = self.function_entries_canonical();
+        let entries = self.function_entries_shared();
         vmas.iter()
             .map(|&vma| {
                 let want = self.thumb_normalized(vma);
@@ -2206,7 +2206,7 @@ impl ConsoleProgram {
         self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
-    fn vma_is_mapped(&self, vma: u64) -> bool {
+    pub(crate) fn vma_is_mapped(&self, vma: u64) -> bool {
         let sections = self.sections();
         if sections.is_empty() {
             return self.vma_bytes_mapped(vma);
@@ -2724,8 +2724,15 @@ impl ConsoleProgram {
     }
 
     /// Resolve an imported data object's original spelling after identifier folding.
+    /// A name the caller stated for an address resolves to it as well.
     pub fn lookup_data_alias(&self, name: &str) -> Option<u64> {
-        self.data_name_aliases.get(name).copied()
+        let stated = || self.arch().stated_data_names.iter().find(|(_, given)| given.name == name).map(|(&vma, _)| vma);
+        self.data_name_aliases.get(name).copied().or_else(stated)
+    }
+
+    /// Whether the image or an analysis gives `name` to data elsewhere than at `vma`.
+    pub(crate) fn names_other_data(&self, name: &str, vma: u64) -> bool {
+        self.data_name_aliases.get(name).is_some_and(|&named| named != vma)
     }
 
     /// The data object `name` labels, for a name that selects no function: a
@@ -2748,7 +2755,6 @@ impl ConsoleProgram {
     /// (`decompile-project`), which can declare only that spelling. Lookups
     /// resolve both spellings either way. Runs once per program.
     pub fn use_linkage_data_names(&mut self) {
-        use kuna_decomp::varnode::varnode_flags::{namelock, typelock};
         let spellings = std::mem::take(&mut self.loader_data_spellings);
         let db = &mut self.arch_mut().symboltab;
         let Some(global) = db.get_global_scope() else { return };
@@ -2758,15 +2764,12 @@ impl ConsoleProgram {
             }
             let (Some(scope), base) = db.resolve_scope_from_symbol_name(&name, "::", None) else { continue };
             let found = db.find_by_name(scope, &base).into_iter().find_map(|sid| {
-                let sym = db.symbol(sid);
-                let [entry] = sym.mapentry.as_slice() else { return None };
-                let addr = db.entry(scope, *entry).addr.clone();
-                (addr.get_offset() == vma).then(|| (sid, addr, sym.dtype.clone(), sym.flags))
+                let [entry] = db.symbol(sid).mapentry.as_slice() else { return None };
+                (db.entry(scope, *entry).addr.get_offset() == vma).then_some(sid)
             });
-            let Some((sid, addr, Some(ty), flags)) = found else { continue };
-            db.remove_symbol(sid);
-            if let Ok((moved, _)) = db.add_symbol_mapped(global, &raw, ty, &addr, &Address::new_invalid()) {
-                db.set_attribute(moved, flags & (namelock | typelock));
+            if let Some(sid) = found {
+                // A symbol that cannot move keeps its namespaced name.
+                let _ = crate::kuna_dataname::respell(db, sid, global, &raw);
             }
         }
     }
@@ -3429,6 +3432,8 @@ impl ConsoleProgram {
             Some(n) => n.clone(),
             None => self.arch().name_function(&addr),
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &addr, &name).map_err(KunaError::lowlevel)?;
+        crate::kuna_dataname::forget_under(self, &addr, pending.size.unwrap_or(1), false);
         let type_code = self.arch().types().get_type_code()?;
         let min_size = self.arch().min_funcsymbol_size;
         let num_spaces = self.arch().manage().num_spaces() as int4;
@@ -3493,8 +3498,10 @@ impl ConsoleProgram {
         let Some(space) = slot.get_space().cloned() else {
             return Err(KunaError::lowlevel("import slot has no address space"));
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &slot, name).map_err(KunaError::lowlevel)?;
         let first = slot.get_offset();
         let ptr = self.arch().data_org().0 as u64;
+        crate::kuna_dataname::forget_under(self, &slot, ptr, false);
         let end = first.saturating_add(ptr);
         let flag = kuna_decomp::varnode::varnode_flags::externref;
         self.arch_mut().symboltab.set_property_range(flag, &slot, &Address::new(Rc::clone(&space), end));

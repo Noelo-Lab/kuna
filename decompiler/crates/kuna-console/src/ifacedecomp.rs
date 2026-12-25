@@ -1563,29 +1563,10 @@ decomp_command!(
         let (ct, name, volatile) =
             crate::grammar::parse_type_with_volatile(&typetext, prog.arch().types(), org)
                 .map_err(|e| IfaceError::parse(e.explain().to_string()))?;
-        // Global branch: build the flags, resolve/create the scope, add the mapped
-        // symbol, set the locks, and (for a namespace scope) register its range.
-        use kuna_decomp::varnode::varnode_flags;
-        let inherit = prog.arch().symboltab.get_property(&addr);
-        let flags = varnode_flags::namelock | varnode_flags::typelock | inherit
-            | if volatile { varnode_flags::volatil } else { 0 };
-        let size = ct.get_size();
-        let num_spaces = prog.arch().manage().num_spaces() as int4;
+        // Global branch: declare the symbol, and (for a namespace scope) register its range.
+        let (scope, eref) = crate::assertions::declare_global(prog, &addr, ct, &name, volatile)
+            .map_err(IfaceError::execution)?;
         let arch = prog.arch_mut();
-        let (scope, basename) = arch
-            .symboltab
-            .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)
-            .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
-        let invalid = kuna_base::address::Address::new_invalid();
-        let (sym, eref) = arch
-            .symboltab
-            .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
-            .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
-        arch.symboltab.set_attribute(sym, flags);
-        if volatile && size > 0 {
-            let last = &addr + size as i64;
-            arch.symboltab.set_property_range(varnode_flags::volatil, &addr, &last);
-        }
         // C++ ifacedecomp.cc:573-576: if this is a (global) namespace scope (it has
         // a parent), register the symbol's whole-map address range on that scope so
         // address->symbol resolution descends into the namespace.
@@ -4139,16 +4120,30 @@ decomp_command!(
     }
 );
 
+/// Runs the rest of `s` as the program-scoped directive `keyword`.
+fn apply_directive(status: &mut IfaceStatus, s: &mut CommandStream, keyword: &str) -> IfaceResult<()> {
+    let directive = crate::assertsyntax::parse_directive(&format!("{keyword} {}", s.rest()))
+        .map_err(IfaceError::parse)?;
+    let prog = dcp_mut(status)?.conf.as_mut()
+        .ok_or_else(|| IfaceError::execution("No load image present"))?;
+    crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
+        .map_err(IfaceError::execution)
+}
+
 decomp_command!(
     /// Import a symbolic mask for one memory-mapped register.
     IfcMmioMask,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
-        let directive = crate::assertsyntax::parse_directive(&format!("mmio-mask {}", s.rest()))
-            .map_err(IfaceError::parse)?;
-        let prog = dcp_mut(status)?.conf.as_mut()
-            .ok_or_else(|| IfaceError::execution("No load image present"))?;
-        crate::assertions::apply_one_program_scoped(prog, 0, &directive.body)
-            .map_err(IfaceError::execution)
+        apply_directive(status, s, "mmio-mask")
+    }
+);
+
+decomp_command!(
+    /// (kuna) `map data-name <addr> <name>`: name the data at `<addr>`
+    /// ([`crate::kuna_dataname`]). Not a C++ command.
+    IfcMapDataName,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        apply_directive(status, s, "data-name")
     }
 );
 

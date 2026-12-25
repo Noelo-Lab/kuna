@@ -1,0 +1,20 @@
+<decompilertest>
+<!-- kuna `map data-name`: cursor(Link node) walks a list through the pointer SPARC passes
+     the structure by, which prints as a local named for the parameter. The data that
+     has that name lies below the function, so no function's extent holds it. -->
+<binaryimage arch="sparc:BE:32:default:default">
+<bytechunk space="ram" offset="0x0f00">00000000</bytechunk>
+<bytechunk space="ram" offset="0x1000" readonly="true">9de3bfa0b4102000b6102002f2062004b4068019f0060000b6a6e00112bffffc01000000b010001a81c7e00881e80000</bytechunk>
+<symbol space="ram" offset="0x1000" name="cursor"/>
+</binaryimage>
+<script>
+  <com>parse line typedef struct Link { struct Link *next; int count; } Link;</com>
+  <com>parse line extern int cursor(Link node);</com>
+  <com>map data-name 0xf00 node_addr</com>
+  <com>lo fu cursor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="a name stated for data is reserved for pointer alias" min="1" max="1">Link \*node_addr_1 = &amp;node;</stringmatch>
+</decompilertest>

@@ -57,7 +57,7 @@ use kuna_sleigh::translate::UniqueLayout;
 
 use crate::action::ActionDatabase;
 use crate::engine_translate::EngineTranslate;
-use crate::database::Database;
+use crate::database::{Database, ScopeId};
 use crate::dtype::{type_metatype, TypeFactory, TypeFactoryImpl};
 use crate::flow::flow_flags;
 use crate::fspec::ProtoModel;
@@ -267,6 +267,13 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna) A name a caller stated for program data ([`Architecture::stated_data_names`]).
+pub struct StatedDataName {
+    pub name: String,
+    /// The scope and the name the symbol there had before, when one is there.
+    pub before: Option<(ScopeId, String)>,
+}
+
 /// (kuna `formatstring static`) The console's audit of a drive that installed a
 /// function's parked format sites: the call points whose override the drive
 /// contradicts ([`Architecture::format_site_audit`]).
@@ -323,6 +330,10 @@ pub struct Architecture {
     pub nullable_literal_values: Rc<std::collections::BTreeSet<u64>>,
     /// Caller-supplied field constants keyed by (register byte address, byte width, mask).
     pub mmio_field_masks: std::collections::BTreeMap<(u64, int4, u64), String>,
+    /// The names a caller stated for program data (the `data-name` directive),
+    /// by byte offset in the default data space. The printer gives one where it
+    /// would spell the address (`dat_<address>`); a symbol there has it too.
+    pub stated_data_names: std::collections::BTreeMap<u64, StatedDataName>,
 
     // --- Configuration data (architecture.hh:170-208) ---------------------
     /// How many levels to let parameter trims recurse (C++ `trim_recurse_max`).
@@ -2867,6 +2878,7 @@ impl Architecture {
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),
             mmio_field_masks: std::collections::BTreeMap::new(),
+            stated_data_names: std::collections::BTreeMap::new(),
 
             symbol_snapshots: RefCell::new(SymbolSnapshots::default()),
             kuna_snapshot_cache: std::env::var_os("KUNA_NO_SYMBOL_SNAPSHOT_CACHE").is_none(),

@@ -1993,7 +1993,10 @@ impl<'a> CParse<'a> {
     fn tag_identifier(&mut self) -> KunaResult<String> {
         match self.peek()? {
             PToken::Identifier(_) => match self.next()? {
-                PToken::Identifier(s) => Ok(s),
+                PToken::Identifier(s) => {
+                    self.check_not_data(&s)?;
+                    Ok(s)
+                }
                 _ => unreachable!(),
             },
             PToken::TypeName(_) => match self.next()? {
@@ -2002,6 +2005,14 @@ impl<'a> CParse<'a> {
             },
             _ => Ok(String::new()),
         }
+    }
+
+    /// (kuna) Refuses a new type or enumerator the name `name` when a caller
+    /// stated it for program data: exported C has the three in one scope.
+    fn check_not_data(&mut self, name: &str) -> KunaResult<()> {
+        let Some(vma) = self.factory.kuna_data_named(name) else { return Ok(()) };
+        self.set_error(&format!("`{name}` is the name stated for the data at {vma:#x}"));
+        Err(KunaError::parse(self.lasterror.clone()))
     }
 
     /// `struct_or_union_specifier` (`grammar.y:99-106`).
@@ -2219,6 +2230,7 @@ impl<'a> CParse<'a> {
             PToken::TypeName(tp) => tp.get_name().to_string(),
             _ => return self.syntax_error(),
         };
+        self.check_not_data(&nm)?;
         if matches!(self.peek()?, PToken::Punct(b'=')) {
             self.next()?;
             match self.next()? {
@@ -3119,7 +3131,10 @@ pub fn parse_c(
         set_prototype(pieces, decl.get_model())?;
     } else if decl.has_property(flags::F_TYPEDEF) {
         let ct = decl.build_type(factory, &org)?;
-        if let Err(err) = parser.check_declaration_layout(Some(&ct)) {
+        let checked = parser
+            .check_declaration_layout(Some(&ct))
+            .and_then(|()| parser.check_not_data(decl.get_identifier()));
+        if let Err(err) = checked {
             if parser.anonymous_names.iter().any(|name| name == ct.get_name()) {
                 factory.destroy_type(&ct)?;
             }
