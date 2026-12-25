@@ -486,6 +486,14 @@ is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
 
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
+(`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
+source and the immediate alone, as the VEX forms do. With the destination among
+the inputs, an instruction after a call read the register's old value, and the
+call was given a result (`tests/stages/kuna-x86-one-source.xml`).
+
 An x86-64 REX prefix applies only as the last prefix before the opcode. The CPU
 ignores one that a legacy prefix follows (`0x66`, `0x67`, `F2`, `F3`, `F0`, or a
 segment override): `f3 48 67 ab` is `rep stos` of dwords with a 32-bit address,
