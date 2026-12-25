@@ -482,11 +482,15 @@ fn seed_named_prototypes<N: Into<LibcNaming>>(
 /// restriction exists because a *coincidental* spelling must not retype a function
 /// the image defines itself — a judgement about evidence, and the evidence is
 /// different when a human or an agent has named the entry outright.
+///
+/// `platform` picks the measured extension's rows, as it does for an import
+/// ([`kuna_libcsigs::LibcPlatform`]). It is the caller's for the reason `naming` is.
 pub fn declared_libc_prototype<N: Into<LibcNaming>>(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
     naming: N,
+    platform: kuna_libcsigs::LibcPlatform,
 ) -> Option<PrototypePieces> {
     let naming = naming.into();
     // (kuna `libctypes`) The named-aggregate form of the same signature when that
@@ -513,13 +517,9 @@ pub fn declared_libc_prototype<N: Into<LibcNaming>>(
             return Some(pieces);
         }
     }
-    let sig = LIBC
-        .iter()
-        .chain(kuna_libcsigs::LIBC_EXT.iter())
-        .chain(kuna_crtsigs::CRT.iter())
-        .find(|(n, _)| *n == name)
-        .map(|(_, sig)| sig)?;
-    build_pieces(name, sig, types, word_size, naming).ok()
+    let (_, sig) =
+        LIBC.iter().copied().chain(platform.rows()).chain(kuna_crtsigs::CRT.iter().copied()).find(|(n, _)| *n == name)?;
+    build_pieces(name, &sig, types, word_size, naming).ok()
 }
 
 /// Collect the set of FUNC symbol names present in the object — the names the
@@ -1098,18 +1098,18 @@ mod tests {
         // table, so it must reach BOTH tables: the imports-only restriction on the
         // measured extension is about a coincidental spelling, and an operator who
         // named the entry outright is not a coincidence.
-        let types = kuna_decomp::dtype::TypeFactoryImpl::new();
-        types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
-        types.setup_sizes(Some(4), 4, 4);
-        let _ = types.cache_core_types();
-        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("base table name");
+        let types = fmt_factory();
+        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("base table name");
         assert_eq!(base.name, "ptrace");
         assert_eq!(base.intypes.len(), 4);
-        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("extension table name");
+        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("extension table name");
         assert_eq!(ext.intypes.len(), 3, "ssize_t read(int, void *, size_t)");
+        for (platform, count) in [(kuna_libcsigs::LibcPlatform::MacOs, 3), (kuna_libcsigs::LibcPlatform::Glibc, 2)] {
+            let own = declared_libc_prototype("removexattr", &types, 1, kuna_libctypes::Layout::Opaque, platform).expect("removexattr");
+            assert_eq!(own.intypes.len(), count, "{platform:?}");
+        }
         assert!(
-            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).is_none(),
+            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).is_none(),
             "a name neither table knows is left alone"
         );
     }

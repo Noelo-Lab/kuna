@@ -191,3 +191,52 @@ fn renaming_the_dispatch_key_keeps_the_incoming_property() {
         }
     }
 }
+
+/// `viastk` at 0x10010 calls `plain` at 0x10000 through a pointer it keeps on its
+/// stack, so the analysis restarts once the callee is known. Its parameter is
+/// declared by size alone: the restart takes back a type inference gave it, and
+/// keeps one the user states.
+#[test]
+fn a_restart_keeps_the_type_given_to_a_parameter_of_stated_size() {
+    let mut image = vec![0x48, 0x89, 0xf8, 0xc3]; // mov rax,rdi; ret
+    image.resize(16, 0x90);
+    image.extend([0x48, 0x83, 0xec, 0x18]); // sub rsp,24
+    image.extend([0x48, 0x8d, 0x05, 0xe5, 0xff, 0xff, 0xff]); // lea rax,[plain]
+    image.extend([0x48, 0x89, 0x44, 0x24, 0x08]); // mov [rsp+8],rax
+    image.extend([0xff, 0x54, 0x24, 0x08]); // call [rsp+8]
+    image.extend([0x48, 0x83, 0xc4, 0x18, 0xc3]); // add rsp,24; ret
+    let binary = common::scratch_file("size-only-parameter", "bin");
+    std::fs::write(&binary, image).unwrap();
+    let head = [
+        "decompile",
+        binary.to_str().unwrap(),
+        "0x10010",
+        "--raw-image",
+        "--base",
+        "0x10000",
+        "--target",
+        "x86:LE:64:default:gcc",
+        "--assert-strict",
+        "--assert",
+        "function 0x10000=plain",
+        "--assert",
+        "function 0x10010=viastk",
+        "--assert",
+        "typedef struct s { int a; int b; int c; int d; long e; } s;",
+        "--assert",
+        "prototype viastk long viastk(xunknown8 x,int k)",
+        "--assert",
+        "prototype plain long plain(s *p,int k)",
+    ];
+    let stated = ["--assert", "type x unsigned char *"];
+    for (given, header) in [
+        (&stated[..0], "long viastk(s *x,int k)"),
+        (&stated[..], "long viastk(unsigned char *x,int k)"),
+    ] {
+        let (code, report, status) = common::run_kuna(&[&head[..], given].concat());
+        assert!(
+            status == 0 && code.contains(header),
+            "expected `{header}`:\n{code}\n{report}"
+        );
+    }
+}

@@ -32,10 +32,13 @@ fn repo_root() -> PathBuf {
 
 /// Bootstrap the fixture.
 fn load() -> ConsoleProgram {
+    load_fixture("declaredlibcproto_i386")
+}
+
+fn load_fixture(name: &str) -> ConsoleProgram {
     let root = repo_root();
     let spec_roots = vec![root.join("specs").to_str().unwrap().to_string()];
-    let bin =
-        root.join("decompiler/crates/kuna-analysis/tests/fixtures/declaredlibcproto_i386");
+    let bin = root.join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
     let mut prog = bootstrap_from_object(bin.to_str().expect("UTF-8 fixture path"), "", &spec_roots)
         .expect("bootstrap fixture with built processor specs");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
@@ -79,6 +82,20 @@ fn a_declared_libc_name_types_the_call_it_names() {
             && (body.contains(",NULL,(void *)0x804a004)") || body.contains(",NULL,&dat_804a004)")),
         "the parked signature must type the pointer arguments, got:\n{body}"
     );
+}
+
+/// A declared name takes the signature of the image's own platform, as an import of
+/// it does: macOS's `removexattr` has an options parameter that glibc's has not.
+#[test]
+fn a_declared_name_takes_its_platforms_signature() {
+    for (fixture, entry, parameters) in [("gotcall_macho_arm64", 0x1310, 3), ("declaredlibcproto_i386", WRAPPER, 2)] {
+        let mut prog = load_fixture(fixture);
+        let addr = code_addr(&prog, entry);
+        prog.declare_function(addr.clone(), Some("removexattr"), 0, kuna_console::engine::NameSource::Declared)
+            .expect("the declaration lands");
+        let parked = prog.arch().symboltab.function_proto_pieces_across_scopes(&addr).expect("a parked signature");
+        assert_eq!(parked.intypes.len(), parameters, "{fixture}");
+    }
 }
 
 /// A declared name neither table knows is left exactly alone — the lookup must not

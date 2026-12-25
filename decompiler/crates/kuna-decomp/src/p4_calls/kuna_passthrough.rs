@@ -1257,7 +1257,7 @@ pub(crate) fn is_injected_noop(data: &Funcdata, op: OpId) -> bool {
 /// A register no op of the function touches reaches such a call as the
 /// function's own input; at any other call it may be a clobber, or the return
 /// value, of the call before it.
-fn first_calls(data: &Funcdata) -> Vec<OpId> {
+pub(crate) fn first_calls(data: &Funcdata) -> Vec<OpId> {
     let n = data.bblocks_get_size();
     let is_call = |op: OpId| {
         data.obank().get(op).map(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)).unwrap_or(false)

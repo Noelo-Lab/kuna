@@ -85,7 +85,9 @@
 <!-- Match the original invalid result and every receive body inside the
      markers. The owned result keeps the full channel and word destination.
      The raw, discarded, different-slot, wider and different-callee cases
-     retain their calls. Explicit declarations keep their signed scratch. -->
+     retain their calls, and all but the raw one the signature DWARF states:
+     what the channel points at cannot be described there, so c is an
+     untyped pointer. Explicit declarations keep their signed scratch. -->
 <stringmatch name="uncompressed invalid result stays uninferred" min="1" max="1">^\s*godwarfsig result outputs begin$
 ^\s*$
 ^// main\.resultRange$
@@ -108,31 +110,31 @@
 ^\}$
 ^\s*$
 ^// main\.discardStatus$
-^func discardStatus\(a0 uint64\) \{$
+^func discardStatus\(c unsafe\.Pointer\) \{$
 ^  var v1 \[8\]byte(?: // [^()]*)?$
 ^\s*$
-^  runtime\.chanrecv2\(a0,v1\)$
+^  runtime\.chanrecv2\(c,v1\)$
 ^\}$
 ^\s*$
 ^// main\.otherSlot$
-^func otherSlot\(a0 uint64\) \{$
+^func otherSlot\(c unsafe\.Pointer\) bool \{$
 ^  var v1 \[16\]byte(?: // [^()]*)?$
 ^\s*$
-^  runtime\.chanrecv2\(a0,v1\)$
+^  return func\(value byte\) bool \{ return value != 0 \}\(runtime\.chanrecv2\(c,v1\)\)$
 ^\}$
 ^\s*$
 ^// main\.widerElement$
-^func widerElement\(a0 uint64\) \{$
+^func widerElement\(c unsafe\.Pointer\) bool \{$
 ^  var v1 \[8\]byte(?: // [^()]*)?$
 ^\s*$
-^  runtime\.chanrecv2\(a0,v1\)$
+^  return func\(value byte\) bool \{ return value != 0 \}\(runtime\.chanrecv2\(c,v1\)\)$
 ^\}$
 ^\s*$
 ^// main\.otherCallee$
-^func otherCallee\(a0 uint64\) \{$
+^func otherCallee\(c unsafe\.Pointer\) bool \{$
 ^  var v1 \[8\]byte(?: // [^()]*)?$
 ^\s*$
-^  localReceive\(a0,v1\)$
+^  return func\(value byte\) bool \{ return value != 0 \}\(localReceive\(c,v1\)\)$
 ^\}$
 ^\s*$
 ^// main\.recvStatus$

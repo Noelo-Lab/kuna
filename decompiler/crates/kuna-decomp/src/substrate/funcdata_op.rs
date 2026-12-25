@@ -515,8 +515,11 @@ impl Funcdata {
         {
             let v = self.vbank().get(vn).expect("op_set_input: stale vn");
             if v.is_constant() && !v.has_no_descend() && !v.is_spacebase() {
-                let (size, off) = (v.get_size(), v.get_offset());
+                let (size, off, literal) = (v.get_size(), v.get_offset(), v.is_synthetic_literal());
                 let cvn = self.new_constant(size, off);
+                if literal {
+                    self.vbank_mut().get_mut(cvn).expect("op_set_input: new constant").set_synthetic_literal(true);
+                }
                 // Preserve any bound (dynamic) SymbolEntry
                 // onto the duplicated constant (C++ `funcdata_op.cc:111`).  Without
                 // this an equate parked on a shared constant is lost the first time
@@ -1879,6 +1882,11 @@ impl Funcdata {
         outlist: &mut Vec<VarnodeId>,
         is_heritaged: &mut dyn FnMut(&Funcdata, VarnodeId) -> bool,
     ) -> KunaResult<()> {
+        // (kuna) `x s>> x` reads `x` twice, so the list holds it twice. Merged with
+        // itself it would count as a change on every pass.
+        if op1 == op2 {
+            return Ok(());
+        }
         let dead1 = self.obank().get(op1).expect("cse_eliminate_list: stale op1").is_dead();
         let dead2 = self.obank().get(op2).expect("cse_eliminate_list: stale op2").is_dead();
         if !dead1 && !dead2 && self.op_is_cse_match(op1, op2) {

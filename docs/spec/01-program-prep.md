@@ -818,7 +818,8 @@ identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
 reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
 each component's edges, which put libtiff's static `_TIFFVSetField` under its
 export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
-definitions with one name. It is not the default because the most common
+definitions with one name. One that would begin with a digit begins with `_`
+(`??2@YAPAXI@Z` gives `_2_YAPAXI_Z`). It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the
@@ -3459,6 +3460,14 @@ of them, since a Thumb branch cannot reach A32 code without an exchange. Without
 check a Thumb walk over the zero padding before an A32 routine was accepted once its
 branches landed on the A32 instruction starts the extent now yields; an explicit `--isa` states the whole
 image's mode and turns the pass off.
+
+Where flow sets `TMode` at a function's entry it also clears `condit`, the Thumb IT
+state (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs`), over the 16 bytes
+the four instructions of an IT block can cover. Flow that runs on into a literal pool
+can decode a word there as `it`, which commits its condition to the next addresses, and
+no function starts inside an IT block. An `it` of the function itself commits its state
+again when flow decodes it.
+
 `decompiler/crates/kuna-analysis/src/loader/mips_markers.rs` carries the MIPS pair:
 `MipsIsaModePass` (`mips_isa`) paints `ISA_MODE` at MIPS16e/microMIPS entries
 (LSB-set or `st_other` STO-marked), and `MipsMarkerPass` (`mips_gp`) is a register
@@ -4054,11 +4063,20 @@ moves.
   width is not fixed by the data model. With `float` and `double` in the
   vocabulary (4- and 8-byte IEEE on every target the tables apply to) the same
   rule admits `strtod`, `strtof`, `sqrt`, `pow`, `ceil`, `log2` and `modf`, and
-  still rejects `strtold` (`long double` has no fixed width). `strtod_l` is
+  still rejects `strtold` (`long double` has no fixed width). The rows are
+  glibc's, and `LibcPlatform` gives a file the ones its platform declares: macOS's
+  `getxattr` family takes a position, options or both, and its `strerror_r`
+  returns `int`; on Windows a `long` result and the count `read` or `recv`
+  returns are 4 bytes, and a Winsock function takes and returns a pointer-wide
+  `SOCKET` and takes `int` lengths; and
+  `strerror_r` has no row where the file names neither glibc nor macOS, since
+  musl's returns `int`. `strtod_l` is
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
-  converted it by value. `difftime` has a row of its own
+  converted it by value. An import of `ws2_32.dll` or
+  `wsock32.dll` takes the Windows row at its own slot and thunk also in a file that
+  loads Cygwin's C library (`loader/pe_iat.rs (winsock_imports)`). `difftime` has a row of its own
   (`kuna_libcsigs.rs (DIFFTIME)`). Its `time_t` has no spelling in the
   vocabulary, but the `difftime` symbol always takes a pointer-width one: glibc's
   `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit `time_t` on a
@@ -4413,9 +4431,9 @@ moves.
   stream slots named `FILE *`
   (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
   the slots of the signature the shipped tables already give each import, whose
-  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
-  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
-  the named table applies there. Under `glibc` the record carries the eight
+  `size_t` spellings are kept and whose `long` result has 4 bytes, plus `fgetc`,
+  `freopen`, `rewind`, `setbuf` and `vfprintf`, which only the named table
+  declared. Nothing else of the named table applies there. Under `glibc` the record carries the eight
   members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
   `struct _iobuf`, that the image's debug info already holds at that width is
   used as it is; a different type under either name declines. `formatstring
@@ -4776,7 +4794,8 @@ moves.
   `VariantChangeType` and `WSAStartup` are absent because each takes a by-value
   `VARTYPE`/`USHORT`/`WORD`. The reduction rule is the one above, with the
   Windows spellings named — handles and `LPVOID` are `void *`, `DWORD`/`UINT`/`LCID` are unsigned
-  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` pointer-width, `LPCSTR` a `char *`,
+  4-byte, `BOOL`/`LONG` signed 4-byte, `SIZE_T` and `WPARAM` pointer-width, `LRESULT` and
+  `LPARAM` signed and pointer-width, `LPCSTR` a `char *`,
   `LPCWSTR` a `wchar_t *` at the compiler spec's `wchar_size`, `LPDWORD` an
   `unsigned int *` — and a declaration with a slot that has no honest spelling is
   rejected, which is why `SetFilePointerEx` and the `RtlVirtualUnwind` family are
@@ -4944,12 +4963,38 @@ moves.
   table carries is deliberately lifted here: it exists so a *coincidental* spelling
   cannot retype a function the image defines itself, which is a judgement about
   evidence, and the evidence is different once a human or an agent has identified
-  the entry outright. The lookup runs after the declaration is registered and before
-  any assertion is applied, so an explicit `--assert prototype` on the same function
-  still wins. The base table carries `ptrace` for this reason: glibc *declares* it
+  the entry outright. The measured table's rows are the ones the image's platform
+  declares (`LibcPlatform`, read off the image at load), so a Mach-O function declared
+  `removexattr` takes macOS's three parameters, as an import does. The lookup runs after
+  the declaration is registered and before any assertion is applied, so an explicit
+  `--assert prototype` on the same function still wins. The base table carries `ptrace`
+  for this reason: glibc *declares* it
   `long ptrace(enum __ptrace_request, …)` and fetches the rest with `va_arg`, so the
   four fixed slots — glibc's own, and the call form `ptrace(2)` documents — can only
-  come from a table.
+  come from a table. An entry whose prototype something states keeps it: a
+  `prototype` directive, debug information, or the table for the import the loader
+  binds at a stub, since a new name does not change what the stub reaches. For the
+  same reason such a stub returns or not by the import's name
+  (`kuna_calleenoreturn.rs`).
+- **(kuna) What states a prototype** (`PrototypeSource`,
+  `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (state_prototype_source)`):
+  the analysis commit and a `prototype` directive name the source of the prototype
+  they park at an entry, and `Database::stated_prototype` reads the two back.
+  - `DebugInfo`: an address-keyed DWARF prototype, unless functions folded onto the
+    entry disagree on its input count, variadic slot or printed return type; a Go one
+    only with an input per declared formal.
+  - `LibraryTable`: a built-in signature parked by address. Three are left out:
+    `ptrace`'s, which glibc declares variadic and the table does not; one at a PLT
+    stub bound to a function the image defines (`Architecture::plt_local`); and one
+    of an ELF import that the file ties to no library the tables describe
+    (`ConsoleProgram::is_unproven_import`, `loader/elf_plt.rs (unproven_imports)`).
+    Each stub and slot is judged by its own symbol: its version names another library,
+    it has none where glibc's functions have one, or the version tables cannot be read.
+  - `Declared`: a `prototype` directive that resolves to an entry.
+
+  Every park clears the source, so a prototype that was recovered, copied to a thunk
+  or bound by name alone has none
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as
@@ -4972,6 +5017,24 @@ moves.
   parameterless functions. Names from such minimal units retain their namespace
   qualification, so Rust `core::fmt::write` does not become a global `write`
   alias that could inherit the C import's incompatible signature.
+  A type may be in another unit: link-time optimization names it by its
+  `.debug_info` offset (`DW_FORM_ref_addr`), and `-fdebug-types-section` by the
+  signature of its type unit (`DW_FORM_ref_sig8`, or the `DW_AT_signature` of a
+  declaration). The importer reads that type, what it refers to in turn, and the
+  namespaces and classes that qualify its name
+  (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfcrossunit.rs`).
+  GCC defines a type unit's struct at the unit's top level, so its scope is that of
+  the declaration its `DW_AT_specification` refers to
+  (`kuna_dwarfstructs.rs (naming_scope)`).
+  Only an absent `DW_AT_type` means `void`. A reference it cannot follow leaves
+  the type unknown: the return is recovered from the code, and a C prototype with
+  such a parameter is not installed. A declaration whose signature no unit has is
+  unknown wherever it is used by value, and a pointer to it keeps its name. A type
+  is also unknown past two bounds that keep the work and the memory in proportion
+  to the file: a unit's DIEs are read at most about eight times over, which types
+  nested less deep never reach, and an abbreviation table that overlaps another is
+  refused. A function whose abstract origin or
+  specification is in another unit still takes no name or signature from it.
   The default-on `godwarfsig` arm
   (`decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_godwarfsig.rs`)
   recovers complete scalar/pointer contracts from Go compiler units on
@@ -5037,6 +5100,18 @@ moves.
   bitfields and invalid extents are refused. Materialized pointees and fields
   must still match the validated graph; a generic void-pointer fallback cannot
   silently satisfy a typed contract.
+
+  A pointer, map or channel whose target these rules cannot describe, and a
+  function value (a kind-19 subroutine type), do not refuse the signature. Each
+  is one machine word in one integer register whatever it refers to, and DWARF
+  states that it is a pointer, so it is imported as `void *`, and every other
+  formal keeps its declared type. `runtime.selectnbsend` declares a pointer to
+  `runtime.hchan` and a `bool` result: refusing the pointer would leave the
+  result to inference, which prints `void`. A body that only passes such a
+  pointer on would make an integer of it, so it is not left to inference. A type
+  whose target is missing, that is wider than a word, or that a Go kind says is
+  something else still refuses the whole signature
+  (`kuna_godwarfsig.rs (opaque_pointer)`).
 
   A unique function with a scalar or void result may also import up to two Go
   string inputs as their ABI words. Each input needs a Go kind-24, 16-byte
@@ -5255,7 +5330,36 @@ moves.
   zero origin used to be assumed everywhere, so gfortran's `real :: a(3)` read
   as `float a[4]` and `a(-8:-4)` as `float a[1]`;
   (3) stack locals — direct `DW_OP_fbreg` children become typelock|namelock stack
-  symbols at `call_frame_cfa + fbreg`, re-seeded per decompile (§1.1). A frame
+  symbols at the frame base plus `fbreg`, re-seeded per decompile (§1.1). The base
+  is the function's `DW_AT_frame_base`, placed from the stack pointer at entry by
+  `decompiler/crates/kuna-analysis/src/analyzers/dwarf/kuna_dwarfframebase.rs`.
+  GCC states the call frame address, whose place is a constant per architecture;
+  in DWARF 2 it gives that address as a location list instead, a register plus an
+  offset for each stretch of code. A variable has one `fbreg` in all of them, so
+  the base must have one place in all of them: the first stretch starts at the
+  function's entry, each stretch has code and lies in the function's unwind record,
+  and at every row of that record it meets, its register plus its offset is the same
+  place (GCC states a stretch by addresses, not by offsets from the unit's start, in
+  strict DWARF 2 where a unit has code in more than one section);
+  clang adds a constant to it where a call's arguments are pushed. Otherwise clang
+  and rustc state a register, which the function's `.eh_frame` or `.debug_frame`
+  record places. The record gives the call frame address as a register plus an
+  offset. For a frame pointer, every row that uses it must state the same offset.
+  A stack pointer that never moves is where it was at entry. One that does has the
+  offset it has where the line table says the prologue ends, and it is refused
+  where a frame appears only after that mark (a shrink-wrapped function) or the
+  line table is damaged. Nothing is placed from the records unless both sections
+  were read to their ends (`.eh_frame` ends at its zero length) and every record that
+  starts at the function's entry could be read and states the same rows. A record of
+  more than 16 KiB is not read. A record whose format is unknown is passed over: its
+  function is unknown too, and such a function's variables are left out. The length
+  of an entry that records share is checked before the entry is read. The sections
+  are loaded when a function's base first needs them, and one larger than 256 MiB
+  counts as one that cannot be read.
+  Subprograms can share an address and units a line table, so the records and the
+  line tables are each read for at most eight times their size in all, and a
+  register that needs more has no place. Any other list or expression, an absent base
+  and a register the record does not place install no variable. A frame
   location may include `DW_OP_plus_uconst` displacements, as emitted for interior
   equivalence views. Each unsigned LEB128 operand is decoded and added without
   signed overflow; truncated operands and dereference, piece, register, or value
@@ -11391,7 +11495,22 @@ proof takes eleven case blocks of coreutils `mv` (i386 without `.eh_frame`) out 
 the function list, three of which were there before the resumed walk. On the
 fixtures `gapwalkswitch_i386` (a frame) and `gapwalkloop_i386` (a loop and no frame) the function only the gap walk finds is listed and none of its case
 blocks is; on the fixture `calltailtable_x64` all six functions of the
-tail-call table are. On the fixture
+tail-call table are. The Listing does not decode the cases of an i386 switch, so
+there the gap walk also proposes blocks that no table names and only a case leads
+to. For a table the proof covers, i386 therefore drops the gap-walk entries in the
+code its cases run into (`Frames::case_code`): by falling through, and by branches
+made while the stack pointer is off its entry value; any other branch can be a tail
+call. Another function may follow a call that never returns, and a callee's nearest
+`ret` may be another function's, so the way to the jump and the way from it pass
+only direct calls whose callee is seen to return, itself read under the same rule
+(`Calls::Seen`). A call of an import ends the way. The proof prefers such a way to
+the jump too, and takes any other only where none exists: with a wrong stack height,
+handlers that tail-call their dispatcher look like blocks of a loop. An entry in the
+case code stays when it follows alignment padding, or when a near call's bytes reach
+it or a 32-bit word of a loaded segment spells its address
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_casecode.rs (unsupported)`).
+On the fixture `casecode_i386` one such block is no longer a function, and nine
+entries near it stay. On the fixture
 `calltable_x86_64` the two functions of the
 called table are found, its read stops at the next switch's cases, the
 labels of an unchecked jump table are not functions, and the prologue-shaped

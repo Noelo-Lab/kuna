@@ -143,6 +143,7 @@ impl AnalysisPass for FormatStringStaticPass {
             types.get_size_of_pointer() as u32,
             types.get_size_of_long() as u32,
         );
+        let platform = crate::protos::kuna_libcsigs::LibcPlatform::of(ctx.file);
         let mut imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
         imports.extend(listing.library_names().iter().map(|(addr, name)| (name.clone(), *addr)));
         let dbg = trace_enabled();
@@ -159,7 +160,7 @@ impl AnalysisPass for FormatStringStaticPass {
         for (name, addr) in &imports {
             let Some(slot) = gettext_msgid_slot(name) else { continue };
             let Some(pieces) =
-                crate::protos::declared_libc_prototype(name, types, word_size, naming)
+                crate::protos::declared_libc_prototype(name, types, word_size, naming, platform)
             else {
                 continue;
             };
