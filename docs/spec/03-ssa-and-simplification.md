@@ -3706,6 +3706,16 @@ logically-sized ones. It is all-or-nothing by construction: any placeholder the
 trace cannot legalize aborts the whole transform with no IR change (marks are
 cleared, `subflow.rs (SubvariableFlow::do_trace)`).
 
+(kuna) Tracing forward, a reader whose output the trace already holds is left to
+the walk back from that output. An output that already has the logical size and
+mask (a byte-sized boolean result, for one) is kept as it is and never walked back,
+so such a reader is traced like any other
+(`subflow.rs (SubvariableFlow::stands_for_itself)`). Upstream's `traceForward`
+skips it, and the op then keeps reading the old wide value: in
+`u16 r = a & 1; r += (a & 1) != 1;` the argument is narrowed to a byte, the old
+2-byte input moves to a temporary nothing writes, and the comparison prints that
+temporary as an unset local. Pinned by `tests/stages/kuna-keptcompare.xml`.
+
 An aligned, contiguous byte slice also retains its original machine-storage
 slice for P9 source comments. Its address respects the source space's byte
 order. A bit-field extraction that cannot describe a byte slice does not claim

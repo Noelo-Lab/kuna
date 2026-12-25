@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A comparison beside the value it tests, both narrowed to a byte (clang -O0).
+
+      unsigned short f(unsigned short a)
+      { unsigned short r = a & 1; r += r != 1; return r; }
+      unsigned short g(unsigned short a, unsigned short b)
+      { unsigned short r = a & 1; r ^= (r != 1) & b; return r; }
+
+    The result of the comparison is a byte already, so the narrowing kept it and
+    left the comparison reading the 2-byte argument, which it had replaced:
+    `(a0 & 1) + ((v1 & 1) != 1)` with a v1 that nothing sets.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e56689f8668945fe0fb745fe83e001668945fc0fb745fc83f8010f95c024010fb6c80fb745fc01c8668945fc668b45fc5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="f"/>
+<bytechunk space="ram" offset="0x100040" readonly="true">
+554889e56689f06689f966894dfe668945fc0fb745fe83e001668945fa0fb745fa83f8010f95c024010fb6c80fb745fc21c10fb745fa31c8668945fa668b45fa5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100040" name="g"/>
+</binaryimage>
+<script>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KEPTCOMPARE #1: the comparison under a sum reads the argument" min="1" max="1">^  return \(a0 &amp; 1\) \+ \(\(a0 &amp; 1\) != 1\);</stringmatch>
+<stringmatch name="KEPTCOMPARE #2: the comparison under an xor reads the argument" min="1" max="1">^  return a0 &amp; 1 \^ \(a0 &amp; 1\) != 1 &amp; a1;</stringmatch>
+<stringmatch name="KEPTCOMPARE #3: no local is declared" min="0" max="0">^  .* v[0-9]+;</stringmatch>
+</decompilertest>
