@@ -6198,6 +6198,31 @@ impl FuncProto {
         Ok(())
     }
 
+    /// (kuna) Take back the type each size-locked parameter was given at the end
+    /// of an earlier pass ([`Self::refine_size_locked_input`]), so a restarted
+    /// analysis starts from the declared size alone, as
+    /// [`Self::clear_unlocked_output`] does for the return value.
+    pub fn reset_size_locked_inputs(&mut self, factory: &dyn TypeFactory) -> KunaResult<()> {
+        if self.store.is_none() {
+            return Ok(());
+        }
+        for i in 0..self.num_params() {
+            if let Some(param) = self.store_mut().get_input_mut(i).filter(|p| p.is_size_type_locked()) {
+                param.reset_size_lock_type(factory)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// (kuna) Give the size-locked parameter `i` the type `ct` its value was
+    /// inferred to have. Its place, size and lock stay as declared.
+    pub fn refine_size_locked_input(&mut self, i: int4, ct: Rc<Datatype>) -> KunaResult<()> {
+        match self.store_mut().get_input_mut(i) {
+            Some(param) => param.override_size_lock_type(ct),
+            None => Ok(()),
+        }
+    }
+
     /// Clear all input parameters regardless of lock (C++ `clearInput`).
     pub fn clear_input(&mut self) {
         self.store_mut().clear_all_inputs();
