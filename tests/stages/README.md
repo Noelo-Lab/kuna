@@ -221,6 +221,10 @@ max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
 
+`kuna-iteregion-twovariables.xml` checks option `iteregion on` on clang -O0
+i386: an if/else whose arms assign two parameters, both through EAX, keeps its
+branches, and the one whose arms assign one parameter prints as `?:`.
+
 `kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
 pointer the compiler set to null before a test and the test's one clause
 overwrote with a call prints the null as the `else` arm, and an integer zero
