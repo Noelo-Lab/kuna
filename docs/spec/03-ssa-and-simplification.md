@@ -2697,6 +2697,12 @@ of the stack-pointer or the frame register (`subtracts_bases`). A difference
 of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
 difference of the two objects and keeps the realigned frame.
 
+(kuna) **Known bits of a collected sum.** `RuleCollectTerms` moves a term into an inner
+addition, whose output then has another value under the known zero bits of the old one:
+`v += (f + v) << 7; h[v & 3]` indexed element 0. The masks of the partial sums are
+computed again (`ruleaction_1.rs (refresh_partial_sums)`).
+`kuna-cli/tests/collected_terms_cli.rs` pins it.
+
 `RuleMultiCollapse` keeps its operand traversal, marked-output list and
 temporary rewrite operands in local inline scratch. Wide or deeply nested
 phis can spill to owned buffers without changing visit order. Both success and

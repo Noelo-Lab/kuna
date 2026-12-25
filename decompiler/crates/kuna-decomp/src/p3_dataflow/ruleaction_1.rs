@@ -222,6 +222,22 @@ impl RuleCollectTerms {
     }
 }
 
+/// (kuna) Recompute the non-zero masks of the partial sums from `op` up to, but not
+/// including, `root`. Moving a term changes their values, only the root keeps its own.
+fn refresh_partial_sums(data: &mut Funcdata, op: OpId, root: OpId) {
+    let mut cur = op;
+    while cur != root {
+        let Some(o) = data.obank().get(cur) else { return };
+        let Some(out) = o.get_out() else { return };
+        let mask = crate::op::get_nz_mask_local(o, data.vbank(), false, &|_| false);
+        if let Some(v) = data.vbank_mut().get_mut(out) {
+            v.set_nz_mask(mask);
+        }
+        let Some(next) = data.lone_descend(out) else { return };
+        cur = next;
+    }
+}
+
 impl Rule for RuleCollectTerms {
     fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
         if !grouplist.contains(&self.group) {
@@ -319,6 +335,8 @@ impl Rule for RuleCollectTerms {
                         data.op_set_input(op_i, new_out, slot_i)
                             .expect("RuleCollectTerms: op_set_input new_out");
                     }
+                    refresh_partial_sums(data, op_i, op);
+                    refresh_partial_sums(data, op_im1, op);
                     return 1;
                 }
                 i += 1;
@@ -360,6 +378,7 @@ impl Rule for RuleCollectTerms {
                     (e.get_op(), e.get_slot())
                 };
                 data.op_set_input(op_j, zero, slot_j).expect("RuleCollectTerms: zero out constant");
+                refresh_partial_sums(data, op_j, op);
             }
         }
         let lumped = data.new_constant(vn1sz, coef1);
@@ -368,6 +387,7 @@ impl Rule for RuleCollectTerms {
             (e.get_op(), e.get_slot())
         };
         data.op_set_input(op_lc, lumped, slot_lc).expect("RuleCollectTerms: lumped constant");
+        refresh_partial_sums(data, op_lc, op);
 
         1
     }

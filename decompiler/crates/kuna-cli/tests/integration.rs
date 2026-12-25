@@ -169,6 +169,9 @@ mod tail_variables_cli;
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
 
+#[path = "collected_terms_cli.rs"]
+mod collected_terms_cli;
+
 #[path = "buildstamp_cli.rs"]
 mod buildstamp_cli;
 
