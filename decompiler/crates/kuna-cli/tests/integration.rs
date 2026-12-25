@@ -481,6 +481,9 @@ mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+
+#[path = "sign_field_cli.rs"]
+mod sign_field_cli;
 #[path = "ptrptr_round_trip.rs"]
 mod ptrptr_round_trip;
 
