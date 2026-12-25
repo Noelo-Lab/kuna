@@ -126,6 +126,7 @@ mod kuna_cppnames;
 pub use kuna_cppnames::merge_symbols as merge_cpp_symbols;
 mod kuna_dwarfbounds;
 mod kuna_dwarfbyref;
+mod kuna_dwarfcrossunit;
 mod kuna_dwarfframebase;
 mod kuna_dwarflocation;
 pub(crate) mod kuna_dwarfcomplex;
@@ -239,8 +240,12 @@ struct DieSnap {
     external: Option<bool>,
     /// `DW_AT_low_pc` resolved to a VMA, if present (marks a *defined* function).
     low_pc: Option<u64>,
-    /// `DW_AT_type` reference (the offset of the referenced type DIE in this unit).
+    /// `DW_AT_type` reference: the offset of the type DIE in this unit, or the key
+    /// `kuna_dwarfcrossunit` gives one outside it.
     type_ref: Option<usize>,
+    /// The signature the `DW_AT_type` names its type by, or without one the
+    /// `DW_AT_signature` a declaration names its definition by.
+    type_signature: Option<u64>,
     /// `DW_AT_byte_size` (base_type/pointer/struct sizing; on a `DW_TAG_member`
     /// it is the DWARF 2/3 bitfield CONTAINER width).
     byte_size: Option<u64>,
@@ -350,6 +355,7 @@ impl DieSnap {
             external: None,
             low_pc: None,
             type_ref: None,
+            type_signature: None,
             byte_size: None,
             data_member_location: None,
             member_location_unknown: false,
@@ -420,15 +426,37 @@ fn snapshot_unit_with_go(
     dwarf: &gimli::Dwarf<Reader<'_>>,
     unit: &gimli::Unit<Reader<'_>>,
     abi: kuna_dwarfbyref::ArgumentAbi,
+    go: Option<&mut kuna_godwarfsig::UnitExtras>,
+) -> (BTreeMap<usize, DieSnap>, bool) {
+    snapshot_entries(dwarf, unit, unit.entries(), None, abi, go)
+}
+
+/// One type DIE, and those under it, to snapshot in place of a whole unit.
+struct Subtree {
+    /// The language of the unit, whose root DIE is not read.
+    language: Option<gimli::DwLang>,
+    /// Leave out the DIEs under it.
+    alone: bool,
+}
+
+/// Snapshot the DIEs `cursor` reaches: a unit's, or one `subtree`, whose root has
+/// depth 1.
+fn snapshot_entries(
+    dwarf: &gimli::Dwarf<Reader<'_>>,
+    unit: &gimli::Unit<Reader<'_>>,
+    mut cursor: gimli::EntriesCursor<'_, Reader<'_>>,
+    subtree: Option<Subtree>,
+    abi: kuna_dwarfbyref::ArgumentAbi,
     mut go: Option<&mut kuna_godwarfsig::UnitExtras>,
 ) -> (BTreeMap<usize, DieSnap>, bool) {
     let mut map: BTreeMap<usize, DieSnap> = BTreeMap::new();
     // Parent stack of (offset, depth) to attach children to their parent.
     let mut stack: Vec<(usize, isize)> = Vec::new();
-    let mut language = None;
-    let mut c_unit = false;
+    let is_c = |language| matches!(language, Some(gimli::DW_LANG_C | gimli::DW_LANG_C89
+        | gimli::DW_LANG_C99 | gimli::DW_LANG_C11 | gimli::DW_LANG_C17));
+    let mut language = subtree.as_ref().and_then(|subtree| subtree.language);
+    let mut c_unit = is_c(language);
     let escape_names = symbolnamechars_mode() != NameChars::Off;
-    let mut cursor = unit.entries();
     loop {
         let entry = match cursor.next_dfs() {
             Ok(Some(entry)) => entry,
@@ -441,14 +469,18 @@ fn snapshot_unit_with_go(
             Err(_) => break,
         };
         let off = entry.offset().0;
-        let depth = entry.depth();
+        let depth = entry.depth() + isize::from(subtree.is_some());
+        if let Some(subtree) = &subtree {
+            if !map.is_empty() && (depth <= 1 || subtree.alone) {
+                return (map, true);
+            }
+        }
         if depth == 0 {
             language = match entry.attr_value(gimli::DW_AT_language) {
                 Some(gimli::AttributeValue::Language(value)) => Some(value),
                 _ => None,
             };
-            c_unit = matches!(language, Some(gimli::DW_LANG_C | gimli::DW_LANG_C89
-                | gimli::DW_LANG_C99 | gimli::DW_LANG_C11 | gimli::DW_LANG_C17));
+            c_unit = is_c(language);
         }
 
         // Pop the parent stack back to this DIE's parent level.
@@ -514,8 +546,11 @@ fn snapshot_unit_with_go(
         }
         let type_attr = entry.attr_value(gimli::DW_AT_type);
         snap.has_type_attribute = type_attr.is_some();
-        if let Some(gimli::AttributeValue::UnitRef(o)) = type_attr {
-            snap.type_ref = Some(o.0);
+        snap.type_ref = type_attr.as_ref().map(|value| kuna_dwarfcrossunit::type_key(value, unit));
+        if let Some(gimli::AttributeValue::DebugTypesRef(signature)) =
+            type_attr.or_else(|| entry.attr_value(gimli::DW_AT_signature))
+        {
+            snap.type_signature = Some(signature.0);
         }
         if let Some(v) = entry.attr_value(gimli::DW_AT_byte_size) {
             snap.byte_size = v.udata_value();
@@ -590,6 +625,10 @@ fn snapshot_unit_with_go(
                     .map_or(ResultOrigin::Unresolved, |off| ResultOrigin::Local(off.0)),
                 _ => ResultOrigin::Unresolved,
             };
+            // The declaration states the result, and it cannot be read.
+            if snap.result_origin == ResultOrigin::Unresolved && !snap.has_type_attribute {
+                snap.type_ref = Some(kuna_dwarfcrossunit::UNREADABLE);
+            }
         }
         snap.fixed_declaration = prototyped_language && snap.declaration && snap.tag == gimli::DW_TAG_subprogram
             && snap.result_origin == ResultOrigin::Direct
@@ -1311,6 +1350,8 @@ impl DwarfPass {
         let linkage_definitions = kuna_dwarflinkage::definitions(ctx, &linkage_imports);
         let go_target = ctx.file.is_little_endian() && ctx.file.architecture() == object::Architecture::X86_64;
         let mut go_facts = kuna_godwarfsig::Facts::default();
+        let abi = kuna_dwarfbyref::argument_abi(ctx.file.format(), ctx.file.architecture());
+        let mut held = kuna_dwarfcrossunit::Units::new(&dwarf, abi, complex_max);
         let mut units = dwarf.units();
         while let Ok(Some(header)) = units.next() {
             let Ok(unit) = dwarf.unit(header) else { continue };
@@ -1318,7 +1359,7 @@ impl DwarfPass {
             let (mut dies, complete) = snapshot_unit_with_go(
                 &dwarf,
                 &unit,
-                kuna_dwarfbyref::argument_abi(ctx.file.format(), ctx.file.architecture()),
+                abi,
                 go_target.then_some(&mut go),
             );
             if complex_max > 0 {
@@ -1331,7 +1372,8 @@ impl DwarfPass {
                 && kuna_dwarfsignatures::has_signature_information(&dies);
             let bodies = std::cell::LazyCell::new(|| kuna_dwarfframebase::body_starts(&unit, &line_bytes));
             let witnessed = kuna_mipsimportdecl::witnessed(&dwarf, &unit, &linked_calls);
-            for (offset, snap) in &dies {
+            let dies = held.enter(&dwarf, dies);
+            for (offset, snap) in kuna_dwarfcrossunit::own(&dies) {
                 match snap.tag {
                     gimli::DW_TAG_subprogram => {
                         if snap.declaration {
@@ -1460,7 +1502,7 @@ impl DwarfPass {
                     _ => {}
                 }
             }
-            go_facts.append_unit(dies, go);
+            go_facts.append_unit(held.leave(dies), go);
         }
         out.mips_import_declarations = void_declarations.finish(&linkage_imports);
         if !go_facts.is_empty() {

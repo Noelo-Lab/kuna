@@ -255,6 +255,10 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
+vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
+`fmov w0,s0`) kept the per-byte counts above its low byte.
+
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and
 the second against the doubleword at base plus eight, in both byte orders.
@@ -631,6 +635,41 @@ callee with no branch or call, folded onto the call address (`inline_ez_clone`),
 leaves the map alone and adds none. The ranges outlive the simplifications that
 later drop a dead block, and are what a decompile reports as its function's body
 (§1, *coverage*).
+
+(kuna `flowgraph`) Beside the decoded ranges, the drive keeps on request the
+control-flow graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
+`Funcdata::flow_graph`), read from the same `visited` map right after
+`generate_blocks`. Flow's blocks are p-code blocks, and one can start inside a
+machine instruction: an x86 `REP` prefix branches back to its own first op, and
+a conditionally executed ARM instruction branches over its own effect. So the
+graph is projected onto instructions, the steps the decoded ranges count, a step
+with delay slots being one instruction and an op a fixup replaced still being its
+instruction's first. A block starts at the entry, at an
+instruction with other than exactly one predecessor, and after an instruction
+that does more than fall into the next one; a call ends no block, and neither
+does an instruction whose p-code branches only within itself or only to the next
+instruction. An edge is named only where the p-code proves its kind: `True` and
+`False` for the two ways out of one conditional branch, `Indirect` for a case of
+a recovered jump table, `Unconditional` for an instruction's one way out. A
+block's exit says how control can leave the function there: a return, a halt (a
+call that does not return, or the edge of a function the flow stopped at), a
+decode that failed, or a computed jump with no recovered table. Where
+`funcboundflow` cuts a fall-through at the next function's entry after padding,
+the halt it plants on the last no-op, which starts no instruction, ends that
+no-op as the block's exit. A dispatch that can return to its caller has a
+synthetic return one byte past its jump, where no instruction is decoded: it is
+the jump's own exit, not a step. A flow the projection cannot read as
+instructions, such as a branch into the middle of another instruction's p-code,
+keeps no graph rather than a partial one. Nothing
+prints the graph, and it is built only on a thread that asked for it with
+`kuna_flowgraph::keep(true)`. A decompile made on one reports it as `FuncResult::flow` in the target's
+address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
+the result store as the ranges go, and keeps it when only the C failed to render.
+It keeps it too when the decompile fails after its flow: the failure drops the
+function's `Funcdata`, so the driver watches the entry
+(`kuna_flowgraph.rs (Watch)`) and takes the graph of the last flow followed for
+it, whose instructions were decoded all the same. The decoded ranges of a failed
+decompile stay empty, so coverage counts none of it.
 
 **The dead list is a list, and the walk must treat it as one.** The C++ holds
 `std::list<PcodeOp *>::iterator`s directly (`insertiter` on each op), so
