@@ -1098,11 +1098,7 @@ mod tests {
         // table, so it must reach BOTH tables: the imports-only restriction on the
         // measured extension is about a coincidental spelling, and an operator who
         // named the entry outright is not a coincidence.
-        let types = kuna_decomp::dtype::TypeFactoryImpl::new();
-        types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
-        types.setup_sizes(Some(4), 4, 4);
-        let _ = types.cache_core_types();
+        let types = fmt_factory();
         let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("base table name");
         assert_eq!(base.name, "ptrace");
         assert_eq!(base.intypes.len(), 4);
