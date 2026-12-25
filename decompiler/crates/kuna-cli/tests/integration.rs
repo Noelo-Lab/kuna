@@ -130,6 +130,9 @@ mod arm_isa_cli;
 #[path = "arm_variadic_returns.rs"]
 mod arm_variadic_returns;
 
+#[path = "cut_division_cli.rs"]
+mod cut_division_cli;
+
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
 
@@ -159,6 +162,9 @@ mod test_selection_cli;
 
 #[path = "broken_pipe.rs"]
 mod broken_pipe;
+
+#[path = "tail_variables_cli.rs"]
+mod tail_variables_cli;
 
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
@@ -1202,5 +1208,8 @@ mod memstated_round_trip;
 mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
+
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

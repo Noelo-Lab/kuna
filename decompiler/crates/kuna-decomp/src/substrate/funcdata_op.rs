@@ -1879,6 +1879,11 @@ impl Funcdata {
         outlist: &mut Vec<VarnodeId>,
         is_heritaged: &mut dyn FnMut(&Funcdata, VarnodeId) -> bool,
     ) -> KunaResult<()> {
+        // (kuna) `x s>> x` reads `x` twice, so the list holds it twice. Merged with
+        // itself it would count as a change on every pass.
+        if op1 == op2 {
+            return Ok(());
+        }
         let dead1 = self.obank().get(op1).expect("cse_eliminate_list: stale op1").is_dead();
         let dead2 = self.obank().get(op2).expect("cse_eliminate_list: stale op2").is_dead();
         if !dead1 && !dead2 && self.op_is_cse_match(op1, op2) {

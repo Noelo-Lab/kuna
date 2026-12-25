@@ -955,6 +955,12 @@ pointer. A test of a body value, an unoptimized function's frame counter and a
 walk to a pointer argument stay do-while loops. `option looptest binary`
 restores every do-while.
 
+`kuna-looptest-address.xml` checks clang -O1 x86-64 loops whose test reads through
+the stepped pointer: a first field, a first field compared with 0 and an element of
+an array that is the first field. Each keeps its bottom test (`while (v1->k)`),
+where the plan printed the pointer itself (`while (p)`). A test that compares the
+pointer prints at the top.
+
 `kuna-switchmerge.xml` checks option `switchmerge`: two AArch64 range-checked
 jump tables on one selector, the second reached when the first's range check
 fails, print as one `switch` whose holes take the one `default:` arm. In `f`
@@ -1105,6 +1111,14 @@ with no bound, and its row 10 lands in a part split off below the entry, as gcc
 places a `.cold` block: that row is real, so the table keeps it and ends at row
 28, the first read from the map. One pass, no option. Source:
 `fixtures/kuna-bytemap-noguard.asm`.
+
+`kuna-switchfirstslot.xml` checks a switch in a loop that is entered with a
+constant index: the word of the table that index selects is followed first, and
+the case it leads to brings flow back to the dispatch with the whole range.
+`kuna-switchfirstfar.xml` checks the same switch with its cases out of a table's
+reach: the jump stays unresolved and says so. `kuna-switchfirstfarword.xml` checks
+it with a table of addresses, and `kuna-switchfirsttag.xml` where only the alignment
+of the destination puts the case out of reach.
 
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
@@ -1582,6 +1596,9 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-devirtualize-sound.xml` | A devirtualized function must not print anything false about its program: loops whose exit tests need more than two observed counter values, branches on memory, globals and pointer arguments, two branches to one label, values across System V calls, two virtual exits into one native epilogue that must run once, a virtual branch decided by a flag a join merged, memory a call writes through a stack-passed pointer and past the first 16 bytes behind a pointer argument. The synthetic `devirt_vm2_x86_64` fixture runs twenty hand-written bytecode programs through one interpreter; three of them report an incomplete program in the header | P2 flow-follow (VM devirtualization) | the default `auto`, one pass (strict correctness fixes) |
 | `kuna-devirtualize-frame.xml` | A read through a computed frame address in a devirtualized function is printed ahead of every direct write of frame storage it may read. The `devirt_frame_x86_64` fixture (gcc -O0 from `devirt_frame_x86_64.c`) is a hand-written Tigress-style interpreter whose program reads `st[i]`, stores the sum to `st[2]` and reads `st[i]` again; the first read printed inside both sums, so the one after the store read `st[2]` back for `i = 2` | P6 implied expressions (`p6_variables/kuna_stackloadcover.rs` `crosses_write`, body policy `loads_before_frame_writes`) | the default `auto`, one pass (strict correctness fix) |
 | `kuna-devirtualize-slot.xml` | A value stays out of a frame slot that a read through a computed frame address may still see. The `devirt_slot_x86_64` fixture (gcc -O0 from `devirt_slot_x86_64.c`) is a hand-written Tigress-style interpreter whose program computes `st[0] & st[1]` and then reads `st[i]`; the AND took `st[1]`'s variable and printed as `v2[1] &= v2[0];` ahead of the read, which returned 8 for `a = 7` where the program returns 16 | P6 merge (`p6_variables/kuna_slotloadorder.rs` `keeps_apart`, in the copy and adjacent merges) | the default `auto`, one pass (strict correctness fix) |
+| `kuna-devirtualize-store.xml` | A store into a devirtualized frame through an address the program keeps XOR-ed or offset had no guard, so a later read of the slot kept the value from before it: `store_through_a_keyed_address` and one path of `store_on_each_branch` in the `devirt_store_x86_64` fixture printed `return a0;` where the program returns `a0 + 5` | P3 heritage (`p3_dataflow/kuna_framestores.rs` `mark`, body policy `guard_stack_stores`) | the default `auto`, one pass (strict correctness fix) |
+
+| `kuna-deobfuscate-again.xml` | Setting `option deobfuscate` again and decompiling the same function again printed the raw interpreter: the second recovery read its instructions from the body the first one had installed, and the header of the first result stayed on the page, after `off` too. `sw_writable` of the `devirt_interp_x86_64` fixture is decompiled six times in one session, with the technique named four times and off twice, with and without a new `load function`; two comments the user attached, one the recovered body prints and one the interpreter prints, have to survive all of them | P2 flow-follow (`kuna_deobf.rs` `front` and `clear_stale_warnings`) | `option deobfuscate devirtualize` vs `option deobfuscate off` in one session (strict correctness fix) |
 | `kuna-riscv64-int-float-struct.xml` | RISC-V lp64d passes and returns `struct { long a; double b; }` in a0 + fa0, `{ float, int }` in fa0 + a0 and `{ float, double }` in fa0 + fa1; riscv64-fp.cspec joined all three into a1:a0, so callees read the floating field from an unnamed fa0 and callers stored a stray a1 into it | P4 calls (riscv64-fp.cspec `float-field-struct` and `float-integer-struct` rules, `p4_calls/kuna_aggregateabi.rs` `assign_fields`) | none, one pass (strict correctness fix) |
 | `kuna-riscv32-int-float-struct.xml` | RISC-V ilp32d passes and returns the padded `struct { int a; double b; }` in a0 + fa0; riscv32-fp.cspec passed it through a pointer, so `take_id` subtracted the address of `s` | P4 calls (riscv32-fp.cspec direct-field rules) | none, one pass (strict correctness fix) |
 | `kuna-riscv-narrow-float-struct.xml` | the direct-field rules of the hard-float RISC-V models also reached soft-float (lp64) and single-float (lp64f) images, which pass `struct { long a; double b; }` in a0 + a1, so `put_ld` stored an unnamed a1 into `gd` | P4 calls (`p4_calls/kuna_riscvfloatabi.rs` `apply` drops the rules when the ELF header states a float ABI narrower than double) | none, one pass (strict correctness fix) |
@@ -2172,6 +2189,10 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
 
+`kuna-cse-self-match.xml` checks that a signed shift of a value by itself
+decompiles: the shift reads one value twice and was merged with itself, a change
+that never ended.
+
 `kuna-countedwalk.xml` checks option `countedwalk` (default `off`) on ChaCha20
 built for AArch64 Android, whose 64-byte keystream block at `sp + 0x40` an
 8-byte loop and a byte loop walk with post-indexed loads, each ended by a
@@ -2206,3 +2227,13 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-a64lowregister.xml` checks that `fcvtzs` and `umov` into `w0` leave the pointer
+whole that the function passes on in `x0` on its other path, and that `fmov w1,s0`
+leaves the parameter in `s0` a `float`.
+
+`kuna-a64halffixed.xml` checks that the four half-precision conversions to a fixed-point
+number with 4 fraction bits multiply by 16.
+
+`kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
+one copies the 16 bits.

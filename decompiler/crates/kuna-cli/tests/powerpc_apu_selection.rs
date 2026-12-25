@@ -117,7 +117,8 @@ fn shared_apu_requirements_preserve_altivec_and_hard_float() {
             assert!(output.status.success(), "{output:?}");
             let vector = String::from_utf8(output.stdout).unwrap();
             assert!(!vector.contains("halt_baddata"), "{vector}");
-            assert!(vector.contains("= 0;"), "{vector}");
+            // C has no assignment to an array, so the 16-byte store is a copy of its bytes.
+            assert!(vector.contains("__builtin_memset(") && vector.contains(",0,0x10);"), "{vector}");
             if apu || embedded {
                 let (choose, _) = decompile(&path, "choose", &[]);
                 check_emitted_c(&choose, "choose(0, 17, 23) != 17 || choose(1, 17, 23) != 23");
