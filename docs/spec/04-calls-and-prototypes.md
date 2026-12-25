@@ -2275,9 +2275,11 @@ that machinery.
   words pushed for the call to an `add esp,n` behind it is not taken, and two paths that
   disagree refuse the whole function. The `ret` that ends a `finally` part is not a
   return: it goes to the address pushed before that part (`after_finally`, known by the
-  handler right behind the `ret`), which the walk of a callee follows too. A call whose
-  caller removes more after it keeps its pop open in its prototype, which bounds its
-  arguments. A word that a call releases is its argument though the slot was part of a
+  handler right behind the `ret`), which the walk of a callee follows too, also where a
+  call of a constructor's leaves its stack pointer unknown. A call whose caller removes
+  more after it keeps its pop open in its prototype, which bounds its arguments, unless
+  the callee releases every stack word it touches
+  (`kuna_calleepurge.rs (releases_all_it_touches)`): then the pops free locals. A word that a call releases is its argument though the slot was part of a
   `try` frame, whose address escapes (`checkInputTrialUse`).
   **A nested routine's frame** is a stack argument its caller removes into ECX (`push
   ebp; call f; pop ecx`). ECX is an argument register, so the next call seemed to take
@@ -2290,7 +2292,7 @@ that machinery.
   round's value (`last_push_round`, in `StackSolver::build`), so the frame below the
   loop is right. The clears of the earlier rounds do not print.
 
-  On 22 Delphi programs, against an argument count from the machine code, 78.8% of the
+  On 22 Delphi programs, against an argument count from the machine code, 84.2% of the
   direct calls of functions with stack arguments print the right number of arguments
   (51.0% without these rules).
 

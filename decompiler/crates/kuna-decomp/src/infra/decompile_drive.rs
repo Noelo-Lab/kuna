@@ -231,8 +231,13 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_declared_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
-    fn query_call_cleanup(&self, call_at: &Address) -> u32 {
-        if !self.arch().kuna_retpop && !crate::p4_calls::kuna_delphiregister::applies(self.arch()) {
+    fn query_call_cleanup(&self, entry: &Address, call_at: &Address) -> u32 {
+        let delphi = crate::p4_calls::kuna_delphiregister::applies(self.arch());
+        if !self.arch().kuna_retpop && !delphi {
+            return 0;
+        }
+        // Delphi frees its locals with pops too (`pop ecx; pop edx`).
+        if delphi && crate::p4_calls::kuna_calleepurge::releases_all_it_touches(self.arch(), entry) {
             return 0;
         }
         crate::p4_calls::kuna_calleepurge::call_cleanup(self.arch(), call_at)

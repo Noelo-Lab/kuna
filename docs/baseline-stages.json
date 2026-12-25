@@ -2269,6 +2269,7 @@
     "data:KUNA-DELPHISTACK #4: the slot under the pushes keeps its value",
     "data:KUNA-DELPHISTACK #5: a call through the class's table passes the object",
     "data:KUNA-DELPHISTACK #6: what a function saves around a call through a pointer comes back",
+    "data:KUNA-DELPHISTACK #7: a constructor with a try releases both its stack arguments",
     "data:KUNA-ENTRYMAINPROTO #10: the startup's call of _main passes the declared three, one pushed ahead of another call",
     "data:KUNA-ENTRYMAINPROTO #11: a program's own call of _main takes nothing from the call before",
     "data:KUNA-ENTRYMAINPROTO #12: a thunk takes its target's convention with the declaration",

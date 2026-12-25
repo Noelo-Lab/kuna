@@ -304,6 +304,16 @@ pub(crate) fn words_left(arch: &Architecture, entry: &Address) -> u32 {
     s.ret_pops.map_or(0, |pop| (s.touched + 4).saturating_sub(pop as u32) / 4)
 }
 
+/// Do the returns of the direct call target `entry` release every stack word it touches as
+/// an argument? False where it touches none that the walk knows.
+pub(crate) fn releases_all_it_touches(arch: &Architecture, entry: &Address) -> bool {
+    if !applies(arch) || entry.is_invalid() {
+        return false;
+    }
+    let s = summary(arch, entry, DEPTH);
+    s.touched > 0 && s.ret_pops.is_some_and(|pop| s.touched + 4 <= pop as u32)
+}
+
 /// What an instruction inside a block does to the stack pointer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StackUse {
@@ -1605,7 +1615,9 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         };
         let (ops, len) = (&insn.0, &insn.1);
         let mut s = step_with(ops, &regs, state, track);
-        pushed.extend(s.pushed.map(|to| (at, to)));
+        // A constructor's stack pointer is unknown after the call that allocates the object.
+        let push = s.pushed.or_else(|| delphi.then(|| step(ops, &regs, State::at_entry()).pushed)?);
+        pushed.extend(push.map(|to| (at, to)));
         if s.ret.is_some() && delphi {
             if let Some(next) = crate::p4_calls::kuna_delphiregister::after_finally(&pushed, at) {
                 work.push((next, s.state));

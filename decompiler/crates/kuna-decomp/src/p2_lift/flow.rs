@@ -593,9 +593,9 @@ pub trait FlowEnvironment {
         None
     }
 
-    /// The stack bytes the caller removes right after the direct call at
+    /// The stack bytes the caller removes right after the direct call of `entry` at
     /// `call_at`. See [`crate::p4_calls::kuna_calleepurge`].
-    fn query_call_cleanup(&self, _call_at: &Address) -> u32 {
+    fn query_call_cleanup(&self, _entry: &Address, _call_at: &Address) -> u32 {
         0
     }
 
@@ -3565,7 +3565,7 @@ truncating the fall-through here"
             let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
             if let Some(call_at) = call_at {
                 if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
-                    fc.set_caller_cleanup(self.env.query_call_cleanup(&call_at));
+                    fc.set_caller_cleanup(self.env.query_call_cleanup(&callee, &call_at));
                 }
                 fc.set_argument_pops(self.env.query_call_argument_pops(&callee, &call_at));
                 let args = self.env.query_call_stack_arg_bytes(&callee, &call_at);
