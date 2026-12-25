@@ -3,7 +3,7 @@
     kuna-owned correctness fix (no option): the x86 description
     (specs/Ghidra/Processors/x86/data/languages/ia.sinc).
 
-    24 SSE and MMX instructions only write their destination, but their user
+    29 SSE and MMX instructions only write their destination, but their user
     ops named it as the first source too:
         pshuflw  $0x1b,%xmm5,%xmm0      xmm0 = pshuflw(xmm0, xmm5, 0x1b)
     So each kept an old value of the register alive. After a call that value
@@ -15,6 +15,10 @@
     one_source runs each of the 24 and stores its result. Every user op reads
     its source and its immediate only (#1, #2). note() is a statement of its
     own (#3), and pshufb, which does read its destination, still does (#4).
+
+    LDDQU, MOVNTDQA, MOVDQ2Q and MOVMSKPD/PS did the same. sign() returns
+    movmskpd of its argument after a call of note(), and gcc writes signbit()
+    so. The mask is a 32-bit write, which clears the upper half of RAX (#5).
 -->
 <binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x100000" readonly="true">
@@ -27,11 +31,13 @@ a0000000660f3a09c6030f1187b0000000660f3820060f1187c0000000660f38
 8720010000660f3831c10f118730010000660f3832c20f118740010000660f38
 33c30f118750010000660f3834c40f118760010000660f3835c50f1187700100
 00c3534889fbe815000000f20f7003000f1103660f380043100f1143105bc390
-48893dd91e0000c3
+48893dd91e0000c39090909090909090534889fbe8e7ffffff0f10035b660f50
+c04898c3
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="one_source"/>
 <symbol space="ram" offset="0x100102" name="kept"/>
 <symbol space="ram" offset="0x100120" name="note"/>
+<symbol space="ram" offset="0x100130" name="sign"/>
 </binaryimage>
 <script>
   <com>lo fu one_source</com>
@@ -40,10 +46,14 @@ a0000000660f3a09c6030f1187b0000000660f3820060f1187c0000000660f38
   <com>lo fu kept</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu sign</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="ONESOURCE #1: 19 instructions read one operand" min="19" max="19">\b(pabs[bwd]|rcpps|rsqrtps|sqrtp[sd]|pmov[sz]x[bwd][wdq])\(\*?[av][0-9]+\)</stringmatch>
 <stringmatch name="ONESOURCE #2: 5 read one operand and their immediate" min="5" max="5">\b(pshuf[lh]?w|roundp[sd])\(v[0-9]+,(0x1b|3)\)</stringmatch>
-<stringmatch name="ONESOURCE #3: the call before a shuffle has no result" min="1" max="1">^  note\(a0\);</stringmatch>
+<stringmatch name="ONESOURCE #3: the call before a shuffle or a mask has no result" min="2" max="2">^  note\(a0\);</stringmatch>
 <stringmatch name="ONESOURCE #4: pshufb still reads its destination" min="1" max="1">pshufb\(v[0-9]+,.*a0\[1\]\)</stringmatch>
+<stringmatch name="ONESOURCE #5: movmskpd reads its source alone and writes the whole register" min="1" max="1">return (\([a-z0-9 ]+\))?movmskpd\(\*?[^,]*\);</stringmatch>
 </decompilertest>

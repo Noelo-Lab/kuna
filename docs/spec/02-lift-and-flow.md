@@ -486,8 +486,9 @@ is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
 
-Twenty-four SSE and MMX instructions only write their destination: `PABSB/W/D`,
-`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS` and `PMOVSX/ZX`
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
 (`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
 source and the immediate alone, as the VEX forms do. With the destination among
 the inputs, an instruction after a call read the register's old value, and the
