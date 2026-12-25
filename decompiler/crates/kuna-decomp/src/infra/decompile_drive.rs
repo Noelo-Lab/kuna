@@ -611,8 +611,8 @@ impl FlowEnvironment for ArchFlowEnv {
         crate::kuna_pushedjump::of_function(self.arch(), entry, cases)
     }
 
-    fn leaves_block(&self, entry: &Address, ret: &Address) -> bool {
-        crate::kuna_pushedjump::leaves_block(self.arch(), entry, ret)
+    fn leaves_block(&self, entry: &Address, jump: &Address) -> Option<u64> {
+        crate::kuna_pushedjump::leaves_block(self.arch(), entry, jump)
     }
 
     fn stated_callee_site(&self, fd: &Funcdata, site: &Address) -> bool {

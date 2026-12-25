@@ -44,6 +44,14 @@ fn reaches_next_call(listing: &Listing, source: u64) -> bool {
     false
 }
 
+/// The addresses [`stack_callback_candidates`] would take for callbacks if the
+/// function that pushes them did not go on there ([`Listing::pushed_code`]).
+pub(crate) fn followed_pushes(listing: &Listing) -> impl Iterator<Item = u64> + '_ {
+    listing.stack_callback_refs().iter()
+        .filter(|&&(source, target)| listing.pushed_code().contains(&target) && reaches_next_call(listing, source))
+        .map(|&(_, target)| target)
+}
+
 pub(crate) fn stack_callback_candidates(listing: &Listing) -> Vec<u64> {
     let mut candidates = Vec::new();
     for &(source, target) in listing.stack_callback_refs() {
@@ -107,6 +115,14 @@ mod tests {
             vec![(0x2000, target)],
             vec![(0x1000, 0x3000)],
         )
+    }
+
+    #[test]
+    fn a_push_the_function_goes_on_at_is_followed() {
+        let after = || listing(0x1000, Some(insn(0x1000, 1, "NOP", false)));
+        assert_eq!(followed_pushes(&after()).count(), 0);
+        let on = after().with_pushed_code_for_test(vec![(0x2000, 0x1000), (0x1000, 0x1000)]);
+        assert_eq!(followed_pushes(&on).collect::<Vec<_>>(), [0x1000]);
     }
 
     #[test]

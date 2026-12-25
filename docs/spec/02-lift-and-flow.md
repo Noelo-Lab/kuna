@@ -2030,13 +2030,21 @@ budget. `flow.rs (take_pushed_jump)` then makes a site with
 one address a BRANCH inside the function and gives a site with several a jump
 table of exactly those addresses.
 
-A site that takes a pushed address the walk does not prove, or the entry of a
-known function, stays a computed jump, and a RETURN among these becomes one, so
-the function does not seem to end there. So does a RETURN whose address the walk
-lost or never read where a `finally` block's exception handler starts right after
-it: a jump out, a jump back to the cleanup, and then the address that the
-instruction before the cleanup, or any other the walk read, pushes. A cleanup that
-is the function's own entry returns to its caller, so its RETURN stays one.
+A site the walk does not prove becomes a computed jump, a RETURN too, so the
+function does not seem to end there. Its jump table holds the addresses known: at
+a jump those that any path brings, at a RETURN those only when every path read
+brings one, and at either the address after a `finally` block whose exception
+handler starts right after the site: a jump out, a jump back to the cleanup, and
+then the address that the instruction before the cleanup, or any other the walk
+read, pushes. A cleanup that is the function's own entry returns to its caller,
+so its RETURN stays one. When the flow followed since brings such a site another
+address, `flow.rs (requeue_pushed_jumps)` adds it. In a batch of jump tables
+these come after the others, which are read off a copy of the flow that has no code
+at an address the batch adds. A site whose table holds one
+address at the end of the flow becomes a BRANCH to it with a warning that the
+target was assumed (`settle_pushed_jumps`). A known function's entry is no
+target, and a site that is left with none is recovered or left unresolved as any
+computed jump is.
 
 What the walk does not settle: a RETURN whose address it lost, with no such
 handler after it, reads as the function's normal return. So does one read before

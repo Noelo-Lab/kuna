@@ -9,11 +9,12 @@
 //! above the stack pointer and the registers popped from them can hold. Slots are named by their distance from the
 //! stack pointer, so what the code before a push did to the stack does not matter. Where paths meet, a slot keeps
 //! the constants of all of them, and is forgotten when one path does not know it: exits that push different
-//! addresses to one cleanup give the jump each of them, and a nested block has its own slot. A jump is proven only
-//! when every path that reaches it brings a pushed constant and the walk read every path of the function: one
-//! computed jump or cleanup's `ret` it cannot follow, code it cannot decode, or a path that runs into another
-//! function, past a call that does not return, could lead to the cleanup with another address. A switch is followed
-//! to the cases the flow knows, but others may be missing, so a jump in its function stays unproven.
+//! addresses to one cleanup give the jump each of them, and a nested block has its own slot. A jump is proven to go
+//! nowhere else only when every path that reaches it brings a pushed constant and the walk read every path of the
+//! function: one computed jump or cleanup's `ret` it cannot follow, code it cannot decode, or a path that runs into
+//! another function, past a call that does not return, could lead to the cleanup with another address. A switch is
+//! followed to the cases the flow knows, but others may be missing, so a jump in its function stays unproven. An
+//! unproven jump is still followed to the addresses known, or their code would be in no function.
 //!
 //! What the rule relies on:
 //! - A call pops what its callee's own returns prove or state, or what an import's declaration does
@@ -26,7 +27,8 @@
 //!   the slot. No normal path reaches that `jmp`, so the jump then returns to the runtime, outside this function.
 //!   Nor does the walk see an `except` body, which only the runtime enters, push an address for an outer cleanup.
 //!
-//! A `ret` the walk lost or never read is known by the handler after it, or else reads as the function's return. A
+//! A jump the walk lost or never read is known by the handler after it, whose own next address is the one pushed. A
+//! `ret` with no such handler reads as the function's return. A
 //! return is taken for a jump where one path brings it an address a call was not known to use up or not to return
 //! from (`push offset message; call fatal`).
 //!
@@ -70,13 +72,26 @@ const CONSTANTS: usize = 16;
 /// Constants pushed, one of which a slot or register holds, shared by the states that agree on them.
 type Constants = Rc<BTreeSet<uintb>>;
 
-/// The jumps and returns, by address, that take an address their function pushed, with every address they can
-/// take. `None` for one that takes such an address, or appears to, where the walk does not prove which: a return
-/// among these must not be read as the function's end.
-pub type PushedJumps = BTreeMap<uintb, Option<BTreeSet<uintb>>>;
+/// Where a jump or return goes that takes an address its function pushed, or appears to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Targets {
+    /// The addresses some path brings it.
+    pub known: BTreeSet<uintb>,
+    /// It takes no other.
+    pub proven: bool,
+}
+
+/// The jumps and returns, by address, that take an address their function pushed. A return among these must not be
+/// read as the function's end, whether or not its targets are known.
+pub type PushedJumps = BTreeMap<uintb, Targets>;
 
 /// The addresses each recovered jump table goes to, by the address of its jump.
 pub type Cases = BTreeMap<uintb, BTreeSet<uintb>>;
+
+/// Is `arch` one this rule reads, 32-bit x86 under a Windows model?
+pub fn applies(arch: &Architecture) -> bool {
+    kuna_calleepurge::applies(arch)
+}
 
 /// The pushed-address jumps of the function at `entry`, whose tables known so far are `cases`; none off 32-bit
 /// Windows x86.
@@ -86,29 +101,52 @@ pub(crate) fn of_function(arch: &Architecture, entry: &Address, cases: &Cases) -
 
 /// [`of_function`] on any code.
 fn proven_jumps(code: &impl Code, entry: uintb, cases: &Cases) -> PushedJumps {
-    let walk = Walk::run(code, entry, Some(cases), &mut { BUDGET });
-    let unread = walk.returns.iter().filter(|&(_, &end)| {
+    let mut walk = Walk::run(code, entry, Some(cases), &mut { BUDGET });
+    for (at, &(op, end)) in &walk.lost {
         let listed = |(cleanup, after)| walk.seen.contains_key(&cleanup) && walk.pushed.contains(&after);
-        cleanup_of(code, entry, end).is_some_and(|block| pushes_before(code, block) || listed(block))
-    });
-    let unread: PushedJumps = unread.map(|(&at, _)| (at, None)).collect();
-    let complete = walk.complete && unread.is_empty();
-    walk.jumps.into_iter().map(|(at, to)| (at, to.filter(|_| complete))).chain(unread).collect()
+        let block = cleanup_of(code, entry, end).filter(|&block| pushes_before(code, block) || listed(block));
+        if op == OpCode::CPUI_RETURN {
+            // A path that brings a return a constant may be one a call never comes back on.
+            walk.jumps.entry(*at).and_modify(|to| to.known.clear());
+        }
+        if let Some((_, after)) = block {
+            walk.jumps.entry(*at).or_default().known.insert(after);
+            walk.complete = false;
+        }
+    }
+    let complete = walk.complete;
+    walk.jumps.into_iter().map(|(at, to)| (at, Targets { proven: to.proven && complete, ..to })).collect()
 }
 
-/// Does the return at `ret`, which [`of_function`] says nothing of, leave a finally block of the function at `entry`?
-/// It may be one the walk did not reach.
-pub(crate) fn leaves_block(arch: &Architecture, entry: &Address, ret: &Address) -> bool {
-    Program::new(arch, ret).is_some_and(|code| ends_block(&code, entry.get_offset(), ret.get_offset()))
+/// The address after the finally block of the function at `entry` that the jump or return at `at` leaves, if it does.
+/// [`of_function`] says nothing of it, as the walk may not have reached it.
+pub(crate) fn leaves_block(arch: &Architecture, entry: &Address, at: &Address) -> Option<uintb> {
+    Program::new(arch, at).and_then(|code| after_block(&code, entry.get_offset(), at.get_offset()))
 }
 
 /// [`leaves_block`] on any code.
-fn ends_block(code: &impl Code, entry: uintb, ret: uintb) -> bool {
-    let end = code.decode(ret).map(|insn| ret.wrapping_add(insn.1));
-    end.and_then(|end| cleanup_of(code, entry, end)).is_some_and(|block| pushes_before(code, block))
+fn after_block(code: &impl Code, entry: uintb, at: uintb) -> Option<uintb> {
+    let end = at.wrapping_add(code.decode(at)?.1);
+    cleanup_of(code, entry, end).filter(|&block| pushes_before(code, block)).map(|(_, after)| after)
 }
 
-/// The cleanup of the finally block whose exception handler starts at `end`, right after the return that leaves it,
+/// The jump or return that leaves the finally block `target` is the address after, for a jump [`from_push`] does not
+/// find: a call through a pointer in the cleanup, say, may have popped anything.
+pub fn before_handler(arch: &Architecture, target: &Address) -> Option<uintb> {
+    Program::new(arch, target).and_then(|code| exit_before(&code, target.get_offset()))
+}
+
+/// [`before_handler`] on any code. The handler is two jumps of 2 or 5 bytes, after a `ret` or a `jmp` by a register.
+fn exit_before(code: &impl Code, target: uintb) -> Option<uintb> {
+    let lengths = [5, 2].into_iter().flat_map(|back| [5, 2].map(|out| back + out));
+    let mut exits = lengths.flat_map(|handler| [1, 2].map(|exit| target.wrapping_sub(handler + exit)));
+    exits.find(|&at| {
+        let leaves = |insn: kuna_calleepurge::Decoded| step(&insn.0, code.esp(), State::default()).leaves.is_some();
+        code.decode(at).is_some_and(leaves) && after_block(code, target, at) == Some(target)
+    })
+}
+
+/// The cleanup of the finally block whose exception handler starts at `end`, right after the jump that leaves it,
 /// and the address after the handler. The handler is a jump to the runtime and a jump back to the cleanup. A
 /// cleanup at `entry` is a function of its own, whose return is one.
 fn cleanup_of(code: &impl Code, entry: uintb, end: uintb) -> Option<(uintb, uintb)> {
@@ -142,7 +180,7 @@ fn jumps_to(code: &impl Code, push: uintb, target: uintb, budget: &mut usize) ->
     *budget -= own;
     let jumps = Walk::run(code, push, None, &mut own).jumps;
     *budget += own;
-    jumps.into_iter().filter(|(_, to)| to.as_ref().is_some_and(|to| to.contains(&target))).map(|(at, _)| at).collect()
+    jumps.into_iter().filter(|(_, to)| to.proven && to.known.contains(&target)).map(|(at, _)| at).collect()
 }
 
 /// What is known between two instructions.
@@ -336,7 +374,7 @@ struct Program<'a> {
 impl Program<'_> {
     /// The program `at` is an address of, if it is 32-bit Windows x86.
     fn new<'a>(arch: &'a Architecture, at: &Address) -> Option<Program<'a>> {
-        let space = at.get_space().filter(|_| kuna_calleepurge::applies(arch))?.clone();
+        let space = at.get_space().filter(|_| applies(arch))?.clone();
         Some(Program { arch, space, esp: arch.translate().get_register_data("ESP").ok()? })
     }
 
@@ -378,9 +416,10 @@ impl Code for Program<'_> {
 #[derive(Default)]
 struct Walk {
     seen: HashMap<uintb, Rc<State>>,
+    /// The jumps and returns a path brings constants, proven where each path the walk read does.
     jumps: PushedJumps,
-    /// The returns that take no known constant, with the address after each.
-    returns: BTreeMap<uintb, uintb>,
+    /// The jumps and returns that a path brings no known constant, with the address after each.
+    lost: BTreeMap<uintb, (OpCode, uintb)>,
     /// Every constant stored to the stack.
     pushed: BTreeSet<uintb>,
     /// Every path was read to its end.
@@ -451,16 +490,18 @@ impl Walk {
         match s.leaves.map(|(op, to)| (op, to.filter(|to| to.iter().all(is_code)))) {
             Some((_, Some(to))) => {
                 s.targets.extend(to.iter());
-                self.jumps.insert(at, Some((*to).clone()));
+                let proven = !self.lost.contains_key(&at);
+                let jump = self.jumps.entry(at).or_default();
+                jump.known.extend(to.iter());
+                jump.proven = proven;
             }
             Some((op, None)) => {
                 s.targets.extend(table.into_iter().flatten());
                 self.complete &= op == OpCode::CPUI_RETURN;
-                if let Some(known) = self.jumps.get_mut(&at) {
-                    *known = None;
+                self.lost.insert(at, (op, next));
+                if let Some(jump) = self.jumps.get_mut(&at) {
+                    jump.proven = false;
                     self.complete = false;
-                } else if op == OpCode::CPUI_RETURN {
-                    self.returns.insert(at, next);
                 }
             }
             None => {}

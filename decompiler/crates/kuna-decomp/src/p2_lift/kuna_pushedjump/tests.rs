@@ -2,6 +2,10 @@ use kuna_base::space::{ConstantSpace, OtherSpace, UniqueSpace};
 
 use super::*;
 
+fn to<const N: usize>(known: [u64; N], proven: bool) -> Targets {
+    Targets { known: BTreeSet::from(known), proven }
+}
+
 type Op = (OpCode, Option<VarnodeData>, Vec<VarnodeData>);
 
 const EAX: u64 = 0;
@@ -203,7 +207,7 @@ impl Fx {
 fn a_finally_block_is_followed_past_its_ret() {
     let f = Fx::new();
     let known = Listed::new(&f, vec![f.block(0x1000, 0x9000), (0x9000, vec![f.ret()])]);
-    assert_eq!(known.proven(&Cases::new()), PushedJumps::from([(0x1002, Some(BTreeSet::from([0x1005])))]));
+    assert_eq!(known.proven(&Cases::new()), PushedJumps::from([(0x1002, to([0x1005], true))]));
 }
 
 #[test]
@@ -212,7 +216,8 @@ fn a_lost_inner_ret_leaves_the_outer_one_unproven() {
     let early = vec![f.go_if(0x1010), f.push(f.con(0x1100)), f.go(0x1040)];
     let outer = vec![f.call(0x9000), f.ret()];
     let runs = vec![(0x1000, early), f.block(0x1010, 0x8000), (0x1040, outer), (0x1100, vec![f.ret()])];
-    assert_eq!(Listed::new(&f, runs).proven(&Cases::new()), PushedJumps::from([(0x1012, None), (0x1041, None)]));
+    let known = PushedJumps::from([(0x1012, to([0x1015], false)), (0x1041, to([0x1100], false))]);
+    assert_eq!(Listed::new(&f, runs).proven(&Cases::new()), known);
 }
 
 #[test]
@@ -221,7 +226,26 @@ fn a_ret_in_a_switch_case_is_seen_through_the_table() {
     let code = Listed::new(&f, vec![(0x1000, vec![f.jump(EAX)]), f.block(0x1100, 0x9000), (0x9000, vec![f.ret()])]);
     assert_eq!(code.proven(&Cases::new()), PushedJumps::new());
     let cases = Cases::from([(0x1000, BTreeSet::from([0x1100]))]);
-    assert_eq!(code.proven(&cases), PushedJumps::from([(0x1102, None)]));
+    assert_eq!(code.proven(&cases), PushedJumps::from([(0x1102, to([0x1105], false))]));
+}
+
+/// One path brings the address, the other something unknown: a jump goes to it at least, but a return may be a normal one
+/// that a message's address, pushed for a call that does not come back, seems to reach.
+#[test]
+fn an_address_one_path_brings_is_known_at_a_jump_and_not_at_a_return() {
+    let f = Fx::new();
+    for (order, last) in [(false, vec![f.pop(EAX), f.jump(EAX)]), (true, vec![f.pop(EAX), f.jump(EAX)]), (false, vec![f.ret()])] {
+        let (one, other) = (vec![f.push(f.con(0x1100)), f.go(0x1040)], vec![f.push(f.reg(ECX)), f.go(0x1040)]);
+        let (one, other) = if order { (other, one) } else { (one, other) };
+        let at = 0x1040 + last.len() as u64 - 1;
+        let returns = last.len() == 1;
+        let runs = vec![(0x1000, vec![f.go_if(0x1010)]), (0x1001, one), (0x1010, other), (0x1040, last), (0x1100, vec![f.ret()])];
+        let found = Listed::new(&f, runs).proven(&Cases::new());
+        if let Some(targets) = found.get(&at) {
+            assert!(!targets.proven && (targets.known.is_empty() == returns), "{found:?}");
+        }
+        assert!(returns || order || found.contains_key(&at), "{found:?}");
+    }
 }
 
 #[test]
@@ -257,9 +281,29 @@ fn a_copied_or_pushed_stack_address_forgets_the_slots_from_there_up() {
 fn a_ret_the_walk_never_read_is_known_by_its_handler() {
     let f = Fx::new();
     let code = Listed::new(&f, vec![f.block(0x1010, 0x9000), (0x1020, vec![f.ret(), f.go(0x9000), f.go(0x1011)])]);
-    assert!(ends_block(&code, 0x1000, 0x1012));
+    assert_eq!(after_block(&code, 0x1000, 0x1012), Some(0x1015));
     // The cleanup as a function of its own returns there, and at 0x1020 no push fits the handler.
-    assert!(!ends_block(&code, 0x1011, 0x1012) && !ends_block(&code, 0x1000, 0x1020));
+    assert_eq!((after_block(&code, 0x1011, 0x1012), after_block(&code, 0x1000, 0x1020)), (None, None));
+}
+
+#[test]
+fn the_jump_before_a_handler_leaves_for_the_address_after_it() {
+    let f = Fx::new();
+    let sized = |after: u64, exit: Vec<Op>| {
+        let insns = [(f.push(f.con(0x1012)), 5), (f.call(0x8000), 5), (exit, 1), (f.go(0x9000), 5), (f.go(0x1005), 2)];
+        let mut code = Listed::new(&f, vec![(after, vec![f.ret()])]);
+        let mut at = 0x1000;
+        for (ops, length) in insns {
+            code.code.insert(at, Rc::new((ops, length)));
+            at += length;
+        }
+        code
+    };
+    assert_eq!(exit_before(&sized(0x1012, f.ret()), 0x1012), Some(0x100a));
+    assert_eq!(exit_before(&sized(0x1012, f.jump(EAX)), 0x1012), Some(0x100a));
+    // Code that goes on into the handler, and an address that is not the one after it.
+    assert_eq!(exit_before(&sized(0x1012, f.pop(EAX)), 0x1012), None);
+    assert_eq!(exit_before(&sized(0x1012, f.ret()), 0x1010), None);
 }
 
 #[test]

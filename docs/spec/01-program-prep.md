@@ -10781,12 +10781,17 @@ no callback but the rest of that function: Delphi leaves a `finally` block so.
 Before the walk's result is used, `listing/walk.rs (follow_pushed_jumps)` follows
 each such push whose target is not decoded yet (`kuna_pushedjump.rs (from_push)`,
 chapter [02](02-lift-and-flow.md)) and, where a jump or `ret` provably takes the
-pushed value, decodes the target as that jump's successor. It repeats for the
+pushed value, decodes the target as that jump's successor. Where the walk proves
+none, the jump or `ret` whose `finally` block the target comes after, handler and
+all, is taken for it (`before_handler`). It repeats for the
 pushes this finds and runs again after the jump tables are read. The target is
 then an existing instruction, so the rule above leaves it alone and it counts to
-the function's size. Where the flow then proves less, it leaves the jump
-unresolved, and that code is in no function's C. A pushed address that a call
-pops, or that the walk loses, stays a candidate. A push's walk has a
+the function's size. The flow follows that jump even where it proves less, or the
+code would be in no function's C. The gap walk (`aif`) counts how such a target
+opens with the function starts it compares a gap's code to
+(`kuna_callbackentry.rs (followed_pushes)`), as it did when the target was listed
+as a function. A
+pushed address that a call pops, or that the walk loses, stays a candidate. A push's walk has a
 budget, and all those of one pass share another (`PUSHED_JUMP_BUDGET`), charged
 for each instruction, slot, successor and callee read. At its end the remaining
 pushes stay candidates, as without this rule.

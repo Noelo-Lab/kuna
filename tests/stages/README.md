@@ -1109,6 +1109,8 @@ places a `.cold` block: that row is real, so the table keeps it and ends at row
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
+The conditions around a one-destination jump, and the code behind them, are still
+printed (#4, #5).
 
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
@@ -1980,9 +1982,13 @@ counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
 function goes on to its end (#3 to #6), and no pushed address is a function (#1);
 before, they were listed as functions and the function ended at the jump or the
 `ret`. After a cleanup that calls through a pointer, in a switch case, and where the
-walk never reaches it, the jump or `ret` stays unresolved (#7). A callback whose
+walk never reaches it, the function goes on too, with a warning that the target is
+assumed (#7, #9, #10). A callback whose
 address is pushed for a call stays a function (#2), and so does the target of a
 `push; ret`.
+
+`kuna-pushedjump-switch.xml` checks that a `switch` inside such a block is still
+recovered when the flow finds the block's `ret` first.
 
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled

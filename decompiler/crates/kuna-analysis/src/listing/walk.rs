@@ -41,6 +41,8 @@ pub(super) struct WalkState {
     /// Plausible x86 `PUSH imm` callback evidence, keyed by target and bounded
     /// during the walk. The value is the lowest source address for that target.
     pub stack_callback_refs: BTreeMap<u64, u64>,
+    /// Where [`follow_pushed_jumps`] went on.
+    pub pushed_code: BTreeSet<u64>,
     /// The `(start, end, mode)` ARM decode-mode runs the commit paints over the
     /// context database (see [`super::kuna_flowmode`]).
     pub mode_runs: Vec<(u64, u64, u32)>,
@@ -490,7 +492,9 @@ pub(super) fn walk(
         a32_tables, a64_tables, memo,
     };
 
+    let followed = resumed.as_ref().map(|prior| prior.pushed_code.clone()).unwrap_or_default();
     let mut st = walk_plain(&ctx, arch, seeds, seed_funcs, painter, plan, frames, arm_walk, resumed);
+    st.pushed_code = followed;
     follow_pushed_jumps(&ctx, arch, &mut st);
     if let Some(tables) = x86_tables {
         st = super::kuna_x86listingswitch::reconcile(tables, &ctx, st);
@@ -552,6 +556,7 @@ const PUSHED_JUMP_BUDGET: usize = 1 << 18;
 /// analysis has stated their names and no-return facts, so its walks are
 /// dropped at the end.
 fn follow_pushed_jumps(ctx: &StepCtx<'_>, arch: &Architecture, state: &mut WalkState) {
+    use kuna_decomp::kuna_pushedjump;
     let mut asked = BTreeSet::new();
     let mut budget = PUSHED_JUMP_BUDGET;
     loop {
@@ -561,7 +566,15 @@ fn follow_pushed_jumps(ctx: &StepCtx<'_>, arch: &Architecture, state: &mut WalkS
                 continue;
             }
             let push = Address::new(Rc::clone(ctx.code_space), push);
-            for jump in kuna_decomp::kuna_pushedjump::from_push(arch, &push, target, &mut budget) {
+            let mut jumps = kuna_pushedjump::from_push(arch, &push, target, &mut budget);
+            if jumps.is_empty() {
+                let after = Address::new(Rc::clone(ctx.code_space), target);
+                jumps.extend(kuna_pushedjump::before_handler(arch, &after));
+            }
+            if !jumps.is_empty() {
+                state.pushed_code.insert(target);
+            }
+            for jump in jumps {
                 edges.entry(jump).or_default().push(target);
             }
         }
@@ -722,6 +735,7 @@ fn walk_serial(
         refs: refs.into_edges(),
         funcs,
         stack_callback_refs: callbacks.refs,
+        pushed_code: BTreeSet::new(),
         mode_runs,
     }
 }

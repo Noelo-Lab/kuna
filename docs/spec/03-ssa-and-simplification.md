@@ -2362,7 +2362,9 @@ with no inference option; they add no floating-status or exception model.
 (RuleSwitchSingle)` rewrites a BRANCHIND whose block has one out-edge and
 whose recovered jump table is labelled into a BRANCH to the table's first
 address, then drops the table and the structured-block graph so no `switch`
-is emitted. A header warning (`Switch with 1 destination removed at <addr>`,
+is emitted. `substrate/funcdata_block.rs (remove_jump_table)` also takes the
+switch mark off the block, or the structurer would fold it as a switch with no
+case and lose the conditions around it. A header warning (`Switch with 1 destination removed at <addr>`,
 plus `: N cases all go to same destination` when every entry matches) is
 added unless the table has one entry and the switch value is a constant
 (`tests/stages/kuna-switchsingle.xml`). Unlike upstream, a one-entry table

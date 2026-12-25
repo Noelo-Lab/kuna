@@ -16,13 +16,14 @@
     pushedjump_pe_i386.exe (clean-room asm, build notes and every function's
     purpose in pushedjump_pe_i386.s): jumps (0x401070), returns (0x4010b0),
     leaves_early (0x4010f0) and nested (0x401150) go on after their blocks,
-    and none of the addresses they push is a function. The cleanups of
-    unread_cleanup (0x4011c0) and unread_return (0x401210) call through a
-    pointer, which may pop anything, so neither jump is followed and both
-    print as unresolved. So does the ret of switched (0x401290), whose block
-    is in a switch case: the walk cannot tell that the switch has no other
-    case. far_block (0x401340) has more instructions before its block than the
-    walk reads, and its handler alone names the ret. entered_cleanup
+    and none of the addresses they push is a function. Four more go on too, with
+    a warning that the target is assumed. The cleanups of unread_cleanup
+    (0x4011c0) and unread_return (0x401210) call through a pointer, which may
+    pop anything, but the block's handler follows the jump and names the address
+    after it. The block of switched (0x401290) is in a switch case, and the walk
+    cannot tell that the switch has no other case. far_block (0x401340) has more
+    instructions before its block than the walk reads, and its handler alone
+    names the ret. entered_cleanup
     (0x40131f) is a cleanup another function calls, where that same ret is a
     normal return. The callback at 0x401270 stays a function, and transfers (0x401280)
     goes to another function by push and ret, which kuna_pushimmediateret
@@ -72,12 +73,14 @@ c3
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="KUNA-PUSHEDJUMP #1: no address after a finally block is a function" min="0" max="0">0x(4010a7|4010e8|40113d|401143|401198|4011b9) sub_</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #1: no address after a finally block is a function" min="0" max="0">0x(4010a7|4010e8|40113d|401143|401198|4011b9|4011fb|401249|4012d4|4033dd) sub_</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #2: a callback whose address is pushed for a call is a function" min="1" max="1">0x401270 sub_401270</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #3: pop and jmp go on after the block" min="1" max="1">return \w+ \+ 7;</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #4: a ret to the pushed address goes on after the block" min="1" max="1">return \w+ \+ 9;</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #5: both exits of one block are followed" min="2" max="2">return (\w+ \+ 0xb|0xd);</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #6: a block inside a block goes on to the end" min="1" max="1">return \w+ \+ 0x11;</stringmatch>
-<stringmatch name="KUNA-PUSHEDJUMP #7: a jump and a ret after a call that may pop anything, a ret in a switch case and one the walk never reaches stay unresolved" min="4" max="4">jump-as-call</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #7: a jump and a ret after a call that may pop anything, a ret in a switch case and one the walk never reaches go on after the block" min="4" max="4">Jump taken to go on at 0x(4011fb|401249|4012d4|4033dd), the address pushed for it</stringmatch>
 <stringmatch name="KUNA-PUSHEDJUMP #8: push and ret to another function goes on there" min="1" max="1">return (sub_401060\(\); // tail-call|\w+ \+ dat_404000;)</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #9: the code after those blocks is printed" min="3" max="3">return (\w+ \+ 0x1[37]|0x1f);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #10: no jump is left unresolved" min="0" max="0">jump-as-call</stringmatch>
 </decompilertest>
