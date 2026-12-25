@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x101120" readonly="true">
+48b8157c4a7fb979379e480fafc74831f0c3
+</bytechunk>
+<symbol space="ram" offset="0x101120" name="source"/>
+<bytechunk space="ram" offset="0x1011a0" readonly="true">
+415653504889f34989fe488b3f488b36e86bffffff85c07518498b7e08488b7308e85affffff85c07507418b46102b43104883c4085b415ec3
+</bytechunk>
+<symbol space="ram" offset="0x1011a0" name="compare_chain"/>
+<bytechunk space="ram" offset="0x1011e0" readonly="true">
+415653504989d689f389f6e830fffffff6c304741341891e250000ffff8d0c5b0fb7c909c14889c84883c4085b415ec3
+</bytechunk>
+<symbol space="ram" offset="0x1011e0" name="replaced_low_half"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>lo fu compare_chain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu replaced_low_half</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="returnreg-lowhalf-x64 #1: both tests read the result of the call before them" min="2" max="2">^ +if \(!\(int\)v1\)</stringmatch>
+<stringmatch name="returnreg-lowhalf-x64 #2: the kept upper half comes from the result of the call" min="1" max="1">\| \(unsigned int\)v1 &amp; 0xffff0000;$</stringmatch>
+<stringmatch name="returnreg-lowhalf-x64 #3: no local holds the low half without a value" min="0" max="0">unsigned int v[0-9]+; // eax</stringmatch>
+</decompilertest>

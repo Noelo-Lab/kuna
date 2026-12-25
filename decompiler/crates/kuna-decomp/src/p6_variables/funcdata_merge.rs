@@ -1147,16 +1147,10 @@ impl MergeContext for Funcdata {
 
     // --- mergeAddrTied / mergeMultiEntry hooks ----------------------------
     fn addr_tied_ranges(&self) -> Vec<AddrTiedRange> {
-        // Faithful `Merge::mergeAddrTied` range collection (merge.cc:609-648) over
+        // `Merge::mergeAddrTied` range collection (merge.cc:609-648) over
         // the loc-ordered Varnode set, driving `VarnodeBank::overlapLoc`
         // (varnode.cc:1810-1838): walk PROCESSOR/SPACEBASE Varnodes, gather each
-        // *maximally-overlapping* window of non-free Varnodes, and within it emit:
-        //   * `must_merge_ranges` — one per (addr,size) group (the C++
-        //     `[bounds[i],bounds[i+1])` pairs that `mergeRangeMust` force-merges
-        //     into a single HighVariable), and
-        //   * `group_with` — for a window spanning more than one storage address,
-        //     the `(vn2->getHigh(), off, vn1->getHigh())` group-with triples
-        //     (`merge.cc:636-643`, `off = vn2.offset - vn1.offset`).
+        // *maximally-overlapping* window of non-free Varnodes.
         // `addrtied` is the OR of every member's flags (C++ `overlapLoc` returns the
         // unioned flag set).  Now that `set_varnode_properties` paints global RAM
         // stores `addrtied`, the addr-tied global reads + the MULTIEQUAL/RETURN-COPY
@@ -1215,7 +1209,6 @@ impl MergeContext for Funcdata {
             let mut max_off = start_off.wrapping_add((v.get_size() as uintb).wrapping_sub(1));
             let sp_index = spc.get_index();
             let mut flags = v.get_flags();
-            let mut all_varnodes: Vec<VarnodeId> = Vec::new();
             // (offset, size) -> member list, in first-seen order (the loc order).
             let mut groups: Vec<((uintb, int4), Vec<VarnodeId>)> = Vec::new();
 
@@ -1251,7 +1244,6 @@ impl MergeContext for Funcdata {
                     max_off = end_off;
                 }
                 flags |= v2.get_flags();
-                all_varnodes.push(order[j]);
                 let key = (v2.get_offset(), v2.get_size());
                 match groups.iter_mut().find(|(k, _)| *k == key) {
                     Some((_, lst)) => lst.push(order[j]),
@@ -1265,10 +1257,22 @@ impl MergeContext for Funcdata {
             i = j.max(i + 1);
 
             let addrtied = (flags & varnode_flags::addrtied) != 0;
-            if !addrtied || groups.is_empty() {
+            if !addrtied {
                 continue;
             }
 
+            groups.retain(|(_, members)| {
+                members
+                    .iter()
+                    .any(|&vn| self.vbank().get(vn).is_some_and(|v| v.is_addr_tied()))
+            });
+            if groups.is_empty() {
+                continue;
+            }
+            let all_varnodes = groups
+                .iter()
+                .flat_map(|(_, members)| members.iter().copied())
+                .collect();
             let must_merge_ranges: Vec<Vec<VarnodeId>> =
                 groups.iter().map(|(_, lst)| lst.clone()).collect();
 
