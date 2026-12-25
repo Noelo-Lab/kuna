@@ -2154,6 +2154,23 @@ Three (kuna) escapes hook exactly here; the first two are always on:
   number *anywhere*, which `ActionConstantPtr::apply` collects once per pass from
   the constant snapshot it already takes
   (`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs`).
+
+  In a position-independent x86-64 ELF the instruction settles it, for this
+  escape and for every other constant: a number the instruction spells in a 32-bit
+  immediate or displacement does not move with the image, so it is a number even
+  where a function starts at that value (libtiff passes the tag `0x10000`, where
+  `TIFFReadDirEntryDataAndRealloc` starts, and a page size of `0x1000` is where GNU
+  ld often puts `_init`). A RIP-relative operand spells the distance to its address
+  and never the address, and SLEIGH folds `lea rsi,[rip+d]` into the same constant,
+  so `decompiler/crates/kuna-decomp/src/p2_lift/kuna_x86gotslot.rs
+  (mark_plain_immediate)` reads the instruction as flow lifts it, takes the
+  immediate and the displacement from where its encoding puts them (`fields32`; a
+  four-byte window across two fields can spell the address the `lea` forms), and
+  sets the per-varnode literal marker of chapter 01, which `ActionConstantPtr` and the
+  printer honour and a copy of the constant keeps. It marks nothing when the
+  image's load-time fixups are not all known, when one lies in the instruction,
+  or in an i386 image, whose text relocations can fill the same field. A value
+  computed from several constants loses the marker and is judged as before.
 - **(kuna `blobs`)** The embedded-file escape: a constant equal to the first
   address of an embedded image or archive (chapter 01, `blobs`) skips both the
   pointer-lower-bound rejection and the bit-transitions rejection
