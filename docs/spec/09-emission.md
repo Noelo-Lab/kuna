@@ -3585,7 +3585,13 @@ representative, and that is not a parameter, declares that Symbol type instead
 representative at a weaker type, such as `void *` for a gcc `-O0` DWARF
 function-pointer local, which makes the indirect call through it invalid C.
 `declared_variable_type` reports the same type, so the storage-transfer casts
-agree with the declaration. A local that coalescing left with the Symbol's type
+agree with the declaration. Before it checks any use, `ActionSetCasts` gives the
+variable's values that type too
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_casts.rs
+(Funcdata::settle_declared_types)`), unless one of them is locked already. A
+`struct record *p` that code moves by 8 bytes merges as a `long *`; its step fits
+that pointer and would print as `p[1]`, which is one whole record under the printed
+declaration. A local that coalescing left with the Symbol's type
 but no Symbol binding keeps that type only when one of its members is
 type-locked to exactly that type and none is an input, persistent, global or
 `&symbol` reference view; a recovered type with no locked member never imposes

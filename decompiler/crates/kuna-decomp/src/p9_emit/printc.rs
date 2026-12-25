@@ -16452,7 +16452,7 @@ fn printed_integer_signedness(ct: &crate::dtype::Datatype, signed_text_byte: boo
 /// A high that coalescing left without its Symbol binding qualifies only when
 /// a member is type-locked to the carried type; input, global and reference
 /// views never do.
-fn locked_scalar_local_type(
+pub(crate) fn locked_scalar_local_type(
     fd: &Funcdata,
     high: crate::context::HighVariableId,
 ) -> Option<std::rc::Rc<crate::dtype::Datatype>> {

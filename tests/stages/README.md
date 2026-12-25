@@ -2245,3 +2245,6 @@ slots, 16 bytes below where they stood when RBP was read as the call frame addre
 keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
 the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
 second variable of the structure is declared (#6).
+
+`kuna-pointerstep.xml` checks that a pointer declared `struct record *` that code moves by 8
+bytes is stepped by 8 bytes in C too, not by one record.

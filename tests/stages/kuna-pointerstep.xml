@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A pointer declared `struct record *` that code moves by less than one record
+    (coreaction_casts.rs settle_declared_types, always on).
+
+    Stage: P9 emission, before the casts are chosen.
+
+      total   struct record *p = first(); long sum = 0;
+              while (n) { n -= 1; sum += *(long *)p; p = (struct record *)((long *)p + 1); }
+              done(p); return sum;
+
+    gcc 14 -O0 keeps p in the frame and adds 8 to it. The variable merges as a `long *`,
+    and the step of 8 bytes fits that. The declaration states the record type, so the step
+    printed as `p = ((record *)p)[1].at`, which is 160 bytes.
+-->
+<bytechunk space="ram" offset="0x3f0">
+554889e54883ec20897dece8e0ffffff488945f848c745f000000000eb10488b
+45f8488b00480145f0488345f8088b45ec8d50ff8955ec85c075e3488b45f848
+89c7e889ffffff488b45f0c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x3c0">c3</bytechunk>
+<bytechunk space="ram" offset="0x3e0">c3</bytechunk>
+<symbol space="ram" offset="0x3c0" name="done"/>
+<symbol space="ram" offset="0x3e0" name="first"/>
+<symbol space="ram" offset="0x3f0" name="total"/>
+</binaryimage>
+<script>
+  <com>parse line struct record { int8 at[20]; };</com>
+  <com>parse line extern struct record *first(void);</com>
+  <com>parse line extern void done(struct record *p);</com>
+  <com>parse line extern int8 total(int4 n);</com>
+  <com>lo fu total</com>
+  <com>map addr s0xfffffffffffffff0 struct record *p</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="POINTER STEP #1: the pointer keeps its declared type" min="1" max="1">^  record \*p;</stringmatch>
+<stringmatch name="POINTER STEP #2: and is not moved by a whole record" min="0" max="0">\(record \*\)p\)\[1\]|&amp;p\[1\]</stringmatch>
+<stringmatch name="POINTER STEP #3: but by the 8 bytes the code adds" min="1" max="1">^    p = \(record \*\)(\(\(\w+\)p \+ 8\)|&amp;\(\(int8 \*\)p\)\[1\]);$</stringmatch>
+</decompilertest>
