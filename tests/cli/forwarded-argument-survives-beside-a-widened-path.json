@@ -30,11 +30,12 @@
     "stdout_matches": [
       "setk\\(a0 \\+ a0,a1\\);",
       "return get\\(\\);",
-      "return flag_of\\(a1,1,a2\\);"
+      "return flag_of\\(\\(int\\)a1,1,a2\\);",
+      "both_ways\\(double a0,long \\*a1,int a2\\)"
     ],
     "stdout_absent": [
       "setk\\(a0 \\+ a0\\);"
     ]
   },
-  "notes": "both_ways is `cbnz w1` to `mov w2,w1; mov w1,#1; b flag_of`, else `fadd d0,d0,d0; bl setk; b get`. setk can precede get, so no call is given the whole register and the function prints as before. A whole-register read added at flag_of's call during heritage made the next pass revisit x0 and restart the function, and the second run printed `setk(a0 + a0)`."
+  "notes": "both_ways is `cbnz w1` to `mov w2,w1; mov w1,#1; b flag_of`, else `fadd d0,d0,d0; bl setk; b get`. setk can precede get, so no call gets the whole register from the tail rule; setk's own trial reads x0 whole, so a1 is the pointer and flag_of's 4-byte statement casts it. A restart from a whole-register read at flag_of's call printed `setk(a0 + a0)`."
 }
