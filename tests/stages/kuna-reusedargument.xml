@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Two calls take a 160-byte structure from the same bytes of the stack. gcc 14 -Os loads
+    the count and the pointers of the second `rep movsl` before the first call, whose code
+    it knows to leave them alone (p3_dataflow/kuna_repframecopy/by_value.rs, always on).
+
+    Stage: P3 dataflow, right after the first heritage pass.
+
+      both     leaf(p[1]) + leaf(p[2])       leaf calls nothing: both copies are read
+      neither  nested(p[1]) + nested(p[2])   nested calls on: the second count is unknown, so
+                                             neither copy is read
+      down     leaf(*p)                      a copy with the direction flag set is not read
+
+    Before, the first copy of both and neither was read and the second was not, so the
+    second call was printed with the first call's structure.
+-->
+<bytechunk space="ram" offset="0x2d8">
+4881eca0000000488db798000000488dbc2498000000b914000000fdf348a5fc
+e8080000004881c4a0000000c3488b05d41c0000488b542408488910488b8424
+a00000004803442420c3488b05b71c0000488938488d0437c3488bb424a00000
+00488b7c2420e8dfffffff48ffc0c34881eca00000004989f8b928000000488d
+b7a00000004889e7f3a5498db0400100004889e7b928000000e88ffffffff3a5
+4989c1e885ffffff4881c4a00000004c01c8c34881eca00000004889fab92800
+0000488db7a00000004889e7f3a5b928000000e881ffffff488db24001000048
+89e7f3a54989c0e86dffffff4881c4a00000004c01c0c3
+</bytechunk>
+<symbol space="ram" offset="0x2d8" name="down"/>
+<symbol space="ram" offset="0x305" name="leaf"/>
+<symbol space="ram" offset="0x322" name="add"/>
+<symbol space="ram" offset="0x331" name="nested"/>
+<symbol space="ram" offset="0x347" name="both"/>
+<symbol space="ram" offset="0x38b" name="neither"/>
+</binaryimage>
+<script>
+  <com>parse line struct record { int8 at[20]; };</com>
+  <com>parse line extern int8 leaf(struct record r);</com>
+  <com>parse line extern int8 nested(struct record r);</com>
+  <com>parse line extern int8 both(struct record *p);</com>
+  <com>parse line extern int8 neither(struct record *p);</com>
+  <com>parse line extern int8 down(struct record *p);</com>
+  <com>lo fu both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu neither</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu down</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="REUSED ARGUMENT #1: the second call gets the second structure" min="1" max="1">^  r = \*&amp;p\[2\]\.at;$</stringmatch>
+<stringmatch name="REUSED ARGUMENT #2: and is given it" min="1" max="1">^  return leaf\(r\) \+ v1;$</stringmatch>
+<stringmatch name="REUSED ARGUMENT #3: only the copy that is not read is printed as one" min="1" max="1">^  builtin_memcpy\(&amp;Stackffffffffffffff60,&amp;p\[1\],0xa0\);</stringmatch>
+<stringmatch name="REUSED ARGUMENT #4: beside the one with the unknown count, a loop" min="1" max="1">^  while \(v[0-9]+\) \{$</stringmatch>
+<stringmatch name="REUSED ARGUMENT #5: and neither call is given a structure" min="0" max="0">nested\(r\)|nested\(\*</stringmatch>
+<stringmatch name="REUSED ARGUMENT #6: a copy that walks down is not read" min="1" max="1">^  return leaf\(v3\);</stringmatch>
+<stringmatch name="REUSED ARGUMENT #7: each call that a loop writes for has a warning" min="3" max="3">A loop may write a structure argument of this call</stringmatch>
+</decompilertest>

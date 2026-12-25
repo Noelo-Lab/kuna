@@ -2189,5 +2189,8 @@ selector is never negative there. The signed low bytes of two loaded words compa
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
 
 `kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
-call with a locked prototype is that call's argument, and that the copy stays a loop when
-the callee has none.
+call with a locked prototype is that call's argument, and that the copy is printed as
+one when the callee has none.
+
+`kuna-reusedargument.xml` checks two copies to the same bytes of the stack for two calls:
+both are read or neither is, and a copy that walks down is not read.

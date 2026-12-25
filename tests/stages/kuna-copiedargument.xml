@@ -13,9 +13,9 @@
       passed  print_record(r); return 1;            the caller's own argument
       plain   other(*p); return fill(p);            a callee with no locked prototype
 
-    Before, the copy was a loop that wrote through `&amp;Stackfffffffffffffcf8`, a name nothing
+    Before, the copy went to `&amp;Stackfffffffffffffcf8`, a name nothing
     declares, and the call took a variable that no statement wrote, with the return address of
-    the call of fill among its bytes. plain keeps the loop: nothing says what other takes.
+    the call of fill among its bytes. plain keeps the copy: nothing says what other takes.
 -->
 <bytechunk space="ram" offset="0x1000">
 534881ec800100004889e7e80010000085c0750c4881c4800100005bc30f1f00
@@ -100,5 +100,5 @@ df4881c4800100005be9e2eeffff
 <stringmatch name="a structure copied from a pointer is passed as what it points to" min="2" max="2">^  print_record\(\*a0\);</stringmatch>
 <stringmatch name="a structure argument copied for a call is passed on" min="2" max="2">^  print_record\(r\);</stringmatch>
 <stringmatch name="a copied structure leaves no undeclared stack name and no other bytes" min="0" max="0">&amp;Stackf|SUB376|0x1010;|0x1089;</stringmatch>
-<stringmatch name="a copy for a callee with no locked prototype stays a loop" min="2" max="2">while \(v1\)</stringmatch>
+<stringmatch name="a copy for a callee with no locked prototype is not its argument" min="2" max="2">^  builtin_memcpy\(v1,a0,0x180\);</stringmatch>
 </decompilertest>

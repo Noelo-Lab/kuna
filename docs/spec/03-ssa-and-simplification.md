@@ -1797,6 +1797,17 @@ The rule about other stores that reach the frame (`walks_frame`) holds here too;
 pointer a loop moves and moves back (`sub rsp,0x180` … `add rsp,0x180`) is placed there
 (`frame_offset`). A call whose callee has no locked prototype keeps the loop.
 
+Two calls can take their structures from the same bytes. gcc then loads the count and the
+pointers of the second move before the first call, whose code it knows to leave them alone.
+Where the callee's body proves the same (`kuna_argkeep.rs (leaves_alone)`), the value
+crosses the call (`cross_calls`), and both moves are rewritten. A `rep movs` or `rep stos`
+that stays a loop writes through a pointer nothing connects with the structure in the C.
+So a call that takes a structure slot such a loop may reach (`lowest_write`, the lowest
+address its pointer starts from) gets the warning `A loop may write a structure
+argument of this call`, unless a rewritten move fills the slot on
+every way to the call (`fills`). No move into the slot of such a call is rewritten. Before, `leaf(p[1]) + leaf(p[2])` could print the second call with
+the first call's structure.
+
 Right after the first heritage pass, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_unoptimized.rs
 (detect)` decides once per decompile whether the function's code is
 unoptimized and caches the verdict on the function for the later phases
