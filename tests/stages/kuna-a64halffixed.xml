@@ -1,0 +1,35 @@
+<decompilertest>
+<!--
+    A conversion to a fixed-point number with 4 fraction bits multiplies by 16.
+    The half-precision forms of FCVTZU, and FCVTZS into a 64-bit register, once
+    multiplied by the number of fraction bits read as a float.
+    clang with armv8.2-a+fp16:
+      uw: fcvtzu w0,h0,#4; ret    ux: fcvtzu x0,h0,#4; ret
+      sx: fcvtzs x0,h0,#4; ret    sw: fcvtzs w0,h0,#4; ret
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+00f0d91ec0035fd600f0d99ec0035fd600f0d89ec0035fd600f0d81ec0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="uw"/>
+<symbol space="ram" offset="0x100008" name="ux"/>
+<symbol space="ram" offset="0x100010" name="sx"/>
+<symbol space="ram" offset="0x100018" name="sw"/>
+</binaryimage>
+<script>
+<com>lo fu uw</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu ux</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sx</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sw</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="A half-precision conversion to fixed point multiplies by its scale" min="4" max="4">a0 \* \([a-z0-9]+\)0x10\)</stringmatch>
+</decompilertest>

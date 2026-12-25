@@ -2209,3 +2209,13 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-a64lowregister.xml` checks that `fcvtzs` and `umov` into `w0` leave the pointer
+whole that the function passes on in `x0` on its other path, and that `fmov w1,s0`
+leaves the parameter in `s0` a `float`.
+
+`kuna-a64halffixed.xml` checks that the four half-precision conversions to a fixed-point
+number with 4 fraction bits multiply by 16.
+
+`kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
+one copies the 16 bits.

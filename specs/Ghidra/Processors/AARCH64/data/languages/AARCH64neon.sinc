@@ -6184,7 +6184,7 @@ is b_31=0 & b_30=1 & b_2328=0b011100 & b_22=1 & b_1021=0b100001110010 & fcvt_vmn
 is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1720=0b0010 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR16 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(round(Rn_FPR16));
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.71 FCVTAS (scalar) page C7-2177 line 127075 MATCH x1e240000/mask=x7f3ffc00
@@ -6213,7 +6213,7 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1720=0b0010 & b_1015=0b0
 is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1720=0b0010 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR32 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(round(Rn_FPR32));
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.71 FCVTAS (scalar) page C7-2177 line 127075 MATCH x1e240000/mask=x7f3ffc00
@@ -6242,7 +6242,7 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1720=0b0010 & b_1015=0b0
 is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1720=0b0010 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR64 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(round(Rn_FPR64));
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.71 FCVTAS (scalar) page C7-2177 line 127075 MATCH x1e240000/mask=x7f3ffc00
@@ -6711,7 +6711,7 @@ fcvt_srnd64: is b_1920=0b11 & Rn_FPR64 { export Rn_FPR64; }
 is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1718=0b00 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR16 & fcvt_srnd16 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(fcvt_srnd16);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.76 FCVTMS (scalar) page C7-2189 line 127807 MATCH x1e300000/mask=x7f3ffc00
@@ -6752,7 +6752,7 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1718=0b00 & b_1015=0b000
 is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1718=0b00 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR32 & fcvt_srnd32 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(fcvt_srnd32);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.76 FCVTMS (scalar) page C7-2189 line 127807 MATCH x1e300000/mask=x7f3ffc00
@@ -6793,7 +6793,7 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1718=0b00 & b_1015=0b000
 is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1718=0b00 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR64 & fcvt_srnd64 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(fcvt_srnd64);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.76 FCVTMS (scalar) page C7-2189 line 127807 MATCH x1e300000/mask=x7f3ffc00
@@ -7045,7 +7045,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_1621=0b011000 & b_15=1 & Rd_GPR32
 {
 	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.91 FCVTZS (scalar, fixed-point) page C7-2227 line 130156 MATCH x1e180000/mask=x7f3f0000
@@ -7058,7 +7058,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_1621=0b011000 & b_15=1 & Rd_GPR32
 :fcvtzs Rd_GPR64, Rn_FPR16, FBitsOp
 is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_1621=0b011000 & Rd_GPR64 & Rn_FPR16 & FBitsOp & FBits16
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR64 = trunc(tmp1);
 }
 
@@ -7074,7 +7074,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_1621=0b011000 & b_15=1 & Rd_GPR32
 {
 	local tmp1:4 = Rn_FPR32 f* FBits32;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.91 FCVTZS (scalar, fixed-point) page C7-2227 line 130156 MATCH x1e180000/mask=x7f3f0000
@@ -7103,7 +7103,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_1621=0b011000 & b_15=1 & Rd_GPR32
 {
 	local tmp1:8 = Rn_FPR64 f* FBits64;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.91 FCVTZS (scalar, fixed-point) page C7-2227 line 130156 MATCH x1e180000/mask=x7f3f0000
@@ -7240,9 +7240,9 @@ is b_2331=0b011111110 & b_22=1 & b_1015=0b111111 & Imm_shr_imm32 & Rn_FPR64 & Rd
 :fcvtzu Rd_GPR32, Rn_FPR16, FBitsOp
 is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=1 & b_15=1 & FBitsOp & FBits16 & Rn_FPR16 & Rd_GPR32 & Rd_GPR64
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.95 FCVTZU (scalar, fixed-point) page C7-2237 line 130769 MATCH x1e190000/mask=x7f3f0000
@@ -7254,7 +7254,7 @@ is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=
 :fcvtzu Rd_GPR64, Rn_FPR16, FBitsOp
 is sf=1 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=1 & FBitsOp & FBits16 & Rn_FPR16 & Rd_GPR64
 {
-	local tmp1:2 = Rn_FPR16 f* FBitsOp;
+	local tmp1:2 = Rn_FPR16 f* FBits16;
 	Rd_GPR64 = trunc(tmp1);
 }
 
@@ -7269,7 +7269,7 @@ is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=1 & b_2121=0 & mode=3 & fpOpcode=
 {
 	local tmp1:8 = Rn_FPR64 f* FBits64;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.95 FCVTZU (scalar, fixed-point) page C7-2237 line 130769 MATCH x1e190000/mask=x7f3f0000
@@ -7283,7 +7283,7 @@ is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=0 & b_2121=0 & mode=3 & fpOpcode=
 {
 	local tmp1:4 = Rn_FPR32 f* FBits32;
 	Rd_GPR32 = trunc(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.95 FCVTZU (scalar, fixed-point) page C7-2237 line 130769 MATCH x1e190000/mask=x7f3f0000
@@ -7448,7 +7448,7 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=1 & Rm_FPR16 & b_1215=0
 is b_1031=0b0001111001111110000000 & Rd_GPR32 & Rn_FPR64 & Rd_GPR64
 {
 	Rd_GPR32 = trunc(Rn_FPR64);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.100 FMADD page C7-2246 line 131323 MATCH x1f000000/mask=xff208000
@@ -9517,7 +9517,7 @@ is b_2431=0b00011110 & b_2223=0b01 & b_1021=0b100000010000 & Rd_FPR64 & Rn_FPR64
 is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1920=0b00 & b_1618=0b110 & b_1015=0b000000 & Rd_GPR32 & Rn_FPR64 & Rd_GPR64
 {
 	Rd_GPR32 = float2float(Rn_FPR64);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.131 FMOV (general) page C7-2312 line 135254 MATCH x1e260000/mask=x7f36fc00
@@ -9571,8 +9571,8 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1920=0b00 & b_1618=0b111
 :fmov Rd_GPR32, Rn_FPR16
 is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b110 & b_1015=0b000000 & Rd_GPR32 & Rn_FPR16 & Rd_GPR64
 {
-	Rd_GPR32 = float2float(Rn_FPR16);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR32 = zext(Rn_FPR16);
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.131 FMOV (general) page C7-2312 line 135254 MATCH x1e260000/mask=x7f36fc00
@@ -9585,7 +9585,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b110
 :fmov Rd_GPR64, Rn_FPR16
 is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b110 & b_1015=0b000000 & Rd_GPR64 & Rn_FPR16
 {
-	Rd_GPR64 = float2float(Rn_FPR16);
+	Rd_GPR64 = zext(Rn_FPR16);
 }
 
 # C7.2.131 FMOV (general) page C7-2312 line 135254 MATCH x1e260000/mask=x7f36fc00
@@ -9598,7 +9598,7 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b110
 :fmov Rd_FPR16, Rn_GPR32
 is b_31=0 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b111 & b_1015=0b000000 & Rd_FPR16 & Rn_GPR32 & Zd
 {
-	Rd_FPR16 = float2float(Rn_GPR32);
+	Rd_FPR16 = Rn_GPR32:2;
 	zext_zh(Zd); # zero upper 30 bytes of Zd
 }
 
@@ -9640,7 +9640,7 @@ is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1920=0b00 & b_1618=0b110
 :fmov Rd_FPR16, Rn_GPR64
 is b_31=1 & b_2430=0b0011110 & b_2223=0b11 & b_21=1 & b_1920=0b00 & b_1618=0b111 & b_1015=0b000000 & Rd_FPR16 & Rn_GPR64 & Zd
 {
-	Rd_FPR16 = float2float(Rn_GPR64);
+	Rd_FPR16 = Rn_GPR64:2;
 	zext_zh(Zd); # zero upper 30 bytes of Zd
 }
 
@@ -12917,7 +12917,7 @@ is b_3131=0 & Q=0 & b_29=0 & b_2428=0xe & b_2123=0 & Rn_VPR128.S.imm_neon_uimm2 
 	# simd element Rn_VPR128[imm_neon_uimm2] lane size 4
 	local tmp1:4 = Rn_VPR128.S.imm_neon_uimm2;
 	Rd_GPR32 = tmp1;
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.203 MOV (to general) page C7-2488 line 145671 MATCH x0e003c00/mask=xbfe3fc00
@@ -18432,7 +18432,7 @@ is b_3131=0 & Q=0 & b_29=0 & b_2428=0xe & b_2123=0 & Rn_VPR128.B.imm_neon_uimm4 
 	# simd element Rn_VPR128[imm_neon_uimm4] lane size 1
 	local tmp1:1 = Rn_VPR128.B.imm_neon_uimm4;
 	Rd_GPR32 = sext(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.279 SMOV page C7-2635 line 153760 MATCH x0e002c00/mask=xbfe0fc00
@@ -18447,7 +18447,7 @@ is b_3131=0 & Q=0 & b_29=0 & b_2428=0xe & b_2123=0 & Rn_VPR128.H.imm_neon_uimm3 
 	# simd element Rn_VPR128[imm_neon_uimm3] lane size 2
 	local tmp1:2 = Rn_VPR128.H.imm_neon_uimm3;
 	Rd_GPR32 = sext(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.279 SMOV page C7-2635 line 153760 MATCH x0e002c00/mask=xbfe0fc00
@@ -28012,7 +28012,7 @@ is b_3131=0 & Q=0 & b_29=0 & b_2428=0xe & b_2123=0 & Rn_VPR128.B.imm_neon_uimm4 
 	# simd element Rn_VPR128[imm_neon_uimm4] lane size 1
 	local tmp1:1 = Rn_VPR128.B.imm_neon_uimm4;
 	Rd_GPR32 = zext(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.371 UMOV page C7-2868 line 167415 MATCH x0e003c00/mask=xbfe0fc00
@@ -28027,7 +28027,7 @@ is b_3131=0 & Q=0 & b_29=0 & b_2428=0xe & b_2123=0 & Rn_VPR128.H.imm_neon_uimm3 
 	# simd element Rn_VPR128[imm_neon_uimm3] lane size 2
 	local tmp1:2 = Rn_VPR128.H.imm_neon_uimm3;
 	Rd_GPR32 = zext(tmp1);
-	zext_rs(Rd_GPR64); # zero upper 28 bytes of Rd_GPR64
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
 # C7.2.372 UMULL, UMULL2 (by element) page C7-2870 line 167549 MATCH x2f00a000/mask=xbf00f400
