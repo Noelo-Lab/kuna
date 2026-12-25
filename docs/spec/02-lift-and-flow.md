@@ -2926,9 +2926,15 @@ the case targets.
      images `kuna_dynrelocs.rs (resolve)` reads);
    - the table's first word is not in read-only memory while the jump itself is,
      so a store can fill the cut word at run time. An image that marks no code
-     read-only says nothing about its data either, and keeps the cut;
+     read-only says nothing about its data either, and keeps the cut. A table in
+     `.data.rel.ro` is constant also where the image leaves the section writable,
+     as an object file does;
    - the first row and a cut row are both entries of known functions, so the word
      between them is a hole and not the end.
+
+   A table with one of the function's own labels in a kept row (`goto *t[x & 7]`)
+   is complete wherever it lies, as no store puts anything but a label there; it is
+   refused by the same tests only when a cut row is a label too, a hole in the table.
 
    Null entries at the end of a read-only table of functions are cut as before. The
    check needs a bound: a table with one row for every value of its index's width
