@@ -163,6 +163,9 @@ mod test_selection_cli;
 #[path = "broken_pipe.rs"]
 mod broken_pipe;
 
+#[path = "tail_variables_cli.rs"]
+mod tail_variables_cli;
+
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
 
