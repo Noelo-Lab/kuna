@@ -1127,7 +1127,9 @@ table, where it was a call of the one entry that was read. A table whose rows en
 in nulls and a switch whose mask is wider than its table are still switches.
 `kuna-parttable-labels.xml` checks that two more such tables stay switches: the
 labels of a computed `goto` in writable memory, and an object file's constant
-table in `.data.rel.ro`.
+table in `.data.rel.ro`. `kuna-labeltabletail.xml` checks that such a table ends at
+its last label where a dynamic section follows it, whose small numbers were read as
+addresses.
 
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning

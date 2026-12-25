@@ -3153,7 +3153,12 @@ the case targets.
    recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
    null target or far target (> 0xffff from the first) with no loaded data
-   behind it, rejects it outright if the *first* entry is bad, and classifies a
+   behind it, or (kuna) at the first one whose segment is not executable
+   (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
+   table, as the small numbers of a dynamic section do behind an interpreter's
+   labels. Where the code segment also maps the file's headers, such a number
+   still passes for code. The pass rejects the table outright if the *first*
+   entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant
    guard is marked *partial* — recovered as far as flow allows, revisited by

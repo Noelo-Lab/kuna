@@ -68,6 +68,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, uint4, uint8, uintb, Wrap};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::section_flags;
 
 use crate::block::{block_get_start, BlockKind};
 use crate::funcdata::Funcdata;
@@ -5355,12 +5356,14 @@ impl JumpModel for JumpBasicModel {
 impl JumpBasicModel {
     /// The number of leading rows of a non-empty `addresstable` the sanity
     /// check keeps: none when the first is zero, else up to the first row that
-    /// is zero, or far from the first with no load-image data behind it.
+    /// is zero, or far from the first with no load-image data behind it, or no
+    /// code by [`Self::code_rows`].
     fn reasonable_rows(fd: &Funcdata, addresstable: &[Address]) -> usize {
         let addr0 = addresstable[0].get_offset();
         if addr0 == 0 {
             return 0;
         }
+        let addresstable = Self::code_rows(fd, addresstable);
         let mut i = 1;
         while i < addresstable.len() {
             let oi = addresstable[i].get_offset();
@@ -5374,6 +5377,21 @@ impl JumpBasicModel {
             i += 1;
         }
         i
+    }
+
+    /// (kuna) The leading rows that may be code. A row is none where the segment
+    /// that holds it is not executable. So a table of labels ends at the dynamic
+    /// section behind it, whose tags and sizes are small numbers. Where the first
+    /// row is no code either, the segments say nothing about this table, and every
+    /// row stays.
+    fn code_rows<'a>(fd: &Funcdata, rows: &'a [Address]) -> &'a [Address] {
+        let loader = fd.get_arch().loader.as_ref().and_then(|loader| loader.try_borrow().ok());
+        let Some(loader) = loader else { return rows };
+        let is_no_code = |row: &Address| {
+            loader.backing_segment_flags(row.get_offset()).is_some_and(|flags| flags & section_flags::CODE == 0)
+        };
+        let end = rows.iter().position(is_no_code).filter(|&end| end > 0);
+        &rows[..end.unwrap_or(rows.len())]
     }
 
     /// (kuna `switchrunon`) Whether no guard bounds the table: the model
