@@ -2187,3 +2187,8 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-splitparam.xml` checks that a structure copied into a parameter field by field
+keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
+the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
+second variable of the structure is declared (#6).
