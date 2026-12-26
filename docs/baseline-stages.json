@@ -4661,6 +4661,8 @@
     "data:TYPEMERGE #7: with typemerge off the second call's result is the second local (pass 3)",
     "data:TYPEMERGE #8: with typemerge evident the O0 frame slot of r stays one local (pass 4)",
     "data:TYPEMERGE #9: the first call's result keeps the slot's local in passes 3 and 4",
+    "data:Table load: only the complete row returns 13",
+    "data:Table load: preserve the unresolved halfword read",
     "data:The C view keeps its original zero-carrier expression",
     "data:The N32 guard compares the full sign-extended saved PC",
     "data:The aggressive preset names the PPC32 PIC import",

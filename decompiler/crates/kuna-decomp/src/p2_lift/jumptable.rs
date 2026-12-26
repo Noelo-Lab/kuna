@@ -4726,11 +4726,11 @@ impl JumpBasicModel {
             return;
         }
         let guards = self.unbounded_guards(fd);
-        if guards.is_empty()
-            || !self
-                .row_dispatch(fd, indop, &guards)
-                .is_some_and(|rows| Self::rows_strand(fd, &rows))
-        {
+        if guards.is_empty() {
+            return;
+        }
+        let Some(original) = self.row_dispatch(fd, indop, &guards) else { return };
+        if !Self::rows_strand(fd, &original) {
             return;
         }
         let index = self.varnode_index;
@@ -4762,6 +4762,49 @@ impl JumpBasicModel {
         }
         self.varnode_index = index;
         self.jrange = Some(jrange);
+        if original.iter().any(|(dest, _)| dest.is_none()) {
+            self.exclude_guarded_rows(fd, &guards, &original);
+        }
+    }
+
+    /// A map can send a value outside the image but guard the table load.
+    /// When the map itself is unsafe as a selector, keep the original indices,
+    /// including the ones after the hole. Only omit a row when the guard can
+    /// be proved false without consulting writable memory or the missing row.
+    fn exclude_guarded_rows(
+        &mut self,
+        fd: &Funcdata,
+        guards: &[usize],
+        rows: &[(Option<Address>, bool)],
+    ) {
+        let mut jr = self.jrange().clone_box();
+        let Some(vn) = jr.get_start_varnode() else { return };
+        let mut more = jr.initialize_for_reading();
+        let mut kept = Vec::with_capacity(rows.len());
+        for &(_, dispatched) in rows {
+            if !more {
+                return;
+            }
+            let index = jr.get_value();
+            if dispatched {
+                kept.push(index);
+            } else {
+                let mut proof = EmulateFunction::new(fd);
+                proof.set_readonly_image_required(true);
+                for &(seed, value) in &self.loop_carried_seeds {
+                    proof.seed_varnode_value(seed, value);
+                }
+                proof.seed_varnode_value(vn, index);
+                if self.passes_guards(fd, &mut proof, guards) {
+                    return;
+                }
+            }
+            let Ok(next) = jr.next() else { return };
+            more = next;
+        }
+        if !more && !kept.is_empty() {
+            self.set_exact_domain(kept);
+        }
     }
 
     /// (kuna) Move the normalized variable away from the BRANCHIND, to the
@@ -5419,9 +5462,8 @@ impl JumpBasicModel {
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }
 
-    /// (kuna `switchrunonguard`) Replace the range with the `kept` values and
-    /// ask for the table to be built again from them.
-    fn keep_values(&mut self, kept: Vec<uintb>) {
+    /// Retain the selector and its path, but enumerate only these indices.
+    fn set_exact_domain(&mut self, kept: Vec<uintb>) {
         let (vn, op) = (self.jrange().get_start_varnode(), self.jrange().get_start_op());
         let mut exact = JumpValuesRange::new();
         exact.set_values(kept);
@@ -5432,6 +5474,11 @@ impl JumpBasicModel {
             exact.set_start_op(op);
         }
         self.jrange = Some(Box::new(exact));
+    }
+
+    /// (kuna `switchrunonguard`) The cut comes after address recovery.
+    fn keep_values(&mut self, kept: Vec<uintb>) {
+        self.set_exact_domain(kept);
         self.rebuild = true;
     }
 

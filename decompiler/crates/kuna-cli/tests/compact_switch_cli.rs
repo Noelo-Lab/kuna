@@ -640,22 +640,35 @@ fn index_labels_hold_at_a_case_starting_with_a_nop() {
     source_round_trip(&fixture, &c);
 }
 
-/// The `switch_shared_epilogue_mipsel` code with map `{7, 0, 5, 19, 10, 1,
-/// 0}`, assembled with a `nop` at the start of the case at the table value
-/// 0x4001a8, which modes 0 and 5 reach.  Mode 3's map value cuts the table,
-/// and modes 5 and 6 reach only cases earlier modes reach, so the switch stays
-/// over `mode` and its cases are labelled by address: the label must be
-/// 0x4001a8, not the shared epilogue's 0x40017c.
+const MIPS_NOP: SourceFixture = SourceFixture {
+    name: "switch_nop_case_mipsel",
+    pick: "0x400124",
+    base: 0x400000,
+    map: (0x400214, 7),
+    modes: 40,
+};
+
+/// The map is {7, 0, 5, 19, 10, 1, 0}. Entry 19 would read past the segment,
+/// but the second guard rejects it. Entries 1 and 7 reach the same nop.
+#[test]
+fn guarded_unmapped_mips_row_keeps_both_labels_for_the_nop() {
+    let c = source_decompile(&MIPS_NOP);
+    assert!(c.contains("case 1:") && c.contains("case 7:"), "lost a label for the nop: {c}");
+    assert!(!c.contains("case 19:"), "dispatched past the guard: {c}");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    source_round_trip(&MIPS_NOP, &c);
+}
+
+/// Map mode 3 to 11 instead of 19. Both go to the same default, but row 11
+/// is a mapped zero at 0x40021c, not a missing word. It cuts the table before
+/// modes 5 and 6 repeat earlier destinations. Label the nop by its address,
+/// not the shared epilogue's 0x40017c.
 #[test]
 fn address_labels_hold_at_a_mips_case_starting_with_a_nop() {
-    let fixture = SourceFixture {
-        name: "switch_nop_case_mipsel",
-        pick: "0x400124",
-        base: 0x400000,
-        map: (0x400214, 7),
-        modes: 40,
-    };
-    let c = source_decompile(&fixture);
+    let fixture = MIPS_NOP;
+    let mut command = source_command(&fixture);
+    command.args(["--assert", "bytes 0x400217 0b"]);
+    let c = printed(command);
     assert!(c.contains("labelled by address"), "kept index labels that miss modes 5 and 6: {c}");
     assert!(c.contains("case 0x4001a8:"), "lost the table value 0x4001a8: {c}");
     assert!(!c.contains("case 0x40017c:"), "labelled a case by its block start: {c}");
@@ -743,9 +756,8 @@ fn map_value_at_the_sign_bit_keeps_the_index_switch() {
 }
 
 /// GCC's shape for a byte map `{208, 204, 203, 213, 217, 206}`: mode 4's
-/// value is sent away and cuts the table, which still loses mode 5's row.
-/// The switch stays over `mode`, so modes 0 to 4 keep their cases rather than
-/// going through labels a signed `char` never matches.
+/// value is sent away before its unmapped table read. Mode 5 must still
+/// dispatch through the original index, not a signed `char` label.
 #[test]
 fn reloaded_map_value_at_the_sign_bit_keeps_the_index_switch() {
     let fixture = SourceFixture {
@@ -753,7 +765,7 @@ fn reloaded_map_value_at_the_sign_bit_keeps_the_index_switch() {
         pick: "0x401000",
         base: 0x400000,
         map: (0x402070, 6),
-        modes: 5,
+        modes: 40,
     };
     let c = source_decompile(&fixture);
     assert!(c.contains("switch(a0)"), "moved the switch off the index: {c}");
@@ -776,14 +788,18 @@ fn fixtures() -> PathBuf {
     root().join("decompiler/crates/kuna-analysis/tests/fixtures")
 }
 
-fn source_decompile(fixture: &SourceFixture) -> String {
+fn source_command(fixture: &SourceFixture) -> Command {
     let mut command = kuna();
     command
         .arg("decompile-all")
         .arg(fixtures().join(fixture.name))
         .args(["--addr", fixture.pick, "--sleighpath"])
         .arg(specs());
-    printed(command)
+    command
+}
+
+fn source_decompile(fixture: &SourceFixture) -> String {
+    printed(source_command(fixture))
 }
 
 /// Compile the printed `pick` for the host with every available compiler at

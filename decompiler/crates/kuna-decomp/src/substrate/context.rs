@@ -2265,35 +2265,15 @@ impl ArchContext {
         self.tracked_sets.get_value(addr)
     }
 
-    /// Read a `sz`-byte value out of the program load image at `addr` (C++
-    /// `EmulatePcodeOp::getLoadImageValue`, `emulateutil.cc:30`): `loadFill` a
-    /// `uintb` worth of bytes, byte-swap to host order if the space endianness
-    /// differs from the host, then mask/shift to `sz`.  Drives jump-table LOAD
-    /// emulation.  Returns an error if no loader is shared (hand-built fixtures).
+    /// Read exactly the `sz` bytes a jump-table LOAD needs. Unlike C++
+    /// `EmulatePcodeOp::getLoadImageValue` (`emulateutil.cc:30`), do not
+    /// require a full `uintb` before a hole or the end of a data space.
     pub fn get_load_image_value(&self, addr: &Address, sz: int4) -> KunaResult<u64> {
-        use kuna_base::address::{byte_swap, calc_mask};
-        use kuna_base::types::HOST_ENDIAN;
-        let loader = self
-            .loader
+        self.loader
             .as_ref()
-            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?;
-        let mut buf = [0u8; 8]; // sizeof(uintb)
-        loader.borrow_mut().load_fill(&mut buf, addr)?;
-        let big = addr.is_big_endian();
-        let mut res = if HOST_ENDIAN == 1 {
-            u64::from_be_bytes(buf)
-        } else {
-            u64::from_le_bytes(buf)
-        };
-        if (HOST_ENDIAN == 1) != big {
-            res = byte_swap(res, 8);
-        }
-        if big && (sz as usize) < 8 {
-            res >>= (8 - sz as u32) * 8;
-        } else {
-            res &= calc_mask(sz);
-        }
-        Ok(res)
+            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?
+            .borrow_mut()
+            .load_value(addr, sz)
     }
 
     /// Borrow the data-type factory (C++ `glb->types`), if shared.
