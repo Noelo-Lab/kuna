@@ -171,6 +171,22 @@ fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
         || PopEvidence::of_declared(fc).extra_pop() == Some(ep)
 }
 
+/// What the call of call spec `i` pops, its return address included, when its
+/// callee's returns, its prototype, or the import it reaches through a register
+/// ([`declared_import_pop`]) state it. A declared pop that the callee's code
+/// does not confirm states nothing, and for an undeclared callee the constant
+/// of its returns alone counts only under `option retpop`.
+pub(crate) fn known_pop(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> {
+    let fc = data.get_call_specs(i);
+    let stated = || {
+        let ep = fc.get_extra_pop();
+        let exact = pop_exact(data, i) || !(fc.proto().is_input_locked() || crate::p4_calls::kuna_hostpop::unconfirmed(fc));
+        (exact && ep != EXTRAPOP_UNKNOWN).then_some(ep)
+    };
+    let own = if fc.proto().is_input_locked() { PopEvidence::of_declared(fc) } else { PopEvidence::of_call(fc) };
+    own.extra_pop().or_else(stated).or_else(|| declared_import_pop(data, i))
+}
+
 /// Is every call's pop in the function exact ([`pop_exact`]), so the stack
 /// pointer is known after each of them?
 pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
@@ -179,12 +195,16 @@ pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
 
 /// Give back the declared pops of the calls that took their callee's own pop
 /// over it ([`resolve_declared_extra_pop`]) unless every other call's pop in
-/// the function is exact too ([`pop_exact`]). Where the solver still guesses
-/// one, or a declared pop the callee's code does not confirm stays, its answer
-/// was made against the declared pops: a GCC frame writes outgoing arguments
-/// at fixed offsets, so one corrected pop among them moves where a guessed
-/// call's arguments are read, and an undeclared callee loses the one its
-/// neighbour's slot now shares.
+/// the function is exact too ([`pop_exact`]), or the caller's balance proves
+/// the pops the solver would guess
+/// ([`crate::p4_calls::kuna_callerbalance::state_every_pop`]). Where the solver
+/// still guesses one, or a declared pop the callee's code does not confirm
+/// stays, its answer was made against the declared pops: a GCC frame writes
+/// outgoing arguments at fixed offsets, so one corrected pop among them moves
+/// where a guessed call's arguments are read, and an undeclared callee loses
+/// the one its neighbour's slot now shares. A function without such a call can
+/// still hold a guess its balance proves wrong
+/// ([`crate::p4_calls::kuna_callerbalance::correct_guesses`]).
 ///
 /// Wherever a declared pop its callee's code contradicts stays
 /// ([`keeps_contradicted_pop`]), a C runtime import that takes its pop only
@@ -199,10 +219,12 @@ pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
 pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
     let taken: Vec<(int4, int4)> =
         (0..data.num_calls()).filter_map(|i| evidence_replaced(data, i).map(|declared| (i, declared))).collect();
-    if !taken.is_empty() {
+    if taken.is_empty() {
+        crate::p4_calls::kuna_callerbalance::correct_guesses(data);
+    } else {
         let exact = (0..data.num_calls())
-            .all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i) || declared_import_call(data, i));
-        if !exact {
+            .all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i) || declared_import_pop(data, i).is_some());
+        if !exact && !crate::p4_calls::kuna_callerbalance::state_every_pop(data) {
             for (i, declared) in taken {
                 data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
             }
@@ -244,28 +266,26 @@ fn bound_runtime_pop(data: &crate::funcdata::Funcdata, i: int4) -> bool {
         && data.get_arch().bound_proto_model(fc.get_entry_address()).is_some_and(|m| m.get_name() == "__cdecl")
 }
 
-/// Will call spec `i`, through a register its own block loads from an
-/// import's slot (gcc -O0's `mov eax,[__imp_X]; call eax`), take that
-/// import's declaration with a stated pop once `ActionDeindirect` resolves it
-/// ([`crate::p4_calls::kuna_slotdeindirect::declared`])? Its pop is then exact.
-fn declared_import_call(data: &crate::funcdata::Funcdata, i: int4) -> bool {
+/// The pop call spec `i`, through a register its own block loads from an
+/// import's slot (gcc -O0's `mov eax,[__imp_X]; call eax`), takes with that
+/// import's declaration once `ActionDeindirect` resolves it
+/// ([`crate::p4_calls::kuna_slotdeindirect::declared`]), if one is stated.
+fn declared_import_pop(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> {
     let fc = data.get_call_specs(i);
     if fc.proto().is_input_locked() {
-        return false;
+        return None;
     }
-    let Some(slot) = crate::p4_calls::kuna_slotdeindirect::register_slot(data, fc.get_op()) else {
-        return false;
-    };
+    let slot = crate::p4_calls::kuna_slotdeindirect::register_slot(data, fc.get_op())?;
     if !crate::p6_variables::kuna_calleepop::is_imported(data, &slot) {
-        return false;
+        return None;
     }
-    let Some((name, entry, proto)) = data.get_arch().query_function(&slot) else { return false };
+    let (name, entry, proto) = data.get_arch().query_function(&slot)?;
     let fp = if proto.is_input_locked() {
         Some(proto)
     } else {
         crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name)
     };
-    fp.is_some_and(|fp| fp.get_extra_pop() != EXTRAPOP_UNKNOWN)
+    fp.map(|fp| fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
 
 /// The callee-frame offset at and above which a declared callee's stack contract

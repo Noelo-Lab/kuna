@@ -3324,7 +3324,21 @@ that argument itself (`add esp,4`), so the purge walk cannot place the stack poi
 its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 `twice`@`0x401050` calls `guess` twice and returns its second parameter. Source and
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
-`tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
+`tests/stages/kuna-calleepurge.xml` (#11 and #12, with `retpop` off and on).
+
+### `callerbalance_pe_i386.exe` — undeclared imports whose pops only their callers prove
+
+`callerbalance_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`2f698e7ec48ba72afb4c827f9487880c536df56ae103357cd366a6e1d5701026`) is clean-room. Its
+functions call imports of an invented `pops.dll`, through a thunk (`jmp [slot]`) or through
+the slot. In `one`@`0x401000`, `two`@`0x401030`, `stored`@`0x401060` and `mixed`@`0x401300`
+the stack pointer at the `ret` proves what every callee pops. It proves nothing in
+`framed`@`0x401090` (a frame pointer), `partial`@`0x4010e0` and `joined`@`0x401360` (a
+callee that pops one of its three arguments), `failing`@`0x401150`, `before`@`0x401220` and
+`after`@`0x401270` (a callee that never returns), and `jumps`@`0x401190` and
+`pushed`@`0x4012c0` (a `ret` that jumps to a pushed value). Source and recipe in
+`callerbalance_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
+`tests/stages/kuna-callerbalance.xml`.
 
 ### `interiorflow_pe_i386.exe`, `interiorseh_pe_i386.dll` — where a function's code ends (#2122)
 

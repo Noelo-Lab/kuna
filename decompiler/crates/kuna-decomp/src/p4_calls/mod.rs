@@ -35,6 +35,7 @@ pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer i
 pub mod kuna_delphiregister; // (kuna) the stack and ECX around the calls of a Delphi program
 pub mod kuna_hostpop; // (kuna) a Ghidra-sent callee pop yields to the callee's returns and the caller's stack
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
+pub mod kuna_callerbalance; // (kuna) the caller's own returns prove what an undeclared callee pops
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
 pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register

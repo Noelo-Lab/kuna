@@ -467,6 +467,14 @@ method declared `stdcall` whose caller has registers in use can show those too. 
 record of more than 4 bytes, which Delphi passes by its address in a register, goes
 on the stack where a prototype declares it by value. A delayed import has no name.
 
+One more limit is older than this rule and holds for every 32-bit PE. A call through an
+import's thunk (`jmp [slot]`) whose import has no declaration is taken to pop nothing,
+because the guess that counts the caller's pushes (`kuna_calleepopslot.rs
+(guess_extra_pop)`) is made for a call through the slot itself. Only a function whose own
+returns prove every pop in it escapes this (chapter 04, `kuna_callerbalance.rs
+(correct_guesses)`). Using the guess for thunks is no fix: it takes the outgoing arguments
+a GCC frame stores before a `__cdecl` import for pushes that the import pops.
+
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
 option `goabi auto|off`, default auto, carried as the `KUNA_GOABI` loadtime

@@ -2178,7 +2178,8 @@ that machinery.
   Without it, the solver's guess for such a `__stdcall` callee ("pops only
   the return address") leaves every later stack offset in the caller four
   bytes per argument low, so a parameter read after the call reads the slot
-  below it. The option is off by default because the right offsets drop
+  below it, except where the caller's own stack balance proves the pop
+  (`kuna_callerbalance.rs`, below). The option is off by default because the right offsets drop
   arguments that the guessed ones keep: in a GCC SjLj function the stack
   pointer the unwind context stores (`mov [ebp-0x24],esp`) puts every
   outgoing argument slot at the frame bottom inside the local-alias range,
@@ -5978,7 +5979,7 @@ A call through a register that its own block loads from an import's slot
 (gcc -O0's `mov eax,[__imp_X]; call eax`) counts as exact when the import's
 declaration, which `ActionDeindirect` gives it later, states its pop
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
-(declared_import_call)`, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+(declared_import_pop)`, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
 (register_slot)`). Without it lua's -O0 `os_setlocale` gave
 `luaL_optlstring` its declared 20-byte pop back, while the slots `setlocale`
 reads had been judged under the returns' pops, and the call read
@@ -6001,6 +6002,70 @@ it, after this pass; in such a function it keeps the guess there too
 (bound_pop)`). Before, gcc -O0's `mov eax,[__imp_localeconv]; call eax` in the
 same helper took the exact pop the direct call had given back, and the buffer
 `puts` prints was read 16 bytes high (`tests/stages/kuna-popmix-near.xml`).
+
+A guessed pop does not send the declared ones back when the caller itself proves it
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callerbalance.rs
+(state_every_pop)`). A `ret` finds its return address only when the stack pointer is
+back at its value on entry, and two paths that meet hold the same stack pointer. The
+walk follows the stack pointer from the entry over the raw p-code as a constant plus one
+unknown for each callee that states no pop, so each `ret` and each join gives an
+equation, and each is read alone (`solve`). Unknowns of one sign that add up to nothing are
+each nothing, because no callee pops less than its return address. This is the usual case
+in a GCC frame, which removes its arguments itself. A single unknown at a `ret` is a
+division, taken only where every path to the `ret` calls that callee. The path past a call
+that never returns seems to reach the `ret` too, and the bytes pushed for that call, or left
+by a callee before it that pops nothing, would become a pop. For the same reason a join
+alone proves no pop of arguments.
+
+`push x; call f; ret` has two readings: `f` pops `x`, or `f` takes nothing and the `ret`
+jumps to `x`. The stack pointer does not tell them apart, so the function keeps its guesses
+unless something else does (`may_jump`). A callee-saved register that the last block loads
+back comes from its own slot only with the right pop. And no jump is possible where the
+`ret` could only read a slot that nothing wrote through the stack pointer, or that holds a
+saved register. So a wrapper that saves no register and pushes its arguments on to an import
+proves nothing.
+
+The answers count only where all of these hold. Every equation is satisfied, also where
+every pop was known before, and no block is reached with a known stack pointer on one path
+and an unknown one on another. The stack pointer never stands above the return address, as
+it would before the `push eax` of a `push eax; ret` that jumps to a register's value. And an undeclared callee takes off nothing,
+or all that was passed to it and no less than its code reads or its caller removes afterwards
+(`takes_all`): GCC's callee with a hidden result pointer pops only that pointer (`ret 4`),
+a nested Delphi routine leaves its parent's frame to its caller, and a stated pop would
+take the other arguments from the call. The count of what was passed ends at the first
+block with two ways in, as a `cmov` makes one, so every way back from the call is also read
+for an argument stored above that count (`kuna_slotargs.rs (stored_before)`). Then all pops
+of the function are stated, and the calls keep their callees' own pops. An undeclared
+callee's pop that only the constant of its returns states is not taken as known here unless
+`option retpop` is on.
+
+The proof is as good as the pops it takes as known. False facts need not contradict each
+other: a library's own function under the name of a declared import can shift its error to
+a neighbour's pop. A slot written through another register than the stack pointer is not
+seen as a jump's target. Code from the middle of a function, listed as a function of its
+own, does not start at the return address, so its `ret` can prove a false pop. The path past
+a call that never returns can join another where a callee before that call pops its arguments
+and nothing lowers the stack again; the callee then seems to pop nothing. Compilers lower it.
+And a callee-saved register that the function stores after giving it another value passes for
+its save, so a `ret` that jumps can read as one that returns.
+
+The same proof replaces a guess that `StackSolver` would make wrong (`correct_guesses`, for
+a function without a declared pop to settle). The solver takes a direct callee to pop
+nothing, which is false for a `__stdcall` import without a declaration that is called
+through its thunk (`jmp [slot]`), and takes an import called through its slot to pop what
+the caller wrote in front of the call, which is false for a `__cdecl` import called from a
+GCC frame. The solver also takes a pop that a direct callee's own code states only where no other call
+in the function is a guess. So one callee without a stated pop makes such a callee's pop a
+wrong guess too, and proving the first, even as nothing, replaces both.
+
+The declared pops still come back, and the guesses stay, where one pop is open. The `ret` of
+a function that leaves through a frame pointer (`mov esp,ebp`, `leave`) says nothing of the
+calls, so there only joins can prove a pop, and only that a callee pops nothing. A pop also
+stays open where two unknown callees share one equation; where a callee that pops
+arguments is not called on every path to a `ret`; and where a register-argument callee keeps its
+declared pop. So they do where a declared callee takes a stack parameter of more than 4
+bytes, because it covers two of the slots an undeclared callee's arguments are read from one
+by one, and with every pop right that callee loses an argument.
 
 With every pop right, a GCC frame's outgoing slots line up from one call to
 the next, and two readings of a variadic call depend on that. A stack slot

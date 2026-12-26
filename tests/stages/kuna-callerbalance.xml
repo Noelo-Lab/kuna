@@ -1,0 +1,92 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna issue testcase: what an undeclared callee pops, read off the balance of its
+    caller's stack (kuna_callerbalance, always on).
+
+    x86win.cspec leaves a call's pop unknown. Without a declaration, StackSolver takes a
+    callee that is called directly to pop nothing, and an import called through its slot to
+    pop what the caller wrote for it. The first is wrong for a __stdcall import called through
+    its thunk, the second for a __cdecl import called from a GCC frame, and every stack address
+    the function computes after the call is then off by the difference.
+    Stage:      P4 calls - ActionExtraPopSetup (`p4_calls/kuna_callerbalance.rs`).
+    P0 assert:  none (a correctness fix).
+
+    callerbalance_pe_i386.exe (clean-room asm, source and recipe in callerbalance_pe_i386.s).
+    A `ret` needs the stack pointer back at its value on entry, which proves the pops of
+      one    0x401000  r = TakesTwo(7, v); return r + v[0] + v[1];
+      two    0x401030  the same callee twice, once on one path only
+      stored 0x401060  a GCC frame around a callee that pops nothing
+      mixed  0x401300  two callees whose returns state `ret 16`, and one import
+    and nothing in the rest, which keep the solver's guesses and their arguments:
+      framed 0x401090  returns through its frame pointer
+      partial 0x4010e0, joined 0x401360  a callee pops one of its three arguments
+      failing 0x401150, before 0x401220, after 0x401270  a callee never returns
+      jumps  0x401190, pushed 0x4012c0  the last `ret` jumps to a pushed value
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/callerbalance_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401300</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401090</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401360</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401150</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401220</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401190</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4012c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CALLERBALANCE #1: a thunk call that pops its two arguments leaves the array where it was" min="1" max="1">^  return TakesTwo\(7,&amp;v1\) \+ v1 \+ v2;</stringmatch>
+<stringmatch name="CALLERBALANCE #2: so does the same callee called twice, once on one path only" min="1" max="1">^  return TakesTwo\(7,&amp;v2\) \+ v2;</stringmatch>
+<stringmatch name="CALLERBALANCE #3: an import that pops nothing in a GCC frame leaves the local it fills where it was" min="1" max="1">^  LeavesTwo\(7,v1\);$
+^  return v1\[0\];</stringmatch>
+<stringmatch name="CALLERBALANCE #4: one import that pops nothing settles two callees whose returns state their pops" min="1" max="1">Quiet\(a0 - </stringmatch>
+<stringmatch name="CALLERBALANCE #5: a function that returns through its frame pointer keeps the guess" min="1" max="1">^  TakesTwo\(7,v1\);</stringmatch>
+<stringmatch name="CALLERBALANCE #6: a callee that pops only its result pointer keeps its three arguments" min="1" max="1">sub_401130\(v1,a0,9\);$
+^  return TakesTwo\(7,v1\) \+ v2 \+ v3;</stringmatch>
+<stringmatch name="CALLERBALANCE #7: so does one whose arguments both arms of an if store" min="1" max="1">Builds\(v2,v3,v4\);</stringmatch>
+<stringmatch name="CALLERBALANCE #8: a call that never returns proves no pop at the join behind it" min="1" max="1">Quiet\(&amp;v2\);$
+^    Fail\(v2\);$
+^  }$
+^  return v2 \+ v3;</stringmatch>
+<stringmatch name="CALLERBALANCE #9: nor does one on the first or on the last path into the block that returns" min="2" max="2">Quiet\(&amp;v1\);$
+^    dat_403000 = v1;</stringmatch>
+<stringmatch name="CALLERBALANCE #10: a ret that jumps to a pushed register proves no pop" min="1" max="1">Quiet\(&amp;v1\);$
+^  dat_403000 = v1 \+ v2 \* 2;</stringmatch>
+<stringmatch name="CALLERBALANCE #11: a ret that jumps to what was pushed before the call proves no pop" min="1" max="1">^void sub_4012c0\(int4? a0\)</stringmatch>
+</decompilertest>
