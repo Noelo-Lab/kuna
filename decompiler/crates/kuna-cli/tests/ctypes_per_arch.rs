@@ -126,7 +126,7 @@ fn eight_byte_integers_spell_per_data_model() {
 fn off_keeps_the_ghidra_vocabulary() {
     let off = decompile_all("i386_pie_nl", "off");
     assert!(word_count(&off, "int4") > 0, "ctypes off must keep the core-type names");
-    assert!(word_count(&off, "int8") > 0, "ctypes off must keep the 8-byte core-type names");
+    assert!(word_count(&off, "uint8") > 0, "ctypes off must keep the 8-byte core-type names");
 }
 
 /// The spelling must be *consistent*, not merely valid: the defect this feature

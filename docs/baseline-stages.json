@@ -5005,6 +5005,7 @@
     "data:a name stated for data is reserved for pointer alias",
     "data:a narrow read of the data word converts its pointer bits",
     "data:a narrow read of the length converts len",
+    "data:a negated hexadecimal constant past int is a long",
     "data:a non-dominated split value is not left untyped",
     "data:a non-dominated split value is typed float8",
     "data:a product that is odd for some input stays",
