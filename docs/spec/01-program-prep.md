@@ -263,6 +263,29 @@ lengths of names of 128 bytes or more) and tokenize relocation expressions
 inside those bounds. Section placement, symbol binding, and relocation field encoding
 remain the responsibility of the input profile.
 
+The located Carmel reader
+(`decompiler/crates/kuna-analysis/src/loader/carmel_image.rs (read)`) turns an
+absolute IEEE-695 or TIOF module into sparse blocks. Addresses and sizes count
+words of one space: CODE and IO transfer three bytes per word, DATA and EXT two.
+Equal addresses in different spaces never alias. IO (Y9) has 16-bit addresses;
+the reader keeps all 24 transfer bits even for a 16-bit port.
+
+IEEE-695 LD lists words in address order. TIOF LD carries one constant and LR
+can carry several. Each constant gives its byte count and puts the high word
+first. Both formats put the high byte first within a word. Blocks give words
+in address order with little-endian bytes. This also applies to DATA packed
+into CODE for startup: the reader neither swaps suspect pairs nor supplies
+missing words.
+
+Section extents can overlap. Only loaded words are initialized. The addressing
+mode selects a space, not a bank; ordinary code and compound (CLIW) definitions
+can carry the same mode. CLIW definitions stay at their located CODE addresses.
+Symbols are public names only; the reader does not decode the debug part.
+
+The reader rejects relocatable objects, other processors or address descriptors,
+unresolved expressions, repeat records, partial words, loads outside a section
+and words loaded twice.
+
 The mapping unit is the ELF **`PT_LOAD` segment** (what the OS actually maps), not the BFD
 section list. Where upstream returns a BFD target string for the Java side to
 re-map, kuna resolves the SLEIGH language id directly off the object header
