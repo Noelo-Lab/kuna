@@ -139,6 +139,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "kept_argument_returns.rs"]
+mod kept_argument_returns;
+
 #[path = "thumb_forwarded_return.rs"]
 mod thumb_forwarded_return;
 
