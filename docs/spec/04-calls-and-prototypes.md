@@ -10406,7 +10406,9 @@ a big-endian image). Those bytes hold no value the source could have passed, so
 the calls print `in7(1,0,0,0,0,6,7)` and `pr("...",1,2,3,4,5,6)`. A declared
 `char c` that clang stores with `movl %edi,(%rsp)` has undeclared bytes 1-3 too
 (the rest of `rdi` above `dil`), so its trial keeps one byte and the call prints
-`ic7(1,0,0,0,0,6,c)`. A slot whose upper bytes are computed, constant (gcc's
+`ic7(1,0,0,0,0,6,c)`. Where heritage cut the slot at the stored int (chapter 03,
+`kuna_pushedroom.rs`), the trial is that int alone, and the bytes above the `char`
+go the same way. A slot whose upper bytes are computed, constant (gcc's
 `push $0`, a zero-extending `movl %edi,%eax; push %rax`) or a register the
 caller may take as a parameter keeps its full width, as does a stored `long`.
 On a 32-bit target a 4-byte slot is never wider than an int, and an 8-byte trial

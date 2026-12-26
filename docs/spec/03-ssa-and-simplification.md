@@ -515,17 +515,23 @@ always on). clang makes an eight-byte frame with `push rax`. The push covers the
 slot, so the size test above does not refine it, and a four-byte local in it is
 joined to the pushed value through a `PIECE`: one value over two locals. Where all
 writes that cover a stack range copy a register that neither passes an argument
-nor is kept for the caller, narrower writes stand beside them and nothing reads
-the whole, the range is cut at each end of a narrower access that no other
-narrower access crosses. The push itself is dropped (`forget`): its halves would print
-as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
-cut, where some path reads a byte of it before a narrower store has replaced that byte
-(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
-`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
-in an address-wide slot whose address goes to a call before a narrower store follows
-counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
-argument where the stated prototype has it or the model of an unstated function could: DWARF
-puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
+nor is kept for the caller, narrower writes stand beside them (beside a push, a
+narrower read is enough) and nothing reads the whole, the range is cut at each end of
+a narrower access that no other narrower access crosses. It is not cut at all where that
+would cut an object: a part belongs to the last address at or below it that goes somewhere
+(`taken`) and that is a multiple of the part's width, as the start of an object with such a
+member is. So in `p.a = n; p.b = m; use(&p);` the two halves stay one value, and a callee
+can read the second. Two `int`s whose addresses both go to calls are cut, and so is an
+`int` above a `short` in the middle of the slot. An array that the function indexes may be cut
+where the store over the whole slot is a push: chapter 06 joins its elements again. Kept whole,
+the slot starts below the array, and the array's own stores seemed to write the pushed value.
+The push itself is dropped (`forget`): its halves would print as first values of the
+locals, `v2 = v1 >> 0x20`, which no register gave them. A store that is no `push`
+instruction (`is_push`) made no room, so it stays, cut: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, GCC a parameter it got in `eax` with `mov [esp+4], eax`, and a callee
+may be all that reads it. A register passes an argument where the stated prototype has it
+or the model of an unstated function could: DWARF puts the parameters of an i386 `regparm`
+or `fastcall` function on the stack.
 
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,

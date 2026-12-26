@@ -2117,7 +2117,9 @@ created are the same.
 `kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
 wider write filled before, stays when that half's address goes to a call, and that a
 slot `push rax` only made room with is cut into the locals stored in it, which have no
-value before their own first store. A value stored there and read stays.
+value before their own first store. A value stored there and read stays, and so does a
+register that a `mov` stored: it made no room. A pair whose first half's address goes to a
+call is one object and is not cut.
 
 `kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
 of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
@@ -2322,3 +2324,6 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
+array and that no value of the pushed register is printed.
