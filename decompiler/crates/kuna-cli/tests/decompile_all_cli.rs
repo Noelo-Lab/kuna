@@ -6341,8 +6341,8 @@ int main(void) {
 /// operand of `+ - * / % & | ^` beside a 64-bit operand of the cast's type, beside
 /// a literal the `literal` value prints with its `L`/`UL` suffix, and a widening
 /// into an assignment, a store or a prototyped argument of the cast's type or
-/// width.  A shift, a comparison, an unsigned widening beside a signed operand, a
-/// negated unsigned literal and one widened value read by both operands of an op
+/// width.  A shift, a comparison, an unsigned widening beside a signed operand
+/// and one widened value read by both operands of an op
 /// (`(long)i * (long)i`) keep their cast, and a 32-bit sum or product beside a long
 /// of the same operator keeps its parentheses.  Beside a chain of its own operator,
 /// which prints without parentheses and which C regroups (`(long)a + ((long)b + x)`
@@ -6514,10 +6514,10 @@ int main(void) {
         ("par_mul", "return (long)(a1 * a2) * ((long *)a0)[1];", "return (a1 * a2) * ((long *)a0)[1];", "return (a1 * a2) * ((long *)a0)[1];"),
         ("chain_mul", "return (long)a2 * (long)a1 * *a0;", "return (long)a2 * a1 * *a0;", "return (long)a2 * a1 * *a0;"),
     ];
-    // Kept by every value: a comparison operand, and a widening beside a negated
-    // unsigned literal (`keep_neglit`, whose constant kuna prints with the option
-    // off too in a form C reads as +2^31, so it is not called below).
-    let kept = [("keep_less", "*a0 < (long)a1"), ("keep_neglit", "return (long)a0 + ")];
+    let every_fixture: Pins = &[
+        ("keep_less", "*a0 < (long)a1", "*a0 < (long)a1", "*a0 < (long)a1"),
+        ("keep_neglit", "return (long)a0 + -0x80000000L;", "return a0 + -0x80000000L;", "return a0 + -0x80000000L;"),
+    ];
     let sp = specs();
     let compilers: Vec<&str> = ["gcc", "clang"]
         .into_iter()
@@ -6542,14 +6542,10 @@ int main(void) {
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
-            for &(func, off, on, literal) in pins {
+            for &(func, off, on, literal) in pins.iter().chain(every_fixture) {
                 let want = [off, on, literal][arm];
                 let text = castsign_function(&stdout, func);
                 assert!(text.contains(want), "{fixture} option {opt}: {func} does not print `{want}`:\n{text}");
-            }
-            for (func, want) in kept {
-                let text = castsign_function(&stdout, func);
-                assert!(text.contains(want), "{fixture} option {opt}: {func} lost `{want}`:\n{text}");
             }
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {

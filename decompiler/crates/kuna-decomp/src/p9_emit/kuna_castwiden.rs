@@ -47,8 +47,7 @@
 //! `int`, so today the cast is what makes `(long)i * 8` a 64-bit product.
 //! Printing the literal with the suffix that gives it its IR width, `8L` (`8UL`
 //! for an unsigned target), makes C convert `i` itself: `i * 8L`.  The literal
-//! keeps its digits and value; a negated unsigned literal (`-0x80000000`, whose C
-//! value is positive) is refused.
+//! keeps its digits and value; a negated unsigned literal is refused.
 //!
 //! # Destinations
 //!
