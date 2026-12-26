@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna lane division: a call's undecided argument does not choose the lane size of a
+    register that is also read whole.
+
+    Stage model: P3 dataflow, ActionLaneDivide (p9_emit/coreaction_render.rs,
+    is_only_a_trial).  No P0 assertion: a strict bug fix with no option.
+
+    clang 22 -O2 -fPIC for x86-64 Linux of
+
+      long kept(long a, long b, long c, long d, long e, long f, long g, long h, long i)
+      { return a ^ b * 3 ^ c * 5 ^ d * 7 ^ e * 11 ^ f * 13 ^ g * 17 ^ h * 19 ^ i * 23; }
+      long both(long a, long b, long c, long d, long e, long f, long g, long h)
+      { return kept(a, b, c, d, e, f, g, h, 9) + 1; }
+
+    with `kept` not inlined.
+
+    The bug.  `both` copies g and h to the call's stack slots through xmm0
+    (movaps 0x20(%rsp),%xmm0; movups %xmm0,(%rsp)).  While the call's arguments are not
+    decided, it also reads the low four bytes of xmm0, where a float would be.  Lane
+    division took that for the size of a lane and cut the copy into four.  The call then
+    took the low lane of each slot, so g and h were `unsigned int`.
+
+    The fix.  Such a read no longer counts where the register is also read whole.  One
+    pass, default pipeline.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4c8b542418488b4424104c8b5c2408488d34764831fe488d14924831f2488d34cd000000004829ce4b8d0c80498d0c484831f14831d14b8d1449498d14914831
+ca4c89d948c1e1044c01d94831d1488d14c0488d14504831ca4b8d045248c1e0034c29d04831d0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="kept"/>
+<bytechunk space="ram" offset="0x100070" readonly="true">
+4883ec180f284424200f11042448c744241009000000e875ffffff48ffc04883c418c3
+</bytechunk>
+<symbol space="ram" offset="0x100070" name="both"/>
+</binaryimage>
+<script>
+  <com>lo fu both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="lane divide trial #1: both stack parameters keep eight bytes" min="1" max="1">^\S+ both\((unsigned long a[0-5],){6}unsigned long a6,unsigned long a7\)$</stringmatch>
+<stringmatch name="lane divide trial #2: the call passes both and the constant" min="1" max="1">  return kept\(a0,a1,a2,a3,a4,a5,a6,a7,9\) \+ 1;$</stringmatch>
+</decompilertest>

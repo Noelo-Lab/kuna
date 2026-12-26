@@ -4011,6 +4011,16 @@ it now decompiles without that split
 (`tests/stages/kuna-lanedivide-freefanout.xml`). This is a correctness repair
 with no option.
 
+The size of a lane comes from the pieces that are read. While a call's arguments are not
+decided, it reads the low bytes of every register that may hold one, and upstream takes that
+read for a lane too. clang copies two 8-byte stack parameters to the slots of a call through
+`xmm0` (`movaps 32(%rsp),%xmm0; movups %xmm0,(%rsp)`). The call's read of four bytes cut the
+copy into four lanes, the call took the low one of each slot, and both parameters lost their
+upper halves. The same copy through `xmm8`, which holds no argument, was right. So where the
+register is also read whole, a piece that only undecided arguments read does not choose the lane
+size (`coreaction_render.rs (is_only_a_trial)`), and the copy is split into pointer-sized
+lanes. This is a correctness repair with no option (`tests/stages/kuna-lanedivide-trial.xml`).
+
 When `SplitDatatype` divides a constant, `kuna_constantbytes.rs` extracts
 byte ranges from its 64-bit payload and returns zero beyond that payload.
 For `PIECE` and `INT_ZEXT`, extraction respects the low operand's declared

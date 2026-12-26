@@ -17,12 +17,12 @@
       unsigned z = y ^ 5; __builtin_memcpy(&v[1], &z, 4); g(); return v[i & 1]; }
     float twoi(float *p, unsigned i, unsigned j, int *o) { float v[2] = {p[0], p[1]}; g();
       int k; __builtin_memcpy(&k, &v[j & 1], 4); *o = k + 1; return v[i & 1]; }
+  pun computes both elements with integer ops, half one of them, and twoi reads
+  one through a second index as an integer. A float there would print union puns
+  or split the array into scalars the index reads past.
     double pieces(double *p, unsigned i) { double v[2] = {p[0], p[1]}; g(); return v[i & 1]; }
-  pun computes both elements with integer ops, half one of them, twoi reads
-  one through a second index as an integer, and pieces copies the array in
-  four-byte pieces (movups/movaps) narrower than the double it returns. A
-  float there would print union puns or split the array into scalars the
-  index reads past.
+  pieces copies its array whole through xmm0 (movups/movaps) in front of the call.
+  Lane division gives it two lanes of eight bytes, so it returns the double.
   lfillf hands its frame array to a callee that fills it with integers
   (clang-14 -O2, linked alone by ld -Ttext=0x1200):
     __attribute__((noinline)) void lfill(unsigned *o, unsigned x) { o[0] = x * 3; o[1] = x + 9; }

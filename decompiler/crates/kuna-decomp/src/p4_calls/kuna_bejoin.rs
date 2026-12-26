@@ -2363,7 +2363,7 @@ fn only_returned(data: &Funcdata, value: VarnodeId, off: int4, pair: &Pair) -> b
 /// Are the inputs of `call` still trials -- registers a callee without a known
 /// prototype might read -- rather than its settled arguments? The function's
 /// own input passing through such a call is not yet an argument of it.
-fn undecided_input(data: &Funcdata, call: OpId) -> bool {
+pub(crate) fn undecided_input(data: &Funcdata, call: OpId) -> bool {
     data.get_call_specs_index(call).is_some_and(|i| data.get_call_specs(i).is_input_active())
 }
 
