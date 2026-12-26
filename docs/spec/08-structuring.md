@@ -170,6 +170,12 @@ folded away. Each deferred scan marks the proper ancestors of live loops,
 stopping at the first ancestor already marked. Conditions now in the same
 component share the protection if any one of their loops has a live inner
 loop. The marks expire after the scan because folding changes the components.
+An inner loop whose jumps back have all become gotos never folds into one
+block and stays live, so once `select_goto` has no edge left to cut, the
+protection ends for the whole graph (`blockaction.rs
+(release_loop_conditions)`) and the scan folds the conditions in component
+order. Stopping there would leave a condition with both its exits, and its
+test would print without a jump.
 The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
