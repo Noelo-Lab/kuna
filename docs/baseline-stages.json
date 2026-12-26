@@ -6428,6 +6428,8 @@
     "data:kuna-vcmp-carry #4: cc is not taken for a NaN",
     "data:kuna-vcmp-carry #5: cs after a compare with zero",
     "data:kuna-vcmp-carry #6: no test reads C as an ordered greater-or-equal",
+    "data:lane divide trial #1: both stack parameters keep eight bytes",
+    "data:lane divide trial #2: the call passes both and the constant",
     "data:larger objects preserve incoming rather than synthetic definitions",
     "data:late logical bindings never emit an undefined frame name",
     "data:later incarnation retains its independent named call view",
