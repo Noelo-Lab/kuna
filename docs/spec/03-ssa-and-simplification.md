@@ -5481,9 +5481,15 @@ pools (§0.6 places them; this section says what each computes).
 `ActionStart`/`ActionStop` are no-ops in kuna — the start/stop bookkeeping the
 C++ did there happens in the drive, which follows flow before the tree runs
 (§0.6) — and exist so the tree's listing stays oracle-identical.
-`ActionConstbase` injects a `COPY #val` at the entry block for every *tracked
-register* the context database pins to a constant at this function's address
-(the console `set track` surface). `ActionStartTypes` flips the function's
+`ActionConstbase` injects a `COPY #val` at the entry block for each nonvolatile
+*tracked register* the context database pins at this function's address
+(the console `set track` surface). A tracked global register starts with
+that value; the function does not write it. For example, tracking MIPS
+`Status` lets `mfc0` return a constant without printing an assignment to
+`Status`. An actual write such as `di` still appears.
+Volatile registers such as Hexagon's `S8` are read at the instruction
+that uses them, even when an entry value is supplied.
+`ActionStartTypes` flips the function's
 type-recovery flag — the gate the oppool2 pointer rules and
 `ActionInferTypes` key on (chapter 05) — and `ActionStartCleanUp` marks the
 transition into the cleanup phase. `ActionNormalizeSetup` (normalize variant
