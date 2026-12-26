@@ -6236,6 +6236,11 @@ impl Architecture {
                         self.types.set_size_of_pointer(v);
                     }
                 }
+                "code_pointer_size" => {
+                    if let (Some(v), Some(code)) = (read(child), self.manage().get_default_code_space()) {
+                        self.types.set_code_pointer_org(v, code.get_word_size());
+                    }
+                }
                 "char_size" => {
                     if let Some(v) = read(child) {
                         self.types.set_size_of_char(v);

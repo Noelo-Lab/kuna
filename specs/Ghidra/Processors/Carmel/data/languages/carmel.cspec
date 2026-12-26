@@ -2,8 +2,10 @@
 
 <!-- The stock convention of the TASKING C compiler, ccarm.
      Across scalar return probes a word uses a0l, a long uses the low
-     32 bits of a0, and a DATA pointer uses r0. A saved return address
-     occupies the first two words above sp before the function prologue.
+     32 bits of a0, and a DATA pointer uses r0. A function pointer is passed and
+     returned like a long, and a double in the low 32 bits of two accumulators.
+     A saved return address occupies the first two words above sp before the
+     function prologue.
      Sizes, alignments and stack offsets are in 8-bit bytes. DATA is addressed in 16-bit
      words, so char is 2 bytes and nothing starts between two words. extrapop and
      stackshift are in units of sp, which are words. -->
@@ -13,7 +15,8 @@
     <machine_alignment value="2" />
     <default_alignment value="2" />
     <default_pointer_alignment value="2" />
-    <pointer_size value="2" /> <!-- DATA pointers. A CODE pointer takes 4 bytes. -->
+    <pointer_size value="2" />
+    <code_pointer_size value="4" /> <!-- a CODE word address in two DATA words -->
     <char_size value="2" />
     <wchar_size value="2" />
     <short_size value="2" />

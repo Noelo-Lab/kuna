@@ -1,0 +1,51 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- give:   a0 = 8; return                            CODE word 0
+     one:    a0 = 0; a1l = 0; a1h = 0x3ff0; return
+     target: a0l = 42; return                          CODE word 8
+     table:  r0 = 0x20; return
+     second: r0 = 0x22; return
+     A function pointer is a CODE word address in a0. The address of a function
+     pointer is a DATA address in r0, and the next one is two DATA words on.
+     DATA word 8 is not CODE word 8. -->
+<bytechunk space="CODE" offset="0x0">
+10c0b1 00d82b
+00c0b1 008231 f03f806442c6 00d8ab 00ec2b
+5480b1 00d82b
+4000b1 00d82b
+4400b1 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="give"/>
+<symbol space="CODE" offset="0x6" name="one"/>
+<symbol space="CODE" offset="0x18" name="target"/>
+<symbol space="CODE" offset="0x1e" name="table"/>
+<symbol space="CODE" offset="0x24" name="second"/>
+</binaryimage>
+<script>
+  <com>parse line typedef int (*callback)(int);</com>
+  <com>map address data [DATA,0x8] int decoy</com>
+  <com>map address data [DATA,0x20] callback handlers[2]</com>
+  <com>parse line extern callback give(void);</com>
+  <com>parse line extern callback *table(void);</com>
+  <com>parse line extern callback *second(void);</com>
+  <com>parse line extern double one(void);</com>
+  <com>load function give</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel: a callback is returned in a0" min="1" max="1">return \(callback\)0x8;</stringmatch>
+<stringmatch name="Carmel: a callback is not a DATA address" min="0" max="0">decoy</stringmatch>
+<stringmatch name="Carmel: a callback table is returned in r0" min="1" max="1">return handlers;</stringmatch>
+<stringmatch name="Carmel: callbacks are two DATA words apart" min="1" max="1">return (&amp;handlers\[1\]|handlers \+ 1);</stringmatch>
+<stringmatch name="Carmel: a double is returned in two accumulators" min="1" max="1">return 1\.0;</stringmatch>
+</decompilertest>
