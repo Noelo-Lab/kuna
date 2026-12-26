@@ -4458,3 +4458,11 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 
 Its two variadic functions hand their named parameters and a `va_list` on to a function that
 takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+### `recursivefloat_i386.o` — a recursive function that returns a double its callee left in ST0
+
+`recursivefloat_i386.o` (672 bytes, ELF32/i386 relocatable, SHA-256
+`d8bdb46087279eae6ecee652e656984d4c968c4ec603ca9aa479ec71212d6651`) is built from
+`recursivefloat_i386.c` (Homebrew clang 22.1, recipe in the file). `last` returns what it
+got from itself or from a function pointer, and copies a double behind the call; `store`
+reads the result. Used by `kuna-cli/tests/x87_empty_return.rs`.

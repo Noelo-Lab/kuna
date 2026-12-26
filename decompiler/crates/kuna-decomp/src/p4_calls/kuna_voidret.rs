@@ -2151,6 +2151,8 @@ fn returned_by_the_call(data: &Funcdata, ind: &crate::op::PcodeOp, node: &crate:
         let Some(k) = entry.get_space().map(|s| (s.get_index(), entry.get_offset())) else { return size };
         match data.kuna_callret_stated(k) {
             Some(stated) => (stated.addr.clone(), stated.size),
+            // A function that calls itself returns there what its other paths return.
+            None if key(data.get_address()) == Some(k) => return size,
             None if data.kuna_callee_returns(k) == Some(Returns::Void) => return 0,
             None => return size,
         }

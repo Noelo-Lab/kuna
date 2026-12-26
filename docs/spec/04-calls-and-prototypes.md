@@ -4067,7 +4067,9 @@ so, and where the function itself reads what the call left in ST0, by storing it
 comparing it or computing with it (`len = length(v); if (0 < len) ..; return len;`),
 because nothing stands there behind a callee that returns none.
 Where neither holds, the function prints as `void`, as it does without the load and
-the store, unless its own callers read a float from it. A result is then judged at its
+the store, unless its own callers read a float from it. A call of the function in itself decides
+nothing there: its other paths do (`kuna_voidret.rs (returned_by_the_call)`). Two functions
+that only call each other still print as `void`. A result is then judged at its
 last copy, which upstream walks past: the copies count toward no depth limit, and the
 store of `o = *p; *p = o + 1; return o;` or the compare of `a > b ? a : b`, which read
 the same value, do not count against it.
