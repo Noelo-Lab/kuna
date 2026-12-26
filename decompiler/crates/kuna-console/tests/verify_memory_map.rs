@@ -140,6 +140,56 @@ fn decompile(prog: &mut ConsoleProgram, func: &str) -> String {
     print_c(prog.arch_mut(), &fd)
 }
 
+#[test]
+fn avr_flash_and_data_at_the_same_byte_offset_are_independent() {
+    use kuna_base::address::Address;
+
+    // LDS r24,0x200; RET and LDS r24,0x202; RET, starting at flash word 0x100.
+    let flash = [0x80, 0x91, 0, 2, 8, 0x95, 0x80, 0x91, 2, 2, 8, 0x95];
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, flash).executable(true))
+        .entry(LoadEntry::new(0x100).named("read_byte"))
+        .entry(LoadEntry::new(0x103).named("read_device"))
+        .data_region("mem", LoadRegion::bytes(0x200, [0x2a]))
+        .data_region("mem", LoadRegion::zero_filled(0x202, 2).volatile(true));
+    let mut prog = Bootstrap::new(&specs())
+        .target("avr8:LE:16:atmega256")
+        .memory_map("avr", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    let mem = prog.arch().manage().get_space_by_name("mem").unwrap().clone();
+    let data = Address::new(mem, 0x200);
+    assert_eq!(prog.read_bytes(0x200, flash.len()).unwrap(), flash);
+    assert_eq!(prog.read_bytes_at(&data, 1).unwrap(), [0x2a]);
+    assert!(prog.read_bytes_at(&data, 2).is_none());
+    assert_eq!(prog.sections().len(), 1);
+    prog.arch_mut().readonlypropagate = false;
+    let c = decompile(&mut prog, "read_byte");
+    assert!(!c.contains("0x2a"), "data treated as a flash literal: {c}");
+    prog.arch_mut().readonlypropagate = true;
+    let c = decompile(&mut prog, "read_byte");
+    assert!(c.contains("0x2a"), "{c}");
+    assert_eq!(volatile_accesses(&mut prog, "read_device"), [(0x206, false, 0x202)]);
+}
+
+#[test]
+fn secondary_memory_cannot_hide_an_invalid_region_or_supply_code() {
+    let region = LoadRegion::bytes(0x200, [1, 2]);
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, [8, 0x95]).executable(true))
+        .entry(LoadEntry::new(0x100));
+    let roots = specs();
+    let boot = Bootstrap::new(&roots).target("avr8:LE:16:atmega256");
+    for space in ["missing", "code", "register"] {
+        let bad = map.clone().data_region(space, region.clone());
+        assert!(boot.memory_map("avr", &bad).err().unwrap().to_string().contains("not a separate memory"));
+    }
+    let overlap = map.clone().data_region("mem", region.clone()).data_region("mem", region.clone());
+    assert!(boot.memory_map("avr", &overlap).err().unwrap().to_string().contains("overlap"));
+    let exec = map.data_region("mem", region.executable(true));
+    assert!(boot.memory_map("avr", &exec).err().unwrap().to_string().contains("executable region"));
+}
+
 /// The firmware with `get_msg` and its string, `get_msg` an entry.
 fn loaded_with_message() -> ConsoleProgram {
     let mut map = firmware_map();

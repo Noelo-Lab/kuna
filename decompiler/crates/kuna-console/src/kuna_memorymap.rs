@@ -11,7 +11,7 @@ use kuna_analysis::analyzers::entry::kuna_mapvectors::{
 };
 use kuna_sleigh::kuna_mappedimage::MappedRegion;
 
-use crate::kuna_loadmap::{LoadMap, RegionBytes, VectorTable};
+use crate::kuna_loadmap::{LoadMap, LoadRegion, RegionBytes, VectorTable};
 
 /// Defensive ceiling on regions in one map: large enough for SVD-derived
 /// peripheral maps (each region adds one binary-search entry), while bounding
@@ -30,37 +30,31 @@ pub(crate) struct MapPlan {
     pub(crate) vector_table_spans: Vec<(u64, u64)>,
 }
 
-/// Check `map` against a code space of `word_size`-byte units whose highest
-/// byte address is `highest`. `arm32` drops bit 0 of each entry; `arm32` and
-/// `thumb` allow Cortex-M vector tables, whose words `big_endian` orders.
-pub(crate) fn plan(
-    map: &LoadMap,
+fn byte_offset(value: u64, word_size: u64, what: &str) -> Result<u64, String> {
+    value.checked_mul(word_size).ok_or_else(|| {
+        format!("{what} 0x{value:x} overflows the target's {word_size}-byte address units")
+    })
+}
+
+pub(crate) struct SpaceRegions {
+    pub(crate) regions: Vec<MappedRegion>,
+    pub(crate) volatile: Vec<(u64, u64)>,
+}
+
+/// Scale and validate one memory independently of all other spaces.
+pub(crate) fn map_regions(
+    source: &[LoadRegion],
     word_size: u64,
     highest: u64,
-    arm32: bool,
-    thumb: bool,
-    big_endian: bool,
-) -> Result<MapPlan, String> {
-    if map.regions.is_empty() {
-        return Err("a memory map needs at least one region".into());
-    }
-    if map.regions.len() > MAX_REGIONS {
-        return Err(format!("a memory map holds at most {MAX_REGIONS} regions"));
-    }
-    let to_byte = |value: u64, what: &str| {
-        value.checked_mul(word_size).ok_or_else(|| {
-            format!("{what} 0x{value:x} overflows the target's {word_size}-byte address units")
-        })
-    };
-
-    let mut regions: Vec<MappedRegion> = Vec::new();
+) -> Result<SpaceRegions, String> {
+    let mut regions = Vec::with_capacity(source.len());
     let mut volatile = Vec::new();
-    for region in &map.regions {
+    for region in source {
         let size = region.size();
         if size == 0 {
             return Err(format!("region at 0x{:x} is empty", region.address));
         }
-        let address = to_byte(region.address, "region address")?;
+        let address = byte_offset(region.address, word_size, "region address")?;
         let last = address
             .checked_add(size - 1)
             .filter(|&last| last <= highest)
@@ -110,6 +104,27 @@ pub(crate) fn plan(
         }
     }
 
+    Ok(SpaceRegions { regions, volatile })
+}
+
+/// Check the primary map against a code space of `word_size`-byte units whose
+/// highest byte address is `highest`. `arm32` drops bit 0 of each entry; `arm32`
+/// and `thumb` allow Cortex-M vector tables in the language's data byte order.
+pub(crate) fn plan(
+    map: &LoadMap,
+    word_size: u64,
+    highest: u64,
+    arm32: bool,
+    thumb: bool,
+    big_endian: bool,
+) -> Result<MapPlan, String> {
+    if map.regions.is_empty() {
+        return Err("a memory map needs at least one region".into());
+    }
+    if map.regions.len() + map.data_regions.values().map(Vec::len).sum::<usize>() > MAX_REGIONS {
+        return Err(format!("a memory map holds at most {MAX_REGIONS} regions"));
+    }
+    let SpaceRegions { regions, volatile } = map_regions(&map.regions, word_size, highest)?;
     let executable: Vec<(u64, u64)> = regions
         .iter()
         .filter(|region| region.is_executable())
@@ -137,7 +152,7 @@ pub(crate) fn plan(
         } else {
             entry.address
         };
-        let at = to_byte(units, "entry")?;
+        let at = byte_offset(units, word_size, "entry")?;
         if !in_exec(at) {
             return Err(format!(
                 "entry 0x{:x} is outside every executable region",
@@ -191,7 +206,7 @@ pub(crate) fn plan(
                         "vector table 0x{address:x}: Cortex-M vector tables require Thumb mode"
                     ));
                 }
-                let at = to_byte(address, "vector table")?;
+                let at = byte_offset(address, word_size, "vector table")?;
                 if !seen_tables.insert(at) {
                     return Err(format!("two vector tables start at 0x{address:x}"));
                 }
