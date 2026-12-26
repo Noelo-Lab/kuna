@@ -807,8 +807,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -936,6 +935,15 @@ select a subtable without consuming that word. The bytes through that field
 must be mapped, not decoder padding. The extra bytes do not advance
 `inst_next` or enter the instruction mask. Such a lift gets no reuse key:
 its encoding and incoming context alone do not determine its meaning.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
