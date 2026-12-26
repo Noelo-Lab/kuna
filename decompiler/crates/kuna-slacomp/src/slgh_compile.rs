@@ -2182,13 +2182,21 @@ impl SleighCompile {
         self.alloc_oplist(ops)
     }
 
-    /// `BUILD`/`DELAY_SLOT` statements -> `pcode.createOpConst`.
+    /// `BUILD`/`DELAY_SLOT` statements -> `pcode.createOpConst`. An issue count
+    /// is marked by a second input, and gives each instruction of the group its
+    /// own temporaries, as a crossbuild does.
     pub fn pcode_create_op_const(&mut self, op: ConstOp, val: u64) -> u32 {
         let oc = match op {
             ConstOp::Build => BUILD,
-            ConstOp::DelaySlot => DELAY_SLOT,
+            ConstOp::DelaySlot | ConstOp::DelayIssues => DELAY_SLOT,
         };
-        let ops = self.create_op_const(oc, val);
+        let mut ops = self.create_op_const(oc, val);
+        if op == ConstOp::DelayIssues {
+            self.unique_allocatemask = 1;
+            let mut marker = ops[0].get_in(0).clone();
+            marker.set_offset(1);
+            ops[0].add_input(marker);
+        }
         self.alloc_oplist(ops)
     }
 
@@ -3072,6 +3080,9 @@ impl SleighCompile {
                 let mut body = self.take_section(secid);
                 if !self.expand_macros(&mut body) {
                     errors.push(format!("{sectionstring}Could not expand macros"));
+                }
+                if let Err(err) = body.index_delay_issues(i < 0) {
+                    errors.push(format!("{sectionstring}{err}"));
                 }
                 let operand_ids = self.constructor_operands(ctor);
                 let mut check = self.base.symtab().mark_subtable_operands(operand_ids);

@@ -35,6 +35,10 @@ pub use crate::slaformat::ids as sla;
 pub const BUILD: OpCode = OpCode::CPUI_MULTIEQUAL;
 /// C++ `DELAY_SLOT` (remapped `CPUI_INDIRECT`)
 pub const DELAY_SLOT: OpCode = OpCode::CPUI_INDIRECT;
+/// The most instructions a `delayslot_issues` directive can name. With at most
+/// 16 bytes each, all of the group's instructions start within 256 bytes, so
+/// the 8 address bits in a temporary's offset tell them apart.
+pub const MAX_DELAY_ISSUES: u32 = 15;
 /// C++ `CROSSBUILD` (remapped `CPUI_PTRSUB`)
 pub const CROSSBUILD: OpCode = OpCode::CPUI_PTRSUB;
 /// C++ `MACROBUILD` (remapped `CPUI_CAST`)
@@ -1134,6 +1138,12 @@ impl OpTpl {
         self.input.len() as i32 // cast: C++ returns vector::size() as int4
     }
 
+    /// Is this a `delayslot_issues` directive? Its count is input 0. A second
+    /// input tells it from `delayslot`, whose one input is a byte count.
+    pub fn is_delay_issues(&self) -> bool {
+        self.opc == DELAY_SLOT && self.input.len() == 2
+    }
+
     /// C++ `getIn(int4 i)`.
     pub fn get_in(&self, i: i32) -> &VarnodeTpl {
         &self.input[i as usize] // cast: C++ int4 vector index
@@ -1257,6 +1267,9 @@ impl OpTpl {
 pub struct ConstructTpl {
     /// C++ `delayslot` (uint4)
     delayslot: u32,
+    /// Whole instructions named by `delayslot_issues`, 0 without one. Derived
+    /// from the op templates by [`Self::index_delay_issues`], not encoded.
+    delayissues: u32,
     /// C++ `numlabels`: number of label templates (uint4)
     numlabels: u32,
     /// C++ `vec` (owned op templates)
@@ -1269,7 +1282,7 @@ impl ConstructTpl {
     /// Move every space reference onto the space of the same index in the
     /// remap's manager.
     pub(crate) fn remap_spaces(&mut self, remap: &crate::sleighbase::SpaceRemap<'_>) {
-        let ConstructTpl { delayslot: _, numlabels: _, vec, result } = self;
+        let ConstructTpl { delayslot: _, delayissues: _, numlabels: _, vec, result } = self;
         for op in vec {
             op.remap_spaces(remap);
         }
@@ -1288,6 +1301,33 @@ impl ConstructTpl {
     /// C++ `delaySlot`.
     pub fn delay_slot(&self) -> u32 {
         self.delayslot
+    }
+
+    /// The instruction count of this template's `delayslot_issues`, or 0.
+    pub fn delay_issues(&self) -> u32 {
+        self.delayissues
+    }
+
+    /// Check a finished template's `delayslot_issues` directive, after macro
+    /// expansion or decoding, and record its count.
+    pub fn index_delay_issues(&mut self, main_section: bool) -> Result<(), &'static str> {
+        let mut delays = self.vec.iter().filter(|op| op.get_opcode() == DELAY_SLOT);
+        let Some(issues) = delays.clone().find(|op| op.is_delay_issues()) else {
+            return Ok(());
+        };
+        if delays.nth(1).is_some() {
+            return Err("Multiple delay slot directives");
+        }
+        if !main_section {
+            return Err("delayslot_issues is only allowed in the main section");
+        }
+        match issues.get_in(0).get_offset().get_real() {
+            count if (1..=u64::from(MAX_DELAY_ISSUES)).contains(&count) => {
+                self.delayissues = count as u32;
+                Ok(())
+            }
+            _ => Err("delayslot_issues count must be from 1 to 15"),
+        }
     }
 
     /// C++ `numLabels`.
@@ -1313,7 +1353,7 @@ impl ConstructTpl {
 
     /// C++ `addOp`: returns false on a duplicate delay-slot op.
     pub fn add_op(&mut self, ot: OpTpl) -> bool {
-        if ot.get_opcode() == DELAY_SLOT {
+        if ot.get_opcode() == DELAY_SLOT && !ot.is_delay_issues() {
             if self.delayslot != 0 {
                 return false; // Cannot have multiple delay slots
             }
@@ -1508,6 +1548,7 @@ impl ConstructTpl {
             self.vec.push(op);
         }
         decoder.close_element(el)?;
+        self.index_delay_issues(sectionid < 0).map_err(KunaError::sleigh)?;
         Ok(sectionid)
     }
 }

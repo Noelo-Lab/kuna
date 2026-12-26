@@ -2915,6 +2915,7 @@
     "data:MIPS FP slots: both old ABIs pass two floats after a hidden union result in integer slots",
     "data:MIPS FP slots: both old ABIs reserve the hidden small result pointer before double and wide integer",
     "data:MIPS FP slots: no argument reads an unset register or slot",
+    "data:MIPS16: the last mapped halfword supplies the return value",
     "data:MIPSIMPORTDECL: a C builtin declaration at line 0 leaves memcpy its library arguments",
     "data:MIPSIMPORTDECL: a C builtin declaration at line 0 leaves strlen its argument and result",
     "data:MIPSIMPORTDECL: a DW_AT_linkage_name or DW_AT_MIPS_linkage_name declaration forwards both arguments",

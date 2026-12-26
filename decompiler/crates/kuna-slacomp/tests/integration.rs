@@ -8,6 +8,9 @@ mod constructor_builder;
 #[path = "context_lookahead.rs"]
 mod context_lookahead;
 
+#[path = "delay_issues.rs"]
+mod delay_issues;
+
 #[path = "encode_roundtrip.rs"]
 mod encode_roundtrip;
 

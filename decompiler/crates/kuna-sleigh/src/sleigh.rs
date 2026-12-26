@@ -28,6 +28,7 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use crate::context::FixedHandle;
 use crate::globalcontext::{ContextCache, ContextDatabase};
+use crate::kuna_contextscope::DecodeContextScope;
 use crate::kuna_operandpieces::{print_body_pieces, StructuredAssembly};
 use crate::loadimage::{ImageBytes, LoadImage};
 use crate::semantics::{ConstructTpl, OpTpl, PcodeBuilder, VField, VarnodeTpl};
@@ -190,6 +191,8 @@ pub struct ParserContext {
     alloc: i32,
     /// Delayslot depth (C++ `delayslot`).
     delayslot: i32,
+    /// Whole instructions in the delay group (`delayslot_issues`).
+    delayissues: u32,
 }
 
 impl ParserContext {
@@ -213,6 +216,7 @@ impl ParserContext {
             base_state: 0,
             alloc: 0,
             delayslot: 0,
+            delayissues: 0,
         }
     }
 
@@ -240,6 +244,7 @@ impl ParserContext {
         self.base_state = self.state.len() - 1;
         self.alloc = self.state.len() as i32 - 2;
         self.delayslot = 0;
+        self.delayissues = 0;
         self.state[self.base_state].reset();
     }
 
@@ -302,6 +307,11 @@ impl ParserContext {
     /// C++ `getDelaySlot`.
     pub fn get_delay_slot(&self) -> i32 {
         self.delayslot
+    }
+
+    /// The number of whole instructions this one takes as its delay slots.
+    pub fn get_delay_issues(&self) -> u32 {
+        self.delayissues
     }
 
     /// C++ `clearCommits`.
@@ -1065,6 +1075,36 @@ impl Drop for ParserContextGuard {
     }
 }
 
+/// Context writes of one delay group. Unless committed, they are undone along
+/// with the record of them, so a rejected group leaves no decode state behind.
+struct IssueCommits<'a> {
+    scope: Option<DecodeContextScope<'a>>,
+    records: &'a RefCell<Vec<ContextCommitRecord>>,
+}
+
+impl<'a> IssueCommits<'a> {
+    fn apply(&mut self, engine: &'a Sleigh, ctx: &ParserContext) -> KunaResult<()> {
+        if ctx.contextcommit.is_empty() {
+            return Ok(());
+        }
+        self.scope.get_or_insert_with(|| DecodeContextScope::new(&engine.context_db, &engine.cache));
+        engine.apply_commits(ctx)
+    }
+    fn commit(mut self) {
+        if let Some(scope) = self.scope.take() {
+            scope.commit();
+        }
+    }
+}
+
+impl Drop for IssueCommits<'_> {
+    fn drop(&mut self) {
+        if self.scope.take().is_some() {
+            self.records.borrow_mut().clear();
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SleighBuilder (sleigh.hh/.cc)
 // ---------------------------------------------------------------------------
@@ -1397,38 +1437,9 @@ impl PcodeBuilder for SleighBuilder<'_> {
         let saved_cross = self.cross_ctx;
         let old_uniqueoffset = self.uniqueoffset;
 
-        let baseaddr = self.contexts[self.cur_ctx].addr.clone();
-        let fall_base = self.contexts[self.cur_ctx].ctx.get_length();
-        let delay_byte_cnt = self.contexts[self.cur_ctx].ctx.get_delay_slot();
-        let mut fall_offset = fall_base;
-        let mut bytecount = 0i32;
-        loop {
-            let newaddr = &baseaddr + i64::from(fall_offset);
-            self.set_unique_offset(&newaddr);
-            // Locate the resolved delay-slot context (must already be pcode).
-            let idx = self.find_context(&newaddr).ok_or_else(|| {
-                KunaError::lowlevel("Could not obtain cached delay slot instruction")
-            })?;
-            if self.contexts[idx].ctx.get_parser_state() != ParseState::Pcode {
-                return Err(KunaError::lowlevel(
-                    "Could not obtain cached delay slot instruction",
-                ));
-            }
-            let len = self.contexts[idx].ctx.get_length();
-            // Walk the whole delay slot from its base state.
-            self.cur_ctx = idx;
-            self.cross_ctx = None;
-            self.cur = WalkCursor::new();
-            self.cur.point = Some(self.contexts[idx].ctx.base_state);
-            let ct = self.walker().get_constructor_inner()?;
-            let handle = self.table.get_constructor(ct)?.get_templ();
-            let tpl = handle.map(|h| self.templ(h));
-            self.build(tpl, -1)?;
-            fall_offset += len;
-            bytecount += len;
-            if bytecount >= delay_byte_cnt {
-                break;
-            }
+        // Resolution already chose the complete group in issue order.
+        for idx in 1..self.contexts.len() {
+            self.build_delay_instruction(idx)?;
         }
         self.cur = saved_cur;
         self.cur_ctx = saved_ctx;
@@ -1492,6 +1503,23 @@ impl PcodeBuilder for SleighBuilder<'_> {
 }
 
 impl SleighBuilder<'_> {
+    /// Emit one resolved delay-slot instruction, walked from its base state.
+    fn build_delay_instruction(&mut self, idx: usize) -> KunaResult<()> {
+        let slot = &self.contexts[idx];
+        if slot.ctx.get_parser_state() != ParseState::Pcode {
+            return Err(KunaError::lowlevel("Could not obtain cached delay slot instruction"));
+        }
+        self.set_unique_offset(&slot.addr);
+        self.cur_ctx = idx;
+        self.cross_ctx = None;
+        self.cur = WalkCursor::new();
+        self.cur.point = Some(slot.ctx.base_state);
+        let ct = self.walker().get_constructor_inner()?;
+        let handle = self.table.get_constructor(ct)?.get_templ();
+        let tpl = handle.map(|h| self.templ(h));
+        self.build(tpl, -1)
+    }
+
     /// Find a resolved context by address (C++ `discache->getParserContext`,
     /// but over the pre-resolved set).
     fn find_context(&self, addr: &Address) -> Option<usize> {
@@ -1910,6 +1938,7 @@ impl Sleigh {
             cache.get_context(&**db, &addr, &mut pos.context);
         }
         pos.set_delay_slot(0);
+        pos.delayissues = 0;
         pos.clear_commits();
         pos.handle_steps.clear();
 
@@ -2010,9 +2039,19 @@ impl Sleigh {
                     if ds > 0 {
                         walker.ctx.set_delay_slot(ds as i32); // C++ uint4 -> int4
                     }
+                    let issues = template.delay_issues();
+                    if issues > 0 {
+                        if walker.ctx.delayissues != 0 {
+                            return Err(KunaError::sleigh("Multiple delay slot directives in one instruction"));
+                        }
+                        walker.ctx.delayissues = issues;
+                    }
                 }
                 walker.pop_operand();
             }
+        }
+        if pos.delayissues > 0 && pos.delayslot > 0 {
+            return Err(KunaError::sleigh("Multiple delay slot directives in one instruction"));
         }
         // Padding cannot select a constructor, even if it selects a longer
         // encoding that consumes the selector. Loaders without a byte map
@@ -2104,6 +2143,56 @@ impl Sleigh {
         }
         self.resolve_handles(&mut pos)?;
         Ok(pos)
+    }
+
+    /// Resolve whole slots until the declared byte minimum or issue count is
+    /// reached. Only one of these bounds can be nonzero.
+    #[inline(never)]
+    fn resolve_delay_group<'a>(
+        &'a self,
+        main: &ParserContext,
+        contexts: &mut Vec<ResolvedCtx>,
+        image: Option<&dyn ImageBytes>,
+        commits: &mut IssueCommits<'a>,
+    ) -> KunaResult<i32> {
+        self.check_issue_bytes(main, image)?;
+        commits.apply(self, main)?;
+        let primary = main.get_length();
+        let mut length = primary;
+        while contexts.len() < main.get_delay_issues() as usize || length - primary < main.get_delay_slot() {
+            let addr = &main.addr + i64::from(length);
+            if addr.get_offset() <= main.addr.get_offset() {
+                return Err(KunaError::data_unavail("Delay slots run past the end of the address space"));
+            }
+            self.check_alignment(&addr)?;
+            let slot = self.obtain_context_with_match_cache(&addr, ParseState::Pcode, false, None, image)?;
+            if slot.get_delay_slot() > 0 || slot.get_delay_issues() > 0 {
+                return Err(KunaError::lowlevel("Delay slot instruction has delay slots of its own"));
+            }
+            self.check_issue_bytes(&slot, image)?;
+            commits.apply(self, &slot)?;
+            length += slot.get_length();
+            contexts.push(ResolvedCtx { addr, ctx: slot });
+        }
+        Ok(length)
+    }
+
+    /// An instruction in a delay group must consume bytes, and the image must
+    /// supply all of them. A checked parse has already asked its own map.
+    fn check_issue_bytes(&self, pos: &ParserContext, image: Option<&dyn ImageBytes>) -> KunaResult<()> {
+        let length = pos.get_length();
+        if !(1..=MAX_INSTRUCTION_LEN).contains(&length) {
+            return Err(KunaError::bad_data(format!("Delay group instruction has length {length}")));
+        }
+        if image.is_none()
+            && self.loader.borrow().supplied_bytes(&pos.addr, length as u32) == Some(false)
+        {
+            return Err(KunaError::data_unavail(format!(
+                "Delay group bytes at {:#x} are not mapped",
+                pos.addr.get_offset()
+            )));
+        }
+        Ok(())
     }
 
     /// C++ `ParserContext::applyCommits`.
@@ -2694,6 +2783,18 @@ impl Sleigh {
         self.one_instruction_with_map(pcode, baseaddr, None, Some(assembly), None)
     }
 
+    fn check_alignment(&self, addr: &Address) -> KunaResult<()> {
+        let alignment = self.base.base.get_alignment();
+        // C++ `(baseaddr.getOffset() % alignment) != 0`; clippy prefers the
+        // is_multiple_of phrasing (alignment is a small positive int4).
+        if alignment != 1 && !addr.get_offset().is_multiple_of(alignment as u64) {
+            let mut s = String::new();
+            addr.print_raw(&mut s)?;
+            return Err(KunaError::unimpl(format!("Instruction address not aligned: {s}"), 0));
+        }
+        Ok(())
+    }
+
     fn check_mapped_instruction(image: &dyn ImageBytes, addr: &Address, len: i32) -> KunaResult<()> {
         let lo = addr.get_offset();
         let mapped = u64::try_from(len).ok().filter(|&len| len > 0)
@@ -2728,14 +2829,7 @@ impl Sleigh {
             }
         }
         let queries = self.context_queries.get();
-        let alignment = self.base.base.get_alignment();
-        // C++ `(baseaddr.getOffset() % alignment) != 0`; clippy prefers the
-        // is_multiple_of phrasing (alignment is a small positive int4).
-        if alignment != 1 && !baseaddr.get_offset().is_multiple_of(alignment as u64) {
-            let mut s = String::new();
-            baseaddr.print_raw(&mut s)?;
-            return Err(KunaError::unimpl(format!("Instruction address not aligned: {s}"), 0));
-        }
+        self.check_alignment(baseaddr)?;
         if let Some(image) = image {
             Self::check_mapped_instruction(image, baseaddr, 1)?;
         }
@@ -2747,10 +2841,8 @@ impl Sleigh {
             None,
             image,
         )?;
-        if image.is_some() && pos.get_delay_slot() > 0 {
-            return Err(KunaError::lowlevel("Checked instruction translation does not support delay slots"));
-        }
-        self.apply_commits(&pos)?;
+        let delayed = pos.get_delay_issues() > 0 || pos.get_delay_slot() > 0;
+        let mut issue_commits = None;
         let mut fall_offset = pos.get_length();
 
         // Resolve all delay-slot contexts up front (the C++ caches them). The
@@ -2759,23 +2851,13 @@ impl Sleigh {
         // instruction of the program.
         let mut contexts: Vec<ResolvedCtx> = std::mem::take(&mut *self.ctx_vec.borrow_mut());
         contexts.clear();
-        if pos.get_delay_slot() > 0 {
-            let mut bytecount = 0i32;
-            loop {
-                let delayaddr = &pos.addr + i64::from(fall_offset);
-                let mut delaypos = self.obtain_context(&delayaddr, ParseState::Pcode)?;
-                self.apply_commits(&delaypos)?;
-                let len = delaypos.get_length();
-                delaypos.parsestate = ParseState::Pcode;
-                contexts.push(ResolvedCtx { addr: delayaddr, ctx: delaypos });
-                fall_offset += len;
-                bytecount += len;
-                if bytecount >= pos.get_delay_slot() {
-                    break;
-                }
-            }
+        if delayed {
+            let commits = issue_commits.insert(IssueCommits { scope: None, records: &self.last_commits });
+            fall_offset = self.resolve_delay_group(&pos, &mut contexts, image, commits)?;
             let naddr = &pos.addr + i64::from(fall_offset);
             pos.set_naddr(naddr);
+        } else {
+            self.apply_commits(&pos)?;
         }
         let main_addr = pos.addr.clone();
         // Index 0 is the main instruction.
@@ -2835,6 +2917,15 @@ impl Sleigh {
             kuna_sparctail::finish(&mut cache, &self.base);
         }
         cache.resolve_relatives()?;
+        if let Some(commits) = issue_commits {
+            commits.commit();
+        }
+        if delayed && assembly.is_some() {
+            // The text of the main instruction ends at its own encoding.
+            let main = &mut contexts[0].ctx;
+            let naddr = &main.addr + i64::from(main.get_length());
+            main.set_naddr(naddr);
+        }
         cache.emit(baseaddr, emit);
         *self.pcode_cacher.borrow_mut() = cache;
         let context_free = contexts.len() == 1 && contexts[0].ctx.contextcommit.is_empty()
@@ -2944,7 +3035,7 @@ impl Translate for Sleigh {
         }
     }
     fn may_have_delay_slots(&self) -> bool {
-        self.base.max_delay_slot_bytes() != 0
+        self.base.has_delay_slots()
     }
 
     fn instruction_length(&self, baseaddr: &Address) -> KunaResult<i32> {
