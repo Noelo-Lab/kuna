@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="CR16C:LE:16:default">
+<!-- MOVD $0x12345678,R1R0; JUMP RA. Both halves form the result. -->
+<bytechunk space="ram" offset="0x100">700034127856ee0a</bytechunk>
+<symbol space="ram" offset="0x100" name="doubleword"/>
+</binaryimage>
+<script>
+  <com>load function doubleword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="realtypes: CR16C register pair returns a long" min="1" max="1">unsigned long doubleword\(void\)</stringmatch>
+<stringmatch name="realtypes: CR16C keeps both words" min="1" max="1">return 0x12345678;</stringmatch>
+</decompilertest>

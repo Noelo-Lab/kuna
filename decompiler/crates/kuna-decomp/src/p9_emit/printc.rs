@@ -15602,7 +15602,6 @@ impl RealTypeCtx {
         RealTypeCtx {
             lang,
             enabled: arch.realtypes,
-            long_is_8: arch.types().get_size_of_long() == 8,
             ctypes: arch.ctypes,
             model: crate::kuna_ctypes::CDataModel::from_types(&*arch.types()),
             c_type_definition: false,

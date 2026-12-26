@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="x86:LE:16:Real Mode">
+<!-- mov ax,5678h; mov dx,1234h; ret. Returning unsigned int loses DX. -->
+<bytechunk space="ram" offset="0x100">b87856ba3412c3</bytechunk>
+<symbol space="ram" offset="0x100" name="wide_constant"/>
+</binaryimage>
+<script>
+  <com>load function wide_constant</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="realtypes: DX:AX needs a four-byte return type" min="1" max="1">unsigned long wide_constant\(void\)</stringmatch>
+<stringmatch name="realtypes: both halves of DX:AX survive" min="1" max="1">return 0x12345678;</stringmatch>
+</decompilertest>

@@ -515,7 +515,6 @@ mod stack_pointer_high_leaf {
             printer.out_lang = crate::kuna_lang::OutLang::Rust;
             printer.rt_ctx.lang = printer.out_lang;
             printer.rt_ctx.enabled = true;
-            printer.rt_ctx.long_is_8 = true;
             printer.rt_ctx.ctypes = true;
             printer.set_output_stream();
             printer.emit_basic_block_ops(&fd, &bare_arch(), block, true);
@@ -800,16 +799,28 @@ mod w10_input_prototype_declarator {
     /// (and degrade to `void` only under a pointer).
     #[test]
     fn realtypes_relabels_unknown_bases() {
-        let on = crate::printc::RealTypeCtx { enabled: true, long_is_8: true, ..crate::printc::RealTypeCtx::OFF };
+        let on = crate::printc::RealTypeCtx { enabled: true, ..crate::printc::RealTypeCtx::OFF };
         let unk = |sz: i32| Rc::new(Datatype::new_with_align(sz, -1, type_metatype::TYPE_UNKNOWN));
         // Scalars: 1->char, 2->unsigned short, 4->unsigned int, 8->unsigned long.
         assert_eq!(declarator_parts(&unk(1), on.clone()).0, "char");
         assert_eq!(declarator_parts(&unk(2), on.clone()).0, "unsigned short");
         assert_eq!(declarator_parts(&unk(4), on.clone()).0, "unsigned int");
         assert_eq!(declarator_parts(&unk(8), on.clone()).0, "unsigned long");
-        // LLP64: 8-byte unknown reads `unsigned long long` when long is 4 bytes.
-        let llp64 = crate::printc::RealTypeCtx { enabled: true, long_is_8: false, ..crate::printc::RealTypeCtx::OFF };
-        assert_eq!(declarator_parts(&unk(8), llp64).0, "unsigned long long");
+        // This spelling stays stable when int and long are both 8 bytes.
+        let mut wide = on.clone();
+        wide.model.int_size = 8;
+        assert_eq!(declarator_parts(&ptr_to(unk(4)), wide.clone()).0, "unsigned int *");
+        assert_eq!(declarator_parts(&unk(8), wide).0, "unsigned long");
+        let mut small = on.clone();
+        small.model = crate::kuna_ctypes::CDataModel::ILP32;
+        assert_eq!(declarator_parts(&unk(8), small.clone()).0, "unsigned long long");
+        small.model.int_size = 2;
+        assert_eq!(declarator_parts(&unk(4), small.clone()).0, "unsigned long");
+        assert_eq!(declarator_parts(&ptr_to(unk(4)), small.clone()).0, "unsigned long *");
+        small.model.char_size = 2;
+        assert_eq!(declarator_parts(&unk(2), small.clone()).0, "unsigned short");
+        assert_eq!(declarator_parts(&unk(1), small.clone()).0, "undefined1");
+        assert_eq!(declarator_parts(&ptr_to(unk(1)), small).0, "void *");
         // Odd size keeps the placeholder.
         assert_eq!(declarator_parts(&unk(3), on.clone()).0, "undefined3");
         // Pointer-to-unknown relabels the pointee through the same size table, so
@@ -840,7 +851,7 @@ mod w10_input_prototype_declarator {
     /// opaque `void *` with the gate ON exactly as with it OFF.
     #[test]
     fn realtypes_keeps_genuine_void_pointers() {
-        let on = crate::printc::RealTypeCtx { enabled: true, long_is_8: true, ..crate::printc::RealTypeCtx::OFF };
+        let on = crate::printc::RealTypeCtx { enabled: true, ..crate::printc::RealTypeCtx::OFF };
         let void = || Rc::new(Datatype::new_with_align(0, 1, type_metatype::TYPE_VOID));
         for rt in [on, crate::printc::RealTypeCtx::OFF] {
             assert_eq!(declarator_parts(&void(), rt.clone()), ("void".to_string(), String::new()));
@@ -2634,7 +2645,6 @@ mod w10_printc_cast_render {
                         printer.set_name(language);
                         printer.rt_ctx.lang = printer.out_lang;
                         printer.rt_ctx.enabled = true;
-                        printer.rt_ctx.long_is_8 = true;
                         printer.rt_ctx.ctypes = true;
                         printer.set_no_cast_printing(nocasts);
                         printer.set_output_stream();

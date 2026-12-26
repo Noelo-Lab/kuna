@@ -87,7 +87,7 @@ impl TypeSpeller for CSpeller {
             if !cx.enabled {
                 return None;
             }
-            return self.unknown_base(dt.get_size(), under_pointer, cx.long_is_8);
+            return self.unknown_base(dt.get_size(), under_pointer, &cx.model);
         }
         // (kuna `ctypes`) Every OTHER core type -- the named `int4`/`uint1`/
         // `float8`/`code` vocabulary -- spells as the target's own C type.
@@ -278,27 +278,19 @@ impl TypeSpeller for CSpeller {
         &self,
         size: int4,
         under_pointer: bool,
-        long_is_8: bool,
+        model: &crate::kuna_ctypes::CDataModel,
     ) -> Option<Cow<'static, str>> {
-        Some(Cow::Borrowed(match size {
-            1 => "char",
-            2 => "unsigned short",
-            4 => "unsigned int",
-            8 => {
-                if long_is_8 {
-                    "unsigned long"
-                } else {
-                    "unsigned long long"
-                }
-            }
-            _ => {
-                return if under_pointer {
-                    Some(Cow::Borrowed("void"))
-                } else {
-                    None
-                };
-            }
-        }))
+        // Go's 64-bit model gives int and long the same width and names no
+        // four-byte rank. Keep the C spelling of a word and a double word;
+        // only promote the word when int is too narrow to carry it.
+        let name = match size {
+            1 if model.char_size == 1 => Some("char"),
+            2 if model.short_size == 2 => Some("unsigned short"),
+            4 if model.int_size >= 4 => Some("unsigned int"),
+            8 if model.long_size == 8 => Some("unsigned long"),
+            _ => model.integer_spelling(size, false),
+        };
+        name.or(under_pointer.then_some("void")).map(Cow::Borrowed)
     }
 }
 

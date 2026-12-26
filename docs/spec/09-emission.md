@@ -3202,11 +3202,15 @@ the spelled-out upstream form, so `for (...; i = i + 1)` is unchanged;
 `option inplaceops off` restores everything, exercised by
 `tests/stages/kuna-cnorm-compoundassign.xml`), and
 the (kuna, DIV-6) `realtypes` relabel: residual `TYPE_UNKNOWN` values render
-as size-correct real C types (`char`/`unsigned short`/`unsigned
-int`/`unsigned long`) at the declarator/cast chokepoints, without touching
+as size-correct C types at declarations and casts. The compiler model picks
+the rank: a four-byte return uses `unsigned long` on 16-bit x86 and
+`unsigned int` on 32-bit x86. CR16C's default 16-bit `int` model also
+needs a four-byte `long`: `R1R0` carries a doubleword. Its two-byte
+`short` and four-byte `long` follow the [CR16 GCC data layout](https://github.com/gcc-mirror/gcc/blob/releases/gcc-10/gcc/config/cr16/cr16.h#L121-L135).
+The relabel changes the spelling without touching
 the actual data-type lattice — `option realtypes off` restores
 `undefined<N>`. The **same** size table applies to a `TYPE_UNKNOWN`
-*pointee*, so `undefined8 *` reads `unsigned long *` and `undefined4 *`
+*pointee*, so on LP64 `undefined8 *` reads `unsigned long *` and `undefined4 *`
 reads `unsigned int *`: the relabel is presentation only, and the index and
 cast expressions the walk builds elsewhere are still scaled by the original
 pointee size, so a declaration that shrank its pointee would contradict its
@@ -3215,8 +3219,9 @@ compilable C, and a store cast down to `*(void *)` loses its width
 entirely). `void` is therefore only the **fallback** under a pointer, for
 the residual sizes with no natural single C type (0, 3, 5, 6, 7, …); as a
 scalar those sizes keep `undefined<N>` (DIV-48,
-`printc.rs (realtype_unknown_base)`, exercised by
-`tests/stages/ghdec-realtypes-pointee.xml`). A genuine `TYPE_VOID` pointee
+`kuna_langc.rs (unknown_base)`, exercised by
+`tests/stages/ghdec-realtypes-pointee.xml`, `tests/stages/kuna-realtypes-int16.xml`
+and `tests/stages/kuna-realtypes-cr16.xml`). A genuine `TYPE_VOID` pointee
 is not a residual unknown and never enters the relabel, so the opaque
 `void *` of `free`/`malloc`/`memcpy` is unaffected. Per-symbol format assertions
 (`map convert`, `force varnode`, `force constant`, `force datatype`) override

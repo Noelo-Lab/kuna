@@ -46,9 +46,6 @@ pub struct SpellCtx {
     pub(crate) lang: OutLang,
     /// (kuna `realtypes`) Relabel residual `TYPE_UNKNOWN` bases as real types.
     pub(crate) enabled: bool,
-    /// The data-model fact that `long` is 8 bytes, so an 8-byte unknown reads
-    /// `unsigned long` on LP64 and `unsigned long long` on LLP64.
-    pub(crate) long_is_8: bool,
     /// (kuna `ctypes`) Spell the NAMED core types (`int4`/`uint1`/`float8`/`code`)
     /// as the target's own type names too, not just the residual unknowns.
     pub(crate) ctypes: bool,
@@ -71,7 +68,6 @@ impl SpellCtx {
     pub const OFF: SpellCtx = SpellCtx {
         lang: OutLang::C,
         enabled: false,
-        long_is_8: true,
         ctypes: false,
         model: crate::kuna_ctypes::CDataModel::LP64,
         c_type_definition: false,
@@ -136,6 +132,10 @@ pub trait TypeSpeller {
 
     /// Real name for a residual unknown of `size` bytes, or `None` when the
     /// language has no natural single type of that width.
-    fn unknown_base(&self, size: int4, under_pointer: bool, long_is_8: bool)
-        -> Option<Cow<'static, str>>;
+    fn unknown_base(
+        &self,
+        size: int4,
+        under_pointer: bool,
+        model: &crate::kuna_ctypes::CDataModel,
+    ) -> Option<Cow<'static, str>>;
 }
