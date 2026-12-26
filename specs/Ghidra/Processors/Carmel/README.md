@@ -22,12 +22,19 @@ are hand-encoded. The compiler spec describes the stock TASKING scalar
 convention, not function-specific register assignments.
 
 The initial constructors cover issue boundaries, NOP, unpredicated literal
-moves to address registers, accumulators and their halves, unconditional
-relative jumps, calls and returns. A number in braces is the encoded number
+moves to address registers, accumulators and their halves, register
+`inc` and `dec` into an accumulator half, and unconditional relative
+jumps, calls and returns. A number in braces is the encoded number
 of delay issues. A jump or call runs up to three, a return up to five.
 A call at word `0x100` with `{1}` saves word `0x104` even when the slot
 at `0x102` is only three bytes. Word `0x103` still decodes on direct entry.
 See `tests/stages/kuna-carmel-call.xml`.
+
+`a1l = inc(a0l) || a0l = dec(a1l)` reads both original halves. The
+same two words issued sequentially leave `a0l` unchanged when neither
+operation saturates. A lone word uses the left flags even at an odd PC.
+With `ecfg.ALIM` set, incrementing `0x7fff` or decrementing `0x8000`
+keeps the signed endpoint instead of wrapping.
 
 A `cliw` row lists the definition index,
 frame, two address and read/write pairs, the last two addresses and the

@@ -1,0 +1,85 @@
+# Sample both operands before either side writes. r0-r3 and rn0-rn3
+# share one read port, r4-r7 and rn4-rn7 another. Asking both sides to
+# read the same port returns zero on both, even for the same register.
+StepInput: stepSrc is rightSide=0 & stepSrc {
+    export leftInput;
+ <<SAMPLED>>
+    leftInput = stepSrc;
+}
+StepInput: stepSrc is rightSide=0 & stepCode<16 & stepGroup & stepSrc [ leftBus=stepGroup+1; ] {
+    export leftInput;
+ <<SAMPLED>>
+    leftInput = stepSrc;
+}
+StepInput: stepSrc is rightSide=1 & stepSrc {
+    export rightInput;
+ <<SAMPLED>>
+    rightInput = stepSrc;
+}
+StepInput: stepSrc is rightSide=1 & stepCode<16 & leftBus=stepGroup+1 & stepSrc {
+    export rightInput;
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+
+# Select the flag bank at match time. At lift time the context describes
+# the last side matched, not necessarily the side being built.
+FlagBank: "" is rightSide=0 { export 0:1; }
+FlagBank: "" is rightSide=1 { export 6:1; }
+
+# When two writes meet, both write masks apply to the right side's data.
+# leftPart: 0 whole accumulator, 1 low half, 2 high half.
+StepTarget: stepDst is rightSide=0 & stepDst & stepIndex & stepHigh
+    [ leftAcc=stepIndex+1; leftPart=stepHigh+1; ] { export stepDst; }
+StepTarget: stepDst is rightSide=1 & stepDst { export stepDst; }
+with StepTarget : rightSide=1 & leftAcc=stepIndex+1 {
+    :stepDst is stepDst & leftPart=1 & stepHigh=1 & lowHalf {
+        export stepDst;
+     <<COMMIT>>
+        lowHalf = 0;
+    }
+    :stepDst is stepDst & leftPart=2 & stepHigh=0 & highHalf {
+        export stepDst;
+     <<COMMIT>>
+        highHalf = stepDst s>> 15;
+    }
+    :stepDst is stepDst & leftPart=0 & stepHigh=0 & wholeAcc {
+        export stepDst;
+     <<COMMIT>>
+        wholeAcc = sext(stepDst);
+    }
+    :stepDst is stepDst & leftPart=0 & stepHigh=1 & wholeAcc {
+        export stepDst;
+     <<COMMIT>>
+        wholeAcc = sext(stepDst) << 16;
+    }
+}
+
+# Only one input can cross the signed word boundary in each direction.
+# ALIM holds the endpoint. Z and M describe the sum before limiting.
+macro stepWord(dst, src, delta, endpoint, shift) {
+    local extension:1 = src == endpoint;
+    local sticky:1 = extension && ((ecfg & 0x2c) != 8);
+    local c:1 = (delta == 1 && src == 0xffff) || (delta != 1 && src != 0);
+    local flags:2 = zext(c) | (zext(sticky) << 2) | (zext(src == -delta) << 3)
+        | (zext(src s< -delta) << 4) | (zext(extension) << 5);
+    est = (est & 0x7fff & ~(0x3b << shift)) | (flags << shift);
+    dst = src;
+    if (extension && ((ecfg & 4) != 0)) goto <done>;
+    dst = src + delta;
+  <done>
+}
+
+with Word : pred=0 & stepIndex<6 & stepCode<30 {
+    :StepTarget "=" "inc("^StepInput^")" is stepOp=0x86b & StepTarget & StepInput & FlagBank {
+     <<COMMIT>>
+        stepWord(StepTarget, StepInput, 1:2, 0x7fff:2, FlagBank);
+        build StepTarget;
+    }
+    :StepTarget "=" "dec("^StepInput^")" is stepOp=0x84b & StepTarget & StepInput & FlagBank {
+     <<COMMIT>>
+        stepWord(StepTarget, StepInput, -1:2, 0x8000:2, FlagBank);
+        build StepTarget;
+    }
+}

@@ -35,6 +35,7 @@
   <global>
     <range space="CODE"/>
     <range space="DATA"/>
+    <register name="ecfg"/>
   </global>
 
   <!-- sp points at the free word below the stack. -->

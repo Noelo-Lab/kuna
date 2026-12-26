@@ -312,6 +312,29 @@ fn carmel_call_resumes_at_the_saved_word_not_the_end_of_its_short_slot() {
         assert_eq!(short["stop_reason"], "decode_error");
         assert!(short["instructions"].as_array().unwrap().is_empty());
     }
+
+    // Both sequential words increment a0l. Only the first supplies the
+    // argument, and the return must skip the second, still decodable word.
+    let program = [
+        0x42, 0x20, 0x2b, 0, 0xec, 0x2b,       // call 0x108 {1} || nop
+        0x20, 0xac, 0xa1, 0x20, 0xac, 0x21,    // inc(a0l); inc(a0l)
+        0, 0xd8, 0x2b, 0, 0xec, 0x2b,          // return || nop
+        0, 0xec, 0x2b, 0, 0xec, 0x2b,
+        0, 0xd8, 0x2b, 0, 0xec, 0x2b,
+    ];
+    std::fs::write(&path, program).unwrap();
+    let raw = query("raw-pcode", "0x100", 0);
+    let call = &raw["instructions"][0];
+    assert_eq!(call["size"], 9);
+    let ops = call["ops"].as_array().unwrap();
+    let [.., target, resume] = ops.as_slice() else { panic!("{ops:?}") };
+    assert_eq!(target["opcode"], "CALL");
+    assert_eq!(resume["opcode"], "BRANCH");
+    assert_eq!(resume["inputs"][0]["offset"], 0x104 * 3);
+    let odd = query("raw-pcode", "0x103", 0);
+    assert_eq!(odd["instructions"][0]["size"], 3);
+    assert_eq!(odd["instructions"][0]["mnemonic"], "a0l");
+    assert_eq!(odd["instructions"][0]["operands"], "= inc(a0l)");
     std::fs::remove_file(path).unwrap();
 }
 
