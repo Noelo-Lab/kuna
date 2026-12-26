@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- cmp w0,#3; b.hi fallback; adr x9,table; adr x10,first
+     ldrh w11,[x9,w0,uxtw #1]; add x10,x10,x11,lsl #2; br x10
+     The four cases return 10..13; fallback returns 99. The table ends
+     with .hword 0,2,4,6. In cut, the high byte of the last row is absent. -->
+<bytechunk space="ram" offset="0x1000">
+1f0c0071 c8010054 e9010010 8a000010 2b596078 4a090b8b 40011fd6
+40018052 c0035fd6 60018052 c0035fd6 80018052 c0035fd6 a0018052 c0035fd6
+600c8052 c0035fd6 0000020004000600
+</bytechunk>
+<bytechunk space="ram" offset="0x2000">
+1f0c0071 c8010054 e9010010 8a000010 2b596078 4a090b8b 40011fd6
+40018052 c0035fd6 60018052 c0035fd6 80018052 c0035fd6 a0018052 c0035fd6
+600c8052 c0035fd6 00000200040006
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="complete"/>
+<symbol space="ram" offset="0x2000" name="cut"/>
+</binaryimage>
+<script>
+  <com>load function complete</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cut</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Table load: only the complete row returns 13" min="1" max="1">return 0xd;</stringmatch>
+<stringmatch name="Table load: preserve the unresolved halfword read" min="1" max="1">\*\(uint2 \*\)\(.*0x2044\)</stringmatch>
+</decompilertest>
