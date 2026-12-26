@@ -1079,6 +1079,42 @@ the callee is known to read (`calleereginputs`): its trial is active before the
 chain is scored, an unreferenced one included, because the callee receives the
 caller's own value.
 
+(kuna) Step 4 also fires on a function whose own inputs a deobfuscation rewrite has
+stopped reading. `mba` turns `(x ^ y) + 2 * (x & y) - x - y` into zero and the
+opaque-predicate rule turns a comparison into a constant; when the leading
+parameters were read only there, their trials are inactive, the chain ends, and a
+later parameter that the body does use is lost, leaving a store through a local
+that nothing sets. The recovery therefore keeps what was read
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_foldedreads.rs`). Before `RuleMba`
+or `RuleOpaquePredicate` replaces an operation (`kuna_foldedreads.rs (record)`), the
+data flow behind the replaced value is walked while it still exists and every input
+Varnode reached is noted. A LOAD from the entry stack pointer plus a constant notes
+that slot if some path from the entry reaches the LOAD with no write to the whole
+slot, and follows the stored values, because at the first rewrite a stack local may
+not be in SSA form yet. Once a function has had such a rewrite, the operations of
+blocks removed as unreachable are walked too
+(`kuna_foldedreads.rs (record_removed_blocks)`), calls, returns, markers and a
+`COPY` onto its own storage, which moves no value, excepted.
+`ActionInputPrototype` then calls `kuna_foldedreads.rs (mark)` after the prototype
+model is resolved, so the model is chosen without these locations: where the model
+accepts the storage, the trial over a noted location becomes active, or an
+unreferenced active trial is registered, and the unnamed registers of a variadic
+function stay unused.
+
+These do not count as a read: a dead value; the result of a call; `x ^ x` or a
+comparison of `x` with `x`, also where one side is a copy (the SSE save of a
+dynamic-loader trampoline compares a register with its own copy); a term of a sum
+whose net coefficient is zero (`x - x`, the `(x + y) - x` of a borrow idiom); an
+operand of `AND` or of a multiplication with zero, or of `OR` with all ones; the
+bytes of a register that a partial write leaves in place. With
+deobfuscation off nothing is noted, so the output does not change. Nothing is noted
+in a devirtualized body either: the protector's entry and junk code read registers
+the program does not take as parameters, and counting them gave a Themida sample
+three parameters its VMProtect build does not print. A parameter the code never
+reads is still dropped by step 4. A read that the default rules would also have
+removed is counted, so with a deobfuscation technique on a function can list a
+parameter the default omits.
+
 ### `build_input_from_trials` — writing the argument list
 
 Whatever is still `used` becomes the CALL op's input list, in prototype order

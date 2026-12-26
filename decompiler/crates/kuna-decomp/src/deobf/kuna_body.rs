@@ -88,6 +88,7 @@ pub struct BodyPolicy {
     /// A LOAD is printed ahead of every direct write to frame storage it may
     /// read (variables).
     pub loads_before_frame_writes: bool,
+    pub fold_opaque_predicates: bool,
 }
 
 /// The facts and policy of a function lifted from its own bytes.
@@ -106,6 +107,7 @@ pub static NATIVE: BodyFacts = BodyFacts {
         restructure_after_deadcode: false,
         residue_rules: false,
         loads_before_frame_writes: false,
+        fold_opaque_predicates: false,
     },
 };
 

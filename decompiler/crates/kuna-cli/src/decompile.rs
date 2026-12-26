@@ -1343,8 +1343,9 @@ fn usage() {
          --deobfuscate LIST selects the deobfuscation techniques (it abbreviates\n\
          --option deobfuscate LIST): `auto`, the default, lets each act where it\n\
          detects its obfuscation; `off` shows the protected code as it is; technique\n\
-         names separated by commas (`devirtualize`: VM-protected functions) run those\n\
-         alone, on this function, without waiting for their detection.\n\
+         names separated by commas (`devirtualize`: VM-protected functions; `mba`:\n\
+         mixed boolean-arithmetic, which `auto` never runs) run those alone, on this\n\
+         function, without waiting for their detection.\n\
          --language selects the output language; omitted, it follows the binary.\n\
          --max-fn-memory MiB stops the decompile once the process doing it holds\n\
          more than MiB resident and the function added 64 MiB or more, and\n\

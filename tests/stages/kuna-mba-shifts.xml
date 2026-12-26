@@ -1,0 +1,71 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8975f88b45fcc1e8058b4df8c1e90509c88b4dfc234df8c1e90529c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="through"/>
+<bytechunk space="ram" offset="0x100030" readonly="true">554889e5897dfc8975f88b45fc3345f88945f48b45f4c1e0078b4df4c1e91909c88b4df8c1e1078b55f8c1ea1909d131c85dc3</bytechunk>
+<symbol space="ram" offset="0x100030" name="rolled"/>
+<bytechunk space="ram" offset="0x100070" readonly="true">554889e5897dfc8975f88955f48b45fc3345f88945f08b45f0c1e0078b4df0c1e91909c88b4df8c1e1078b55f8c1ea1909d131c80345f45dc3</bytechunk>
+<symbol space="ram" offset="0x100070" name="rolledadd"/>
+<bytechunk space="ram" offset="0x1000b0" readonly="true">554889e5897dfc8975f88955f48b45fc0345f8c1e8038945f08b45f00b45f48b4df0234df401c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000b0" name="above"/>
+<bytechunk space="ram" offset="0x1000e0" readonly="true">554889e548897df8488b45f848c1e805488b4df8c1e90531c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000e0" name="wide"/>
+<bytechunk space="ram" offset="0x100100" readonly="true">554889e5897dfc8b45fcc1e8188b4dfcc1e90881e100ff000009c88b4dfcc1e10881e10000ff0009c88b4dfcc1e11809c85dc3</bytechunk>
+<symbol space="ram" offset="0x100100" name="swap"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int through(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int rolled(unsigned int x, unsigned int k);</com>
+<com>parse line extern unsigned int rolledadd(unsigned int x, unsigned int k, unsigned int y);</com>
+<com>parse line extern unsigned int above(unsigned int x, unsigned int y, unsigned int z);</com>
+<com>parse line extern unsigned int wide(unsigned long long x);</com>
+<com>parse line extern unsigned int swap(unsigned int x);</com>
+<com>lo fu through</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rolled</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rolledadd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu above</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wide</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu swap</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu through</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rolled</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rolledadd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu above</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wide</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu swap</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps both shifts of the difference" min="1" max="1">^  return \(\(x \| y\) &gt;&gt; 5\) - \(\(x &amp; y\) &gt;&gt; 5\);</stringmatch>
+<stringmatch name="mba prints a shift shared through the bits once" min="1" max="1">^  return \(x \^ y\) &gt;&gt; 5;</stringmatch>
+<stringmatch name="the default keeps the rotated key" min="1" max="1">^  return \(\(x \^ k\) &lt;&lt; 7 \| \(x \^ k\) &gt;&gt; 0x19\) \^ \(k &lt;&lt; 7 \| k &gt;&gt; 0x19\);</stringmatch>
+<stringmatch name="mba drops a key that cancels across a rotate" min="1" max="1">^  return x &lt;&lt; 7 \| x &gt;&gt; 0x19;</stringmatch>
+<stringmatch name="mba drops the key below an addition too" min="1" max="1">^  return y \+ \(x &lt;&lt; 7 \| x &gt;&gt; 0x19\);</stringmatch>
+<stringmatch name="mba leaves a shift above the addition it shifts" min="1" max="1">^  return \(x \+ y &gt;&gt; 3\) \+ z;</stringmatch>
+<stringmatch name="a truncated wide shift prints alike in both passes" min="2" max="2">^  return \(unsigned int\)\(x &gt;&gt; 5\) \^ \(unsigned int\)\(x &gt;&gt; 5\) &amp; 0x7ffffff;</stringmatch>
+<stringmatch name="a byte swap prints alike in both passes" min="2" max="2">^  return x &gt;&gt; 0x18 \| x &gt;&gt; 8 &amp; 0xff00 \| \(x &amp; 0xff00\) &lt;&lt; 8 \| x &lt;&lt; 0x18;</stringmatch>
+</decompilertest>

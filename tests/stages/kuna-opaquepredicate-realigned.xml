@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">8b4424088b4c24048901c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="use"/>
+<bytechunk space="ram" offset="0x100010" readonly="true">5589e5575683e4e083ec408b750883ec088d7c24085657e8d4ffffff83c4108d45b839f8b8070000000f45c68d65f85e5f5dc3</bytechunk>
+<symbol space="ram" offset="0x100010" name="realigned"/>
+<bytechunk space="ram" offset="0x100090" readonly="true">575683ec248b74243083ec088d7c240c5657e859ffffff83c4108d44240839f8b8070000000f45c683c4245e5fc3</bytechunk>
+<symbol space="ram" offset="0x100090" name="exact"/>
+</binaryimage>
+<script>
+<com>parse line extern void use(int *p, int n);</com>
+<com>parse line extern int realigned(int a);</com>
+<com>parse line extern int exact(int a);</com>
+<com>option opaquepredicate on</com>
+<com>lo fu realigned</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu exact</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option opaquepredicate auto</com>
+<com>option deobfuscate mba</com>
+<com>lo fu realigned</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="only a distance that depends on the caller's alignment keeps its test" min="2" max="2">^    return 7;</stringmatch>
+<stringmatch name="all three functions print" min="3" max="3">^int4 (realigned|exact)\(int4 a\)</stringmatch>
+</decompilertest>

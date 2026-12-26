@@ -146,7 +146,7 @@ pub trait Deobfuscator: Sync {
 }
 
 /// Every technique, in the order the hooks ask them.
-pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize];
+pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize, &super::kuna_mba::Mba];
 
 /// Ask each selected technique in turn, and take the first answer.
 fn first<T>(arch: &mut Architecture, mut ask: impl FnMut(&dyn Deobfuscator, &mut Architecture, Engage) -> Option<T>) -> Option<T> {

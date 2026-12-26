@@ -801,7 +801,7 @@ pub struct Architecture {
     /// (option `globalarrayanchor`).
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (option `opaquepredicate`).
-    pub opaque_predicate: bool,
+    pub opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode,
     /// (kuna) Refuse to split a shared RETURN block that stores to GLOBALS, so
     /// a 72-store epilogue is not cloned into each predecessor (option
     /// `retsplitglobal`).  See [`crate::p8_structure::kuna_retsplitglobal`].
@@ -3009,7 +3009,7 @@ impl Architecture {
             lowered_switch_compiled: false, // (kuna) option loweredswitch auto; reset_defaults sets the shipped default
             sparc_struct_return: false,
             global_array_anchor: false,
-            opaque_predicate: false,
+            opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode::Off,
             ret_split_global: false,
             ret_split_limit: None,
             stack_addr_arg_trial: false,
@@ -3459,6 +3459,7 @@ impl Architecture {
         self.switch_selector_guard = false; // (kuna) option switchselector, default-off: re-rolling a parameter-dispatch cascade into a switch is the better default; ON narrows `loweredswitch` to cascades whose selector the function itself computes
         self.msvc_str_append = false; // (kuna) option msvcstrappend, default-off: it deletes the inlined fast path's stores and renames the grow call, and no MSVC C++ corpus in the tree can measure it
         self.linux_syscall = crate::kuna_linuxsyscall::LinuxSyscallMode::Auto; // (kuna) default `auto`: name an x86 `int 0x80` only on an image the loader identified as a Linux ELF; `on` acts on any x86 image, `off` keeps the swi() call
+        self.opaque_predicate = crate::kuna_opaquepredicate::OpaquePredicateMode::Auto;
         self.sparc_struct_return = true; // (kuna) GH-6882: gated on the SPARC-only IllegalInstructionTrap user-op, so inert on every other language
         self.ret_split_global = true; // (kuna) DIV-PENDING default-on: a shared RETURN block that stores to GLOBALS is not the bare epilogue `ActionReturnSplit::isSplittable` assumes, so it is no longer cloned into every predecessor. One-directional (it can only decline a split) and byte-identical (0/675) on the datatest corpus; restore the upstream predicate with `option retsplitglobal off`
         self.ret_split_limit = Some(crate::p8_structure::kuna_retsplitlimit::DEFAULT_LIMIT); // (kuna) GH-1034 default-on: a return block whose split would clone more than 2^20 ops keeps its gotos
@@ -4380,6 +4381,7 @@ impl Architecture {
         // so the live flag drives both the DIV default and the toggle).
         ctx.global_array_anchor = self.global_array_anchor;
         ctx.opaque_predicate = self.opaque_predicate;
+        ctx.deobfuscate_mba = self.deobfuscate.engage(crate::kuna_mba::NAME) == Some(crate::kuna_deobf::Engage::Force);
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
         ctx.ret_branch = self.ret_branch; // (kuna) retbranch

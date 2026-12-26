@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">5589e583ec088b45088b450883f0ff25ff0000008945fc6b45080325ff0000008945f88b45fc8b4df883f1ff21c88b4dfc83f1ff234df809c883c4085dc3</bytechunk>
+<symbol space="ram" offset="0x1000" name="low_byte"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>option deobfuscate mba</com>
+<com>lo fu low_byte</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="mba keeps the upper bits of a returned byte clear" min="1" max="1">^  return ~\(a0 \^ a0 \* 3 \| 0xffffff00\);</stringmatch>
+</decompilertest>

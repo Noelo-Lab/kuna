@@ -1,5 +1,5 @@
 //! Fold a comparison that has the same result for every input (option
-//! `opaquepredicate`, default off).
+//! `opaquepredicate`).
 //!
 //! Only exact proofs are accepted:
 //!
@@ -34,11 +34,19 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::kuna_callerptr::frame_address;
+use crate::kuna_framealign::frame_distances_are_exact;
+use crate::kuna_residuerules::{same_value, SAME_DEPTH};
+use crate::op::PcodeOp;
+
+mod mode;
+pub use mode::OpaquePredicateMode;
 
 const MAX_INPUTS: usize = 2;
 const MAX_NODES: usize = 48;
 const MAX_LOW_BITS: u32 = 8;
 const DIFFER_BITS: u32 = 4;
+const MAX_FLAG_STEPS: u32 = 4;
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -133,6 +141,9 @@ impl<'a> Program<'a> {
         }
         let expanded = v.get_def().and_then(|def| Some((def, self.expands(def, layer)?)));
         let Some((def, layer)) = expanded else {
+            if frame_address(self.data, vn) && !frame_distances_are_exact(self.data) {
+                return None;
+            }
             let slot = match self.inputs.iter().position(|&input| input == vn) {
                 Some(slot) => slot,
                 None if self.inputs.len() < MAX_INPUTS => {
@@ -336,6 +347,174 @@ fn constant_result(data: &Funcdata, op: OpId) -> Option<bool> {
     prove_low_bits(data, code, in0, in1)
 }
 
+fn readers(data: &Funcdata, vn: VarnodeId) -> impl Iterator<Item = &PcodeOp> {
+    data.vbank()
+        .get(vn)
+        .into_iter()
+        .flat_map(|v| v.descend_iter())
+        .filter_map(|op| data.obank().get(op))
+}
+
+#[derive(Clone, Copy)]
+enum Compared {
+    Value(VarnodeId),
+    Constant(u64),
+}
+
+impl Compared {
+    fn of(data: &Funcdata, vn: VarnodeId) -> Compared {
+        let source = copied_from(data, vn);
+        literal(data, source).map_or(Compared::Value(source), Compared::Constant)
+    }
+
+    fn is(self, data: &Funcdata, operand: VarnodeId) -> bool {
+        match (self, Compared::of(data, operand)) {
+            (Compared::Value(a), Compared::Value(b)) => same_value(data, a, b, SAME_DEPTH),
+            (Compared::Constant(a), Compared::Constant(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+fn copied_from(data: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
+    for _ in 0..MAX_FLAG_STEPS {
+        let source = data
+            .vbank()
+            .get(vn)
+            .and_then(|v| data.obank().get(v.get_def()?))
+            .filter(|op| op.code() == OpCode::CPUI_COPY)
+            .and_then(|op| op.get_in(0));
+        let Some(source) = source else {
+            break;
+        };
+        vn = source;
+    }
+    vn
+}
+
+fn literal(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    data.vbank()
+        .get(vn)
+        .filter(|v| v.is_constant())
+        .map(|v| v.get_offset())
+}
+
+fn negated(data: &Funcdata, vn: VarnodeId) -> Option<Compared> {
+    let size = data.vbank().get(vn)?.get_size();
+    if let Some(k) = literal(data, vn) {
+        return Some(Compared::Constant(k.wrapping_neg() & calc_mask(size)));
+    }
+    let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+    match (op.code(), op.get_in(0), op.get_in(1)) {
+        (OpCode::CPUI_INT_MULT, Some(y), Some(m)) if literal(data, m) == Some(calc_mask(size)) => {
+            Some(Compared::of(data, y))
+        }
+        _ => None,
+    }
+}
+
+fn compared_values(data: &Funcdata, op: &PcodeOp) -> Option<[Compared; 2]> {
+    let (a, b) = (op.get_in(0)?, op.get_in(1)?);
+    let written = [Compared::of(data, a), Compared::of(data, b)];
+    let zero = |vn| literal(data, vn) == Some(0);
+    let difference = if zero(b) {
+        a
+    } else if zero(a) {
+        b
+    } else {
+        return Some(written);
+    };
+    let Some(sub) = data
+        .vbank()
+        .get(difference)
+        .and_then(|v| data.obank().get(v.get_def()?))
+    else {
+        return Some(written);
+    };
+    let of = |vn| Compared::of(data, vn);
+    Some(match (sub.code(), sub.get_in(0), sub.get_in(1)) {
+        (OpCode::CPUI_INT_SUB, Some(x), Some(y)) => [of(x), of(y)],
+        (OpCode::CPUI_INT_ADD, Some(x), Some(y)) => {
+            negated(data, y).map_or(written, |y| [of(x), y])
+        }
+        _ => written,
+    })
+}
+
+fn orders(data: &Funcdata, mut vn: VarnodeId, values: [Compared; 2]) -> bool {
+    for _ in 0..MAX_FLAG_STEPS {
+        let Some(op) = data
+            .vbank()
+            .get(vn)
+            .and_then(|v| data.obank().get(v.get_def()?))
+        else {
+            return false;
+        };
+        match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_BOOL_NEGATE => match op.get_in(0) {
+                Some(next) => vn = next,
+                None => return false,
+            },
+            OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL => {
+                let (Some(x), Some(y)) = (op.get_in(0), op.get_in(1)) else {
+                    return false;
+                };
+                let [a, b] = values;
+                return a.is(data, x) && b.is(data, y) || b.is(data, x) && a.is(data, y);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn joins_an_ordering(
+    data: &Funcdata,
+    flag: VarnodeId,
+    value: bool,
+    values: [Compared; 2],
+    depth: u32,
+) -> bool {
+    depth < MAX_FLAG_STEPS
+        && readers(data, flag).any(|op| {
+            let Some(out) = op.get_out() else {
+                return false;
+            };
+            match op.code() {
+                OpCode::CPUI_COPY => joins_an_ordering(data, out, value, values, depth + 1),
+                OpCode::CPUI_BOOL_NEGATE => joins_an_ordering(data, out, !value, values, depth + 1),
+                code @ (OpCode::CPUI_BOOL_AND | OpCode::CPUI_BOOL_OR)
+                    if value == (code == OpCode::CPUI_BOOL_AND) =>
+                {
+                    (0..2)
+                        .filter_map(|slot| op.get_in(slot))
+                        .any(|other| other != flag && orders(data, other, values))
+                }
+                _ => false,
+            }
+        })
+}
+
+fn narrows_an_ordering(data: &Funcdata, op: OpId, result: bool) -> bool {
+    let Some(o) = data.obank().get(op) else {
+        return false;
+    };
+    let never_equal = matches!(
+        (o.code(), result),
+        (OpCode::CPUI_INT_NOTEQUAL, true) | (OpCode::CPUI_INT_EQUAL, false)
+    );
+    if !never_equal {
+        return false;
+    }
+    let (Some(out), Some(values)) = (o.get_out(), compared_values(data, o)) else {
+        return false;
+    };
+    joins_an_ordering(data, out, result, values, 0)
+}
+
 /// Replace a comparison that is constant for every input by that constant.
 pub struct RuleOpaquePredicate {
     group: String,
@@ -362,12 +541,16 @@ impl Rule for RuleOpaquePredicate {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        if !data.get_arch().opaque_predicate || data.is_jumptable_recovery_on() {
+        if data.is_jumptable_recovery_on() || !data.get_arch().opaque_predicate.acts_in(data) {
             return 0;
         }
         let Some(result) = constant_result(data, op) else { return 0 };
-        let out = data.obank().get(op).and_then(|o| o.get_out());
-        let Some(size) = out.and_then(|out| data.vbank().get(out)).map(|out| out.get_size()) else { return 0 };
+        if data.get_arch().deobfuscate_mba && narrows_an_ordering(data, op, result) {
+            return 0;
+        }
+        let Some(out) = data.obank().get(op).and_then(|o| o.get_out()) else { return 0 };
+        let Some(size) = data.vbank().get(out).map(|out| out.get_size()) else { return 0 };
+        crate::kuna_foldedreads::record(data, out);
         let constant = data.new_constant(size, u64::from(result));
         data.op_remove_input(op, 1);
         data.op_set_input(op, constant, 0).expect("RuleOpaquePredicate: opSetInput");
@@ -375,3 +558,6 @@ impl Rule for RuleOpaquePredicate {
         1
     }
 }
+
+#[cfg(test)]
+mod tests;

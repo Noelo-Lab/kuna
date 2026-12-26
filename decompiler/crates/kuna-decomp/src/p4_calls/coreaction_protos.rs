@@ -2200,6 +2200,7 @@ impl Action for ActionInputPrototype {
             crate::kuna_armfloatargs::mark_own_reads(&mut active, data);
             let manager = data.get_arch().manage.clone();
             let _ = data.get_func_proto_mut().resolve_model(&active);
+            crate::kuna_foldedreads::mark(data, &mut active);
             let _ = data.get_func_proto().derive_input_map(&mut active, &manager);
 
             // Create any unreferenced-but-used input Varnodes (or markNoUse if

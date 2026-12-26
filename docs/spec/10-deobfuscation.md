@@ -25,7 +25,7 @@ after the flow reads. Its code lives in one folder whatever stage it acts at.
 |---|---|---|
 | `front` | `decompile_drive.rs (generate_flow_once)`, before the `FlowInfo` is built | recovers a body: a synthetic p-code program lifted in place of the function's bytes |
 | `after_flow` | `decompile_drive.rs (generate_flow)`, once the plain flow is built | the same, when its detection has to read the function's own ops; the flow is then followed again from the body |
-| rule pool | `universalaction.rs (universal_sched)` | contributes rules, each gated by the body's policy |
+| rule pool | `universalaction.rs (universal_sched)` | contributes rules, each gated by the body's policy or, for a technique that recovers no body, by its selection (`ArchContext::deobfuscate_mba`) |
 | `audit` | `decompile_drive.rs`, once the function is decompiled | writes header warnings for what the result still holds |
 
 The front asks the selected deobfuscators of `DEOBFUSCATORS` in order and
@@ -53,8 +53,9 @@ The plane reads the option, and a technique does not: each hook is passed the
 `Engage` it was selected with, so what "detect" and "force" mean is the only
 thing a technique decides. A name the registry does not hold is an error that
 lists the ones it does, at the CLI before anything is loaded and in the
-engine's option dispatch. Setting the option clears the body cache. One
-technique exists so far, `devirtualize` (§10.2).
+engine's option dispatch. Setting the option clears the body cache. Two
+techniques exist, `devirtualize` (§10.2) and `mba` (§10.3). `mba` has no
+detection and answers `Engage::Detect` with nothing, so `auto` never runs it.
 
 **The recovered body.** A body (`decompiler/crates/kuna-decomp/src/deobf/kuna_body.rs (RecoveredBody)`)
 is the overlay the flow follower lifts
@@ -104,6 +105,7 @@ read by one stage:
 | `restructure_after_deadcode` | structuring | the structure is rebuilt once dead code may be removed in every space |
 | `residue_rules` | rule pool | the arithmetic-residue rules apply |
 | `loads_before_frame_writes` | variables | a LOAD is printed ahead of every direct write of frame storage it may read |
+| `fold_opaque_predicates` | rule pool | `option opaquepredicate auto` folds a comparison that has one result for every input |
 
 A deobfuscator states the policy of the bodies it recovers; the reasons for
 the VM devirtualizer's are in §10.2. A stage that needs to treat recovered
@@ -1405,4 +1407,445 @@ budget cut stops two runs at the same step; and
 `decompiler/crates/kuna-decomp/src/deobf/kuna_residuerules/tests.rs`
 checks every rewrite of the four arithmetic rules on random byte-wide trees
 against all 65,536 pairs of inputs.
+
+## 10.3 Mixed boolean-arithmetic (`mba`): after GreySynth
+
+**Technique `mba` of `option deobfuscate`, run only when named,
+`decompiler/crates/kuna-decomp/src/deobf/kuna_mba.rs (RuleMba)`.**
+
+**The method is GreySynth's.** Attias, Menguy, Bellec, Bardin, Marion,
+"Redefining Grey-Box Deobfuscation through Context-Aware Program Synthesis, and
+Application to MBA", ACM CCS 2026,
+[doi:10.1145/3830454.3846695](https://doi.org/10.1145/3830454.3846695). "The
+paper" in this section means that one. The code is written from the paper, not
+from the authors' OCaml.
+
+An obfuscator respells an operation as a sum or product of bitwise terms that
+has the same value: `x + y` becomes `(x ^ y) + 2 * (x & y)`, and the operands of
+that are respelled again. The ordinary rules rewrite one operator at a time and
+see nothing to do, so the expression prints as it was obfuscated. The technique
+replaces it with a shorter one it has proven equal.
+
+**The rule.** `RuleMba` fires on the root of a tree of
+`INT_ADD`, `INT_SUB`, `INT_2COMP`, `INT_MULT`, `INT_AND`, `INT_OR`, `INT_XOR`,
+`INT_NEGATE`, and `INT_LEFT` and `INT_RIGHT` by a constant, of at most 8 bytes. A
+`SUBPIECE` of the low bytes is looked through: every one of these operators except
+the right shift commutes with it, so the wider tree below it is read at the width of
+the root, and a wide leaf is truncated where the result needs it. Anything else (a
+load, a call result, an arithmetic right shift, a shift by a variable) is a leaf, and
+two leaves computed alike are one. So is a right shift of a value wider than the
+root, because its low bytes come from bytes above them. A right shift computed like
+one already in the tree is that one. Computed alike means what
+`kuna_residuerules.rs (same_value)` calls the same, five operations deep. Each value
+is numbered once for each depth (`kuna_mba/classes.rs (Classes)`), and no pair of
+values is compared. An operation inside a larger tree is left to
+that tree's root (`steps_below_root`), except every 64 levels, where a deeper tree is
+cut. A right shift does not take in what lies below it: that value has a root of its
+own. Inside a tree a right shift counts as 8 levels, so a tree goes through at most 8
+of them.
+
+**Two methods and two phases** (`kuna_mba/stage.rs`). A tree can be read and solved
+in two ways. The plain method reads a right shift as a leaf and a left shift as a
+multiplication, and solves each cut once. The full method reads both shifts as
+shifts, solves a cut a second time around shared values, and also takes a solver's
+candidate that is as large as the cut tree but has fewer operations. The full method
+finds more, but a shorter form on the way is not always a step toward the shortest
+one: a value left whole, or a key moved to the other side of a shift, can be a form
+that no later pass reduces. So the rule runs twice.
+
+- The first phase (`RuleMba::new`) is in the main rule pool and is offered the eight
+  operators other than the shifts. It takes the plain method's rewrite. Where that
+  leaves more than one operation, it takes the full method's instead only if that one
+  leaves at most a third as many. A left shift takes in the operation below it, as a
+  multiplication does, although the rule is not offered the shift.
+- The last phase (`RuleMba::last`, the pool `mbapool` after the main loop) runs when
+  the main pool has nothing left to do. It is offered `INT_RIGHT` as well, a left
+  shift at the top of a tree does not keep the operation below it from being a root,
+  and it uses the full method. In a function where the pass has already rewritten a
+  tree it also takes a shorter spelling with fewer `&`, `|`, `^`, `~` and right shifts
+  than the tree had, although no value in it can cancel, unless the tree reads the
+  stack pointer or is compared signed with 0 or -1. It never turns a value that was
+  read once into one read twice, which the printer would have to name. What it changes
+  goes back through the main loop, where another rule may undo it: `RulePushPtr` splits
+  the pointer sum in `x * (p + C)` that the last phase has just joined, and the function
+  went round for good. So the last phase returns to an operation only to leave fewer
+  operations than its last rewrite of it did, and at one address it makes at most 32
+  rewrites (`kuna_mba/settled.rs (Settled::admits)`).
+
+**While a switch is open.** A jump table takes the number of its cases from the guard
+before the jump or from an `&` mask on the index, and its case labels from the
+expression that computes the jump's address. A rewrite can remove the first, by making
+the mask redundant so that another rule drops it, and the jump then prints as a call
+through a pointer with its case bodies gone. It can also change the second before the
+labels are built, and the cases are then labelled by table address. So while a jump
+table is being recovered (`Funcdata::is_jumptable_recovery_on`), or a live table of the
+function has no labels yet (`kuna_mba/stage.rs (switch_awaits_labels)`), the last phase
+stands down, `RuleOpaquePredicate` stands down (in the second case only where `mba` is
+named or the body is a recovered one), and the first phase takes the plain
+method's rewrite alone, without dropping polynomials that are zero
+(`Method::Unreduced`). `ActionSwitchNorm` builds the labels after the main loop and
+sends the function round it again, and both phases then run in full.
+
+In the first phase a tree is solved only when a value in it can cancel. In a tree of
+`&`, `|`, `^`, `~` and right shifts alone one sign is a value repeated in a chain of one operator, as in
+`a ^ k ^ a ^ b` (`Algebra::repeats_in_a_bitwise_chain`): it is left where the parts
+of a larger expression are solved first, while `(a & b) | (a & c)` is how a source
+may be written. With arithmetic there are two signs:
+
+- An identity (`Tree::may_hide_an_identity`): an operand of an `&`, `|` or `^`
+  used more than once, or a value used both plain and complemented. `~` alone is
+  not a sign: `~x` is `-x - 1`, and the inline `strlen` of `repnz scasb` is
+  spelled with it.
+- An input that may drop out (`Tree::may_cancel_an_input`): any value used more
+  than once where two unknowns are added, subtracted or multiplied, or below a
+  truncation. The result is then taken only if an input is gone from it, as `w` is
+  from `(v + w) - w` and `d` from `(char)(d << 5) + (char)d * 0xe0`, or if the tree
+  holds a polynomial that is zero, as `x + 0x80000000 * (x * x + x)` does
+  (`kuna_mba/nullpoly.rs (Algebra::holds_a_null_polynomial)`): a sum or product
+  over two factors that read one unknown, whose reduced form below has fewer terms
+  or factors. A tree that reads the stack pointer is not taken for that reason. A
+  tree whose value is compared signed with 0 or -1 is left alone
+  (`is_tested_for_its_sign`): `V < W` is spelled as the sign of `V - W` and the
+  overflow of the same subtraction, and the rules that join the two need both to
+  read `V` and `W`.
+
+In either kind of tree one more sign is a shifted bit that two terms share
+(`Algebra::folds_shifted_bits`): in `((x ^ k) >> 7) ^ (k >> 7)` the two copies of
+`k` meet in one bit although no operand repeats.
+
+**Stack addresses.** Themida adds the address of a stack slot to a value and takes
+it away again. Inside an address computed from the stack pointer
+(`Step::of_stack_address`) a `COPY` and a `CAST` are looked through, and `PTRSUB`
+and `PTRADD` are the additions they stand for, so every address is the stack
+pointer plus an offset, and two addresses of one frame differ by a constant. Such a
+tree is rewritten only when the stack pointer is gone from the result: a slot's
+address that stays is the business of the rules that recover local variables. It
+also needs two unknowns to be added, subtracted or multiplied. A compiler's stack
+cookie has only `^` and constant offsets (`cookie ^ frame`, then `^ frame` before
+the check), and the recognition of the check needs that spelling. No tree with a
+stack address is touched in a function that realigns its frame (`and esp,-32`) or
+rounds an address to more than the entry alignment (`(raw + 63) & ~63`), which
+`kuna_framealign.rs (frame_distances_are_exact)` tells. Chapter 03 gives the rounded
+address one fixed offset, but its distance to the rest of the frame depends on the
+caller, so `(char *)&a - loc` would print as a false constant.
+
+**Comparisons.** A difference that is only tested for equality with zero is the two
+sides of a comparison, which the rule pool splits again. Where one of those sides is
+compared a second time (`kuna_mba.rs (splits_into_a_shared_comparison)`), the
+difference is left as written unless it is a constant: a `for` loop is recognized, and
+`a <= b && a != b` becomes `a < b`, only while both tests read the same values. A stack
+probe loop `rsp != rsp - n` would otherwise be entered through `if (n)`.
+
+**Rolling keys.** Themida also carries a key from one instruction to the next
+through such additions, and what the program computes depends on it only in
+expressions where it cancels. Once each of those is solved, nothing the function
+returns, stores or tests reads the key, and dead-code elimination removes the whole
+chain with the stack addresses in it.
+
+The result must leave fewer operations than there were. An operation counts as
+removed only when nothing outside the tree reads its value (`Tree::dying`). A
+value that stays alive for another reader is reused for free, so splitting a
+shared value is never taken for a saving. A subtraction is one operation,
+although it is an `INT_ADD` of an `INT_MULT` by -1 (`printed_operations`): counted
+as two, `C - (x ^ K)` would turn into `(x ^ ~K) + C + 1`, which prints no shorter.
+Every application therefore shrinks the function, so the rule runs forever only
+beside a rule that grows it again.
+
+Two costs are added to what is left (`kuna_mba/stage.rs
+(added_variables_and_masks)`). A result that only copies a value the printer
+writes inside the one expression that reads it would give that value a variable,
+so it counts as one operation: `a + ((t & -128) - a)` stays while `t & -128` is
+read once elsewhere. A mask above 16 bits counts as one too when a value which
+stays alive already masks or fills the same value with it or with its
+complement: `v + (64 - (a - (a & ~63)))` stays while `a & ~63` is used
+elsewhere, instead of becoming `v - (a | 0xffffffffffffffc0)`.
+A lane of a value wider than 8 bytes, joined by `PIECE` operations, is neither
+rewritten nor read through (`kuna_mba.rs (is_vector_lane)`): once one lane is
+computed unlike the others, the vector prints as separate variables.
+
+`RuleAndDistribute` is one: it turns `(a | b) & c` into `(a & c) | (b & c)` where
+one half can go, because it is always 0 or `c` is a constant that clears nothing
+in it. Joined again, the two took turns forever on the PowerPC condition register.
+`Step::masked` therefore reads such an `&` as 0 or as its operand, from the
+non-zero masks `RuleAndDistribute` decides by, and finds nothing to join.
+
+**Consume masks** (`decompiler/crates/kuna-decomp/src/deobf/kuna_consume.rs
+(widen_consumed)`). Dead-code elimination gives every value the mask of the bits its
+readers use, and until its next run the clean-up trusts that mask:
+`ActionVarnodeProps` replaces a value by 0, and `RuleOrConsume` and `RuleAndMask` drop
+operands, where no bit that can be set is wanted. A rewrite reads values in new
+places. Of two copies of `x * 8`, one read only through `& 1` and one in full, a
+rewritten tree read the first in all its bits, its mask of 1 let it become 0, and
+`((x * 9 ^ ~(x << 3)) & 1) ^ ~(x * 9 ^ ~(x << 3))` printed as `x * 9 | 1`. Every
+write-back, of this technique and of the residue rules, therefore widens the masks:
+each input of the rewritten operation takes the bits its new reader needs, by the
+propagation dead-code elimination uses
+(`coreaction_render.rs (dc_propagate_consumed)`), and so on below while a mask grows.
+An operation a rewrite inserts starts with an empty mask (`new_unread_out`), so its
+mask is what is read of it.
+
+What a return or a call argument uses is taken from the non-zero mask: bits that are
+never set are not needed. For a value that is rewritten this turns around, because its
+new operations have to produce those zeros. `(~x & 0xff) ^ (x * 3 & 0xff)` becomes
+`~(x ^ x * 3 | 0xffffff00)`, and with only the low byte wanted `RuleOrConsume` dropped
+the `| 0xffffff00`. So the bits the old non-zero mask excluded count as wanted from the
+new operations, and the root claims to be zero only where its new form shows it
+(`p3_dataflow/kuna_rulemasks.rs (Funcdata::widen_nz_masks_from)`), as the next round's
+masks would. A reused value is not changed, and a new value starts with the full
+non-zero mask.
+
+**The two passes** (`kuna_mba/greybox.rs (Algebra::simplify)`). The tree becomes
+a hash-consed expression in which every node carries its value at 16 fixed
+sample points. Two facts are settled before the passes run:
+
+- Adding the top bit is the same as flipping it, so it joins a constant on either
+  side (`Arena::bin_constant`): `((x ^ (c | top)) + top) ^ c` is `x`. The tree is
+  then shorter than the code before any pass, although no value in it repeats, so
+  this alone is a reason to rewrite it. The result is built anew, reusing only
+  values other code reads, and an operation is rewritten for this reason once in
+  each phase (`RuleMba::respelled`).
+- A low bit of a sum, product or bitwise term depends only on bits at or below it,
+  so under `& 0xffffffff` an inner `& 0xffffffff` is dropped
+  (`Algebra::drop_repeated_masks`), and `(((a + k) & m) - k) & m` is `a & m`.
+
+The passes are:
+
+- *Observational equality* (the paper's section 4.2, Algorithm 1;
+  `Algebra::merge_equal`). Bottom-up, nodes with the same samples are
+  candidates to be one value, and the smallest stands for all of them. A node
+  whose samples are one number is a candidate constant. The tree is then rebuilt
+  from the top with the representatives.
+- *Contextual horizon* (section 4.3, Algorithm 2; `Algebra::simplify_at`). From
+  the root down, each node is cut at a depth that grows from 2 to 6 and is then
+  the whole tree. What lies below the cut is an unknown, and equal subtrees are
+  one unknown (`Algebra::atom`). The cut tree is solved. A cut by depth alone can
+  open a value in one place and leave it whole in another, the paper's polluted
+  truncated tree: in `(p | q) - (p & q)` with `p = a & b` and `q = c | d`, a cut at
+  3 opens `p` and `q` under the `|` and not under the `&`, which makes six unknowns
+  where two will do. So in the full method, when a value is read more than once above
+  the cut, the node is solved a second time with the outermost such values as unknowns
+  wherever they stand (`kuna_mba/shared.rs (Algebra::shared_values)`), and the second
+  result is taken when it is the smaller tree. Keeping a shared value whole does not
+  always print shorter, which is one reason the first phase prefers the plain method.
+  A value read plain and complemented counts as
+  read twice. A node with more than 16 such values gets no second try, because an
+  expression has at most 16 unknowns. Both results need the same proof, in which an
+  unknown is free, and both are paid from the tree's one budget. Results are kept
+  per node and depth. A cut looks through a value other code reads, but the pass does
+  not go down into it (`Algebra::survivors`): it is printed either way, and the
+  operation that computes it is offered on its own. On a Themida function that
+  halves the time spent solving. The first pass then runs once more.
+
+**What differs from the paper.** GreySynth hands each cut tree to a black-box
+synthesizer and accepts a candidate that agrees on 100 samples; between 2% and
+8% of its answers on code obfuscated with Tigress are not equal to the original
+(the paper's Table 3). A decompiler cannot print those. Here samples only
+suggest. Merging two subtrees, replacing one by a constant and replacing a
+cut tree by its solution each need a proof, and where the proof fails nothing
+changes. The synthesizer is replaced by a solver over the same normal form that
+proves the result, which the paper's design allows ("synthesizer-agnostic").
+The relation the paper finds by sampling cut subtrees in context is looked for
+here in one form, an unknown that is the complement of another, and is proven
+too.
+
+**The normal form** (`kuna_mba/normal.rs (Algebra::poly)`). A bitwise term over
+at most four unknowns has a truth table per bit position (constants make the
+positions differ), and Moebius inversion of the table writes the term as a sum
+of conjunctions of its unknowns. An expression becomes a constant, a
+coefficient for each conjunction at each bit position, and products of
+conjunctions with one coefficient each. The coefficient at bit `b` is kept
+modulo `2^(w-b)`, since its term is a multiple of `2^b`.
+
+- For sums of constant multiples of bitwise terms the form is unique, so two of
+  them are equal exactly when their forms are. Setting one bit position of the
+  unknowns at a time recovers every coefficient. This is the linear mixed
+  boolean-arithmetic theorem of Zhou et al. (2007), extended to terms with
+  constant masks.
+- Products are multiplied out, up to 64 terms. Some polynomials are zero for
+  every input although their coefficients are not: `x * (x + 1)` is even, so
+  `0x80000000 * (x * x + x)` is 0 in 32 bits. The product `x(x-1)...(x-k+1)` is
+  divisible by `k!`, so the coefficient of a monomial with exponents `k1..kn`
+  matters only modulo `2^w / gcd(2^w, k1! * ... * kn!)`. From the highest degree
+  down, up to degree 8, each coefficient is brought to the residue nearest to
+  zero (the half-way residue counts as positive) by subtracting a multiple of the
+  expanded falling factorials (`kuna_mba/nullpoly.rs (Poly::reduced)`). The
+  lower terms this produces join the products and the linear part.
+- Two forms prove one value when their reduced forms are equal
+  (`Poly::is_the_same_function_as`), and equal polynomials in independent unknowns
+  have one reduced form. Conjunctions are taken as independent, and a coefficient
+  that differs from bit to bit is no polynomial, so two spellings of one value may
+  still differ, and are then left alone.
+
+Whatever does not fit (a fifth unknown in a term, a product with a masked
+factor) becomes an unknown itself, which only makes the claim proven stronger.
+The proofs and passes of one tree share a budget of 200,000 steps, and past it
+every node is an unknown, so nothing more is rewritten.
+
+**The solver** (`kuna_mba/solve.rs (Algebra::solve)`). Unknowns that share no
+conjunction are solved apart. For up to three unknowns the coefficients give the
+expression's value at each corner, and the cheapest of these spellings is taken:
+one multiple of a bitwise formula, two, one of the unknowns plus either, or the
+conjunctions themselves. The formulas are the minimal ones of the residue rules
+(`kuna_residuerules.rs (formulas)`). Bit positions with different coefficients
+are solved apart and joined again as an `&`, `|` or `^` with a constant, and
+the sum's constant is absorbed into a complement where that is shorter. Where
+reducing leaves fewer terms or factors, the reduced form is spelled too and the
+smaller of the two trees is taken. A reduction that only moves coefficients, or
+that spreads `x * x * y * y` over three products, serves the comparison and is
+not printed.
+
+**Shifts and rotates.** In the full method a right shift by a constant is a node of
+the expression and is written back as `INT_RIGHT`. A left shift stays a
+multiplication by a power of two, which the normal form reads, and is printed as a
+shift again where it survives (`kuna_mba/expr.rs (Arena::written_as_left_shift)`). A tree with a shift is
+solved with each right shift as an unknown. Where a right shift applies to a `~`,
+`&`, `|` or `^`, it is solved a second time with the shift pushed down to the
+unknowns below (`Arena::push_shift_down`): a logical right shift distributes over
+`&`, `|`, `^` and constants, and `~x >> n` is `~(x >> n) & (mask >> n)`. It does not
+distribute over `+`, `-` or `*`, so a shifted sum stays one unknown. A shift that
+several operands of one `&`, `|` or `^` share is pulled back out
+(`kuna_mba/bits.rs (Algebra::gather_shifts)`). The tree is replaced only by a
+spelling with fewer operations (`Algebra::respell_shifts`).
+
+A tree of `^` and `~`, `&` and `|` with a constant, shifts by constants, and `|` or
+`+` of two values that cannot share a set bit is a linear map of bits. Its form is a
+constant and, for every unknown and shift distance, the mask of the result bits taken
+from it (`BitMap`); equal forms prove equal values, and any other operator makes its
+value an unknown. Where two terms take the same input bit into the same result bit,
+the tree is also written again from its form: unknowns that share a distance and a
+mask are joined, and the distances `n` and `n - width` of the same unknowns become a
+rotate, `x << n | x >> (width - n)`. The new spelling is taken only if it has
+fewer operations and its form equals the old one; the form of a spelling that is no
+shorter is not computed. The form of each node is computed once for a tree
+(`BitMaps`), for the sign above and for every respelling, and each starting tree is
+respelled once. So a key `k` in
+`rotl(x ^ k, 7) ^ rotl(k, 7)` drops out and `x << 7 | x >> 0x19` is printed.
+
+**With a virtual machine.** `mba` alone leaves the interpreter as it is, because a
+list runs only what it names; `deobfuscate devirtualize,mba` runs both. The
+devirtualizer recovers the body before the rules see it, so what `mba` reads is the
+protected program's own arithmetic, whether the obfuscator respelled it before
+virtualizing it or respelled the handlers afterwards. The handlers' arithmetic on
+the virtual program counter and stack pointer is concrete to the devirtualizer and
+is gone from the body it recovers.
+
+**Opaque predicates.** `mba` folds a condition that never changes only when the
+arithmetic under it is itself constant; in `(x * x + x) % 2 == 0` the sum depends on
+`x` and only the comparison is constant. `RuleOpaquePredicate` (chapter
+[03](03-ssa-and-simplification.md)) proves such a comparison and folds it, and
+constant-branch removal deletes the arm that never runs. `option opaquepredicate`
+defaults to `auto`, under which the rule acts in every function when `mba` is named
+(`ArchContext::deobfuscate_mba`) and in a recovered body whose policy sets
+`fold_opaque_predicates`, as the devirtualizer's does; in any other function it does
+nothing. `on` acts everywhere and `off` nowhere. Pinned by
+`tests/stages/kuna-opaquepredicate-auto.xml` and by the unit tests in
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate/tests.rs`.
+
+**Limits.** Arithmetic right shifts, shifts by a variable, comparisons and
+extensions are leaves. A chain of more than 8 right shifts, such as a repeated
+`x ^= x >> n`, is solved in pieces. Where the full method cannot reduce the plain
+method's answer any further, the first phase keeps that answer although the full
+method had a shorter spelling of the original tree. The bound of a third is measured,
+not proven: a far shorter full answer can still leave more after later passes. A term over more than
+three entangled unknowns is only shortened where a cut, by depth or at a shared
+value, leaves three. A value and its complement spelled as two different subtrees
+are not counted as one value read twice. A polynomial of degree above 8 is left as
+it is. Values of a loop or a branch are not joined. Nothing restricts the rule to
+obfuscated code; a source that writes `(a | b) + (a & b)` prints as `a + b`.
+
+**Cost.** Each pool offers an operation again on every pass, and the first phase
+solves a tree a second time, with the full method, where the plain answer leaves more
+than one operation. The rule keeps a fingerprint of each tree it could not shorten
+(`Tree::fingerprint`: the method, the expression, the values other code still reads,
+the operations counted and the gates the tree passed) and does not solve that tree
+again until one of them changes or the rules are reset.
+It reads far beyond the operation it is offered, so it declares
+`Rule::walks_far`. Where a rewrite would remove one operation, only a constant or a
+value that other code reads can replace the tree, so it is solved only when one of
+those has its 16 sample values (`Tree::may_equal_a_free_value`).
+
+A function has 2^22 units of work (`kuna_mba/stage.rs (MAX_WORK)`), a unit being one
+value read into a tree or one node of a tree about to be solved. Past it the rule
+rewrites nothing more in that function, which then prints with the rest of its
+expressions as they were. It is a count, so the output does not depend on the machine
+or its load. Most functions stay far below it; a long chain of values that each have
+several readers, such as the collision check of SHA-1, reads every link's tree on every
+pass and reaches it.
+
+Solved trees outlive a reset (`kuna_mba/cache.rs (Cache::simplify)`). For each
+state the solver started from (the nodes in order, how the shifts were written, the
+method, the root, the values that survive, the finished proofs and the step budget) the rule
+keeps the new nodes of its answer, and for a tree in the same state it builds those
+instead of solving. The whole state is compared, never a hash of it or its samples,
+and a solved tree leaves the budget as it found it, so what follows cannot tell a
+kept answer from a new one. Across different trees it also keeps the sum chosen for
+each canonical form (`Plans`), which depends on the form and the width alone, and
+builds that sum over the tree's own unknowns. Each phase has two such stores of
+32 MiB, and each starts over when the next entry would not fit. Neither changes what
+is printed.
+
+Pinned by `tests/stages/kuna-mba.xml`, which prints six functions with the
+default and with the technique named, by `tests/stages/kuna-mba-stackaddress.xml`,
+which does the same for a stack address, a rolling key, an inner mask and a flipped
+top bit that cancel, and for a signed comparison and a stack address that stay, and by
+`tests/stages/kuna-mba-devirtualize.xml`, which prints three functions of the
+fixture `devirt_mba_x86_64` with the devirtualizer alone and with both techniques.
+Three more print their functions with the default and with the technique named:
+`tests/stages/kuna-mba-sharedterms.xml` (a value read at two depths),
+`tests/stages/kuna-mba-shifts.xml` (shifts and rotates) and
+`tests/stages/kuna-mba-nullpolynomial.xml` (an added polynomial that is zero, and one
+that is not). `tests/stages/kuna-mba-jumptable.xml` prints four switches, three with
+the default and with the technique named and one with the technique alone, and each
+keeps its case bodies and case values.
+The unit tests (`decompiler/crates/kuna-decomp/src/deobf/kuna_mba/tests.rs`) check
+each rewrite of random byte-wide trees, shifts and rotates included, on all 65,536
+pairs of inputs, and the linear proof's verdict, both ways, against exhaustive
+evaluation of 20,000 pairs of 4-bit expressions. In `kuna_mba/tests/`, `shared.rs`
+checks trees with repeated subtrees over four 4-bit inputs on all 65,536
+assignments; `shifts.rs` checks the bit-linear form of 4,000 random 6-bit trees on
+all inputs and every rewrite of 20,000 random 4-bit trees with shifts; `nullpoly.rs`
+checks that two polynomials of degree at most 4 in two unknowns are equal as
+functions exactly when their reduced forms are, on every input at 4 and 8 bits.
+`shifts.rs` and `shared.rs` also pin what the first phase does differently from the
+full method: it leaves a key on its side of a shift and a sum below a left shift
+alone, and it expands a shared sum where keeping it whole prints longer. `tests.rs`
+undoes a rewrite of the last phase and checks that it is not made again, and that new
+operations at one address do not keep it going. The
+cache's unit tests (`kuna_mba/cache/tests.rs`) check that a repeated tree is solved
+once and gives the same operations and the same remaining budget, that trees
+differing only in which values survive do not share an answer, that a full store
+starts over, and that a tree with one operation to save and no value to take its place
+is not solved. `kuna_mba/classes/tests.rs` checks the numbering of values against the
+pairwise comparison on random dataflow, and that unrolled rounds take at most one step
+for each value and depth; `shifts.rs` that mask-and-shift rounds compute no bit map for
+a spelling that loses. `deobf/kuna_consume/tests.rs` rewrites a value that was read only through
+`& 1` with `RuleMba` and with `RuleResidueLogic`, runs the clean-up after each and
+evaluates the result, and `tests/stages/kuna-mba-consumed.xml` prints two such
+functions. `tests/stages/kuna-mba-zerobits.xml` prints one whose upper bits have to stay
+clear.
+
+A rewrite can remove the last read of a parameter. Chapter
+[04](04-calls-and-prototypes.md) (`p4_calls/kuna_foldedreads.rs`) describes how
+prototype recovery still counts it, and `tests/stages/kuna-mba-unusedparams.xml` pins
+that a used parameter after such ones is kept.
+
+**The benchmark.** `scripts/mba_bench.py` (`python -m scripts.mba_bench`; repeat
+`--kuna` to compare builds) compiles each obfuscated expression with clang for x86-64
+Linux at `-O0`, decompiles it with the technique named, compiles the printed C again
+and compares it with the ground truth on 12,000 inputs. A case is solved when the two
+are equal and the result has no more operators, variables and constants than the truth,
+longer when it is equal and bigger, and wrong when an input tells them apart; output
+that does not compile, missing output and data that disagree with themselves are
+counted apart. The built-in suite of 139 expressions takes a few seconds, and
+`--dataset DIR` adds the sets of GreySynth's artifact
+([doi:10.5281/zenodo.22649859](https://doi.org/10.5281/zenodo.22649859), not
+committed). The suite has 105 solved, 33 longer and 1 wrong. On 5,457 GreySynth cases
+(all of `synthetic_mba`, `mba_loki` and `c_beyond_mba`, and 150 drawn from each of the
+three `c_mba` sets) the technique has 3,308 solved, 2,027 longer, 2 wrong, 32 counted
+apart and 88 skipped, and its equal results are 1.67 times the size of the truth
+(geometric mean). The wrong answers come from two printing errors that do not need the
+technique: a right shift of a signed sum nested more than eight operations prints as a
+signed shift, and a negated constant wider than `int` prints as one C reads differently.
+`scripts/tests/test_mba_bench.py` covers the parser, the size count, the generated C and
+the verdicts.
 

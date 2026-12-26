@@ -1,0 +1,16 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">386300013800000338a00010440000027c800026748410007c8300d04d820020608300004e800020</bytechunk>
+<symbol space="ram" offset="0x100000" name="rdp"/>
+</binaryimage>
+<script>
+<com>option syscallregs on</com>
+<com>option deobfuscate mba</com>
+<com>lo fu rdp</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the error flag alone is tested" min="1" max="1">if \(!\(syscall_error\(\) &amp; 1\)\)</stringmatch>
+<stringmatch name="the result is negated on an error" min="1" max="1">return -v1;</stringmatch>
+</decompilertest>
