@@ -141,7 +141,7 @@ fn local_callee(fc: &FuncCallSpecs) -> Option<&Address> {
 }
 
 /// Read, for every direct call of `data` whose callee's own walk stopped at a
-/// returning call, the call tree of that callee for each argument register a
+/// returning call or at its bounds, the call tree of that callee for each argument register a
 /// later call may take across it ([`scan_forward`]), and record it on `data`.
 pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let userops = crate::kuna_rustabi::probe_user_ops(arch);
@@ -154,7 +154,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         let fc = data.get_call_specs(i);
         let Some(entry) = local_callee(fc) else { continue };
         let Some(w) = data.kuna_callee_ret_writes(entry) else { continue };
-        if !w.is_complete() && !w.stopped_at_call() {
+        if !w.is_complete() && !w.stopped_short() {
             continue;
         }
         let Some(model) = model_of(data, fc) else { continue };

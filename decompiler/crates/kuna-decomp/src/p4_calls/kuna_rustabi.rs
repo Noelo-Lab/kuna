@@ -407,9 +407,9 @@ pub struct CalleeReturnWrites {
     /// `mov eax,[rip+X]` lifts to a `ram` varnode)?
     reads_offstack_memory: bool,
     writes_stack_outside_return: bool,
-    /// Did an incomplete walk stop at a returning direct call, with nothing
-    /// else unresolved up to that point?
-    stopped_at_call: bool,
+    /// Did an incomplete walk stop at a returning direct call or at its bounds, with
+    /// nothing else unresolved up to that point?
+    stopped_short: bool,
 }
 
 impl CalleeReturnWrites {
@@ -486,10 +486,11 @@ impl CalleeReturnWrites {
         self.complete
     }
 
-    /// Did an incomplete walk stop at a returning direct call, with nothing
-    /// else unresolved on the paths it had read?
-    pub fn stopped_at_call(&self) -> bool {
-        self.stopped_at_call
+    /// Did an incomplete walk stop where [`probe_body_through_calls`] reads on: at a
+    /// returning direct call or at its bounds, with nothing else unresolved on the
+    /// paths it had read?
+    pub fn stopped_short(&self) -> bool {
+        self.stopped_short
     }
 
     /// The direct call targets the walk met, each with whether it was read as
@@ -506,11 +507,10 @@ impl CalleeReturnWrites {
     /// Fold `other` into this summary, as one walk that read both bodies would
     /// record them: the union of their facts, complete only if both are.
     pub(crate) fn absorb(&mut self, other: &CalleeReturnWrites) {
-        for w in &other.writes {
-            if !self.writes.contains(w) {
-                self.writes.push(*w);
-            }
-        }
+        // Sixteen bodies of 512 writes each: a search per write is 30 million comparisons.
+        self.writes.extend_from_slice(&other.writes);
+        self.writes.sort_unstable();
+        self.writes.dedup();
         for s in &other.store_spaces {
             if !self.store_spaces.contains(s) {
                 self.store_spaces.push(*s);
@@ -576,7 +576,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
-            stopped_at_call: false,
+            stopped_short: false,
         }
     }
 
@@ -629,7 +629,7 @@ impl CalleeReturnWrites {
             reads_nonreturn_memory: false,
             reads_offstack_memory: false,
             writes_stack_outside_return: false,
-            stopped_at_call: false,
+            stopped_short: false,
         }
     }
 }
@@ -657,6 +657,11 @@ pub fn call_model(proto: &crate::fspec::FuncProto) -> Option<&crate::fspec::Prot
 /// "may write" almost surely, and the bound is what keeps the probe off the
 /// critical path.
 const MAX_PROBE_INSTRUCTIONS: u32 = 192;
+
+/// The same for a walk that stops at the first write to the registers it is about
+/// ([`probe_body_through_calls`], [`probe_long_body`]), so reading further costs little:
+/// zlib's `send_tree` leaves `x0` alone in all of its 343 instructions.
+const MAX_STOPPING_WALK_INSTRUCTIONS: u32 = 1024;
 
 /// How many write records one summary keeps before it declares itself
 /// incomplete. A body that writes this many distinct locations is not the leaf
@@ -936,7 +941,19 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
 ) -> CalleeReturnWrites {
-    walk_body(tr, entry, userops, no_return, None).0
+    walk_body(tr, entry, userops, no_return, &[], false).0
+}
+
+/// [`probe_callee_return_writes`] for a body that ended it at its bounds: it reads
+/// further, and stops, incomplete, at the first write to `result`.
+fn probe_long_body<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    no_return: impl Fn(&Address) -> bool,
+    result: (int4, u64, int4),
+) -> CalleeReturnWrites {
+    walk_body(tr, entry, userops, no_return, &[result], false).0
 }
 
 /// [`probe_callee_return_writes`] that reads past a returning direct call
@@ -955,7 +972,16 @@ pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?S
     no_return: impl Fn(&Address) -> bool,
     stop: &[(int4, u64, int4)],
 ) -> (CalleeReturnWrites, Vec<Address>) {
-    walk_body(tr, entry, userops, no_return, Some(stop))
+    walk_body(tr, entry, userops, no_return, stop, true)
+}
+
+/// Move the elements of `from` that `to` does not hold into it.
+fn add_new<T: PartialEq>(to: &mut Vec<T>, from: &mut Vec<T>) {
+    for item in from.drain(..) {
+        if !to.contains(&item) {
+            to.push(item);
+        }
+    }
 }
 
 fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
@@ -963,7 +989,8 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     entry: &Address,
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
-    through_calls: Option<&[(int4, u64, int4)]>,
+    stop: &[(int4, u64, int4)],
+    through_calls: bool,
 ) -> (CalleeReturnWrites, Vec<Address>) {
     let mut nested: Vec<Address> = Vec::new();
     let mut res = CalleeReturnWrites {
@@ -977,7 +1004,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         reads_nonreturn_memory: false,
         reads_offstack_memory: false,
         writes_stack_outside_return: false,
-        stopped_at_call: false,
+        stopped_short: false,
     };
     let Some(entry_space) = entry.get_space() else {
         res.complete = false;
@@ -993,7 +1020,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         .collect();
     let mut seen: std::collections::HashSet<(int4, u64)> = std::collections::HashSet::new();
     let mut todo: Vec<Address> = vec![entry.clone()];
-    let mut budget = MAX_PROBE_INSTRUCTIONS;
+    let mut budget = if stop.is_empty() { MAX_PROBE_INSTRUCTIONS } else { MAX_STOPPING_WALK_INSTRUCTIONS };
     while let Some(at) = todo.pop() {
         let Some(sp) = at.get_space() else {
             res.complete = false;
@@ -1004,6 +1031,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         }
         if budget == 0 || res.writes.len() > MAX_PROBE_WRITES {
             res.complete = false;
+            res.stopped_short = true;
             break;
         }
         budget -= 1;
@@ -1025,36 +1053,20 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.writes_stack_outside_return |= emit.changes_stack_outside_return(&return_stack);
         res.call_facts.extend(emit.resolve_calls(&no_return));
         res.instructions += 1;
-        let hits_stop = through_calls.is_some_and(|stop| {
-            stop.iter().any(|&(sidx, soff, ssz)| {
-                emit.store_spaces.contains(&sidx)
-                    || emit.writes.iter().any(|&(idx, off, sz)| {
-                        idx == sidx && off < soff + ssz as u64 && soff < off + sz as u64
-                    })
-            })
+        let hits_stop = stop.iter().any(|&(sidx, soff, ssz)| {
+            emit.store_spaces.contains(&sidx)
+                || emit.writes.iter().any(|&(idx, off, sz)| idx == sidx && off < soff + ssz as u64 && soff < off + sz as u64)
         });
-        res.writes.append(&mut emit.writes);
+        add_new(&mut res.writes, &mut emit.writes);
         res.through_mode_switch |= emit.mode_switched;
-        for t in emit.return_targets.drain(..) {
-            if !res.return_targets.contains(&t) {
-                res.return_targets.push(t);
-            }
-        }
-        for sp in emit.store_spaces.drain(..) {
-            if !res.store_spaces.contains(&sp) {
-                res.store_spaces.push(sp);
-            }
-        }
-        if emit.unresolved || hits_stop || (through_calls.is_none() && !emit.returning_calls.is_empty()) {
+        add_new(&mut res.return_targets, &mut emit.return_targets);
+        add_new(&mut res.store_spaces, &mut emit.store_spaces);
+        if emit.unresolved || hits_stop || (!through_calls && !emit.returning_calls.is_empty()) {
             res.complete = false;
-            res.stopped_at_call = !emit.unresolved && !hits_stop;
+            res.stopped_short = !emit.unresolved && !hits_stop;
             break;
         }
-        for target in emit.returning_calls.drain(..) {
-            if !nested.contains(&target) {
-                nested.push(target);
-            }
-        }
+        add_new(&mut nested, &mut emit.returning_calls);
         todo.append(&mut emit.targets);
         if !emit.ends_flow {
             todo.push(&at + len as i64);
@@ -1187,18 +1199,36 @@ pub fn seed_callee_write_probe(
             let probed = if arch.kuna_is_import_slot(&e) {
                 CalleeReturnWrites::default()
             } else {
-                probe_callee_return_writes(arch.translate(), &e, userops, no_return)
+                let short = probe_callee_return_writes(arch.translate(), &e, userops, no_return);
+                // A body too long for that walk, read whole, answers as a short one does.
+                let result = first_result_register(data, data.get_call_specs(i).proto())
+                    .filter(|_| short.stopped_short && short.call_facts.iter().all(|&(_, terminal)| terminal));
+                result
+                    .map(|reg| probe_long_body(arch.translate(), &e, userops, no_return, reg))
+                    .filter(CalleeReturnWrites::is_complete)
+                    .unwrap_or(short)
             };
             arch.kuna_callee_write_cache.insert(key, Rc::new(probed));
         }
         if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {
             data.kuna_set_callee_ret_writes(&e, Rc::clone(&w));
-            if w.stopped_at_call {
+            if w.stopped_short {
                 let storage = crate::p4_calls::kuna_callkeep::return_storage(data, data.get_call_specs(i).proto());
                 crate::p4_calls::kuna_callkeep::seed(arch, data, &e, userops, &w, &storage);
             }
         }
     }
+}
+
+/// The register the convention of a call `proto` returns an integer in: x86-64's `RAX`.
+fn first_result_register(data: &Funcdata, proto: &crate::fspec::FuncProto) -> Option<(int4, u64, int4)> {
+    let model = call_model(proto).or_else(|| data.get_arch().eval_fp_current().map(|m| m.as_ref()))?;
+    model
+        .output()
+        .get_entry()
+        .iter()
+        .find(|e| e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL && e.get_join_record().is_none())
+        .map(|e| (e.get_space().get_index(), e.get_base(), e.get_size()))
 }
 
 /// The user ops the callee-body walks read through on `arch`.
