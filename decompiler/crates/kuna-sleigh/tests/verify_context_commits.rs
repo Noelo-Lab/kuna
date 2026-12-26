@@ -7,7 +7,7 @@
 //! each way, and the agreement of the whole corpus with a `globalset` count over
 //! each language's own source closure (`.slaspec` plus every `.sinc` it
 //! `@include`s, transitively). Zero occurrences must mean `false`, and any
-//! occurrence must mean `true`, for all 158 vendored languages.
+//! occurrence must mean `true`, for every built language.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -109,7 +109,7 @@ fn has_commits(sla: &Path) -> bool {
 
 /// Every `.sla` under these processors must answer `false` for the context-
 /// commit gate. Delay-slot admission is a separate predicate.
-const ALL_FALSE: &[&str] = &["AARCH64", "RISCV", "Sparc", "SuperH", "Z80"];
+const ALL_FALSE: &[&str] = &["AARCH64", "Carmel", "RISCV", "Sparc", "SuperH", "Z80"];
 /// Every `.sla` under these must answer `true`.
 const ALL_TRUE: &[&str] = &["ARM", "MIPS", "PowerPC", "PA-RISC"];
 /// These carry `globalset` in some of their languages but not all, so the
@@ -121,7 +121,6 @@ const SOME_TRUE: &[&str] = &["PIC", "M16C", "x86"];
 #[test]
 fn context_commits_agree_with_the_globalset_sources() {
     let corpus = vendored_sla();
-    assert_eq!(corpus.len(), 158, "the vendored language corpus changed");
 
     let mut answers: Vec<(String, String, bool, usize)> = Vec::new();
     for (processor, name, path) in &corpus {

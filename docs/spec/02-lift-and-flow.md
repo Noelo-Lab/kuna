@@ -39,6 +39,15 @@ walks and mapping checks use byte offsets; input and reported CODE addresses
 use the language's address units. Byte counts and lifted varnode offsets are
 not rescaled.
 
+`Carmel:LE:24:default` maps each little-endian triple to one CODE word.
+At an even PC, bit 23 of the following word selects a full instruction
+when set. Otherwise bit 23 of the first word selects two sequential issues
+when set, or one parallel issue when clear. Direct entry at an odd PC
+decodes a single left operation. Neither a previous visit nor a context
+commit is needed. Relative jumps count CODE words from the issue address.
+A return reads the saved PC above `sp` from the separate 16-bit DATA space.
+See `specs/Ghidra/Processors/Carmel/README.md` for the covered operations.
+
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can
 hold a locally computed code address. Before return processing discards that
 target, `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc32lrflow.rs (classify)`
