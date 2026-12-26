@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100020" readonly="true">488d047f4889f14829c1480fafcf4829f1488d04894889f94829c1480fafce4829f9488d04cd000000004829c14801f1480fafcf4829f1488d0cc9b83f0000004829c848c1e806c3</bytechunk>
+<symbol space="ram" offset="0x100020" name="deep_add"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned long deep_add(long a, long b);</com>
+<com>lo fu deep_add</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="a signed sum nested past eight operations takes an unsigned suffix before a logical shift" min="1" max="1">-9 \+ 0x3fUL &gt;&gt; 6;</stringmatch>
+</decompilertest>
