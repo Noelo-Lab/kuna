@@ -921,6 +921,13 @@ Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
 
+A token field read directly by a local context assignment can extend beyond
+the matched instruction. For example, the high bit of the next word can
+select a subtable without consuming that word. The bytes through that field
+must be mapped, not decoder padding. The extra bytes do not advance
+`inst_next` or enter the instruction mask. Such a lift gets no reuse key:
+its encoding and incoming context alone do not determine its meaning.
+
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
 Symbol validation, context operations, assembly rendering and handle templates
