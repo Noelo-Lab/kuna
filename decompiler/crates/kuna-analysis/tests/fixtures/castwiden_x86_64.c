@@ -2,11 +2,7 @@
  * Each function widens a 32-bit or narrower value to 64 bits where C converts it
  * by itself: beside a 64-bit operand of `+ - * / % & | ^`, beside a literal the
  * printer can type as 64-bit, and into an assignment, a store, an argument or a
- * return of a 64-bit type.  The keep_ functions must keep their cast: a shift, a
- * comparison, an unsigned widening beside a signed operand, and a negated literal
- * whose C value is positive (`keep_neglit`, whose printed C is checked as text
- * only: kuna prints `+ -0x80000000` there with the option off too, which C reads
- * as adding 2^31).  sq, usq, sq_diff and dist read one widened value in both
+ * return of a 64-bit type.  sq, usq, sq_diff and dist read one widened value in both
  * operands of a product, which keeps both casts; par_add and par_mul put a 32-bit
  * sum or product beside a long of the same operator, which must keep its
  * parentheses; chain_add, chain_mul, chain_add3 and chain_xor put a widened

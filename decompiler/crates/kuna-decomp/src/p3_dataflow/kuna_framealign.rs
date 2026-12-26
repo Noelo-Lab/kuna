@@ -372,6 +372,7 @@ pub(crate) fn fold_frame_and(
         if align > FRAME_ALIGN_BITS + 1 {
             return FrameAnd::Keep;
         }
+        data.kuna_frame_rounding_assumed.set(true);
         FrameAnd::Fold(c & mask)
     } else if align <= known {
         // sp = -push modulo `align`.
@@ -506,6 +507,10 @@ fn realigns_frame(data: &Funcdata, andop: OpId) -> bool {
 /// realignment's.
 pub(crate) fn frame_realigned(data: &Funcdata) -> bool {
     !data.kuna_frame_realigns.is_empty() && !data.kuna_frame_bases_subtracted
+}
+
+pub(crate) fn frame_distances_are_exact(data: &Funcdata) -> bool {
+    !frame_realigned(data) && !data.kuna_frame_rounding_assumed.get()
 }
 
 /// Did [`record`] find `andop`'s instruction among the frame's realignments,

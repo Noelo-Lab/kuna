@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">8b4424048b4c240889c208c8c0e80520cac0ea0528d0240f0fb6c0ff24853c001000b80a000000c3b815000000c3b820000000c3b82b000000c3669022001000280010002e0010003400100022001000280010002e0010003400100022001000280010002e0010003400100022001000280010002e001000340010000f1f40008b4c240481f1b2030000c1c10889c8c1e80631c8c1e80383e007ff2485bc001000b80a000000c3b815000000c3b820000000c3b82b000000c30f1f00a1001000a7001000ad001000b3001000a1001000a7001000ad001000b30010000f1f40008b44240489c283f203c1c21ac1ea0789d183e10f83f90f7707ff248d1801100089d0c3b815000000c3b820000000c3b82b000000c30f1f0003011000090110000f01100003011000090110000f01100003011000090110000f01100003011000090110000f01100003011000090110000f011000000110000f1f8400000000008b4c2404c0c10688c8f6d0c0e007fec0f6e1c0e80424030fb6c0ff24859c011000b80a000000c3b815000000c3b820000000c3b82b000000c30f1f0081011000870110008d01100093011000</bytechunk>
+<symbol space="ram" offset="0x100000" name="byteindex"/>
+<symbol space="ram" offset="0x100080" name="rowaddress"/>
+<symbol space="ram" offset="0x1000e0" name="guarded"/>
+<symbol space="ram" offset="0x100160" name="nullterm"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int byteindex(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int rowaddress(unsigned int x);</com>
+<com>parse line extern unsigned int guarded(unsigned int x);</com>
+<com>parse line extern unsigned int nullterm(unsigned int x);</com>
+<com>lo fu byteindex</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rowaddress</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu guarded</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu byteindex</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rowaddress</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu guarded</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nullterm</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default switches on the difference of two shifts" min="1" max="1">^  switch\(\(\(unsigned char\)\(\(unsigned char\)x \| \(unsigned char\)y\) &gt;&gt; 5\) -</stringmatch>
+<stringmatch name="an index shortened after recovery keeps its table" min="1" max="1">^  switch\(\(unsigned char\)\(\(unsigned char\)x \^ \(unsigned char\)y\) &gt;&gt; 5\)</stringmatch>
+<stringmatch name="the default switches on the shifted row number" min="1" max="1">^  switch\(\(v1 &gt;&gt; 6 \^ v1\) &gt;&gt; 3 &amp; 7\)</stringmatch>
+<stringmatch name="a row number rewritten after its labels keeps them" min="1" max="1">^  switch\(\(x &gt;&gt; 1 \^ x &gt;&gt; 0x1b\) &amp; 7 \^ 1\)</stringmatch>
+<stringmatch name="a range check folded after the labels keeps the switch" min="2" max="2">^  switch\(\(x &gt;&gt; 6 &amp; 0x780\) &gt;&gt; 7\)</stringmatch>
+<stringmatch name="a zero polynomial does not cost the table its bound" min="1" max="1">^  switch\(\(unsigned char\)\(\(\(unsigned char\)x &gt;&gt; 2\) \* '\\x81'\) &gt;&gt; 4 &amp; 3\)</stringmatch>
+<stringmatch name="every switch keeps its case bodies" min="7" max="7">^      return 0x2b;</stringmatch>
+<stringmatch name="no switch is printed as a call" min="0" max="0">jump-as-call</stringmatch>
+<stringmatch name="no case is labelled by address" min="0" max="0">does not reproduce the recovered table</stringmatch>
+</decompilertest>

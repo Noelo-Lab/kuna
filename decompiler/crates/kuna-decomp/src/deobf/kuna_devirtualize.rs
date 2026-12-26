@@ -1083,6 +1083,7 @@ const POLICY: BodyPolicy = BodyPolicy {
     restructure_after_deadcode: true,
     residue_rules: true,
     loads_before_frame_writes: true,
+    fold_opaque_predicates: true,
 };
 
 impl DevirtProgram {

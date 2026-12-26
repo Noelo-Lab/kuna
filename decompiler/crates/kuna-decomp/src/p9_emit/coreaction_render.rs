@@ -1966,7 +1966,7 @@ fn dc_push_consumed(data: &mut Funcdata, val: u64, vn: VarnodeId, worklist: &mut
 /// C++ `ActionDeadCode::propagateConsumed` (coreaction.cc:3734): pop the top of
 /// the worklist and propagate its consumed mask backward to the inputs of its
 /// defining op.
-fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
+pub(crate) fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     let vn = worklist.pop().expect("propagateConsumed: empty worklist");
     let (outc, opid, vn_size) = {
         let v = data.vbank().get(vn).expect("propagateConsumed: stale vn");

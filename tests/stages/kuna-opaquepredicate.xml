@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P3 simplification quiescence, P0 option opaquepredicate (default off).
+<!-- P3 simplification quiescence, P0 option opaquepredicate.
      A comparison that has one result for every input is folded, and the
      branch it guards loses the arm that never runs. clang -O0, x86-64:
 

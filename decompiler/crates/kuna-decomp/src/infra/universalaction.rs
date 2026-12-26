@@ -511,6 +511,7 @@ pub fn universal_sched_with(
         rrow!("residuearith", "analysis", crate::kuna_residuerules::RuleResidueArith::new("analysis")),
         rrow!("residuepiece", "analysis", crate::kuna_residuerules::RuleResiduePiece::new("analysis")),
         rrow!("residuecarry", "analysis", crate::kuna_residuerules::RuleResidueCarry::new("analysis")),
+        rrow!("mba", "analysis", crate::kuna_mba::RuleMba::new("analysis")),
     ];
     oppool1_rules.extend(extra_pool_rules);
 
@@ -676,6 +677,11 @@ pub fn universal_sched_with(
         name: "fullloop",
         children: vec![
             mainloop,
+            SchedNode::Pool {
+                flags: 0,
+                name: "mbapool",
+                rules: vec![rrow!("mbalast", "analysis", crate::kuna_mba::RuleMba::last("analysis"))],
+            },
             act!(ActionLikelyTrash::boxed("protorecovery")),
             act!(ActionDirectWrite::boxed("protorecovery_a", true)),
             act!(ActionDirectWrite::boxed("protorecovery_b", false)),

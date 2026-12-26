@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8b45fc8b4dfcc1e10301c88b4dfcc1e10383f1ff31c883e0018b4dfc8b55fcc1e20301d18b55fcc1e20383f2ff31d183f1ff31c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="wrong_a"/>
+<bytechunk space="ram" offset="0x100040" readonly="true">554889e5897dfc8975f88b45fc8b4df8c1e10383f1ff31c88945f48b45f483e0018b4df483f1ff31c85dc3</bytechunk>
+<symbol space="ram" offset="0x100040" name="small_b"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int wrong_a(unsigned int x);</com>
+<com>parse line extern unsigned int small_b(unsigned int x, unsigned int y);</com>
+<com>option deobfuscate mba</com>
+<com>lo fu wrong_a</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu small_b</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="mba keeps every bit of the value it reads again" min="1" max="1">^  return ~\(x \* 9\) &amp; 1 \^ x \* 8 \^ x \* 9;</stringmatch>
+<stringmatch name="mba prints the low bit set over the whole difference" min="1" max="1">^  return x \^ y &lt;&lt; 3 \| 1;</stringmatch>
+</decompilertest>

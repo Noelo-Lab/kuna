@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8b45fc8b4dfc0faf4dfc034dfcc1e11f01c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="always"/>
+<bytechunk space="ram" offset="0x100020" readonly="true">554889e5897dfc8975f88b45f88b4dfc8b55fc83c2010fafca8b55fc83c2020fafcac1e11f01c85dc3</bytechunk>
+<symbol space="ram" offset="0x100020" name="three"/>
+<bytechunk space="ram" offset="0x100050" readonly="true">554889e5897dfc8975f88b45fc0345f88b4dfc8b55fc83ea010fafca0faf4df88b55f883ea010fafcac1e11e01c85dc3</bytechunk>
+<symbol space="ram" offset="0x100050" name="pairs"/>
+<bytechunk space="ram" offset="0x100080" readonly="true">554889e5897dfc8975f88b45fc8b4dfc0faf4dfc034dfcc1e11f01c83345f85dc3</bytechunk>
+<symbol space="ram" offset="0x100080" name="under"/>
+<bytechunk space="ram" offset="0x1000b0" readonly="true">554889e5897dfc8b45fc8b4dfc0faf4dfc034dfcc1e11e01c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000b0" name="nearly"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int always(unsigned int x);</com>
+<com>parse line extern unsigned int three(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int pairs(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int under(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int nearly(unsigned int x);</com>
+<com>lo fu always</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu three</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu pairs</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu under</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nearly</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu always</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu three</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu pairs</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu under</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nearly</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps a polynomial that is always zero" min="1" max="1">^  return x \* x \* -0x80000000 \+ x \* -0x7fffffff;</stringmatch>
+<stringmatch name="mba drops an even product under the top bit" min="1" max="1">^  return x;</stringmatch>
+<stringmatch name="mba drops three consecutive values under the top bit" min="1" max="1">^  return y;</stringmatch>
+<stringmatch name="mba drops two consecutive pairs under the second bit" min="1" max="1">^  return x \+ y;</stringmatch>
+<stringmatch name="mba drops the polynomial below an exclusive or" min="1" max="1">^  return x \^ y;</stringmatch>
+<stringmatch name="a polynomial that is not zero prints alike in both passes" min="2" max="2">^  return x \* x \* 0x40000000 \+ x \* 0x40000001;</stringmatch>
+</decompilertest>

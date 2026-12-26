@@ -60,7 +60,7 @@ use kuna_base::types::{int4, uint4, uintb, uintm, Wrap};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, TypeOp, VarnodeId};
-use crate::varnode::VarnodeBank;
+use crate::varnode::{Varnode, VarnodeBank};
 
 /// Boolean attributes (flags) that can be placed on a [`PcodeOp`].
 ///
@@ -1230,13 +1230,25 @@ pub fn get_nz_mask_local(
     cliploop: bool,
     is_loop_in: &dyn Fn(int4) -> bool,
 ) -> uintb {
+    get_nz_mask_local_from(op, vbank, |_, vn| vn.get_nz_mask(), cliploop, is_loop_in)
+}
+
+pub(crate) fn get_nz_mask_local_from(
+    op: &PcodeOp,
+    vbank: &VarnodeBank,
+    nz_mask_of: impl Fn(VarnodeId, &Varnode) -> uintb,
+    cliploop: bool,
+    is_loop_in: &dyn Fn(int4) -> bool,
+) -> uintb {
     // Local helpers reading the i-th input varnode through the bank.
     let in_vn = |i: int4| {
         vbank
             .get(op.get_in(i).expect("getNZMaskLocal: null input (C++ UB)"))
             .expect("getNZMaskLocal: stale input id")
     };
-    let in_nz = |i: int4| -> uintb { in_vn(i).get_nz_mask() };
+    let in_nz = |i: int4| -> uintb {
+        nz_mask_of(op.get_in(i).expect("getNZMaskLocal: null input (C++ UB)"), in_vn(i))
+    };
     let in_size = |i: int4| -> int4 { in_vn(i).get_size() };
     let in_is_const = |i: int4| -> bool { in_vn(i).is_constant() };
     let in_offset = |i: int4| -> uintb { in_vn(i).get_offset() };

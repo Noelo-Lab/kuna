@@ -273,6 +273,7 @@ kuna decompile ./a.out main --option compareform canonical
 kuna decompile ./sparc.elf main --option returnpair single
 kuna decompile ./a.out main --language rust
 kuna decompile ./protected.exe main --deobfuscate off
+kuna decompile ./obfuscated.elf check --deobfuscate mba
 ```
 
 Drives `decomp_dbg` as a subprocess and captures `print C` via `openfile write`, so
@@ -284,12 +285,18 @@ every subcommand that takes `--option`, of which it abbreviates one, `--option
 deobfuscate LIST`. `auto` (the default) lets each technique act on the
 functions where it detects its obfuscation, `off` decompiles the protected code
 as it is, and technique names separated by commas run those alone, on the
-requested function, without waiting for their detection. The one technique so
-far is `devirtualize`, which recovers a function protected by a VM-based
+requested function, without waiting for their detection. `devirtualize`
+recovers a function protected by a VM-based
 obfuscator (VMProtect, Themida, Tigress Virtualize) with the Pushan algorithm
 (NDSS 2027); the header of a function it recovered starts with `warn:
-devirtualize:`. An unknown technique is an error that lists the known ones.
-A recovery runs under its own work budget, which `--max-fn-seconds` does not
+devirtualize:`. `mba` rewrites mixed boolean-arithmetic as the shorter
+expression it is proven equal to, `(x ^ y) + (x & y) * 2` as `x + y`, with the
+two passes of GreySynth (CCS 2026). It has no detection, so `auto` never runs
+it: name it (`--deobfuscate mba`), or name both (`--deobfuscate
+devirtualize,mba`). `mba` also cancels a stack address or a key that a protector
+adds into its arithmetic and takes away again. An unknown technique is an error
+that lists the known ones.
+A devirtualization runs under its own work budget, which `--max-fn-seconds` does not
 count: over 48 protected test functions the decompile took 12 s at the median
 and five minutes at most, with up to 3.7 GiB resident. `--max-fn-memory` does
 stop it, and in a `--jobs` run so does the pool's stall watchdog (four times

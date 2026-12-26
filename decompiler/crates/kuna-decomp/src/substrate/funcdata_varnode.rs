@@ -276,6 +276,7 @@ impl Funcdata {
                 }
             }
         }
+        self.forget_new_nz_masks();
     }
 
     /// Allocate a Varnode representing the indicated constant value

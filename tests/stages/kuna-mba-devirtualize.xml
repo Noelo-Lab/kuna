@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_mba_x86_64</com>
+  <com>read symbols</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>load function respelled_then_virtualized</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_mba_x86_64</com>
+  <com>read symbols</com>
+  <com>option deobfuscate devirtualize,mba</com>
+  <com>load function respelled_then_virtualized</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function virtualized_then_respelled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function respelled_around_the_vm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="every virtualized function is recovered" min="4" max="4">devirtualize: VM-protected function recovered</stringmatch>
+<stringmatch name="the devirtualizer alone prints the arithmetic as it was respelled" min="1" max="1">return \(a0 \^ a1\) \+ \(a0 &amp; a1\) \* 2;</stringmatch>
+<stringmatch name="devirtualize,mba prints a sum respelled before it was virtualized" min="1" max="1">^  return a0 \+ a1;</stringmatch>
+<stringmatch name="devirtualize,mba prints a sum whose handlers were respelled" min="1" max="1">^  return a0 \+ a1 \+ 5;</stringmatch>
+<stringmatch name="devirtualize,mba prints the body of a respelled loop" min="1" max="1">^    v[0-9]+ \+= a0;</stringmatch>
+</decompilertest>
