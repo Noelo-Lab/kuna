@@ -1,0 +1,16 @@
+{
+  "opportunity": "List and decompile Infineon Carmel instructions at CODE word addresses",
+  "scope": "large",
+  "proposal": true,
+  "change_kind": "new processor",
+  "source_decompiler": "kuna",
+  "binary": "carmel.bin",
+  "selector": "0x100-0x104",
+  "func_addr": "0x100",
+  "target": "Carmel:LE:24:default",
+  "decisions": [
+    "Use the same instruction and operand selection for assembly and p-code.",
+    "Distinguish the bytes needed for decode from the bytes the issue occupies.",
+    "Keep processor state independent of the order of address queries."
+  ]
+}
