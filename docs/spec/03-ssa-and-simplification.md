@@ -1960,16 +1960,20 @@ switch arms a return each, and `loweredswitchkeep`, which compares what the two
 passes print, withdrew a switch whenever a rule the verdict gates printed a call
 differently on them.
 
-The guard's second family guards a slot the function writes with any value,
-against indexed STOREs of any width. A stack range whose writes include one
-that is not an `INDIRECT` or `MULTIEQUAL` (`kuna_stackstoreguard.rs
+The guard's second family guards a slot of the function's own frame, against
+indexed STOREs of any width. So a read of `y[1]` behind the loop that fills `y` is a
+read of what the loop wrote, though nothing else writes the slot. A range above the
+frame (a stack parameter) is guarded only where its writes include one that is not an
+`INDIRECT` or `MULTIEQUAL`. A guarded range (`kuna_stackstoreguard.rs
 (indexed_enabled)`) gets an `indirect_store` `INDIRECT` at each STORE that
 indexed stack-pointer discovery recorded, is not already guarded, and may
 write a byte of the range (`kuna_stackstoreguard.rs (indexed_stores)`, called
 from `heritage.rs (Heritage::guard_indexed_stores)`). Whether it may is read
 from the STORE's guard window (`kuna_stackstoreguard.rs (window_overlaps)`):
 an unanalyzed STORE may write anywhere, one whose value-set range is locked
-writes its window plus the store's width. Without a locked window or an
+writes from its first pointer to the end of what it stores at its last. The range
+itself ends a whole step after that pointer (`last_pointer`), at the slot behind an
+array that a loop fills, which may be the loop's counter. Without a locked window or an
 independent pointer bound, the fallback covers the provisional window from the
 greater of the pointer's base and the provisional minimum to the provisional
 maximum plus the store width. If that entire byte range precedes the base,
@@ -1983,11 +1987,19 @@ extensions, pieces, pointer arithmetic, `MULTIEQUAL`s and LOADs from a constant
 frame address): an unoptimized loop counter `i` of `a[i]` is not an element of
 the array it indexes. The cut never ends the window before four elements from
 its start, since an index read from an element (`a[a[2]]`) does not bound the
-array. Within any of these windows, the STORE
-writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
-base plus constants plus indices bounded by their known-bits masks, by the
-divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+array. Within any of these windows, the STORE writes no byte outside its pointer's own bound
+(`kuna_storereach.rs (store_window)`, taken once before a pass renames and once after,
+since an index that `-O0` code keeps in the frame has its value only then): the stack
+base plus constants plus indices bounded by their known-bits masks, by the divisor of an
+unsigned remainder, and by any constant they are multiplied or shifted by (`b[(i >> 4) %
+12]` with `int b[12]` writes 48 bytes).
+A bound that passes the entry stack pointer wraps to offset 0 of the space and is compared in two
+parts: in the first pass `h[i & 3]` in two-byte elements at `sp - 8` can count as eight
+bytes and one more, and taken as one range from there to 0 it held no slot at all.
+Code without optimization adds a constant to the index first: `h[n + 4] = c` at `-O0` stores at
+`sp + ((n & 3) - 12)`. That constant belongs to the address, negative or not, both for this bound
+(`pieces_step`) and for the base of the guard (`store_base`); read as a part of the index, it left the
+store without a bound at offset 0, and no slot of `h` got an `INDIRECT`. A right shift
 by a constant (an arithmetic one only while the index stays below its sign bit),
 a mask by a constant, the addition of a constant that cannot wrap, and the low
 piece of an index that fits it keep its bound, and a counted loop's counter is

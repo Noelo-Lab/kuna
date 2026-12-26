@@ -1083,7 +1083,10 @@ fn bounded_word_and_byte_indices_use_the_whole_eight_byte_object() {
 fn unresolved_index_bounds_do_not_invent_an_object_extent() {
     let baseline = decompile("unbounded_index_store", false);
     let enabled = decompile("unbounded_index_store", true);
-    assert_eq!(baseline, enabled);
+    // Without the views the store guard is given up beside the asserted structures, and says so.
+    let warning = " // warn: stackstoreguard: a read after a store through an index may print the value \
+                   from before the store";
+    assert_eq!(baseline.replace(warning, ""), enabled);
     assert!(!enabled.contains("union stack_views_"), "{enabled}");
 }
 

@@ -1,0 +1,34 @@
+<decompilertest>
+<!--
+A loop over the whole of an array that its own counter lies directly behind (GCC -O0, x86-64).
+
+  int up(int a)   { int v[15]; for (int i = 0; i &lt; 15; i++) v[i] = a * i; return v[3] + v[7]; }
+  int down(int a) { int v[15]; for (int i = 14; i &gt;= 0; i -= 1) v[i] = a * i; return v[3] + v[7]; }
+
+The guard of the store reached three bytes too far, into `i`. So the store seemed to change its
+own index, no layout fitted, and a second analysis ran without the guard and with its warning.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e5897dbcc745fc00000000eb168b45bc0faf45fc89c28b45fc48988954
+85c08345fc01837dfc0e7ee48b55cc8b45dc01d05dc3554889e5897dbcc745fc
+0e000000eb168b45bc0faf45fc89c28b45fc4898895485c0836dfc01837dfc00
+79e48b55cc8b45dc01d05dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="up"/>
+<symbol space="ram" offset="0x100036" name="down"/>
+</binaryimage>
+<script>
+  <com>lo fu up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu down</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ARRAYCOUNTER #1: the store misses its counter, so up has no warning" min="1" max="1">^int4 up\(int4 a0\)$</stringmatch>
+<stringmatch name="ARRAYCOUNTER #2: nor has down" min="1" max="1">^int4 down\(int4 a0\)$</stringmatch>
+<stringmatch name="ARRAYCOUNTER #3: both arrays keep their length" min="2" max="2">^\s*int4 v[0-9]+ \[15\];</stringmatch>
+<stringmatch name="ARRAYCOUNTER #4: and both read back two elements" min="2" max="2">^\s*return v[0-9]+\[7\] \+ v[0-9]+\[3\];$</stringmatch>
+</decompilertest>

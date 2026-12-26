@@ -902,6 +902,20 @@ in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
 v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
 apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
 
+The value that a slot held before a guarded STORE stays ahead of that STORE in the
+same way. Once nothing reads the slot after the STORE, the guard's INDIRECT is gone,
+and no Cover shows that a read which the program made first prints behind it
+(`a = *(float *)&h[4]; h[i & 15] = c; return a + *(float *)&h[8];`).
+`kuna_stackstoreguard.rs (store_inside)` asks whether a guarded STORE that may write
+the slot lies inside a Cover, and three places ask it. It passes over a STORE at which
+heritage gave the slot no INDIRECT (`LoadGuard::slots`), as at one it found only after it had
+renamed the slot: the value behind that STORE may be the one it wrote. `Merge::eliminateIntersect`
+cuts such a read off with a COPY ahead of the STORE
+(`kuna_slotloadorder.rs (reads_across_store)`), `(rereads_slot)` keeps the value a
+statement of its own instead of a part of the later expression, and `(keeps_apart)`
+keeps a value that is still read after the STORE out of the slot's variable
+(`outlives_store`).
+
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
 op shapes (a constant step, or the same op on each side down to a common
@@ -3126,12 +3140,16 @@ unknown byte. A reach that holds a type-locked hint, spans more than 256 bytes,
 or leaves the analyzed range keeps its hints. Constant initializers and wider
 reads then map as pieces of the one array (`v1._0_4_ = 0x1020304; v1[i & 7] =
 j; return v1._6_2_;`). A reach that holds a float hint also keeps its hints, and
-the bases of the stores inside it are not absorbing (below). A float read from a
-byte array would be an integer piece, and a `(double)` cast of a piece converts
-its value instead of reinterpreting its bits, so the upstream layout stays
-(`double v1[3]; v1[0] = 3.75; ((char *)v1)[i & 7] = j; return (int)(v1[0] +
-v1[0]);`). When that layout is still wrong, the function falls back to no
-guard (below).
+the bases of the stores inside it are not absorbing (below), so that a value
+computed as a float stays one in the C (`double v1[3]; v1[0] = 3.75;
+((char *)v1)[i & 7] = j; return (int)(v1[0] + v1[0]);`). Where that layout is
+wrong, as for bytes copied in as one integer and read back as a float, the drive
+analyzes the function again with the float's bytes in the array too
+(`StoreGuard::Bytes`, below). The C then reads the float out of the array
+(`*(float *)v1`), which reinterprets its bits as the machine code does. A float cut out
+of a word of the array is cut from the type the word prints with, not from the declared
+one, so its bits are not converted either; and a word that fills the whole array keeps
+its own type, since C has no value of an array type.
 
 For a byte STORE whose value-set guard has a fully locked range and unit step,
 `kuna_storereach.rs (locked_byte_ranges)` supplies that proven span even when
@@ -3157,7 +3175,12 @@ them was its own local, which the C store through the array never writes
 `v2`). `kuna_storereach.rs (widen_open_hints)` raises the open hint at such a
 store's base to every element of its bound (`kuna_storereach.rs
 (store_window)`) when one of the store's guard INDIRECTs keeps a slot past the
-hint's end, and the slot then joins the array (`v1[5]`). The unlocked integer
+hint's end, and the slot then joins the array (`v1[5]`). The array is measured
+from the open hint (`kuna_storereach.rs (open_start)`), not from the low end of
+the bound: that end is lower for `base + (i + 4)` than for `(base + 4) + i`, and
+which of the two the pointer becomes depends on the layout. A layout that depended
+on the form in turn changed in every pass, and the analysis never ended (a 4-byte
+store that starts inside an 8-byte slot). The unlocked integer
 hints of another width inside the widened array are dropped, since an open
 range joins only hints of its element's width: `(int)(b[6] + b[1])` reads the
 low word of each `long`, and that word's hint would otherwise end the array
@@ -3317,6 +3340,10 @@ slot past a smaller array (`char v1[8]; unsigned int v2; v1[a0] = a1` for a
 16-byte union), and for a separate constant local anywhere above a walked
 buffer, which the guard therefore gives up on (`char v1[400]; unsigned int v2;
 v1[a0 & 0x1ff] = a1;` for a 512-byte union with a constant word at byte 400).
+A slot below that local spoils it too when it is read after the store: an index
+into a word below an array can be printed from the array (`v1[a2 - 8] = a3`), and
+the word is then read as it was before the store. A store whose own bound ends above the
+slot (chapter 03) doesn't count: `g[n & 15] = c` leaves an `h` below `g` alone.
 The local holding a reach's base must also be able to hold it
 (`kuna_storereach.rs (holds_reach)`): an array of bytes or of 2-, 4- or 8-byte
 integers or unknowns, which ends at the next local and which the store writes by
@@ -3345,18 +3372,21 @@ which converts the value (`(unsigned short)v1` of a `double v1`). Float ops,
 copies and PIECEs into the range, and SUBPIECEs above the low end, which print
 as the bytes (`v1._6_2_`), do not. `decompile_drive.rs
 (decompile_func_full_with_override_dyn_prefollowed)` analyzes a spoiled
-function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
-with the guard off for it, not by a restart in place (when the guard kept a
+function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy,
+not by a restart in place, so nothing the guarded analysis recovered (its
+pending comments, its Override entries) seeds the second. When the guard kept a
 slot only an unbounded store's whole window reaches, the first such copy keeps
-the guard with that window cut to four elements, chapter 03, and only a second
-spoil turns it off; a function whose layout ran an array on over the zero stores
-after it is tried again without such runs, `Funcdata::withdraw_zero_runs`,
-before each of those steps), so nothing the guarded
-analysis recovered (its pending comments, its Override entries) seeds the
-second. The second analysis therefore prints
-the unguarded analysis. Another example is a buffer written only by a walk through a
-pointer kept in memory, which no guard covers, while the guard keeps its
-initializer (clang `-O0` `p = (j & 1) ? u.b : v.b; *p++ = j;`).
+the guard with that window cut to four elements, chapter 03. A function whose
+layout ran an array on over the zero stores after it is tried again without such
+runs, `Funcdata::withdraw_zero_runs`, before each of those steps. After them
+`kuna_storereach.rs (next_guard)` chooses how. Where a float kept the hints of a reach,
+the guard stays on and every reach is bytes. Otherwise, or when that analysis is spoiled
+as well, the guard is off, and the function prints the unguarded analysis: a read after
+the store can print the bytes from before it. Such a function gets the warning
+`stackstoreguard`, and so does one whose guard heritage gave up because a stack pointer
+did not resolve (chapter 03). Another example is a buffer written only by a walk through
+a pointer kept in memory, which no guard covers, while the guard keeps its initializer
+(clang `-O0` `p = (j & 1) ? u.b : v.b; *p++ = j;`).
 
 **An out-parameter takes the callee's declaration (kuna `castobject`, default
 on).** When two hints for the same bytes differ only in signedness, the ordering

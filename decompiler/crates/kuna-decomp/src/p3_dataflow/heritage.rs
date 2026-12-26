@@ -668,6 +668,9 @@ pub struct LoadGuard {
     /// (kuna) The pointer was reloaded from a stack slot it was spilled to
     /// (`Heritage::discover_indexed_stack_pointers`).
     pub through_spill: bool,
+    /// (kuna) The ranges `(offset, size)` that hold an INDIRECT at this STORE. Any other slot was
+    /// renamed as if the STORE left it alone, whatever its window turns out to be.
+    pub slots: Vec<(uintb, int4)>,
 }
 
 impl LoadGuard {
@@ -684,6 +687,7 @@ impl LoadGuard {
             analysis_state: 0,
             dynamic_stack: false,
             through_spill: false,
+            slots: Vec::new(),
         }
     }
 
@@ -1765,6 +1769,9 @@ impl Heritage {
             };
             if high_ptr_possible && !every_store && guard_stack_indexed && !stack_effects {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
+            }
+            for guard in self.store_guard.iter_mut().filter(|guard| guarded_stores.contains(&guard.op)) {
+                guard.slots.push((addr.get_offset(), size));
             }
             if high_ptr_possible {
                 if !every_store && self.spill_store_budget_ok {
@@ -5936,7 +5943,9 @@ impl Heritage {
                             let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
                             if in1 == Some(cur_vn) && !cur_spilled {
                                 if cur_traversals != 0 {
-                                    self.generate_store_guard(fd, cur_offset, op, spc);
+                                    // (kuna) A constant folded into the index is no part of the path.
+                                    let base = crate::p6_variables::kuna_storereach::store_base(fd, op, spc);
+                                    self.generate_store_guard(fd, base.unwrap_or(cur_offset), op, spc);
                                     if let Some(guard) = self.store_guard.last_mut().filter(|g| g.op == op) {
                                         guard.dynamic_stack =
                                             cur_traversals & stacknode_flags::dynamic_stack != 0;
@@ -6609,9 +6618,10 @@ impl Heritage {
         // The upstream ValueSet range refinement of new LOAD/STORE guards
         // (heritage.cc:2753-2754).
         self.analyze_new_load_guards(fd);
+        self.indexed_store_bounds.clear(); // an index read from the frame has its value only now
         super::kuna_stackstoreguard::prune_indexed(
             fd,
-            &self.store_guard,
+            &mut self.store_guard,
             &mut self.indexed_store_bounds,
             &self.indexed_store_guards,
         );

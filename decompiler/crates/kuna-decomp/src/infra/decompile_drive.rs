@@ -20,6 +20,7 @@ use crate::architecture::Architecture;
 use crate::flow::{FlowEnvironment, FlowInfo};
 use crate::funcdata::{funcdata_flags, Funcdata};
 use crate::context::{HighVariableId, OpId, TypeOp};
+use crate::p6_variables::kuna_storereach::{next_guard, StoreGuard, UNGUARDED};
 
 use kuna_sleigh::translate::Translate;
 use kuna_sleigh::loadimage::ImageBytes;
@@ -1769,6 +1770,10 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
     let func_addr = fd.get_address().clone();
     crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
+    // (kuna `stackstoreguard`) A spoiled analysis is not the one that is printed.
+    if !fd.stack_store_guard() && !fd.stack_store_guard_spoiled() {
+        fd.warning_header(UNGUARDED);
+    }
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -2729,7 +2734,7 @@ fn decompile_func_full_with_objects_inner(
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
-                       unguarded: bool,
+                       guard: StoreGuard,
                        narrow: bool,
                        zero_runs: bool,
                        withdrawn: Option<&Option<String>>,
@@ -2756,9 +2761,7 @@ fn decompile_func_full_with_objects_inner(
         crate::kuna_stackobjectasserts::seed(&mut fd, object_assertions);
         fd.seed_prior_names(prior_names.clone());
         fd.set_kuna_record_names(record_names);
-        if unguarded {
-            fd.withdraw_stack_store_guard();
-        }
+        fd.set_stack_store_guard(guard);
         if narrow {
             fd.narrow_stack_store_guard();
         }
@@ -3039,7 +3042,7 @@ fn decompile_func_full_with_objects_inner(
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
                 // window cut to four elements, when the whole window reached past them,
-                // and otherwise (or when that spoils too) without the guard. Before each
+                // and otherwise (or when that spoils too) as `next_guard` says. Before each
                 // of these steps a function with a run over the zero stores after an array
                 // is tried without runs, so a run never weakens the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
@@ -3048,20 +3051,20 @@ fn decompile_func_full_with_objects_inner(
                 // with that block complex from the first structuring on. Every analysis
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
-                let mut unguarded = false;
+                let mut guard = StoreGuard::default();
                 let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), guard, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
                     // declined one stopped early); a failed structuring retry keeps it.
-                    // The guard is judged on the first analysis only, as before.
+                    // The guard is judged only before the first structuring retry.
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
-                        if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
+                        if reattempts == 0 && guard != StoreGuard::Off && fd.stack_store_guard_spoiled() {
                             if zero_runs && fd.zero_run_seen() {
                                 zero_runs = false;
                             } else if !narrow && fd.stack_store_guard_widened() {
@@ -3069,7 +3072,7 @@ fn decompile_func_full_with_objects_inner(
                                 wide_spoiled = true;
                                 zero_runs = true;
                             } else {
-                                unguarded = true;
+                                guard = next_guard(fd, guard);
                             }
                             true
                         } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
@@ -3086,7 +3089,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
+                    match attempt(None, guard, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }

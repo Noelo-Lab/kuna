@@ -1563,6 +1563,10 @@ fn check_implied_cover(
     {
         return false;
     }
+    // (kuna `stackstoreguard`) a frame slot is read ahead of a store that may write it.
+    if crate::p6_variables::kuna_slotloadorder::rereads_slot(data, vn) {
+        return false;
+    }
     // (kuna) a load of a global holding a stored pointer stays ahead of a write;
     // see [`crate::p6_variables::kuna_pointeevalue::load_crosses_write`].
     if crate::p6_variables::kuna_pointeevalue::load_crosses_write(data, vn) {

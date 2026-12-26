@@ -430,6 +430,10 @@ impl MergeContext for Funcdata {
     }
     fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
+            || crate::p6_variables::kuna_slotloadorder::outlives_store(self, slot, value)
+    }
+    fn reads_across_store(&self, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+        crate::p6_variables::kuna_slotloadorder::reads_across_store(self, slot, op, cover)
     }
     fn high_is_input(&mut self, high: HighVariableId) -> bool {
         self.with_high_split(|hb, ctx| hb.get_mut(high).map(|h| h.is_input(ctx)).unwrap_or(false))

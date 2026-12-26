@@ -43,28 +43,30 @@ pub(super) fn frame_unresolved(
     !stores.is_empty() && crate::p6_variables::kuna_storereach::frame_unresolved(fd, spc, &stores)
 }
 
-/// May an indexed stack STORE overwrite a value this function wrote to the
-/// stack range at `addr`? The range must have a write that is not an
-/// INDIRECT or MULTIEQUAL; an input-only range (a stack parameter) is left
-/// to the existing policy.
+/// Must a read of the stack range at `addr` see the indexed stack STOREs before it? Yes in
+/// the function's own frame, also where only a callee or such a STORE writes the range. A
+/// range above it (a stack parameter) must have a write that is not an INDIRECT or
+/// MULTIEQUAL.
 pub(super) fn indexed_enabled(
     fd: &crate::funcdata::Funcdata,
     addr: &Address,
     writes: &[crate::context::VarnodeId],
 ) -> bool {
     use kuna_num::opcodes::OpCode;
+    let stack = fd.get_arch().manage().get_stack_space();
+    let Some(stack) = stack.filter(|stack| addr.get_space().is_some_and(|space| Rc::ptr_eq(space, stack))) else {
+        return false;
+    };
+    let from_entry = kuna_base::address::sign_extend(addr.get_offset() as i64, stack.get_addr_size() as i32 * 8 - 1);
+    let own = (from_entry < 0) == stack.stack_grows_negative();
     fd.stack_store_guard()
-        && addr
-            .get_space()
-            .zip(fd.get_arch().manage().get_stack_space())
-            .is_some_and(|(space, stack)| Rc::ptr_eq(space, stack))
-        && writes.iter().any(|&vn| {
+        && (own || writes.iter().any(|&vn| {
             fd.vbank()
                 .get(vn)
                 .and_then(|v| v.get_def())
                 .and_then(|d| fd.obank().get(d))
                 .is_some_and(|d| !matches!(d.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL))
-        })
+        }))
 }
 
 /// The element count an unbounded STORE window keeps when the whole window
@@ -75,8 +77,9 @@ const NARROW_ELEMENTS: u128 = 4;
 /// from the index's base is left as the four-element window leaves it.
 const WIDE_ELEMENTS: u128 = 16;
 
-/// Per indexed STORE, computed once per heritage pass: the bytes `[lo, last]`
-/// it may write by its pointer's own bound (`kuna_storereach.rs
+/// Per indexed STORE, computed once before a heritage pass renames and once after
+/// (`y[k] = c;` with `k` in the frame, `-O0`, has its bound only then): the bytes
+/// `[lo, last]` it may write by its pointer's own bound (`kuna_storereach.rs
 /// (store_window)`), and the stack slots its pointer reads (`index_slots`).
 pub(super) type StoreBounds = std::collections::HashMap<crate::context::OpId, StoreReach>;
 
@@ -184,6 +187,7 @@ fn stack_constant(
 /// window spoiled. The whole window ends below the first of `slots`, the stack
 /// slots the pointer's index is read from, above its start, but keeps at least
 /// the four elements.
+/// A bound that passes the entry stack pointer goes on at offset 0 of the space.
 pub(super) fn window_overlaps(
     guard: &super::heritage::LoadGuard,
     store_size: int4,
@@ -193,9 +197,14 @@ pub(super) fn window_overlaps(
     narrow: bool,
     slots: &[u64],
 ) -> bool {
+    if let Some((b_lo, b_last)) = bound.filter(|(b_lo, b_last)| b_last < b_lo) {
+        return [(b_lo, u64::MAX), (0, b_last)]
+            .into_iter()
+            .any(|part| window_overlaps(guard, store_size, Some(part), lo, size, narrow, slots));
+    }
     let width = store_size.max(1) as u128;
     let min = guard.minimum_offset as u128;
-    let window_last = guard.maximum_offset as u128 + width - 1;
+    let window_last = last_pointer(guard) as u128 + width - 1;
     let (first, last) = match (guard.analysis_state, bound) {
         (0, _) => (0, u128::MAX),
         (2, _) | (_, Some(_)) => (min, window_last),
@@ -231,6 +240,19 @@ pub(super) fn window_overlaps(
     (lo as u128) <= last && first < lo as u128 + size.max(1) as u128
 }
 
+/// The highest pointer in the range of `guard`. A range of more than two pointers ends a whole
+/// step after its last one (`LoadGuard::finalize_range`), and the store's width counts from
+/// that one: `int v[15]` from its first to its last element is 60 bytes, not 63.
+fn last_pointer(guard: &super::heritage::LoadGuard) -> u64 {
+    let length = guard.maximum_offset.wrapping_sub(guard.minimum_offset).wrapping_add(1);
+    match u64::from(guard.step.unsigned_abs()) {
+        step @ 2.. if guard.analysis_state == 2 && length % step == 0 && length / step > 2 => {
+            guard.maximum_offset - (step - 1)
+        }
+        _ => guard.maximum_offset,
+    }
+}
+
 /// [`window_overlaps`] under this function's window, noting on the function a
 /// slot only the whole window reaches.
 fn overlaps(
@@ -252,6 +274,13 @@ fn overlaps(
     true
 }
 
+/// The bytes the guarded STORE writes, while it is still live.
+fn store_size(fd: &crate::funcdata::Funcdata, guard: &super::heritage::LoadGuard) -> Option<int4> {
+    use kuna_num::opcodes::OpCode;
+    let store = fd.obank().get(guard.op).filter(|op| !op.is_dead() && op.code() == OpCode::CPUI_STORE)?;
+    Some(fd.vbank().get(store.get_in(2)?)?.get_size())
+}
+
 /// The live indexed stack STOREs into `spc` (any width) that may write
 /// `[addr, addr + size)`, other than those in `skip` and those through
 /// dynamically allocated stack.
@@ -263,7 +292,6 @@ pub(super) fn indexed_stores(
     size: int4,
     skip: &[crate::context::OpId],
 ) -> Vec<crate::context::OpId> {
-    use kuna_num::opcodes::OpCode;
     let Some(spc) = addr.get_space() else {
         return Vec::new();
     };
@@ -272,45 +300,67 @@ pub(super) fn indexed_stores(
         if !Rc::ptr_eq(&guard.spc, spc) || guard.dynamic_stack || skip.contains(&guard.op) {
             continue;
         }
-        let Some(store_size) = fd
-            .obank()
-            .get(guard.op)
-            .filter(|op| !op.is_dead() && op.code() == OpCode::CPUI_STORE)
-            .and_then(|op| op.get_in(2))
-            .and_then(|v| fd.vbank().get(v))
-            .map(|v| v.get_size())
-        else {
+        let Some(store_size) = store_size(fd, guard) else {
             continue;
         };
-        let reach = store_bound(fd, guard, bounds);
-        if overlaps(fd, guard, store_size, reach, addr.get_offset(), size) {
+        if overlaps(fd, guard, store_size, store_bound(fd, guard, bounds), addr.get_offset(), size) {
             out.push(guard.op);
         }
     }
     out
 }
 
+/// Does an indexed stack STORE that may write the frame slot `slot` lie inside `cover`?
+/// What `cover` keeps from the slot is then the value from before the STORE. No Varnode shows
+/// that once nothing reads the slot after the STORE: its INDIRECT is gone by then. A slot that
+/// heritage gave none there (`LoadGuard::slots`; `*p++ = c;` with `p` in the frame, `-O0`) may as
+/// well hold the value from after the STORE, and the answer is no.
+pub(crate) fn store_inside(
+    fd: &crate::funcdata::Funcdata,
+    slot: crate::context::VarnodeId,
+    cover: &crate::cover::Cover,
+) -> bool {
+    let guards = fd.get_store_guards();
+    if guards.is_empty() || !fd.stack_store_guard() {
+        return false;
+    }
+    let Some(slot) = fd.vbank().get(slot).filter(|v| v.is_addr_tied() && !v.is_persist()) else {
+        return false;
+    };
+    let (lo, size) = (slot.get_offset(), slot.get_size());
+    let meets = |&(at, len): &(u64, int4)| lo.wrapping_sub(at) < len as u64 || at.wrapping_sub(lo) < size as u64;
+    let may_write = |guard: &super::heritage::LoadGuard| {
+        let mut bounds = StoreBounds::new();
+        let StoreReach { bound, slots } = store_bound(fd, guard, &mut bounds);
+        let narrow = fd.stack_store_guard_narrow();
+        store_size(fd, guard).is_some_and(|written| {
+            window_overlaps(guard, written, *bound, lo, size, narrow, slots)
+        })
+    };
+    guards.iter().any(|guard| {
+        let block = fd.obank().get(guard.op).filter(|op| !op.is_dead()).and_then(|op| op.get_parent());
+        Rc::ptr_eq(&guard.spc, slot.get_space())
+            && !guard.dynamic_stack
+            && guard.slots.iter().any(meets)
+            && block.is_some_and(|b| cover.contain(fd.block_index_pub(b), fd.op_cover_point_pub(guard.op), 2))
+            && may_write(guard)
+    })
+}
+
 /// Remove each `(INDIRECT, STORE)` guard whose STORE's analyzed window turned
 /// out not to reach the INDIRECT's range.
 pub(super) fn prune_indexed(
     fd: &mut crate::funcdata::Funcdata,
-    store_guard: &[super::heritage::LoadGuard],
+    store_guard: &mut [super::heritage::LoadGuard],
     bounds: &mut StoreBounds,
     guards: &[(crate::context::OpId, crate::context::OpId)],
 ) {
     use kuna_num::opcodes::OpCode;
     for &(indirect, store) in guards {
-        let Some(guard) = store_guard.iter().find(|g| g.op == store) else {
+        let Some(guard) = store_guard.iter_mut().find(|g| g.op == store) else {
             continue;
         };
-        let Some(store_size) = fd
-            .obank()
-            .get(store)
-            .filter(|op| !op.is_dead() && op.code() == OpCode::CPUI_STORE)
-            .and_then(|op| op.get_in(2))
-            .and_then(|v| fd.vbank().get(v))
-            .map(|v| v.get_size())
-        else {
+        let Some(store_size) = store_size(fd, guard) else {
             continue;
         };
         let Some(op) = fd
@@ -332,6 +382,7 @@ pub(super) fn prune_indexed(
         }
         fd.total_replace(output, input).expect("remove indexed store guard");
         fd.op_destroy(indirect);
+        guard.slots.retain(|&slot| slot != (lo, size));
     }
 }
 
