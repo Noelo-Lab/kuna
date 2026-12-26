@@ -39,6 +39,15 @@ walks and mapping checks use byte offsets; input and reported CODE addresses
 use the language's address units. Byte counts and lifted varnode offsets are
 not rescaled.
 
+`Carmel:LE:24:default` maps each little-endian triple to one CODE word.
+At an even PC, bit 23 of the following word selects a full instruction
+when set. Otherwise bit 23 of the first word selects two sequential issues
+when set, or one parallel issue when clear. Direct entry at an odd PC
+decodes a single left operation. Neither a previous visit nor a context
+commit is needed. Relative jumps count CODE words from the issue address.
+A return reads the saved PC above `sp` from the separate 16-bit DATA space.
+See `specs/Ghidra/Processors/Carmel/README.md` for the covered operations.
+
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can
 hold a locally computed code address. Before return processing discards that
 target, `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc32lrflow.rs (classify)`
@@ -920,6 +929,13 @@ read overrides, before replaying p-code; other translators decline by default.
 Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
+
+A token field read directly by a local context assignment can extend beyond
+the matched instruction. For example, the high bit of the next word can
+select a subtable without consuming that word. The bytes through that field
+must be mapped, not decoder padding. The extra bytes do not advance
+`inst_next` or enter the instruction mask. Such a lift gets no reuse key:
+its encoding and incoming context alone do not determine its meaning.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.

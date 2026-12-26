@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- The stock convention of the TASKING C compiler, ccarm.
+     Across scalar return probes a word uses a0l, a long uses the low
+     32 bits of a0, and a DATA pointer uses r0. A saved return address
+     occupies the first two words above sp before the function prologue.
+     Sizes, alignments and stack offsets are in 8-bit bytes. DATA is addressed in 16-bit
+     words, so char is 2 bytes and nothing starts between two words. extrapop and
+     stackshift are in units of sp, which are words. -->
+<compiler_spec>
+  <data_organization>
+    <absolute_max_alignment value="0" />
+    <machine_alignment value="2" />
+    <default_alignment value="2" />
+    <default_pointer_alignment value="2" />
+    <pointer_size value="2" /> <!-- DATA pointers. A CODE pointer takes 4 bytes. -->
+    <char_size value="2" />
+    <wchar_size value="2" />
+    <short_size value="2" />
+    <integer_size value="2" />
+    <long_size value="4" />
+    <float_size value="4" />
+    <double_size value="8" />
+    <size_alignment_map>
+      <entry size="1" alignment="2" />
+      <entry size="2" alignment="2" />
+      <entry size="4" alignment="2" />
+      <entry size="8" alignment="2" />
+    </size_alignment_map>
+  </data_organization>
+
+  <global>
+    <range space="CODE"/>
+    <range space="DATA"/>
+  </global>
+
+  <!-- sp points at the free word below the stack. -->
+  <stackpointer register="sp" space="DATA" growth="negative"/>
+
+  <returnaddress>
+    <varnode space="stack" offset="0x2" size="4"/>
+  </returnaddress>
+
+  <default_proto>
+    <!-- Independent register banks and backfilled halves: a gap in register
+         order does not end the argument list of an unprototyped call. -->
+    <prototype name="__stdcall" extrapop="2" stackshift="2" strategy="register">
+      <input>
+        <pentry minsize="1" maxsize="2" metatype="ptr">
+          <register name="r0"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2" metatype="ptr">
+          <register name="r4"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2" metatype="ptr">
+          <register name="r1"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2" metatype="ptr">
+          <register name="r5"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a0l"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a0h"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a1l"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a1h"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a2l"/>
+        </pentry>
+        <pentry minsize="1" maxsize="2">
+          <register name="a2h"/>
+        </pentry>
+        <pentry minsize="3" maxsize="4">
+          <register name="a0"/>
+        </pentry>
+        <pentry minsize="3" maxsize="4">
+          <register name="a1"/>
+        </pentry>
+        <pentry minsize="3" maxsize="4">
+          <register name="a2"/>
+        </pentry>
+        <!-- a1:a0 and a2:a1, 32 bits of each accumulator -->
+        <pentry minsize="6" maxsize="8">
+          <addr space="join" piece1="register:0x8:4" piece2="register:0x0:4"/>
+        </pentry>
+        <pentry minsize="6" maxsize="8">
+          <addr space="join" piece1="register:0x10:4" piece2="register:0x8:4"/>
+        </pentry>
+        <pentry minsize="1" maxsize="500" align="2">
+          <addr space="stack" offset="0x6"/>
+        </pentry>
+        <!-- A DATA pointer that finds no pointer register goes to the stack, not to an accumulator. -->
+        <rule>
+          <datatype name="ptr" minsize="1" maxsize="2"/>
+          <consume storage="ptr"/>
+        </rule>
+        <rule>
+          <datatype name="ptr" minsize="1" maxsize="2"/>
+          <goto_stack/>
+        </rule>
+      </input>
+      <output>
+        <pentry minsize="1" maxsize="2" metatype="ptr">
+          <register name="r0"/>
+        </pentry>
+        <pentry minsize="1" maxsize="4">
+          <register name="a0"/>
+        </pentry>
+        <pentry minsize="6" maxsize="8">
+          <addr space="join" piece1="register:0x8:4" piece2="register:0x0:4"/>
+        </pentry>
+      </output>
+      <unaffected>
+        <register name="a3"/>
+        <register name="a4"/>
+        <register name="a5"/>
+        <register name="r2"/>
+        <register name="r3"/>
+        <register name="r6"/>
+        <register name="r7"/>
+        <register name="rn2"/>
+        <register name="rn3"/>
+        <register name="rn6"/>
+        <register name="rm2"/>
+        <register name="rm6"/>
+        <register name="rl2"/>
+        <register name="rl6"/>
+        <register name="ecfg"/>
+        <register name="sp"/>
+      </unaffected>
+      <killedbycall>
+        <register name="a0"/>
+        <register name="a1"/>
+        <register name="a2"/>
+        <register name="r0"/>
+        <register name="r1"/>
+        <register name="r4"/>
+        <register name="r5"/>
+        <register name="rn0"/>
+        <register name="rn1"/>
+        <register name="rn4"/>
+        <register name="rn5"/>
+        <register name="rn7"/>
+        <register name="rm0"/>
+        <register name="rm4"/>
+        <register name="rl0"/>
+        <register name="rl4"/>
+        <register name="ff12"/>
+        <register name="est"/>
+        <register name="pacfg"/>
+        <register name="ccfg1"/>
+        <register name="ccfg2"/>
+        <register name="ctbl"/>
+      </killedbycall>
+      <!-- link saves r7 in the word sp points at on entry, so that word is local too. -->
+      <localrange>
+        <range space="stack" first="0x0" last="0x1"/>
+        <range space="stack" first="0x10000" last="0x1ffff"/>
+      </localrange>
+    </prototype>
+  </default_proto>
+</compiler_spec>

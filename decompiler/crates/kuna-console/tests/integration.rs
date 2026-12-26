@@ -21,6 +21,8 @@ mod verify_op_sizes;
 #[path = "verify_gobyteview.rs"]
 mod verify_gobyteview;
 
+#[path = "carmel_abi.rs"]
+mod carmel_abi;
 #[path = "octeon_n64_arguments.rs"]
 mod octeon_n64_arguments;
 #[path = "octeon_abi.rs"]

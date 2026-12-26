@@ -1,0 +1,17 @@
+<decompilertest>
+<binaryimage arch="avr8:LE:16:atmega256:gcc">
+<!-- LDS r24,0x183; RET. The PC takes three bytes, but each data pointer
+     takes two. Byte 0x183 is the start of cursor[1], not byte 2 of cursor[0]. -->
+<bytechunk space="code" offset="0x20">809183010895</bytechunk>
+<symbol space="code" offset="0x20" name="read_next"/>
+</binaryimage>
+<script>
+  <com>map address data [mem,0x181] unsigned char *cursor[2]</com>
+  <com>load function read_next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="AVR data pointer array: second element" min="1" max="1">cursor\[1\]</stringmatch>
+<stringmatch name="AVR data pointer array: not past first element" min="0" max="0">cursor\[0\]</stringmatch>
+</decompilertest>

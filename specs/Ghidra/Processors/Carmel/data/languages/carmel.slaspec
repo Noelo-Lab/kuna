@@ -1,0 +1,139 @@
+define endian=little;
+define alignment=3;
+define space CODE type=ram_space size=3 wordsize=3 default;
+define space DATA type=ram_space size=2 wordsize=2;
+define space register type=register_space size=2;
+
+@include "carmel-registers.sinc"
+
+define register offset=0x1000 size=4 contextreg;
+define context contextreg
+    phase=(0,1) noflow
+    oddPC=(2,2) noflow
+    wide=(3,3) noflow
+    hasTransfer=(4,4) noflow
+    leftPointer=(5,9) noflow
+;
+
+define token narrow(24)
+    serial=(23,23)
+    nword=(0,22)
+    nopcode=(13,22)
+    accOp=(12,22)
+    nacc=(9,11)
+    nhalf=(9,12)
+    naddr=(9,12)
+    pointerNum=(9,12)
+    literal8=(1,8) signed
+    unsigned8=(1,8)
+    displacement=(3,12) signed
+    ncontrol=(0,2)
+    pred=(0,0)
+;
+
+define token pair(48)
+    pairTop=(47,47)
+    prefix=(44,47)
+    highWord=(24,47)
+    lowWord=(0,23)
+    always=(23,23)
+    branchOp=(26,47)
+    offsetHi=(24,25)
+    offsetLo=(0,21)
+    moveOp=(30,47)
+    accMoveOp=(29,47)
+    facc=(26,28)
+    fhalf=(26,29)
+    faddr=(26,29)
+    reservedLo=(16,21)
+    reservedHi=(24,25)
+    literal16=(0,15) signed
+    unsigned16=(0,15)
+    frame=(40,43)
+    indexHi=(39,39)
+    indexLo=(0,9)
+    ma1=(34,38)
+    rw1=(32,33)
+    ma2=(27,31)
+    rw2=(25,26)
+    alu1Enable=(24,24)
+    otherEnables=(20,22)
+    ma3=(15,19)
+    ma4=(10,14)
+;
+
+attach variables [ nacc facc ] [ a0 a1 a2 a3 a4 a5 _ _ ];
+attach variables [ nhalf fhalf ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ naddr faddr ] [ r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7 ];
+
+# Literals fit without overflow or extension. Preserve sticky L.
+macro setLiteral(dst, value) {
+    dst = value;
+    est = (est & 0x7fc4) | (zext(dst == 0) << 3) | (zext(dst s< 0) << 4);
+}
+
+# Both displacements are relative to the issuing PC, not its successor.
+nearTarget: dest is displacement [ dest = (inst_start + displacement) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+farTarget: dest is offsetHi & offsetLo [ dest = (inst_start + (offsetHi << 22) + offsetLo) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+
+# Either side may request the one transfer unit. Don't execute two jumps
+# in sequence if an invalid pair requests it twice.
+Lane: "nop" is nword=0x2bec00 { }
+Lane: "goto" nearTarget is hasTransfer=0 & nopcode=0x158 & ncontrol=0 & nearTarget
+    [ hasTransfer=1; ] { goto nearTarget; }
+Lane: "return" is hasTransfer=0 & nword=0x2bd800 [ hasTransfer=1; ] {
+    # The high half can wrap from DATA word 0xffff to word 0.
+    local lo:2 = *[DATA]:2 (sp + 1);
+    local hi:2 = *[DATA]:2 (sp + 2);
+    local link:3 = zext(lo) | (zext(hi) << 16);
+    sp = sp + 2;
+    return [link];
+}
+Lane: ".word" nword is nword unimpl
+
+Left: nacc "=" literal8 is accOp=0x31c & nacc & literal8 & pred=0 { setLiteral(nacc, literal8); }
+Left: nacc "=" "(unsigned)"^unsigned8 is accOp=0x30b & nacc & unsigned8 & pred=0 { setLiteral(nacc, unsigned8); }
+Left: nhalf "=" literal8 is nopcode=0x18c & nhalf & literal8 & pred=0 { setLiteral(nhalf, literal8); }
+Left: naddr "=" literal8 is nopcode=0x188 & naddr & pointerNum & literal8 & pred=0
+    [ leftPointer=pointerNum+1; ] { naddr = literal8; }
+Left: Lane is Lane { build Lane; }
+
+# Constants into an accumulator are left-only. An address literal on the
+# right must take effect before a transfer on the left.
+RightPointer: naddr "=" literal8 is nopcode=0x188 & naddr & literal8 & pred=0 { naddr = literal8; }
+
+# inst_start counts CODE words. Odd entry needs neither its predecessor nor
+# the following word. Only an even PC inspects the bit in the second word.
+:^instruction is phase=0 & instruction [ phase=1; oddPC=inst_start & 1; ] { build instruction; }
+:^instruction is phase=1 & oddPC=0 & instruction [ phase=2; wide=pairTop; ] { build instruction; }
+:^Left is phase=1 & oddPC=1 & Left { build Left; }
+:^Left is phase=2 & wide=0 & serial=1 & Left { build Left; }
+with : phase=2 & wide=0 {
+    :^Left "||" RightPointer is serial=0 & Left ; RightPointer & leftPointer & pointerNum & naddr {
+        build RightPointer;
+        build Left;
+        if (leftPointer:1 != pointerNum:1 + 1) goto <done>;
+        naddr = 0xffff;
+      <done>
+    }
+    :^Left "||" Lane is serial=0 & Left ; Lane { build Left; build Lane; }
+}
+
+with : phase=2 & wide=1 {
+    :goto farTarget is branchOp=0x33e000 & always=1 & farTarget { goto farTarget; }
+    with : reservedHi=0 & reservedLo=0 & always=1 {
+        :^facc "=" literal16 is accMoveOp=0x63211 & facc & literal16 { setLiteral(facc, literal16); }
+        :^facc "=" "(unsigned)"^unsigned16 is accMoveOp=0x63611 & facc & unsigned16 { setLiteral(facc, unsigned16); }
+        :^fhalf "=" literal16 is moveOp=0x31909 & fhalf & literal16 { setLiteral(fhalf, literal16); }
+        :^faddr "=" literal16 is moveOp=0x3190a & faddr & literal16 { faddr = literal16; }
+    }
+
+    # The four definition words are not part of the reference.
+    :cliw index,frame,ma1,rw1,ma2,rw2,ma3,ma4,enables is prefix=0xd & indexHi & indexLo & frame & ma1 & rw1 & ma2 & rw2 & ma3 & ma4 & alu1Enable & otherEnables
+        [ index=(indexHi << 10) | indexLo; enables=(alu1Enable << 3) | otherEnables; ] unimpl
+    :".pair" lowWord,highWord is lowWord & highWord unimpl
+}
