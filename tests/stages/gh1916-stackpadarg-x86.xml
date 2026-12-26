@@ -12,6 +12,7 @@
       int pr(const char *, ...);
       int k7(void){return in7(1,0,0,0,0,6,7);}
       int kc(char c){return ic7(1,0,0,0,0,6,c);}
+      int kc1(char c){return ic7(1,0,0,0,0,6,c)+1;}
       int kp(void){return pr("%d %d %d %d %d %d\n",1,2,3,4,5,6);}
       long kl(long x){return il7(1,0,0,0,0,6,x*3);}
 
@@ -28,7 +29,9 @@
     `CONCAT44(v1,7)`, `CONCAT44(v1,(int)CONCAT71(v2,c))` and
     `(unsigned long)v1 & 0xffffffff00000000 | ...6...` with v1 never set.
     kuna_stackpadarg.rs (always on) narrows the trial to its low bytes below
-    that padding.  kl stores a whole computed long, which stays 8 bytes.
+    that padding.  kl stores a whole computed long, which stays 8 bytes.  In kc1
+    the slot is cut at the stored int (kuna_pushedroom.rs), and the trial is that
+    int alone.
 -->
 <bytechunk space="ram" offset="0x100000">
 50c7042407000000bf0100000031f631
@@ -44,6 +47,11 @@ d231c94531c041b906000000e8df0700
 31d231c94531c041b906000000e87e07
 000059c3
 </bytechunk>
+<bytechunk space="ram" offset="0x1000b0">
+50893c24bf0100000031f631d231c945
+31c041b906000000e843070000ffc059
+c3
+</bytechunk>
 <bytechunk space="ram" offset="0x100400" readonly="true">
 25642025642025642025642025642025
 640a00
@@ -52,6 +60,7 @@ d231c94531c041b906000000e8df0700
 <symbol space="ram" offset="0x100030" name="kc"/>
 <symbol space="ram" offset="0x100050" name="kp"/>
 <symbol space="ram" offset="0x100090" name="kl"/>
+<symbol space="ram" offset="0x1000b0" name="kc1"/>
 <symbol space="ram" offset="0x100800" name="in7"/>
 <symbol space="ram" offset="0x100810" name="ic7"/>
 <symbol space="ram" offset="0x100820" name="pr"/>
@@ -60,6 +69,7 @@ d231c94531c041b906000000e8df0700
 <script>
   <com>parse line extern int4 pr(char *f, ...);</com>
   <com>parse line extern int4 kc(char c);</com>
+  <com>parse line extern int4 kc1(char c);</com>
   <com>lo fu k7</com>
   <com>decompile</com>
   <com>print C</com>
@@ -72,6 +82,9 @@ d231c94531c041b906000000e8df0700
   <com>lo fu kl</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu kc1</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="GH1916 stackpad x86 #1: no pad register half is printed" min="0" max="0">CONCAT|0xffffffff00000000</stringmatch>
@@ -79,4 +92,5 @@ d231c94531c041b906000000e8df0700
 <stringmatch name="GH1916 stackpad x86 #3: the declared char is passed as itself" min="1" max="1">ic7\(1,0,0,0,0,6,c\);</stringmatch>
 <stringmatch name="GH1916 stackpad x86 #4: the variadic stack int is the stored constant" min="1" max="1">,1,2,3,4,5,6\);</stringmatch>
 <stringmatch name="GH1916 stackpad x86 #5: a stored long keeps its full width" min="1" max="1">il7\(1,0,0,0,0,6,\w+ \* 3\);</stringmatch>
+<stringmatch name="GH1916 stackpad x86 #6: the declared char is passed as itself where its slot is cut" min="1" max="1">ic7\(1,0,0,0,0,6,c\) \+ 1;</stringmatch>
 </decompilertest>
