@@ -469,7 +469,7 @@ fn handle_steps_follow_parse_order_through_arena_growth_and_reuse() {
         let capacity = expected.first().unwrap().from_root + 1;
         assert!(expected.iter().any(|step| step.from_root >= capacity));
         pos.initialize(engine.const_space(), capacity as i32);
-        engine.resolve(&mut pos, false, None, true).unwrap();
+        engine.resolve(&mut pos, false, None, true, None).unwrap();
         assert!(pos.state.len() > capacity);
         assert_eq!(pos.handle_steps, expected);
         engine.resolve_handles(&mut pos).unwrap();

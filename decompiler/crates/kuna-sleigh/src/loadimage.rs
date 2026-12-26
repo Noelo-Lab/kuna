@@ -87,6 +87,21 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
 }
 
+/// Byte coverage in the address space attached to an image, without staging.
+pub(crate) fn supplied_span(
+    space: Option<&Rc<AddrSpace>>,
+    addr: &Address,
+    size: u32,
+    covers: impl FnOnce(u64, u64) -> bool,
+) -> Option<bool> {
+    let start = addr.get_offset();
+    Some(space.zip(addr.get_space()).is_some_and(|(own, sp)| {
+        Rc::ptr_eq(own, sp) && start.checked_add(u64::from(size)).is_some_and(|end| {
+            end.saturating_sub(1) <= sp.get_highest() && covers(start, end)
+        })
+    }))
+}
+
 /// Which load-time fixups a loader lists, so a reader knows whether the bytes of a
 /// word can stand for its run-time value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,6 +485,12 @@ impl RawLoadImage {
 impl LoadImage for RawLoadImage {
     fn get_file_name(&self) -> &str {
         &self.filename
+    }
+
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        supplied_span(self.spaceid.as_ref(), addr, size, |start, end| {
+            start >= self.vma && end - self.vma <= self.filesize
+        })
     }
 
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {

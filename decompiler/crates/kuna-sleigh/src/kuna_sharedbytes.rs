@@ -177,6 +177,12 @@ impl LoadImage for SharedBytesImage {
         &self.filename
     }
 
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        crate::loadimage::supplied_span(self.spaceid.as_ref(), addr, size, |lo, hi| {
+            self.bytes.mapped_covers(lo, hi)
+        })
+    }
+
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
         let space = addr
             .get_space()
