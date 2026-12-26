@@ -7263,6 +7263,8 @@
     "data:signedness-int16 #2: nothing 2 bytes wide is ever re-signed on this target, whose own int is 2 bytes",
     "data:signedness-int16 #3: the 4-byte control is declared signed under option signedness upstream (once)",
     "data:signedness-int16 #4: and prefer-unsigned does re-sign it on this same target, so #1 is the width rule declining and not an inactive option (once)",
+    "data:signform width #1: the sign bits of a byte fill the wider word they are ored into",
+    "data:signform width #2: the sign bits of a short are still there after a truncation to a byte",
     "data:simdlane #1: no opaque lane extraction survives",
     "data:simdlane #2: the 16-byte shuffle result is never declared as an array temporary",
     "data:simdlane #3: no byte-lane temporary of the second register is declared",
