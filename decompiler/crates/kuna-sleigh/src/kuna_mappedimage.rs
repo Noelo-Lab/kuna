@@ -314,6 +314,12 @@ impl LoadImage for MappedLoadImage {
         &self.label
     }
 
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        crate::loadimage::supplied_span(self.spaceid.as_ref(), addr, size, |lo, hi| {
+            self.bytes.mapped_covers(lo, hi)
+        })
+    }
+
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
         let Some(space) = addr.get_space() else {
             return Err(KunaError::data_unavail(format!(

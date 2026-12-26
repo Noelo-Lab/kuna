@@ -4047,6 +4047,11 @@ pub trait TypeFactory {
     fn get_size_of_pointer(&self) -> int4;
     /// Get size of alternate pointers, or 0 (C++ `getSizeOfAltPointer`).
     fn get_size_of_alt_pointer(&self) -> int4;
+    /// (kuna) Storage size and address unit of a declared function pointer,
+    /// if the compiler spec distinguishes it from a data pointer.
+    fn get_code_pointer_org(&self) -> Option<(int4, uint4)> {
+        None
+    }
     /// (kuna) Size of the core "short" (cspec `<short_size>`).  Defaulted so the
     /// implementors that model no data organization need not restate the fleet's
     /// near-universal widths; `TypeFactoryImpl` overrides with the decoded value.
@@ -5280,6 +5285,8 @@ pub struct TypeFactoryImpl {
     size_of_long_double: Cell<int4>,
     /// Size of alternate pointers, or 0 (C++ `sizeOfAltPointer`).
     size_of_alt_pointer: Cell<int4>,
+    /// (kuna) Function pointer layout from `<code_pointer_size>`.
+    code_pointer_org: Cell<Option<(int4, uint4)>>,
     /// Size of an enumerated type (C++ `enumsize`).
     enumsize: Cell<int4>,
     /// Default enumeration meta-type when parsing C (C++ `enumtype`).
@@ -5368,6 +5375,7 @@ impl TypeFactoryImpl {
             size_of_wchar: Cell::new(0),
             size_of_pointer: Cell::new(0),
             size_of_alt_pointer: Cell::new(0),
+            code_pointer_org: Cell::new(None),
             // (kuna) 0 == "the cspec has not spoken"; `setup_sizes` fills these.
             size_of_short: Cell::new(0),
             size_of_long_long: Cell::new(0),
@@ -5623,6 +5631,10 @@ impl TypeFactoryImpl {
     /// adjustment for a segmented data space).
     pub fn set_size_of_alt_pointer(&self, s: int4) {
         self.size_of_alt_pointer.set(s);
+    }
+    /// (kuna) Set the storage size and address unit of function pointers.
+    pub(crate) fn set_code_pointer_org(&self, size: int4, word_size: uint4) {
+        self.code_pointer_org.set(Some((size, word_size)));
     }
     /// (kuna) Set the default short size (cspec `<short_size>`).
     pub fn set_size_of_short(&self, s: int4) {
@@ -7753,6 +7765,9 @@ impl TypeFactory for TypeFactoryImpl {
     }
     fn get_size_of_alt_pointer(&self) -> int4 {
         self.size_of_alt_pointer.get()
+    }
+    fn get_code_pointer_org(&self) -> Option<(int4, uint4)> {
+        self.code_pointer_org.get()
     }
     fn get_size_of_short(&self) -> int4 {
         self.size_of_short.get()

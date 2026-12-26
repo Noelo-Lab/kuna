@@ -85,8 +85,9 @@ test (#730).
 5. **Make it loadable.** If an object format can name this processor, map it in
    `compose_language_id` (`decompiler/crates/kuna-analysis/src/loadimage_object.rs`).
    Otherwise it is reached with `--raw-image --target`.
-6. **Bump the spec count.** `decompiler/crates/kuna-sleigh/tests/verify_context_commits.rs`
-   asserts the number of compiled `.sla` files; every new `.slaspec` changes it.
+6. **Check context commits.** `decompiler/crates/kuna-sleigh/tests/verify_context_commits.rs`
+   compares every built language with its source. Include the new processor in
+   the appropriate group to catch a missing build or an unexpected commit.
 7. **Add a stage test** with `<binaryimage arch="<id>:<compiler>">` and the
    instruction bytes in `<bytechunk>`s (`tests/stages/cortus-aps3-constructors.xml`),
    then re-record `docs/baseline-stages.json`

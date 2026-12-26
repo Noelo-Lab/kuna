@@ -14,7 +14,7 @@
 //! including nested `inst_next2` and delay-slot decodes.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -167,6 +167,8 @@ pub struct ParserContext {
     buf: [u8; MAX_INSTRUCTION_LEN as usize],
     /// Local context words (C++ `context`/`contextsize`).
     context: Vec<u32>,
+    /// Exclusive end of token reads in decode-time context assignments.
+    context_end: Cell<i32>,
     /// Changes to SLEIGH context slated by this instruction (C++
     /// `contextcommit`).
     contextcommit: Vec<ContextSet>,
@@ -200,6 +202,7 @@ impl ParserContext {
             const_space: None,
             buf: [0u8; MAX_INSTRUCTION_LEN as usize],
             context: vec![0u32; contextsize.max(0) as usize],
+            context_end: Cell::new(0),
             contextcommit: Vec::new(),
             addr: Address::new_invalid(),
             naddr: Address::new_invalid(),
@@ -229,6 +232,7 @@ impl ParserContext {
         self.buf.fill(0);
         self.context.resize(contextsize.max(0) as usize, 0);
         self.context.fill(0);
+        self.context_end.set(0);
         self.contextcommit.clear();
         self.set_addr(addr);
         self.naddr = Address::new_invalid();
@@ -1895,6 +1899,7 @@ impl Sleigh {
         reuse_matches: bool,
         mut fixed: Option<&mut kuna_operandmask::PatternBits>,
         need_handles: bool,
+        image: Option<&dyn ImageBytes>,
     ) -> KunaResult<()> {
         self.load_fill_context(pos)?;
         // loadContext: pull context words for the current address.
@@ -2009,7 +2014,19 @@ impl Sleigh {
                 walker.pop_operand();
             }
         }
-        // naddr = addr + length
+        // Padding cannot select a constructor, even if it selects a longer
+        // encoding that consumes the selector. Loaders without a byte map
+        // can vouch only for the instruction itself, never extra lookahead.
+        let end = pos.context_end.get();
+        if let Some(image) = image {
+            Self::check_mapped_instruction(image, &pos.addr, end.max(pos.get_length()))?;
+        } else if end > 0 && !self.loader.borrow().supplied_bytes(&pos.addr, end as u32)
+            .unwrap_or(end <= pos.get_length())
+        {
+            return Err(KunaError::data_unavail(format!(
+                "Instruction requires {end} mapped bytes including lookahead"
+            )));
+        }
         let naddr = &pos.addr + i64::from(pos.get_length());
         pos.set_naddr(naddr);
         pos.set_parser_state(ParseState::Disassembly);
@@ -2067,7 +2084,7 @@ impl Sleigh {
         addr: &Address,
         state: ParseState,
     ) -> KunaResult<ParserContextGuard> {
-        self.obtain_context_with_match_cache(addr, state, false, None)
+        self.obtain_context_with_match_cache(addr, state, false, None, None)
     }
 
     fn obtain_context_with_match_cache(
@@ -2076,11 +2093,12 @@ impl Sleigh {
         state: ParseState,
         reuse_matches: bool,
         fixed: Option<&mut kuna_operandmask::PatternBits>,
+        image: Option<&dyn ImageBytes>,
     ) -> KunaResult<ParserContextGuard> {
         self.context_queries.set(self.context_queries.get().wrapping_add(1));
         let mut pos = self.checkout_context(addr);
         let need_handles = state != ParseState::Disassembly;
-        self.resolve(&mut pos, reuse_matches, fixed, need_handles)?;
+        self.resolve(&mut pos, reuse_matches, fixed, need_handles, image)?;
         if !need_handles {
             return Ok(pos);
         }
@@ -2353,6 +2371,11 @@ fn pos_const_space(pos: &ParserContext) -> Rc<AddrSpace> {
 impl PatternExpressionContext for ParserWalkerChange<'_> {
     fn get_instruction_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
         let off = self.ctx.state[self.point()].offset;
+        let end = i64::from(off) + i64::from(byteoff) + i64::from(numbytes);
+        if end > i64::from(MAX_INSTRUCTION_LEN) {
+            return Err(KunaError::bad_data("Context token extends past the instruction buffer"));
+        }
+        self.ctx.context_end.set(self.ctx.context_end.get().max(end as i32));
         self.ctx.get_instruction_bytes(byteoff, numbytes, off)
     }
     fn get_context_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
@@ -2459,6 +2482,7 @@ impl Sleigh {
             ParseState::Pcode,
             false,
             Some(&mut bits),
+            None,
         )?;
         let len = pos.get_length();
         if len <= 0 || len > MAX_INSTRUCTION_LEN {
@@ -2599,7 +2623,7 @@ impl Sleigh {
         // A disassembly-only parse records no handle steps, so ask for them
         // here and keep a handle that will not resolve from failing the text.
         let mut pos = self.checkout_context(baseaddr);
-        self.resolve(&mut pos, false, None, true)?;
+        self.resolve(&mut pos, false, None, true, None)?;
         let length = pos.get_length();
         if self.resolve_handles(&mut pos).is_ok() {
             let table = &self.base.symtab;
@@ -2721,12 +2745,10 @@ impl Sleigh {
             ParseState::Pcode,
             assembly.is_some(),
             None,
+            image,
         )?;
-        if let Some(image) = image {
-            Self::check_mapped_instruction(image, baseaddr, pos.get_length())?;
-            if pos.get_delay_slot() > 0 {
-                return Err(KunaError::lowlevel("Checked instruction translation does not support delay slots"));
-            }
+        if image.is_some() && pos.get_delay_slot() > 0 {
+            return Err(KunaError::lowlevel("Checked instruction translation does not support delay slots"));
         }
         self.apply_commits(&pos)?;
         let mut fall_offset = pos.get_length();
@@ -2816,7 +2838,8 @@ impl Sleigh {
         cache.emit(baseaddr, emit);
         *self.pcode_cacher.borrow_mut() = cache;
         let context_free = contexts.len() == 1 && contexts[0].ctx.contextcommit.is_empty()
-            && contexts[0].ctx.get_delay_slot() == 0;
+            && contexts[0].ctx.get_delay_slot() == 0
+            && contexts[0].ctx.context_end.get() <= contexts[0].ctx.get_length();
         let rendered = assembly.as_ref().and_then(|_| {
             let pos = &contexts[0].ctx;
             if !pos.contextcommit.is_empty() || pos.get_delay_slot() != 0 {
