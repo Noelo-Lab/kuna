@@ -34,7 +34,7 @@ use crate::coreaction_casts::FuncdataCastContext;
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 
-const DEPTH: u32 = 8;
+const DEPTH: u32 = 64;
 
 /// A C integer type after promotion: `(unsigned, bytes)`.
 pub(crate) type CInt = (bool, int4);
@@ -122,7 +122,7 @@ pub(crate) fn c_int(data: &mut Funcdata, strat: &CastStrategyC, vn: VarnodeId, r
 
 fn c_int_at(data: &mut Funcdata, strat: &CastStrategyC, vn: VarnodeId, reader: OpId, depth: u32) -> Option<CInt> {
     let v = data.vbank().get(vn)?;
-    if v.is_annotation() || depth == 0 {
+    if v.is_annotation() {
         return None;
     }
     if v.is_constant() {
@@ -130,6 +130,9 @@ fn c_int_at(data: &mut Funcdata, strat: &CastStrategyC, vn: VarnodeId, reader: O
     }
     if v.is_explicit() || !v.is_written() {
         return declared(&data.vn_type_read_facing(vn, reader));
+    }
+    if depth == 0 {
+        return Some((false, v.get_size().max(4)));
     }
     let def = v.get_def()?;
     let d = data.obank().get(def)?;
@@ -226,3 +229,6 @@ fn literal(data: &Funcdata, vn: VarnodeId, reader: OpId) -> Option<CInt> {
         (true, _) => (true, 8),
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -5012,6 +5012,7 @@
     "data:a read across both words is a window over a copy",
     "data:a scatter keeps its operand text",
     "data:a shortened string is its header rebuilt in place",
+    "data:a signed sum nested past eight operations takes an unsigned suffix before a logical shift",
     "data:a slice element handed on as an empty string keeps the slice a pointer to pointers",
     "data:a split high part at a page-aligned declaration does not anchor",
     "data:a split high part with no object below it does not anchor either",

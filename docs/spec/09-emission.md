@@ -1239,9 +1239,11 @@ read prints `(unsigned long)(unsigned int)((*a1 ^ 0x80) - 0x80)`. The C
 type is worked out bottom-up from what the text states: a literal from its
 suffix and magnitude, a variable, a cast or a load from its type, an
 extension the cast strategy hides from its input, and arithmetic by C's usual
-conversions over promoted operands; anything else leaves the read alone. Neither
-happens when the input's nonzero-bit mask clears the top bit (the
-value is never negative, so both readings agree), or when the other operand
+conversions over promoted operands. An expression nested deeper than 64 operations
+counts as signed, which can only add a cast; anything else the text does not settle
+leaves the read alone. Neither happens when the input's nonzero-bit mask clears the
+top bit (the value is never
+negative, so both readings agree), or when the other operand
 of a compare, divide or remainder is unsigned at least as wide (C then
 converts this one itself). Expressions narrower than `int` are left to the
 upstream integer-promotion checks (`checkIntPromotionForCompare`,
