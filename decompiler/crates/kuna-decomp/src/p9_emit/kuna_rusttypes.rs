@@ -282,7 +282,7 @@ impl TypeSpeller for RustSpeller {
         &self,
         size: int4,
         _under_pointer: bool,
-        _long_is_8: bool,
+        _model: &crate::kuna_ctypes::CDataModel,
     ) -> Option<Cow<'static, str>> {
         Some(match int_name(size, false) {
             Some(n) => Cow::Borrowed(n),

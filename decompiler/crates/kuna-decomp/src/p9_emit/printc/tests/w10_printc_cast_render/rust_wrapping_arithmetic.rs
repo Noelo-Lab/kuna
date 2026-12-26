@@ -28,7 +28,6 @@ fn render_wide_add(lang: &str, nocasts: bool) -> String {
     printer.set_name(lang);
     printer.rt_ctx.lang = printer.out_lang;
     printer.rt_ctx.enabled = true;
-    printer.rt_ctx.long_is_8 = true;
     printer.rt_ctx.ctypes = true;
     printer.set_no_cast_printing(nocasts);
     printer.set_output_stream();
