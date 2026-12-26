@@ -6574,6 +6574,17 @@ impl Architecture {
 
         self.translate.translate_base_mut().section_instruction_stride = section_stride;
 
+        // C data pointers use the address width and unit of the processor's
+        // data space, which need not match those of an instruction address.
+        if let Some(data) = find_child(&pspec, "data_space") {
+            let name = attr_str(&data, "space")
+                .ok_or_else(|| KunaError::lowlevel("<data_space> has no space"))?;
+            let index = self.manage().get_space_by_name(&name)
+                .ok_or_else(|| KunaError::lowlevel(format!("data space \"{name}\" not found")))?
+                .get_index();
+            self.translate.manager_mut().set_default_data_space(index)?;
+        }
+
         // C++ parseProcessorConfig dispatch — ELEM_REGISTER_DATA branch
         // (architecture.cc:1202 -> decodeRegisterData).  Seed the lanerecords
         // table before the action build reads getMinimumLanedRegisterSize.  A

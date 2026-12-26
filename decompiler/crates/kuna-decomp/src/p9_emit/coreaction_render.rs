@@ -918,9 +918,9 @@ impl Action for ActionConstantPtr {
 
 /// C++ `ActionConstantPtr::searchForSpaceAttribute` (coreaction.cc:972): from a
 /// constant, walk forward through INT_ADD/COPY/INDIRECT/MULTIEQUAL (up to 3 hops)
-/// looking for the address operand of a LOAD or STORE, or a pointer data-type
-/// carrying a space attribute. Returns the discovered space or
-/// `None`.
+/// looking for a memory address or an explicit pointer space. On separate
+/// code and data spaces an indirect transfer's target is a code address,
+/// not a data pointer with the same numeric value.
 fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) -> Option<Rc<AddrSpace>> {
     for _ in 0..3 {
         // If the Varnode is explicitly a pointer carrying a space attribute, use it.
@@ -955,9 +955,13 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
                 }
                 return Some(space_from_const(data, access.get_in(0)?));
             }
+            OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND if data.obank().get(op)?.get_in(0) == Some(vn) => {
+                return data.get_arch().manage().get_default_code_space().cloned();
+            }
             _ => return None,
         }
     }
+    let mut code_target = false;
     for op in data.vbank().get(vn)?.descend_iter() {
         let access = data.obank().get(op)?;
         if matches!(access.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
@@ -965,6 +969,14 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
         {
             return Some(space_from_const(data, access.get_in(0)?));
         }
+        if matches!(access.code(), OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND)
+            && access.get_in(0) == Some(vn)
+        {
+            code_target = true;
+        }
+    }
+    if code_target {
+        return data.get_arch().manage().get_default_code_space().cloned();
     }
     None
 }
@@ -979,6 +991,33 @@ fn space_from_const(data: &Funcdata, vn: VarnodeId) -> Rc<AddrSpace> {
             .get_space(idx)
             .expect("space_from_const: getSpaceFromConst out of range"),
     )
+}
+
+/// A CALL's implicit push to a separate hardware stack saves its continuation,
+/// not a pointer to a peripheral at the same offset. The link can be encoded
+/// in bytes even on a word-addressed target, so do not infer a pointer from it.
+fn saves_hardware_link(data: &Funcdata, vn: VarnodeId, op: OpId) -> bool {
+    let manage = data.get_arch().manage();
+    let Some(stack) = manage.get_stack_space() else { return false };
+    let Some(memory) = stack.get_contain() else { return false };
+    if [manage.get_default_data_space(), manage.get_default_code_space()]
+        .into_iter().flatten().any(|space| Rc::ptr_eq(space, memory))
+    {
+        return false;
+    }
+    let ops = data.obank();
+    let Some(write) = ops.get(op) else { return false };
+    let pushes = match write.code() {
+        OpCode::CPUI_COPY => write.get_out().and_then(|id| data.vbank().get(id))
+            .is_some_and(|out| out.get_space().get_index() == stack.get_index()),
+        OpCode::CPUI_STORE => write.get_in(2) == Some(vn)
+            && write.get_in(0).and_then(|id| data.vbank().get(id))
+                .is_some_and(|space| space.get_offset() == memory.get_index() as u64),
+        _ => false,
+    };
+    pushes && ops.iter_at(write.get_addr()).any(|(_, id)| {
+        ops.get(id).is_some_and(|call| matches!(call.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+    })
 }
 
 /// C++ `ActionConstantPtr::selectInferSpace` (coreaction.cc:1020): pick the
@@ -1009,6 +1048,9 @@ fn select_infer_space(data: &Funcdata, vn: VarnodeId, op: OpId) -> Option<Rc<Add
         }
         if res_space.is_some() {
             // Second match: disambiguate with the syntax tree.
+            if saves_hardware_link(data, vn, op) {
+                return None;
+            }
             if let Some(search_spc) = search_for_space_attribute(data, vn, op) {
                 res_space = Some(search_spc);
             }
