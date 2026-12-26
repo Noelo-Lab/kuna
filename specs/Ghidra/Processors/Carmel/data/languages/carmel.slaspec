@@ -17,10 +17,13 @@ define context contextreg
     leftBus=(11,12) noflow
     leftAcc=(13,15) noflow
     leftPart=(16,17) noflow
+    halfIndex=(18,20) noflow
+    halfHigh=(21,21) noflow
 ;
 
 # Issue-local operands, not architectural state.
-define register offset=0x1100 size=2 [ leftInput rightInput ];
+define register offset=0x1100 size=2 [ leftInput rightInput leftResult rightResult ];
+define register offset=0x1110 size=5 [ leftWide rightWide ];
 
 define token narrow(24)
     serial=(23,23)
@@ -37,9 +40,19 @@ define token narrow(24)
     stepDst=(6,9)
     stepIndex=(6,8)
     stepHigh=(9,9)
-    lowHalf=(6,8)
-    highHalf=(6,8)
-    wholeAcc=(6,8)
+    copyOp=(9,22)
+    copyDst=(5,8)
+    copyIndex=(5,7)
+    copyHigh=(8,8)
+    dataSrc=(1,4)
+    dataCode=(1,4)
+    wideCopyOp=(11,22)
+    wideDst=(8,10)
+    wideIndex=(8,10)
+    sourceBank=(5,7)
+    sourceKind=(4,7)
+    sourceIndex=(1,3)
+    sourceAcc=(1,3)
     stepSrc=(1,5)
     stepCode=(1,5)
     stepGroup=(3,3)
@@ -86,20 +99,23 @@ define token pair(48)
     ma4=(10,14)
 ;
 
-attach variables [ nacc facc wholeAcc ] [ a0 a1 a2 a3 a4 a5 _ _ ];
-attach variables [ nhalf fhalf stepDst ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
-attach variables [ lowHalf ] [ a0l a1l a2l a3l a4l a5l _ _ ];
-attach variables [ highHalf ] [ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ nacc facc wideDst sourceAcc ] [ a0 a1 a2 a3 a4 a5 _ _ ];
+attach variables [ nhalf fhalf stepDst copyDst ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ dataSrc ] [ a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _ ];
 attach variables [ stepSrc ] [
     r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
     a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _
 ];
 attach variables [ naddr faddr ] [ r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7 ];
 
-# Literals fit without overflow or extension. Preserve sticky L.
+# A word moved to either half always fits. Preserve sticky L.
+macro moveFlags(value, shift) {
+    local flags:2 = (zext(value == 0) << 3) | (zext(value s< 0) << 4);
+    est = (est & 0x7fff & ~(0x3b << shift)) | (flags << shift);
+}
 macro setLiteral(dst, value) {
     dst = value;
-    est = (est & 0x7fc4) | (zext(dst == 0) << 3) | (zext(dst s< 0) << 4);
+    moveFlags(dst, 0:1);
 }
 
 # Both displacements are relative to the issuing PC, not its successor.
@@ -172,7 +188,9 @@ Lane: "return"^ReturnSlots is hasTransfer=0 & retOp=0x2bd80 & pred=0 & ReturnSlo
 }
 Lane: ".word" nword is nword unimpl
 
+@include "carmel-ports.sinc"
 @include "carmel-step.sinc"
+@include "carmel-move.sinc"
 
 # Address literals use the address unit, not the data read port.
 Word: naddr "=" literal8 is rightSide=0 & nopcode=0x188 & naddr & pointerNum & literal8 & pred=0
@@ -207,11 +225,12 @@ Left: nhalf "=" literal8 is nopcode=0x18c & nhalf & accIndex & accHigh & literal
 Left: Word is Word { build Word; }
 Right: Word is Word [ rightSide=1; ] { build Word; }
 
-# Read both sides, commit their results, then transfer control. Delay
-# issues enter through this same root, each with fresh operands.
+# Read both sides, compute both results, commit, then transfer control.
+# Delay issues enter through this same root, each with fresh operands.
 ThisIssue: here is epsilon [ here=inst_start; ] { export *[CODE]:3 here; }
 :^instruction is phase=0 & ThisIssue & instruction [ phase=1; oddPC=inst_start & 1; ] {
     crossbuild ThisIssue,SAMPLED;
+    crossbuild ThisIssue,EVALUATE;
     crossbuild ThisIssue,COMMIT;
     build instruction;
 }

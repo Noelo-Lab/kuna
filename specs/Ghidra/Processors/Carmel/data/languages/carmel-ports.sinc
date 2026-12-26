@@ -1,0 +1,70 @@
+# Bind a side at match time. A context expression evaluated while lifting
+# could instead see the last side matched in this issue.
+Input:    "" is rightSide=0 { export leftInput; }
+Input:    "" is rightSide=1 { export rightInput; }
+Result:   "" is rightSide=0 { export leftResult; }
+Result:   "" is rightSide=1 { export rightResult; }
+Wide:     "" is rightSide=0 { export leftWide; }
+Wide:     "" is rightSide=1 { export rightWide; }
+FlagBank: "" is rightSide=0 { export 0:1; }
+FlagBank: "" is rightSide=1 { export 6:1; }
+
+# r0-r3 and rn0-rn3 share a data port, r4-r7 and rn4-rn7 another.
+# Two sides asking for one port both get zero.
+WordInput: stepSrc is stepSrc & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = stepSrc;
+}
+WordInput: stepSrc is rightSide=0 & stepCode<16 & stepGroup & stepSrc [ leftBus=stepGroup+1; ] {
+    export leftInput;
+ <<SAMPLED>>
+    leftInput = stepSrc;
+}
+WordInput: stepSrc is rightSide=1 & stepCode<16 & leftBus=stepGroup+1 & stepSrc {
+    export rightInput;
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+
+# A half destination starts at bit 5 in a data move, bit 6 in a step
+# or an address move. The enclosing operation sets halfIndex and halfHigh.
+Half: copyDst is copyOp=0x18d5 & copyDst { export copyDst; }
+Half: stepDst is (stepOp=0x86b | stepOp=0x84b | stepOp=0xc68) & stepDst { export stepDst; }
+
+# Both write masks enable the right side's data when destinations meet.
+# leftPart: 0 whole accumulator, 1 low, 2 high. Accumulator stride: 8.
+PeerLow:  at is leftAcc [ at=(leftAcc-1)*8; ] { export *[register]:2 at; }
+PeerHigh: at is leftAcc [ at=(leftAcc-1)*8+2; ] { export *[register]:2 at; }
+PeerAcc:  at is leftAcc [ at=(leftAcc-1)*8; ] { export *[register]:5 at; }
+
+HalfTarget: Half is rightSide=0 & Half & halfIndex & halfHigh
+    [ leftAcc=halfIndex+1; leftPart=halfHigh+1; ] {
+ <<COMMIT>>
+    Half = leftResult;
+}
+HalfTarget: Half is rightSide=1 & Half {
+ <<COMMIT>>
+    Half = rightResult;
+}
+with HalfTarget : rightSide=1 & leftAcc=halfIndex+1 {
+    :Half is Half & leftPart=1 & halfHigh=1 & PeerLow {
+     <<COMMIT>>
+        Half = rightResult;
+        PeerLow = 0;
+    }
+    :Half is Half & leftPart=2 & halfHigh=0 & PeerHigh {
+     <<COMMIT>>
+        Half = rightResult;
+        PeerHigh = rightResult s>> 15;
+    }
+    :Half is Half & leftPart=0 & halfHigh=0 & PeerAcc {
+     <<COMMIT>>
+        PeerAcc = sext(rightResult);
+    }
+    :Half is Half & leftPart=0 & halfHigh=1 & PeerAcc {
+     <<COMMIT>>
+        PeerAcc = sext(rightResult) << 16;
+    }
+}

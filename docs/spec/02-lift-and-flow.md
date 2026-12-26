@@ -51,14 +51,17 @@ A return reads both halves above `sp` and uses the low 24 bits. Both adjust
 `sp` before running their delay issues. A call resumes at the saved address,
 not necessarily the end of the lifted group: a three-byte slot can leave
 its sequential partner behind. The jump to the continuation is explicit.
-Register `inc` and `dec` take their inputs before either parallel word
-writes. A following issue reads the result, including at an odd entry or
+Register moves into accumulators, `inc` and `dec` take their inputs before
+either parallel word writes. A following issue reads the result, including at an odd entry or
 in a delay slot. Parallel reads of the same address-register data port
 both see zero. Parallel writes to one accumulator combine their write
 masks using the right-hand result. The two sides update separate flag
 banks. The arithmetic limit applies to the destination, not the zero
 and sign tests. The preserved `ecfg` register supplies that mode if the
-function does not set it.
+function does not set it. A register move bypasses limiting. A whole
+accumulator copy carries all 40 bits and sets extension when the guard
+differs from the sign of bit 31. An unsigned word moved into a whole
+accumulator is zero-extended before the sign test.
 See `specs/Ghidra/Processors/Carmel/README.md` for the covered operations.
 
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can

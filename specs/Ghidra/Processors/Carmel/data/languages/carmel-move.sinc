@@ -1,0 +1,65 @@
+# Narrow data-register moves use the side's own btr and x.
+DataWord: dataSrc is dataCode<14 & dataSrc { export dataSrc; }
+DataWord: btr1 is dataCode=14 & rightSide=0 & btr1 { export btr1; }
+DataWord: btr2 is dataCode=14 & rightSide=1 & btr2 { export btr2; }
+DataWord: x1 is dataCode=15 & rightSide=0 & x1 { export x1; }
+DataWord: x2 is dataCode=15 & rightSide=1 & x2 { export x2; }
+DataInput: DataWord is DataWord & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = DataWord;
+}
+
+# The half-word forms share their result port with inc and dec.
+with Word : pred=0 {
+    :HalfTarget "=" DataInput is copyOp=0x18d5 & copyIndex<6 & copyHigh & HalfTarget & DataInput & Result & FlagBank
+        [ halfIndex=copyIndex; halfHigh=copyHigh; ] {
+     <<EVALUATE>>
+        Result = DataInput;
+        moveFlags(Result, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+    :HalfTarget "=" WordInput is stepOp=0xc68 & stepIndex<6 & stepHigh & stepCode<16 & HalfTarget & WordInput & Result & FlagBank
+        [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<EVALUATE>>
+        Result = WordInput;
+        moveFlags(Result, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+}
+
+# A full accumulator write enables all five bytes. It cannot leave any
+# part of a parallel write to the same accumulator behind.
+WideTarget: wideDst is rightSide=0 & wideDst & wideIndex [ leftAcc=wideIndex+1; ] { export wideDst; }
+WideTarget: wideDst is rightSide=1 & wideDst { export wideDst; }
+WideSource: WordInput is sourceBank=0 & WordInput { export WordInput; }
+WideSource: DataInput is sourceBank=3 & DataInput { export DataInput; }
+
+@define FROM_HALF "(dataCode<6 | (dataCode>7 & dataCode<14))"
+with Word : pred=0 & wideIndex<6 {
+    :WideTarget "=" WideSource is wideCopyOp=0x63a & (sourceBank=0 | (sourceBank=3 & dataCode!=6 & dataCode!=7)) & WideTarget & WideSource & Wide & FlagBank {
+     <<EVALUATE>>
+        Wide = sext(WideSource);
+        moveFlags(Wide, FlagBank);
+     <<COMMIT>>
+        WideTarget = Wide;
+    }
+    :WideTarget "=" "(unsigned)"^WideSource is wideCopyOp=0x614 & (sourceBank=0 | (sourceBank=3 & $(FROM_HALF))) & WideTarget & WideSource & Wide & FlagBank {
+     <<EVALUATE>>
+        Wide = zext(WideSource);
+        moveFlags(Wide, FlagBank);
+     <<COMMIT>>
+        WideTarget = Wide;
+    }
+    :WideTarget "=" sourceAcc is wideCopyOp=0x63a & sourceKind=4 & sourceIndex<6 & WideTarget & sourceAcc & Wide & FlagBank {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        moveFlags(Wide, FlagBank);
+        est = est | (zext(sext(Wide:4) != Wide) << (FlagBank + 5));
+     <<COMMIT>>
+        WideTarget = Wide;
+    }
+}

@@ -23,7 +23,8 @@ convention, not function-specific register assignments.
 
 The initial constructors cover issue boundaries, NOP, unpredicated literal
 moves to address registers, accumulators and their halves, register
-`inc` and `dec` into an accumulator half, and unconditional relative
+moves into accumulators and halves, `inc` and `dec` into an accumulator
+half, and unconditional relative
 jumps, calls and returns. A number in braces is the encoded number
 of delay issues. A jump or call runs up to three, a return up to five.
 A call at word `0x100` with `{1}` saves word `0x104` even when the slot
@@ -35,6 +36,12 @@ same two words issued sequentially leave `a0l` unchanged when neither
 operation saturates. A lone word uses the left flags even at an odd PC.
 With `ecfg.ALIM` set, incrementing `0x7fff` or decrementing `0x8000`
 keeps the signed endpoint instead of wrapping.
+
+`a1l = a0l || a0l = a1l` exchanges the halves. A move from a word to
+a whole accumulator sign-extends it unless marked `(unsigned)`. A move
+between whole accumulators copies the guard byte too. Neither kind of
+move limits the value. `btr` and `x` name register 1 on the left and
+register 2 on the right.
 
 A `cliw` row lists the definition index,
 frame, two address and read/write pairs, the last two addresses and the
