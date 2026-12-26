@@ -347,6 +347,38 @@ fn signform_positive() {
 }
 
 #[test]
+fn signform_keeps_the_shift_as_wide_as_its_operand() {
+    for (source, out, expected) in [(1, 2, OpCode::CPUI_INT_SEXT), (2, 1, OpCode::CPUI_SUBPIECE)] {
+        let mut fd = build_fd();
+        let parent = fd.bblocks_ref().root.unwrap();
+        let block = fd.bblocks_mut().new_block_basic(parent);
+        let value = make_input(&mut fd, 0x100, source);
+        let at = Address::new(ram(&fd), 0x200);
+        let sext = fd.new_op(1, at.clone());
+        fd.op_set_opcode_code(sext, OpCode::CPUI_INT_SEXT);
+        fd.op_set_input(sext, value, 0).unwrap();
+        let wide = fd.new_unique_out(4, sext).unwrap();
+        fd.op_insert_end(sext, block);
+        let root = fd.new_op(2, at);
+        fd.op_set_opcode_code(root, OpCode::CPUI_SUBPIECE);
+        fd.op_set_input(root, wide, 0).unwrap();
+        let cut = konst(&mut fd, 4, 2);
+        fd.op_set_input(root, cut, 1).unwrap();
+        fd.new_unique_out(out, root).unwrap();
+        fd.op_insert_end(root, block);
+
+        assert_eq!(RuleSignForm::new().apply_op(root, &mut fd), 1);
+
+        assert_eq!(op_of(&fd, root), expected);
+        let sign = fd.vbank().get(in_vn(&fd, root, 0)).unwrap();
+        assert_eq!(sign.get_size(), source);
+        let shift = fd.obank().get(sign.get_def().unwrap()).unwrap();
+        assert_eq!(shift.code(), OpCode::CPUI_INT_SRIGHT);
+        assert_eq!(shift.get_in(0), Some(value));
+    }
+}
+
+#[test]
 fn signform_negative_c_too_small() {
     // c < a->getSize() rejects.
     let mut fd = build_fd();
