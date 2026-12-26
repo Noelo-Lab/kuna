@@ -12874,8 +12874,9 @@ wrapper wider forces it again at that width, and one that reads another
 register withdraws it: it returns nothing again, as before. Settling after
 every function does not walk every callee's claims each time: `due` looks only
 at the callees left unsettled since its last look, those whose claims, recovered
-return, return storage, forced storage or withdrawal changed, and those it last
-forced or withdrew. A callee's verdict reads nothing else, and one that acts
+return, return storage, forced storage or withdrawal changed, those it last
+forced or withdrew, and those it forced before a caller computed with their
+result, once one does. A callee's verdict reads nothing else, and one that acts
 leaves nothing to do the next time, so every other callee would come out empty.
 
 Callers that read a register pair and callers that read only its least
@@ -12945,6 +12946,15 @@ with gcc's `-fipa-ra` may be reading its own value past the call. It stays `void
 too where a caller only returns the value or passes it on, since `void f(T *p) {
 if (p) free(p); }` is the same code: libksba's `ksba_free` leaves in `x0` what
 callers with a result of their own hand back on another path.
+The argument is followed through copies and joins of that register alone
+(`kuna_voidret.rs (left_in_place)`), since every ARM `bx lr` copies `r0` onto
+itself. A function forced before any caller computed with its result is
+decompiled again when one does (`Ledger::forced_before_use`), so a first caller
+that only passes the result on does not decide. A single-function decompile takes
+the read its callers' machine code gives (`callerreads`, below) for such a
+computation. Pinned by `tests/stages/kuna-keptarg.xml`,
+`tests/stages/kuna-keptarg-arm.xml` and
+`decompiler/crates/kuna-cli/tests/kept_argument_returns.rs`.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused

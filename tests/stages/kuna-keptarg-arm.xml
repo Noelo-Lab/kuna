@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+1eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+<com>clear architecture</com>
+<com>load file decompiler/crates/kuna-analysis/tests/fixtures/keptarg_arm_clang_O1</com>
+<com>option listing on</com>
+<com>read symbols</com>
+<com>option ctypes on</com>
+<com>load function keep_or_call</com>
+<com>decompile</com>
+<com>print C</com>
+<com>load function store_or_call</com>
+<com>decompile</com>
+<com>print C</com>
+<com>load function store_only</com>
+<com>decompile</com>
+<com>print C</com>
+</script>
+<stringmatch name="keptarg-arm #1: a tail call's result beside the kept argument is returned" min="1" max="1">^int keep_or_call\(int a0,unsigned int a1\)$</stringmatch>
+<stringmatch name="keptarg-arm #2: the path that leaves the argument in place returns it" min="2" max="2">^ +return a0;$</stringmatch>
+<stringmatch name="keptarg-arm #3: a pointer stored through and kept is returned" min="1" max="1">^int \* store_or_call\(int \*a0,int a1\)$</stringmatch>
+<stringmatch name="keptarg-arm #4: a function that never changes the register stays void" min="1" max="1">^void store_only\(int \*a0,int a1\)</stringmatch>
+</decompilertest>

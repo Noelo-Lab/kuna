@@ -199,6 +199,7 @@ pub fn force(arch: &mut Architecture, entry: &Address, storage: (Address, int4))
     if let Some(space) = entry.get_space() {
         let k = (space.get_index(), entry.get_offset());
         arch.kuna_voidret.forced.insert(k, storage);
+        arch.kuna_voidret.used_in_machine_code.insert(k);
         arch.kuna_voidret.unsettled.insert(k);
     }
 }
@@ -208,6 +209,7 @@ pub fn release(arch: &mut Architecture, entry: &Address) {
     if let Some(space) = entry.get_space() {
         let k = (space.get_index(), entry.get_offset());
         arch.kuna_voidret.forced.remove(&k);
+        arch.kuna_voidret.used_in_machine_code.remove(&k);
         arch.kuna_voidret.unsettled.insert(k);
     }
 }

@@ -2806,6 +2806,19 @@ three calls and ignores it after `scale`. With `callerreads` off a single-functi
 decompile prints all four `void`; on, `triple`, `keep` and `same` return `int` and `scale`
 stays `void`. Used by `tests/stages/kuna-callerreads.xml`.
 
+`keptarg_aarch64_clang_O1` and `keptarg_arm_clang_O1` (static, not stripped) are built
+from `keptarg.c` with clang 22.1.8 and lld: `clang --target=T -O1 -ffreestanding -fno-pic
+-static -nostdlib -fuse-ld=lld -Wl,-e,_start -Wl,--build-id=none -fno-stack-protector
+-fno-asynchronous-unwind-tables -fno-ident`, with `T` `aarch64-unknown-linux-gnu`, or
+`armv7a-unknown-linux-gnueabihf` and `-marm`. `keep_or_call` and `store_or_call` leave
+their first argument in the return register on one path and tail-call `mix` on the other;
+`store_only` never writes that register. Each has a caller that computes with the register
+after the call, and `weak` keeps clang from using the argument there instead.
+`pass_keep_or_call`, which stands before the caller that computes, only hands the result to
+`mix`, and so does the one caller of `keep_or_mix`, a copy of `keep_or_call`. Used by
+`tests/stages/kuna-keptarg.xml`, `tests/stages/kuna-keptarg-arm.xml` and
+`decompiler/crates/kuna-cli/tests/kept_argument_returns.rs`.
+
 `retvalue_x86_64_gcc_O2` (16,296 bytes, PIE x86-64, not stripped) is built from
 `retvalue.c` with gcc 11.4: `gcc -O2 -o retvalue_x86_64_gcc_O2 retvalue.c`.
 `make_cell` stores through the pointer `malloc` returned and returns it, `skip_blanks`
