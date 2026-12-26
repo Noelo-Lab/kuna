@@ -2228,6 +2228,12 @@ a `MEMORY_BASIC_INFORMATION` cleared member by member goes to
 Main printed `char FindFileData [320]` read through casts and eight scalars, and fails
 all but #2.
 
+`kuna-callerbalance.xml` checks a clean-room i386 PE whose functions call imports that
+nothing declares, through a thunk or through the slot. In four functions the stack pointer
+at the `ret` proves what each callee pops, so the locals and arguments after the call are
+read at the right depth (#1 to #4). In the eight others it proves nothing, and they keep
+the text the solver's guess gave (#5 to #11).
+
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
 (#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed
