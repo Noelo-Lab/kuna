@@ -2201,10 +2201,14 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
         }
-        if !self.clip_extra_roots()? {
+        if !self.clip_extra_roots()? && !self.release_loop_conditions() {
             return Err(KunaError::lowlevel("Could not finish collapsing block structure"));
         }
         Ok(None)
+    }
+
+    fn release_loop_conditions(&mut self) -> bool {
+        !std::mem::take(&mut self.loop_conds).is_empty()
     }
 
     /// Attempt to apply a BlockList structure (C++ `CollapseStructure::ruleBlockCat`,
