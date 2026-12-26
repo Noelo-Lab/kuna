@@ -22,8 +22,14 @@ are hand-encoded. The compiler spec describes the stock TASKING scalar
 convention, not function-specific register assignments.
 
 The initial constructors cover issue boundaries, NOP, unpredicated literal
-moves to address registers, accumulators and their halves, relative jumps without
-filled slots and plain returns. A `cliw` row lists the definition index,
+moves to address registers, accumulators and their halves, unconditional
+relative jumps, calls and returns. A number in braces is the encoded number
+of delay issues. A jump or call runs up to three, a return up to five.
+A call at word `0x100` with `{1}` saves word `0x104` even when the slot
+at `0x102` is only three bytes. Word `0x103` still decodes on direct entry.
+See `tests/stages/kuna-carmel-call.xml`.
+
+A `cliw` row lists the definition index,
 frame, two address and read/write pairs, the last two addresses and the
 condition bits (ALU1, MAC1, ALU2, MAC2 from high to low). It does not
 include the four words of the definition.

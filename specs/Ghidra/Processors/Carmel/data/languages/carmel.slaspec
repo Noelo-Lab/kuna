@@ -27,7 +27,9 @@ define token narrow(24)
     literal8=(1,8) signed
     unsigned8=(1,8)
     displacement=(3,12) signed
-    ncontrol=(0,2)
+    nearCount=(1,2)
+    retCount=(1,3)
+    retOp=(4,22)
     pred=(0,0)
 ;
 
@@ -37,7 +39,10 @@ define token pair(48)
     highWord=(24,47)
     lowWord=(0,23)
     always=(23,23)
-    branchOp=(26,47)
+    branchOp=(38,47)
+    farCount=(35,37)
+    branchAction=(33,34)
+    branchPad=(26,32)
     offsetHi=(24,25)
     offsetLo=(0,21)
     moveOp=(30,47)
@@ -80,17 +85,64 @@ farTarget: dest is offsetHi & offsetLo [ dest = (inst_start + (offsetHi << 22) +
     export *[CODE]:3 dest;
 }
 
+NearSlots: "" is nearCount=0 { }
+NearSlots: " {1}" is nearCount=1 { delayslot_issues(1); }
+NearSlots: " {2}" is nearCount=2 { delayslot_issues(2); }
+NearSlots: " {3}" is nearCount=3 { delayslot_issues(3); }
+
+# Larger fields still count towards the saved PC, but do not add slots.
+FarSlots: "" is farCount=0 { }
+FarSlots: " {1}" is farCount=1 { delayslot_issues(1); }
+FarSlots: " {2}" is farCount=2 { delayslot_issues(2); }
+FarSlots: " {3}" is farCount=3 { delayslot_issues(3); }
+FarSlots: " {4}" is farCount=4 { delayslot_issues(3); }
+FarSlots: " {5}" is farCount=5 { delayslot_issues(3); }
+FarSlots: " {6}" is farCount=6 { delayslot_issues(3); }
+FarSlots: " {7}" is farCount=7 { delayslot_issues(3); }
+ReturnSlots: "" is retCount=0 { }
+ReturnSlots: " {1}" is retCount=1 { delayslot_issues(1); }
+ReturnSlots: " {2}" is retCount=2 { delayslot_issues(2); }
+ReturnSlots: " {3}" is retCount=3 { delayslot_issues(3); }
+ReturnSlots: " {4}" is retCount=4 { delayslot_issues(4); }
+ReturnSlots: " {5}" is retCount=5 { delayslot_issues(5); }
+ReturnSlots: " {6}" is retCount=6 { delayslot_issues(5); }
+ReturnSlots: " {7}" is retCount=7 { delayslot_issues(5); }
+
+# A call saves one pair per encoded slot. When a slot is a single
+# sequential word, resumption can skip past the end of the delay group.
+nearResume: dest is nearCount [ dest = ((inst_start & 0xfffffe) + 2 + (nearCount << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+farResume: dest is farCount [ dest = ((inst_start & 0xfffffe) + 2 + (farCount << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+macro pushReturn(resume) {
+    # Convert the byte offset of the label to a CODE word address.
+    local link:4 = &:4 resume / 3;
+    *[DATA]:2 sp = link(2);
+    *[DATA]:2 (sp - 1) = link:2;
+    sp = sp - 2;
+}
+
 # Either side may request the one transfer unit. Don't execute two jumps
 # in sequence if an invalid pair requests it twice.
 Lane: "nop" is nword=0x2bec00 { }
-Lane: "goto" nearTarget is hasTransfer=0 & nopcode=0x158 & ncontrol=0 & nearTarget
-    [ hasTransfer=1; ] { goto nearTarget; }
-Lane: "return" is hasTransfer=0 & nword=0x2bd800 [ hasTransfer=1; ] {
+Lane: "goto" nearTarget^NearSlots is hasTransfer=0 & nopcode=0x158 & pred=0 & nearTarget & NearSlots
+    [ hasTransfer=1; ] { build NearSlots; goto nearTarget; }
+Lane: "call" nearTarget^NearSlots is hasTransfer=0 & nopcode=0x159 & pred=0 & nearTarget & NearSlots & nearResume
+    [ hasTransfer=1; ] {
+    pushReturn(nearResume);
+    build NearSlots;
+    call nearTarget;
+    goto nearResume;
+}
+Lane: "return"^ReturnSlots is hasTransfer=0 & retOp=0x2bd80 & pred=0 & ReturnSlots [ hasTransfer=1; ] {
     # The high half can wrap from DATA word 0xffff to word 0.
     local lo:2 = *[DATA]:2 (sp + 1);
     local hi:2 = *[DATA]:2 (sp + 2);
     local link:3 = zext(lo) | (zext(hi) << 16);
     sp = sp + 2;
+    build ReturnSlots;
     return [link];
 }
 Lane: ".word" nword is nword unimpl
@@ -124,7 +176,16 @@ with : phase=2 & wide=0 {
 }
 
 with : phase=2 & wide=1 {
-    :goto farTarget is branchOp=0x33e000 & always=1 & farTarget { goto farTarget; }
+    :goto farTarget^FarSlots is branchOp=0x33e & branchAction=0 & branchPad=0 & always=1 & farTarget & FarSlots {
+        build FarSlots;
+        goto farTarget;
+    }
+    :call farTarget^FarSlots is branchOp=0x33e & branchAction=1 & branchPad=0 & always=1 & farTarget & FarSlots & farResume {
+        pushReturn(farResume);
+        build FarSlots;
+        call farTarget;
+        goto farResume;
+    }
     with : reservedHi=0 & reservedLo=0 & always=1 {
         :^facc "=" literal16 is accMoveOp=0x63211 & facc & literal16 { setLiteral(facc, literal16); }
         :^facc "=" "(unsigned)"^unsigned16 is accMoveOp=0x63611 & facc & unsigned16 { setLiteral(facc, unsigned16); }

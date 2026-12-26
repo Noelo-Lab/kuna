@@ -45,7 +45,12 @@ when set. Otherwise bit 23 of the first word selects two sequential issues
 when set, or one parallel issue when clear. Direct entry at an odd PC
 decodes a single left operation. Neither a previous visit nor a context
 commit is needed. Relative jumps count CODE words from the issue address.
-A return reads the saved PC above `sp` from the separate 16-bit DATA space.
+An unconditional call saves the word address of the next pair plus twice
+the encoded slot count, high half first, in the separate 16-bit DATA space.
+A return reads both halves above `sp` and uses the low 24 bits. Both adjust
+`sp` before running their delay issues. A call resumes at the saved address,
+not necessarily the end of the lifted group: a three-byte slot can leave
+its sequential partner behind. The jump to the continuation is explicit.
 See `specs/Ghidra/Processors/Carmel/README.md` for the covered operations.
 
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can

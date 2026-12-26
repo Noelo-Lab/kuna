@@ -275,6 +275,47 @@ fn carmel_frames_each_issue_from_its_own_word_address() {
 }
 
 #[test]
+fn carmel_call_resumes_at_the_saved_word_not_the_end_of_its_short_slot() {
+    let path = common::scratch_file("carmel-slot", "bin");
+    let query = |command, address, status| {
+        let (stdout, stderr, code) = run_kuna(&[
+            command, path.to_str().unwrap(), address, "--raw-image", "--target", "Carmel:LE:24:default",
+            "--base", "0x100", "--count", "1", "--json",
+        ]);
+        assert_eq!(code, status, "{stderr}\n{stdout}");
+        serde_json::from_str::<Json>(&stdout).expect(&stdout)
+    };
+    let words = [
+        0x42, 0x20, 0x2b, 0, 0xec, 0x2b, // call 0x108 {1} || nop
+        0x46, 0, 0xb1, 0x18, 0, 0x2b,    // r0 = 0x23; goto 0x106
+    ];
+    std::fs::write(&path, words).unwrap();
+    let listing = query("disassemble", "0x100", 0);
+    assert_eq!(listing["instructions"][0]["size"], 6);
+    let raw = query("raw-pcode", "0x100", 0);
+    let call = &raw["instructions"][0];
+    assert_eq!(call["size"], 9);
+    let ops = call["ops"].as_array().unwrap();
+    let [.., target, resume] = ops.as_slice() else { panic!("{ops:?}") };
+    assert_eq!(target["opcode"], "CALL");
+    assert_eq!(target["inputs"][0]["offset"], 0x108 * 3);
+    assert_eq!(resume["opcode"], "BRANCH");
+    assert_eq!(resume["inputs"][0]["offset"], 0x104 * 3);
+    let skipped = query("raw-pcode", "0x103", 0);
+    assert_eq!(skipped["instructions"][0]["ops"][0]["inputs"][0]["offset"], 0x106 * 3);
+
+    // The three bytes after the slot are not executed, but their high bit
+    // determines the width of the issue at 0x102.
+    for len in 6..12 {
+        std::fs::write(&path, &words[..len]).unwrap();
+        let short = query("raw-pcode", "0x100", 1);
+        assert_eq!(short["stop_reason"], "decode_error");
+        assert!(short["instructions"].as_array().unwrap().is_empty());
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn raw_view_validates_the_mapping_flags_at_the_cli() {
     let target = "avr8:LE:16:default";
     for (args, message) in [
