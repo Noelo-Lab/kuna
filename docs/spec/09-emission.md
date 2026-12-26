@@ -1247,6 +1247,16 @@ converts this one itself). Expressions narrower than `int` are left to the
 upstream integer-promotion checks (`checkIntPromotionForCompare`,
 `checkIntPromotionForExtension`). This is a correctness fix with no option.
 
+**A negated constant past `int` (kuna).** C types `0x8c000000` as `unsigned int`, and
+a leading minus keeps that type, so `-0x8c000000` is the positive `0x74000000`. A
+constant wider than four bytes that prints negated in a base other than ten, with a
+magnitude past `int` that `unsigned int` holds, takes the size suffix:
+`-0x8c000000L`, or `-0x8c000000LL` where `long` and `int` have one width
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_wideliteral.rs`). The suffix makes the
+literal signed, so `castwiden` leaves out a widening beside it: `a0 + -0x8c000000L`.
+Languages without integer suffixes are unchanged. This is a correctness fix with no
+option, pinned by `tests/stages/kuna-signed-literal.xml`.
+
 **Word arithmetic in equality comparisons (kuna).** On a two-byte `int`
 target, `INT_EQUAL` and `INT_NOTEQUAL` compare the low word of an inline
 two-byte addition or subtraction. A host with wider `int` promotes the
@@ -1862,10 +1872,10 @@ value of its bits for an unsigned target (`printc.rs
 (IntegerLiteral::suffix_as_long)`, asked through `printc.rs
 (PrintC::widen_suffix)`), and the cast goes when the suffixed literal has the
 cast's type and the operation keeps its type (`kuna_castwiden.rs
-(literal_suffix)`): `a0 * 0xcL + 7`, `a0 / 3UL`. A negated literal C types as
-unsigned (`-0x80000000`, whose C value is 2^31) keeps the cast, because the
-suffix would change its value. Only where `int` is 4 bytes, and only for C
-output. Pinned by `tests/stages/kuna-castwiden.xml` (three passes) and by a
+(literal_suffix)`): `a0 * 0xcL + 7`, `a0 / 3UL`. A negated hexadecimal literal
+from 2^31 to 2^32 - 1 prints with its suffix whatever this option says
+(`-0x80000000L`), so `on` leaves out the cast beside it too. Only where `int` is
+4 bytes, and only for C output. Pinned by `tests/stages/kuna-castwiden.xml` (three passes) and by a
 compiled round trip (`kuna-cli/tests/decompile_all_cli.rs`,
 `an_implied_widening_round_trips_through_the_printed_c`) over gcc and clang
 builds at -O0 and -O2, printed with each value and compiled with gcc and clang
