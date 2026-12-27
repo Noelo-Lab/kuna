@@ -743,6 +743,8 @@ Four front-ends drive one engine assembly:
   listing's own: the fixed flow targets already harvested for the literal-pool
   fold (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs)`), restricted to
   the listed span, because a branch out of the range says nothing about the range.
+  A constant load can identify a pool only in the memory it reads. Its pointer
+  counts that memory's words; a direct storage operand already counts bytes.
   `--follow` (`decompiler/crates/kuna-console/src/disasm.rs (follow_rows)`) then
   decodes from every address flow from the start reaches, to a fixpoint over
   whatever the newly decoded rows themselves name: one re-anchor is not enough,
