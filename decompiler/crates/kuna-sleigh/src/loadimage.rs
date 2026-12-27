@@ -85,6 +85,15 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     /// failure, so with this true of every address a walk visits, the staging
     /// window in front of the bytes cannot change an answer.
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
+
+    /// Does the image state the value of every byte in `[lo, hi)`?
+    ///
+    /// This is [`LoadImage::supplied_bytes`] without an address space, and the
+    /// two must agree. Override it when [`Self::mapped_covers`] also accepts
+    /// memory the file does not back, such as a `.bss` tail.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        self.mapped_covers(lo, hi)
+    }
 }
 
 /// Byte coverage in the address space attached to an image, without staging.
@@ -204,6 +213,12 @@ pub trait LoadImage {
         let mut buf = [0; 8];
         self.load_fill(&mut buf[..size as usize], addr)?;
         Ok(crate::memstate::construct_value(&buf, size, addr.is_big_endian()))
+    }
+
+    /// Does the address space contain this span, including zero-filled memory
+    /// but not padding returned for decoder lookahead?
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        self.supplied_bytes(addr, size)
     }
 
     /// Are all bytes in this span supplied by the image, excluding decoder padding?

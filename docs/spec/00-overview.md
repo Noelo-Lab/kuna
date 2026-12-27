@@ -1271,6 +1271,16 @@ or writing an expression such as `fld + 0`, compiles
 (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (build_constructor_pattern)`,
 `decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (gen_min_pattern)`).
 
+A context assignment runs while the instruction is still being parsed, before
+its length is known, so it cannot use `inst_next` or `inst_next2`. The compiler
+follows the definitions of the operands an assignment names, so
+`[ tgt = inst_next + simm; mode = tgt; ]` is rejected like
+`[ mode = inst_next; ]`. An operand that only prints such an address, or names
+the target of a `globalset`, is still accepted: both are evaluated after the
+parse. If a malformed `.sla` file contains such an assignment, decoding returns
+an error (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (validate_context_expression)`,
+`decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (address_value)`).
+
 The consistency checker rejects a temporary that is read exactly once and
 written exactly once in the same semantic section when the read precedes or
 occurs in the write operation. This fatal error propagates through constructor
@@ -4007,7 +4017,8 @@ against the target address space: at most 1024 non-empty regions that do not
 overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
-though an entry the caller places in one is still decoded, reading zeros);
+though an entry the caller places in one is still decoded, reading zeros,
+unless a context assignment reads its tokens: the map does not supply those bytes);
 at least one executable region is present; and at least one entry or vector table seeds discovery.
 Ordinary regions, entries and vector tables attach to the default code space.
 `LoadMap::data_region` places non-executable regions in another SLEIGH memory

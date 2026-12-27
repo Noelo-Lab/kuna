@@ -3706,6 +3706,28 @@ impl ParserActions for SleighCompile {
     fn context_mod(&mut self, vec: &mut Vec<u32>, sym: SymbolId, pe: u32) -> bool {
         SleighCompile::context_mod(self, vec, sym, pe)
     }
+    fn context_fetch(&mut self, vec: &mut Vec<u32>, pe: u32, fields: &[SymbolId]) {
+        let address = self.patexp_get(pe);
+        if pattern_expression_uses_end_or_next2(&address) {
+            self.report_current_error("Cannot use 'inst_next' or 'inst_next2' as a fetch address");
+            return;
+        }
+        let mut bits = Vec::with_capacity(fields.len());
+        for &field in fields {
+            let local = self.base.symtab().find_symbol_by_id(field).is_some_and(|sym| {
+                matches!(sym.kind(), SymbolKind::Context(c) if !c.get_flow())
+            });
+            if !local {
+                self.report_current_error("fetch destinations must be noflow context fields");
+                return;
+            }
+            bits.push(self.context_field_bits(field));
+        }
+        match ContextChange::fetch(address, &bits) {
+            Ok(fetch) => vec.push(self.alloc_context_change(fetch)),
+            Err(err) => self.report_current_error(&err.explain()),
+        }
+    }
     fn context_set(&mut self, vec: &mut Vec<u32>, sym: SymbolId, cvar: SymbolId) {
         SleighCompile::context_set(self, vec, sym, cvar)
     }

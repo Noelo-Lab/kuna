@@ -921,12 +921,26 @@ Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
 
-A token field read directly by a local context assignment can extend beyond
-the matched instruction. For example, the high bit of the next word can
-select a subtable without consuming that word. The bytes through that field
-must be mapped, not decoder padding. The extra bytes do not advance
-`inst_next` or enter the instruction mask. Such a lift gets no reuse key:
-its encoding and incoming context alone do not determine its meaning.
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
+
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. The same address in a
+different space cannot supply the entry. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
@@ -3221,15 +3235,22 @@ the case targets.
    (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
    read exactly the operand's bytes in the addressed space's byte order. A
    complete entry can end at a gap. When the loader reports coverage, no part
-   of an entry may come from instruction-fetch padding. A sanity pass
+   of an entry may come from instruction-fetch padding, and mapped zero-filled
+   memory supplies no entry either. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
-   null target or far target (> 0xffff from the first) with no loaded data
+   null target or far target (> 0xffff from the first) with no memory
    behind it, rejects it outright if the *first* entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+   Whether a target exists is a separate question from what its bytes are
+   (`decompiler/crates/kuna-decomp/src/substrate/context.rs
+   (ArchContext::is_mapped_target)`): its first byte must be mapped in the
+   target's own address space, as upstream requires. Zero-filled memory
+   qualifies, because startup code can copy instructions there. An instruction
+   that then runs past the mapped bytes ends only its own path.
 
    **A table read in part (always on).** (kuna) The code's own bound can admit
    more rows than the sanity pass keeps. That is normal where a mask is wider than

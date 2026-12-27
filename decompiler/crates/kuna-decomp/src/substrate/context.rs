@@ -2276,6 +2276,19 @@ impl ArchContext {
             .load_value(addr, sz)
     }
 
+    /// Can a jump lead to `addr`? As for C++ `JumpBasic::sanityCheck`, only
+    /// the first byte must be mapped, and zero-filled memory counts: code can
+    /// be copied there. The decoder checks the rest of the instruction. This
+    /// states nothing about the value there; read that with
+    /// [`Self::get_load_image_value`].
+    pub(crate) fn is_mapped_target(&self, addr: &Address) -> bool {
+        self.loader.as_ref().is_some_and(|loader| {
+            let mut loader = loader.borrow_mut();
+            loader.mapped_bytes(addr, 1)
+                .unwrap_or_else(|| loader.load_fill(&mut [0], addr).is_ok())
+        })
+    }
+
     /// Borrow the data-type factory (C++ `glb->types`), if shared.
     /// Whether read-only values are treated as constants (C++
     /// `glb->readonlypropagate`).  Gates `ActionVarnodeProps`'s call into

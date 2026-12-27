@@ -694,6 +694,94 @@ fn top_of_32_bit_address_space_regions_load_as_volatile_and_readonly() {
     assert!(c.contains("0xdeadbeef"), "readonly region at u32::MAX did not fold:\n{c}");
 }
 
+const DISPATCH: u64 = 0x1000;
+/// Where row 2 of `dispatch` jumps, too far for a table to keep it unchecked.
+const DISTANT: u64 = 0x2_101c;
+
+/// `switch (w0)` over four rows and a fallback that returns 99. Rows 0, 1 and
+/// 3 return 10, 11 and 13; row 2 jumps to `DISTANT`. `table` holds the rows,
+/// or is elsewhere if `adr`, the instruction that finds it, says so.
+fn dispatch(adr: u32, region: Option<LoadRegion>) -> String {
+    let mut code: Vec<u8> = [
+        0x7100_0c1fu32, 0x5400_01c8, adr, 0x1000_008a, // cmp w0,#3; b.hi; adr x9,table; adr x10,first
+        0x7860_592b, 0x8b0b_094a, 0xd61f_0140, // ldrh w11,[x9,w0,uxtw #1]; add x10,x10,x11,lsl #2; br x10
+        0x5280_0140, 0xd65f_03c0, 0x5280_0160, 0xd65f_03c0, // first: return 10; return 11
+        0x5280_0180, 0xd65f_03c0, 0x5280_01a0, 0xd65f_03c0, // return 12, unused; return 13
+        0x5280_0c60, 0xd65f_03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    code.extend([0u16, 2, 0x8000, 6].into_iter().flat_map(u16::to_le_bytes));
+    decompile(&mut a64_program(code, region), "dispatch")
+}
+
+fn a64_program(code: Vec<u8>, region: Option<LoadRegion>) -> ConsoleProgram {
+    let mut map = LoadMap::new()
+        .region(LoadRegion::bytes(DISPATCH, code).executable(true))
+        .entry(LoadEntry::new(DISPATCH).named("dispatch"));
+    if let Some(region) = region {
+        map = map.region(region);
+    }
+    let mut prog = Bootstrap::new(&specs())
+        .target("AARCH64:LE:64:v8A:default")
+        .memory_map("dispatch", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    prog
+}
+
+#[test]
+fn a_distant_switch_row_needs_memory_but_not_file_bytes() {
+    const NEAR_TABLE: u32 = 0x1000_01e9;
+    let ret: Vec<u8> = [0x5280_0280u32, 0xd65f_03c0].into_iter().flat_map(u32::to_le_bytes).collect();
+    // mov w0,#20; ret at the very end of its region.
+    let c = dispatch(NEAR_TABLE, Some(LoadRegion::bytes(DISTANT, ret.clone()).executable(true)));
+    assert!(["10", "0xb", "0x14", "0xd"].iter().all(|v| c.contains(&format!("return {v};"))), "{c}");
+    // RAM that receives code at run time, and an instruction cut short: the
+    // rows stay, and only the path into row 2 is without a known body.
+    for region in [
+        LoadRegion::zero_filled(DISTANT & !0xfff, 0x1000).executable(true),
+        LoadRegion::bytes(DISTANT, ret[..2].to_vec()).executable(true),
+    ] {
+        let c = dispatch(NEAR_TABLE, Some(region));
+        assert!(["10", "0xb", "0xd"].iter().all(|v| c.contains(&format!("return {v};"))), "{c}");
+        assert!(!c.contains("return 0x14;"), "{c}");
+    }
+    // Nothing is mapped at the target, or only memory next to it.
+    for region in [None, Some(LoadRegion::zero_filled(DISTANT + 4, 0x100).executable(true))] {
+        let c = dispatch(NEAR_TABLE, region);
+        assert!(c.contains("return 0xb;") && !c.contains("return 0xd;"), "{c}");
+    }
+}
+
+#[test]
+fn a_constant_jump_destination_needs_memory_but_not_file_bytes() {
+    use kuna_decomp::kuna_constselectjump::ConstSelectMode;
+    // cmp w0,#0; adr x9,first; adr x10,0x3000; csel x9,x9,x10,eq; br x9
+    // first: mov w0,#10; ret
+    let code: Vec<u8> = [
+        0x7100_001fu32, 0x1000_0089, 0x1000_ffca, 0x9a8a_0129, 0xd61f_0120, 0x5280_0140, 0xd65f_03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    for ram in [true, false] {
+        let region = ram.then(|| LoadRegion::zero_filled(0x3000, 0x100).executable(true));
+        let mut prog = a64_program(code.clone(), region);
+        prog.arch_mut().const_select_jump = ConstSelectMode::On;
+        let c = decompile(&mut prog, "dispatch");
+        assert_eq!(c.contains("return 10;"), ram, "{c}");
+    }
+}
+
+#[test]
+fn zero_filled_memory_does_not_supply_switch_rows() {
+    // adr x9, 0x3000
+    let c = dispatch(0x1000_ffc9, Some(LoadRegion::zero_filled(0x3000, 0x100)));
+    assert!(!c.contains("switch") && !c.contains("return 10;"), "{c}");
+}
+
 #[test]
 fn large_executable_zero_filled_region_is_not_swept_by_raw_discovery() {
     const SDRAM: u64 = 0x2000_0000;

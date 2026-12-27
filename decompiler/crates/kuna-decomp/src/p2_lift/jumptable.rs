@@ -5398,7 +5398,7 @@ impl JumpModel for JumpBasicModel {
 impl JumpBasicModel {
     /// The number of leading rows of a non-empty `addresstable` the sanity
     /// check keeps: none when the first is zero, else up to the first row that
-    /// is zero, or far from the first with no load-image data behind it.
+    /// is zero, or far from the first with no memory behind it.
     fn reasonable_rows(fd: &Funcdata, addresstable: &[Address]) -> usize {
         let addr0 = addresstable[0].get_offset();
         if addr0 == 0 {
@@ -5411,7 +5411,7 @@ impl JumpBasicModel {
                 break;
             }
             let diff = if addr0 < oi { oi.wsub(addr0) } else { addr0.wsub(oi) };
-            if diff > 0xffff && fd.get_arch().get_load_image_value(&addresstable[i], 4).is_err() {
+            if diff > 0xffff && !fd.get_arch().is_mapped_target(&addresstable[i]) {
                 break;
             }
             i += 1;
@@ -7204,7 +7204,7 @@ impl JumpTable {
             let offset = target.get_offset();
             offset != 0
                 && offset.abs_diff(jump) <= 0xffff
-                && fd.get_arch().get_load_image_value(target, 4).is_ok()
+                && fd.get_arch().is_mapped_target(target)
         }) {
             return false;
         }
