@@ -4571,11 +4571,11 @@ impl ActionBlockStructure {
             data.block_basic_negate_lastop(bb);
         }
         crate::kuna_body::record_structure_flips(data, &flips);
-        if let Err(e) = collapse_res {
-            // A still-un-ported collapse sub-stub (switch/node-creation) aborts;
-            // surface it as "no change made" rather than taking down the run, the
-            // documented honest-partial-parity degradation.  See losses.
-            let _ = e;
+        if let Err(error) = collapse_res {
+            data.warning_header(&format!(
+                "structuring failed, the control flow below may be incomplete: {}",
+                error.explain()
+            ));
             return 0;
         }
         self.base_mut().count += cc;

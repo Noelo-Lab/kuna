@@ -825,7 +825,7 @@ marking as gotos the cross-over edges out of a region reachable only from an
 the engine errors ("Could not finish collapsing block structure"), which
 `ActionBlockStructure` degrades to "no change made" rather than aborting the
 decompilation — the printer then falls back to flat block output for the
-function.
+function, under a header warning that names the engine's error.
 
 **When this path still runs.** Since DIV-12 the region structurer (§8.2) is
 the default S8 engine, and on the entire reducible corpus the two produce

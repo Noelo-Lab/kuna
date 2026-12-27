@@ -4998,6 +4998,7 @@
     "data:a declared array admits a negative origin beyond its extent",
     "data:a dynamic double array is a double access",
     "data:a full 16-byte vector parameter is not split",
+    "data:a function the structurer gives up on says so in its header",
     "data:a generated header name may not collide with a real formal",
     "data:a guarded byte read stays a raw read of the data word",
     "data:a mixed-width base stays a record, not a double pointer",
