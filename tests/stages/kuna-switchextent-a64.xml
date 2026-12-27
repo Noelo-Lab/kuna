@@ -12,10 +12,10 @@
     range and both dispatches print as computed calls. With switchextent
     (default on) the first table ends where the function's second begins
     and recovers as a three-case switch; the second is the function's last
-    and stays a computed call. `last` dispatches once through tab_last
-    (0x1116e), followed by a byte array the function reads (bytes_last,
-    0x11172): an object that is not a jump table bounds nothing, so it
-    stays a computed call too. `entering` is bounded by the `cmp w0,#2;
+    and ends where the next function's table begins, after four cases.
+    `last` dispatches once through tab_last (0x1116e), followed by a byte
+    array the function reads (bytes_last, 0x11172): the array's bytes read
+    as rows land outside the code, so the table ends after two cases. `entering` is bounded by the `cmp w0,#2;
     b.ls` that branches into its dispatch block.
 -->
 <bytechunk space="ram" offset="0x10000">
@@ -46,9 +46,9 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="switchextent #1: the first unchecked table ends at the function's second and is a switch" min="1" max="1">switch\(pick\(a0\)\) \{</stringmatch>
-<stringmatch name="switchextent #2: the switch has the three cases the second table's start admits, and entering its three" min="6" max="6">case [0-2]:</stringmatch>
-<stringmatch name="switchextent #3: a function's last table stays a computed call: unchecked's second, last's only, and unchecked's first with the option off (the second is then unreached)" min="3" max="3">// jump-as-call</stringmatch>
-<stringmatch name="switchextent #4: a byte array the function reads bounds nothing: last's table is still read by the computed call" min="1" max="1">\* 2UL \+ 0x1116e\) \* 4UL</stringmatch>
+<stringmatch name="switchextent #1: unchecked's first and last's dispatches are switches on pick's result" min="2" max="2">switch\(pick\(a0\)\) \{|a0 = pick\(a0\);</stringmatch>
+<stringmatch name="switchextent #2: the first table's three cases, three of the second's, entering's three and last's two" min="11" max="11">case [0-2]:</stringmatch>
+<stringmatch name="switchextent #3: only unchecked's first dispatch with the option off is a computed call" min="1" max="1">// jump-as-call</stringmatch>
+<stringmatch name="switchextent #4: only a function's last table that the next function's table ends has a fourth case" min="1" max="1">case ([3-9]|0x[0-9a-f]+):</stringmatch>
 <stringmatch name="switchextent #5: a range check that branches into the dispatch block bounds the table" min="1" max="1">switch\(a0\) \{</stringmatch>
 </decompilertest>

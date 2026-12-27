@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x10000" readonly="true">
+8b4704488d0d26100000486304814801c8ffe0b801010000c3b802010000c3b803010000c3b804010000c30f1f44000089f8ff24c5f00f0100b805020000c3b806020000c3b807020000c30f1f4400000fb607488d0de60f0000486304814801c8ffe0b801030000c3b802030000c3b803030000c366662e0f1f84000000000089f8ff24c5001001000f1f800000000053488d1dc80f000089f05089f8488d0db40f0000486304814801c8ffe0bf01050000e8c9ffffffeb0abf02050000e8bdffffff58486304834801d8ffe0b8010600005bc3b8020600005bc3b8030600005bc3
+</bytechunk>
+<bytechunk space="ram" offset="0x11000" readonly="true">
+00000100000000003000010000000000500001000000000039000100000000003f000100000000004500010000000000e3efffffe9efffffefeffffff5efffff23f0ffff29f0ffff2ff0ffff2bf0ffff23f0ffff30f0ffff55f0ffff61f0ffff6df0ffff74f0ffff7bf0ffff
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="by_field"/>
+<symbol space="ram" offset="0x10030" name="from_five"/>
+<symbol space="ram" offset="0x10050" name="by_tag"/>
+<symbol space="ram" offset="0x10080" name="call_through"/>
+<symbol space="ram" offset="0x10090" name="two_kinds"/>
+</binaryimage>
+<script>
+  <com>load function by_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function from_five</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function by_tag</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function call_through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_kinds</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option switchextent off</com>
+  <com>load function by_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHSPECULATE #1: an only table indexed by a loaded field keeps its four cases" min="4" max="4">return 0x10[1-4];</stringmatch>
+<stringmatch name="SWITCHSPECULATE #2: a bias folded into the table address keeps the source's labels" min="3" max="3">case [567]:</stringmatch>
+<stringmatch name="SWITCHSPECULATE #3: a row inside an instruction ends a table a byte tag indexes" min="3" max="3">return 0x30[1-3];</stringmatch>
+<stringmatch name="SWITCHSPECULATE #4: only the table of functions, and by_field with the option off, stay computed calls" min="2" max="2">// jump-as-call</stringmatch>
+<stringmatch name="SWITCHSPECULATE #5: both dispatches of one function are switches" min="5" max="5">call_through\(0x50[12]\);|return 0x60[1-3];</stringmatch>
+<stringmatch name="SWITCHSPECULATE #6: the five switches have fifteen cases and no neighbour's" min="15" max="15">case [0-9a-fx]+:</stringmatch>
+</decompilertest>

@@ -1199,6 +1199,14 @@ stores the registers past its count and keeps today's output for them.
 `x >> 8`, so the guard admits 0x2900 values over 41 slots. The table stays a
 computed call instead of a switch with a `case` label for each value of `x`.
 
+`kuna-switchspeculate.xml` checks x86-64 jump tables with no range check that no
+later table of the function ends. An index loaded from a field, a selector bias
+folded into the table's address, a byte tag whose later rows land inside
+instructions, and two dispatches in one function each recover as a switch with
+exactly their own cases. A jump through a table of functions stays a computed
+call, and so does the first of them with `switchextent off`. The bytes are the
+`.text` and `.rodata` of the fixture `switchspeculate_x86_64`.
+
 `kuna-bytemap-noguard.xml` checks MSVC-style two-stage jump tables in four x64
 functions (kuna #1157): a byte map names a row of image-base-relative offsets
 that lie directly before it, and the first three repeat their bounds check on

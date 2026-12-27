@@ -73,6 +73,7 @@ use kuna_sleigh::loadimage::section_flags;
 use crate::block::{block_get_start, BlockKind};
 use crate::funcdata::Funcdata;
 use crate::kuna_emulatefunction::EmulateFunction;
+use crate::p2_lift::kuna_switchspeculate::Speculation;
 use crate::context::{BlockId, OpId, VarnodeId};
 
 // ---------------------------------------------------------------------------
@@ -3322,10 +3323,13 @@ impl JumpBasicModel {
         self.narrow_readonly_selector_domain(fd, maxtablesize);
         self.skip_stranding_variable(fd, indop, matchsize, maxtablesize);
         let unbounded = self.jrange().get_size() > maxtablesize as uintb && !self.guard_bounds_table(fd);
+        let extent_can_bound = fd.get_arch().switch_extent
+            && (fd.is_jumptable_recovery_on() || fd.kuna_extent_tables.is_some());
+        let leaves_table = !unbounded && extent_can_bound && self.kuna_rows_leave_table(fd, indop);
         self.rows_rejected = !unbounded
             && !self.can_label_rows(fd, indop)
             && !self.label_by_deeper_variable(fd, indop, maxtablesize);
-        if unbounded || self.rows_rejected {
+        if unbounded || leaves_table || self.rows_rejected {
             // (kuna) GH-9191: the basic model could not bound the table.  When
             // `option switchmodbound on`, look for a modulo/and-mask bound on the
             // LOAD-table index and re-bound the table to [0, N).
@@ -3373,10 +3377,11 @@ impl JumpBasicModel {
             }
             // (kuna `switchextent`) No guard at all: the table ends where the
             // function's next jump table begins (`kuna_switchextent.rs`).
-            if unbounded
+            if (unbounded || leaves_table)
                 && fd.get_arch().switch_extent
-                && self.kuna_try_extent_bound_table(fd, maxtablesize)
+                && self.kuna_try_extent_bound_table(fd, indop, maxtablesize)
             {
+                self.rows_rejected = false;
                 self.mark_foldable_guards(fd);
                 return Ok(true);
             }
@@ -3549,36 +3554,139 @@ impl JumpBasicModel {
         true
     }
 
-    /// (kuna `switchextent`) Re-bound a table no guard reaches to `[0, N)`:
-    /// `N` is the case count of the Swift enum whose case indexes it, else
-    /// the entries before the function's next jump table in the same
-    /// load-image section (`p2_lift/kuna_switchextent.rs`).
-    /// The melded path must hold one LOAD whose address is a constant table
-    /// plus an index scaled by the entry width; that index becomes the
-    /// range's start.
-    fn kuna_try_extent_bound_table(&mut self, fd: &Funcdata, maxtablesize: uint4) -> bool {
-        let Some(tables) = fd.kuna_extent_tables.as_ref() else { return false };
-        let loads: Vec<OpId> = (0..self.path_meld.num_ops())
-            .filter_map(|i| self.path_meld.get_op(i))
-            .filter(|&op| fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_LOAD))
-            .collect();
-        let [load] = loads[..] else { return false };
-        let Some((table, stride, index)) = crate::kuna_switchextent::table_read(fd, load) else { return false };
-        let width = fd.obank().get(load).and_then(|o| o.get_out()).and_then(|vn| fd.vbank().get(vn)).map(|v| v.get_size());
-        if width != Some(stride as int4) {
+    fn kuna_bound_is_switched_off(&mut self, fd: &mut Funcdata, indop: OpId, maxtablesize: uint4) -> bool {
+        let arch = fd.get_arch();
+        let (modulo, guard, multi_pred) = (arch.switch_modulo_bound, arch.switch_guard_bound, arch.switch_multi_pred);
+        !modulo && self.kuna_try_modulo_bound_table(fd, maxtablesize)
+            || !guard && self.kuna_try_guard_bound_table(fd, maxtablesize)
+            || !multi_pred && self.kuna_try_multipred_guard_table(fd, indop, maxtablesize)
+    }
+
+    fn kuna_try_extent_bound_table(&mut self, fd: &mut Funcdata, indop: OpId, maxtablesize: uint4) -> bool {
+        let Some((table, stride, index)) = self.kuna_table_read(fd) else { return false };
+        let Some(tables) = fd.kuna_extent_tables.clone() else {
+            if fd.is_jumptable_recovery_on() {
+                fd.kuna_later_wanted.set(Some(table));
+            }
+            return false;
+        };
+        if let Some(&cases) = tables.cases.get(&table) {
+            return self.kuna_bound_index(fd, index, 0..cases, maxtablesize);
+        }
+        if let Some(next) = Self::kuna_next_table(fd, table, &tables.tables) {
+            return self.kuna_bound_index(fd, index, 0..(next - table) / stride, maxtablesize);
+        }
+        let this_jump_unnamed = tables.tables.binary_search(&table).is_err();
+        if tables.unnamed_jumps > usize::from(this_jump_unnamed)
+            || self.kuna_bound_is_switched_off(fd, indop, maxtablesize)
+        {
             return false;
         }
-        let count = match tables.cases.get(&table) {
-            Some(&cases) => cases,
-            None => {
-                let Some(&next) = tables.tables.iter().find(|&&t| t > table) else { return false };
-                let Some(space) = fd.get_address().get_space().cloned() else { return false };
-                if !fd.get_arch().in_section_of(&Address::new(Rc::clone(&space), table), &Address::new(space, next)) {
-                    return false;
-                }
-                (next - table) / stride
-            }
+        let absolute = self.kuna_jumps_to_loaded_word(fd);
+        let later = fd.kuna_later_tables.as_deref().map_or(&[][..], Vec::as_slice);
+        let room = Self::kuna_next_table(fd, table, later)
+            .filter(|_| !absolute)
+            .map_or(uintb::from(maxtablesize), |next| ((next - table) / stride).min(uintb::from(maxtablesize)));
+        if !self.kuna_bound_index(fd, index, 0..room, maxtablesize) {
+            return false;
+        }
+        let Some(speculation) = Self::kuna_speculation(fd, &tables, table, stride) else { return false };
+        let rows = self.kuna_emulated_rows(fd, indop);
+        let cases = if absolute {
+            speculation.cases_past_bias(&rows.collect::<Vec<_>>())
+        } else {
+            speculation.leading_cases(rows).map(|count| 0..count)
         };
+        cases.is_some_and(|rows| {
+            self.kuna_bound_index(fd, index, rows.start as uintb..rows.end as uintb, maxtablesize)
+        })
+    }
+
+    fn kuna_jumps_to_loaded_word(&self, fd: &Funcdata) -> bool {
+        (0..self.path_meld.num_ops())
+            .filter_map(|i| self.path_meld.get_op(i))
+            .filter_map(|op| fd.obank().get(op).map(|o| o.code()))
+            .find(|code| !matches!(code, OpCode::CPUI_BRANCHIND | OpCode::CPUI_COPY))
+            == Some(OpCode::CPUI_LOAD)
+    }
+
+    fn kuna_next_table(fd: &Funcdata, table: uintb, sorted: &[uintb]) -> Option<uintb> {
+        let next = *sorted.get(sorted.partition_point(|&t| t <= table))?;
+        let space = fd.get_address().get_space()?;
+        let at = |offset| Address::new(Rc::clone(space), offset);
+        fd.get_arch().in_section_of(&at(table), &at(next)).then_some(next)
+    }
+
+    fn kuna_speculation<'a>(
+        fd: &'a Funcdata,
+        extent: &'a crate::kuna_switchextent::ExtentTables,
+        table: uintb,
+        stride: uintb,
+    ) -> Option<Speculation<'a, impl Fn(u64) -> Option<u64> + 'a, impl Fn(u64, u64) -> bool + 'a>> {
+        let (arch, entry) = (fd.get_arch(), fd.get_address());
+        let space = entry.get_space()?;
+        let holder = arch.function_owner(entry)?;
+        let owner = move |offset| {
+            let at = Address::new(Rc::clone(space), offset);
+            let is_code = offset < extent.decoded_to
+                || arch.in_section_of(entry, &at) && arch.get_load_image_value(&at, 1).is_ok();
+            holder(offset).filter(|_| is_code)
+        };
+        let at = move |offset| Address::new(Rc::clone(space), offset);
+        let same_section = move |first, slot| arch.in_section_of(&at(first), &at(slot));
+        Some(Speculation { entry: entry.get_offset(), table, stride, extent, owner, same_section })
+    }
+
+    fn kuna_emulated_rows<'a>(&'a self, fd: &'a Funcdata, indop: OpId) -> impl Iterator<Item = Option<uintb>> + 'a {
+        let (space, mask) = Self::destination_space(fd, indop);
+        let mut range = self.jrange().clone_box();
+        let mut emul = EmulateFunction::new(fd);
+        let mut more = range.initialize_for_reading();
+        std::iter::from_fn(move || {
+            if !more {
+                return None;
+            }
+            let raw = range.get_start_op().zip(range.get_start_varnode()).and_then(|(op, vn)| {
+                emul.emulate_path(range.get_value(), &self.path_meld, op, vn).ok()
+            });
+            more = range.next().unwrap_or(false);
+            Some(raw.map(|raw| Self::destination(&space, mask, raw).get_offset()))
+        })
+    }
+
+    fn kuna_selector_spans_a_byte(&self, fd: &Funcdata) -> bool {
+        self.varnode_index < self.path_meld.num_common_varnode()
+            && Self::width_range(fd, self.path_meld.get_varnode(self.varnode_index)).0.get_max()
+                >= uintb::from(u8::MAX)
+    }
+
+    fn kuna_rows_leave_table(&self, fd: &Funcdata, indop: OpId) -> bool {
+        if !self.unguarded(fd) || !self.kuna_selector_spans_a_byte(fd) {
+            return false;
+        }
+        let Some((table, _, _)) = self.kuna_table_read(fd) else { return false };
+        let mut range = self.jrange().clone_box();
+        if !range.initialize_for_reading() {
+            return false;
+        }
+        let (Some(op), Some(vn)) = (range.get_start_op(), range.get_start_varnode()) else { return false };
+        let mut emul = EmulateFunction::new(fd);
+        emul.set_load_collect(true);
+        let first_is_readable = emul.emulate_path(range.get_value(), &self.path_meld, op, vn).is_ok();
+        let slot = emul.take_loadpoints().and_then(|loads| loads.last().map(|load| load.addr.get_offset()));
+        !first_is_readable
+            || slot.is_some_and(|slot| slot < table)
+            || self.kuna_emulated_rows(fd, indop).any(|row| row.is_none())
+    }
+
+    fn kuna_bound_index(
+        &mut self,
+        fd: &Funcdata,
+        index: VarnodeId,
+        values: std::ops::Range<uintb>,
+        maxtablesize: uint4,
+    ) -> bool {
+        let count = values.end - values.start;
         if count < 2 || count > uintb::from(maxtablesize) {
             return false;
         }
@@ -3587,12 +3695,12 @@ impl JumpBasicModel {
         };
         let Some(startop) = self.path_meld.get_earliest_op(pos) else { return false };
         let Some(vsize) = fd.vbank().get(index).map(|v| v.get_size()) else { return false };
-        if vsize < 8 && count > 1u64 << (8 * vsize) {
+        if vsize < 8 && values.end > 1u64 << (8 * vsize) {
             return false;
         }
         self.varnode_index = pos;
         let jr = self.jrange_range_mut();
-        jr.set_range(CircleRange::new(0, count, vsize, 1));
+        jr.set_range(CircleRange::new(values.start, values.end, vsize, 1));
         jr.set_start_vn(index);
         jr.set_start_op(startop);
         true
@@ -5405,7 +5513,11 @@ impl JumpModel for JumpBasicModel {
                 i = own;
                 self.run_on = true;
             } else {
-                match self.kuna_next_table_rows(fd, &addresstable[..i]) {
+                let next_table = match self.kuna_next_table_rows(fd, &addresstable[..i]) {
+                    NextTableRows::Keep => self.kuna_rows_before_split_instruction(fd, &addresstable[..i]),
+                    decided => decided,
+                };
+                match next_table {
                     NextTableRows::Cut(rows) => {
                         i = rows;
                         self.run_on = true;
@@ -5584,7 +5696,7 @@ impl JumpBasicModel {
         if rows.iter().all(|row| owner(row.get_offset()) == Some(entry.get_offset())) {
             return NextTableRows::Keep;
         }
-        let Some((table, stride)) = self.kuna_table_read(fd) else { return NextTableRows::Keep };
+        let Some((table, stride, _)) = self.kuna_table_read(fd) else { return NextTableRows::Keep };
         let Some(later) = fd.kuna_later_tables.as_ref() else {
             if fd.is_jumptable_recovery_on() {
                 fd.kuna_later_wanted.set(Some(table));
@@ -5612,18 +5724,31 @@ impl JumpBasicModel {
         }
     }
 
-    /// (kuna `switchextent`) The `(table, stride)` of the one LOAD on the
-    /// melded path, when it reads a constant table at an index scaled by its
-    /// entry width.
-    fn kuna_table_read(&self, fd: &Funcdata) -> Option<(u64, u64)> {
-        let loads: Vec<OpId> = (0..self.path_meld.num_ops())
+    fn kuna_table_read(&self, fd: &Funcdata) -> Option<(u64, u64, VarnodeId)> {
+        let nearest_load = (0..self.path_meld.num_ops())
             .filter_map(|i| self.path_meld.get_op(i))
-            .filter(|&op| fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_LOAD))
-            .collect();
-        let [load] = loads[..] else { return None };
-        let (table, stride, _) = crate::kuna_switchextent::table_read(fd, load)?;
-        let width = fd.obank().get(load)?.get_out().and_then(|vn| fd.vbank().get(vn)).map(|v| v.get_size());
-        (width == Some(stride as int4)).then_some((table, stride))
+            .find(|&op| fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_LOAD))?;
+        let (table, stride, index) = crate::kuna_switchextent::table_read(fd, nearest_load)?;
+        let width = fd.obank().get(nearest_load)?.get_out().and_then(|vn| fd.vbank().get(vn)).map(|v| v.get_size());
+        (width == Some(stride as int4)).then_some((table, stride, index))
+    }
+
+    fn kuna_rows_before_split_instruction(&self, fd: &Funcdata, rows: &[Address]) -> NextTableRows {
+        if !fd.get_arch().switch_extent || self.is_model2 || !self.kuna_selector_spans_a_byte(fd) {
+            return NextTableRows::Keep;
+        }
+        let Some((table, stride, _)) = self.kuna_table_read(fd) else { return NextTableRows::Keep };
+        let Some(extent) = fd.kuna_extent_tables.as_deref() else {
+            if fd.is_jumptable_recovery_on() {
+                fd.kuna_later_wanted.set(Some(table));
+                return NextTableRows::Ask;
+            }
+            return NextTableRows::Keep;
+        };
+        let offsets: Vec<u64> = rows.iter().map(|row| row.get_offset()).collect();
+        Self::kuna_speculation(fd, extent, table, stride)
+            .and_then(|speculation| speculation.rows_before_split_instruction(&offsets))
+            .map_or(NextTableRows::Keep, NextTableRows::Cut)
     }
 
     /// (kuna `switchrunon`) How many leading rows of an unguarded table belong
