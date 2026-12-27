@@ -282,6 +282,7 @@ fn build_at_root<'a>(
         cur: WalkCursor::new(),
         cur_ctx: 0,
         cross_ctx: None,
+        next_slot: 1,
         contexts,
         table,
         templates: &[],

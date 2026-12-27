@@ -1131,6 +1131,8 @@ struct SleighBuilder<'a> {
     cur_ctx: usize,
     /// Index of the "cross" context for a crossbuild walk (`None` normally).
     cross_ctx: Option<usize>,
+    /// First unconsumed instruction of a counted group.
+    next_slot: usize,
     /// All resolved contexts (index 0 is the main instruction).
     contexts: &'a [ResolvedCtx],
     /// Symbol table (read-only navigation).
@@ -1431,15 +1433,43 @@ impl PcodeBuilder for SleighBuilder<'_> {
     }
 
     /// C++ `SleighBuilder::delaySlot`.
-    fn delay_slot(&mut self, _op: &OpTpl) -> KunaResult<()> {
+    fn delay_slot(&mut self, op: &OpTpl) -> KunaResult<()> {
         let saved_cur = self.cur.clone();
         let saved_ctx = self.cur_ctx;
         let saved_cross = self.cross_ctx;
         let old_uniqueoffset = self.uniqueoffset;
 
         // Resolution already chose the complete group in issue order.
-        for idx in 1..self.contexts.len() {
+        let first = self.cache.issued.len();
+        let slots = if op.is_delay_issues() {
+            let start = self.next_slot;
+            self.next_slot += op.get_in(0).get_offset().get_real() as usize;
+            if self.next_slot > self.contexts.len() {
+                return Err(KunaError::sleigh("Delay directive exceeds resolved group"));
+            }
+            start..self.next_slot
+        } else {
+            1..self.contexts.len()
+        };
+        for idx in slots {
             self.build_delay_instruction(idx)?;
+        }
+        // A transfer with no slots of its own passes the length check.
+        // In a counted group it could escape before the owner's decision.
+        // Constant-space branches are local p-code labels, not transfers.
+        if op.is_delay_issues() {
+            for issued in &self.cache.issued[first..] {
+                let transfer = match issued.opc {
+                    OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => issued.invar
+                        .and_then(|i| self.cache.pool[i].space.as_ref())
+                        .is_some_and(|space| space.get_type() != spacetype::IPTR_CONSTANT),
+                    OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN => true,
+                    _ => false,
+                };
+                if transfer {
+                    return Err(KunaError::lowlevel("Control transfer in a counted delay slot"));
+                }
+            }
         }
         self.cur = saved_cur;
         self.cur_ctx = saved_ctx;
@@ -2876,6 +2906,7 @@ impl Sleigh {
             cur: WalkCursor::new(),
             cur_ctx: 0,
             cross_ctx: None,
+            next_slot: 1,
             contexts: &contexts,
             table,
             templates: &self.base.templates,
@@ -2912,6 +2943,9 @@ impl Sleigh {
                 return Err(KunaError::unimpl(s, fall_offset));
             }
             Err(e) => return Err(e),
+        }
+        if contexts[0].ctx.get_delay_issues() != 0 && builder.next_slot != contexts.len() {
+            return Err(KunaError::sleigh("Counted delay group was not fully emitted"));
         }
         if contexts.len() > 1 {
             kuna_sparctail::finish(&mut cache, &self.base);

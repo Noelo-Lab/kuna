@@ -931,6 +931,12 @@ A SLEIGH `delayslot(n)` folds whole following instructions until they cover
 at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
 whether it occupies two or four bytes. `delayslot_issues(n)` instead
 selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
 Both modes check each encoding before emitting any p-code. A truncated
 slot cannot supply a padded immediate, and rejecting the group undoes its
 context writes. The transfer's p-code sees `inst_next` after the group.

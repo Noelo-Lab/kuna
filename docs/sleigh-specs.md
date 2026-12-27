@@ -65,13 +65,21 @@ instructions occupy the same space. `delayslot_issues(n)` takes exactly `n` inst
 :call dest is op=0x13; dest { link = inst_next; delayslot_issues(2); call dest; }
 ```
 
-- `n` is a constant from 1 to 15. An instruction has one delay directive, of either kind,
-  in its main p-code section. It may come from a macro or an operand's constructor.
+- `n` is a constant from 1 to 15. One constructor's main p-code section may split
+  a group into successive `delayslot_issues` directives totalling at most 15.
+  For example, `delayslot_issues(2); r0 = 1; delayslot_issues(1);` writes `r0`
+  after the second slot and before the third. Do not mix byte and issue counts
+  or distribute a group across different constructors.
+- Segments own their instructions in source order. A local branch that skips
+  a segment skips its effects, not its bytes. A loop around a segment runs
+  those same instructions again. To run the same slot on either path, join
+  the paths before a single directive.
 - In the branch's p-code, `inst_next` is the address after the last slot. In a
   disassembly action (`[ reloc = inst_next + simm; ]`) it is the address after the branch's
   own encoding. In both, a slot instruction sees the address after itself.
 - Decoding fails, and changes no context, when a slot is not fully mapped, has no
-  length, or has delay slots of its own.
+  length, or has delay slots of its own. A counted slot may branch to a local
+  p-code label, but cannot jump, call or return to another instruction.
 - Each instruction of the group gets its own temporaries, so a condition the branch
   computed before its slots survives a slot that uses the same constructor.
 

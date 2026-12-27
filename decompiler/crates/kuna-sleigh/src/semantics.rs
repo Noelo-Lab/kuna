@@ -1311,23 +1311,30 @@ impl ConstructTpl {
     /// Check a finished template's `delayslot_issues` directive, after macro
     /// expansion or decoding, and record its count.
     pub fn index_delay_issues(&mut self, main_section: bool) -> Result<(), &'static str> {
-        let mut delays = self.vec.iter().filter(|op| op.get_opcode() == DELAY_SLOT);
-        let Some(issues) = delays.clone().find(|op| op.is_delay_issues()) else {
-            return Ok(());
-        };
-        if delays.nth(1).is_some() {
-            return Err("Multiple delay slot directives");
-        }
-        if !main_section {
-            return Err("delayslot_issues is only allowed in the main section");
-        }
-        match issues.get_in(0).get_offset().get_real() {
-            count if (1..=u64::from(MAX_DELAY_ISSUES)).contains(&count) => {
-                self.delayissues = count as u32;
-                Ok(())
+        let mut total = 0;
+        let mut bytes = false;
+        for op in self.vec.iter().filter(|op| op.get_opcode() == DELAY_SLOT) {
+            if !op.is_delay_issues() {
+                bytes = true;
+                continue;
             }
-            _ => Err("delayslot_issues count must be from 1 to 15"),
+            if !main_section {
+                return Err("delayslot_issues is only allowed in the main section");
+            }
+            let count = op.get_in(0).get_offset().get_real();
+            if !(1..=u64::from(MAX_DELAY_ISSUES)).contains(&count) {
+                return Err("delayslot_issues count must be from 1 to 15");
+            }
+            total += count as u32;
+            if total > MAX_DELAY_ISSUES {
+                return Err("delayslot_issues total exceeds 15");
+            }
         }
+        if bytes && total != 0 {
+            return Err("Multiple delay slot directives mix bytes and issues");
+        }
+        self.delayissues = total;
+        Ok(())
     }
 
     /// C++ `numLabels`.

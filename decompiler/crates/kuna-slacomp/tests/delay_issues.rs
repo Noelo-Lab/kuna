@@ -32,6 +32,7 @@ dest: reloc is simm [ reloc = inst_start + simm; ] { export *[ram]:4 reloc; }
 after: reloc is simm [ reloc = inst_next + simm; ] { export *[const]:4 reloc; }
 cc: "z" is epsilon { tmp:1 = r0 == 0; export tmp; }
 slot: "slot" is imm8 { delayslot_issues(1); }
+legacy: "legacy" is imm8 { delayslot(1); }
 
 with : empty=0 {
 :inc is op=0x01 { r0 = r0 + 1; }
@@ -47,7 +48,27 @@ with : empty=0 {
 :bz cc, dest is op=0x14 & cc; dest; imm8 { delayslot_issues(2); if (cc) goto dest; }
 :bytes dest is op=0x15; dest; imm8 { link = inst_next; delayslot(4); goto dest; }
 :b15 dest is op=0x1f; dest; imm8 { delayslot_issues(15); goto dest; }
+:split is op=0x16 { delayslot_issues(2); r5 = 9; delayslot_issues(1); }
+:paths legacy is op=0x17; legacy {
+    if (r0 == 0) goto <other>;
+    build legacy;
+    goto <done>;
+  <other>
+    delayslot(1);
+  <done>
+}
 
+:segmented is op=0x18 [ mode=1; globalset(inst_next, mode); ] {
+    delayslot_issues(3);
+    r5 = 9;
+    delayslot_issues(1);
+}
+:escape is op=0x19 { goto inst_next; }
+:escapeif is op=0x1a { if (r0 == 0) goto inst_next; }
+:escapeind is op=0x1b { goto [r0]; }
+:invoke is op=0x1c { call inst_next; }
+:invokeind is op=0x1d { call [r0]; }
+:leave is op=0x1e { return [link]; }
 :enter is op=0x20 [ mode=1; globalset(inst_next, mode); ] { delayslot_issues(2); r5 = 9; }
 :vanish is op=0x21 [ empty=1; globalset(inst_next, empty); ] { delayslot_issues(1); r5 = 9; }
 :pick is op=0x22 & mode=0 { r5 = 1; }
@@ -196,6 +217,9 @@ fn a_group_is_counted_in_instructions_of_any_length() {
         }
     }
 
+    let (len, ops) = m.group(&[&[0x16], SET3, SET6, SET3, INC].concat());
+    assert_eq!(len, 13);
+    assert_eq!(sets(&ops), [(R2, 0x4433), (R3, 0x7766), (R5, 9), (R2, 0x4433)]);
     let (len, ops) = m.group(&[&[0x1f, 0, 0][..], &SET6.repeat(15)].concat());
     assert_eq!(len, 3 + 15 * 6);
     assert_eq!(sets(&ops), [(R3, 0x7766); 15]);
@@ -277,6 +301,21 @@ fn slots_with_slots_or_no_bytes_are_refused() {
 fn a_refused_group_leaves_no_context_behind() {
     let mut m = Machine::new();
     let pick = |m: &Machine| sets(&m.lift(0x101).unwrap().1);
+    // An escaping fourth instruction invalidates the entire group, not
+    // just the second segment. A local conditional still works there.
+    for transfer in 0x19..=0x1e {
+        m.assert_refused(&[(0x100, &[0x18, 0x22, 1, 1, transfer])], 0x100);
+        assert!(m.engine.last_context_commits().is_empty());
+        assert_eq!(pick(&m), [(R5, 1)]);
+    }
+    m.map(&[(0x100, &[0x18, 0x22, 1, 1, 0x05])]);
+    {
+        let _scope = m.engine.decode_context_scope().unwrap();
+        let (len, ops) = m.lift(0x100).unwrap();
+        assert_eq!(len, 5);
+        assert_eq!(sets(&ops), [(R5, 2), (R5, 9)]);
+        assert_eq!(pick(&m), [(R5, 2)]);
+    }
     // The first slot is resolved under the committed mode, the second is missing.
     m.assert_refused(&[(0x100, &[0x20, 0x22])], 0x100);
     assert!(m.engine.last_context_commits().is_empty());
@@ -308,6 +347,9 @@ fn delayslot_still_counts_bytes() {
         let (got, ops) = m.group(&[&[0x15, 0x40, 0], &slots[..]].concat());
         assert_eq!((got, sets(&ops)), (len, writes));
     }
+    let (len, ops) = m.group(&[&[0x17, 0], SET3].concat());
+    assert_eq!(len, 5);
+    assert_eq!(sets(&ops), [(R2, 0x4433), (R2, 0x4433)]);
     assert_eq!(m.engine.base().max_delay_slot_bytes(), 4);
 
     // Only the new directive reserves address bits in temporaries.
@@ -327,9 +369,9 @@ fn the_compiler_rejects_bad_directives() {
         ("delayslot_issues(0);", "count must be from 1 to 15"),
         ("delayslot_issues(16);", "count must be from 1 to 15"),
         ("delayslot_issues(0x100000001);", "count must be from 1 to 15"),
-        ("delayslot_issues(1); delayslot_issues(1);", "Multiple delay slot directives"),
+        ("delayslot_issues(15); delayslot_issues(1);", "total exceeds 15"),
         ("delayslot(1); delayslot_issues(1);", "Multiple delay slot directives"),
-        ("slots(r0); delayslot_issues(1);", "Multiple delay slot directives"),
+        ("slots(r0); delayslot(1);", "Multiple delay slot directives"),
         ("<<other>> delayslot_issues(1);", "only allowed in the main section"),
     ] {
         let source = format!(
