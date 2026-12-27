@@ -3951,6 +3951,16 @@ scaffolding INDIRECTs. Documented seam: the multi-register call-return join
 rather than building the concat — the shipped models recover single-register
 call outputs; only the *function's own* return supports the join below.
 
+**A result read only from its second byte** (`p4_calls/kuna_highbyteret.rs`).
+When the one use of a call's result is `movzbl %ah,%eax`, dead-code removal has
+narrowed the creation to the byte at offset 1 of the return register by the time
+it is collected. The model characterizes that byte as `ContainsUnjustified`, so
+`fillin_map` rejects it, and the value printed as a local that nothing assigns.
+Before the map is derived, a lone trial of that shape on a little-endian target
+is widened back to the two low bytes: the CALL takes those as its output and a
+`SUBPIECE` after it defines the byte, so `(u8)(f() >> 8)` prints as such. It is
+always on, since the undefined local is wrong output.
+
 That collection walks *backwards* from the CALL and stops at the first op that
 is not a `CPUI_INDIRECT`, so it is exact only while the guard INDIRECTs form one
 unbroken run immediately before the CALL. Upstream keeps that run whole from both
