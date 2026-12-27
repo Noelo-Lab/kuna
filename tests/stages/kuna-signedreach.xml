@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/signedreach_x86_64</com>
+  <com>read symbols</com>
+  <com>load function store_below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load_below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_between</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_above</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the store that may go below its base stays inside one array" min="1" max="1">^  v1\[.*a1 &lt;= a0.*\] = a0 \* 9;</stringmatch>
+<stringmatch name="both slots are read after either store" min="2" max="2">^  return v1\[0\] \* 5 \+ v1\[1\];</stringmatch>
+<stringmatch name="the write below the base of a load is kept" min="1" max="1">^  v1\[0\] = a0 \* 7;</stringmatch>
+<stringmatch name="the load stays inside the array" min="1" max="1">^  return v1\[.*a1 &lt;= a0.*\] \+ 1;</stringmatch>
+<stringmatch name="a store over three slots leaves none of them to the old value" min="1" max="1">^  return \(a1 \+ a0\) \* 7 \+ v1\[2\] \* 5 \+ v1\[1\] \* 3 \+ v1\[0\];</stringmatch>
+<stringmatch name="an index that only goes up prints as before" min="1" max="1">^  v1\[[^-]*a0 &lt; a1[^-]*\] = a0 \* 9;</stringmatch>
+</decompilertest>

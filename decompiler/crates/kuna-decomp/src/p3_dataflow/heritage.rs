@@ -5618,7 +5618,8 @@ impl Heritage {
     ) {
         let uses = fd.obank().get(op).expect("generate_load_guard: stale op").uses_spacebase_ptr();
         if !uses {
-            self.load_guard.push(LoadGuard::set(op, spc, offset));
+            let start = crate::p6_variables::kuna_signedreach::access_start(fd, spc, op).unwrap_or(offset);
+            self.load_guard.push(LoadGuard::set(op, spc, start));
             fd.op_mark_spacebase_ptr(op);
         }
     }
@@ -5634,7 +5635,8 @@ impl Heritage {
     ) {
         let uses = fd.obank().get(op).expect("generate_store_guard: stale op").uses_spacebase_ptr();
         if !uses {
-            self.store_guard.push(LoadGuard::set(op, spc, offset));
+            let start = crate::p6_variables::kuna_signedreach::access_start(fd, spc, op).unwrap_or(offset);
+            self.store_guard.push(LoadGuard::set(op, spc, start));
             fd.op_mark_spacebase_ptr(op);
         }
     }

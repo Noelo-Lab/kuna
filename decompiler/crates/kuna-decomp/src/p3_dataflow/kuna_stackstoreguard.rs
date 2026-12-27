@@ -93,7 +93,8 @@ fn store_bound<'a>(
 ) -> &'a StoreReach {
     bounds.entry(guard.op).or_insert_with(|| StoreReach {
         bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
-            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
+            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op))
+            .or_else(|| crate::p6_variables::kuna_signedreach::access_window(fd, &guard.spc, guard.op)),
         slots: index_slots(fd, guard.op, &guard.spc),
     })
 }
