@@ -79,6 +79,7 @@ pub mod kuna_x87truncate;
 pub(crate) mod kuna_sdivpow2;
 pub(crate) mod kuna_smodpow2;
 pub mod kuna_opaquepredicate;
+pub(crate) mod kuna_rangepredicate;
 pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
 pub(crate) mod kuna_divnarrow;
