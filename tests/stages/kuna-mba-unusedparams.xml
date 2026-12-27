@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">8b4424108b4c240889caf7d20fafd1f6c2017407c7400405000000c70007000000c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="opaque"/>
+<bytechunk space="ram" offset="0x1040" readonly="true">8b4424108b4c240c89caf7d20fafd1c1e20f6689500ac3</bytechunk>
+<symbol space="ram" offset="0x1040" name="nullpoly"/>
+<bytechunk space="ram" offset="0x1080" readonly="true">57568b4424188b4c240c8b54241089d631ce89d721cf01d129ce8d0c7e83c10789085e5fc3</bytechunk>
+<symbol space="ram" offset="0x1080" name="cancel"/>
+<bytechunk space="ram" offset="0x10c0" readonly="true">8b4424108b4c240409c189caf7d20fafd1c1e21fc3</bytechunk>
+<symbol space="ram" offset="0x10c0" name="widesum"/>
+<bytechunk space="ram" offset="0x1100" readonly="true">5589e55683ec148b45188b45148b45108b450c8b45088b45148945f0c745f4000000008b45088b55f08b4df409d0894dec8945e88b45f08b55f48b4de889ce460fafcec1e11f01ca83c4145e5dc3</bytechunk>
+<symbol space="ram" offset="0x1100" name="spilled"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>lo fu opaque</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nullpoly</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu cancel</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu widesum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu spilled</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu opaque</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nullpoly</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu cancel</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu widesum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu spilled</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps the parameters read by a test that is never true" min="1" max="1">^  if \(~a1 \* a1 &amp; 1\)</stringmatch>
+<stringmatch name="both passes take four parameters where the used one is last" min="2" max="2">^void opaque\(unsigned int a0,unsigned int a1,unsigned int a2,unsigned int \*a3\)</stringmatch>
+<stringmatch name="both passes keep the parameter a null polynomial read" min="2" max="2">^void nullpoly\(unsigned int a0,unsigned int a1,[a-z0-9 ]+ a2,void \*a3\)</stringmatch>
+<stringmatch name="both passes keep the parameters of a cancelled sum" min="2" max="2">^void cancel\([a-z0-9 ]+ a0,[a-z0-9 ]+ a1,unsigned int a2,[a-z0-9 ]+ \*a3\)</stringmatch>
+<stringmatch name="both passes keep the parameters before the one returned" min="4" max="4">^[a-z0-9 ]+ (widesum|spilled)\([a-z0-9 ]+ a0,unsigned int a1,unsigned int a2,[a-z0-9 ]+ a3\)</stringmatch>
+<stringmatch name="mba drops the branch that is never taken and cancels the sum" min="3" max="3">^  \*a3 = 7;</stringmatch>
+<stringmatch name="mba prints the returned parameter alone" min="2" max="2">^  return a3;</stringmatch>
+<stringmatch name="no store goes through a pointer that was never set" min="0" max="0">\*v1 = |v1\)\[5\] =</stringmatch>
+</decompilertest>

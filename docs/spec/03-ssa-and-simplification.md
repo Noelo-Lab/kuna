@@ -5215,10 +5215,16 @@ is the conversion the instruction performs under that control word.
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
 (RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS and
-INT_LESSEQUAL. With `option opaquepredicate on` (default off, on in the
-`aggressive` preset, which `auto` selects for inputs under 500 KiB) a comparison that has the same result for every input is
-replaced by a `COPY` of that result, and constant-branch removal then deletes
-the arm that never runs. Control-flow obfuscation plants such comparisons in
+INT_LESSEQUAL. Where `option opaquepredicate` lets it act, a comparison that
+has the same result for every input is replaced by a `COPY` of that result, and
+constant-branch removal then deletes the arm that never runs. `auto` (the
+default) acts in a function whose recovered body sets
+`BodyPolicy::fold_opaque_predicates` (the `devirtualize` technique, chapter
+[10](10-deobfuscation.md)) and in every function when the `mba` technique is
+named (`ArchContext::deobfuscate_mba`); elsewhere it does nothing. `on` acts in
+every function and `off` in none, whatever is being deobfuscated. The
+`aggressive` preset, which mode `auto` selects for inputs under 500 KiB, sets
+`on`. Control-flow obfuscation plants such comparisons in
 front of real code: `x * (x + 1)` is always even, `x * x` is 0 or 1 modulo 4,
 `(x | y) - (x & y)` always equals `x ^ y`. The rule folds only on an exact
 proof, of which there are three.
@@ -5258,6 +5264,14 @@ is always true (difference zero) or always false. An operation that does not
 fit the layer it is met in — a product of two inputs, an `INT_AND` with a mask
 — is itself taken as an input, which only makes the claim proven stronger.
 
+*An inequality beside an ordering.* Where `mba` is named, a comparison proving
+`a != b` is kept when folding it would only drop a term next to an ordering of
+the same two values: `a != b` under `&&`, or `a == b` under `||`, as in the
+`!(a < b || a == b)` of a branch-if-above (`kuna_opaquepredicate.rs
+(narrows_an_ordering)`). The rule pool then turns the pair into one comparison,
+`b < a`; folding first would leave `b <= a`. Where folding decides the whole
+condition, or there is no such partner, the comparison folds.
+
 *Bounds.* A free Varnode, a value wider than 8 bytes, a third input, or a
 tree of more than 48 operations proves nothing, and the comparison is left as
 it is. The rule does not fire inside jump-table recovery: the recovery copy of
@@ -5265,11 +5279,18 @@ the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
 the last entry from the recovered table. A comparison that some assignment
-distinguishes, such as `x * (x + 2) & 1`, is left alone too. Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
-folds on the same proof, including when it is one half of a flag-derived
-`<=`. The option is off by default because the predicate is part
-of what the binary does: with it folded, the output no longer shows that the
-function was obfuscated or which blocks the bogus edges reached.
+distinguishes, such as `x * (x + 2) & 1`, is left alone too. So is one that reads
+the address of a stack slot in a function that realigns its frame (`and esp,-32`)
+or rounds an address to more than the entry alignment
+(`kuna_framealign.rs (frame_distances_are_exact)`): the rounded address has one
+fixed offset here, but its true distance to the rest of the frame depends on the
+caller, so `(unsigned)&a - 80 == (unsigned)loc` is true for some callers and
+false for others (`tests/stages/kuna-opaquepredicate-realigned.xml`). Nothing
+restricts the rule to obfuscated code: `x * 8 == 0x3f` folds on the same proof,
+including when it is one half of a flag-derived `<=`. Outside deobfuscation the
+default leaves the predicate in place because it is part of what the binary does:
+with it folded, the output no longer shows that the function was obfuscated or
+which blocks the bogus edges reached.
 
 **flagcompare** (GH-1276 / GH-8777) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_flagcompare.rs`, two rules

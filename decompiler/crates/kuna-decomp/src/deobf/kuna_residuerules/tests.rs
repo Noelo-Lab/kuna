@@ -6,16 +6,23 @@ use kuna_base::{
 };
 use std::rc::Rc;
 
-fn fixture(devirtualized: bool) -> (Funcdata, OpId) {
+pub(in crate::deobf) fn fixture(devirtualized: bool) -> (Funcdata, OpId) {
+    let (mut fd, anchor) = fixture_in(|_| {});
+    if devirtualized {
+        fd.kuna_set_body(Some(std::rc::Rc::new(crate::kuna_body::RecoveredBody::with_policy(crate::kuna_body::BodyPolicy { residue_rules: true, ..Default::default() }))));
+    }
+    (fd, anchor)
+}
+
+pub(in crate::deobf) fn fixture_in(configure: impl FnOnce(&mut ArchContext)) -> (Funcdata, OpId) {
     let mut manager = AddrSpaceManager::new();
     manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
     manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
     let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1));
     manager.insert_space(ram.clone()).unwrap();
-    let mut fd = Funcdata::new("vm", "vm", Rc::new(ArchContext::new(manager)), Address::new(ram.clone(), 0x1000), 0x10000000, 0x40).unwrap();
-    if devirtualized {
-        fd.kuna_set_body(Some(std::rc::Rc::new(crate::kuna_body::RecoveredBody::with_policy(crate::kuna_body::BodyPolicy { residue_rules: true, ..Default::default() }))));
-    }
+    let mut arch = ArchContext::new(manager);
+    configure(&mut arch);
+    let mut fd = Funcdata::new("vm", "vm", Rc::new(arch), Address::new(ram.clone(), 0x1000), 0x10000000, 0x40).unwrap();
     let root = fd.bblocks_ref().root.unwrap();
     let block = fd.bblocks_mut().new_block_basic(root);
     let anchor = fd.new_op(1, Address::new(ram, 0x1000));
@@ -24,13 +31,13 @@ fn fixture(devirtualized: bool) -> (Funcdata, OpId) {
     (fd, anchor)
 }
 
-fn input(fd: &mut Funcdata, width: i32, offset: u64) -> VarnodeId {
+pub(in crate::deobf) fn input(fd: &mut Funcdata, width: i32, offset: u64) -> VarnodeId {
     let ram = fd.get_arch().manage().get_space_by_name("ram").unwrap().clone();
     let vn = fd.vbank_mut().create(width, Address::new(ram, offset), Rc::new(Datatype::new(width, Meta::TYPE_UNKNOWN)));
     fd.vbank_mut().set_input(vn, &mut |_, _, _| Ok(())).unwrap()
 }
 
-fn k(fd: &mut Funcdata, width: i32, value: u64) -> VarnodeId {
+pub(in crate::deobf) fn k(fd: &mut Funcdata, width: i32, value: u64) -> VarnodeId {
     fd.new_constant(width, value & calc_mask(width))
 }
 
@@ -80,11 +87,11 @@ impl Ops<'_> {
     }
 }
 
-fn evaluate(fd: &Funcdata, vn: VarnodeId, inputs: &[(VarnodeId, u64)]) -> u64 {
+pub(in crate::deobf) fn evaluate(fd: &Funcdata, vn: VarnodeId, inputs: &[(VarnodeId, u64)]) -> u64 {
     evaluate_memo(fd, vn, inputs, &mut std::collections::HashMap::new())
 }
 
-fn evaluate_memo(fd: &Funcdata, vn: VarnodeId, inputs: &[(VarnodeId, u64)], memo: &mut std::collections::HashMap<VarnodeId, u64>) -> u64 {
+pub(in crate::deobf) fn evaluate_memo(fd: &Funcdata, vn: VarnodeId, inputs: &[(VarnodeId, u64)], memo: &mut std::collections::HashMap<VarnodeId, u64>) -> u64 {
     if let Some(v) = memo.get(&vn) {
         return *v;
     }
@@ -101,9 +108,15 @@ fn evaluate_memo(fd: &Funcdata, vn: VarnodeId, inputs: &[(VarnodeId, u64)], memo
     let b = op.get_in(1).map(|v| evaluate_memo(fd, v, inputs, memo)).unwrap_or(0);
     let value = match op.code() {
         CPUI_COPY | CPUI_INT_ZEXT => a,
+        CPUI_PTRSUB => a.wrapping_add(b),
+        CPUI_PTRADD => {
+            let scale = evaluate_memo(fd, op.get_in(2).unwrap(), inputs, memo);
+            a.wrapping_add(b.wrapping_mul(scale))
+        }
         CPUI_PIECE => (a << (8 * size(fd, op.get_in(1).unwrap()))) | b,
         CPUI_SUBPIECE => a.checked_shr(b as u32 * 8).unwrap_or(0),
         CPUI_INT_RIGHT => a.checked_shr(b as u32).unwrap_or(0),
+        CPUI_INT_LEFT => a.checked_shl(b as u32).unwrap_or(0),
         CPUI_INT_AND => a & b,
         CPUI_INT_OR => a | b,
         CPUI_INT_XOR => a ^ b,
@@ -143,7 +156,7 @@ fn samples(n: usize) -> Vec<u64> {
 
 /// Apply `rule` to the definition of `root` and check the value is unchanged on
 /// many assignments of `vars`; returns the rewritten op's code.
-fn check(fd: &mut Funcdata, rule: &mut dyn Rule, root: VarnodeId, vars: &[VarnodeId]) -> Option<OpCode> {
+pub(in crate::deobf) fn check(fd: &mut Funcdata, rule: &mut dyn Rule, root: VarnodeId, vars: &[VarnodeId]) -> Option<OpCode> {
     let values = samples(64);
     let assignments: Vec<Vec<(VarnodeId, u64)>> = (0..values.len())
         .map(|i| {
@@ -519,22 +532,22 @@ fn a_zero_extended_pushf_image_keeps_only_the_masked_flags() {
 }
 
 /// A small deterministic generator for the exhaustive rule checks.
-struct Rng(u64);
+pub(in crate::deobf) struct Rng(pub(in crate::deobf) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(in crate::deobf) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(in crate::deobf) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 }
 
 /// Every node's value for every pair of byte inputs `(a, b)`, row `a * 256 + b`.
-fn table(fd: &Funcdata, nodes: &[VarnodeId], a: VarnodeId, b: VarnodeId) -> Vec<Vec<u64>> {
+pub(in crate::deobf) fn table(fd: &Funcdata, nodes: &[VarnodeId], a: VarnodeId, b: VarnodeId) -> Vec<Vec<u64>> {
     let mut vals: Vec<Vec<u64>> = vec![Vec::with_capacity(65536); nodes.len()];
     for r in 0..65536u64 {
         let mut memo = std::collections::HashMap::new();

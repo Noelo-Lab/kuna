@@ -188,7 +188,7 @@ mod tests {
             "a drive or a batch sets it before it is read, and puts it back or takes it at its end",
             &[
                 "format_override_callpoints", "kuna_drive_depth", "kuna_float_scan_batch", "kuna_fn_deadline",
-                "kuna_pending_dyn_recs", "kuna_pending_name_recs", "kuna_pending_proto_model", "kuna_prior_names",
+                "kuna_mba_withdrawn", "kuna_pending_dyn_recs", "kuna_pending_name_recs", "kuna_pending_proto_model", "kuna_prior_names",
                 "kuna_record_names", "kuna_settle_caller_reads", "kuna_stdarg_clash", "kuna_tail_callee_batch",
             ],
         ),

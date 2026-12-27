@@ -115,6 +115,7 @@ mod kuna_varargnamed; // (kuna) the named registers a variadic function hands on
 pub mod kuna_varargsave; // (kuna) the x86-64 System V register-save prologue is va_start, not code
 pub mod kuna_homespill; // (kuna) a Windows x64 argument register spilled to its home slot is a parameter
 pub mod kuna_lockedcallargs; // (kuna) argument registers a caller fills against a locked prototype
+pub mod kuna_foldedreads;
 pub mod kuna_vfpvariadic; // (kuna) a declared ARM hard-float variadic function returns under the base standard
 pub mod kuna_varargformat;
 pub mod kuna_varargtransfer;

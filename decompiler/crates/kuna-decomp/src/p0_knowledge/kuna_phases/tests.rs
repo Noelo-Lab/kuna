@@ -807,6 +807,7 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // over an enum field; its live value is
                             // `Architecture::select_arith`.
                             | "selectarith"
+                            | "opaquepredicate"
                             // (kuna) `typemerge` takes `on|off|evident` over
                             // an enum field; its live value is
                             // `Architecture::type_merge`.
