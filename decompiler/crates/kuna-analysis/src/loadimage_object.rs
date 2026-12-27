@@ -3384,7 +3384,9 @@ pub fn arm_entry_thumb_hint(file: &object::File, bytes: &[u8]) -> Option<u64> {
 /// which states a Thumb entry (AAELF32, "ELF Header"), where no function or
 /// mapping symbol states an instruction set, as in a stripped image. An image
 /// that is Thumb throughout (its build attributes, or a Cortex-M vector table)
-/// is left to its own paints, which the walk's seed would split.
+/// is left to its own paints, which the walk's seed would split, and so is one
+/// whose Thumb `main` lies before the entry: the paint from `main` on already
+/// covers the entry and the code after it.
 fn elf_bare_thumb_entry(file: &object::File) -> Option<u64> {
     let entry = file.entry();
     let bare = |sym: object::Symbol| {
@@ -3395,7 +3397,8 @@ fn elf_bare_thumb_entry(file: &object::File) -> Option<u64> {
         && entry & 1 == 1
         && file.symbols().chain(file.dynamic_symbols()).all(bare)
         && !crate::loader::kuna_armfloatabi::thumb_only(file)
-        && crate::analyzers::entry::cortexm_vector_table(file, true).is_none())
+        && crate::analyzers::entry::cortexm_vector_table(file, true).is_none()
+        && crate::analyzers::entry::thumb_entry_paints(file).iter().all(|paint| paint.addr > entry))
     .then_some(entry & !1)
 }
 
@@ -4259,10 +4262,20 @@ mod tests {
         assert_eq!(image.image_entry(), Some(0x401000), "the retained entry is a code address");
     }
 
+    /// Makes the `.symtab` header of the little-endian ELF32 `bytes` an unused one.
+    fn hide_symtab(bytes: &mut [u8]) {
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let count = word(48) & 0xffff;
+        let header = (0..count).map(|i| word(32) + 40 * i).find(|&at| word(at + 4) == 2).expect("a .symtab");
+        bytes[header + 4..header + 8].fill(0);
+    }
+
     /// An ELF's odd `e_entry` seeds the walk only where nothing else states an
     /// instruction set: `entrymain_arm` holds no function or mapping symbol,
     /// `arm_thumb_linked_le32` holds both, the entry of `armpoolgrid_le32` is
-    /// even, and `cortexm_ccm_vectors_le32` holds a Cortex-M vector table.
+    /// even, and `cortexm_ccm_vectors_le32` holds a Cortex-M vector table. The
+    /// Thumb `main` of `armfloat_libm_hard` lies before its entry, so a copy
+    /// without the symbol table takes no seed either.
     #[test]
     fn a_bare_elf_s_thumb_entry_seeds_the_entry_walk() {
         for (name, seed) in [
@@ -4276,6 +4289,13 @@ mod tests {
             let file = object::File::parse(bytes.as_slice()).expect("parse the fixture");
             assert_eq!(arm_entry_thumb_hint(&file, &bytes), seed, "{name}");
         }
+
+        let path = format!("{}/tests/fixtures/armfloat_libm_hard", env!("CARGO_MANIFEST_DIR"));
+        let mut bytes = std::fs::read(&path).expect("read the fixture");
+        hide_symtab(&mut bytes);
+        let file = object::File::parse(bytes.as_slice()).expect("parse the fixture");
+        assert!(file.symbols().next().is_none() && file.entry() & 1 == 1);
+        assert_eq!(arm_entry_thumb_hint(&file, &bytes), None);
     }
 
     #[test]

@@ -1489,7 +1489,7 @@ fn arm_main_target_raw(file: &object::File, entry: u64) -> Option<u64> {
 /// for `arm_markers`). Emits `TMode=1` at the discovered `main`'s even VMA when
 /// its pointer had bit 0 set (a Thumb function). Empty on every non-ARM arch and
 /// when `main` is A32 (the default `TMode=0` already decodes it).
-fn thumb_entry_paints(file: &object::File) -> Vec<ContextPaint> {
+pub(crate) fn thumb_entry_paints(file: &object::File) -> Vec<ContextPaint> {
     let mut out = Vec::new();
     if file.architecture() != object::Architecture::Arm {
         return out;
