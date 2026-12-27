@@ -4871,6 +4871,22 @@ provide processor-version and privilege-appropriate reads and masked writes.
 Register and immediate MSR update NZCVQ only when the flag byte is selected,
 preserving arithmetic flags across control-only writes.
 
+### AndeStar V5 EXEC.IT tables
+
+`exec.it` and `nexec.it` execute the 32-bit word at `(uitb.ADDR + index) << 2`
+as if it stood at the site, two bytes long. The rows in
+`specs/Ghidra/Processors/RISCV/data/languages/andestar_v5.exectable.sinc` read that
+word with `fetch` into the `xtword` context bits and decode it in the `xinsn`
+subtable. They apply only when the processor spec sets `xtable=1` and `uitb`, because
+the table address is known only to the program. With `xtable=0`, the default, the three
+rows in `andestar_v5.instr.sinc` still jump to the `ExecTable` overlay.
+
+PC-relative results use the address of the site and links use the site plus 2.
+A table `jal` is **not** PC-relative: its target is `PC[31:21]` joined with the
+21 low bits held in the word. A missing entry, or a word with no row, is `unimpl`.
+Covered by `kuna-sleigh/tests/andes_instruction_table.rs`, which compares each
+form with the ordinary decoding of the same word at the same address.
+
 ### RISC-V Zcmp and Zcmt (GH-1630)
 
 The Zc code-size extensions (`specs/Ghidra/Processors/RISCV/data/languages/riscv.zc.sinc`)
