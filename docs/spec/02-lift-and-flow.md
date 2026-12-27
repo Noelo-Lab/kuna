@@ -4871,6 +4871,16 @@ provide processor-version and privilege-appropriate reads and masked writes.
 Register and immediate MSR update NZCVQ only when the flag byte is selected,
 preserving arithmetic flags across control-only writes.
 
+### NDS32 EX9.IT tables
+
+The `ex9` language variants use the same 32-bit rows for words in the stream
+and words from the instruction table. Set `ex9_known` and `ex9_base` where the
+base is known and fixed. An indexed jump takes bits 31 to 25 from the address
+of the two-byte instruction, bits 24 to 1 from the entry and a zero low bit.
+A call saves the address after the two-byte instruction, not after the entry.
+An unavailable or 16-bit entry stays opaque. See `tests/stages/kuna-nds32-ex9.xml`
+and the NDS32 example in `docs/sleigh-specs.md`.
+
 ### RISC-V Zcmp and Zcmt (GH-1630)
 
 The Zc code-size extensions (`specs/Ghidra/Processors/RISCV/data/languages/riscv.zc.sinc`)

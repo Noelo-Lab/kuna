@@ -23,6 +23,9 @@ mod local_collisions;
 #[path = "macrobuilder_golden.rs"]
 mod macrobuilder_golden;
 
+#[path = "nds32_ex9.rs"]
+mod nds32_ex9;
+
 #[path = "pattern_diagnostics.rs"]
 mod pattern_diagnostics;
 
