@@ -31,6 +31,32 @@ fn specs() -> String {
     repo_root().join("specs").to_str().unwrap().to_string()
 }
 
+#[test]
+fn word_addressed_tail_uses_the_assembly_address_and_the_c_name() {
+    // MVO R0,4; JR R5; HLT; two DATA words.
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("store.bin");
+    std::fs::write(&image, [2, 0x40, 0, 4, 0, 0xaf, 0, 0, 0x12, 0x34, 0x56, 0x78]).unwrap();
+    for mode in ["buffered", "stream"] {
+        let dir = tmp.path().join(mode);
+        let sp = specs();
+        let mut args = vec![
+            "decompile-project", image.to_str().unwrap(), "--raw-image", "--target", "CP1600:BE:16:default",
+            "--base", "0", "--entry", "0", "-o", dir.to_str().unwrap(), "--sleighpath", &sp,
+        ];
+        if mode == "stream" {
+            args.push("--stream");
+        }
+        let (_, stderr, ok) = run_kuna(&args);
+        assert!(ok, "{stderr}");
+        let (c, _, asm, _) = artifacts(&dir, "store.bin");
+        let body = std::fs::read_to_string(c).unwrap();
+        let listing = std::fs::read_to_string(asm).unwrap();
+        assert!(body.contains("dat_8 = "), "{body}");
+        assert!(listing.contains("dat_8:  ; 0x4\n  00000004: 12 34 56 78"), "{listing}");
+    }
+}
+
 /// A unique per-test output directory under the system temp dir.
 fn out_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

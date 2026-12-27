@@ -1186,15 +1186,14 @@ impl ConsoleProgram {
         }
     }
 
+    pub(crate) fn output_unit_bytes(&self, space: &AddrSpace) -> u64 {
+        self.raw_address_units.map_or(1, |_| u64::from(space.get_word_size()))
+    }
+
     /// Convert an engine address to its own space's target units for raw input.
     pub fn output_address_offset(&self, address: &Address) -> u64 {
         let value = address.get_offset();
-        if self.raw_address_units.is_none() {
-            return value;
-        }
-        address.get_space().map_or(value, |space| {
-            code_offset_in_target_units(value, u64::from(space.get_word_size()))
-        })
+        address.get_space().map_or(value, |space| value / self.output_unit_bytes(space))
     }
 
     /// Convert an exclusive engine byte end to target address units, rounding
