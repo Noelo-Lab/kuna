@@ -1271,6 +1271,16 @@ or writing an expression such as `fld + 0`, compiles
 (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (build_constructor_pattern)`,
 `decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (gen_min_pattern)`).
 
+A context assignment runs while the instruction is still being parsed, before
+its length is known, so it cannot use `inst_next` or `inst_next2`. The compiler
+follows the definitions of the operands an assignment names, so
+`[ tgt = inst_next + simm; mode = tgt; ]` is rejected like
+`[ mode = inst_next; ]`. An operand that only prints such an address, or names
+the target of a `globalset`, is still accepted: both are evaluated after the
+parse. If a malformed `.sla` file contains such an assignment, decoding returns
+an error (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (validate_context_expression)`,
+`decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (address_value)`).
+
 The consistency checker rejects a temporary that is read exactly once and
 written exactly once in the same semantic section when the read precedes or
 occurs in the write operation. This fatal error propagates through constructor

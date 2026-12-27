@@ -18,7 +18,7 @@
 //! lossily to UTF-8 (`.sla` identifiers are ASCII).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -919,6 +919,69 @@ pub struct ContextOp {
     shift: i32,
 }
 
+/// Reject a context expression that needs what the parse has not found yet: an
+/// operand's offset, or the address of the next instruction, whether named
+/// directly or through the definitions of its operands.
+fn validate_context_expression(patexp: &PatternExpression, table: &SymbolTable) -> KunaResult<()> {
+    const NEXT: &str = "Cannot use 'inst_next' or 'inst_next2' to set context variable";
+    let mut values: Vec<&PatternValue> = Vec::new();
+    patexp.list_values(&mut values); // Get all the expression tokens
+    let mut seen = BTreeSet::new();
+    let mut nested: Vec<&PatternValue> = Vec::new();
+    for value in values {
+        let val = match value {
+            PatternValue::EndInstructionValue(_) | PatternValue::Next2InstructionValue(_) => {
+                return Err(KunaError::sleigh(NEXT));
+            }
+            PatternValue::OperandValue(val) => val,
+            _ => continue,
+        };
+        // Certain operands cannot be used in context expressions
+        // because these are evaluated BEFORE the operand offset
+        // has been recovered. If the offset is not relative to
+        // the base constructor, then we throw an error
+        if !table.operand_value_is_constructor_relative(val)? {
+            return Err(KunaError::sleigh(format!(
+                "{}: cannot be used in context expression",
+                name_text(table.operand_value_name(val)?)
+            )));
+        }
+        nested.push(value);
+        while let Some(value) = nested.pop() {
+            let uses_next = match value {
+                PatternValue::EndInstructionValue(_) | PatternValue::Next2InstructionValue(_) => true,
+                PatternValue::OperandValue(operand) => {
+                    let ct = table.get_constructor(ConstructorRef {
+                        table_id: operand.table_id(),
+                        ct_id: operand.ct_id(),
+                    })?;
+                    let id = ct.get_operand(operand.index())?;
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    let symbol = table.operand_symbol(id)?;
+                    if let Some(definition) = symbol.get_defining_expression() {
+                        definition.list_values(&mut nested);
+                        false
+                    } else if let Some(id) = symbol.get_defining_symbol() {
+                        matches!(table.symbol(id)?.kind(), SymbolKind::End(_) | SymbolKind::Next2(_))
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if uses_next {
+                return Err(KunaError::sleigh(format!(
+                    "{}: {NEXT}",
+                    name_text(table.operand_value_name(val)?)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ContextOp {
     /// C++ `ContextOp(int4 startbit,int4 endbit,PatternExpression *pe)`.
     pub fn new(startbit: i32, endbit: i32, pe: PatternExpression) -> KunaResult<ContextOp> {
@@ -947,30 +1010,13 @@ impl ContextOp {
 
     /// C++ `ContextOp::validate`: error if the expression uses an operand
     /// that is not constructor-relative (such operands are evaluated BEFORE
-    /// their offset is recovered).
+    /// their offset is recovered), or one defined with the next address.
     pub fn validate(&self, table: &SymbolTable) -> KunaResult<()> {
         let patexp = self
             .patexp
             .as_ref()
             .ok_or_else(|| KunaError::sleigh("context op has no expression (not decoded)"))?;
-        let mut values: Vec<&PatternValue> = Vec::new();
-        patexp.list_values(&mut values); // Get all the expression tokens
-        for value in values {
-            let PatternValue::OperandValue(val) = value else {
-                continue;
-            };
-            // Certain operands cannot be used in context expressions
-            // because these are evaluated BEFORE the operand offset
-            // has been recovered. If the offset is not relative to
-            // the base constructor, then we throw an error
-            if !table.operand_value_is_constructor_relative(val)? {
-                return Err(KunaError::sleigh(format!(
-                    "{}: cannot be used in context expression",
-                    name_text(table.operand_value_name(val)?)
-                )));
-            }
-        }
-        Ok(())
+        validate_context_expression(patexp, table)
     }
 
     /// C++ `ContextOp::apply`.
