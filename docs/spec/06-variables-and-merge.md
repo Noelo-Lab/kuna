@@ -3100,7 +3100,7 @@ remainder cannot reach, is also at most the divisor less one
 an index multiplied or shifted left by a constant is bounded by its operand's
 bound times that constant. A right shift (an arithmetic one of an operand below
 its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
-keep their operand's bound, and a counted
+keep their operand's bound, an `LZCOUNT` is at most its input's bit width, and a counted
 loop's counter, counting up or down, is bounded by its loop's exit test
 (`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
 reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather

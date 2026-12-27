@@ -4200,6 +4200,8 @@
     "data:STORE REACH CONSTANTS #7: tally's array does not run on into the array zeroed after it",
     "data:STORE REACH CONSTANTS A64 #1: the array keeps its sixth element",
     "data:STORE REACH CONSTANTS A64 #2: the last element is not a scalar",
+    "data:STORE REACH LZCOUNT #1: the leading zeros are not shifted in ahead of the indexed \\u{ writes",
+    "data:STORE REACH LZCOUNT #2: the output reads the indexed byte buffer",
     "data:STORE REACH ZERO RUN #1: the return reads c[3] and a[0] after the indexed stores",
     "data:STORE REACH ZERO RUN #2: the bounded index keeps its array at eight shorts",
     "data:STORECOPYEFFECTS #1: the three live writes of nine survive",
