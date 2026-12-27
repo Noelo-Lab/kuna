@@ -2224,7 +2224,14 @@ lattice never settled (the 7-pass ceiling) declines.
 The evidence is one read-only walk of the live `LOAD`/`STORE` ops. Each address
 operand is peeled through `COPY`, `CAST` and constant `INT_ADD`/`PTRADD`/`PTRSUB`
 to a `(base, byte offset)` pair; the access width and the loaded or stored
-value's type are recorded per offset. Phis are **not** peeled. Chasing a
+value's type are recorded per offset. The constants count addresses, so the
+offset is their sum times the word size of the space the op accesses
+(`kuna_structsynth.rs (access_unit)`): two stores two addresses apart in a space
+of 16-bit words have members four bytes apart. The pointer to the record gets
+that word size, and a base accessed through spaces of different word sizes
+declines. The same conversion applies to indexed strides: four 16-bit words
+are one step through an array of eight-byte values. Padding counts target
+characters rather than assuming one byte per `char`. Phis are **not** peeled. Chasing a
 loop-carried `MULTIEQUAL` to its root reports offsets `{0, 1}` for
 `while (*p) p = &p[1]`, which would synthesize a two-field structure over a
 string, so a base that reaches a phi at all declines — an induction variable is
@@ -2249,7 +2256,9 @@ function that writes ten of a buffer's twelve bytes is ordinary, and demanding
 exact contiguity made any such buffer a structure — but not at pointer width,
 where a record with an untouched member between two observed ones is the common
 case (`gnulib`'s `struct hash_table` is ten pointer-sized members whose readers
-touch different subsets of them). The rule takes `int fd[2]` only in its plain form; an optimized
+touch different subsets of them). Two offsets are elements only below pointer
+width, or where each fills one address: a word-addressed pair is no more a
+record than two adjacent `char`s are. The rule takes `int fd[2]` only in its plain form; an optimized
 one that also saves and restores the pair as a single 8-byte word has mixed
 widths, and it is the layout prune below that declines it, by leaving a single
 field where two elements sat inside the wide access. A buffer whose *last*
@@ -2326,7 +2335,7 @@ and `memmove`; typed on its accesses the record would print that address as
 `(char *)n - 8`, a header its pointer is past, would print `&a0[-1].field_0xc[4]`
 the same way; the address before the pointer declines a `locals` record too
 while `structheadless` is on, and not under `off`. The bytes before the first access become the same
-`undefined1` filler a hole becomes, so the exported header still puts every
+array filler a hole becomes, so the exported header still puts every
 field at its own offset. It is the common shape of a record a function reads only partly: `ls`
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
 `linkok` at 0x30, 0xac and 0xb9 and nothing at 0, and prints each read as a
@@ -2437,20 +2446,20 @@ two such ranges either nest or are disjoint, so the surviving layout cannot
 overlap at all — one sweep in offset order decides it.
 
 What survives is then made **dense**: every byte from 0 to the end of the last
-surviving field belongs to a member, a gap becoming an
-`undefined1 field_0x<hex>[N]` member of alignment 1 at the offset it is named
-for. That is not tidiness. `printc.cc:1015-1033` resolves an address inside a
+surviving field belongs to a member. A gap becomes an array at its named
+offset: `undefined1 field_0x<hex>[N]` for N bytes with a one-byte `char`,
+`undefined2 field_0x<hex>[N/2]` for an even gap with a two-byte `char`. That is not tidiness. `printc.cc:1015-1033` resolves an address inside a
 structure to the field that contains it and, when no field does, invents the
 member name `field_0x<hex>` anyway, while `compose_type_body` renders the same
 gap in the exported header as `undefined1 _pad<hex>[N]` — so a body would name a
 member the header does not declare. The gaps are reachable without a
 dereference, because address arithmetic gets there: `p + 8` handed to a callee
-prints `&p->field_0x8`. Filler is always an array, one byte included, so that an
+prints `&p->field_0x8`. Filler is always an array, even for one element, so that an
 array-typed member is exactly the padding and never a field the pass claims.
 
 The structure's size is the end of its last surviving field rounded up to the
 width of the widest surviving field, and the bytes that rounding adds are
-covered by an `undefined1` filler member like any other gap — so a layout whose
+covered by a filler member like any other gap — for example, a layout whose
 last field is a `uint4` at 0xc8 next to an `int8` somewhere below it is 0xd0
 bytes with `undefined1 field_0xcc[4]` on the end, not 0xcc bytes. That is what a
 C compiler does with the same members, and the body depends on it: `a0[1]` on a
