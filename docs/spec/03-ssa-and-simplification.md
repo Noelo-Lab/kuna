@@ -5265,7 +5265,13 @@ the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
 the last entry from the recovered table. A comparison that some assignment
-distinguishes, such as `x * (x + 2) & 1`, is left alone too. Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
+distinguishes, such as `x * (x + 2) & 1`, is left alone too. So is one that
+reads the address of a stack slot in a function that realigns its frame
+(`and esp,-32`) or rounds an address to more than the entry alignment
+(`kuna_framealign.rs (frame_distances_are_exact)`): the rounded address has one
+fixed offset here, but its distance to the rest of the frame depends on the
+caller, so `(unsigned)&a - 80 == (unsigned)loc` is true for some callers and
+false for others (`tests/stages/kuna-opaquepredicate-realigned.xml`). Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
 folds on the same proof, including when it is one half of a flag-derived
 `<=`. The option is off by default because the predicate is part
 of what the binary does: with it folded, the output no longer shows that the
