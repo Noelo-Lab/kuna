@@ -870,7 +870,9 @@ its allocation capacities are retained across instructions. Reset empties each
 node's child list without clearing its reserved slots; resolution appends children
 in operand order as plain arena indices. The list length marks the resolved prefix,
 so links need no separate null tag. An operand not yet linked remains unresolved, including during
-instruction-local context evaluation. Simultaneously
+instruction-local context evaluation. When a large instruction grows the
+arena, a pending `globalset` still resolves its target operand in the
+constructor that requested the change. Simultaneously
 live main-instruction, `inst_next2`, and delay-slot resolutions hold distinct
 contexts, and a guard returns each context after successful translation or an
 error. The pool keeps each context in a box, transferring ownership through

@@ -411,6 +411,9 @@ impl ParserContext {
                 *child += amount;
             }
         }
+        for commit in &mut self.contextcommit {
+            commit.point += amount;
+        }
         self.base_state += amount;
         self.alloc += amount as i32;
     }
