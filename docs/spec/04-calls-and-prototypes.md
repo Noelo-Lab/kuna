@@ -1499,6 +1499,43 @@ classification, and the two `bash` `xrealloc` drops it no longer takes: there th
 callee reaches `call sbrk@plt` with `rdx` unwritten and kuna has no signature for
 `sbrk`, so the import answers nothing and a correct drop is given up.
 
+A call through a pointer has no callee to ask, so the same option judges it on
+the caller alone (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_leftover.rs
+(drop_leftover_arguments)`). Every byte of the trailing register argument is
+followed back through copies, joins, pieces and stack saves, and each value it can
+come from has to be one the caller did not place for this call:
+
+* what an earlier call left in that same register, in a convention that never
+  returns anything there. `rdx` on System V may be the second half of the earlier
+  call's result, so it is kept;
+* a constant that an earlier call, on every path to this one, took in the same
+  register;
+* the remainder of a division.
+
+One of them must be what a call through a pointer left. A compiler cannot know
+which registers an unknown callee keeps, so on that path the argument would have no
+value at all. What a direct call left does not count for this, because gcc's
+`-fipa-ra` keeps a value in a register across a callee it has seen. A value written
+on any path (another constant, a load, a parameter, a call's result) keeps the
+argument, and at least one argument remains. A handler recovered from a virtual
+machine shows the difference to compiled code: the machine saves every register
+around a call and loads it again, which looks like a value moved into the
+argument register, so `(*close)(p)` printed `(*close)(p,v5)` with `v5` either the
+1 an earlier call took or an `rdx` nothing assigned.
+
+A declared `...` callee whose format converts nothing takes no register argument
+past its named ones (`kuna_leftover.rs (drop_unformatted_arguments)`). A call that
+also has a trailing stack argument is left as it is: a slot one call gives up is
+offered to the next, and `tests/stages/kuna-formatstring-static.xml` shows three
+calls of gnulib's `version_etc` gaining the slots a fourth lost. The callee must be a
+`printf` by name, or name its last parameter `fmt` or `format`, as for the format
+of a variadic tail above; `scanf` is excluded. The format must be a constant
+pointer to text in which every `%` is doubled. Where the text is read-only that
+settles it. Text in writable memory may be different at run time, so there each
+argument must also be, on some path, what an earlier call left in its register. An
+empty string in writable memory is taken for a buffer and proves nothing.
+Both are pinned by `tests/stages/kuna-leftover.xml`.
+
 The `Register` (unordered) variant skips all ordering logic: every active
 trial that lands justified in an entry is a parameter
 (`fillin_map_register`). The output variant first lets the model rules claim
@@ -13313,6 +13350,30 @@ global; e2fsck's `ext2fs_iblk_set` and `set_undo_io_backup_file`
 goes from `char` to `unsigned long`, its reader only renumbered; and dash's
 `hashvar` and bash -O0's `pshash_getbucket`, which compute a pointer in 32 bits,
 return 64-bit values (a `char *` for bash).
+
+### A return register one path leaves as it was (`kuna_leftover.rs`)
+
+`void f(T *p) { if (p) g(p); }` leaves `g`'s result in `rax` on one path and its
+caller's `rax` on the other. Code that saves the register and loads it again, as
+the exit of a virtual machine does, passes return recovery as a value moved into
+the return register, and the function printed `return v1;` with a `v1` nothing
+assigned on the second path. So does clang's `push rax; call g; pop rax; ret`, which
+aligns the stack and returns with the `rax` it was entered with.
+
+Once return recovery has settled its trials, each later pass of the main loop looks
+again, because a register saved on the stack shows its source only after the stack
+is resolved. The RETURN value is dropped when, at every live RETURN, each byte
+comes only from two sources: the entry value of that same register, or what a call
+left in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_leftover.rs (drop_unset_return)`).
+At least one path must bring the entry value. A function written to return
+something has a value there on every path, so the register is a leftover. The
+register must not be one a parameter can arrive in, and the convention must pass
+parameters in registers: a static function of 32-bit gcc takes its first argument
+in `eax` under a convention that names only the stack. A path that writes the
+register, a zero included, keeps the return, and so does a caller that reads the
+result (`Ledger::forced`, above). A result every path takes from a call stays:
+`void f(void) { g(); }` and `T f(void) { return g(); }` are the same code. Pinned
+by `tests/stages/kuna-leftover.xml`.
 
 ### Raw caller reads prove a return outside callee-first settling (`kuna_callerreads.rs`)
 
