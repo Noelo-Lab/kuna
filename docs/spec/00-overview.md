@@ -3994,7 +3994,8 @@ against the target address space: at most 1024 non-empty regions that do not
 overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
-though an entry the caller places in one is still decoded, reading zeros);
+though an entry the caller places in one is still decoded, reading zeros,
+unless a context assignment reads its tokens: the map does not supply those bytes);
 at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units

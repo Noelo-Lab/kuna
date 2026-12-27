@@ -921,12 +921,17 @@ Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
 
-A token field read directly by a local context assignment can extend beyond
-the matched instruction. For example, the high bit of the next word can
-select a subtable without consuming that word. The bytes through that field
-must be mapped, not decoder padding. The extra bytes do not advance
-`inst_next` or enter the instruction mask. Such a lift gets no reuse key:
-its encoding and incoming context alone do not determine its meaning.
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
