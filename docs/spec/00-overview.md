@@ -5090,6 +5090,13 @@ index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
 
+### Emulating byte ranges
+
+`MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
+word. They transfer just that byte range in the address space’s byte order.
+A write keeps the bytes outside the range, including at both ends when it
+crosses a word or a page.
+
 ### Raw p-code query
 
 `kuna raw-pcode` (`decompiler/crates/kuna-cli/src/disassemble/raw_pcode.rs`) lifts
