@@ -751,7 +751,7 @@ Four front-ends drive one engine assembly:
   because the instruction at a jumped-to address is commonly another jump over
   another decoy byte. A run steps forward while the instruction has a
   fall-through successor — the `xref_control_flow` last-op rule
-  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs::harvest)`), where a
+  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefSink)`), where a
   `goto` whose destination is the instruction's own fall-through is not a dead
   end, since SLEIGH gives the x86 `E8 00000000` get-PC idiom its own `goto`
   constructor — and stops at an address an earlier run already decoded, so no
