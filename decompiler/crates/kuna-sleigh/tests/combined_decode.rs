@@ -245,6 +245,53 @@ fn variable_length_x86_text_and_flow_match() {
 }
 
 #[test]
+fn call_sweep_keeps_targets_and_does_not_affect_the_next_full_lift() {
+    #[derive(Default)]
+    struct Targets(Vec<u64>);
+    impl PcodeEmit for Targets {
+        fn only_direct_calls(&self) -> bool {
+            true
+        }
+
+        fn dump(&mut self, _: &Address, op: OpCode, _: Option<&VarnodeData>, vars: &[VarnodeData]) {
+            if op == OpCode::CPUI_CALL && !vars[0].get_addr().is_constant() {
+                self.0.push(vars[0].offset);
+            }
+        }
+    }
+
+    // A call with restore in its slot, then a position-independent branch
+    // spelled as a call. Only the former is a function-discovery seed.
+    let bytes = [0x40, 0, 0, 5, 0x81, 0xe8, 0, 0, 0x40, 0, 0, 2, 1, 0, 0, 0];
+    let (sparc, _) = engine("Sparc/data/languages/SparcV9_32.sla", &bytes, &[]);
+    let mut calls = Targets::default();
+    for offset in [0, 8] {
+        assert_eq!(sparc.one_instruction(&mut calls, &addr(&sparc, offset)).unwrap(), 8);
+    }
+    assert_eq!(calls.0, [BASE + 20]);
+
+    // A register add, a relative call, an indirect call, and REP MOVSB
+    // with internal branches. An invalid opcode precedes the first lift.
+    let bytes = [0x48, 0x01, 0xfe, 0xe8, 8, 0, 0, 0, 0xff, 0xd0, 0xf3, 0xa4, 0x06];
+    let context = &[("addrsize", 2), ("opsize", 1), ("longMode", 1)];
+    let (x86, _) = engine("x86/data/languages/x86-64.sla", &bytes, context);
+    let (reference, _) = engine("x86/data/languages/x86-64.sla", &bytes, context);
+    let mut calls = Targets::default();
+    let invalid = x86.one_instruction(&mut calls, &addr(&x86, 12)).unwrap_err();
+    let normal = reference.one_instruction(&mut Ops::default(), &addr(&reference, 12)).unwrap_err();
+    assert_eq!(format!("{invalid:?}"), format!("{normal:?}"));
+    for offset in [0, 3, 8, 10] {
+        let mut full = Ops::default();
+        let mut after = Ops::default();
+        let length = reference.one_instruction(&mut full, &addr(&reference, offset)).unwrap();
+        assert_eq!(x86.one_instruction(&mut calls, &addr(&x86, offset)).unwrap(), length);
+        x86.one_instruction(&mut after, &addr(&x86, offset)).unwrap();
+        assert_eq!(after, full);
+    }
+    assert_eq!(calls.0, [BASE + 16]);
+}
+
+#[test]
 fn delay_slots_keep_the_original_length_and_assembly() {
     let (old, new) = compare(
         "Sparc/data/languages/SparcV9_32.sla",

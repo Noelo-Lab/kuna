@@ -277,6 +277,7 @@ fn build_at_root<'a>(
     cache: &'a mut PcodeCacher,
 ) -> SleighBuilder<'a> {
     let mut builder = SleighBuilder {
+        only_direct_calls: false,
         labelbase: 0,
         labelcount: 0,
         cur: WalkCursor::new(),

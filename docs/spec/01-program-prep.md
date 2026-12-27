@@ -10648,7 +10648,11 @@ call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
 executable ranges; on a failed or zero-length decode it advances to the next
 instruction-alignment boundary rather than stopping, so a run of data costs
-resynchronization instead of the rest of the range. Those targets join the
+resynchronization instead of the rest of the range. When the sweep needs
+only direct calls, SLEIGH can omit non-call operations whose operands are
+all fixed. It still resolves the same constructors, context changes, labels
+and delay slots. Delayed instructions and the recursive descent get full
+p-code. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
 inventory can only grow.
