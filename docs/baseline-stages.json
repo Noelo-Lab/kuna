@@ -4942,6 +4942,7 @@
     "data:Whole input argument BE #8: a sign extension before the call is still passed",
     "data:Whole input argument BE #9: a pointer filled in below a later argument is whole",
     "data:Word Status write leaves the error level before the intervening store",
+    "data:Word link: JSR passes the high return word",
     "data:Writing zero to EPC is visible at return",
     "data:X87INTRINSICS #1: no intrinsic is called without its operand",
     "data:X87INTRINSICS #2: cos takes the scaled angle",
