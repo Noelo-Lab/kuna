@@ -3366,14 +3366,37 @@ pub fn arm_isa_hint(file: &object::File, bytes: &[u8]) -> Option<bool> {
 }
 
 /// The normalized entry of a PE image whose machine word leaves the mode to the
-/// entry bit and whose `AddressOfEntryPoint` carries it: the seed for the
-/// `entrythumbflow` walk. `None` for every other image.
+/// entry bit and whose `AddressOfEntryPoint` carries it, or of a bare ELF
+/// ([`elf_bare_thumb_entry`]): the seed for the `entrythumbflow` walk. `None`
+/// for every other image.
 pub fn arm_entry_thumb_hint(file: &object::File, bytes: &[u8]) -> Option<u64> {
+    if file.format() == object::BinaryFormat::Elf {
+        return elf_bare_thumb_entry(file);
+    }
     if pe_arm_mode_policy(container_machine(file, bytes)?, false)? != ArmModePolicy::EntryBit {
         return None;
     }
     let (entry, thumb) = crate::analyzers::entry::image_code_entry(file, bytes)?;
     thumb.then_some(entry)
+}
+
+/// The even entry of a linked 32-bit ARM ELF whose `e_entry` has bit 0 set,
+/// which states a Thumb entry (AAELF32, "ELF Header"), where no function or
+/// mapping symbol states an instruction set, as in a stripped image. An image
+/// that is Thumb throughout (its build attributes, or a Cortex-M vector table)
+/// is left to its own paints, which the walk's seed would split.
+fn elf_bare_thumb_entry(file: &object::File) -> Option<u64> {
+    let entry = file.entry();
+    let bare = |sym: object::Symbol| {
+        !(sym.kind() == SymbolKind::Text && sym.is_definition())
+            && !sym.name().is_ok_and(|name| matches!(name.get(..2), Some("$a" | "$t" | "$d")))
+    };
+    (file.architecture() == Architecture::Arm
+        && entry & 1 == 1
+        && file.symbols().chain(file.dynamic_symbols()).all(bare)
+        && !crate::loader::kuna_armfloatabi::thumb_only(file)
+        && crate::analyzers::entry::cortexm_vector_table(file, true).is_none())
+    .then_some(entry & !1)
 }
 
 fn container_machine(file: &object::File, bytes: &[u8]) -> Option<u16> {
@@ -4234,6 +4257,25 @@ mod tests {
         let image = ObjectLoadImage::from_bytes("arm-machine.exe", &bytes).expect("loads without a target");
         assert_eq!(image.arch_id(), b"ARM:LE:32:v8:windows");
         assert_eq!(image.image_entry(), Some(0x401000), "the retained entry is a code address");
+    }
+
+    /// An ELF's odd `e_entry` seeds the walk only where nothing else states an
+    /// instruction set: `entrymain_arm` holds no function or mapping symbol,
+    /// `arm_thumb_linked_le32` holds both, the entry of `armpoolgrid_le32` is
+    /// even, and `cortexm_ccm_vectors_le32` holds a Cortex-M vector table.
+    #[test]
+    fn a_bare_elf_s_thumb_entry_seeds_the_entry_walk() {
+        for (name, seed) in [
+            ("entrymain_arm", Some(0x3dc)),
+            ("arm_thumb_linked_le32", None),
+            ("armpoolgrid_le32", None),
+            ("cortexm_ccm_vectors_le32", None),
+        ] {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("read the fixture");
+            let file = object::File::parse(bytes.as_slice()).expect("parse the fixture");
+            assert_eq!(arm_entry_thumb_hint(&file, &bytes), seed, "{name}");
+        }
     }
 
     #[test]

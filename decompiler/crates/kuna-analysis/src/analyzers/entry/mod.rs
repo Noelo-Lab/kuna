@@ -1584,7 +1584,7 @@ fn cortexm_vector_table_shipped(file: &object::File) -> Option<(u64, u64, Vec<u8
 /// [`cortexm_vector_table_shipped`]; with it set the shipped answer still wins
 /// and the widened scan only runs when the shipped signature found nothing —
 /// see [`kuna_cortexmvectors`].
-fn cortexm_vector_table(file: &object::File, widen: bool) -> Option<(u64, u64, Vec<u8>)> {
+pub(crate) fn cortexm_vector_table(file: &object::File, widen: bool) -> Option<(u64, u64, Vec<u8>)> {
     kuna_cortexmvectors::vector_table(file, widen)
 }
 
