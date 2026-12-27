@@ -40,6 +40,8 @@ use crate::slghpatexpress::{
 use crate::slghpattern::{DisjointPattern, Pattern};
 use crate::semantics::{ConstTpl, ConstType, ConstructTpl, VarnodeTpl};
 
+#[path = "kuna_contextfetch.rs"]
+mod kuna_contextfetch;
 #[path = "kuna_operandplan.rs"]
 pub(crate) mod kuna_operandplan;
 
@@ -98,6 +100,11 @@ pub trait SymbolWalker: PatternExpressionContext {
 pub trait SymbolWalkerChange: SymbolWalker {
     /// C++ `walker.getParserContext()->setContextWord(i,val,mask)`.
     fn set_context_word(&mut self, i: i32, val: u32, mask: u32);
+    /// Read a complete span at an instruction-space word address. Walkers
+    /// without a mapped image cannot supply any such span.
+    fn fetch_context_bytes(&mut self, _word: i64, _dst: &mut [u8]) -> KunaResult<bool> {
+        Ok(false)
+    }
     /// C++ `walker.getParserContext()->addCommit(sym,num,mask,flow,point)`:
     /// `sym` is passed as its symbol id; the implementor supplies the
     /// current point (`walker.getPoint()`) itself.
@@ -1136,14 +1143,15 @@ impl ContextCommit {
     }
 }
 
-/// The C++ `ContextChange` virtual base over its two subclasses (the
-/// `clone()` virtual becomes `derive(Clone)`).
+/// An action on context while the constructor tree is being built.
 #[derive(Debug, Clone)]
 pub enum ContextChange {
     /// C++ `ContextOp`.
     Op(ContextOp),
     /// C++ `ContextCommit`.
     Commit(ContextCommit),
+    /// Read local fields from an indexed instruction encoding.
+    Fetch(Box<kuna_contextfetch::ContextFetch>),
 }
 
 impl ContextChange {
@@ -1151,6 +1159,7 @@ impl ContextChange {
     pub fn validate(&self, table: &SymbolTable) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.validate(table),
+            ContextChange::Fetch(fetch) => fetch.validate(table),
             ContextChange::Commit(_) => Ok(()),
         }
     }
@@ -1159,6 +1168,7 @@ impl ContextChange {
     pub fn apply(&self, walker: &mut (impl SymbolWalkerChange + ?Sized)) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.apply(walker),
+            ContextChange::Fetch(fetch) => fetch.apply(walker),
             ContextChange::Commit(c) => {
                 c.apply(walker);
                 Ok(())
@@ -1170,6 +1180,10 @@ impl ContextChange {
     pub fn encode(&self, encoder: &mut dyn Encoder) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.encode(encoder),
+            ContextChange::Fetch(fetch) => {
+                fetch.encode(encoder);
+                Ok(())
+            }
             ContextChange::Commit(c) => {
                 c.encode(encoder);
                 Ok(())
@@ -1697,6 +1711,8 @@ impl Constructor {
             } else if subel == sla::ELEM_CONTEXT_OP {
                 let c_op = ContextOp::decode(decoder, resolver)?;
                 ct.context.push(ContextChange::Op(c_op));
+            } else if subel == sla::ELEM_CONTEXT_FETCH {
+                ct.context.push(kuna_contextfetch::ContextFetch::decode(decoder, resolver)?);
             } else if subel == sla::ELEM_COMMIT {
                 let c_op = ContextCommit::decode(decoder)?;
                 ct.context.push(ContextChange::Commit(c_op));
@@ -2753,9 +2769,8 @@ impl SleighSymbol {
                             ContextChange::Commit(commit) => {
                                 commit.set_sym(map(commit.get_sym()));
                             }
-                            ContextChange::Op(op) => {
-                                op.remap_table_id(&map);
-                            }
+                            ContextChange::Op(op) => op.remap_table_id(&map),
+                            ContextChange::Fetch(f) => f.address.remap_table_id(&map),
                         }
                     }
                 }
@@ -4285,8 +4300,10 @@ impl SymbolTable {
         // through the handmap (C++ shares the operand's localexp pointer; the
         // kuna port clones it into the ContextOp, so it must be remapped here).
         for cc in ct.context.iter_mut() {
-            if let ContextChange::Op(op) = cc {
-                op.remap_operand_index(&handmap);
+            match cc {
+                ContextChange::Op(op) => op.remap_operand_index(&handmap),
+                ContextChange::Fetch(f) => f.address.remap_operand_index(&handmap),
+                ContextChange::Commit(_) => {}
             }
         }
         ct.handmap = handmap;

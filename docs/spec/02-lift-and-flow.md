@@ -933,6 +933,14 @@ length gets no reuse key: its encoding and incoming context alone do not
 determine its meaning. A missing selector stops that decode path as a bad
 instruction, leaving the function's other paths available.
 
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
+
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
 Symbol validation, context operations, assembly rendering and handle templates

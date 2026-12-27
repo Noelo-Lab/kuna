@@ -5,6 +5,9 @@ mod compiler_cli;
 #[path = "constructor_builder.rs"]
 mod constructor_builder;
 
+#[path = "context_fetch.rs"]
+mod context_fetch;
+
 #[path = "context_lookahead.rs"]
 mod context_lookahead;
 
