@@ -2809,7 +2809,7 @@ impl ConsoleProgram {
     }
 
     /// [`Self::global_data_symbol_specs`] for the space at `space_index`.
-    fn data_symbol_specs_in(
+    pub fn data_symbol_specs_in(
         &self,
         space_index: usize,
     ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {

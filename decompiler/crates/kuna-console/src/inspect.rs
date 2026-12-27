@@ -366,6 +366,8 @@ pub fn function_rows(prog: &ConsoleProgram, entry: u64, size: u64, cap: usize) -
 /// that instruction's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XrefRow {
+    /// Secondary memory, or None for the primary image.
+    pub space: Option<String>,
     /// The caller for a caller row, the target for a callee or data row.
     pub name: Option<String>,
     pub address: u64,
@@ -412,6 +414,7 @@ pub fn function_xrefs_in(prog: &ConsoleProgram, view: &dyn ImageView, entry: u64
     for r in index.refs_to_unified(entry) {
         let caller = index.function_containing(r.from);
         out.callers.push(XrefRow {
+            space: None,
             name: caller.and_then(name_of),
             address: caller.unwrap_or(r.from),
             site: r.from,
@@ -419,9 +422,21 @@ pub fn function_xrefs_in(prog: &ConsoleProgram, view: &dyn ImageView, entry: u64
             instruction: r.instruction.to_string(),
         });
     }
+    let mut secondary_names = BTreeMap::new();
     for r in index.refs_from_function(entry) {
+        let (space, name) = if let Some(id) = r.secondary {
+            let Some(space) = prog.arch().manage().get_space(id) else { continue };
+            let labels = secondary_names.entry(id).or_insert_with(|| {
+                prog.data_symbol_specs_in(id as usize).into_iter()
+                    .map(|(name, _, address)| (address.get_offset(), name)).collect::<BTreeMap<_, _>>()
+            });
+            (Some(space.get_name().to_string()), labels.get(&r.to).cloned())
+        } else {
+            (None, name_of(r.to))
+        };
         let row = XrefRow {
-            name: name_of(r.to),
+            space,
+            name,
             address: r.to,
             site: r.from,
             kind: r.kind.as_str(),
@@ -454,9 +469,9 @@ pub struct StringUse {
 /// string outside executable sections ([`pointer_slots`]). A branch into an
 /// extent, or a reference to a function's entry or its Thumb address, is code
 /// that happens to read as text, and a word pointing into code is a jump table
-/// or a function pointer, so none of them is a use; nor is a load or store
-/// into a string inside code, which is a literal-pool access (firmware keeps
-/// its strings there, used by address). The reference walk is the
+/// or a function pointer, so none of them is a use. In a unified space a
+/// load or store into text is treated as a literal-pool access. In a separate
+/// code space, explicit data accesses to undecoded bytes count. The walk is the
 /// one behind [`function_xrefs`], built once for the whole set. Each list is in
 /// instruction order.
 pub fn string_uses(prog: &ConsoleProgram, file: &object::File, strings: &[(u64, u64)]) -> Vec<Vec<StringUse>> {
@@ -468,13 +483,12 @@ pub fn string_uses(prog: &ConsoleProgram, file: &object::File, strings: &[(u64, 
 /// from the code regions and its pointer slots from the other regions that
 /// hold bytes.
 pub fn string_uses_in(prog: &ConsoleProgram, view: &dyn ImageView, strings: &[(u64, u64)]) -> Vec<Vec<StringUse>> {
-    use kuna_analysis::listing::xrefs as xr;
     if strings.is_empty() {
         return Vec::new();
     }
     let walk = UseWalk::build(prog, view);
     let pointed = strings.iter().map(|&(addr, _)| addr).filter(|&addr| addr != 0 && !walk.in_code(addr)).collect();
-    let slots = pointer_slots(view, pointer_width(view, prog.arch()), &pointed);
+    let slots = if walk.split { BTreeMap::new() } else { pointer_slots(view, pointer_width(view, prog.arch()), &pointed) };
     strings
         .iter()
         .map(|&(addr, len)| {
@@ -482,7 +496,7 @@ pub fn string_uses_in(prog: &ConsoleProgram, view: &dyn ImageView, strings: &[(u
             let mut uses: Vec<StringUse> = (addr..addr.saturating_add(len.max(1)))
                 .filter(|&vma| !walk.is_entry(vma))
                 .flat_map(|vma| walk.index.refs_to(vma))
-                .filter(|r| if code_text { r.kind == xr::XrefKind::Data } else { is_data(r) })
+                .filter(|r| walk.data_use(r, code_text))
                 .map(|r| walk.use_of(r, None))
                 .collect();
             if !walk.is_entry(addr) {
@@ -502,8 +516,8 @@ pub fn string_uses_in(prog: &ConsoleProgram, view: &dyn ImageView, strings: &[(u
 /// every data reference to a pointer-aligned data word whose value is one of
 /// `starts` (the items of the range) or a byte the code names directly, at
 /// that item. As for [`string_uses`], a branch, a reference to a function's
-/// entry, a word pointing into code and a load or store into code are not
-/// uses. In address, then instruction order.
+/// entry and a word pointing into code are not uses. In address, then
+/// instruction order.
 pub fn data_uses(
     prog: &ConsoleProgram,
     file: &object::File,
@@ -523,7 +537,6 @@ pub fn data_uses_in(
     end: u64,
     starts: &[u64],
 ) -> Vec<(u64, StringUse)> {
-    use kuna_analysis::listing::xrefs as xr;
     if start >= end {
         return Vec::new();
     }
@@ -532,25 +545,44 @@ pub fn data_uses_in(
     for vma in (start..end).filter(|&vma| !walk.is_entry(vma)) {
         let code_data = walk.in_code(vma);
         for r in walk.index.refs_to(vma) {
-            if if code_data { r.kind == xr::XrefKind::Data } else { is_data(r) } {
+            if walk.data_use(r, code_data) {
                 uses.push((vma, walk.use_of(r, None)));
             }
         }
     }
-    let pointed: BTreeSet<u64> = starts
-        .iter()
-        .copied()
-        .chain(uses.iter().map(|(to, _)| *to))
-        .filter(|&addr| addr != 0 && addr >= start && addr < end && !walk.in_code(addr) && !walk.is_entry(addr))
-        .collect();
-    for (&target, list) in &pointer_slots(view, pointer_width(view, prog.arch()), &pointed) {
-        for &slot in list.iter().filter(|&&slot| slot != target) {
-            uses.extend(walk.index.refs_to(slot).iter().filter(|r| is_data(r)).map(|r| (target, walk.use_of(r, Some(slot)))));
+    if !walk.split {
+        let pointed: BTreeSet<u64> = starts
+            .iter()
+            .copied()
+            .chain(uses.iter().map(|(to, _)| *to))
+            .filter(|&addr| addr != 0 && addr >= start && addr < end && !walk.in_code(addr) && !walk.is_entry(addr))
+            .collect();
+        for (&target, list) in &pointer_slots(view, pointer_width(view, prog.arch()), &pointed) {
+            for &slot in list.iter().filter(|&&slot| slot != target) {
+                uses.extend(walk.index.refs_to(slot).iter().filter(|r| is_data(r)).map(|r| (target, walk.use_of(r, Some(slot)))));
+            }
         }
     }
     uses.sort_by_key(|(to, u)| (*to, u.row.site, u.via.as_ref().map(|v| v.0)));
     uses.dedup_by_key(|(to, u)| (*to, u.row.site, u.via.as_ref().map(|v| v.0)));
     uses
+}
+
+/// The uses of the bytes `[at, end)` of a memory other than the image's
+/// primary one, each with the byte offset it names there. Only an instruction
+/// that names the memory counts: no pointer word is followed, since the image
+/// does not say which memory a word points into. In address, then instruction
+/// order.
+pub fn secondary_uses_in(
+    prog: &ConsoleProgram,
+    view: &dyn ImageView,
+    at: &kuna_base::address::Address,
+    end: u64,
+) -> Vec<(u64, StringUse)> {
+    let Some(space) = at.get_space().map(|space| space.get_index()) else { return Vec::new() };
+    let walk = UseWalk::build(prog, view);
+    let refs = walk.index.refs_into_secondary(space, at.get_offset()..end);
+    refs.iter().filter(|r| is_data(r)).map(|r| (r.to, walk.use_of(r, None))).collect()
 }
 
 fn is_data(r: &kuna_analysis::listing::xrefs::Xref) -> bool {
@@ -565,6 +597,7 @@ struct UseWalk {
     data: BTreeMap<u64, String>,
     index: kuna_analysis::listing::xrefs::XrefIndex,
     code: Vec<(u64, u64)>,
+    split: bool,
 }
 
 impl UseWalk {
@@ -589,7 +622,15 @@ impl UseWalk {
                 .collect(),
             None => view.regions().iter().filter(|r| r.code).map(|r| (r.address, r.end())).collect(),
         };
-        UseWalk { names, data, index, code }
+        let spaces = prog.arch().manage();
+        let split = spaces.get_default_data_space().zip(spaces.get_default_code_space())
+            .is_some_and(|(data, code)| data.get_index() != code.get_index());
+        UseWalk { names, data, index, code, split }
+    }
+
+    fn data_use(&self, r: &kuna_analysis::listing::xrefs::Xref, in_code: bool) -> bool {
+        use kuna_analysis::listing::xrefs::XrefKind;
+        r.kind == XrefKind::Data || (is_data(r) && (!in_code || (self.split && !self.index.is_decoded(r.to))))
     }
 
     fn in_code(&self, addr: u64) -> bool {
@@ -605,6 +646,7 @@ impl UseWalk {
         let function = self.index.function_containing(r.from);
         StringUse {
             row: XrefRow {
+                space: None,
                 name: function.and_then(|f| self.names.get(&f).cloned()),
                 address: function.unwrap_or(r.from),
                 site: r.from,

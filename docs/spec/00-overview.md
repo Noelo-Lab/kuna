@@ -4043,6 +4043,12 @@ A memory-map program exposes its primary regions through
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
+An access to a separate memory is indexed by that memory and its byte
+offset. An AVR `lds` from `mem` does not reference the flash byte at the
+same offset. When the default data and code spaces differ, a bare integer
+does not establish which memory it names. Direct storage operands outside
+the register file and constant load or store pointers do; the latter count
+the addressed memory's words.
 
 ## 0.3 The IR substrate
 
