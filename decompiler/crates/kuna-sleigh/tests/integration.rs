@@ -20,6 +20,9 @@ mod instruction_mask;
 #[path = "macro_symbol.rs"]
 mod macro_symbol;
 
+#[path = "ppc_indexed_load_store.rs"]
+mod ppc_indexed_load_store;
+
 #[path = "ppc_lwarx_reservation.rs"]
 mod ppc_lwarx_reservation;
 
