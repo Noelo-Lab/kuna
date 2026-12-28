@@ -1,284 +1,23 @@
-//! Intel HEX files of AVR flash. The format names no processor, so the caller
-//! picks one of [`TARGETS`]. Its addresses count bytes of flash, where the
-//! engine counts two-byte words: [`Flash::map`] is the one place that divides.
-//! Bytes no record gives stay unmapped, and so does data memory, which a flash
-//! file says nothing about.
+//! The browser's Intel HEX target menu. Loading is shared with the CLI.
 
-use std::io::Read;
-use std::sync::Arc;
-
-use kuna_analysis::loader::ihex::{self, Record};
-use kuna_base::error::KunaError;
-use kuna_console::engine::{Bootstrap, ConsoleProgram, LoadEntry, LoadMap, LoadRegion};
+use kuna_console::kuna_avrhex::{Flash, TARGETS};
 
 use crate::json::{arr, Obj};
-
-const WORD: u64 = 2;
-
-/// A processor an AVR flash file can be read as.
-#[derive(Debug)]
-struct Target {
-    /// What a request names it by: its language id, and `@KB` where parts of
-    /// one language differ in flash.
-    id: &'static str,
-    /// The SLEIGH language id.
-    language: &'static str,
-    name: &'static str,
-    /// The flash of the largest part, in bytes.
-    flash_bytes: u64,
-    /// How many bytes of flash `LPM` can address, which it does by byte.
-    lpm_bytes: u64,
-}
-
-/// A part of the 16-bit language with `kb` of flash, a power of two from 8.
-const fn classic(id: &'static str, name: &'static str, kb: u64) -> Target {
-    Target {
-        id,
-        language: "avr8:LE:16:default",
-        name,
-        flash_bytes: kb * 1024,
-        lpm_bytes: if kb < 64 { kb * 1024 } else { 64 * 1024 },
-    }
-}
-
-const TARGETS: [Target; 7] = [
-    classic("avr8:LE:16:default", "AVR with 8 KB of flash (ATtiny85, ATmega8)", 8),
-    classic("avr8:LE:16:default@16", "AVR with 16 KB of flash (ATmega168, ATmega164P)", 16),
-    classic("avr8:LE:16:default@32", "AVR with 32 KB of flash (ATmega328P, ATmega32U4)", 32),
-    classic("avr8:LE:16:default@64", "AVR with 64 KB of flash (ATmega644P, AT90USB646)", 64),
-    classic("avr8:LE:16:default@128", "AVR with 128 KB of flash (ATmega1284P, ATmega128)", 128),
-    Target {
-        id: "avr8:LE:16:atmega256",
-        language: "avr8:LE:16:atmega256",
-        name: "AVR with 256 KB of flash (ATmega2560, ATmega2561)",
-        flash_bytes: 256 * 1024,
-        lpm_bytes: 256 * 1024,
-    },
-    Target {
-        id: "avr8:LE:24:xmega",
-        language: "avr8:LE:24:xmega",
-        name: "AVR XMEGA (ATxmega128A1, ATxmega256A3)",
-        flash_bytes: (384 + 8) * 1024,
-        lpm_bytes: (384 + 8) * 1024,
-    },
-];
-
-/// The flash of an Intel HEX file as the memories of the processor asked for.
-pub struct Image {
-    target: &'static Target,
-    map: LoadMap,
-}
-
-impl Image {
-    /// The program, named `label`, before any of its code is decoded.
-    pub fn load(&self, label: &str, spec_roots: &[String]) -> Result<ConsoleProgram, KunaError> {
-        let prog = Bootstrap::new(spec_roots).target(self.target.language).memory_map(label, &self.map)?;
-        // The generic XMEGA limit includes a separate boot section, not a PC width.
-        let words = self.target.flash_bytes / WORD;
-        if words.is_power_of_two() {
-            prog.arch().with_context_db_mut(|db| db.set_variable_default(b"flashMask", (words - 1) as u32))?;
-        }
-        Ok(prog)
-    }
-}
-
-/// Whether `path` is an Intel HEX file, by its first characters past any white
-/// space. A file that cannot be read is not: its loader says why.
-fn is_hex(path: &str) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else { return false };
-    let mut head = [0; 64];
-    loop {
-        match file.read(&mut head) {
-            Ok(n) if n > 0 => {
-                let text = head[..n].trim_ascii_start();
-                if !text.is_empty() {
-                    return ihex::recognizes(text);
-                }
-            }
-            _ => return false,
-        }
-    }
-}
-
-fn contents(path: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))
-}
-
-/// The Intel HEX file at `path` as the target `requested`, or None for any
-/// other file.
-pub fn read(path: &str, requested: Option<&str>) -> Result<Option<Image>, String> {
-    let Some(target) = target(is_hex(path), requested)? else { return Ok(None) };
-    Ok(Some(Image { target, map: Flash::parse(&contents(path)?)?.map(target)? }))
-}
-
-/// The target `requested` for a file; an error for a file that needs one and
-/// has none, and for one that takes none.
-fn target(hex: bool, requested: Option<&str>) -> Result<Option<&'static Target>, String> {
-    let known = || TARGETS.map(|t| t.id).join(", ");
-    match (hex, requested) {
-        (false, None) => Ok(None),
-        (false, Some(id)) => Err(format!("--target {id}: only an Intel HEX file takes a target")),
-        (true, None) => Err(format!("an Intel HEX file does not name its processor: pass --target (one of: {})", known())),
-        (true, Some(id)) => TARGETS
-            .iter()
-            .find(|t| t.id == id)
-            .map(Some)
-            .ok_or_else(|| format!("--target {id}: not supported for Intel HEX (expected one of: {})", known())),
-    }
-}
-
-/// Consecutive bytes of flash and the byte address of the first.
-#[derive(Debug, PartialEq, Eq)]
-struct Segment {
-    start: u64,
-    bytes: Vec<u8>,
-}
-
-impl Segment {
-    fn end(&self) -> u64 {
-        self.start + self.bytes.len() as u64
-    }
-}
-
-/// What a HEX file says of the flash, in byte addresses, once it is known to
-/// make sense for some AVR.
-#[derive(Debug)]
-struct Flash {
-    /// By address, with no two touching, each from the start of a word.
-    segments: Vec<Segment>,
-    start: Option<u64>,
-    /// See [`entries`].
-    entries: Vec<u64>,
-}
-
-impl Flash {
-    fn parse(hex: &[u8]) -> Result<Flash, String> {
-        let mut records: Vec<(usize, Segment)> = Vec::new();
-        let mut start = None;
-        ihex::read(hex, |line, record| {
-            match record {
-                Record::Data { bytes: [], .. } | Record::AddressBase(_) | Record::End => {}
-                Record::Data { address, bytes } => match records.last_mut() {
-                    Some((_, last)) if last.end() == u64::from(address) => last.bytes.extend_from_slice(bytes),
-                    _ => records.push((line, Segment { start: address.into(), bytes: bytes.to_vec() })),
-                },
-                Record::StartSegment { cs, ip } => start = Some((u64::from(cs) << 4) + u64::from(ip)),
-                Record::StartLinear(address) => start = Some(address.into()),
-            }
-            Ok(())
-        })
-        .map_err(|e: KunaError| e.explain().to_string())?;
-        records.sort_by_key(|(_, segment)| segment.start);
-
-        let mut segments: Vec<Segment> = Vec::new();
-        for (line, segment) in records {
-            match segments.last_mut() {
-                Some(last) if segment.start < last.end() => {
-                    return Err(format!(
-                        "Intel HEX line {line}: flash byte 0x{:x} is given twice",
-                        segment.start
-                    ));
-                }
-                Some(last) if segment.start == last.end() => last.bytes.extend(segment.bytes),
-                _ => segments.push(segment),
-            }
-        }
-        if segments.is_empty() {
-            return Err("the Intel HEX file holds no data".to_string());
-        }
-        if let Some(odd) = segments.iter().find(|s| s.start % WORD != 0) {
-            return Err(format!(
-                "the Intel HEX file leaves out flash byte 0x{:x}, the first half of the word its data at 0x{:x} starts in",
-                odd.start - 1,
-                odd.start
-            ));
-        }
-        let entries = entries(&segments, start)?;
-        Ok(Flash { segments, start, entries })
-    }
-
-    fn end(&self) -> u64 {
-        self.segments.last().map_or(0, Segment::end)
-    }
-
-    /// The flash as `target`'s memories hold it: the code space by word, and
-    /// `codebyte`, through which `LPM` reads the same flash, by byte.
-    fn map(self, target: &Target) -> Result<LoadMap, String> {
-        if self.end() > target.flash_bytes {
-            return Err(format!(
-                "the Intel HEX file reaches flash byte 0x{:x}, past the 0x{:x} bytes of {}",
-                self.end() - 1,
-                target.flash_bytes,
-                target.id
-            ));
-        }
-        let mut map = LoadMap::new();
-        for entry in self.entries {
-            map = map.entry(LoadEntry::new(entry / WORD));
-        }
-        for Segment { start, bytes } in self.segments {
-            let bytes: Arc<[u8]> = bytes.into();
-            if start < target.lpm_bytes {
-                let reach = bytes.len().min((target.lpm_bytes - start) as usize);
-                let seen = if reach == bytes.len() { Arc::clone(&bytes) } else { bytes[..reach].into() };
-                map = map.data_region("codebyte", LoadRegion::bytes(start, seen));
-            }
-            map = map.region(LoadRegion::bytes(start / WORD, bytes).executable(true));
-        }
-        Ok(map)
-    }
-}
-
-/// The byte addresses code starts at: the file's `start` address, and the
-/// reset vector at 0. A file with neither starts at its first whole word, as
-/// one that holds only a boot loader does.
-fn entries(segments: &[Segment], start: Option<u64>) -> Result<Vec<u64>, String> {
-    let holds_word = |at: u64| segments.iter().any(|s| s.start <= at && at + WORD <= s.end());
-    let mut entries = Vec::new();
-    if let Some(start) = start {
-        if start % WORD != 0 || !holds_word(start) {
-            return Err(format!(
-                "the Intel HEX file starts at flash byte 0x{start:x}, {}",
-                if start % WORD != 0 { "which is inside an instruction word" } else { "but does not hold the word there" }
-            ));
-        }
-        entries.push(start);
-    }
-    if holds_word(0) && start != Some(0) {
-        entries.push(0);
-    }
-    if entries.is_empty() {
-        let whole = segments.iter().find(|s| s.bytes.len() as u64 >= WORD);
-        entries.push(whole.ok_or("the Intel HEX file holds no whole instruction word")?.start);
-    }
-    Ok(entries)
-}
 
 /// The `targets` document for the file at `path`: `{format, start, segments:[{start, size}],
 /// targets:[{id, name, flash_bytes, fits}]}`. Addresses here are the file's,
 /// in bytes; `start` is null when it has no start record. `fits` is whether
 /// the target's flash holds all of the file. A file none can hold, or that
-/// [`Flash::parse`] refuses, is an error, so that a choice here always loads.
+/// [`Flash::open`] refuses, is an error, so that a choice here always loads.
 pub fn targets_json(path: &str) -> Result<String, String> {
-    if !is_hex(path) {
-        return Err("`targets`: only an Intel HEX file takes a target".to_string());
-    }
-    let flash = Flash::parse(&contents(path)?)?;
-    let most = TARGETS.iter().map(|t| t.flash_bytes).max().unwrap_or(0);
-    if flash.end() > most {
-        return Err(format!(
-            "the Intel HEX file reaches flash byte 0x{:x}, but no supported AVR has more than {} KB of flash: is it for another processor?",
-            flash.end() - 1,
-            most / 1024
-        ));
-    }
-    let segments = arr(flash.segments.iter().map(|s| Obj::new().num("start", s.start).num("size", s.bytes.len()).end()));
+    let flash = Flash::open(path)?;
+    let segments = arr(flash.segments().map(|(start, size)| Obj::new().num("start", start).num("size", size).end()));
     let targets = arr(TARGETS.iter().map(|t| {
         Obj::new()
             .str("id", t.id)
             .str("name", t.name)
             .num("flash_bytes", t.flash_bytes)
-            .bool("fits", flash.end() <= t.flash_bytes)
+            .bool("fits", flash.fits(t))
             .end()
     }));
     Ok(Obj::new()
@@ -293,7 +32,8 @@ pub fn targets_json(path: &str) -> Result<String, String> {
 mod tests {
     use std::io::Write;
 
-    use kuna_console::engine::RegionBytes;
+    use kuna_console::engine::{LoadMap, LoadRegion, RegionBytes};
+    use kuna_console::kuna_avrhex::{Image, WORD};
     use serde_json::{json, Value};
 
     use super::*;
@@ -319,7 +59,7 @@ mod tests {
     }
 
     fn map(hex: &[u8], id: &str) -> Result<LoadMap, String> {
-        Flash::parse(hex)?.map(target(true, Some(id))?.unwrap())
+        Image::parse(hex, id).map(Image::into_map)
     }
 
     /// Each region's address, in its space's units, and bytes.
@@ -362,6 +102,9 @@ mod tests {
             assert_eq!((&doc["start"], &doc["segments"]), (&json!(0x20100), &json!([{"start": 0x20100, "size": 2}])));
             let fits: Vec<_> = doc["targets"].as_array().unwrap().iter().filter(|t| t["fits"] == true).map(|t| &t["id"]).collect();
             assert_eq!(fits, [LARGE, "avr8:LE:24:xmega"]);
+            let project = Input::new(&hex).run(Some(LARGE), "project", &["boot"], &[]).unwrap();
+            let readme = project["files"]["README.md"].as_str().unwrap();
+            assert!(readme.contains("| Entry point | `0x10080` |"), "{readme}");
         }
     }
 

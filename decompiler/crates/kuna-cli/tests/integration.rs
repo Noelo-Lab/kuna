@@ -302,6 +302,9 @@ mod decompile_project_cli;
 #[path = "direct_call_return.rs"]
 mod direct_call_return;
 
+#[path = "avr_hex.rs"]
+mod avr_hex;
+
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
 

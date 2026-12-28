@@ -1036,6 +1036,13 @@ impl ConsoleProgram {
         self.image_metadata.as_ref()
     }
 
+    /// An image with an entry point but no object sections or relocation base.
+    pub(crate) fn record_image_entry(&mut self, entry: u64) {
+        self.image_metadata = Some(ProgramImageMetadata {
+            entry: Some(entry), sections: Vec::new(), image_base: None,
+        });
+    }
+
     /// Whether loading selected an entry from a Mach-O kernel collection.
     pub fn selected_fileset_entry(&self) -> bool {
         self.selected_fileset_entry
@@ -1120,6 +1127,27 @@ impl ConsoleProgram {
     /// The [`MappedView`] of `bytes` at this program's architecture and byte order.
     pub fn view_of<'a>(&self, bytes: &'a MappedBytes) -> MappedView<'a> {
         MappedView::new(bytes, object_architecture(&self.arch().archid), !self.arch().translate().is_big_endian())
+    }
+
+    /// The target's memories, excluding registers and internal spaces.
+    pub fn memory_spaces(&self) -> impl Iterator<Item = &Rc<AddrSpace>> {
+        let manage = self.arch().manage();
+        (0..manage.num_spaces()).filter_map(|i| manage.get_space(i)).filter(|space| {
+            space.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR
+                && space.get_delay() != 0 && !space.is_other_space() && !space.is_overlay()
+        })
+    }
+
+    /// Resolve a qualified address using the named memory's own address units.
+    pub fn input_memory_address(&self, name: &str, address: u64) -> Result<Address, String> {
+        let space = self.memory_spaces().find(|space| space.get_name() == name).ok_or_else(|| {
+            let known: Vec<_> = self.memory_spaces().map(|s| s.get_name()).collect();
+            format!("unknown memory space {name:?} (this target has: {})", known.join(", "))
+        })?;
+        let unit = if self.memory_map.is_some() { u64::from(space.get_word_size()) } else { 1 };
+        let offset = address.checked_mul(unit).filter(|&offset| offset <= space.get_highest())
+            .ok_or_else(|| format!("address 0x{address:x} is outside space {name}"))?;
+        Ok(Address::new(Rc::clone(space), offset))
     }
 
     /// Scale a user-facing raw address to the engine's byte offset without
@@ -5915,7 +5943,7 @@ fn subtract_spans(mut ranges: Vec<(u64, u64)>, excluded: &[(u64, u64)]) -> Vec<(
     ranges
 }
 
-/// Bootstrap a real image on disk — a UEFI TE or an object-format binary —
+/// Bootstrap a binary or Intel HEX image on disk,
 /// choosing the loader by the file's own bytes. The one dispatcher the CLI,
 /// the browser front-end, and the console share, so a container one of them
 /// accepts is accepted by all. The XML corpus format is the console's alone
@@ -5951,7 +5979,7 @@ pub(crate) fn bootstrap_image(
         }
         bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_object(ObjectInput::Disk(path, observe_source), target, languages, isa, options, from_env)
+        bootstrap_object(ObjectInput::Image(path, observe_source), target, languages, isa, options, from_env)
     }
 }
 
@@ -6074,8 +6102,7 @@ pub(crate) fn bootstrap_mz_bytes(
     }
     program.arch_mut().fpu_emu_evidence = fpu_emu_evidence;
     kuna_decomp::kuna_fpuemu::apply(program.arch());
-    program.image_metadata =
-        Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new(), image_base: None });
+    program.record_image_entry(entry);
     program.mz_evidence = Some(evidence);
     let mapped = program.sections();
     if let Some(space) = program.analysis_code_space.clone() {
@@ -6332,7 +6359,9 @@ pub fn bootstrap_from_object_with_isa(
 }
 
 pub(crate) enum ObjectInput<'path, 'observe> {
-    Disk(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
+    Disk(&'path str),
+    /// Image dispatch also accepts Intel HEX. Object-only callers do not.
+    Image(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
     Bytes(&'path str, Vec<u8>),
 }
 
@@ -6351,13 +6380,15 @@ pub(crate) fn bootstrap_object(
     from_env: bool,
 ) -> KunaResult<ConsoleProgram> {
     let _caller = enter_load(options, from_env);
-    let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
-    let registry = build_registry();
+    let image = matches!(input, ObjectInput::Image(..));
     let (path, read, observe_source) = match input {
-        ObjectInput::Disk(path, observe) => (path, None, observe),
+        ObjectInput::Disk(path) => (path, None, None),
+        ObjectInput::Image(path, observe) => (path, None, observe),
         ObjectInput::Bytes(path, bytes) => (path, Some(bytes), None),
     };
 
+    let requested = target;
+    let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let mapped = if read.is_none() && observe_source.is_none() {
         kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?
     } else {
@@ -6378,6 +6409,14 @@ pub(crate) fn bootstrap_object(
             };
             if let Some(observe) = observe_source {
                 observe(&bytes);
+            }
+            if image && kuna_analysis::loader::ihex::recognizes(&bytes) {
+                if options.macho_slice.is_some() {
+                    return Err(KunaError::lowlevel("--slice does not apply to Intel HEX"));
+                }
+                let boot = Bootstrap::new(languages).target(requested).arm_isa(isa);
+                let boot = if from_env { boot } else { boot.options(options) };
+                return boot.intel_hex(path, &bytes);
             }
             // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
             // entry selection, ahead of every other normalization.
@@ -6436,6 +6475,7 @@ pub(crate) fn bootstrap_object(
     // caller's until the load returns.
     // An environment-reading load takes the version from the image alone: a
     // stale `KUNA_GOVERSION` must not outlive a non-Go image.
+    let registry = build_registry();
     let mut options = options.clone();
     let stated = if from_env { None } else { options.go_version };
     options.go_version =
@@ -8585,7 +8625,7 @@ const RAW_IMAGE_INPUT_HINT: &str =
 
 /// Bootstrap from a file path (the `decomp_dbg` `load file [<target>] <path>`
 /// body). Detects the format by its leading bytes: `VZ` routes to the direct TE
-/// loader, an object-format magic ([`is_object_binary`]) routes to
+/// loader, `:` identifies Intel HEX, an object-format magic ([`is_object_binary`]) routes to
 /// [`ObjectLoadImage`], and a non-object is accepted as XML only when it parses
 /// and contains the corpus's `<binaryimage>` element. Other bytes receive the
 /// raw-image command guidance.
@@ -8609,6 +8649,7 @@ pub fn bootstrap_from_file(
 
 /// What [`bootstrap_from_file`] found at a path, by its leading bytes.
 pub(crate) enum FileInput {
+    IntelHex(Vec<u8>),
     Mz(Vec<u8>),
     Te(Vec<u8>),
     Object,
@@ -8624,6 +8665,9 @@ pub(crate) fn classify_file(path: &str) -> KunaResult<FileInput> {
     }
     let bytes = std::fs::read(path)
         .map_err(|e| KunaError::lowlevel(format!("Unable to recognize imagefile {path}: {e}")))?;
+    if kuna_analysis::loader::ihex::recognizes(&bytes) {
+        return Ok(FileInput::IntelHex(bytes));
+    }
     if is_mz_dos_image(&bytes) {
         return Ok(FileInput::Mz(bytes));
     }

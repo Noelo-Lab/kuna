@@ -14,7 +14,9 @@ use kuna_decomp::dtype::Datatype;
 
 use crate::inspect::{is_code, place_units, read_place, section_json, target_json};
 use crate::json::{arr, assertions_json, Obj};
-use crate::units::{code_addr, mapped_before, more_around, read_mapped, separate_data_space, unit_addr, unit_bytes, Place};
+use kuna_console::disasm::{mapped_before, read_mapped};
+
+use crate::units::{code_addr, more_around, separate_data_space, unit_addr, unit_bytes, Place};
 
 /// The most bytes one `data` window spans.
 pub const DATA_MAX: u64 = 16 * 1024;

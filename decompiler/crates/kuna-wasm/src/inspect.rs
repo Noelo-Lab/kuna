@@ -18,7 +18,9 @@ use kuna_console::inspect::{
 use kuna_console::project::FuncResult;
 
 use crate::json::{arr, assertions_json, hex_str, json_object_location, json_str, json_str_array, Obj};
-use crate::units::{code_addr, data_addr, read_mapped, separate_data_space, target_units, unit_bytes, Place};
+use kuna_console::disasm::read_mapped;
+
+use crate::units::{code_addr, data_addr, separate_data_space, target_units, unit_bytes, Place};
 
 /// The largest `read` a caller may ask for.
 pub const READ_MAX: u64 = 64 * 1024;

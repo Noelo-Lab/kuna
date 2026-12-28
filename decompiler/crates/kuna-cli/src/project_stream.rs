@@ -1212,8 +1212,7 @@ fn seed_indices(prog: &ConsoleProgram, args: &Args, scheduler: &Scheduler) -> Ve
             .iter()
             .chain(args.addrs.iter())
             .filter_map(|selector| match selector {
-                EntrySelector::Numeric(vma) if args.raw_image => prog.input_code_offset(*vma).ok(),
-                EntrySelector::Numeric(vma) => Some(*vma),
+                EntrySelector::Numeric(vma) => prog.input_code_offset(*vma).ok(),
                 _ => None,
             })
             .collect(),
