@@ -199,11 +199,44 @@ for byte below the definitions of the types the function names (the `kuna decomp
 `decompile`, a name keeps the discovery walk on and an address skips `fast_funcdisc`.
 `decompile` itself keeps the CLI's default and prints no preamble.
 
+**Intel HEX (AVR flash).** A HEX file names no processor, so every command on one needs
+`--target ID`, and no other file takes one. `targets` says what the file holds and which
+ids it can be read as:
+
+```
+kuna_wasm <file.hex> <spec-root> targets
+kuna_wasm <file.hex> <spec-root> list --target avr8:LE:16:default [--mode M] [--assert D]...
+```
+
+It prints `{format, start, segments:[{start, size}], targets:[{id, name, flash_bytes,
+fits}]}`: `start` (the start record's address, or null) and the segments are in flash
+bytes, as in the file, and `fits` is false for a processor whose flash is smaller than
+the file needs. The ids are `avr8:LE:16:default` (8 KB of flash), the same with
+`@16`, `@32`, `@64` or `@128` (that many KB), `avr8:LE:16:atmega256` (256 KB) and
+`avr8:LE:24:xmega`. Pick the part's own size: relative branches and saved return
+words wrap at the flash boundary. The generic XMEGA target makes no such assumption:
+its 392 KB limit includes boot space. `@KB` is part of the id here, not of the SLEIGH
+language. Everywhere else a code
+address is an AVR word address: flash byte `0x200` is `0x100`. Only instruction text keeps the
+assembler's byte offsets, `call 0x20c` for word `0x106`: take the address from
+`targets_hex` or the `xrefs` row. The page shows both (`call 0x20c → word 0x106`) and
+links the word. `codebyte:0x200` names the same flash
+by byte, as `LPM` reads it. Flash the file leaves out stays unmapped, and so does data
+memory: `read mem:0x200 1` returns no bytes, while `uses mem:0x200 1` still finds the
+instructions that name it. Decompilation starts at the start record and at the reset
+vector, word 0; a file with neither starts at its first word. Damaged records, a byte
+given twice, and flash that starts or is entered in the middle of a word are errors, as is
+a file too large for every processor; `targets` reports them too.
+Byte patches (`bytes`) are rejected.
+
+The page asks for the processor when a HEX file is picked, dropped or pasted, before it
+closes the program that is open, and saves your changes for each processor apart. The
+native CLI does not open HEX files, so the page offers no replay command for one.
+
 **Address units.** The Rust library's `kuna_wasm::run_program` also accepts a
 configured `ConsoleProgram` from `Bootstrap::memory_map`. For example, on an
 AVR memory map, `read mem:0x200 2` reads two bytes of data, while `read 0x200 2`
-reads the flash word at byte offset `0x400`. The page does not load raw maps.
-On a word-addressed target, every
+reads the flash word at byte offset `0x400`. On a word-addressed target, every
 address counts the target's words, in requests, directives and results alike: an address
 one command returns is what another takes. `size`, `span`, `LEN` and `file_offset` are
 always bytes, so an address plus a `size` is not the next address there; an instruction's
@@ -213,7 +246,8 @@ byte (`address_byte_offset`), a member left out when it is zero. On such a targe
 `target` adds `code_unit_bytes`, the bytes of a code-space word, and `space_unit_bytes`,
 those of a word of each memory by name (for example `code` counts pairs of bytes and `mem` counts bytes on AVR),
 `code_space`, the name of the memory an address with no space is in, and `data_space`,
-that of the one data pointers are to when it is another. Object files (ELF, PE, Mach-O)
+that of the one data pointers are to when it is another, and `type_bytes`, the sizes of
+`int`, `long` and `pointer`. Object files (ELF, PE, Mach-O)
 and maps with only byte-sized units omit these members. A map can mix byte-addressed
 code with word-addressed data: on RV64, `csreg:0x300` starts at byte `0x1800`.
 
@@ -227,8 +261,9 @@ unknown space or an address outside it is an error. `data` has a `section` only 
 code space; in another it has `more_before` and `more_after`, whether the image holds the
 byte on either side of `bytes`. The `to` of a `uses` row is in the space the request
 names, and outside the code space only instructions that name that memory are uses, never
-a read through a pointer word. `data` has no pointer `targets` where the data has a space
-of its own, since nothing there says which words are pointers.
+a read through a pointer word; they count whether or not the image holds the byte.
+`data` has no pointer `targets` where the data has a space of its own, since nothing
+there says which words are pointers.
 
 Compact JSON, every address a number plus an `_hex` twin:
 
@@ -1311,6 +1346,8 @@ skips it as too costly):
    `inspect-globals-stripped.json`, `uses-globals.json`): integers, text, pointers to
    functions, items, elements and strings, arrays and structs and what they open to, bytes
    that start as zeros, unlabelled bytes, who uses an item, the section menu, escaping.
+   **`test/decompile-words.mjs`** (build-free) covers programs whose addresses count
+   words, on `words-avr.json`.
    **`test/decompile-base64.mjs`** (build-free) pins which pasted texts
    decode, to which bytes, and the name a pasted program gets. **`test/decompile-worker.mjs`** drives `inspect`, `read`,
    `xrefs`, `strings` and `--assert` through the real Worker (`strings` on
@@ -1440,13 +1477,18 @@ skips it as too costly):
    `.rodata` and Back returns, a data operand in the
    assembly goes to it, the light theme and 1024, 820 and 600 px, and the stripped twin
    (`--shots DIR` saves screenshots).
-   None of these five runs in CI. Run them locally before a change to the page lands
+   **`test/decompile-hex-browser.mjs`** opens `fixtures/flash.hex` by picking, dropping
+   and pasting it: the processor question, cancelling it, a damaged file with the open
+   program kept, a call from word to word, data memory the file does not hold, text in
+   flash, the gap, a mode change, and an ELF opened after it.
+   None of these six runs in CI. Run them locally before a change to the page lands
    (each skips, exit 0, when there is no Chrome; `CHROME=` picks one):
 
    ```bash
    integrations/web/build.sh
    node integrations/web/test/decompile-browser.mjs
    node integrations/web/test/decompile-data-browser.mjs
+   node integrations/web/test/decompile-hex-browser.mjs
    node integrations/web/test/decompile-collab-browser.mjs
    node integrations/web/test/decompile-collab-page.mjs
    node integrations/web/test/decompile-collab-rtc.mjs

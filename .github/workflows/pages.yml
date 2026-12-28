@@ -88,6 +88,7 @@ jobs:
           node integrations/web/test/decompile-bytes.mjs
           node integrations/web/test/decompile-learn.mjs
           node integrations/web/test/decompile-groups.mjs
+          node integrations/web/test/decompile-words.mjs
           node integrations/web/test/decompile-collab.mjs
           node integrations/web/test/decompile-collab-cases.mjs
           node integrations/web/test/decompile-collab-sync.mjs

@@ -406,7 +406,12 @@ pub fn function_xrefs_in(prog: &ConsoleProgram, view: &dyn ImageView, entry: u64
         entries.iter().map(|e| (e.addr.get_offset(), e.name.clone())).collect();
     let data: BTreeMap<u64, String> =
         prog.global_data_symbols().into_iter().map(|(name, vma, _)| (vma, name)).collect();
-    let inventory: Vec<u64> = names.keys().copied().collect();
+    let mut inventory: Vec<u64> = names.keys().copied().collect();
+    // In a memory map a function only a jump reaches need not be listed; its
+    // references would otherwise all be the jumping function's.
+    if view.object().is_none() && !names.contains_key(&entry) {
+        inventory.push(entry);
+    }
     let seeds = xr::discovery_seeds_in(view, &inventory, prog.arch().analysis_funcstart_patterns);
     let index = xr::build_with_focus_in(view, prog.arch(), prog.arch().translate(), &seeds, &[entry]);
     let name_of = |vma: u64| names.get(&vma).or_else(|| data.get(&vma)).cloned();

@@ -108,7 +108,9 @@ fn references_and_errors_count_words() {
     assert_eq!((&load["space"], address(load, "address"), address(load, "at")), (&json!("mem"), 0x200, MAIN + 2));
     assert_eq!(load["kind"], "read");
     assert!(rows(&main["callers"]).is_empty(), "{main}");
-    let [store] = rows(&helper["data_refs"]) else { panic!("{helper}") };
+    // An operand names its memory even where the image holds no byte of it.
+    let [absent, store] = rows(&helper["data_refs"]) else { panic!("{helper}") };
+    assert_eq!((&absent["space"], address(absent, "address"), &absent["kind"]), (&json!("mem"), 0x202, &json!("read")));
     assert_eq!((&store["space"], address(store, "address"), &store["kind"]), (&json!("mem"), 0x203, &json!("write")));
 
     let error = run("decompile", &["0x300"], &[]).expect_err("an unmapped word");
@@ -119,14 +121,15 @@ fn references_and_errors_count_words() {
 fn uses_are_of_the_memory_the_range_names() {
     let doc = ok("uses", &["mem:0x200", "4"]);
     assert_eq!((&doc["space"], &doc["unit_bytes"], address(&doc, "address")), (&json!("mem"), &json!(1), 0x200));
-    let [load, store] = rows(&doc["uses"]) else { panic!("{doc}") };
+    let [load, absent, store] = rows(&doc["uses"]) else { panic!("{doc}") };
+    assert_eq!((address(absent, "to"), address(absent, "at"), &absent["kind"]), (0x202, HELPER, &json!("read")));
     assert_eq!((address(load, "to"), address(load, "at"), &load["kind"]), (0x200, MAIN + 2, &json!("read")));
     assert_eq!((address(load, "address"), &load["name"], &load["via"]), (MAIN, &json!("main"), &Value::Null));
     assert_eq!((address(store, "to"), address(store, "at"), &store["kind"]), (0x203, HELPER + 2, &json!("write")));
     assert_eq!(address(store, "address"), HELPER);
     // Code word 0x100 is byte 0x200 and code word 0x200 has the load's number:
     // neither is the byte it reads. Nor are the bytes beside it.
-    for (place, len) in [("0x200", "4"), ("code:0x200", "4"), ("0x100", "2"), ("code:0x100", "2"), ("mem:0x201", "2")] {
+    for (place, len) in [("0x200", "4"), ("code:0x200", "4"), ("0x100", "2"), ("code:0x100", "2"), ("mem:0x201", "1")] {
         let doc = ok("uses", &[place, len]);
         assert_eq!(doc["uses"], json!([]), "{place}: {doc}");
     }
@@ -149,6 +152,15 @@ fn a_window_outside_the_code_space_says_what_is_mapped_beside_it() {
     }
     let code = ok("data", &["code:0x200", "2"]);
     assert_eq!((code.get("more_before"), code.get("more_after")), (None, None));
+}
+
+/// The code is at bytes 0x200 to 0x216 and 0x400 on, `mem` at 0x201 and 0x203.
+#[test]
+fn a_window_in_a_gap_stops_at_the_bytes_around_it() {
+    for (place, start, span) in [("0x180", 0x140, 0x180), ("0x10c", 0x10b, 0x1ea), ("mem:0x202", 0x202, 1)] {
+        let doc = ok("data", &[place]);
+        assert_eq!((address(&doc, "start"), &doc["span"], &doc["bytes"]), (start, &json!(span), &json!("")), "{place}: {doc}");
+    }
 }
 
 #[test]

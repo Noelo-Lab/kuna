@@ -8,7 +8,9 @@
 //!   kuna_wasm <binary> <spec-root> xrefs <name>|0x<addr> [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> strings [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> project [<display-name>] [OPTIONS]
-//! OPTIONS: --mode MODE, --language LANG, and repeatable --assert DIRECTIVE.
+//!   kuna_wasm <file.hex> <spec-root> targets
+//! OPTIONS: --mode MODE, --language LANG, --target ID (an Intel HEX file's
+//! processor, one of those `targets` lists), and repeatable --assert DIRECTIVE.
 //!
 //! `<binary>` and `<spec-root>` are paths in the (virtual) filesystem. Writes a
 //! JSON document to stdout (`list`/`decompile`: the shape of
@@ -27,6 +29,7 @@ struct Tail {
     positionals: Vec<String>,
     mode: Option<String>,
     language: Option<String>,
+    target: Option<String>,
     asserts: Vec<String>,
 }
 
@@ -36,12 +39,13 @@ fn parse_tail(argv: &[String]) -> Result<Tail, String> {
     while i < argv.len() {
         let flag = argv[i].as_str();
         match flag {
-            "--mode" | "--language" | "--assert" => {
+            "--mode" | "--language" | "--target" | "--assert" => {
                 i += 1;
                 let value = argv.get(i).cloned().ok_or_else(|| format!("{flag} requires a value"))?;
                 match flag {
                     "--mode" => tail.mode = Some(value),
                     "--language" => tail.language = Some(value),
+                    "--target" => tail.target = Some(value),
                     _ => tail.asserts.push(value),
                 }
             }
@@ -58,9 +62,9 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() < 4 {
         eprintln!(
-            "usage: {} <binary> <spec-root> <list|decompile|inspect|read|xrefs|strings|data|uses|project> \
+            "usage: {} <binary> <spec-root> <list|decompile|inspect|read|xrefs|strings|data|uses|project|targets> \
              [name|0xaddr|0xaddr len|display-name] [--mode auto|reliable|aggressive|fast] \
-             [--language auto|c|rust|go] [--assert DIRECTIVE]...",
+             [--language auto|c|rust|go] [--target ID] [--assert DIRECTIVE]...",
             argv[0]
         );
         return ExitCode::from(64);
@@ -80,6 +84,7 @@ fn main() -> ExitCode {
         args: &tail.positionals,
         mode: tail.mode.as_deref(),
         language: tail.language.as_deref(),
+        target: tail.target.as_deref(),
         asserts: &tail.asserts,
     }) {
         Ok(payload) => {
@@ -110,6 +115,7 @@ mod tests {
             positionals: positionals.iter().map(|s| s.to_string()).collect(),
             mode: mode.map(str::to_string),
             language: language.map(str::to_string),
+            target: None,
             asserts: Vec::new(),
         }
     }
@@ -146,6 +152,13 @@ mod tests {
             tail(&["main"], Some("fast"), Some("rust"))
         );
         assert!(parse_tail(&argv(&["--language"])).is_err());
+    }
+
+    #[test]
+    fn a_target_id_keeps_its_colons() {
+        let parsed = parse_tail(&argv(&["--target", "avr8:LE:16:default", "main"])).unwrap();
+        assert_eq!((parsed.target.as_deref(), parsed.positionals), (Some("avr8:LE:16:default"), vec!["main".to_string()]));
+        assert!(parse_tail(&argv(&["--target"])).is_err());
     }
 
     /// `--assert` repeats, keeps its order, may sit anywhere, and carries a

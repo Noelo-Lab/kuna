@@ -155,19 +155,21 @@ fn section_of(sections: &[SectionRow], addr: u64) -> Option<&SectionRow> {
 /// names a length, else about [`SPAN`] bytes from [`BEFORE`] ahead of the item
 /// holding `addr`, widened to whole items at both ends; never more than
 /// [`DATA_MAX`] bytes, never outside the section (or mapped run) holding `addr`.
+/// An address a memory map leaves out gets the part of its gap nearby.
 /// All are byte offsets, and the start is a whole address unit.
 fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], at: &Address, unit: u64, len: Option<u64>) -> (u64, u64) {
     let addr = at.get_offset();
     let (lo, hi) = if !is_code(prog, at) {
         // No section table describes the other spaces, only what is mapped.
         match read_mapped(prog, at, DATA_MAX).len() as u64 {
-            0 => (addr, addr.saturating_add(SPAN)),
+            0 => gap(prog, at),
             held => (addr - mapped_before(prog, at, DATA_MAX), addr + held),
         }
     } else {
         match (section_of(sections, addr), mapped_run_end(prog, addr)) {
             (Some(s), _) => (s.address, s.address.saturating_add(s.size.max(1))),
             (None, Some((end, _))) => (addr.saturating_sub(BEFORE), end),
+            (None, None) if prog.image_view().is_some() => gap(prog, at),
             (None, None) => (addr.saturating_sub(BEFORE), addr.saturating_add(SPAN)),
         }
     };
@@ -192,6 +194,19 @@ fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], at: &Add
         }
     }
     (start, end.max(start))
+}
+
+/// The unmapped bytes around the unmapped `at`: from at most [`BEFORE`] ahead
+/// of it to at most [`SPAN`] after it.
+fn gap(prog: &ConsoleProgram, at: &Address) -> (u64, u64) {
+    let addr = at.get_offset();
+    let held = |offset: &u64| {
+        at.get_space().is_some_and(|space| !read_mapped(prog, &Address::new(Rc::clone(space), *offset), 1).is_empty())
+    };
+    let lowest = addr.saturating_sub(BEFORE);
+    let highest = addr.saturating_add(SPAN);
+    let start = (lowest..addr).rev().find(held).map_or(lowest, |last| last + 1);
+    (start, (addr..highest).find(held).unwrap_or(highest))
 }
 
 /// The NUL-terminated printable text at `addr`, when there is some.

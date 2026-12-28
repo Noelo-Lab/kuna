@@ -42,10 +42,17 @@ struct Machine {
 
 impl Machine {
     fn new(sla: &str, code: &[(u64, &[u8])], registers: &[(&str, u64)]) -> Self {
+        Self::with_context(sla, code, registers, &[])
+    }
+
+    fn with_context(sla: &str, code: &[(u64, &[u8])], registers: &[(&str, u64)], context: &[(&str, u32)]) -> Self {
         let specs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../specs/Ghidra/Processors");
         let image = Code(code.iter().map(|(at, bytes)| (*at, bytes.to_vec())).collect());
         let mut sleigh = Sleigh::new(Box::new(image), Box::new(ContextInternal::new()));
         sleigh.initialize_from_sla(&std::fs::read(specs.join(sla)).unwrap()).unwrap();
+        for &(name, value) in context {
+            sleigh.set_context_default(name, value);
+        }
         let manager = sleigh.manager_rc();
         let code = Rc::clone(manager.get_default_code_space().unwrap());
         let translate: Rc<dyn Translate> = Rc::new(sleigh);
@@ -124,6 +131,20 @@ fn avr_relative_call_saves_the_full_word_link() {
         machine.start(site);
         assert_eq!(machine.step(), target);
         assert_eq!(machine.step(), site + 2);
+    }
+}
+
+/// RCALL +1 at the last word reaches word 1. The return goes to word 0,
+/// not to the first byte beyond the part's flash.
+#[test]
+fn avr_call_and_return_wrap_on_the_same_word_boundary() {
+    for (sla, last) in [(AVR8, 0x3fff), (AVR8, 0xffff), (AVR8_EIND, 0x1ffff)] {
+        let code: [(u64, &[u8]); 2] = [(last * 2, &[0x01, 0xd0]), (2, &[0x08, 0x95])];
+        let mut machine = Machine::with_context(sla, &code, &[("SP", 0x800)], &[("flashMask", last as u32)]);
+        machine.start(last * 2);
+        assert_eq!(machine.step(), 2, "call from {last:#x}");
+        assert_eq!(machine.step(), 0, "return after {last:#x}");
+        assert_eq!(machine.reg("SP"), 0x800);
     }
 }
 
