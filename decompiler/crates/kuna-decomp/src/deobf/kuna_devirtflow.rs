@@ -1134,7 +1134,6 @@ impl<'a> Explorer<'a> {
                 if self.exhausted() {
                     return id;
                 }
-                let sides = [a, b].map(|v| self.side_values(v, key, &d.loc));
                 if let Loc::Reg { off } = d.loc.loc {
                     if vpc_keyed && vpc_reg.is_some_and(|r| off >= r && off < r + self.abi.ptr_size as u64) {
                         continue;
@@ -1162,55 +1161,22 @@ impl<'a> Explorer<'a> {
                     }
                 }
                 // A difference inside a location already recorded is that location.
-                let set = self.to_symbolize.entry(key).or_default();
-                let mut d = d;
-                if let Some(cover) = set.keys().find(|l| covers(l, &d.loc)).copied() {
-                    d.loc = cover;
+                let cover = self.to_symbolize.get(&key).and_then(|set| set.keys().find(|l| covers(l, &d.loc)).copied());
+                let (mut d, mut a, mut b) = (d, a, b);
+                if let Some(loc) = cover.filter(|l| *l != d.loc) {
+                    a = read_loc(&mut entry, &mut self.arena, self.target, &loc);
+                    b = read_loc(&mut state, &mut self.arena, self.target, &loc);
+                    let ((za, oa), (zb, ob)) = (self.arena.known_bits(a), self.arena.known_bits(b));
+                    d = Diff { loc, known: (za & zb, oa & ob), ..d };
                 }
-                let is_new = !set.contains_key(&d.loc);
-                let k = self.sym_known.entry((key, d.loc)).or_insert(d.known);
-                let mut narrowed = (k.0 & d.known.0, k.1 & d.known.1);
-                let shrank = narrowed != *k;
-                if shrank {
-                    let n = self.sym_shrinks.entry((key, d.loc)).or_insert(0);
-                    *n = n.saturating_add(1);
-                    if *n >= 2 {
-                        let lost = (k.0 & !narrowed.0) | (k.1 & !narrowed.1);
-                        let keep = (1u128 << lost.trailing_zeros().min(127)) - 1;
-                        narrowed = (narrowed.0 & keep, narrowed.1 & keep);
-                    }
-                }
-                *k = narrowed;
-                let values = set.entry(d.loc).or_default();
-                let mut grew = false;
-                let mut open = false;
-                for side in sides {
-                    match side {
-                        Some(vs) => {
-                            for v in vs {
-                                if values.contains(&v) {
-                                    continue;
-                                }
-                                if values.len() < MAX_SYM_VALUES {
-                                    values.insert(v);
-                                    grew = true;
-                                } else {
-                                    open = true;
-                                }
-                            }
-                        }
-                        None => open = true,
-                    }
-                }
-                // The constants seen stand for every value the location
-                // takes only while no path brought anything else.
-                if open && self.sym_open.insert((key, d.loc)) {
-                    grew = true;
-                }
-                if is_new || grew || shrank {
-                    self.new_syms += 1;
-                    if self.stats.rounds > 3 && self.log.len() < 400 {
-                        self.log.push(format!("  round {} new sym at {:#x}/{:?}: {:?} new={is_new} grew={grew} shrank={shrank} known={:x?}", self.stats.rounds, key.addr, key.ctx, d.loc, d.known));
+                let recorded = self.to_symbolize.get(&key).into_iter().flat_map(BTreeMap::keys);
+                let overlapping: Vec<SymLoc> = recorded.filter(|l| **l != d.loc && overlap(l, &d.loc)).copied().collect();
+                self.record_values(key, d.loc, d.known, &[a, b]);
+                for loc in overlapping {
+                    let held = read_loc(&mut entry, &mut self.arena, self.target, &loc);
+                    let brought = read_loc(&mut state, &mut self.arena, self.target, &loc);
+                    if held != brought {
+                        self.record_values(key, loc, self.arena.known_bits(brought), &[brought]);
                     }
                 }
             }
@@ -1277,6 +1243,57 @@ impl<'a> Explorer<'a> {
         }
         worklist.push_back(id);
         id
+    }
+
+    fn record_values(&mut self, key: NodeKey, loc: SymLoc, known: (u128, u128), values: &[ExprId]) {
+        let sides: Vec<Option<Vec<u128>>> = values.iter().map(|v| self.side_values(*v, key, &loc)).collect();
+        let set = self.to_symbolize.entry(key).or_default();
+        let is_new = !set.contains_key(&loc);
+        let k = self.sym_known.entry((key, loc)).or_insert(known);
+        let mut narrowed = (k.0 & known.0, k.1 & known.1);
+        let shrank = narrowed != *k;
+        if shrank {
+            let n = self.sym_shrinks.entry((key, loc)).or_insert(0);
+            *n = n.saturating_add(1);
+            if *n >= 2 {
+                let lost = (k.0 & !narrowed.0) | (k.1 & !narrowed.1);
+                let keep = (1u128 << lost.trailing_zeros().min(127)) - 1;
+                narrowed = (narrowed.0 & keep, narrowed.1 & keep);
+            }
+        }
+        *k = narrowed;
+        let values = set.entry(loc).or_default();
+        let mut grew = false;
+        let mut open = false;
+        for side in sides {
+            match side {
+                Some(vs) => {
+                    for v in vs {
+                        if values.contains(&v) {
+                            continue;
+                        }
+                        if values.len() < MAX_SYM_VALUES {
+                            values.insert(v);
+                            grew = true;
+                        } else {
+                            open = true;
+                        }
+                    }
+                }
+                None => open = true,
+            }
+        }
+        // The constants seen stand for every value the location
+        // takes only while no path brought anything else.
+        if open && self.sym_open.insert((key, loc)) {
+            grew = true;
+        }
+        if is_new || grew || shrank {
+            self.new_syms += 1;
+            if self.stats.rounds > 3 && self.log.len() < 400 {
+                self.log.push(format!("  round {} new sym at {:#x}/{:?}: {loc:?} new={is_new} grew={grew} shrank={shrank} known={known:x?}", self.stats.rounds, key.addr, key.ctx));
+            }
+        }
     }
 
     /// The differences of a merge outside the VPC cell, which the key names:
@@ -3084,14 +3101,21 @@ pub fn fuse_signed_compares(arena: &mut ExprArena, atoms: &mut Vec<ExprId>, targ
     }
 }
 
+fn starts_in_one_space(a: &SymLoc, b: &SymLoc) -> Option<(i128, i128)> {
+    match (a.loc, b.loc) {
+        (Loc::Reg { off: a }, Loc::Reg { off: b }) => Some((a as i128, b as i128)),
+        (Loc::Mem { base: in_a, off: a }, Loc::Mem { base: in_b, off: b }) if in_a == in_b => Some((a, b)),
+        _ => None,
+    }
+}
+
 /// Does `outer` contain every byte of `inner`?
 fn covers(outer: &SymLoc, inner: &SymLoc) -> bool {
-    let (o0, i0) = match (outer.loc, inner.loc) {
-        (Loc::Reg { off: a }, Loc::Reg { off: b }) => (a as i128, b as i128),
-        (Loc::Mem { base: ba, off: a }, Loc::Mem { base: bb, off: b }) if ba == bb => (a, b),
-        _ => return false,
-    };
-    o0 <= i0 && i0 + inner.size as i128 <= o0 + outer.size as i128
+    starts_in_one_space(outer, inner).is_some_and(|(o0, i0)| o0 <= i0 && i0 + inner.size as i128 <= o0 + outer.size as i128)
+}
+
+fn overlap(a: &SymLoc, b: &SymLoc) -> bool {
+    starts_in_one_space(a, b).is_some_and(|(a0, b0)| a0 < b0 + b.size as i128 && b0 < a0 + a.size as i128)
 }
 
 /// A copy routine's effect on its destination (`State::copy_in`, or the
