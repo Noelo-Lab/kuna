@@ -5526,7 +5526,10 @@ carry an edge: the slot is a decode-time constant the reference walk reads out o
 the instruction (§1.6), so the row is both an edge to the import and
 `hasIndirectCalls`. A proven immutable relative ELF slot adds a Call to the
 actual callee and a separate Read of the slot (§1.6). The physical
-`hasIndirectCalls` flag still applies. An import slot
+`hasIndirectCalls` flag still applies. Every decoded `CALLIND` site — resolved
+or unresolved — is also directly queryable in ascending address order via
+`XrefIndex::indirect_call_sites`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::indirect_call_sites)`). An import slot
 is only recoverable where the jump names it as a decode-time constant, so an
 AArch64 stub that computes it across `adrp`/`ldr`/`br` is a `thunk` row with a
 null `forwardsTo`.

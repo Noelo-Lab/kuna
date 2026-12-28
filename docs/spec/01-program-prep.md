@@ -14257,6 +14257,29 @@ the default walk reads 1024 entries and reports the switch; with `jumptablemax
 100000` it reads the whole table, and the body the cases reach is over the
 100000-instruction budget.
 
+(kuna) Two read-only accessors expose data the reference walk already computes
+during descent without a second pass over the image, across every `build*`
+constructor (including `build_in` over an `ImageView`). The walk records each
+decoded instruction's `Translate::one_instruction` byte span beside the decoded
+set, and `XrefIndex::decoded_instructions`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::decoded_instructions)`)
+yields `(vma, length)` in strictly ascending address order for the exact set of
+addresses `is_decoded` accepts, matching `instruction_count`. Each `vma` is an
+aligned default-code-space byte offset (already scaled by `code_space.get_word_size()`
+on word-addressed targets, with no ISA mode bit), and `length` includes any
+folded delay-slot instruction(s) on delay-slot architectures (MIPS, SPARC,
+SuperH). When prefix reuse discards a replaced body (on ARM,
+`kuna_prefixreuse::discard_bodies`) or an interior walk into `$d` data is
+withdrawn (on ARM/AArch64, `State::withdraw_interior_data`), those instructions
+drop their lengths; if prefix reuse decodes an address again afterward, the last
+decode's length wins. `XrefIndex::indirect_call_sites`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::indirect_call_sites)`)
+retains the deduplicated default-code-space byte offsets of all decoded
+`CALLIND` instructions in strictly ascending address order — the exact sites
+`has_indirect_calls` folds onto their containing functions (with sites that have
+no containing function, such as outside every reachable body under
+`preserve_bodies`, still listed and satisfying `is_decoded`) — filtered against
+the final decoded set so withdrawn or discarded bodies never remain.
 
 (kuna) The same pool word is a second defect one surface over, in the **listing**
 rather than the reference walk. A function's extent contains its pool, so a
