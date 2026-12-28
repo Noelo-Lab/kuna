@@ -708,6 +708,17 @@ fn edge_in_vn(data: &Funcdata, op: OpId, inslot: int4) -> Option<VarnodeId> {
     }
 }
 
+/// A register copy of this union has one integer representation, regardless
+/// of the selected field. The storage itself keeps its declared type.
+pub(crate) fn union_integer(ty: &Datatype) -> Option<&Rc<Datatype>> {
+    let crate::dtype::DatatypeKind::Union { field } = &ty.kind else { return None };
+    let integer = &field.first()?.field_type;
+    (integer.get_size() == ty.get_size()
+        && matches!(integer.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT)
+        && field.iter().all(|f| f.offset == 0 && Rc::ptr_eq(&f.field_type, integer)))
+        .then_some(integer)
+}
+
 /// C++ `ActionInferTypes::propagateTypeEdge` (coreaction.cc:5328): try to push the
 /// incoming Varnode's temp type across one PcodeOp edge onto the outgoing Varnode.
 /// Returns whether the outgoing temp type was updated *and* the outgoing Varnode is
@@ -729,15 +740,18 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     );
     // (C++ coreaction.cc:5335-5341)  Always give the incoming union/relative-pointer
     // a chance to resolve so the field choice is cached for later facing lookups,
-    // but only adopt the resolved type for the propagation when `op` is not a MULTIEQUAL
-    // marker (a marker keeps the unresolved union flowing through both edges).
+    // preserving the whole type across markers unless the join input was
+    // resolved to the integer common to all fields.
     if alttype.needs_resolution() {
         let res_type = match data.resolve_in_flow(&alttype, op, inslot) {
             Ok(t) => t,
             Err(_) => Rc::clone(&alttype),
         };
         let is_marker = data.obank().get(op).map(|o| o.is_marker()).unwrap_or(false);
-        if !is_marker {
+        if !is_marker || (inslot >= 0 && outslot < 0
+            && data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_MULTIEQUAL)
+            && union_integer(&alttype).is_some_and(|t| Rc::ptr_eq(t, &res_type)))
+        {
             alttype = res_type;
         }
     }
