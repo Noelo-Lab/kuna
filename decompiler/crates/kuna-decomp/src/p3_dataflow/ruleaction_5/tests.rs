@@ -1049,3 +1049,49 @@ fn pointer_rules_are_noop_stubs() {
     let ld = mk_op(&mut fd, 2, 0x200, OpCode::CPUI_LOAD);
     assert_eq!(RuleStructOffset0::new("typerecovery").apply_op(ld, &mut fd), 0);
 }
+
+#[test]
+fn a_pointer_steps_only_by_whole_address_units() {
+    use crate::dtype::{TypeFactory, TypeFactoryImpl};
+    // The size, alignment and aligned size of an element, the size of a word
+    // and the step in words.
+    for (size, align, aligned, word, step) in [
+        (3, 2, 4, 1, Some(4)),
+        (3, 2, 4, 2, Some(2)),
+        (4, 2, 4, 2, Some(2)),
+        (6, 2, 6, 3, Some(2)),
+        (3, 2, 4, 3, None),
+        (3, 1, 3, 2, None),
+    ] {
+        let types = TypeFactoryImpl::new();
+        types.set_max_basetype_size(8);
+        types.decode_alignment_map(&[(1, 1), (size, align)]).unwrap();
+        let element = types.get_base(size, type_metatype::TYPE_UNKNOWN).unwrap();
+        assert_eq!((element.get_size(), element.get_align_size()), (size, aligned));
+        let mut fd = build_fd();
+        let root = fd.bblocks_root_pub();
+        let block = fd.bblocks_mut().new_block_basic(root);
+        let op = mk_op(&mut fd, 2, 0x100, OpCode::CPUI_INT_ADD);
+        let pointer = mk_input(&mut fd, 0x10, 4);
+        let ty = types.get_type_pointer(4, Rc::clone(&element), word).unwrap();
+        fd.vbank_mut().get_mut(pointer).unwrap().update_type(ty);
+        let offset = mk_const(&mut fd, 12, 4);
+        fd.op_set_input(op, pointer, 0).unwrap();
+        fd.op_set_input(op, offset, 1).unwrap();
+        let out = mk_vn(&mut fd, 0x20, 4);
+        fd.op_set_output(op, out).unwrap();
+        fd.op_insert_begin(op, block);
+        // Only an address that is used becomes an index.
+        let load = mk_op(&mut fd, 2, 0x104, OpCode::CPUI_LOAD);
+        let space = mk_const(&mut fd, 0, 8);
+        fd.op_set_input(load, space, 0).unwrap();
+        fd.op_set_input(load, out, 1).unwrap();
+        fd.op_insert_after(load, op);
+        fd.start_type_recovery();
+        let applied = RulePtrArith::new("typerecovery").apply_op(op, &mut fd);
+        assert_eq!(applied != 0, step.is_some(), "{aligned}/{word}");
+        let found = fd.obank().iter_alive().find(|&id| code_of(&fd, id) == OpCode::CPUI_PTRADD);
+        let found = found.map(|id| off_of(&fd, fd.obank().get(id).unwrap().get_in(2).unwrap()));
+        assert_eq!(found, step, "{aligned}/{word}");
+    }
+}
