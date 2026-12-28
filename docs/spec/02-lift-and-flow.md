@@ -1010,7 +1010,9 @@ middle of an already-decoded instruction is a *reinterpretation* (warn, or
 throw under `error_reinterpreted`). An artificial halt
 (`flow.rs (FlowInfo::artificial_halt)`) is a synthesized RETURN annotated with
 its cause (`unimplemented`/`badinstruction`/`noreturn`/`missing`), so the CFG
-always terminates cleanly and the printer can attribute the truncation.
+always terminates cleanly and the printer can attribute the truncation. The
+function keeps whether its flow met either decode error
+(`decompile_drive.rs (generate_flow_once)`), as C++ `followFlow` does.
 
 **(kuna) A decode-failure halt says so (`kuna_decodehalt.rs`, always on).**
 Three of the four halt causes are decode failures rather than program returns:
