@@ -440,8 +440,15 @@ The state (`decompiler/crates/kuna-decomp/src/deobf/kuna_symstate.rs
 (State)`) is byte-granular: registers, temporaries and memory hold
 (expression, byte index) cells, so overlapping x86 sub-registers and
 mixed-width stack accesses compose exactly. Memory is split into regions by
-the address's symbolic base. Distinct symbolic bases never alias, which is the
-paper's stack assumption. Unwritten read-only memory reads the image, and
+the address's symbolic base. The function's own frame and the image stay apart
+from every pointer, which is the paper's stack assumption. Two other pointers
+may hold one address (`decompiler/crates/kuna-decomp/src/deobf/kuna_devirtalias.rs
+(AliasRule)`): a store through one forgets what was stored under the others and
+renames their unwritten bytes, so a later read is a new variable and both sides
+of a test on it are explored. A store also keeps the frame addresses it cannot
+have changed, and a pointer that was itself read from overwritten memory may
+point into the image too. Paths that overwrote differently start their join with
+fresh names. Unwritten read-only memory reads the image, and
 unwritten symbolic memory and registers read a stable symbol, the same one on
 every path. Unwritten memory in a writable data section is not the file's
 either (`SymImage::is_mutable`): its image contents are only the value it
