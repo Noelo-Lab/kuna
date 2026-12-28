@@ -723,7 +723,9 @@ fn skip_candidate(
 /// an exception resumes the body at (a landing pad, [`Resumption`]) is a decoded
 /// instruction inside the checked body `[entry, last_real]`, so rules 2–4 cover
 /// the code after it too. Rule 6: no call in the body goes to a callee seen to
-/// leave for somewhere else than the code after the call ([`ReturnSites`]).
+/// leave for somewhere else than the code after the call ([`ReturnSites`]). Rule 7:
+/// no path goes on in code the Listing has not read, or after a wait for an
+/// interrupt ([`goes_on_unread`]).
 /// Conservative: any uncertainty (a return path, an
 /// indirect jump, a branch or landing pad out of the checked body) leaves `entry`
 /// untouched, and a landing pad the tables do not state refuses.
@@ -816,6 +818,11 @@ fn function_is_no_return(
                 looped |= !in_body && ends.endless.contains(&t);
             }
         }
+        // Rule 7: only the reachability walk reads code the Listing has not.
+        let stops = slot_sites.contains(&vma) || insn.flow.is_call && calls_only_noreturn(insn, terminal);
+        if !stops && goes_on_unread(listing, vma, insn, last_vma) {
+            return Verdict::MayReturn;
+        }
         // Rule 5: where an exception from this instruction resumes the function.
         pads.clear();
         match resume.points(vma, insn, &mut pads) {
@@ -839,6 +846,15 @@ fn function_is_no_return(
         return Verdict::MayReturn;
     }
     closed(looped, looped, refused)
+}
+
+/// Does the path past `insn`, at `vma`, go on before `last` in code the Listing has
+/// not read? It stops at a wait for an interrupt, which SLEIGH spells as a branch to
+/// itself, and at bytes it cannot decode.
+fn goes_on_unread(listing: &Listing, vma: u64, insn: &Insn, last: u64) -> bool {
+    let waits = insn.flow.is_jump && insn.branches() == [vma];
+    let mut next = insn.branches().iter().copied().chain(insn.fall_through);
+    waits || next.any(|to| to > vma && to < last && listing.instruction_at(to).is_none())
 }
 
 fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
@@ -1813,6 +1829,26 @@ mod tests {
         };
         assert_eq!(concluded(&BTreeSet::new()), vec![0x10]);
         assert!(concluded(&[0x10, 0x20].into_iter().collect()).is_empty());
+    }
+
+    /// `if (bad) abort(); hlt; return x;` with the `abort` laid out last, and the same
+    /// where the other path starts with bytes that do not decode: the Listing holds no
+    /// return of either, and neither is no-return.
+    #[test]
+    fn a_path_into_code_that_was_not_read_proves_nothing() {
+        use crate::listing::model::DiscoveredFunction;
+        let func = |entry: u64, has_no_return: bool| DiscoveredFunction { entry, name: None, from_symbol: true, has_no_return, call_fixup: None };
+        let concluded = |other: Option<Insn>| {
+            let mut test = rinsn(0x100, Some(0x101), vec![0x110], false, true, false, false, false, true);
+            test.flow.is_conditional = true;
+            let abort = rinsn(0x110, Some(0x115), vec![ABORT], true, false, false, false, false, true);
+            let insns = [test, abort].into_iter().chain(other).collect();
+            let listing = Listing::from_model_for_test(insns, vec![func(0x100, false), func(ABORT, true)], Vec::new(), vec![(0, 0x200)]);
+            propagated(&listing, &ErrorRecognizer::disabled(), &BTreeSet::new(), &BTreeSet::new())
+        };
+        assert!(concluded(None).is_empty(), "bytes that do not decode");
+        assert!(concluded(Some(jump(0x101, 0x101))).is_empty(), "a wait for an interrupt");
+        assert_eq!(concluded(Some(jump(0x101, 0x110))), [0x100]);
     }
 
     /// An indirect call or jump at `addr` that reads `operands`.
