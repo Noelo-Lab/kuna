@@ -14,6 +14,9 @@ mod combined_decode;
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "indirect_control_flow.rs"]
+mod indirect_control_flow;
+
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
 

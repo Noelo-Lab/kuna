@@ -227,6 +227,10 @@ macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
+The two `toy_wsz` variants save return addresses in words, including the
+word after the delay slot for `callds`. The pinned C++ compiler reproduced
+both previous digests and supplied the two new ones.
+
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
 single-file and recursive modes, including the `BUILD` and `INT_ADD` opcode
