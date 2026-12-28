@@ -39,6 +39,8 @@ mod setup_commands;
 mod verify_memory_map;
 #[path = "verify_map_vectors.rs"]
 mod verify_map_vectors;
+#[path = "verify_pointer_slots.rs"]
+mod verify_pointer_slots;
 #[path = "verify_language_database.rs"]
 mod verify_language_database;
 #[path = "verify_memoryspecs.rs"]

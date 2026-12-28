@@ -4029,6 +4029,30 @@ the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
 
+(kuna) **Pointer-slot scan.** `decompiler/crates/kuna-console/src/inspect.rs (pointer_slots)`
+scans an `ImageView` at a caller-supplied byte width (`1..=8`) for words at
+`width`-byte-aligned addresses (`address % width == 0`) matching a target set,
+returning matched slot addresses per target in ascending, deduplicated order
+(unmatched targets are omitted). Returned slot addresses use the view's section
+or region address coordinates (byte offsets of the default code space on
+`MappedView`, already scaled by `word_size` on word-addressed targets; Harvard
+spaces are not disambiguated). Words are decoded in
+`ImageView::is_little_endian()` byte order from raw stored bytes, zero-extended
+to `u64`, and matched verbatim against `targets` without applying load-time
+relocations, scaling by `word_size`, or stripping architecture-specific mode
+bits. Over an object file it scans `file.sections()` matching
+`SectionKind::Data`, `ReadOnlyData`, or `ReadOnlyDataWithRel`, plus allocated
+non-executable, non-TLS, non-compressed ELF array sections by section type
+(`SHT_PREINIT_ARRAY`, `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY`); executable sections
+(including embedded literal pools), sectionless object files, and Mach-O
+sections that `object` reports as `SectionKind::Unknown` (such as
+`__DATA_CONST,__const` or `__mod_init_func`) are not scanned, and relocatable
+objects with `sh_addr == 0` overlay their sections at `0`. Over any other
+`ImageView` (such as `MappedView`) it scans non-code regions that hold backing
+bytes (clamped to `ImageRegion::size`). Empty target sets and widths outside
+`1..=8` return an empty map, and slots whose byte addresses (`base + skip` or
+`slot + width - 1`) would overflow `u64` are skipped.
+
 ## 0.3 The IR substrate
 
 Code-type identity distinguishes indirect value parameters from ordinary
