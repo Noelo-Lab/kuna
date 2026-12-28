@@ -453,7 +453,8 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
             if args.json {
                 let doc_notes = crate::funcdecl::json_notes(prog, &notes);
                 let file = source.filter(|_| !args.raw_regions.is_empty()).map(|(_, path)| path);
-                let doc = data_result_json(args, &region, &rows, truncated, &doc_notes, &fixups, &provenance, file);
+                let fields = envelope(args, &region, end, rows.len(), truncated, &doc_notes, "data");
+                let doc = data_result_json(fields, &region, &rows, &fixups, &provenance, file);
                 format!("{}\n", dumps_indent2(&doc))
             } else {
                 render_data_text(&region, &rows, truncated)
@@ -922,16 +923,13 @@ fn result_json(
 /// answer with `xxd` or pasting a table into a decoder wants one token, not a
 /// re-join of N rows.
 fn data_result_json(
-    args: &DisArgs,
+    mut doc: Vec<(String, Json)>,
     region: &Region,
     rows: &[DataRow],
-    truncated: bool,
-    notes: &[String],
     fixups: &fixups::Fixups,
     provenance: &provenance::Provenance,
     file: Option<&str>,
 ) -> Json {
-    let end = rows.last().map_or(region.start, |r| r.addr + r.bytes.len() as u64);
     let mut hex = String::new();
     for r in rows {
         hex.push_str(&r.hex());
@@ -950,7 +948,6 @@ fn data_result_json(
             })
             .collect(),
     );
-    let mut doc = envelope(args, region, end, rows.len(), truncated, notes, "data");
     doc.push(("hex".into(), Json::Str(hex)));
     doc.push(("rows".into(), listed));
     doc.extend(fixups.json_fields());
