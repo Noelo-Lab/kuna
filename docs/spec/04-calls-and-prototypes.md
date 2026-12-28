@@ -1569,7 +1569,21 @@ signature and re-derived it from data flow. Applying it to the function itself i
 the difference between `undefined16 main(uint4 a0, void *a1)` and
 `int main(int argc, char **argv)` on any `-g` binary. Storage assignment that
 hits an unported seam degrades gracefully — the prototype is dropped and the
-function decompiles unlocked, exactly as before.
+function decompiles unlocked, exactly as before. A library caller that parked a
+prototype with `Architecture::set_function_prototype_pieces_at` (or wants to
+withdraw a parked DWARF, library-table, or stated-entry prototype) takes it back
+with `Architecture::clear_function_prototype_pieces_at`
+(`Database::clear_function_proto_pieces`) using the function's canonical entry
+byte-offset `Address`. Clearing removes the parked pieces, any stated
+`PrototypeSource`, `stated_entries` marks on the symbol's mapped entries,
+attached prototype metadata (such as Go string-input and pointer-receiver
+metadata), and cached callee forward/purge summaries, so both the function's own
+decompile and its callers' `ActionDefaultParams` treat the entry as unparked;
+calling-convention model tables (`declared_proto_models*`,
+`explicit_proto_models_at`, `loader_proto_models`), prototype-bearing
+`Symbol::dtype` values, and prior decompile-learned side tables stay intact
+(pair with `Architecture::kuna_forget_decompiles` when discarding earlier drive
+history).
 
 Locking the output is also what collapses the bogus wide return described under
 `ActionReturnRecovery` below: with no locked output, return recovery registers a

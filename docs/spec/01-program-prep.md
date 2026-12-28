@@ -5033,7 +5033,11 @@ moves.
 
   Every park clears the source, so a prototype that was recovered, copied to a thunk
   or bound by name alone has none
-  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`). Taking a
+  parked prototype back via `Database::clear_function_proto_pieces` or
+  `Architecture::clear_function_prototype_pieces_at` clears the stated source with
+  the pieces (`decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs`,
+  `decompiler/crates/kuna-console/tests/verify_protoclear.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as
