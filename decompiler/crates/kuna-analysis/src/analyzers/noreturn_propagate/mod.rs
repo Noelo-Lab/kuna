@@ -820,7 +820,7 @@ fn function_is_no_return(
         }
         // Rule 7: only the reachability walk reads code the Listing has not.
         let stops = slot_sites.contains(&vma) || insn.flow.is_call && calls_only_noreturn(insn, terminal);
-        if !stops && goes_on_unread(listing, vma, insn, last_vma) {
+        if !stops && goes_on_unread(listing, returns.unread(), vma, insn, last_vma) {
             return Verdict::MayReturn;
         }
         // Rule 5: where an exception from this instruction resumes the function.
@@ -851,8 +851,8 @@ fn function_is_no_return(
 /// Does the path past `insn`, at `vma`, go on before `last` in code the Listing has
 /// not read? It stops at a wait for an interrupt, which SLEIGH spells as a branch to
 /// itself, and at bytes it cannot decode.
-fn goes_on_unread(listing: &Listing, vma: u64, insn: &Insn, last: u64) -> bool {
-    let waits = insn.flow.is_jump && insn.branches() == [vma];
+fn goes_on_unread(listing: &Listing, unread: &kuna_unread::Unread, vma: u64, insn: &Insn, last: u64) -> bool {
+    let waits = insn.flow.is_jump && insn.branches() == [vma] && !unread.is_jump(insn);
     let mut next = insn.branches().iter().copied().chain(insn.fall_through);
     waits || next.any(|to| to > vma && to < last && listing.instruction_at(to).is_none())
 }
@@ -1833,7 +1833,7 @@ mod tests {
 
     /// `if (bad) abort(); hlt; return x;` with the `abort` laid out last, and the same
     /// where the other path starts with bytes that do not decode: the Listing holds no
-    /// return of either, and neither is no-return.
+    /// return of either, and neither is no-return. `for (;;);` instead of the `hlt` is.
     #[test]
     fn a_path_into_code_that_was_not_read_proves_nothing() {
         use crate::listing::model::DiscoveredFunction;
@@ -1848,6 +1848,7 @@ mod tests {
         };
         assert!(concluded(None).is_empty(), "bytes that do not decode");
         assert!(concluded(Some(jump(0x101, 0x101))).is_empty(), "a wait for an interrupt");
+        assert_eq!(concluded(Some(Insn { mnemonic: "JMP".into(), ..jump(0x101, 0x101) })), [0x100], "an endless loop");
         assert_eq!(concluded(Some(jump(0x101, 0x110))), [0x100]);
     }
 
