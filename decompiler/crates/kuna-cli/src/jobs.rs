@@ -2238,6 +2238,7 @@ mod tests {
                 elem: true,
                 integer: true,
                 read_as: Vec::new(),
+                space: Some(kuna_decomp::kuna_dataspace::DataSpace { name: "mem".into(), unit: 2 }),
             }],
             field_calls: vec![
                 kuna_decomp::kuna_calltargettype::FieldDecl {

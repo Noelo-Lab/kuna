@@ -1207,6 +1207,8 @@ mod post_call_resume;
 mod avr_ptr_machine_cast;
 #[path = "raw_regions.rs"]
 mod raw_regions;
+#[path = "harvard_data.rs"]
+mod harvard_data;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;

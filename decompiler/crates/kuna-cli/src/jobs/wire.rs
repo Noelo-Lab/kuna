@@ -422,8 +422,13 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
                 | u8::from(g.direct) << 1
                 | u8::from(g.aggregate) << 2
                 | u8::from(g.elem) << 3
-                | u8::from(g.integer) << 4,
+                | u8::from(g.integer) << 4
+                | u8::from(g.space.is_some()) << 5,
         );
+        if let Some(space) = &g.space {
+            put_str(&mut body, &space.name);
+            put_u32(&mut body, space.unit);
+        }
     }
     // (kuna `calltargettype`) The calls through synthesized fields, for the
     // project header the parent writes.
@@ -699,6 +704,10 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         let declaration = r.string()?;
         let gsize = r.i64()?;
         let bits = r.u8()?;
+        let space = match bits & 32 != 0 {
+            true => Some(kuna_decomp::kuna_dataspace::DataSpace { name: r.string()?, unit: r.u32()? }),
+            false => None,
+        };
         globals.push(GlobalInfo {
             address,
             name: gname,
@@ -710,6 +719,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             elem: bits & 8 != 0,
             integer: bits & 16 != 0,
             read_as: Vec::new(),
+            space,
         });
     }
     let nf = r.u32()? as usize;

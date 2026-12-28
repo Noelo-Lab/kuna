@@ -14904,9 +14904,9 @@ the C++ inheritance chain modeled by composition:
   requires an explicit ARM/Thumb state, painted across that section and preserved
   through the deferred analysis commit. Function pointers consume the ARM state bit,
   while data and property addresses preserve it. Presentation converts an address with
-  its own address space's word size; data-space `dat_<hex>` tokens retain the coordinate
-  emitted in C rather than inheriting the code space's word size, and merge with a named
-  data label only when both the address space and presentation coordinate match. An
+  its own address space's word size; `dat_<hex>` tokens are byte offsets in the memory
+  they name, whatever the word size, and merge with a named
+  data label only when both the address space and that offset match. An
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
@@ -14921,6 +14921,8 @@ the C++ inheritance chain modeled by composition:
   `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
   handles, not merely their indices. Flat section lists, segments and whole-image
   walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  `ConsoleProgram::byte_runs` divides a range at the edges of the regions, for a
+  reader that keeps the part an image holds.
   A hole in a secondary space ends a read; only instruction fetches in the primary
   map can use padding. Emulated integer loads ask for the operand's own width,
   so a final table entry needs no bytes from the next region.

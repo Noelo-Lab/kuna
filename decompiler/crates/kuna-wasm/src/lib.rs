@@ -37,9 +37,9 @@ use kuna_console::engine::{
     bootstrap_from_image, ConsoleProgram, EntrySelector, FunctionEntry,
 };
 use kuna_console::project::{
-    build_asm, build_c, build_header, build_readme, collect_dat_addrs,
+    build_asm, build_c, build_data, build_header, collect_dat_addrs, render_readme,
     decompile_export_targets, decompile_targets_with, DecompileOptions,
-    FuncResult, FAST_WHOLE_BINARY_FN_BUDGET_SECONDS,
+    FuncResult, ReadmeCounts, ReadmeFacts, ReadmeLayout, FAST_WHOLE_BINARY_FN_BUDGET_SECONDS,
 };
 use kuna_decomp::decompile_drive::{print_c_recompile_prelude, print_c_types};
 // The per-function `kind` annotation, shared with `kuna decompile-graph`.
@@ -450,12 +450,17 @@ fn project(binary: &str, prog: &mut ConsoleProgram, display: &str) -> Result<Str
     let types = print_c_types(prog.arch_mut());
 
     let header = build_header(display, &prelude, &types, &results)?;
-    let c_file = build_c(display, &results);
+    let data = build_data(prog, &prelude, &types, &results, None, false);
+    let c_file = build_c(display, &results) + &data;
     let dat_addrs = collect_dat_addrs(&results);
     let asm = build_asm(prog, &results, &dat_addrs, display);
     // The wasm surface labels the README with the virtual display name (the
     // CLI prints its canonicalized on-disk path there).
-    let readme = build_readme(std::path::Path::new(binary), display, display, prog, &results);
+    let facts = ReadmeFacts {
+        data: !data.is_empty(),
+        ..ReadmeFacts::snapshot(std::path::Path::new(binary), display, display, prog)
+    };
+    let readme = render_readme(&facts, Some(ReadmeCounts::of(&results)), ReadmeLayout::Standard);
 
     let ok = results.iter().filter(|r| r.error.is_none()).count();
     Ok(project_json(

@@ -17,6 +17,7 @@ fn array(name: &str, address: u64, size: i64) -> GlobalInfo {
         elem: false,
         integer: false,
         read_as: Vec::new(),
+        space: None,
     }
 }
 
@@ -28,13 +29,13 @@ fn complete_owner_keeps_overlapping_array_types_and_offsets() {
         array("nested", 0x5006, 5),
     ];
     let declarations = declarations(views.iter(), &BTreeSet::new(), &[]);
-    assert_eq!(declarations[&0x5000], "extern char whole[16];");
+    assert_eq!(declarations[&(None, 0x5000)], "extern char whole[16];");
     assert_eq!(
-        declarations[&0x5004],
+        declarations[&(None, 0x5004)],
         "#define part (*(char (*)[8])((unsigned char *)&whole + 0x4))"
     );
     assert_eq!(
-        declarations[&0x5006],
+        declarations[&(None, 0x5006)],
         "#define nested (*(char (*)[5])((unsigned char *)&whole + 0x6))"
     );
 }

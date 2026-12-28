@@ -71,6 +71,7 @@ mod kuna_undefinedwidths;
 mod kuna_blobdata;
 mod kuna_userentries;
 mod kuna_dataidentifiers;
+mod kuna_datadefs;
 mod kuna_dataname;
 mod kuna_globaltypes;
 mod kuna_stringoverlaps;

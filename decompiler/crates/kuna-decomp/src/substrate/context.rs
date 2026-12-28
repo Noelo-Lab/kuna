@@ -3088,6 +3088,13 @@ impl crate::database::DatabaseArch for ArchContext {
     fn name_style_angr(&self) -> bool {
         self.name_style_angr
     }
+    fn global_data_name(&self, addr: &Address) -> String {
+        let name = crate::database::kuna_global_data_name(addr);
+        match addr.get_space().and_then(|space| crate::kuna_dataspace::qualifier(&self.manage, space)) {
+            Some(space) => name.replacen('_', &format!("_{space}_"), 1),
+            None => name,
+        }
+    }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the first char of the type
     /// name (the `iVar`/`uVar`/`fVar`/`pVar` prefix), empty for a nameless type.
     fn type_name_base(&self, dt: &crate::dtype::Datatype) -> String {

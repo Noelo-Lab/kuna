@@ -5361,6 +5361,38 @@ to syntax-check the header can macro-remap `main` before inclusion. The public d
 (print_c_prototype)` (a function with no recovered proto store renders
 `void <name>(void);`).
 
+**Initial values outside the code space.** A memory map can hold the contents of
+a memory apart from the code (`--raw-region EXTMEM:0x200:rw:xram.bin`).
+`decompiler/crates/kuna-console/src/project.rs (build_data)` then puts a
+definition of each object the header declares there after the functions, at the
+header's own declaration
+(`decompiler/crates/kuna-console/src/kuna_datadefs.rs (definitions)`):
+
+```c
+unsigned char table[4] = {0x12, 0x34, 0x56, 0x78}; /* EXTMEM:0x200 */
+```
+
+A whole export also defines each typed object no function names; a selection does
+not. The bytes come from the object's own memory
+(`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::byte_runs)`) in
+that memory's byte order, whether or not a load of them may fold: a writable
+region stays a variable in the bodies. A structure or a union is initialized by
+member name. An object is defined only when the dump holds all of it, because C
+fills a short initializer, and a missing one, with zeros. One held in part, one
+that shares bytes with another, and a value C cannot spell get a comment with
+the bytes that are known; one the dump does not hold keeps only its `extern`. A
+zero-filled region of a memory map holds no bytes in this sense, and volatile storage
+is only declared: a dump of a device register is no value it starts with. Bytes that only
+a computed pointer reaches name no object and are not written.
+
+The `.asm` data tail labels each address in its own memory
+(`project.rs (emit_data_tail)`), `dat_EXTMEM_201:  ; EXTMEM:0x201`, and prints a
+range the image holds in part as the bytes it has and an `??` line for each gap.
+Both use the regions of the map, so an address CODE covers never lends its bytes
+to a data label of the same number. An operand of the swept code keeps a label in a
+selection's tail only in the code space and the default data space: its number does
+not say which other memory it means.
+
 **The recompile prelude.** `decompile_drive.rs (print_c_recompile_prelude)`
 generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
@@ -5747,7 +5779,8 @@ once when its document starts, and records three facts:
   escape asks of a constant that lands on a function entry: coreutils `tail`'s
   `BUFSIZ` is `0x2000`, which is that image's `_DT_INIT`);
 - every direct access to the default data space — the `dat_<addr>` the body
-  reads or writes — by start, width and type;
+  reads or writes — by start, width and type (a memory apart from the code also
+  gives its accesses, below);
 - for each in-range constant address, the pointed-to types the function reads it
   at: through `void *` only, at one other type (a `void *` use besides it is
   fine), or at two (`Seen`).
@@ -5983,6 +6016,26 @@ preserves relocation of
 the object when the generated C is linked. Split mappings, uncertain extents,
 non-byte-addressed spaces, shadowed names and names requiring scope or identifier
 rewriting keep the existing rendering.
+
+**Data in several memories.** A Harvard target numbers each of its memories from
+zero, so an address alone names no datum: the 8051 has an `INTMEM:0x30` and an
+`EXTMEM:0x30`, and CODE has a byte 0x30 too.
+`decompiler/crates/kuna-decomp/src/p0_knowledge/kuna_dataspace.rs` says which
+spaces are memories, and which of them are apart from the default code space.
+A generated name carries its space unless that is the default data space
+(`printc.rs (data_name_in)`): `dat_30` on AVR, whose processor spec makes `mem`
+that space, and `dat_INTMEM_30` or `dat_EXTMEM_30` on the 8051, whose spec names
+none. A target with one memory keeps `dat_<addr>` everywhere, and `ghidra`
+naming keeps `DAT_%08x`.
+
+The plan keeps each unnamed direct access outside the code space with its space
+(`Plan::separate_objects`), volatile ones included. It does so for an image that
+reports no data sections as well, since sections describe the code space.
+`kuna_namedglobals.rs (References)` keys named objects by space, address and
+name. `GlobalInfo::space` carries the memory to the header, where equal
+addresses in two memories are two objects, and the declaration's comment gives
+the place in the units a `data` directive takes:
+`extern unsigned char dat_INTMEM_30; /* INTMEM:0x30 */`.
 
 **An indexed table is an array (`elemptr`).** With `elemptr` on (05-types
 §5.2), a constant address that is the base of a `PTRADD` indexed by a computed
