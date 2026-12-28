@@ -640,7 +640,7 @@ impl<'a> Explorer<'a> {
                     if a.size != ps {
                         continue;
                     }
-                    let Some(v) = trace.op_out.get(a.op_index).copied().flatten() else { continue };
+                    let Some(v) = trace.loaded_value(a) else { continue };
                     if let Some((vb, p)) = self.arena.affine(v) {
                         if self.bytecode_pointer(&state, vb, p) {
                             promising = true;
@@ -1883,7 +1883,7 @@ impl<'a> Explorer<'a> {
                     continue;
                 }
                 if a.size == ps && !t.forked {
-                    if let Some(c) = t.op_out.get(a.op_index).copied().flatten().and_then(|v| self.arena.is_const(v)) {
+                    if let Some(c) = t.loaded_value(a).and_then(|v| self.arena.is_const(v)) {
                         cell_loads.push((addr, c as u64));
                     }
                 }

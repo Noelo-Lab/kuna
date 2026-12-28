@@ -41,7 +41,7 @@ fn bits(size: u8) -> u32 {
     8 * size as u32
 }
 #[inline]
-fn sext(v: u128, size: u8) -> i128 {
+pub(super) fn sext(v: u128, size: u8) -> i128 {
     let b = bits(size);
     if b >= 128 { v as i128 } else { ((v << (128 - b)) as i128) >> (128 - b) }
 }
