@@ -3749,6 +3749,8 @@
     "data:REUSED ARGUMENT #5: and neither call is given a structure",
     "data:REUSED ARGUMENT #6: a copy that walks down is not read",
     "data:REUSED ARGUMENT #7: each call that a loop writes for has a warning",
+    "data:REUSED ARGUMENT #8: its pointer is a variable, not the stack pointer",
+    "data:REUSED ARGUMENT #9: the copy walks its own pointer down",
     "data:REVISITREFINE #1: the unaligned read pieces 3 + 5 bytes, never an 8-byte phi as its high piece",
     "data:REVISITREFINE #2: each slot is one 8-byte variable",
     "data:REVISITREFINE #3: no 13-byte concatenation",

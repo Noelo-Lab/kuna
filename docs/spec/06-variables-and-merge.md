@@ -472,7 +472,12 @@ forbids a forced merge, the machinery edits the data flow until it doesn't:
    so the forced merge goes through. The op itself trims one branch at a time,
    re-testing after each, and as a last resort trims its own output; if the
    required tests *still* fail after all trims, the sweep errors out ("Unable
-   to force merge of op"). *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
+   to force merge of op"). *(kuna)* A phi input that is the entry stack pointer
+   is always trimmed. The stack pointer has no variable of its own. Merging
+   the two would print each assignment to the phi's variable as a write to
+   the stack pointer's storage, `Register00000020` on x86-64
+   (`tests/stages/kuna-reusedargument.xml`).
+   *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
    upstream never makes: a loop head's direct read of an aliased location
    whose loop values are loaded from memory. *(kuna)* Where upstream lets that error abort the
    whole decompilation, `ActionMergeRequired` swallows it at the action
