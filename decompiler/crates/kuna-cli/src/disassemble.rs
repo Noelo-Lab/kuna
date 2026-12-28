@@ -4,7 +4,7 @@
 //!   kuna disassemble <binary> <name|0xaddr|0xstart-0xend> [--addr] [--as VIEW]
 //!                    [--count N] [--bytes N] [--json] [--mode MODE]
 //!                    [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]
-//!                    [--raw-image --target T --base ADDRESS]
+//!                    [--raw-image --target T --base ADDRESS] [--raw-region SPACE:BASE:MODE:FILE]...
 //!   kuna read <binary> <name|0xaddr|0xstart-0xend> ...   # the same, --as data
 //! ```
 //!
@@ -103,7 +103,7 @@ use kuna_sleigh::loadimage::section_flags;
 
 use crate::args::take_value as take;
 use crate::decompile::looks_like_addr;
-use crate::decompile_all::{load_program, mode_options_for_binary, Args, DriverDefaults};
+use crate::decompile_all::{load_program, mode_options_for_binary, Args, DriverDefaults, RawRegion};
 use crate::jsonfmt::{dumps_indent2, Json};
 
 /// How much to list from an address that lies inside no known function extent:
@@ -177,6 +177,7 @@ pub(crate) struct DisArgs {
     pub(crate) isa: Option<kuna_console::engine::ArmIsa>,
     /// Raw file offset zero, in the target's CODE units.
     pub(crate) raw_base: Option<u64>,
+    pub(crate) raw_regions: Vec<RawRegion>,
 }
 
 /// Where the walk starts, where it stops, and what the program calls the start.
@@ -364,8 +365,23 @@ fn load_args(args: &DisArgs, options: Vec<(String, String)>) -> Args {
         isa: args.isa,
         raw_image: args.raw_base.is_some(),
         base: args.raw_base,
+        raw_regions: args.raw_regions.clone(),
         ..Args::serial()
     }
+}
+
+/// The read is bounded to the section containing its first byte. Among
+/// non-overlapping code banks this is the last base not above that byte.
+fn raw_file<'a>(args: &'a DisArgs, prog: &ConsoleProgram, start: u64) -> Option<(u64, &'a str)> {
+    let primary = args.raw_base?;
+    let code = prog.arch().manage().get_default_code_space()?;
+    let extra = args.raw_regions.iter()
+        .filter(|r| r.space == code.get_name())
+        .map(|r| (r.base, r.path.as_str()));
+    std::iter::once((primary, args.binary.as_str())).chain(extra)
+        .filter_map(|(base, file)| Some((prog.input_address_offset(base).ok()?, file)))
+        .filter(|&(base, _)| base <= start)
+        .max_by_key(|&(base, _)| base)
 }
 
 /// Render the listing for an already-resolved target.
@@ -414,8 +430,8 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
             if cut_short_by_image(&region, args.count, rows.len(), end) {
                 notes.push(image_bound_note(prog, &region));
             }
-            let (fixups, provenance) = if let Some(base) = args.raw_base {
-                let base = prog.input_address_offset(base).map_err(|e| e.explain().to_string())?;
+            let source = raw_file(args, prog, region.start);
+            let (fixups, provenance) = if let Some((base, _)) = source {
                 (
                     fixups::overlapping(None, prog, region.start, end),
                     provenance::raw(base, region.start, end),
@@ -436,7 +452,8 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
             notes.extend(provenance.notes());
             if args.json {
                 let doc_notes = crate::funcdecl::json_notes(prog, &notes);
-                let doc = data_result_json(args, &region, &rows, truncated, &doc_notes, &fixups, &provenance);
+                let file = source.filter(|_| !args.raw_regions.is_empty()).map(|(_, path)| path);
+                let doc = data_result_json(args, &region, &rows, truncated, &doc_notes, &fixups, &provenance, file);
                 format!("{}\n", dumps_indent2(&doc))
             } else {
                 render_data_text(&region, &rows, truncated)
@@ -769,7 +786,7 @@ fn bound_to_image(prog: &ConsoleProgram, region: Region, raw: bool) -> Region {
 /// holds `start`.
 pub(crate) fn mapped_end(prog: &ConsoleProgram, start: u64, raw: bool) -> Option<u64> {
     if raw {
-        // The raw loader describes its contiguous file as a single section.
+        // Each raw dump is one section, even for adjacent banks.
         prog.sections().into_iter().find_map(|(section, size, _)| {
             (start >= section && start - section < size).then_some(section + size)
         })
@@ -912,6 +929,7 @@ fn data_result_json(
     notes: &[String],
     fixups: &fixups::Fixups,
     provenance: &provenance::Provenance,
+    file: Option<&str>,
 ) -> Json {
     let end = rows.last().map_or(region.start, |r| r.addr + r.bytes.len() as u64);
     let mut hex = String::new();
@@ -936,6 +954,9 @@ fn data_result_json(
     doc.push(("hex".into(), Json::Str(hex)));
     doc.push(("rows".into(), listed));
     doc.extend(fixups.json_fields());
+    if let Some(path) = file {
+        doc.push(("source_file".into(), Json::Str(path.into())));
+    }
     doc.extend(provenance.json_fields(region));
     Json::Object(doc)
 }
@@ -1234,6 +1255,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
     let mut isa = None;
     let mut raw_image = false;
     let mut raw_base = None;
+    let mut raw_regions = Vec::new();
 
     let mut i = 0;
     while i < argv.len() {
@@ -1255,6 +1277,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
             "--slice" => slice = Some(take(argv, &mut i, "--slice")?),
             "--target" => target = Some(take(argv, &mut i, "--target")?),
             "--raw-image" => raw_image = true,
+            "--raw-region" => raw_regions.push(RawRegion::parse(&take(argv, &mut i, "--raw-region")?)?),
             "--base" => {
                 raw_base = Some(parse_addr(&take(argv, &mut i, "--base")?)
                     .map_err(|e| format!("--base: {e}"))?);
@@ -1290,6 +1313,8 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         if split_range(spec.trim()).is_none() {
             parse_addr(&spec).map_err(|e| format!("--raw-image requires a numeric address or range: {e}"))?;
         }
+    } else if !raw_regions.is_empty() {
+        return Err("--raw-region requires --raw-image".into());
     } else if raw_base.is_some() {
         return Err("--base requires --raw-image".into());
     }
@@ -1310,6 +1335,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         sleighpath,
         isa,
         raw_base,
+        raw_regions,
     })
 }
 
@@ -1336,7 +1362,7 @@ fn usage() {
          \x20                    [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                    [--define-function S[-E][=N]|@FILE].. \\\n\
          \x20                    [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D] \\\n\
-         \x20                    [--raw-image --target T --base ADDRESS]\n\
+         \x20                    [--raw-image --target T --base ADDRESS] [--raw-region SPACE:BASE:MODE:FILE]...\n\
          \n\
          The target is a function name, an address (--addr for a bare hex one), or an\n\
          explicit range (0x1000-0x1040 / 0x1000..0x1040) for bytes no function owns.\n\
@@ -1632,6 +1658,7 @@ mod tests {
             sleighpath: None,
             isa: None,
             raw_base: None,
+            raw_regions: Vec::new(),
         }
     }
 

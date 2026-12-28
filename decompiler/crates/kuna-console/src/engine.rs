@@ -835,6 +835,9 @@ pub struct ConsoleProgram {
     /// (kuna) A memory map's bytes; `None` unless the program was loaded from
     /// a memory map.
     memory_map: Option<Arc<MappedBytes>>,
+    /// Explicit raw dumps participate in raw FID discovery, unlike a board
+    /// memory map with vector tables, device ranges and synthetic entries.
+    pub(crate) raw_dumps: bool,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words, read off
     /// `ObjectLoadImage::import_slot_ranges` at bootstrap.
@@ -3818,9 +3821,7 @@ impl ConsoleProgram {
     pub fn pending_raw_listing_for_fid(
         &self,
     ) -> KunaResult<(Listing, Vec<kuna_analysis::pass::ContextPaint>)> {
-        if self.container != ProgramContainer::Raw || self.mz_evidence.is_some()
-            || self.memory_map.is_some()
-        {
+        if !self.raw_dumps {
             return Err(KunaError::lowlevel("FID raw discovery requires a headerless image"));
         }
         let code_space = self.analysis_code_space.as_ref()
@@ -3853,8 +3854,7 @@ impl ConsoleProgram {
             return Vec::new();
         };
         let fid_db = if self.arch().analysis_listing && self.arch().analysis_fid
-            && self.mz_evidence.is_none()
-            && self.memory_map.is_none()
+            && self.raw_dumps
         {
             kuna_analysis::fid::configured_database_path()
         } else {
@@ -5547,6 +5547,7 @@ fn empty_program(
         pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
         memory_map: None,
+        raw_dumps: false,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
         symbol_underscore_prefix: false,
@@ -5718,6 +5719,7 @@ pub(crate) fn bootstrap_raw_image(
     prog.pending_analysis = input_isa_stash(input_context_paints);
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
+    prog.raw_dumps = true;
     Ok(prog)
 }
 
@@ -5729,12 +5731,13 @@ pub(crate) fn bootstrap_raw_image(
 /// paints the executable regions as [`bootstrap_from_raw`] paints the whole
 /// image, and a raw ARM32 map needs it just as a raw image does. `label` is
 /// purely a display name; nothing is read from disk.
-pub(crate) fn bootstrap_memory_map(
+pub(crate) fn bootstrap_memory_map<'a>(
     label: &str,
     target: &str,
-    map: &LoadMap,
+    build: impl FnOnce(&str) -> std::borrow::Cow<'a, LoadMap>,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
+    view: bool,
 ) -> KunaResult<ConsoleProgram> {
     if target.trim().is_empty() {
         return Err(KunaError::lowlevel(
@@ -5758,6 +5761,7 @@ pub(crate) fn bootstrap_memory_map(
     let word_size = u64::from(code_space.get_word_size());
     let arch_id = raw.sleigh().arch_id().to_string();
     let arm32 = is_arm32_language(&arch_id);
+    let map = build(code_space.get_name());
     let table_isa = (arm32
         && !map.vector_tables.is_empty()
         && map
@@ -5774,7 +5778,8 @@ pub(crate) fn bootstrap_memory_map(
     let data_big_endian =
         db.descriptions()[raw.sleigh().language_index() as usize].is_big_endian();
     let plan = crate::kuna_memorymap::plan(
-        map,
+        &map,
+        view,
         word_size,
         code_space.get_highest(),
         arm32,
