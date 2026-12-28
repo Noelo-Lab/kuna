@@ -30,6 +30,9 @@ use super::kuna_symemu::{classify_space, LiftedInsn, SymTarget, RawOp, Space};
 use super::kuna_symexpr::{ExprArena, ExprId, ExprKind, VarId};
 use super::kuna_symstate::Loc;
 use super::kuna_devirtflow::{FlatCfg, NodeExit, NodeId};
+use vectorlane::Lane;
+
+mod vectorlane;
 
 pub struct EmitConfig {
     pub syn_base: u64,
@@ -49,6 +52,9 @@ pub struct EmitConfig {
     pub live_at_exit: Vec<(u64, u8)>,
     /// Registers an external call reads (argument registers, sp).
     pub call_args: Vec<(u64, u8)>,
+    pub vector_args: Vec<(u64, u8)>,
+    pub vector_returns: Vec<(u64, u8)>,
+    pub x87_args: Vec<(u64, u8)>,
     /// Registers a call preserves (plus the stack pointer).
     pub callee_saved: Vec<(u64, u8)>,
     pub return_reg: u64,
@@ -106,6 +112,9 @@ pub struct EmitStats {
 /// Register-space offset, past the witness slots, of the placeholder registers
 /// that stand for "never defined by the program".
 pub const UNDEF_BASE: u64 = 0x10000;
+
+pub const XMM_BYTES: u8 = 16;
+const LANE_BYTES: u8 = 4;
 
 /// The placeholder register standing in for an undefined `reg`.
 pub fn undef_register(conf: &EmitConfig, reg: u64) -> u64 {
@@ -369,7 +378,7 @@ fn mark_dead(
             }
         }
     }
-    for (o, s) in conf.live_at_exit.iter().chain(conf.call_args.iter()) {
+    for (o, s) in conf.live_at_exit.iter().chain(&conf.call_args).chain(&conf.vector_args).chain(&conf.x87_args) {
         extent = extent.max(o + *s as u64);
     }
     let bytes = (extent as usize).min((conf.slot_base + UNDEF_BASE) as usize).max(64);
@@ -382,7 +391,9 @@ fn mark_dead(
         s
     };
     let live_exit_default = set_of(&conf.live_at_exit);
-    let call_args = set_of(&conf.call_args);
+    let mut call_args = set_of(&conf.call_args);
+    call_args.union_with(&set_of(&conf.vector_args));
+    call_args.union_with(&set_of(&conf.x87_args));
     let full_regs = RegSet::full(bytes);
     let full_mem = RegSet::full(MEM_BYTES);
     // Stack bytes at or above `sp0 + off`.
@@ -1369,10 +1380,14 @@ impl<'a> Emitter<'a> {
                 if hi <= off || lo >= off + size as u64 {
                     continue;
                 }
-                if lo == off && sz as u8 == size {
-                    return tr.op_out.get(i).copied().flatten();
+                if lo > off || hi < off + size as u64 {
+                    return None;
                 }
-                return None;
+                let written = tr.op_out.get(i).copied().flatten()?;
+                if lo == off && sz == size as u32 {
+                    return Some(written);
+                }
+                return (self.arena.size(written) as u32 == sz).then(|| self.arena.mk_subpiece(written, (off - lo) as u8, size));
             }
         }
         let mut st = node.entry.clone();
@@ -1453,20 +1468,41 @@ impl<'a> Emitter<'a> {
             if !self.never_defined(v, off, &mut BTreeSet::new(), 0, &mut o) {
                 continue;
             }
-            let src = if o.leftover || !o.entry {
-                self.undef_vn(off, size as u32)
-            } else if !o.partial && self.arena.size(v) == size {
-                if !self.entry_regs.contains(&(off, size)) {
-                    self.entry_regs.push((off, size));
-                }
-                self.entry_vn(off, size as u32)
-            } else {
-                continue;
-            };
-            let dst = self.vn(&self.conf.register, off, size as u32);
-            out.push(OverlayOp { opc: CPUI_COPY, out: Some(dst), ins: vec![src] });
-            self.stats.undefined += 1;
+            let leftover = o.leftover || !o.entry;
+            if leftover || !o.partial && self.arena.size(v) == size {
+                self.pass_undefined(off, size, leftover, out);
+            }
         }
+        for (off, _) in self.conf.vector_args.clone() {
+            if let Some(o) = self.vector_never_defined(node, off) {
+                self.pass_undefined(off, XMM_BYTES, o.leftover, out);
+            }
+        }
+    }
+
+    fn vector_never_defined(&mut self, node: &super::kuna_devirtflow::Node, off: u64) -> Option<vectorlane::Origins> {
+        let mut met = vectorlane::Origins::default();
+        for at in (off..off + XMM_BYTES as u64).step_by(LANE_BYTES as usize) {
+            let lane = self.exit_value(node, at, LANE_BYTES)?;
+            let found = Lane::never_defined(self.arena, &self.cfg.sym_sources, &self.conf.vector_returns, lane, at)?;
+            met.entry |= found.entry;
+            met.leftover |= found.leftover;
+        }
+        Some(met)
+    }
+
+    fn pass_undefined(&mut self, off: u64, size: u8, leftover: bool, out: &mut Vec<OverlayOp>) {
+        let src = if leftover {
+            self.undef_vn(off, size as u32)
+        } else {
+            if !self.entry_regs.contains(&(off, size)) {
+                self.entry_regs.push((off, size));
+            }
+            self.entry_vn(off, size as u32)
+        };
+        let dst = self.vn(&self.conf.register, off, size as u32);
+        out.push(OverlayOp { opc: CPUI_COPY, out: Some(dst), ins: vec![src] });
+        self.stats.undefined += 1;
     }
 
     /// The same for the return register at a return: a function that merely

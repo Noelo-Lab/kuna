@@ -944,7 +944,14 @@ with these edits:
   because an escaped pointer can reach any of that. It keeps nothing below.
   It also ends the life of what it overwrites. These are the scratch registers
   the call's summary replaced with clobber symbols (`Node::call_clobbers`:
-  every one the callee was not shown to keep). The return register stays
+  every one the callee was not shown to keep). The vector registers the default
+  convention does not keep are among them (on Windows x64 XMM0-XMM5 and the
+  upper parts of the others), as is the x87 stack: a later read is unknown, and
+  where paths lost such a register in different calls the join starts with it
+  lost. The first eight vector registers, and ST0 and ST1 on x86, also count as
+  arguments the call may read, and a vector argument register that holds only
+  leftovers on some path gets a placeholder like the integer ones below, judged
+  in 4-byte lanes (`kuna_devirtemit/vectorlane.rs`). The return register stays
   alive, because the decompiler knows callees that keep it, MSVC's
   `__security_check_cookie` among them; a `mov eax, -1` before that check is
   the function's return value. The call also ends every stack byte below the

@@ -245,6 +245,8 @@ pub struct Abi {
     pub return_reg: u64,
     /// Registers (offset, size) an external call may clobber, besides the return register.
     pub clobbers: Vec<(u64, u8)>,
+    pub vector_clobbers: Vec<(u64, u8)>,
+    pub x87_stack: Vec<(u64, u8)>,
     pub flag_regs: (u64, u64),
     /// Registers the VPC heuristic considers (general purpose).
     pub gprs: Vec<u64>,
@@ -269,6 +271,9 @@ pub struct Abi {
     pub fixed_regs: Vec<(u64, u8, u64)>,
     /// Registers an external call may read.
     pub args: Vec<(u64, u8)>,
+    pub vector_args: Vec<(u64, u8)>,
+    pub vector_returns: Vec<(u64, u8)>,
+    pub x87_args: Vec<(u64, u8)>,
 }
 
 #[derive(Default)]
@@ -336,6 +341,7 @@ pub struct Explorer<'a> {
     fresh_epoch: BTreeSet<NodeKey>,
     /// Nodes that paths reached with different copies of image memory.
     forget_copies: BTreeSet<NodeKey>,
+    regs_lost_apart: BTreeMap<NodeKey, BTreeSet<(u64, u8)>>,
     /// Symbolized locations some path reached with a value that is not one
     /// of a few constants: their recorded constants are not all they hold.
     sym_open: BTreeSet<(NodeKey, SymLoc)>,
@@ -514,6 +520,7 @@ impl<'a> Explorer<'a> {
             forget_fresh: BTreeSet::new(),
             fresh_epoch: BTreeSet::new(),
             forget_copies: BTreeSet::new(),
+            regs_lost_apart: BTreeMap::new(),
             sym_open: BTreeSet::new(),
             own_syms: BTreeMap::new(),
             call_epochs: 0,
@@ -1109,6 +1116,15 @@ impl<'a> Explorer<'a> {
             if entry.copies != state.copies && self.forget_copies.insert(key) {
                 self.new_syms += 1;
             }
+            let lost_apart = entry.regs_lost_apart(&state);
+            if !lost_apart.is_empty() {
+                let recorded = self.regs_lost_apart.entry(key).or_default();
+                let before = recorded.len();
+                recorded.extend(lost_apart);
+                if recorded.len() > before {
+                    self.new_syms += 1;
+                }
+            }
             // The VPC is part of the key and never symbolized, as long as the
             // incoming path's VPC is the one the key names.
             let vpc_keyed = match (vpc_reg, vpc_cell) {
@@ -1227,6 +1243,10 @@ impl<'a> Explorer<'a> {
         }
         if self.forget_copies.contains(&key) {
             state.copies.clear();
+        }
+        if let Some(lost_apart) = self.regs_lost_apart.get(&key) {
+            self.call_epochs += 1;
+            state.lose_unwritten_regs(lost_apart.iter().copied(), self.call_epochs);
         }
         if let Some(locs) = self.to_symbolize.get(&key) {
             let with_known: Vec<(SymLoc, (u128, u128))> =
@@ -2734,6 +2754,11 @@ impl<'a> Explorer<'a> {
             let u = self.arena.var(super::kuna_symexpr::VarInfo::new(VarKind::CallClobber { site, offset: off }, size, boolean));
             state.write_reg(off, u, size);
         }
+        let written = |ranges: &[(u64, u8)]| -> Vec<(u64, u8)> { ranges.iter().copied().filter(|&(off, size)| !kept(off, size)).collect() };
+        let vectors = written(&self.abi.vector_clobbers);
+        state.lose_regs(&vectors, self.call_epochs);
+        state.lose_regs(&written(&self.abi.x87_stack), self.call_epochs);
+        clobbered.extend(vectors);
         self.last_clobbers = Some(clobbered);
         state.stack_stores.clear();
         let nsp = match probed {

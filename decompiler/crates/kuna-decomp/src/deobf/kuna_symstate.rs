@@ -237,6 +237,13 @@ impl ByteStore {
         }
     }
 
+    fn remove_between(&mut self, lo: i128, hi: i128) {
+        let stored: Vec<i128> = self.range(lo, hi).map(|(o, _)| o).collect();
+        for o in stored {
+            self.remove_at(o);
+        }
+    }
+
     /// Drop every stored byte whose offset satisfies `f`.
     pub fn remove_where(&mut self, f: impl Fn(i128) -> bool) {
         self.retain(|o| !f(o));
@@ -473,6 +480,15 @@ pub struct State {
     /// written ([`State::clobber_call`]): every region under a symbolic base
     /// other than the frame base, and the frame bytes in these ranges.
     pub call_frame: Option<(VarId, Vec<(i128, i128)>)>,
+    pub lost_regs: Rc<LostRegs>,
+}
+
+pub type LostRegs = BTreeMap<u64, LostReg>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LostReg {
+    pub size: u8,
+    pub epoch: u64,
 }
 
 /// Most granules [`State::stack_stores`] records between two calls.
@@ -492,6 +508,7 @@ impl State {
             global_epoch: None,
             copies: Vec::new(),
             call_frame: None,
+            lost_regs: Rc::default(),
         }
     }
 
@@ -527,10 +544,35 @@ impl State {
     pub fn read_reg(&mut self, arena: &mut ExprArena, off: u64, size: u8) -> ExprId {
         let flags = self.flag_regs;
         let be = self.big_endian;
-        self.regs.read_with(arena, off as i128, size, be, &mut |a, o, len| {
-            let boolean = len == 1 && (o as u64) >= flags.0 && (o as u64) < flags.1;
-            a.var_of(VarKind::InitReg { offset: o as u64 }, len, boolean)
-        })
+        let State { regs, lost_regs, .. } = self;
+        regs.read_with(arena, off as i128, size, be, &mut |a, o, len| fill_reg(a, lost_regs, flags, be, o as u64, len))
+    }
+
+    pub fn lose_regs(&mut self, ranges: &[(u64, u8)], epoch: u64) {
+        for &(off, size) in ranges {
+            self.regs.remove_between(off as i128, off as i128 + size as i128);
+        }
+        self.lose_unwritten_regs(ranges.iter().copied(), epoch);
+    }
+
+    pub fn lose_unwritten_regs(&mut self, ranges: impl IntoIterator<Item = (u64, u8)>, epoch: u64) {
+        let mut ranges = ranges.into_iter().peekable();
+        if ranges.peek().is_some() {
+            let lost = ranges.map(|(off, size)| (off, LostReg { size, epoch }));
+            Rc::make_mut(&mut self.lost_regs).extend(lost);
+        }
+    }
+
+    pub fn regs_lost_apart(&self, other: &State) -> Vec<(u64, u8)> {
+        if self.lost_regs == other.lost_regs {
+            return Vec::new();
+        }
+        let only_in = |ours: &LostRegs, theirs: &LostRegs| -> BTreeMap<u64, u8> {
+            ours.iter().filter(|(off, reg)| theirs.get(off) != Some(reg)).map(|(&off, reg)| (off, reg.size)).collect()
+        };
+        let mut apart = only_in(&self.lost_regs, &other.lost_regs);
+        apart.extend(only_in(&other.lost_regs, &self.lost_regs));
+        apart.into_iter().collect()
     }
 
     pub fn write_reg(&mut self, off: u64, e: ExprId, size: u8) {
@@ -853,6 +895,22 @@ impl State {
     pub fn mem_bytes(&self) -> usize {
         self.mem.values().map(|r| r.len()).sum()
     }
+}
+
+fn fill_reg(a: &mut ExprArena, lost: &LostRegs, flags: (u64, u64), be: bool, off: u64, len: u8) -> ExprId {
+    let end = off + len as u64;
+    let Some((start, reg)) = lost.range(..end).next_back().map(|(&start, &reg)| (start, reg)).filter(|&(start, reg)| off < start + reg.size as u64) else {
+        let boolean = len == 1 && off >= flags.0 && off < flags.1;
+        return a.var_of(VarKind::InitReg { offset: off }, len, boolean);
+    };
+    let lost_end = start + reg.size as u64;
+    if start <= off && end <= lost_end {
+        return a.var_of(VarKind::CallClobberAt { epoch: reg.epoch, offset: off }, len, false);
+    }
+    let cut = if off < start { start } else { lost_end };
+    let first = fill_reg(a, lost, flags, be, off, (cut - off) as u8);
+    let rest = fill_reg(a, lost, flags, be, cut, (end - cut) as u8);
+    if be { a.mk_piece(first, rest) } else { a.mk_piece(rest, first) }
 }
 
 /// The value of `len` unwritten bytes at `base + o`: a copy's source as it
