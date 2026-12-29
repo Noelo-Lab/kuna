@@ -40,6 +40,7 @@ pub mod kuna_noreturnextern; // (kuna) angr tail-tail-bytes-ret-dup: undefined-e
 pub mod kuna_tailcalljump;
 pub mod kuna_gottailcall; // (kuna) a one-destination computed jump to a function is a tail call when the call loses nothing
 pub mod kuna_funcboundflow; // (kuna) bound fall-through at a known function entry (no cross-function merge)
+pub mod kuna_flowgraph; // (kuna) the control-flow graph a flow followed, at the level of its instructions
 pub mod kuna_mappedflowboundary;
 pub mod kuna_tailcallframe; // (kuna) recover a frame-teardown tail jump whose callee was never discovered
 pub mod kuna_tailcallsaved; // (kuna) a teardown that restores nothing the entry block saved is argument cleanup
@@ -47,6 +48,7 @@ pub mod kuna_calltrampoline; // (kuna) flow a call through a callee that discard
 pub mod kuna_callpopret; // (kuna) flow a call through a callee that pops the return address and rets to the grandparent
 pub mod kuna_entryretdispatch; // (kuna) recover an entry-point push/push/ret dispatch chain as calls
 pub mod kuna_pushimmediateret; // (kuna) recover a one-store push-immediate/ret tail transfer as a branch
+pub mod kuna_pushedjump; // (kuna) follow a jump to an address the function pushed (Delphi's try/finally)
 pub mod kuna_overlapbranch; // (kuna) a conditional branch target inside its own fall-through instruction (anti-disassembly overlap)
 pub mod kuna_msvcftol; // (kuna) MSVC __ftol family call-fixup: recover the x87 (ST0) argument
 pub mod kuna_cortexmpriv; // (kuna) fold the Cortex-M isCurrentModePrivileged() guard around MRS/MSR

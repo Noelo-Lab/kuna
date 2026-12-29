@@ -2072,6 +2072,7 @@ fn prove(
                 addr: u64::from(stub),
                 name: image.slots[&u64::from(*slot)].clone(),
                 slot: Some(u64::from(*slot)),
+                source: crate::kuna_namesource::NameSource::SymbolTable,
             });
         }
     }

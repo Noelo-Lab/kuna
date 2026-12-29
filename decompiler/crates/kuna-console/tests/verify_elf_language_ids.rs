@@ -105,7 +105,7 @@ fn every_object_format_language_id_resolves_in_the_database() {
         (
             "PE",
             kuna_analysis::loadimage_object::pe_language_ids(),
-            &["x86:LE:64:default:windows", "x86:LE:32:default:windows"],
+            &["x86:LE:64:default:windows", "x86:LE:32:default:windows", "x86:LE:32:default:borlanddelphi"],
         ),
         (
             "Mach-O",

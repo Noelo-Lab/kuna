@@ -324,3 +324,101 @@ fn a_source_name_of_the_default_form_keeps_it() {
         }
     }
 }
+
+/// A key names a local by where the function keeps it and the lowest address
+/// of an instruction that defines it, not by the name a decompile printed:
+/// `ebx` is first written by the `xor` at 0x401007 and `r12d` by the `mov` at
+/// 0x401009, and `stack_pair`'s two slots are written only through their
+/// addresses, by no instruction of its own. A register is spelled as the
+/// processor specification does or in the other case.
+#[test]
+fn a_key_names_a_local_by_its_storage_and_first_definition() {
+    let prototypes = [
+        "prototype two_locals int two_locals(void)",
+        "prototype observe void observe(int index, int sum)",
+    ];
+    let keyed = [
+        "name two_locals::%ebx@0x401007 iteration",
+        "type two_locals::%R12D@0x401009 unsigned int accumulator",
+    ];
+    let directives: Vec<&str> = prototypes.iter().copied().chain(keyed).collect();
+    applies(
+        "two_locals",
+        &directives,
+        &["int4 iteration; // ebx", "uint4 accumulator; // r12d", "observe(iteration,"],
+    );
+    applies(
+        "stack_pair",
+        &["name stack-0x10@none first", "name stack-0xc@none second"],
+        &["int4 first; // stack - 0x10", "fill(&first,second);"],
+    );
+}
+
+/// The C prints a register in lower case and x86 spells some in both
+/// (`XMM0_Qa`): the printed name is the key's register too.
+#[test]
+fn a_key_takes_the_register_as_the_c_prints_it() {
+    for register in ["xmm0_qa", "XMM0_Qa"] {
+        let directive = format!("name %{register}@0x401319 larger");
+        let (code, rejected) = decompile_fixture("cppproto_x86_64", "probe_template_double", &[&directive]);
+        assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
+        assert!(code.contains("larger; // xmm0_qa"), "{code}");
+    }
+}
+
+/// A parameter is kept in its register from the start, so no instruction
+/// defines it there; the register's definition of anything else is not it.
+#[test]
+fn a_key_names_a_register_parameter() {
+    let directives = ["name %edi@none left", "type %esi@none unsigned int right"];
+    let (code, rejected) = decompile_fixture("cppproto_x86_64", "probe_template_int", &directives);
+    assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
+    assert!(code.contains("probe_template_int(int4 left,uint4 right)"), "{code}");
+    assert!(code.contains("maxof(left,right)"), "{code}");
+}
+
+/// A key that matches no variable is rejected, never read as the nearest one:
+/// a register the function does not keep a variable in, a definition that is
+/// not the variable's first, the wider register that holds it, and a stack
+/// slot no instruction of the function writes named as if one did.
+#[test]
+fn a_key_that_names_no_variable_is_rejected() {
+    for (function, directive, detail) in [
+        ("two_locals", "name %ecx@0x401007 nothing", "No variable is register ecx first defined at 0x401007"),
+        ("two_locals", "name %ebx@0x401009 misdated", "No variable is register ebx first defined at 0x401009"),
+        ("two_locals", "name %rbx@0x401007 wide", "No variable is register rbx first defined at 0x401007"),
+        ("stack_pair", "name stack-0x10@0x401081 early", "No variable is the stack slot at -0x10 first defined at 0x401081"),
+        (
+            "two_locals",
+            "name %ebx counter",
+            "`%ebx` is not a variable key: it has no @<definition>; a key is %<register>@<definition> or \
+             stack<+|->0x<offset>@<definition>, where the definition is 0x<address> or none",
+        ),
+    ] {
+        let (code, rejected) = decompile(function, &[directive]);
+        assert_eq!(rejected, [format!("\"{directive}\": \"{detail}\"")], "{code}");
+        let name = directive.rsplit(' ').next().unwrap();
+        assert!(!code.contains(name), "{directive}:\n{code}");
+    }
+}
+
+/// A `type` that changes a variable's kind can split or merge the function's
+/// variables, and which variable a later key names is known only in the next
+/// decompile, so the key is rejected rather than looked up in this one.
+#[test]
+fn a_key_after_a_directive_that_can_split_variables_is_rejected() {
+    let directives = ["type v2 float total", "name %ebx@0x401007 iteration"];
+    let (code, rejected) = decompile("two_locals", &directives);
+    assert_eq!(
+        rejected,
+        ["\"name %ebx@0x401007 iteration\": \"register ebx first defined at 0x401007 is not \
+          looked up after a directive that can split or merge variables: an earlier directive \
+          gave `v2` another width or kind, or isolated it\""],
+        "{code}"
+    );
+    assert!(!code.contains("iteration"), "{code}");
+    // In the other order the key is looked up first.
+    let (code, rejected) = decompile("two_locals", &[directives[1], directives[0]]);
+    assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
+    assert!(contains_declaration(&code, "int4 iteration; // ebx"), "{code}");
+}

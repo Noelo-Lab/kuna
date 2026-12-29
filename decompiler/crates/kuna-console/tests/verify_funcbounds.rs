@@ -116,7 +116,7 @@ fn a_declared_boundary_bounds_the_flow_and_the_reported_extent() {
     let mut prog = load();
     let addr = code_addr(&prog, ENTRY);
     let name = prog
-        .declare_function(addr, Some("stage1"), (DECLARED_END - ENTRY) as i32)
+        .declare_function(addr, Some("stage1"), (DECLARED_END - ENTRY) as i32, kuna_console::engine::NameSource::Declared)
         .expect("the declaration is accepted");
     assert_eq!(name, "stage1");
     assert_eq!(prog.declared_extent(ENTRY), (DECLARED_END - ENTRY) as i32);
@@ -142,7 +142,7 @@ fn a_declared_boundary_bounds_the_flow_and_the_reported_extent() {
 fn a_declared_end_a_branch_targets_clips_instead_of_aborting() {
     let mut prog = load();
     let addr = code_addr(&prog, BRANCH_ENTRY);
-    prog.declare_function(addr.clone(), Some("deregister"), (BRANCH_END - BRANCH_ENTRY) as i32)
+    prog.declare_function(addr.clone(), Some("deregister"), (BRANCH_END - BRANCH_ENTRY) as i32, kuna_console::engine::NameSource::Declared)
         .expect("the declaration is accepted");
     let step = decompile_one(
         prog.arch_mut(),
@@ -189,7 +189,7 @@ fn declaring_the_derived_extent_reproduces_the_undeclared_body() {
     );
 
     let size = (LEAF_END - LEAF_ENTRY) as i32;
-    prog.declare_function(addr.clone(), None, size).expect("the declaration is accepted");
+    prog.declare_function(addr.clone(), None, size, kuna_console::engine::NameSource::Declared).expect("the declaration is accepted");
     let bounded = decompile_one(prog.arch_mut(), "sub_1129", addr, size, &seed, &[])
         .result
         .expect("the declared function decompiles");
@@ -213,7 +213,7 @@ fn a_declared_entry_becomes_resolvable_by_name() {
     assert!(prog.lookup_symbol("hidden_stage").is_none());
     let before = prog.function_entries_canonical().len();
     let addr = code_addr(&prog, interior);
-    prog.declare_function(addr, Some("hidden_stage"), 0x80).expect("declared");
+    prog.declare_function(addr, Some("hidden_stage"), 0x80, kuna_console::engine::NameSource::Declared).expect("declared");
     assert_eq!(
         prog.lookup_symbol("hidden_stage").map(|a| a.get_offset()),
         Some(interior),
@@ -236,7 +236,7 @@ fn an_unnamed_declaration_does_not_overwrite_an_existing_name() {
         .map(|e| e.addr.get_offset())
         .expect("the fixture carries _DT_FINI");
     let addr = code_addr(&prog, named);
-    let back = prog.declare_function(addr, None, 4).expect("declared");
+    let back = prog.declare_function(addr, None, 4, kuna_console::engine::NameSource::Declared).expect("declared");
     assert_eq!(back, "_DT_FINI");
     assert_eq!(prog.declared_extent(named), 4);
     assert!(prog
@@ -281,7 +281,7 @@ fn declaring_an_import_keeps_its_external_provenance() {
         .find(|e| e.provenance == kuna_console::engine::EntryProvenance::UndefinedExternal).expect("required fixture setup");
     let vma = import.addr.get_offset();
     let addr = code_addr(&prog, vma);
-    prog.declare_function(addr, None, 0).expect("declared");
+    prog.declare_function(addr, None, 0, kuna_console::engine::NameSource::Declared).expect("declared");
     let after = prog
         .function_entries_canonical()
         .into_iter()
@@ -307,7 +307,7 @@ fn a_thumb_declaration_folds_the_mode_bit() {
     assert_eq!(entry.addr.get_offset() % 2, 0, "the enumeration reports the even entry");
     let even = entry.addr.get_offset();
     let addr = code_addr(&prog, even | 1);
-    prog.declare_function(addr, None, 0x10).expect("declared");
+    prog.declare_function(addr, None, 0x10, kuna_console::engine::NameSource::Declared).expect("declared");
     assert_eq!(prog.declared_extent(even), 0x10, "the extent missed the real entry");
     assert_eq!(prog.declared_extent(even | 1), 0, "an odd shadow entry was declared");
 }

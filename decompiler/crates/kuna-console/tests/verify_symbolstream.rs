@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, NameOrigin, NameSource};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -58,7 +58,7 @@ fn registration_matches_the_retain_and_push_model() {
     for (name, vma) in &script {
         model.retain(|(n, _)| n != name);
         model.push((name.clone(), *vma));
-        prog.register_symbol(name, code_addr(&prog, *vma));
+        prog.register_symbol(name, code_addr(&prog, *vma), NameOrigin::new(NameSource::Declared));
         assert_eq!(stream(&prog), model, "stream diverged after registering {name} at {vma:#x}");
     }
 

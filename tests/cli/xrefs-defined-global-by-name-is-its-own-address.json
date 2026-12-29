@@ -1,0 +1,47 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--to",
+    "own_count",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/gotslot_ppc_gcc_smallpic.so",
+    "binary_sha256": "1c2b2e84b7cdcb9b1015f87764e312a2ce58059697010426f2a9143d3c06a8a0",
+    "binary_size": 5636,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/gotslot_ppc_gcc_smallpic.so",
+    "selector": "own_count",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "target.name",
+        "op": "eq",
+        "value": "own_count"
+      },
+      {
+        "path": "target.address_hex",
+        "op": "eq",
+        "value": "0x2004"
+      }
+    ]
+  },
+  "notes": "Control: a global the image defines resolves to its own address, not to the GOT word that holds it."
+}

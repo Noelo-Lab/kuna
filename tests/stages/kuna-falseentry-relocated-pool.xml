@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna analysis (falseentry): a literal pool word a dynamic relocation covers
+    is a code pointer in a position-independent image too.
+
+    A Thumb shared object. The pool of first (0x10000) holds the address of
+    callback (0x10010) under an R_ARM_RELATIVE relocation, and nothing else
+    names callback. It tests before it pushes its frame, so the frame scan
+    proposes 0x10014, inside it.
+
+    Stage: P1 program prep (Listing walk, aif, falseentry).
+
+    Images: decompiler/crates/kuna-analysis/tests/fixtures/poolrel_thumb, and
+    poolrelr_thumb with the relocation packed into .relr.dyn (poolrel_thumb.s).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/poolrel_thumb</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/poolrelr_thumb</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Relocated pool #1: the function the word names is listed, plain and packed" min="2" max="2">0x10010 sub_10010</stringmatch>
+<stringmatch name="Relocated pool #2: its frame push is no function" min="0" max="0">0x10014 sub_</stringmatch>
+</decompilertest>

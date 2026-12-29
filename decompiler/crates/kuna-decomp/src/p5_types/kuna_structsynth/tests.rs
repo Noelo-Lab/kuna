@@ -849,3 +849,59 @@ fn a_read_of_a_headless_records_filler_is_a_read_it_never_claimed() {
         assert!(!reads_filler(&fd, &vote, 0x10, 4), "{mode:?}: a claimed field");
     }
 }
+
+/// Two `long *`, `long` fields, and a third `long` when `wide`.
+fn pointer_and_long(f: &crate::dtype::TypeFactoryImpl, wide: bool) -> (Vec<TypeField>, int4) {
+    let long = f.get_base(8, type_metatype::TYPE_INT).unwrap();
+    let mut fields = vec![
+        TypeField::new(0, 0, "field_0x0", f.get_type_pointer(8, Rc::clone(&long), 1).unwrap()),
+        TypeField::new(1, 8, "field_0x8", Rc::clone(&long)),
+    ];
+    if wide {
+        fields.push(TypeField::new(2, 0x10, "field_0x10", long));
+    }
+    let size = if wide { 0x18 } else { 0x10 };
+    (fields, size)
+}
+
+/// A host deciding functions one after another, each as the only one since the
+/// load, hides what the earlier ones minted. The same layout is then minted
+/// again under the next free name, the hidden structure keeps its own, what was
+/// minted while hidden answers then, and once the guard drops the first
+/// structure answers again. A structure the caller keeps stays in sight.
+#[test]
+fn a_hidden_structure_answers_no_lookup_until_its_guard_drops() {
+    let f = core_factory();
+    let mint = || {
+        let (fields, size) = pointer_and_long(&f, false);
+        ledger::lookup_or_mint(&f, fields, size, &[], &[], OFF).unwrap()
+    };
+    let first = mint();
+    {
+        let _hidden = ledger::hide_minted(&f, &[]);
+        let alone = mint();
+        assert_ne!(alone.get_name(), first.get_name(), "the hidden structure answers nothing");
+        assert!(f.find_by_name(first.get_name()).unwrap().is_some(), "and keeps its name");
+        assert!(Rc::ptr_eq(&mint(), &alone), "a structure minted while hidden answers then");
+    }
+    assert!(Rc::ptr_eq(&mint(), &first), "the first answers again once the guard drops");
+    let kept = ledger::hide_minted(&f, &[first.get_name().to_string()]);
+    assert!(Rc::ptr_eq(&mint(), &first), "a structure the caller keeps stays in sight");
+    drop(kept);
+}
+
+/// A hidden structure takes no part in supersession: a larger layout minted
+/// while it is hidden supersedes it only once the guard drops.
+#[test]
+fn a_hidden_structure_is_superseded_only_once_its_guard_drops() {
+    let f = core_factory();
+    let (fields, size) = pointer_and_long(&f, false);
+    let small = ledger::lookup_or_mint(&f, fields, size, &[], &[], OFF).unwrap();
+    let hidden = ledger::hide_minted(&f, &[]);
+    let (fields, size) = pointer_and_long(&f, true);
+    let wide = ledger::lookup_or_mint(&f, fields, size, &[], &[], OFF).unwrap();
+    assert_ne!(wide.get_name(), small.get_name());
+    assert!(ledger::superseded_names(&f).is_empty(), "the hidden structure is not superseded");
+    drop(hidden);
+    assert_eq!(ledger::superseded_names(&f), vec![small.get_name().to_string()]);
+}

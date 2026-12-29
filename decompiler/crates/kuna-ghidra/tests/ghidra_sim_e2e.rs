@@ -521,7 +521,8 @@ const PIN_FAILLOG_RESOLVABLE: [usize; 3] = [0, 0, 0];
 // facts, like for like, and the band keeps its measured width.  It runs with
 // `libcnames off` for the same reason: those names come from kuna's own libc
 // tables, which a wire session never consults (Ghidra's archives name a
-// callee's parameters itself).
+// callee's parameters itself). And with `stackguard off`, which Ghidra mode
+// holds (sub_3320's canary check stays in both arms).
 const PIN_FAILLOG_DIFF_FLOOR: [f64; 3] = [0.02, 0.04, 0.06];
 const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // Normalized non-empty line count of the flattened markup C, per target: the
@@ -575,7 +576,10 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // sub_3320 34 -> 33: the 32-byte `struct faillog` that `fread`, `fwrite` and
 // `__explicit_bzero_chk` state is one buffer, so the `short` field the
 // function compares and sets is read through it instead of a local of its own.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 33, 101];
+// sub_3320 33 -> 40 with `stackguard` held off in Ghidra mode: the canary load,
+// its declarations and the `__stack_chk_fail()` check print, and the early
+// returns now join the check's epilogue through two labels.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 40, 101];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports
@@ -650,7 +654,11 @@ const PIN_FAILLOG_VARDECL_UNRESOLVED: [usize; 3] = [0, 0, 0];
 // 1048 -> 1049, with every rendered pin above it unchanged. A callee whose own
 // walk stopped at a returning call has its call tree read, past those calls,
 // until a body writes the return storage: one instruction no earlier probe read.
-const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2388;
+// (kuna `passthrough`) RAISED the total 2388 -> 2389 and left the DISTINCT count
+// at 1049, with every rendered pin above it unchanged. The callee walk keeps the
+// flag value each side of a conditional branch assumes, so an instruction two
+// paths reach with different flags is decoded once for each.
+const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2389;
 const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // Whole-session getMappedSymbols traffic: Phase 2 pinned this at 0 (the
 // providers did not exist); Phase 3 pins the real query-through traffic —
@@ -667,8 +675,9 @@ const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // is one query. A target that is not an entry is never decoded.
 const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1530;
 
-/// The CLI arm of the differential runs `formatstring off` and `libcnames off`,
-/// like for like with the wire session (see `PIN_FAILLOG_DIFF_FLOOR`).
+/// The CLI arm of the differential runs `formatstring off`, `libcnames off` and
+/// `stackguard off`, like for like with the wire session (see
+/// `PIN_FAILLOG_DIFF_FLOOR`).
 #[test]
 fn ghidra_sim_faillog_pins() {
     let binary = repo_root().join("tests/bug-repro/faillog");
@@ -715,6 +724,11 @@ fn ghidra_sim_faillog_pins() {
         .arch_mut()
         .set_kuna_option("libcnames", "off")
         .unwrap_or_else(|e| panic!("libcnames off: {}", e.explain()));
+    oracle
+        .prog
+        .arch_mut()
+        .set_kuna_option("stackguard", "off")
+        .unwrap_or_else(|e| panic!("stackguard off: {}", e.explain()));
     let mut ratios = Vec::new();
     for (i, parsed) in docs.iter().enumerate() {
         let cli_c = decompile_cli(&mut oracle.prog, &parsed.name.clone(), &addrs[i]);
@@ -755,6 +769,12 @@ fn ghidra_sim_faillog_pins() {
     eprintln!("ghidra_sim faillog measurements:\n{summary}");
 
     // ---- the pins ----
+    // Ghidra mode keeps the canary check the Listing shows beside the C.
+    assert!(
+        docs[1].c_text.contains("__stack_chk_fail("),
+        "sub_3320 lost its __stack_chk_fail call in Ghidra mode:\n{}",
+        docs[1].c_text
+    );
     for (i, t) in FAILLOG_TARGETS.iter().enumerate() {
         assert_eq!(
             reg_counts[i], PIN_FAILLOG_REGISTER_LEAKS[i],
@@ -1006,6 +1026,49 @@ fn ghidra_sim_faillog_rename_persistence() {
     );
 }
 
+
+/// Ghidra's analysis records an untyped local for each stack slot the code
+/// touches, among them a field of a buffer: `local_56` for the `short` that
+/// sub_3320 reads and sets inside the 32-byte `struct faillog` that `fread`
+/// fills and `fwrite` writes back. Served as Java does (namelocked, not
+/// typelocked), that name must not split the field out of the buffer: the
+/// buffer's entry starts below it, so upstream's `findOverlap` arm skips it.
+#[test]
+fn ghidra_sim_faillog_host_local_inside_buffer() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    let run1 = run_session(&binary, &["sub_3320"]);
+    let entry_off = run1.addrs[0].get_offset();
+    let (spc, base) = run1.docs[0]
+        .localdb
+        .as_deref()
+        .expect("<localdb> present")
+        .iter()
+        .find(|s| s.cat < 0 && sim_symbol_size(s) == Some(32))
+        .and_then(|s| s.entry_storage.clone())
+        .expect("the 32-byte struct faillog buffer");
+    assert!(run1.docs[0].c_text.contains("[2]"), "the field reads through the buffer:\n{}", run1.docs[0].c_text);
+    let run2 = run_session_with(&binary, &["sub_3320"], move |o| {
+        o.local_var_overrides.insert(
+            entry_off,
+            vec![ghidra_sim::oracle::HostLocalVar {
+                name: "local_56".to_string(),
+                space: spc,
+                offset: base.wrapping_add(2),
+                size: 2,
+                first_use: None,
+                typelock: false,
+                hash: 0,
+            }],
+        );
+    });
+    let c = &run2.docs[0].c_text;
+    assert!(!c.contains("local_56"), "the field split out of the buffer:\n{c}");
+    assert_eq!(
+        c.matches("[2]").count(),
+        run1.docs[0].c_text.matches("[2]").count(),
+        "the field no longer reads through the buffer:\n{c}"
+    );
+}
 
 /// C2 (review round): a host-committed local whose only SymbolEntry is a
 /// DYNAMIC `<hash>` — the storage class Java writes for every
@@ -1386,6 +1449,40 @@ fn ghidra_sim_pe_import_calls_and_function_pointers_print_names() {
     }
     for raw in ["DAT_14000206", "0x140001080", "(*"] {
         assert!(!c.contains(raw), "{raw} is printed instead of a name:\n{c}");
+    }
+}
+
+/// Ghidra mode keeps `msvcstackguard` on. Ghidra replaces a named
+/// `__security_check_cookie` with a call fixup, and a kept call to a checker it
+/// has no name for printed its result as the function's return value.
+#[test]
+fn ghidra_sim_pe_cookie_check_is_removed() {
+    let binary = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/pe_void_cookie_multi_exit_x86_64.exe");
+    let run = run_session_with(&binary, &["sub_1400011e0"], |oracle| {
+        oracle.cspec = "x86-64-win.cspec".to_string();
+    });
+    assert_structure(&run);
+    let c = &run.docs[0].c_text;
+    assert!(!c.contains("__security_check_cookie("), "the cookie check is printed:\n{c}");
+    assert!(c.contains("return 0;"), "the return value is lost:\n{c}");
+}
+
+/// Java resolves a structure only by its database id. A local typed with a
+/// structure kuna synthesized gets a null type there, and
+/// `MappedEntry.decode` throws, so the window shows no C for the function.
+#[test]
+fn ghidra_sim_locals_have_no_synthesized_structure_type() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    let run = run_session(&binary, &["sub_3630"]);
+    assert_structure(&run);
+    for s in run.docs[0].localdb.as_deref().expect("<localdb> present") {
+        assert!(
+            !s.type_name.as_deref().is_some_and(|t| t.starts_with("struct_")),
+            "{} has a type Java cannot resolve: {:?}",
+            s.name,
+            s.type_name
+        );
     }
 }
 

@@ -335,6 +335,45 @@ impl ShardHook {
         !self.record.requests.is_empty()
     }
 
+    /// Where the function under way stands, for [`MintMark`].
+    fn mark(&self) -> HookMark {
+        HookMark {
+            requests: self.record.requests.len(),
+            answers: self.record.answers.len(),
+            off_script: self.record.off_script,
+            answered: self.answered.len(),
+            queue: match &self.mode {
+                Mode::Force(queue) => Some(queue.clone()),
+                Mode::Record(_) => None,
+            },
+        }
+    }
+
+    /// Put the function under way back to `mark`, after [`discard_since`]
+    /// destroyed the structures its discarded drive minted: the drive's
+    /// lookups leave the record, as its structures left the factory, so the
+    /// parent replays only the drive that replaced it, as one process decides
+    /// it. A forcing hook takes back the answers the discarded drive was given,
+    /// for the replacing drive's lookups; a recording hook forgets which lookup
+    /// minted each name `types` no longer holds, so a name minted again records
+    /// the lookup that minted it again.
+    fn roll_back(&mut self, mark: &HookMark, types: &dyn TypeFactory) {
+        self.record.requests.truncate(mark.requests);
+        self.record.answers.truncate(mark.answers);
+        self.record.off_script = mark.off_script;
+        self.answered.truncate(mark.answered);
+        match &mut self.mode {
+            Mode::Force(queue) => {
+                if let Some(at_mark) = &mark.queue {
+                    queue.clone_from(at_mark);
+                }
+            }
+            Mode::Record(minted) => {
+                minted.retain(|name, _| types.find_by_name(name).ok().flatten().is_some());
+            }
+        }
+    }
+
     /// Remember what a recording worker's own ledger answered `request` with,
     /// and, the first time a name comes back, that `request` minted it.
     fn own_answer(&mut self, answer: Option<&Datatype>, request: SynthRequest) {
@@ -694,6 +733,105 @@ pub fn rename_identifiers_with(
     Some(out)
 }
 
+/// How many structures were minted before a drive, how many callee statements
+/// were made before it, and where a `--jobs` worker's hook stood, which
+/// [`discard_since`] puts the factory and the hook back to.
+#[derive(Clone, Debug)]
+pub struct MintMark {
+    minted: usize,
+    stated: usize,
+    hook: Option<HookMark>,
+}
+
+/// Where a [`ShardHook`] stood at a [`MintMark`]: the length of the function's
+/// record and of its repeated lookups, and a forcing hook's queue.
+#[derive(Clone, Debug)]
+struct HookMark {
+    requests: usize,
+    answers: usize,
+    off_script: bool,
+    answered: usize,
+    queue: Option<VecDeque<Option<String>>>,
+}
+
+impl MintMark {
+    /// The factory, the statements and the hook of `arch` as they stand now.
+    pub fn take(arch: &crate::architecture::Architecture) -> MintMark {
+        MintMark::at(arch.types(), arch.kuna_protoorder_types.len(), arch.struct_synth_shard.as_ref())
+    }
+
+    fn at(types: &dyn TypeFactory, stated: usize, hook: Option<&ShardHandle>) -> MintMark {
+        MintMark {
+            minted: types.kuna_mint_log().map_or(0, |log| log.borrow().len()),
+            stated,
+            hook: hook.map(|hook| hook.borrow().mark()),
+        }
+    }
+}
+
+/// Destroy the structures minted since `mark`, so that a drive that replaces
+/// a discarded one (a re-flow after a restart, a redo, a redo that is dropped)
+/// mints its own as the discarded one did, under the same names, and never
+/// answers a lookup with a structure only the discarded drive measured.
+///
+/// Nothing is destroyed when a callee statement was made since `mark` (a
+/// callee contract stated during the discarded drive), because the statement
+/// may name a structure that drive minted and outlives it. Nothing is destroyed
+/// either when a type a statement or a recovered return holds now names a
+/// structure minted since `mark`: a statement that replaced an earlier one for
+/// the same callee leaves their number as it was, and a recovered return
+/// (`kuna_returned_outputs`) is no statement, yet a later drive reads both.
+/// `true` says that something of the discarded drive went, so it can not be
+/// kept any more; `false` that nothing did, because the mints stay, the factory
+/// refused, or the drive asked for no structure.
+///
+/// A `--jobs` worker's hook goes back to the mark with the factory
+/// ([`ShardHook`]), and stays as it is when the structures stay.
+pub fn discard_since(arch: &crate::architecture::Architecture, mark: &MintMark) -> bool {
+    let stated = arch.kuna_protoorder_types.values().flat_map(|statement| {
+        statement.inputs.iter().map(|(_, _, ct)| ct).chain(statement.output.iter().map(|(_, _, ct)| ct))
+    });
+    let returned = arch.kuna_returned_outputs.values().map(|output| &output.2);
+    let held: Vec<&Rc<Datatype>> = stated.chain(returned).collect();
+    discard_held(arch.types_impl(), mark, arch.kuna_protoorder_types.len(), &held, arch.struct_synth_shard.as_ref())
+}
+
+/// [`discard_since`] on a factory and a hook, with the number of callee
+/// statements made by now and the types the statements and recovered returns
+/// hold.
+fn discard_held(
+    types: &TypeFactoryImpl,
+    mark: &MintMark,
+    stated: usize,
+    held: &[&Rc<Datatype>],
+    hook: Option<&ShardHandle>,
+) -> bool {
+    if stated != mark.stated {
+        return false;
+    }
+    let mut minted: Vec<String> =
+        types.kuna_mint_log().map(|log| log.borrow().get(mark.minted..).unwrap_or_default().to_vec()).unwrap_or_default();
+    minted.sort_unstable();
+    minted.dedup();
+    minted.retain(|name| types.find_by_name(name).ok().flatten().is_some_and(|ct| ledger::minted_number(&ct).is_some()));
+    if !minted.is_empty() && held.iter().any(|ct| builds_on(ct, &minted, 0)) {
+        return false;
+    }
+    if destroy_minted(types, &minted).is_err() {
+        return false;
+    }
+    if let Some(log) = types.kuna_mint_log() {
+        log.borrow_mut().truncate(mark.minted);
+    }
+    let mut asked = false;
+    if let (Some(hook), Some(at)) = (hook, &mark.hook) {
+        let mut hook = hook.borrow_mut();
+        asked = hook.record.requests.len() > at.requests;
+        hook.roll_back(at, types);
+    }
+    !minted.is_empty() || asked
+}
+
 /// The `struct_<n>` names `types` holds now.
 pub fn held_names(types: &dyn TypeFactory) -> Vec<String> {
     held_slots(types)
@@ -712,15 +850,18 @@ pub fn held_names(types: &dyn TypeFactory) -> Vec<String> {
 /// pointee alive, and a header rendered from this factory would otherwise
 /// reach the old structure through it and declare a name twice.
 pub fn forget_minted(types: &TypeFactoryImpl, held: &[String]) -> Result<(), String> {
-    let mut gone: Vec<Rc<Datatype>> = Vec::new();
     let slots = held_slots(types).unwrap_or_else(|| (0..PROBED_SLOTS).collect());
-    for name in slots.into_iter().map(ledger::slot_name) {
-        if held.contains(&name) {
-            continue;
-        }
+    let names: Vec<String> = slots.into_iter().map(ledger::slot_name).filter(|name| !held.contains(name)).collect();
+    destroy_minted(types, &names)
+}
+
+/// Destroy the minted structures among `names`, and every type built on one.
+fn destroy_minted(types: &TypeFactoryImpl, names: &[String]) -> Result<(), String> {
+    let mut gone: Vec<Rc<Datatype>> = Vec::new();
+    for name in names {
         // Completing a structure leaves its incomplete shell under the same
         // name, so a name is destroyed until nothing minted answers to it.
-        while let Some(ct) = types.find_by_name(&name).ok().flatten() {
+        while let Some(ct) = types.find_by_name(name).ok().flatten() {
             if ledger::minted_number(&ct).is_none() {
                 break;
             }
@@ -739,6 +880,28 @@ pub fn forget_minted(types: &TypeFactoryImpl, held: &[String]) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Is `ct` a minted structure named one of `names`, or built on one?
+fn builds_on(ct: &Rc<Datatype>, names: &[String], depth: u32) -> bool {
+    if ledger::minted_number(ct).is_some() && names.iter().any(|name| name == ct.get_name()) {
+        return true;
+    }
+    if depth > MAX_RECIPE_DEPTH * 4 {
+        return false;
+    }
+    let parts: Vec<Rc<Datatype>> = match &ct.kind {
+        DatatypeKind::Pointer { .. } => ct.get_ptr_to().into_iter().collect(),
+        DatatypeKind::PointerRel { parent, .. } => {
+            ct.get_ptr_to().into_iter().chain(std::iter::once(Rc::clone(parent))).collect()
+        }
+        DatatypeKind::Array { arrayof, .. } => vec![Rc::clone(arrayof)],
+        DatatypeKind::PartialStruct { container, .. } | DatatypeKind::PartialUnion { container, .. } => {
+            vec![Rc::clone(container)]
+        }
+        _ => ct.get_typedef().map(|t| vec![Rc::clone(t)]).unwrap_or_default(),
+    };
+    parts.iter().any(|part| builds_on(part, names, depth + 1))
 }
 
 /// Is `ct` a minted structure of `seen`, or built on one?

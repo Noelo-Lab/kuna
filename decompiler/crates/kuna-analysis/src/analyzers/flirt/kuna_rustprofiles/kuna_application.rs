@@ -55,6 +55,7 @@ impl Report {
                 addr: *addr,
                 name: name.clone(),
                 by_signature: true,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Signature),
             })
             .collect();
         if agreed.is_empty() {

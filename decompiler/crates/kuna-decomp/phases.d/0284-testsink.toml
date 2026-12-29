@@ -1,0 +1,18 @@
+[[settable]]
+option = "testsink"
+values = "off|on|step"
+default = "step"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P9"
+issue = "kuna-testsink"
+summary = "Run the statements of a loop latch ahead of the exit test in front of them, so the loop prints as `do { B; S; } while (!C);` instead of `while( true ) { B; if (C) break; S; }`. An optimizing compiler often schedules a bottom-tested loop's exit test before the latch's own work (the next iteration's values, a reload of a global a call may have changed) or computes a variable's next value early and copies it into place on the back edge; the structurer then sees no bottom test. `kuna_testsink` runs after variable merging and moves every statement of such a latch block to the end of the test block, ahead of the branch, when the move is exact: each statement writes a register or temporary and does nothing else (no load, store, call or division by a non-constant; memory inputs only from global variables inside the image), no moved variable is read on the exit path before it is written again, and the test reads none of the moved variables except the very value a moved COPY stores, which it then reads from the copied variable (`if (n <= i + 1) break; i = i + 1;` becomes `i = i + 1; } while (i < n);`). A test that calls or stores keeps its latch when a moved statement reads memory, and an exit edge that leads back to the test (an inner loop's back edge) keeps it too. A loop whose header also exits, or whose header is the test and prints nothing else, is a top-tested `while` and is left alone, as are unoptimized functions. The emptied latch block is removed by the late do-nothing pass. `step` (the default) also rewrites a latch that tests a loop counter before stepping it (x86 `sub $1, %ebx; jae` branches on the borrow of the decrement; `cmp; lea -1; jne` compares before the address arithmetic), which prints as a flag the loop cannot move to its top (`v2 = v1 != 0; v1 -= 1; } while (v2);`): `kuna_teststep` runs before variable merging and turns the test `x != b` into `x' != b + k` on the stepped value `x' = x + k` the header carries into the next iteration (exact: adding `k` in the variable's width is a bijection), so the loop prints `v1 -= 1; } while (v1 != -1);` and `looptest` may print it top-tested (`for (i = 31; i >= 0; i--)` prints `v1 = 0x1f; while (v1 != -1)`). It applies to an `==`/`!=` test against a constant or a value defined outside the loop, a constant step, and a loop whose only exit is that test; a loop that also breaks or returns keeps its flag, mostly the source's own `t-- == 0` timeout."
+use_when = "`step` is the default. Set `on` to keep a latch test of a counter before its step as the flag the binary computes (`v2 = v1 != 0; v1 -= 1; } while (v2);`), or `off` to also print loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements. `step` measured against `on` on the decbench corpus (gcc -O0/-O2/-O2 -fno-inline, 90,715 functions): 102 functions change, 9 more match the source control-flow graph exactly and none fewer."
+example = "option testsink off"
+source_decompiler = "kuna"
+inspiration = "decbench O2 corpus: 1,613 `while( true )` loops whose last control statement is `if (C) break;` followed by 1-3 plain statements; bash get_groupset, dash freestrings"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "while( true ) loop ending in if (...) break; followed by assignments|loop variable incremented after the break|do-while loop printed as while( true ) with a break|i += 1 after if (n <= i + 1) break;|bool flag v = i != 0; computed before i -= 1 and tested by } while (v);|counting-down for loop printed as do-while with a cf or zf flag"

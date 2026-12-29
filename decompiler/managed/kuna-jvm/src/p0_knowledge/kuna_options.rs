@@ -8,7 +8,7 @@
 use kuna_managed::OptionRow;
 
 /// One option row: the CLI's row (the fields of a `[[settable]]` row of
-/// `kuna-decomp/phases.toml`), plus the engine key it sets.
+/// `kuna-decomp/phases.d/`), plus the engine key it sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JvmOption {
     pub row: OptionRow,

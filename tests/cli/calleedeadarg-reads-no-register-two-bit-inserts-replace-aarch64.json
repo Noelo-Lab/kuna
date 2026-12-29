@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_replacedreg_aarch64.so",
+    "binary_sha256": "468bb84134dfbed59afc9d3b5a8b1ec830a3901f3645cb2be275058d1ef7f81a",
+    "binary_size": 4824,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_replacedreg_aarch64.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "= sub_1e0\\(\\*v1,v3,v1\\[2\\],v1\\[3\\]\\);"
+    ],
+    "stdout_absent": [
+      "sub_1e0\\([^;]*,v1\\)"
+    ]
+  },
+  "notes": "box2d b2Sub at -O0 builds its result in x0 with bfxil and bfi. The walk took each for a read, and the call got the pointer its caller had left there as a fifth argument.",
+  "probe_id": "p-6e3c998023b6"
+}

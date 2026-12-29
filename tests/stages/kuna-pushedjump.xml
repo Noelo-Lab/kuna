@@ -1,0 +1,101 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna issue testcase: a jump to an address the function itself pushed
+    (kuna_pushedjump, always on).
+
+    Issue:      32-bit Delphi's try/finally pushes the address of the code
+                after the block, runs the cleanup and jumps there, by
+                `pop eax; jmp eax` or by `ret`. The pushed address became a
+                function of its own, the jump was an unresolved one, and the
+                `ret` ended the function with no word on the rest of it.
+    Stage:      P2 lift - `p2_lift/flow.rs (take_pushed_jump)`, and the
+                Listing's walk, `listing/walk.rs (follow_pushed_jumps)`.
+    P0 assert:  none (a correctness fix).
+
+    pushedjump_pe_i386.exe (clean-room asm, build notes and every function's
+    purpose in pushedjump_pe_i386.s): jumps (0x401070), returns (0x4010b0),
+    leaves_early (0x4010f0) and nested (0x401150) go on after their blocks,
+    and none of the addresses they push is a function. Four more go on too, with
+    a warning that the target is assumed. The cleanups of unread_cleanup
+    (0x4011c0) and unread_return (0x401210) call through a pointer, which may
+    pop anything, but the block's handler follows the jump and names the address
+    after it. The block of switched (0x401290) is in a switch case, and the walk
+    cannot tell that the switch has no other case. far_block (0x401340) has more
+    instructions before its block than the walk reads, and its handler alone
+    names the ret. entered_cleanup
+    (0x40131f) is a cleanup another function calls, where that same ret is a
+    normal return. passes_pushed (0x4033f0) calls through a pointer, then pushes
+    two arguments after its block for takes_two (0x403450), whose `ret 8` is
+    past a block of its own. Its epilogue pops from a stack depth that is a
+    guess after that first call, where the arguments are, and they were taken
+    for saved registers. shares_pushes (0x4034a0) pushes 0x44 and 0x45, calls
+    pops_one (0x4034f0), which takes only 0x45, pushes 0x46 and calls pops_two
+    (0x403500), which takes 0x46 and 0x44. It was given 0x46 and 0x45. The callback at 0x401270 stays a function, and transfers (0x401280)
+    goes to another function by push and ret, which kuna_pushimmediateret
+    states: a tail call in a run over the program, that function's own code
+    where the function is read alone.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/pushedjump_pe_i386.exe</com>
+  <com>mode fast</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>load function sub_401070</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401150</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4011c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401210</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401280</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401290</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_40131f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401340</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4033f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4034a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PUSHEDJUMP #1: no address after a finally block is a function" min="0" max="0">0x(4010a7|4010e8|40113d|401143|401198|4011b9|4011fb|401249|4012d4|4033dd) sub_</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #2: a callback whose address is pushed for a call is a function" min="1" max="1">0x401270 sub_401270</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #3: pop and jmp go on after the block" min="1" max="1">return \w+ \+ 7;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #4: a ret to the pushed address goes on after the block" min="1" max="1">return \w+ \+ 9;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #5: both exits of one block are followed" min="2" max="2">return (\w+ \+ 0xb|0xd);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #6: a block inside a block goes on to the end" min="1" max="1">return \w+ \+ 0x11;</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #7: a jump and a ret after a call that may pop anything, a ret in a switch case and one the walk never reaches go on after the block" min="4" max="4">Jump taken to go on at 0x(4011fb|401249|4012d4|4033dd), the address pushed for it</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #8: push and ret to another function goes on there" min="1" max="1">return (sub_401060\(\); // tail-call|\w+ \+ dat_404000;)</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #9: the code after those blocks is printed" min="3" max="3">return (\w+ \+ 0x1[37]|0x1f);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #10: no jump is left unresolved" min="0" max="0">jump-as-call</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #11: a call after a block keeps the arguments the callee pops" min="1" max="1">sub_403450\(2,\w+\);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #12: a call has the pushed word it pops" min="1" max="1">  sub_4034f0\(0x45\);</stringmatch>
+<stringmatch name="KUNA-PUSHEDJUMP #13: and the next call does not have that word again" min="0" max="0">sub_403500\(0x46,(0x45|v\d+)\)</stringmatch>
+</decompilertest>

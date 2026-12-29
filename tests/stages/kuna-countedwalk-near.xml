@@ -1,0 +1,98 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna testcase: a counted pointer walk that does not touch every element up
+    to its count, or whose count says nothing of the array, leaves the locals
+    after the array alone (option countedwalk on, default off).
+
+    Stage:      P6 stack-frame-layout
+                (`kuna-decomp/src/p6_variables/kuna_countedwalk.rs`).
+
+    Five ARM functions (clang 14, armv7), each walking its own `int a[8]` with
+    `int *x = a + off`; none reads past a[7]. Every array keeps eight elements.
+
+    before  (-O0)  if (c > 8) c = 8; for (c -= off; c; c- -) t = t * 3 + *x++;
+                   the exit test comes before the read, so the round that
+                   leaves reads nothing. One element more is the loop counter.
+    under   (-O0)  for (c = 16 - off; c; c- -) { if (c > 8) t = t * 3 + *x; ... x++; }
+                   the read is not made in every round.
+    leaves  (-O0)  for (c = 64 - off; c; c- -) { if (*x == 0) break; ... }
+                   the loop also ends at a zero the array holds.
+    width   (-O2)  n = (key[0] + 7) >> 3; the count is at most 32 because key
+                   is a byte, and nothing compares it with that.
+    clamp64 (-O2)  if (n > 64) n = 64; the function stores eleven ints from
+                   the array on, so 64 is a limit on n and not a size.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+38d04de234008de530108de52c208de50000a0e328008de52c009de524008de504008de2
+30109de5010180e000008de534009de5000090e504008de534009de5040090e508008de5
+34009de5080090e50c008de534009de50c0090e510008de534009de5100090e514008de5
+34009de5140090e518008de534009de5180090e51c008de534009de51c0090e520008de5
+24009de5080050e30100009a080000e324008de530109de524009de5010040e024008de5
+24009de5000050e30d00000a28009de5031000e3900100e000109de5042081e200208de5
+001091e5010080e028008de524009de50010e0e3010080e024008de5eeffffea28009de5
+38d08de21eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="before"/>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+34d04de230008de52c108de50000a0e328008de504008de22c109de5010180e000008de5
+30009de5000090e504008de530009de5040090e508008de530009de5080090e50c008de5
+30009de50c0090e510008de530009de5100090e514008de530009de5140090e518008de5
+30009de5180090e51c008de530009de51c0090e520008de52c109de5100000e3010040e0
+24008de524009de5000050e31900000a24009de5080050e30700009a28009de5031000e3
+900100e000109de5001091e5010080e028008de5060000ea30009de524109de5010180e0
+001090e528009de5010020e028008de500009de5040080e200008de524009de50010e0e3
+010080e024008de5e2ffffea28009de534d08de21eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="under"/>
+<bytechunk space="ram" offset="0x102000" readonly="true">
+34d04de230008de52c108de50000a0e328008de504008de22c109de5010180e000008de5
+30009de5000090e504008de530009de5040090e508008de530009de5080090e50c008de5
+30009de50c0090e510008de530009de5100090e514008de530009de5140090e518008de5
+30009de5180090e51c008de530009de51c0090e520008de5000000e320008de52c109de5
+400000e3010040e024008de524009de5000050e31200000a00009de5000090e5000050e3
+0000001a0d0000ea28009de5031000e3900100e000109de5042081e200208de5001091e5
+010080e028008de524009de50010e0e3010080e024008de5e9ffffea28009de534d08de2
+1eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x102000" name="leaves"/>
+<bytechunk space="ram" offset="0x103000" readonly="true">
+f04b2de92cd04de20c8080e2085090e8f00198e80090d1e500308de504c08de508e08de5
+743090e5781090e57c0090e50c408de510508de514608de518708de51c808de520308de5
+24108de5071089e228008de50000a0e3a10152e10900002aa101a0e1001042e00d00a0e1
+022180e00000a0e3043092e4800080e0011091e2000083e0faffff3a24109de5011081e2
+24108de520109de524209de528309de5910000e0930220e02cd08de2f08bbde8
+</bytechunk>
+<symbol space="ram" offset="0x103000" name="width"/>
+<bytechunk space="ram" offset="0x104000" readonly="true">
+f04b2de92cd04de2108080e2085090e8400051e30c9090e54010a023e00198e8020051e1
+00308de504c08de5743090e5784090e57c0090e508e08de50c908de510508de514608de5
+18708de51c808de520308de524408de528008de50000a0e30800009a011042e00d00a0e1
+022180e00000a0e3043092e4800080e0011091e2000083e0faffff3a24109de5011081e2
+24108de520109de524209de528309de5910000e0930220e02cd08de2f08bbde8
+</bytechunk>
+<symbol space="ram" offset="0x104000" name="clamp64"/>
+</binaryimage>
+<script>
+  <com>option countedwalk on</com>
+  <com>load function before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function under</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function leaves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function width</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function clamp64</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="COUNTEDWALKNEAR #1: a read behind the exit test (before)" min="1" max="1">^  int4 v[0-9]+ \[8\]; // stack - 0x34$</stringmatch>
+<stringmatch name="COUNTEDWALKNEAR #2: a read under a condition (under)" min="1" max="1">^  uint4 v[0-9]+ \[8\]; // stack - 0x30$</stringmatch>
+<stringmatch name="COUNTEDWALKNEAR #3: a second way out of the loop (leaves)" min="1" max="1">^  int4 v[0-9]+ \[8\]; // stack - 0x30$</stringmatch>
+<stringmatch name="COUNTEDWALKNEAR #4: a count only a byte bounds, and a clamp past what the function stores (width, clamp64)" min="2" max="2">^  int4 v[0-9]+ \[8\]; // stack - 0x4c$</stringmatch>
+</decompilertest>

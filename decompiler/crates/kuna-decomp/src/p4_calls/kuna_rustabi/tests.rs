@@ -758,24 +758,19 @@ fn memory_probe_distinguishes_return_fetches_observers_and_stack_pivots() {
     assert!(pivot.changes_stack_outside_return(std::slice::from_ref(&sp)));
 }
 
-/// A write at the top of a 64-bit stack (the slot at -8) is compared in the
-/// space's arithmetic, without passing `u64::MAX`: the slot's half is touched,
-/// and the 8 bytes from 0 are not.
+/// A slot near the top of its space is no range the callee summary measures:
+/// asked about it, the summary proves nothing, where `offset + size`
+/// overflowed (a debug build panicked, a release build measured a wrapped
+/// range). A write whose end would pass the top reaches every byte above its
+/// start, so it is not missed by a range below the top either.
 #[test]
-fn a_write_at_the_top_of_a_stack_is_placed() {
-    let stack = Rc::new(kuna_base::space::AddrSpace::new(
-        kuna_base::space::spacetype::IPTR_SPACEBASE,
-        "stack",
-        false,
-        8,
-        1,
-        5,
-        0,
-        0,
-        0,
-    ));
-    let top = 8u64.wrapping_neg();
-    let walk = CalleeReturnWrites::from_parts(vec![(5, top, 8)], Vec::new(), true);
-    assert!(!walk.proves_untouched(&Address::new(Rc::clone(&stack), top + 4), 4));
-    assert!(walk.proves_untouched(&Address::new(stack, 0), 8));
+fn a_range_past_the_top_of_its_space_proves_nothing() {
+    let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 1, 1));
+    let at = |off: u64| Address::new(Rc::clone(&stack), off);
+    let nothing = CalleeReturnWrites { complete: true, ..CalleeReturnWrites::default() };
+    assert!(!nothing.proves_untouched(&at(u64::MAX - 3), 8), "offset + size passes the top");
+    assert!(nothing.proves_untouched(&at(u64::MAX - 15), 8), "a range below the top still answers");
+    let wraps = CalleeReturnWrites { complete: true, writes: vec![(5, u64::MAX - 5, 8)], ..CalleeReturnWrites::default() };
+    assert!(!wraps.proves_untouched(&at(u64::MAX - 9), 6), "a write past the top overlaps the bytes under it");
+    assert!(wraps.proves_untouched(&at(u64::MAX - 31), 8), "and leaves a range below its start alone");
 }

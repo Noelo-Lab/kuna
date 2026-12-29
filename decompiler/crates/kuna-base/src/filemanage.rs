@@ -29,6 +29,7 @@
 
 use std::fs;
 use std::fs::File;
+use std::path::{Path, PathBuf};
 
 /// Path name separator (POSIX branch; C++ `FileManage::separator`).
 const SEPARATOR: char = '/';
@@ -49,6 +50,12 @@ fn plain(path: &str) -> String {
         },
         None => path.to_string(),
     }
+}
+
+/// [`plain`] for a [`Path`]: what `std::fs::canonicalize` returned, spelled as
+/// every other path is. A path that is not UTF-8 is returned as it is.
+pub fn plain_path(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.to_path_buf(), |p| PathBuf::from(plain(p)))
 }
 
 /// On Windows, the drive `path` starts with (`C:` of `C:\x` or of `C:\`), when
@@ -746,6 +753,9 @@ mod tests {
             assert_eq!(plain(r"\\?\C:\specs"), r"\\?\C:\specs");
         }
         assert_eq!(plain("/usr/share/specs"), "/usr/share/specs");
+        for path in [r"\\?\C:\specs", "/usr/share/specs"] {
+            assert_eq!(plain_path(Path::new(path)), PathBuf::from(plain(path)));
+        }
     }
 
     #[cfg(windows)]

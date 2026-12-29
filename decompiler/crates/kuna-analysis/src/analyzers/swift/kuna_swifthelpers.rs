@@ -393,8 +393,8 @@ fn name_lazy(
 }
 
 fn rename(out: &mut AnalysisOutput, addr: u64, name: String) {
-    out.swift_helpers.symbols.push(SymFact { addr, name: name.clone(), kind: SymKind::Function });
-    out.swift_helpers.fid_names.push(FidMatch { addr, name, by_signature: false });
+    out.swift_helpers.symbols.push(SymFact { addr, name: name.clone(), kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::KnownBody) });
+    out.swift_helpers.fid_names.push(FidMatch { addr, name, by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::KnownBody) });
 }
 
 fn pieces(name: &str, outtype: Option<Rc<Datatype>>, intypes: Vec<Rc<Datatype>>, innames: Vec<String>) -> PrototypePieces {

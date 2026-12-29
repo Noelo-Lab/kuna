@@ -52,8 +52,11 @@ def decompiler_chapters(root):
 
 
 def option_names(path, table):
+    """`option` names of the `[[table]]` rows in `path`, or in every `*.toml` of a directory."""
+    files = sorted(path.glob("*.toml")) if path.is_dir() else [path]
+    text = "\n".join(f.read_text(encoding="utf-8") for f in files)
     active = False
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if line.strip().startswith("[["):
             active = line.strip() == f"[[{table}]]"
         elif active and line.startswith('option = "'):
@@ -86,7 +89,7 @@ def failures(root, strict=False):
     if strict:
         prose = " ".join(text for _, text, _ in documents)
         for table, path, prefix in (
-            ("settable", "decompiler/crates/kuna-decomp/phases.toml", ""),
+            ("settable", "decompiler/crates/kuna-decomp/phases.d", ""),
             ("option", "decompiler/managed/kuna-jvm/options.toml", "JVM "),
         ):
             for name in option_names(root / path, table):

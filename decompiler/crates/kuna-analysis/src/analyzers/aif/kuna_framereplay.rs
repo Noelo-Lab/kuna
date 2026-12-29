@@ -43,6 +43,7 @@ impl AifReplay {
             pool_entries: self.pool_entries.clone(),
             pointer_entries: self.pointer_entries.clone(),
             straight_line: BTreeSet::new(),
+            blocks: Vec::new(),
         }
     }
 }

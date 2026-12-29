@@ -89,7 +89,7 @@ test (#730).
    asserts the number of compiled `.sla` files; every new `.slaspec` changes it.
 7. **Add a stage test** with `<binaryimage arch="<id>:<compiler>">` and the
    instruction bytes in `<bytechunk>`s (`tests/stages/cortus-aps3-constructors.xml`),
-   then bump the corpus count and re-record `docs/baseline-stages.json`
+   then re-record `docs/baseline-stages.json`
    (`docs/agents.md`, Conventions).
 
 Adding the new spec to the compiler oracle (below) is optional; the Octeon variants did,

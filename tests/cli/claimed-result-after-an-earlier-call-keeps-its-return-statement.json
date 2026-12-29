@@ -1,0 +1,37 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_thumb.so",
+    "binary_sha256": "499e7c6f3626db4c77e1252ec7ea44f047b122e11bbbb20b8cf159d65327784c",
+    "binary_size": 4148,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_thumb.so",
+    "selector": "same_step",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "bool same_step\\(unsigned int a0\\)\\n\\{\\n  void \\*v1; // r0\\n  \\n  v1 = \\(void \\*\\)step\\(a0,pool \\+ 0xb0\\);\\n  return same\\(v1\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "= same\\("
+    ]
+  },
+  "notes": "same_step is `blx step; pop; b same`: r0 reaches same as step's result, and the copy of same's result lets the call print inside the return statement beside the reads of `pool`. Giving the RETURN the result itself printed `v1 = same(...); return v1;`. The copy stays and hands on same's `bool`: the single-function run printed `char same_step`."
+}

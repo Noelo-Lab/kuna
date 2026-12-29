@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna analysis (gap walk): a call spelled by Thumb code that the gap walk read
+    as A32 adds no function.
+
+    A stripped interworking image. The A32 entry calls a Thumb function that calls
+    the others, and with armwalkmode off they are read as A32. Only the gap walk
+    finds 0x11180. Read as A32, its `lsls r3,r1,#1; cmp r3,#0` is `blcs 0x112c0`,
+    an address inside the function at 0x112b2. The two decoded instructions
+    before 0x11180 include one on an address A32 code cannot have.
+
+    Stage: P1 program prep (Listing walk, aif).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/gapwalkmode_arm
+    (gapwalkmode_arm.s).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gapwalkmode_arm</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>option armwalkmode off</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Misread Thumb #1: the function the gap walk finds is listed" min="1" max="1">0x11180 sub_11180</stringmatch>
+<stringmatch name="Misread Thumb #2: the address its bytes seem to call is no function" min="0" max="0">0x112c0 sub_</stringmatch>
+<stringmatch name="Misread Thumb #3: the function around that address is listed" min="1" max="1">0x112b2 sub_112b2</stringmatch>
+</decompilertest>

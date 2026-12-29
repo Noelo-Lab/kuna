@@ -28,6 +28,7 @@ impl ConsoleProgram {
                     addr,
                     object_location: self.object_location_at(vma),
                     binding: None,
+                    origin: Some(NameOrigin::new(NameSource::Placeholder)),
                     provenance: if self.object_location_at(vma).is_some() {
                         EntryProvenance::DefinedObject
                     } else {
@@ -59,6 +60,8 @@ impl ConsoleProgram {
             object_location,
             binding: None,
             size: 0,
+            origin: Some(NameOrigin::new(NameSource::Placeholder)),
+            import: self.stub_imports.get(&vma).cloned(),
         }
     }
 
@@ -79,7 +82,20 @@ impl ConsoleProgram {
                 .then_with(|| a.cmp(b))
         });
         names.dedup();
-        entry.name = names.remove(0);
+        let chosen = names.remove(0);
+        if chosen != entry.name {
+            // The record of the name chosen here states its origin; the
+            // anonymous entry's own name is the placeholder.
+            entry.origin = self
+                .symbols
+                .slots_of(&chosen)
+                .find(|s| self.thumb_normalized(s.addr.get_offset()) == vma)
+                .map_or_else(
+                    || (chosen == format!("sub_{vma:x}")).then(|| NameOrigin::new(NameSource::Placeholder)),
+                    |s| s.origin.clone(),
+                );
+        }
+        entry.name = chosen;
         entry.aliases = names;
         self.push_loader_aliases(vma, &entry.name, &mut entry.aliases);
     }

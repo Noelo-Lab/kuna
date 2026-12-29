@@ -301,6 +301,25 @@ pub fn universal_sched(
     extra_pool_rules: Vec<RuleRow>,
     truncated: bool,
 ) -> SchedNode {
+    universal_sched_with(
+        stackspace,
+        stackspace_index,
+        extra_pool_rules,
+        truncated,
+        crate::kuna_loweredswitch::new_shared_store(),
+    )
+}
+
+/// [`universal_sched`] with the lowered-switch table its Detect and Install
+/// halves share given, so the [`ActionDatabase`] that installs the tree can hold
+/// it too.
+pub fn universal_sched_with(
+    stackspace: Option<Rc<AddrSpace>>,
+    stackspace_index: Option<i32>,
+    extra_pool_rules: Vec<RuleRow>,
+    truncated: bool,
+    lowered_store: crate::kuna_loweredswitch::SharedLoweredSwitchStore,
+) -> SchedNode {
     use crate::blockaction::{
         ActionBlockStructure, ActionBranchFlip, ActionFinalStructure, ActionNodeJoin,
         ActionNormalizeBranches, ActionPreferComplement, ActionReturnSplit, ActionStructureTransform,
@@ -541,7 +560,6 @@ pub fn universal_sched(
     // `loweredStore`): the Detect half (fullloop) writes it, the Install half
     // (mainloop) reads it on the restart.  Cloned into both action closures so
     // they reference the same inner table.
-    let lowered_store = crate::kuna_loweredswitch::new_shared_store();
     let lowered_store_install = lowered_store.clone();
     let lowered_store_keep = lowered_store.clone();
     let lowered_store_detect = lowered_store;
@@ -1008,7 +1026,10 @@ pub fn install_universal(
     truncated: bool,
 ) {
     crate::action::build_default_groups(db);
-    db.set_universal(build_universal_action(stackspace, stackspace_index, extra_pool_rules, truncated));
+    let lowered_store = db.kuna_lowered_switch.clone();
+    db.set_universal(
+        universal_sched_with(stackspace, stackspace_index, extra_pool_rules, truncated, lowered_store).materialize(),
+    );
 }
 
 #[cfg(test)]

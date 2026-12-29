@@ -49,7 +49,7 @@ pub mod elfv1;
 mod elfv1_imports;
 pub mod kuna_ppc32_imports;
 pub mod kuna_ppc64r12;
-mod kuna_ppc64_stubs;
+pub(crate) mod kuna_ppc64_stubs;
 mod kuna_ppc32picimports;
 pub use kuna_ppc32picimports::{ImportProofMemo, ImportProofScope};
 // (kuna) ELF section-table tolerance: an image whose section headers are
@@ -93,6 +93,8 @@ pub mod kuna_dataptrs;
 // function it defines.
 pub(crate) mod kuna_pltlocal;
 pub mod kuna_elfgotimports;
+// (kuna) The slots an ELF image keeps an imported symbol's address in, by name.
+pub mod kuna_importdataslots;
 pub mod kuna_machodataslots;
 // (kuna) `msvcfpconst`: recover an MSVC `__real@` floating-point constant COMDAT
 // from its mangled symbol name -- materialise the undefined half's bytes at its
@@ -102,6 +104,7 @@ pub mod format;
 // (kuna) PE/Mach-O import-slot call binding (`peimportcall`): `externref` over
 // typed import-pointer slots + upstream's strictly PE-only no-return API names.
 pub mod kuna_peimportcall;
+pub(crate) mod kuna_delphiprogram;
 pub mod kuna_authptrcall;
 // (kuna) `stubbinds`: a stripped stub is named from the chained bind on its slot.
 pub mod kuna_stubbinds;

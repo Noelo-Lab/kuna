@@ -59,6 +59,7 @@ pub mod kuna_endptrbound;
 pub(crate) mod kuna_counterbound;
 pub(crate) mod kuna_storereach;
 pub mod kuna_arrayextent;
+pub mod kuna_countedwalk;
 pub mod kuna_arraysize;
 pub mod kuna_castobject;
 pub mod kuna_impliedrefs;

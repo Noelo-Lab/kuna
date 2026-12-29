@@ -33,15 +33,15 @@
       "eq": 0
     },
     "stdout_matches": [
-      "has_one\\(node \\*a0,unsigned int a1\\)",
-      "has\\(a0,1,a1\\)"
+      "bool has_one\\(node \\*a0,unsigned int a1\\)\\n\\{\\n  return has\\(a0,1,a1\\); // tail-call\\n\\}"
     ],
     "stdout_absent": [
-      "has_one\\(char a0"
+      "has_one\\(char a0",
+      "void has_one\\("
     ],
     "stderr_absent": [
       "rejected"
     ]
   },
-  "notes": "has_one is `mov w2,w1; mov w1,#1; b has`: it hands its pointer on in x0 and returns has's bool. The parameter took the callee's one-byte return width, so `type a0 struct node *` was refused and --assert-strict exited 1. The patterns leave the return type open: with the parameter typed the function prints `void`, as it already does around a wider callee, a separate defect."
+  "notes": "has_one is `mov w2,w1; mov w1,#1; b has`: it hands its pointer on in x0 and returns has's bool. The parameter took the callee's one-byte return width, so `type a0 struct node *` was refused and --assert-strict exited 1. Once it was typed, the replay's locked x0 counted as the function touching the return register and the function printed `void`."
 }

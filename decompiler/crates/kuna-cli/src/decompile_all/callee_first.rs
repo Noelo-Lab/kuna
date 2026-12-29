@@ -95,11 +95,8 @@ pub(crate) fn decompile_callee_first(
         *ledger = kuna_decomp::kuna_callbacktype::Ledger::default();
         ledger.recording = true;
     }
-    prog.arch_mut().kuna_gottailcall = kuna_decomp::kuna_gottailcall::Ledger {
-        recording: true,
-        planned: plan.iter().filter_map(|&(i, _)| vote_key(&targets[i])).collect(),
-        ..Default::default()
-    };
+    let planned = plan.iter().filter_map(|&(i, _)| vote_key(&targets[i])).collect();
+    kuna_decomp::kuna_gottailcall::start_rounds(prog.arch_mut(), planned);
     let callers = match &graph {
         Ok(graph) if prog.arch().narrow_args_callers => graph.arm_closed_sites(&args.binary, args.slice_pref()),
         _ => None,
@@ -160,6 +157,7 @@ pub(crate) fn decompile_callee_first(
     if !custom_plan.is_empty() {
         custom_reg_round(prog, &custom_plan, &targets, &plan, &base, &mut slots);
     }
+    let stated = export_statements(prog);
     converge_callee_first(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_callbacktype.recording = false;
@@ -169,6 +167,7 @@ pub(crate) fn decompile_callee_first(
         }
     }
     converge_element_globals_callee_first(prog, &targets, &plan, &base, &mut slots);
+    decompile_bound_stubs(prog, &targets, &plan, stated, &base, &mut slots);
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
@@ -251,28 +250,23 @@ impl VoidReads {
     ) {
         for &(index, park) in plan {
             let Some(k) = vote_key(&targets[index]).filter(|k| keys.contains(k)) else { continue };
-            let stated = kuna_decomp::kuna_callrettype::statement(prog.arch(), k);
-            let narrow = kuna_decomp::kuna_narrowret::statement(prog.arch(), k);
-            let returns = kuna_decomp::kuna_voidret::returns(prog.arch(), k);
-            let storage = kuna_decomp::kuna_voidret::return_storage(prog.arch(), k);
-            let again = decompile_planned(prog, &targets[index], park, base);
-            if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &again)) {
-                slots.put(index, again);
+            let redo = Redo::of(prog, &targets[index], park, base);
+            let before = redo.before.said();
+            if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+                slots.put(index, redo.again);
             } else {
-                kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), k, stated.clone());
-                kuna_decomp::kuna_narrowret::restore(prog.arch_mut(), k, narrow.clone());
-                kuna_decomp::kuna_voidret::restore(prog.arch_mut(), k, returns, storage.clone());
+                redo.discard(prog);
             }
             self.decompiled(k);
-            if kuna_decomp::kuna_voidret::returns(prog.arch(), k) != returns
+            if kuna_decomp::kuna_voidret::returns(prog.arch(), k) != before.returns()
                 || (kuna_decomp::kuna_voidret::widened(prog.arch(), k)
-                    && kuna_decomp::kuna_voidret::return_storage(prog.arch(), k) != storage)
+                    && kuna_decomp::kuna_voidret::return_storage(prog.arch(), k) != before.return_storage())
                 || !kuna_decomp::kuna_callrettype::same_statement(
-                    stated.as_deref(),
+                    before.returned(),
                     kuna_decomp::kuna_callrettype::statement(prog.arch(), k).as_deref(),
                 )
                 || !kuna_decomp::kuna_narrowret::same_statement(
-                    narrow.as_deref(),
+                    before.narrow(),
                     kuna_decomp::kuna_narrowret::statement(prog.arch(), k).as_deref(),
                 )
             {
@@ -301,17 +295,14 @@ fn converge_element_globals_callee_first(
                 continue;
             }
             let key = vote_key(&targets[index]);
-            let stated = key.and_then(|k| kuna_decomp::kuna_callrettype::statement(prog.arch(), k));
-            let narrow = key.and_then(|k| kuna_decomp::kuna_narrowret::statement(prog.arch(), k));
-            let again = decompile_planned(prog, &targets[index], park, base);
-            if let Some(k) = key.filter(|&k| narrow_changed(prog, k, narrow.as_deref())) {
-                kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), k, stated);
-                kuna_decomp::kuna_narrowret::restore(prog.arch_mut(), k, narrow);
+            let redo = Redo::of(prog, &targets[index], park, base);
+            if key.is_some_and(|k| narrow_changed(prog, k, redo.before.narrow())) {
+                redo.discard(prog);
                 continue;
             }
             match slots.get(index) {
-                Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {}
-                _ => slots.put(index, again),
+                Some(first) if !kuna_console::project::redo_replaces(&first, &redo.again) => redo.discard(prog),
+                _ => slots.put(index, redo.again),
             }
         }
     }
@@ -352,14 +343,15 @@ fn caller_args_round(
     }
     for &(index, park) in plan {
         let Some(key) = vote_key(&targets[index]).filter(|k| admitted.contains(k)) else { continue };
-        let stated = kuna_decomp::kuna_callrettype::statement(prog.arch(), key);
-        let again = decompile_planned(prog, &targets[index], park, base);
+        let redo = Redo::of(prog, &targets[index], park, base);
         match slots.get(index) {
-            Some(first) if !same_arity(&first, &again) || !kuna_console::project::redo_replaces(&first, &again) => {
+            Some(first)
+                if !same_arity(&first, &redo.again) || !kuna_console::project::redo_replaces(&first, &redo.again) =>
+            {
+                redo.discard(prog);
                 prog.arch_mut().kuna_callerargs.stated.remove(&key.1);
-                kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), key, stated);
             }
-            _ => slots.put(index, again),
+            _ => slots.put(index, redo.again),
         }
     }
     prog.arch_mut().kuna_callerargs.recording = false;
@@ -440,15 +432,21 @@ fn custom_reg_round(
             let mut lost = BTreeSet::new();
             for &(index, park) in plan {
                 let Some(k) = vote_key(&targets[index]).filter(|k| admitted.contains(&k.1)) else { continue };
-                undecided.entry(index).or_insert_with(|| slots.snapshot(index));
-                let again = decompile_planned(prog, &targets[index], park, base);
+                undecided.entry(index).or_insert_with(|| {
+                    (slots.snapshot(index), kuna_decomp::kuna_protoorder::Statements::of(prog.arch(), &targets[index].addr))
+                });
+                let redo = Redo::of(prog, &targets[index], park, base);
                 match slots.get(index) {
-                    // It keeps the body it had without any of this round's decisions.
-                    Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {
-                        slots.restore(index, undecided[&index].clone());
+                    // It keeps the body it had without any of this round's decisions,
+                    // and what that body stated.
+                    Some(first) if !kuna_console::project::redo_replaces(&first, &redo.again) => {
+                        redo.discard(prog);
+                        let (slot, stated) = &undecided[&index];
+                        slots.restore(index, slot.clone());
+                        stated.restore(prog.arch_mut());
                         lost.insert(k.1);
                     }
-                    _ => slots.put(index, again),
+                    _ => slots.put(index, redo.again),
                 }
             }
             let failed = lost.clone();
@@ -459,7 +457,10 @@ fn custom_reg_round(
                 decision.groups().filter(|(c, ..)| fresh.contains_key(c)).flat_map(|(_, members, ..)| members).collect();
             for &(index, _) in plan {
                 if vote_key(&targets[index]).is_some_and(|k| lost.contains(&k.1) && !decided.contains(&k.1)) {
-                    slots.restore(index, undecided[&index].clone());
+                    // Restored after other decompiles ran, whose rows stay theirs.
+                    let (slot, stated) = &undecided[&index];
+                    slots.restore(index, slot.clone());
+                    stated.restore(prog.arch_mut());
                 }
             }
             admitted.clear();
@@ -643,9 +644,11 @@ fn callback_park_round(
         if !again.contains(&key.1) {
             continue;
         }
-        let redone = decompile_planned(prog, &targets[i], park, base);
-        if slots.get(i).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redone)) {
-            slots.put(i, redone);
+        let redo = Redo::of(prog, &targets[i], park, base);
+        if slots.get(i).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+            slots.put(i, redo.again);
+        } else {
+            redo.discard(prog);
         }
     }
 }
@@ -786,26 +789,22 @@ fn callee_vote_rounds(
             let Some(key) = vote_key(&targets[index]).filter(|k| admitted.contains(k)) else {
                 continue;
             };
-            let stated = kuna_decomp::kuna_callrettype::statement(prog.arch(), key);
-            let narrow = kuna_decomp::kuna_narrowret::statement(prog.arch(), key);
-            let again = decompile_planned(prog, &targets[index], park, base);
+            let redo = Redo::of(prog, &targets[index], park, base);
             redone += 1;
             match slots.get(index) {
-                Some(first) if !same_arity(&first, &again) => {
+                Some(first) if !same_arity(&first, &redo.again) => {
+                    redo.discard(prog);
                     prog.arch_mut().kuna_calleevote.forget(key);
-                    kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), key, stated);
-                    kuna_decomp::kuna_narrowret::restore(prog.arch_mut(), key, narrow);
                 }
                 Some(first)
-                    if !kuna_console::project::redo_replaces(&first, &again)
-                        || narrow_changed(prog, key, narrow.as_deref()) =>
+                    if !kuna_console::project::redo_replaces(&first, &redo.again)
+                        || narrow_changed(prog, key, redo.before.narrow()) =>
                 {
-                    kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), key, stated);
-                    kuna_decomp::kuna_narrowret::restore(prog.arch_mut(), key, narrow);
+                    redo.discard(prog)
                 }
                 _ => {
                     prog.arch_mut().kuna_calleevote.keep(key);
-                    slots.put(index, again);
+                    slots.put(index, redo.again);
                 }
             }
         }
@@ -992,16 +991,13 @@ fn converge_callee_first(
         if export.is_some_and(|e| naming_at.contains(&e) && !redone.contains(&e)) {
             continue;
         }
-        let stated = key.and_then(|k| kuna_decomp::kuna_callrettype::statement(prog.arch(), k));
-        let narrow = key.and_then(|k| kuna_decomp::kuna_narrowret::statement(prog.arch(), k));
-        let again = decompile_planned(prog, &targets[index], park, base);
         redone.insert(targets[index].addr.get_offset());
-        let kept = key.is_none_or(|k| !narrow_changed(prog, k, narrow.as_deref()));
-        if kept && slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &again)) {
-            slots.put(index, again);
-        } else if let Some(k) = key {
-            kuna_decomp::kuna_callrettype::restore(prog.arch_mut(), k, stated);
-            kuna_decomp::kuna_narrowret::restore(prog.arch_mut(), k, narrow);
+        let redo = Redo::of(prog, &targets[index], park, base);
+        let kept = key.is_none_or(|k| !narrow_changed(prog, k, redo.before.narrow()));
+        if kept && slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+            slots.put(index, redo.again);
+        } else {
+            redo.discard(prog);
         }
     }
 }
@@ -1014,6 +1010,95 @@ fn converge_callee_first(
 /// exception: the slot declares its return.
 fn narrow_changed(prog: &ConsoleProgram, k: (i32, u64), before: Option<&kuna_decomp::kuna_narrowret::NarrowReturn>) -> bool {
     !kuna_decomp::kuna_narrowret::same_statement(before, kuna_decomp::kuna_narrowret::statement(prog.arch(), k).as_deref())
+}
+
+/// What a function stated for its callers, by key.
+type Stated = Vec<((i32, u64), std::rc::Rc<kuna_decomp::kuna_protoorder::RecoveredTypes>)>;
+
+/// The statements of the functions a PLT stub is bound to, read before the
+/// `structsynth` sweep, which forgets the statement of an export it may leave
+/// unredone with its first body.
+fn export_statements(prog: &ConsoleProgram) -> Stated {
+    let bound_definitions: BTreeSet<u64> = prog.arch().plt_local.iter().map(|&(_, definition)| definition).collect();
+    let stated = &prog.arch().kuna_protoorder_types;
+    stated.iter().filter(|(k, _)| bound_definitions.contains(&k.1)).map(|(k, v)| (*k, v.clone())).collect()
+}
+
+/// (kuna `gottailcall`) Decompile the bound PLT stubs of `plan` once more, after
+/// every round, each with the prototype its export's last decompile states.
+/// Until then a stub is decompiled as any other function is
+/// (`kuna_gottailcall::Ledger::rounds`), so what the rounds read of it does not
+/// depend on that prototype. The rounds end here. Nothing reads a stub's last decompile. The entries
+/// that jump to another stub (Thumb's, in front of an ARM one) come last.
+/// `stated` is what the exports stated before the `structsynth` sweep, for one
+/// that has no later statement.
+fn decompile_bound_stubs(
+    prog: &mut ConsoleProgram,
+    targets: &[FunctionEntry],
+    plan: &[(usize, bool)],
+    stated: Stated,
+    base: &kuna_console::project::DecompileOptions,
+    slots: &mut ResultStore,
+) {
+    let table = std::rc::Rc::clone(&prog.arch().plt_local);
+    let at = |index: usize| targets[index].addr.get_offset();
+    let bound = |index: usize| kuna_decomp::kuna_pltlocal::target_of(&table, at(index)).is_some();
+    let (entries, stubs): (Vec<_>, Vec<_>) = plan
+        .iter()
+        .filter(|&&(index, _)| bound(index))
+        .partition(|&&(index, _)| kuna_decomp::kuna_pltlocal::is_thumb_entry(&table, at(index)));
+    if entries.is_empty() && stubs.is_empty() {
+        return;
+    }
+    for (k, types) in stated {
+        prog.arch_mut().kuna_protoorder_types.entry(k).or_insert(types);
+    }
+    let keys = stubs.iter().chain(&entries).filter_map(|&&(index, _)| vote_key(&targets[index])).collect();
+    kuna_decomp::kuna_gottailcall::end_rounds(prog.arch_mut(), &keys);
+    for &(index, park) in stubs.into_iter().chain(entries) {
+        let last = decompile_planned(prog, &targets[index], park, base);
+        if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &last)) {
+            slots.put(index, last);
+        }
+    }
+}
+
+/// A redo of a planned target in a round that may keep the target's first
+/// result, with what the target had stated before the redo
+/// ([`kuna_decomp::kuna_protoorder::Statements`]). The redo states anew as it
+/// parks and records, so a round that keeps the first result
+/// [`Redo::discard`]s the redo, which puts that back: whatever rule drops it
+/// (the arity or the narrow return moved, or its C failed after it parked), a
+/// caller, a round's vote or a bound PLT stub after it reads what the bodies
+/// the run prints state.
+struct Redo {
+    /// The redo's result.
+    again: FuncResult,
+    /// What the target stated before it.
+    before: kuna_decomp::kuna_protoorder::Statements,
+    /// The target's entry, for the trace.
+    at: u64,
+}
+
+impl Redo {
+    /// Decompile `target` again, after reading what it has stated.
+    fn of(
+        prog: &mut ConsoleProgram,
+        target: &FunctionEntry,
+        park: bool,
+        base: &kuna_console::project::DecompileOptions,
+    ) -> Redo {
+        let before = kuna_decomp::kuna_protoorder::Statements::of(prog.arch(), &target.addr);
+        Redo { again: decompile_planned(prog, target, park, base), before, at: target.addr.get_offset() }
+    }
+
+    /// Keep the target's first result: put back what it stated before the redo.
+    fn discard(self, prog: &mut ConsoleProgram) {
+        self.before.restore(prog.arch_mut());
+        if kuna_decomp::kuna_gottailcall::trace() {
+            eprintln!("[gottailcall] a round dropped the redo of 0x{:x}: its statements are put back", self.at);
+        }
+    }
 }
 
 /// Decompile one planned target with its prototype-parking decision.

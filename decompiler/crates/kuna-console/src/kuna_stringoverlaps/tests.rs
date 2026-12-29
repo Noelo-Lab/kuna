@@ -16,6 +16,7 @@ fn array(name: &str, address: u64, size: i64) -> GlobalInfo {
         aggregate: false,
         elem: false,
         integer: false,
+        read_as: Vec::new(),
     }
 }
 

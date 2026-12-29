@@ -286,8 +286,17 @@ impl ParamEntry {
     pub fn get_join_record(&self) -> Option<&Rc<JoinRecord>> {
         self.joinrec.as_ref()
     }
-    /// Get the data-type class associated with this (C++ `getType`).
+    /// The data-type class of the values this holds. (kuna) A register of `class1` holds
+    /// general values: `x86delphi.cspec`, the one spec that uses the class, keeps its
+    /// registers apart from the stack with it.
     pub fn get_type(&self) -> type_class {
+        match self.type_ {
+            type_class::TYPECLASS_CLASS1 => type_class::TYPECLASS_GENERAL,
+            class => class,
+        }
+    }
+    /// Get the storage class that sections and rules name (C++ `getType`).
+    pub fn storage_class(&self) -> type_class {
         self.type_
     }
     /// Return `true` if this holds a single parameter exclusively (C++
@@ -2432,7 +2441,7 @@ impl ParamListStandard {
             if !cur_entry.is_exclusion() {
                 continue;
             }
-            if cur_entry.get_type() != type_ || cur_entry.get_all_groups().len() != 1 {
+            if cur_entry.storage_class() != type_ || cur_entry.get_all_groups().len() != 1 {
                 continue;
             }
             tiles.push(i);
@@ -2850,8 +2859,8 @@ impl ParamListStandard {
             if status[grp as usize] < 0 {
                 continue;
             }
-            if resource != cur_entry.get_type()
-                && (match_exact || cur_entry.get_type() != type_class::TYPECLASS_GENERAL)
+            if resource != cur_entry.storage_class()
+                && (match_exact || cur_entry.storage_class() != type_class::TYPECLASS_GENERAL)
             {
                 continue; // Wrong type
             }
@@ -3951,7 +3960,7 @@ impl ParamListStandard {
                 if back.is_grouped() {
                     type_class::TYPECLASS_GENERAL
                 } else {
-                    back.get_type()
+                    back.storage_class()
                 }
             }
         };
@@ -3959,7 +3968,7 @@ impl ParamListStandard {
         let current_class = if e.is_grouped() {
             type_class::TYPECLASS_GENERAL
         } else {
-            e.get_type()
+            e.storage_class()
         };
         // splitFloat is true by default: open a new resource section whenever
         // the storage class changes (entries must be ordered by storage class).
@@ -6076,6 +6085,10 @@ impl FuncProto {
     pub fn is_dotdotdot(&self) -> bool {
         (self.flags & func_proto_flags::DOTDOTDOT) != 0
     }
+    /// (kuna) Is this the declaration `f()`, which says nothing of the parameters?
+    pub fn states_no_parameters(&self) -> bool {
+        (self.flags & func_proto_flags::RECOVERED_INPUT_TAIL) != 0 && self.num_params() == 0
+    }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
         self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
@@ -6196,6 +6209,31 @@ impl FuncProto {
         }
         self.return_bytes_consumed = 0;
         Ok(())
+    }
+
+    /// (kuna) Take back the type each size-locked parameter was given at the end
+    /// of an earlier pass ([`Self::refine_size_locked_input`]), so a restarted
+    /// analysis starts from the declared size alone, as
+    /// [`Self::clear_unlocked_output`] does for the return value.
+    pub fn reset_size_locked_inputs(&mut self, factory: &dyn TypeFactory) -> KunaResult<()> {
+        if self.store.is_none() {
+            return Ok(());
+        }
+        for i in 0..self.num_params() {
+            if let Some(param) = self.store_mut().get_input_mut(i).filter(|p| p.is_size_type_locked()) {
+                param.reset_size_lock_type(factory)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// (kuna) Give the size-locked parameter `i` the type `ct` its value was
+    /// inferred to have. Its place, size and lock stay as declared.
+    pub fn refine_size_locked_input(&mut self, i: int4, ct: Rc<Datatype>) -> KunaResult<()> {
+        match self.store_mut().get_input_mut(i) {
+            Some(param) => param.override_size_lock_type(ct),
+            None => Ok(()),
+        }
     }
 
     /// Clear all input parameters regardless of lock (C++ `clearInput`).
@@ -7219,6 +7257,21 @@ pub struct FuncCallSpecs {
     /// (kuna `pltlocal`) The PLT stub a call through it was built past, at the
     /// definition the stub is bound to. See [`crate::p4_calls::kuna_pltlocal`].
     plt_stub: Option<Address>,
+    /// (kuna `passthrough`) The call was an indirect transfer the decompile
+    /// turned direct: a destination override [`Self::deindirect`] planted, an
+    /// import slot, or a computed jump's one table destination. Its target was
+    /// read at run time, from memory the dynamic linker may fill with another
+    /// object's function. See [`crate::p4_calls::kuna_passthrough`]'s
+    /// `interposable`.
+    through_slot: bool,
+    /// (kuna `gottailcall`) This is a PLT stub's own jump to the export the
+    /// image binds the stub to, taken as a tail call: `ActionDefaultParams`
+    /// gives it the export's whole prototype where that is proven
+    /// (`kuna_gottailcall::bound_tail_pieces`).
+    bound_tail: bool,
+    /// (kuna `gottailcall`) Why `ActionDefaultParams` left a `bound_tail` call
+    /// to recovery: the export's whole prototype is not proven.
+    bound_tail_doubt: Option<String>,
     /// (kuna) The model the direct callee's register inputs select. See
     /// [`crate::p4_calls::kuna_calleereginputs`].
     callee_reg_model: Option<Rc<ProtoModel>>,
@@ -7237,6 +7290,9 @@ pub struct FuncCallSpecs {
     /// recorded where the callee pops above its return address. See
     /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
     caller_cleanup: u32,
+    /// (kuna) The addresses of the pops that remove this call's stack arguments in a Delphi
+    /// program. See [`crate::p4_calls::kuna_delphiregister`].
+    argument_pops: std::ops::Range<uintb>,
     /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
@@ -7294,12 +7350,16 @@ impl FuncCallSpecs {
             format_arity: None,              // (kuna) formatstring
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
+            through_slot: false,             // (kuna) passthrough
+            bound_tail: false,               // (kuna) gottailcall
+            bound_tail_doubt: None,          // (kuna) gottailcall
             callee_reg_model: None,
             callee_arg_registers: 0,
             callee_purge: None,
             callee_return_immediate: None,
             declared_return_immediate: None,
             caller_cleanup: 0,
+            argument_pops: 0..0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
             callee_continues: false,
@@ -7339,12 +7399,16 @@ impl FuncCallSpecs {
         res.format_arity = self.format_arity;
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
+        res.through_slot = self.through_slot;
+        res.bound_tail = self.bound_tail;
+        res.bound_tail_doubt = self.bound_tail_doubt.clone();
         res.callee_reg_model = self.callee_reg_model.clone();
         res.callee_arg_registers = self.callee_arg_registers;
         res.callee_purge = self.callee_purge;
         res.callee_return_immediate = self.callee_return_immediate;
         res.declared_return_immediate = self.declared_return_immediate;
         res.caller_cleanup = self.caller_cleanup;
+        res.argument_pops = self.argument_pops.clone();
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
         res.callee_continues = self.callee_continues;
@@ -7720,6 +7784,18 @@ impl FuncCallSpecs {
         self.plt_stub = Some(stub);
     }
 
+    /// (kuna `passthrough`) Was this call an indirect transfer the decompile
+    /// turned direct ([`Self::set_through_slot`])?
+    pub fn through_slot(&self) -> bool {
+        self.through_slot
+    }
+
+    /// (kuna `passthrough`) Record that this call was an indirect transfer the
+    /// decompile turned direct, its target read at run time.
+    pub fn set_through_slot(&mut self) {
+        self.through_slot = true;
+    }
+
     /// The model the direct callee's register inputs select, if read.
     pub fn callee_reg_model(&self) -> Option<&Rc<ProtoModel>> {
         self.callee_reg_model.as_ref()
@@ -7774,6 +7850,17 @@ impl FuncCallSpecs {
     /// whatever `option retpop` says.
     pub fn set_declared_return_immediate(&mut self, extrapop: Option<int4>) {
         self.declared_return_immediate = extrapop;
+    }
+
+    /// (kuna) Record [`Self::argument_pops`].
+    pub fn set_argument_pops(&mut self, pops: std::ops::Range<uintb>) {
+        self.argument_pops = pops;
+    }
+
+    /// (kuna) The addresses of the pops right after this call that remove its stack
+    /// arguments; empty but in a Delphi program.
+    pub fn argument_pops(&self) -> &std::ops::Range<uintb> {
+        &self.argument_pops
     }
 
     /// Record the stack bytes the caller removes right after the direct call.
@@ -7862,6 +7949,30 @@ impl FuncCallSpecs {
     /// (kuna) Record [`Self::register_call_backing`].
     pub fn set_register_call_backing(&mut self, backing: crate::p4_calls::kuna_slotargs::Backing) {
         self.register_call_backing = Some(Box::new(backing));
+    }
+
+    /// (kuna `gottailcall`) Mark this call as a PLT stub's own tail call to
+    /// the export the image binds the stub to.
+    pub fn set_bound_tail(&mut self) {
+        self.bound_tail = true;
+    }
+
+    /// (kuna `gottailcall`) Is this a PLT stub's own tail call to the export
+    /// the image binds the stub to?
+    pub fn is_bound_tail(&self) -> bool {
+        self.bound_tail
+    }
+
+    /// (kuna `gottailcall`) State why this bound tail call does not take its
+    /// export's whole prototype, or `None` where it does.
+    pub fn set_bound_tail_doubt(&mut self, why: Option<String>) {
+        self.bound_tail_doubt = why;
+    }
+
+    /// (kuna `gottailcall`) Why this bound tail call does not take its export's
+    /// whole prototype.
+    pub fn bound_tail_doubt(&self) -> Option<&str> {
+        self.bound_tail_doubt.as_deref()
     }
 
     /// (kuna `tailcalljump`) Record the register that carried this tail call's
@@ -8064,6 +8175,7 @@ impl FuncCallSpecs {
         self.entryaddress = newfd_entry.clone();
         self.name = newfd_name.to_string();
         self.has_fd = true;
+        self.through_slot = true; // (kuna) passthrough
 
         // Convert the CALLIND into a direct CALL
         // carrying this call spec's fspec annotation (the indirect target Varnode in

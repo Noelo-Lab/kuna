@@ -90,6 +90,9 @@ pub(crate) fn bind(
                 addr,
                 name: name.clone(),
                 by_signature: false,
+                origin: kuna_analysis::kuna_namesource::NameOrigin::new(
+                    kuna_analysis::kuna_namesource::NameSource::Composed,
+                ),
             });
             name
         } else {

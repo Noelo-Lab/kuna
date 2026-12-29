@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unprovenlist_aarch64.so",
+    "binary_sha256": "ebce1e2885fb42d098f0d34b527626d90ba402194953bdf6ce9709f14c7add0c",
+    "binary_size": 2616,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_unprovenlist_aarch64.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  +sub_10404\\(a0,a1,a2,0x394,a2\\);",
+      "  +sub_10404\\(a0,0,4,0x370\\);"
+    ],
+    "stdout_absent": [
+      "sub_10404\\(\\)",
+      "not printed"
+    ]
+  },
+  "notes": "report(error, lex, code, fmt, ...) is recovered as a fixed list with the d0 of its register-save prologue in front, a list that is no sound claim of arity. Both calls refused all their arguments for the d0 they do not pass: sub_10404().",
+  "probe_id": "p-f9b8e8177d35"
+}

@@ -137,6 +137,7 @@ pub(crate) fn collect(
             addr: method.addr,
             name: method.name.clone(),
             kind: SymKind::Function,
+            origin: kuna_analysis::kuna_namesource::NameOrigin::new(method.source),
         });
         if let Some(decl) = &method.declaration {
             if let Ok(mut pieces) = parse_protopieces(decl, arch.types(), org) {

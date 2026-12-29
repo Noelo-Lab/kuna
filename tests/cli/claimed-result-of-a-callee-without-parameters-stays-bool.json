@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "is_idle"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "binary_sha256": "25eb727225208c62d6a9507b46722de98dac9c6c9c4aeb488600a32a78d46e82",
+    "binary_size": 4468,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so",
+    "selector": "is_idle",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^bool is_idle\\(void\\)",
+      "return idle\\(\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "^char is_idle"
+    ]
+  },
+  "notes": "Control. idle takes no parameter, so the read of r0 that passthrough gives is_idle's call is retired with its trial. The RETURN is still given the result itself, as it is for every call that was given the register, and the function stays `bool`."
+}

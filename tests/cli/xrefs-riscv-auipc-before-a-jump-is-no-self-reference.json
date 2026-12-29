@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "jumpnear",
+    "--kind",
+    "data",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_rv64.so",
+    "binary_sha256": "ef97ccacdd553753862676bcfd90bae570f804882a4ba87503a9dce30a4e36c9",
+    "binary_size": 9600,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_rv64.so",
+    "selector": "jumpnear",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 0
+      }
+    ]
+  },
+  "notes": "`jumpnear` is `auipc t1,0; jr -8(t1)`: the auipc is the high half of the jump's target and was filed as a data reference to itself."
+}

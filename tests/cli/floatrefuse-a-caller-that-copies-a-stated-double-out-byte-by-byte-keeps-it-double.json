@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-4ba04eb1198f",
+  "probe_id": "p-a1308e179197",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -28,7 +28,7 @@
       "eq": 0
     },
     "stdout_matches": [
-      "^double getnum\\(unsigned int a0,",
+      "^double getnum\\(unsigned int a0\\)$",
       "^  v[0-9]+ = getnum\\(a2\\);$"
     ],
     "stdout_absent": [
@@ -37,5 +37,5 @@
       "\\.from = getnum\\("
     ]
   },
-  "notes": "decompile-all states getnum returning double first. packed stores the double into a union and copies its bytes out, as lua's str_pack does with luaL_checknumber; the read the output guard connects for a callee stated returning that double is not filed as a reader that refuses it. Before: unsigned long getnum(..) and packed reading it through a union (or void getnum(..) and (double)getnum(a2))."
+  "notes": "decompile-all states getnum returning double first. packed stores the double into a union and copies its bytes out, as lua's str_pack does with luaL_checknumber; the read the output guard connects for a callee stated returning that double is not filed as a reader that refuses it. getnum(int i) takes its one int, tonum(i,&ok) its two. Before: unsigned long getnum(..) read through a union."
 }

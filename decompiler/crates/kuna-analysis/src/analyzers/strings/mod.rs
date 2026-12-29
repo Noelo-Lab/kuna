@@ -41,6 +41,7 @@
 //! and ≥4 chars is accepted) — harmless for real string literals, which all pass.
 //! Recorded in `docs/missing-analyses.md` / `docs/history/analysis-port-log.md`.
 
+pub mod kuna_kernlog;
 pub mod kuna_panicloc;
 pub mod kuna_ptrslot;
 pub mod kuna_stringinv;
@@ -255,6 +256,7 @@ impl AnalysisPass for StringLiteralPass {
         strings.retain(|fact| !slots.holds_address(fact.addr));
         AnalysisOutput {
             strings,
+            kernlog_strings: kuna_kernlog::kernlog_strings(ctx.file),
             wide_strings: kuna_widestrings::scan_wide_strings(ctx.file, self.wide_min_len),
             ..Default::default()
         }

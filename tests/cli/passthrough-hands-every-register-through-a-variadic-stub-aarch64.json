@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_varstub_aarch64.so",
+    "binary_sha256": "936204f9e0b401dd9831240a428a93672da1aa6f88b0760fa25dbec6fab1337a",
+    "binary_size": 5296,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_varstub_aarch64.so",
+    "selector": "use",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "get_field\\(a0,a1,a2,a3,a4,a5,a6,a7\\); // tail-call",
+      "unsigned long get_field_plt\\(",
+      "get_field\\(unsigned int \\*a0,unsigned int a1,\\.\\.\\.\\)",
+      "get_field\\(a0,3,&v2,&v1\\);"
+    ],
+    "stdout_absent": [
+      "get_field\\(\\)"
+    ]
+  },
+  "notes": "A PLT stub hands every argument register on. Its export is variadic and names only two parameters, and use() passes two pointers behind them, so the stub's jump passes all eight registers and returns what the export states it returns.",
+  "probe_id": "p-2538cf9ab3e8"
+}

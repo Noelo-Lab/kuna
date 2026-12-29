@@ -105,7 +105,7 @@ pub(super) fn commit(
                 .expect("an unbounded suffix range has a free name");
             prog.arch_mut().symboltab.rename_symbol(sid, &name)?;
             renamed.insert(addr.get_offset());
-            prog.register_symbol(&name, addr);
+            prog.register_symbol(&name, addr, NameOrigin::new(NameSource::Composed));
         }
     }
     Ok(renamed)

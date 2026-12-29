@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, NameSource};
 use kuna_console::ifacedecomp::{
     execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
@@ -230,7 +230,7 @@ fn a_dll_entry_that_drops_the_result_is_refused() {
 fn a_user_name_wins() {
     let mut prog = load(&fixture(GUI));
     let at = prog.lookup_symbol("WinMain").expect("WinMain is named");
-    prog.declare_function(at, Some("my_entry"), 0).expect("declare");
+    prog.declare_function(at, Some("my_entry"), 0, NameSource::Declared).expect("declare");
     let body = decompile_at(prog, 0x401140);
     assert!(body.contains("my_entry(") && !body.contains("WinMain"), "got:\n{body}");
 }

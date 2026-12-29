@@ -144,7 +144,7 @@ fn match_listing(
         let Some((name, strict_evidence)) = selection else {
             continue;
         };
-        let fact = FidMatch { addr: entry, name: name.to_owned(), by_signature: true };
+        let fact = FidMatch { addr: entry, name: name.to_owned(), by_signature: true, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Signature) };
         if arch.analysis_fid_strict && !strict_evidence {
             out.signature_vetoes.push(fact);
         } else {

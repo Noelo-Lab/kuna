@@ -1,0 +1,57 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "pick",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_gotpath_mips32.so",
+    "binary_sha256": "1ef2e23883366023a1e1a30cfc541b28faf445999b28a4cb42f079cfc0bda11f",
+    "binary_size": 9992,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_gotpath_mips32.so",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 1
+      },
+      {
+        "path": "xrefs[0].to_address_hex",
+        "op": "eq",
+        "value": "0x3268"
+      },
+      {
+        "path": "xrefs[0].kind",
+        "op": "eq",
+        "value": "data"
+      },
+      {
+        "path": "xrefs[0].from_address_hex",
+        "op": "eq",
+        "value": "0x2020"
+      }
+    ]
+  },
+  "notes": "`beqz a0,1f; lw a1,%got(str)(gp); li a1,1; jr ra; move v0,a1; 1: jr ra; addiu v0,a1,%lo(str)` with `str` at 0x3268: the page 0 that the low half completes is loaded in the branch's delay slot, and the other path writes the register between the two in address order."
+}

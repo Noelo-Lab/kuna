@@ -83,6 +83,8 @@ pub(crate) fn zero_extended_word(data: &mut Funcdata, vn: VarnodeId, storage: Va
     if read_width(data, &narrow, size).is_some_and(|w| w > 4) {
         return true;
     }
+    // The next pass writes the note again: a skipped trace would not.
+    data.drop_rule_reads();
     data.kuna_note_zext_word(narrow, size, sign);
     false
 }

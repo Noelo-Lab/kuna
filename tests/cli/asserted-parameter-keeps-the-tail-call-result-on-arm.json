@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "enabled_s",
+    "--assert-strict",
+    "--assert",
+    "type a1 int"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_arm.so",
+    "binary_sha256": "dc20e5ffd052635180a527b4bb426ad31175aee7db5b0035d449c93486794e9f",
+    "binary_size": 1876,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_arm.so",
+    "selector": "enabled_s",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "unsigned short enabled_s\\(unsigned int a0,int a1\\)\\n\\{\\n  return flag_s\\(a0,1,a1\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "void enabled_s\\("
+    ],
+    "stderr_absent": [
+      "rejected"
+    ]
+  },
+  "notes": "The ARM twin: enabled_s is `mov r2,r1; mov r1,#1; b flag_s`, flag_s returns `unsigned short` in r0, and r0 is the locked first parameter in the replay an assertion on the second runs."
+}

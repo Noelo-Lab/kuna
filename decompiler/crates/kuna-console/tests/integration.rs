@@ -114,6 +114,9 @@ mod verify_coff_object;
 #[path = "verify_coldentry.rs"]
 mod verify_coldentry;
 
+#[path = "verify_forgetdecompiles.rs"]
+mod verify_forgetdecompiles;
+
 #[path = "verify_cortexmvectors.rs"]
 mod verify_cortexmvectors;
 
@@ -175,6 +178,9 @@ mod verify_dwarf_enums;
 
 #[path = "verify_dwarf_prototypes.rs"]
 mod verify_dwarf_prototypes;
+
+#[path = "verify_dwarfcrossunit.rs"]
+mod verify_dwarfcrossunit;
 
 #[path = "verify_eh_frame_full.rs"]
 mod verify_eh_frame_full;
@@ -436,6 +442,9 @@ mod verify_ptrentry;
 #[path = "verify_raw_image.rs"]
 mod verify_raw_image;
 
+#[path = "verify_seededentry.rs"]
+mod verify_seededentry;
+
 #[path = "verify_relocrebase.rs"]
 mod verify_relocrebase;
 
@@ -462,6 +471,9 @@ mod verify_s1_dwarf;
 
 #[path = "verify_s1_entry.rs"]
 mod verify_s1_entry;
+
+#[path = "verify_startupmain.rs"]
+mod verify_startupmain;
 
 #[path = "verify_s1_formatstring.rs"]
 mod verify_s1_formatstring;
@@ -490,6 +502,9 @@ mod verify_x86listingswitch;
 
 #[path = "verify_symbolstream.rs"]
 mod verify_symbolstream;
+
+#[path = "verify_name_sources.rs"]
+mod verify_name_sources;
 
 #[path = "verify_falseentry.rs"]
 mod verify_falseentry;
@@ -539,6 +554,8 @@ mod wrapped_stack_encode;
 #[path = "verify_notype_import_prototypes.rs"]
 mod verify_notype_import_prototypes;
 
+#[path = "verify_catalog_live_defaults.rs"]
+mod verify_catalog_live_defaults;
 #[path = "verify_clear_architecture.rs"]
 mod verify_clear_architecture;
 
@@ -607,6 +624,9 @@ mod verify_immutable_got;
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
 
+#[path = "export_flow_graph.rs"]
+mod export_flow_graph;
+
 #[path = "verify_xref_rebuild.rs"]
 mod verify_xref_rebuild;
 
@@ -615,3 +635,6 @@ mod verify_xref_walkmode;
 
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;
+
+#[path = "verify_operandpieces.rs"]
+mod verify_operandpieces;

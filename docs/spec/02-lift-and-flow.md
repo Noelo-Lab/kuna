@@ -255,6 +255,24 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
+vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
+`fmov w0,s0`) kept the per-byte counts above its low byte.
+
+An instruction of `AARCH64neon.sinc` with a 32-bit general destination (a float
+conversion, `UMOV`, `SMOV`, `FMOV` from a half-precision register) ends in one
+write of the 64-bit register, `Rd_GPR64 = zext(Rd_GPR32)`, as the integer
+instructions do. A second write of the upper half alone would split the register
+into two values of 4 bytes, and a pointer passed in it on another path would lose
+its upper half. `FMOV` from a single-precision register keeps the two writes: the
+zero-extension of a vector register's low word becomes a mask of its low
+doubleword (`RuleSubZext`), and a `float` parameter whose bits a function takes
+apart would print as an `unsigned long`.
+
+The half-precision fixed-point conversions multiply by two to the power of their
+fraction bits (`FBits16`), as the single and double ones do. `FMOV` between a
+half-precision register and a general one copies the 16 bits and converts nothing.
+
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and
 the second against the doubleword at base plus eight, in both byte orders.
@@ -632,6 +650,41 @@ leaves the map alone and adds none. The ranges outlive the simplifications that
 later drop a dead block, and are what a decompile reports as its function's body
 (§1, *coverage*).
 
+(kuna `flowgraph`) Beside the decoded ranges, the drive keeps on request the
+control-flow graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
+`Funcdata::flow_graph`), read from the same `visited` map right after
+`generate_blocks`. Flow's blocks are p-code blocks, and one can start inside a
+machine instruction: an x86 `REP` prefix branches back to its own first op, and
+a conditionally executed ARM instruction branches over its own effect. So the
+graph is projected onto instructions, the steps the decoded ranges count, a step
+with delay slots being one instruction and an op a fixup replaced still being its
+instruction's first. A block starts at the entry, at an
+instruction with other than exactly one predecessor, and after an instruction
+that does more than fall into the next one; a call ends no block, and neither
+does an instruction whose p-code branches only within itself or only to the next
+instruction. An edge is named only where the p-code proves its kind: `True` and
+`False` for the two ways out of one conditional branch, `Indirect` for a case of
+a recovered jump table, `Unconditional` for an instruction's one way out. A
+block's exit says how control can leave the function there: a return, a halt (a
+call that does not return, or the edge of a function the flow stopped at), a
+decode that failed, or a computed jump with no recovered table. Where
+`funcboundflow` cuts a fall-through at the next function's entry after padding,
+the halt it plants on the last no-op, which starts no instruction, ends that
+no-op as the block's exit. A dispatch that can return to its caller has a
+synthetic return one byte past its jump, where no instruction is decoded: it is
+the jump's own exit, not a step. A flow the projection cannot read as
+instructions, such as a branch into the middle of another instruction's p-code,
+keeps no graph rather than a partial one. Nothing
+prints the graph, and it is built only on a thread that asked for it with
+`kuna_flowgraph::keep(true)`. A decompile made on one reports it as `FuncResult::flow` in the target's
+address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
+the result store as the ranges go, and keeps it when only the C failed to render.
+It keeps it too when the decompile fails after its flow: the failure drops the
+function's `Funcdata`, so the driver watches the entry
+(`kuna_flowgraph.rs (Watch)`) and takes the graph of the last flow followed for
+it, whose instructions were decoded all the same. The decoded ranges of a failed
+decompile stay empty, so coverage counts none of it.
+
 **The dead list is a list, and the walk must treat it as one.** The C++ holds
 `std::list<PcodeOp *>::iterator`s directly (`insertiter` on each op), so
 "the op after this one", "the op before this one" and "the last op" are all
@@ -885,6 +938,24 @@ Erased walkers still use the same interfaces. Decision branches and terminal
 patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;
 compound expressions retain left-to-right evaluation and wrapping arithmetic.
+
+Structured disassembly (`Translate::print_assembly_structured`,
+`Sleigh::print_assembly_structured`, and `ConsoleProgram::disassemble_structured_at`)
+returns the same length, mnemonic and body text as text disassembly alongside
+typed operand pieces (`decompiler/crates/kuna-sleigh/src/kuna_operandpieces.rs`).
+The piece walk mirrors `Constructor::printBody` (descending flow-through
+wrappers and keeping the 64-bit code-address formatting flag), emits non-empty
+pieces whose spans tile `body`, coalesces adjacent literal text within one
+root-constructor operand, and classifies each leaf from its resolved handle and
+enclosing subtable handles as literal text, a register (with register-space
+storage), a constant, or an address (`space`, byte `offset` scaled by space
+word size for `inst_start`/`inst_next`/`inst_next2` expressions, `code` from
+SLEIGH's unbracketed flow-target operand mark, and `deref` when a non-code
+memory-space handle addresses the location rather than a flow target or
+un-dereferenced PC-relative value). Classification uses resolved handles rather
+than inspecting parent p-code ops, and `OTHER`-space handles remain text.
+Synthetic p-code overlays, unresolvable handles, and structured-walk errors
+fall back to text rendering with one text piece for a non-empty body.
 
 Decoded compound expressions prepare an evaluation plan on their first runtime use
 (`decompiler/crates/kuna-sleigh/src/kuna_expressionplan.rs`). It folds only
@@ -1413,34 +1484,224 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   destination, so the table has that one entry, and following it would print
   the destination's whole body at the stub's own address. The stub is a tail
   call to the destination, `export_it(a0); // tail-call`, as it already was
-  where the destination stated a prototype. The binding is evidence of the
-  destination and nothing more: the call is not filed as one that loses
-  nothing. `record` runs the argument and return check on it. A stub that a
-  callee-first run plans before its destination (GNU ld puts `.plt.sec`
-  ahead of `.text`) waits for the destination as a caller that copied it in
-  does, and is decompiled again once the destination is filed, so the redo
-  has the destination's statement. The `structsynth` sweep that ends a callee-first run
-  (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
-  forgets every statement that names a superseded structure, so it redoes a
-  bound stub after every other function, once the destination has stated
-  again, and keeps the stub's first decompile when its budget leaves the
-  destination out. `kuna_gottailcall.rs (note_unproven)` warns,
-  `gottailcall: arguments of this tail call are unknown`, at a call that
-  nothing accounts for. A destination with a declared prototype (an
-  `--assert prototype`, a library signature, DWARF or a demangled name) is
-  accounted for by that prototype when it is a fixed list. One with none is
-  accounted for by its `protoorder` statement, with `passthrough` on. Either
-  fails on a parameter the call lacks (a stack argument is never forwarded)
-  or a return the stub does not hand back (a statement with no output counts as one
-  when the destination's last decompile returned a value, as an x0:x1 pair
-  passthrough does not state), and a variadic declared prototype
-  or a missing statement accounts for nothing. An `--assert prototype` on the
-  export's address alone leaves the stub recovered as returning nothing, so
-  the stub does not hand the return back and keeps the warning. `protoorder` never states a
-  recovery that takes and returns nothing, so the stub of an undeclared export
-  recovered as `void f(void)` keeps the warning. The C then names the destination and
-  prints the arguments it recovered, none when none were, and never the
-  destination's body.
+  where the destination stated a prototype. An image linked `-z lazy` has a
+  writable slot that leads to the lazy resolver until the first call binds
+  it, so recovery reads no table from it, and the stub printed as a jump
+  through the slot that takes nothing, `unsigned int export_it_plt(void)`
+  with `v1 = (*dat_35e8)(); // jump-as-call`. Before any table is read,
+  `flow.rs (FlowInfo::bound_stub_dest)` asks for the definition the stub is
+  bound to (`query_stub_definition`), also where the stub declares a prototype
+  of its own, as every stub does in a library with debug info, where a call
+  through it stays at the stub (`query_call_definition`). It hands the
+  definition to the same tail-call test, so a lazily bound stub is the same
+  tail call, on AArch64 as well, `return export_it(a0); // tail-call`. Of the
+  checks a table's sole destination gets, only a declared extent covering the
+  definition and `tailcalljump`'s table option can refuse it there:
+  `callable` accepts a stub's own definition outright. The binding is
+  evidence of the destination and nothing more: the call is not filed as one that loses
+  nothing. What it passes and returns is the stub's own arguments and the
+  destination's result, which only the destination's prototype states, so the
+  call takes that prototype whole where it is proven, and is otherwise
+  left to recovery with a warning that says why.
+  `kuna_protoorder.rs (seed_protoorder_types)` marks the stub's own tail call
+  from the same binding (`kuna_gottailcall.rs (mark_bound_tail)`), and
+  `coreaction_protos.rs (ActionDefaultParams)` locks it to
+  `kuna_gottailcall.rs (bound_tail_pieces)`: a declared fixed prototype with
+  its return (an `--assert prototype`, a library signature, DWARF or a
+  demangled name), or else the destination's `protoorder` statement, when
+  `passthrough` proves it complete (`arity_sound`: every parameter a
+  register, the slot after the last neither read nor past the register file,
+  and no parameter fed only to a variadic tail), the destination's own
+  decompile proves it takes nothing past the list
+  (`kuna_gottailcall.rs (takes_nothing_else)`, stated as
+  `kuna_protoorder.rs (RecoveredTypes::takes_nothing_else)`), and it states
+  the value the destination returns. `arity_sound` asks only of the next slot
+  of the integer file, and `pltstub_handed_x86_64.so`'s `mix` is recovered
+  `(int)` while it hands its `double`, unread, in `XMM0` to an import no
+  table states. So every register of the convention's input list outside
+  the list, in both files, must be one the entry walk, complete and decoded,
+  proves never taken: never read before it is written, conditionally
+  written, left to an indirect call or jump or reached by a system call
+  unwritten, and handed unwritten only to direct callees that do not take it
+  either: the destination's decompile calls each with a locked fixed
+  prototype that passes nothing there (a declaration, a library table's, or
+  the closed prototype of a format string: `printf("%d\n", x)` takes `RDI`
+  and `RSI`), or one is declared so, or its own walk proves the same, at
+  most four calls deep and sixteen bodies wide. A tail jump to a PLT stub
+  reaches the stub as a call does: the walk follows it into the stub, whose
+  `jmp *GOT` it records with its address
+  (`kuna_calleedeadarg.rs (never_takes_but_handed_bound)`). A call or a
+  tail jump to a stub the image binds to its own definition reaches that
+  definition, so `pltstub_alone_x86_64.so`'s `count`, which jumps to
+  `length@plt`, hands its other registers to `length`, whose body takes
+  none of them. An open `printf` refuses: on AArch64 the load-time format
+  resolver does not run by default, so `pltstub_bindnow_aarch64.so`'s
+  `export_it` hands `printf` registers past `w1` that nothing proves it
+  leaves unread, and its stub is unproven until `formatstring full` closes
+  the call. GCC keeps a value in a call-clobbered register across a call to
+  a local function whose clobbers it knows (`-fipa-ra`), so the walk this
+  proof reads is carried past every call that returns
+  (`kuna_calleedeadarg.rs (probe_through_calls)`): after the call the path
+  goes on with what the callee writes on every path, and only a call to a
+  thunk the dynamic linker resolves ends it. A register still holding the
+  caller's value after a call meets every later read, call, tail jump or
+  system call under the same rules. `pltstub_ipra_x86_64.so`'s `fb` reads
+  its `double` in XMM0 after `barrier` returns and printed `double
+  fb_plt(unsigned long a0)`, and `pltstub_later_x86_64.so`'s `l3` keeps it
+  across the call and jumps to `use@plt`, and printed `long l3_plt(unsigned
+  long a0)` without a warning; both are unproven, as are the other hand-offs
+  of that fixture (a later call, a jump to a local function, `syscall`) and
+  their AArch64 build, while `fx` and `fz`, which hand nothing on after
+  `helper`, still print. No stack slot from the first argument up may be an
+  input, and a tail call, which hands the stack on as it came in, must leave
+  for a callee proven to read no stack argument, by a locked fixed prototype
+  or its own statement (`kuna_gottailcall.rs
+  (tail_calls_read_no_stack_argument)`, stated as
+  `RecoveredTypes::no_stack_argument`): `pltstub_sibstack_x86_64.so`'s `fs`
+  jumps to `g`, which reads `fs`'s stack argument, and printed `long
+  fs_plt(unsigned long a0)`; it is unproven, and so are `mix`'s stub and
+  `return_hint_caller_x86_64.so`'s stubs of `alloc_node` and
+  `alloc_sub`, which hand theirs to `get_mem`, an import no table states.
+  The walks run only for a destination a stub is bound to, and each body is
+  walked once (`Architecture::kuna_carried_walks`), so an image with no such
+  stub pays nothing for them.
+  An empty list is no such claim, since a body that
+  hands its registers on to a call reads none of them itself. It is the
+  destination's whole list only where the destination's own decompile proves
+  that it takes nothing (`kuna_gottailcall.rs (takes_nothing)`, stated as
+  `kuna_protoorder.rs (RecoveredTypes::takes_nothing)`, which no other reader
+  of `arity_sound` sees). That proof needs every entry of the convention's
+  input list to be a register or the stack (x86-64 System V: `RDI`..`R9`, the
+  low 8 bytes of `XMM0`-`XMM7` and the stack from `[RSP+8]`; AArch64: `x0`-`x7`,
+  `q0`-`q7`, the hidden-return `x8` and the stack from `[SP]`; a list with no
+  register, such as x86-32's cdecl, is not modeled), no call spec,
+  and an entry walk that completed and found every path ending at a return,
+  with no call, indirect jump or user op on the way. On those paths no
+  register of the list may be read before it is written or left to a system
+  call, and no stack slot from the first argument up may be an input.
+  `pltstub_leaf_x86_64.so`'s `answer`, `push %rbp; mov %rsp,%rbp; mov $7,%eax;
+  pop %rbp; ret`, proves it (`%rbp` is no input of the convention, so its read
+  in the prologue is no argument), and its stub prints `answer`'s whole
+  statement, `unsigned long answer_plt(void)`. Its `shut` takes nothing a
+  recovery lists but hands `%rdi` to `syscall`, so its stub is unproven. A
+  destination that calls anything proves nothing by
+  its empty list, and a convention with other storage is not modeled. Either
+  way the calling convention must put the list
+  where the prototype says, and the stub must be a pure thunk: it writes no
+  argument register, stack pointer or memory before its jump
+  (`kuna_gottailcall.rs (hands_on_unchanged)`; a compiler spec's injected
+  no-op, ARM's `r0 = r0` for `setISAMode`, writes nothing). Every parameter
+  then reaches the destination as the stub received it, and the destination's
+  result reaches the stub's caller, so the stub takes the same prototype as
+  its own (`kuna_gottailcall.rs (take_export_prototype)`, in the same step):
+  `int export_it_plt(int a0)` with `return export_it(a0); // tail-call`.
+  Recovery would not find it. The stub's return value comes straight from the
+  call, which upstream never takes as evidence of a return (`ancestorOpUse`),
+  so a stub no caller read came out `void export_it_plt(unsigned int a0)`
+  while its call returned `int`. The rule holds however the call got its
+  prototype. An `--assert prototype` at the destination locks it on the
+  destination's symbol, so flow seeds the call with it
+  (`flow.rs (FlowInfo::build_call_specs)`). The call keeps that prototype,
+  and the stub is held to the same proof and takes the same prototype.
+  A prototype the stub already has, its own
+  declaration or the one `thunknames` copies from a declared destination, is
+  kept. Anything else is unproven:
+  a variadic or open-ended list, no statement (`protoorder` never states a
+  recovery that takes and returns nothing), a statement `passthrough` does
+  not prove complete (`export_stack`'s seventh parameter is on the stack), one
+  that states no returned value, or a stub that is no pure thunk (the
+  PowerPC64 call stub's TOC save, `std r2,24(r1)`, is a store). A recovered
+  `void` is no proof of one: a function that ends `call g; ret` is recovered
+  `void` whether or not it hands `g`'s result back, until its callers settle
+  it (`kuna_voidret.rs`), so only a declaration gives a stub a `void` return.
+  An unproven stub keeps its tail call with the arguments and the return
+  recovery and `passthrough` find, which are right far more often than not,
+  and `kuna_gottailcall.rs (note_unproven)` warns at the call, `gottailcall:
+  unproven tail call: WHY`. Two things are still taken from the destination,
+  under the same warning. A list that reaches the stack is given to the call
+  whole, since recovery forwards no stack argument and would leave an i386
+  stub none. And where the destination's last decompile returns a value, the
+  stub hands the same registers back, or those the convention returns the
+  value in where the destination converted it as it returned it
+  (`kuna_voidret.rs (handed_back)`). A proven list is warned
+  about too when a caller passes the destination fewer arguments than it
+  names (`kuna_voidret.rs (forget_stubs)`): the body can hand on a register
+  it was never given. A stub without a warning states what its destination
+  states, so a mistake in the destination's recovery is repeated there.
+
+  A callee-first run decompiles every bound stub this way last, once all its
+  functions have settled (`kuna-cli/src/decompile_all/callee_first.rs
+  (decompile_bound_stubs)`), whatever its place in the image (GNU ld puts
+  `.plt.sec` ahead of `.text`). Nothing needs it earlier: a call through a
+  stub is built at the destination (`kuna_pltlocal.rs`), so no function reads
+  a stub's prototype. In the rounds before that (`kuna_gottailcall.rs
+  (Ledger::rounds)`) a stub is decompiled as any other function is, without
+  the destination's prototype and with a tail call only where the read-only
+  slot already names the destination. A round does read a stub: `voidret`
+  decompiles a stub recovered `void` again once a caller reads its result, and
+  then every reader of it, which is how a caller planned before the
+  destination comes to read the destination's `double`. So what the rounds see
+  of a stub, and which other functions they decompile again, does not depend on
+  this rule. When they end (`kuna_gottailcall.rs (end_rounds)`), what they said
+  of a stub is dropped, but not the return its callers read, which a stub hands
+  back when its destination states none, as a C++ name does. One return is
+  still lost: that of a stub whose destination the image wrongly marks
+  no-return, which ends the stub at its jump. A destination whose statement
+  the `structsynth` sweep forgot, and whose redo it could not afford, is stated to its stub
+  by the statement parked before the sweep. An ARM stub's Thumb entry comes
+  last, after the stub it goes to. `--jobs` workers state nothing, so every
+  stub of an undeclared destination is unproven there.
+  The rule is per path: a stub prints the
+  statement its destination's own decompile gives on the same path, so a
+  consumer gets one answer about one prototype whenever it asks. After a whole
+  run, both come from the run. Decompiled alone or in a selection (`kuna
+  decompile`, a server request, `--addr`), the stub's destination is stated by
+  the destination's own decompile on that surface (`decompile_drive.rs
+  (recover_own_export)`, from `bootstrap_tail_callees`, chapter
+  [04](04-calls-and-prototypes.md)). That is the single-function or batch
+  drive at depth 0, with the callee-contract arming and the tail-callee
+  bootstrap the destination's own decompile has, no instruction bound but the
+  run's, and the format sites the loader parked for the destination and those
+  the format loop finds under `formatstring full`, so a `printf("exported
+  %d\n",x)` types `x` `int` there as in the whole run. libpng's `png_malloc`
+  takes its `void *` from the contract of the function it calls, so its stub
+  prints the same type alone. Where that decompile fails or states nothing,
+  the stub is unproven, as under `--jobs`. A request mints its own records,
+  numbered in the order it makes them, so one record can carry another number
+  in another request's answer: decompiled alone, libtiff's `TIFFFlushData`
+  takes `struct_1 *`, its decompile having minted `struct_0` for
+  `TIFFFlushData1` first, and its stub, which states it, takes `struct_1 *`
+  too, while after a whole run one process numbers every record and both take
+  `struct_42 *`. The destination's
+  statement is the one the decompile the run keeps parked, or none. A park
+  that declines (`void f(void)`, a `...`, a hidden return parameter) takes an
+  earlier decompile's statement off (`kuna_protoorder.rs (declined)`); a
+  declared prototype is left as it is, and `lock` parks on the symbol. And a
+  round that drops a redo, because it moved the arity or the narrow return or
+  because its C failed after it parked, puts back what the function had stated
+  before it (`kuna_protoorder.rs (Statements)`,
+  `kuna-cli/src/decompile_all/callee_first.rs (Redo)`): its rows in every
+  table a decompile files under the function's own key. They are its prototype,
+  its return (`kuna_callrettype.rs`), its narrow return, its `kuna_voidret.rs`
+  rows (whether it returns and where, each parameter's class, a float return's
+  bits and sources, a zero-extended word, and how it holds and hands on what
+  its callees return), its element pointers (`kuna_elemptr.rs`), whether a tail
+  call to it loses nothing (`kuna_gottailcall.rs`), its member flows
+  (`kuna_structflow.rs`), its callback facts (`kuna_callbacktype.rs`) and the
+  registers past the convention it reads (`kuna_calleereginputs.rs`). A stub, a
+  caller decompiled after the drop and a round's vote then read what the
+  printed body states. Only those rows are copied, so a redo costs the same
+  however many functions the image has. What a dropped redo filed under other
+  functions' keys, its reads of its callees and the call sites a vote counts,
+  stays, and so does a record `structsynth` minted during it, which a kept
+  result can already name.
+
+  The jump of an ARM stub's Thumb entry goes to the stub and not through a
+  slot, so the rule for a bound stub does not apply to it
+  (`kuna_pltlocal.rs (is_thumb_entry)`). It warns, `gottailcall: arguments of
+  this tail call are unknown`, where its call passes less than the export's
+  prototype or statement names, and otherwise repeats the stub's own warning
+  (`kuna_gottailcall.rs (note_short_entry)`).
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A
@@ -1799,6 +2060,66 @@ explicit flow fact at the RET owns the site, including an explicit RETURN veto.
 The flow override changes only the current function's graph: it never registers
 or decodes the constant target as a function, because an unpacker destination
 can still be encrypted in the static image.
+
+**(kuna) Jumps to an address the function pushed — always on
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_pushedjump.rs`).** 32-bit
+Delphi leaves a `finally` block by pushing the address of the code after it,
+running the cleanup and jumping there, by `pop eax; jmp eax` or by `ret`. On
+x86-32 under a model that leaves the callee's pop unknown (the Windows models),
+the first computed jump or RETURN of a function, and the first after each round
+of recovered jump tables, walks it from its entry
+(`kuna_pushedjump.rs (of_function)`), through the tables known so far, and keeps
+for each instruction the constants every stack slot up to 0x100 above the stack
+pointer and every register popped from one can hold, up to 16 for each. Paths
+that meet keep a slot only when all of them know it, with the constants of all.
+A call moves the stack pointer by what `kuna_calleepurge` proves; one it proves
+nothing for, an indirect one included, forgets every slot. A register that holds
+a stack address keeps its distance from the slots, so a store off the frame
+register replaces the slot it goes to. Once such a call has lost that distance, a
+store below the frame register may have gone to any slot held, and what a jump then
+takes is not proven. A jump to another function's entry is a tail call and ends the
+path.
+Copying a stack address to another register or to memory forgets the slots from
+that address up. A site is proven when it takes such constants, each of them
+the address of code, on every path, and the walk read every path of the function:
+no other computed jump, a known switch included, no `ret` below, no code that does
+not decode, no path that runs into another function, and no end of the walk's
+budget. The walks of one function also share a budget (`FLOW_BUDGET`): once it is
+spent, the last walk's answer stands and the sites found later go by the handler
+after them, as the next paragraph says. The function then has a header warning that
+code after such a jump may be missing. `flow.rs (take_pushed_jump)` then makes a site with
+one address a BRANCH inside the function and gives a site with several a jump
+table of exactly those addresses.
+
+A site the walk does not prove is followed too, with a warning, where every path
+read brings it an address, or where it leaves a `finally` block, whose exception
+handler starts right after the site: a jump out, a jump back to the cleanup, and
+then the address that the instruction before the cleanup, or any other the walk
+read, pushes. It becomes a computed jump, a RETURN too, whose jump table holds
+the addresses the paths bring and the one after the handler. Any other site that
+some path brings no address, or whose addresses are all other functions'
+entries, is left as it was: a RETURN is the function's, and a jump is recovered
+or left unresolved as any computed jump is. A cleanup that is the function's own
+entry returns to its caller, so its RETURN stays one. When the flow followed
+since brings such a site another address, `flow.rs (requeue_pushed_jumps)` adds
+it. In a batch of jump tables these come after the others, which are read off a
+copy of the flow that has no code at an address the batch adds. A site whose
+table holds one address at the end of the flow becomes a BRANCH to it with a
+warning that the target was assumed, and one with several gets a warning that
+these are the ones found (`settle_pushed_jumps`). A known function's entry is no
+target. A flow override stated at the site wins: the flow is then run again, and
+the first run's warnings about the site go (`clear_stale_warnings`).
+
+What the walk does not settle: a RETURN whose address it lost, with no such
+handler after it, reads as the function's normal return. So does one read before
+a round of jump tables shows the case that pushes its address. So does a jump or
+RETURN that one path brings an address and another something unknown: the address
+may be a message's still on the stack (`push offset message; call fatal`, where
+nothing says that `fatal` does not return). An `except` body, which only the runtime
+enters, may push another address and jump to an outer cleanup: the walk does not
+see it, so the cleanup's jump is given only the addresses of the normal paths.
+A site with a flow override or stated targets is left to them. The listing uses
+the same walk ([01](01-program-prep.md)).
 
 The RET-transfer walks, including the chain extension of an `override flow`
 call, and the bounded out-of-band raw decoder shared by `calltrampoline`,
@@ -2727,7 +3048,15 @@ the case targets.
    table LOAD lies between it and the branch (a bare byte is not evidence of a
    switch). One special case: if the meld is a single read-only Varnode, the
    "switch" is a jump through a read-only pointer; its value is read from the
-   load image and the table has one entry.
+   load image and the table has one entry. (kuna) So does a single Varnode
+   computed from read-only words and constants alone (`jumptable.rs
+   (fixed_destination)`): a table of offsets while flow has found one index
+   only, as in a loop entered with a constant state. The case it leads to brings
+   flow back to the dispatch, and multistage recovery finds the other rows. A
+   computed value more than 0xffff bytes from the jump, scaled to bytes and
+   aligned as the table holds it, is no destination: the one-address check would
+   call it a thunk, whose jump prints with no warning. Nor is a read-only word
+   that names the function's own code that far away.
    If that normalized variable is itself the output of a byte-sized LOAD, a
    bounded common input farther down the meld may prove a smaller, exact output
    domain. Kuna emulates every input value through the path, with one total
@@ -2890,6 +3219,38 @@ the case targets.
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+
+   **A table read in part (always on).** (kuna) The code's own bound can admit
+   more rows than the sanity pass keeps. That is normal where a mask is wider than
+   the table (`switch (x & 7)` over six cases): the words after a read-only table
+   are no entries, and the cut is the table's end. A table of functions is
+   different: in `static rel_t rel[2] = { keep, free }` the word of the imported
+   `free` is empty in the file, and the one row left made `rel[w & 1](p)` a call of
+   `keep`. `jumptable.rs (JumpTable::refuse_part_of_a_table)` therefore fails the
+   recovery, so that the jump stays an unresolved indirect call, when a cut row is
+   one the bound and the guards let through
+   (`jumptable.rs (JumpTable::cut_rows_dispatched)`) and one of these holds:
+
+   - a load-time fixup writes the word of the first such row and the image does not
+     hold its value (`kuna-sleigh`'s `LoadImage::is_unresolved_fixup`: an import, or
+     a relocation kind kuna does not apply, in the ELF and chained-fixup Mach-O
+     images `kuna_dynrelocs.rs (resolve)` reads);
+   - the table's first word is not in read-only memory while the jump itself is,
+     so a store can fill the cut word at run time. An image that marks no code
+     read-only says nothing about its data either, and keeps the cut. A table in
+     `.data.rel.ro` is constant also where the image leaves the section writable,
+     as an object file does;
+   - the first row and a cut row are both entries of known functions, so the word
+     between them is a hole and not the end.
+
+   A table with one of the function's own labels in a kept row (`goto *t[x & 7]`)
+   is complete wherever it lies, as no store puts anything but a label there; it is
+   refused by the same tests only when a cut row is a label too, a hole in the table.
+
+   Null entries at the end of a read-only table of functions are cut as before. The
+   check needs a bound: a table with one row for every value of its index's width
+   (a byte index with no guard) is cut as before, and so is one whose rows run on
+   into other functions, described next.
 
    **Run-on rows (`kuna_switchrunon.rs`, always on).** A table whose model
    found no guard at all (`selectguards` empty) has as many rows as its
@@ -4033,6 +4394,10 @@ sources, checked in order:
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_noreturnextern.rs
    (matches_noreturn_extern_name)`: an exact-match check against a closed,
    hard-coded ELF no-return name set with the same namespace guard.
+
+Neither match applies at an address in `Architecture::returning_names`, where the
+analysis saw the listed function return ([01](01-program-prep.md) §1.7, *A name
+against its body*).
 
 Both name matchers exist for the case the address-keyed analysis pass
 structurally cannot reach: in an ET_REL `.o`, `__stack_chk_fail` is an

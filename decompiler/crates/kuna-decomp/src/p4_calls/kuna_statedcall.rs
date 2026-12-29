@@ -116,11 +116,12 @@ fn registers_set(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
 }
 
 /// Is the `PIECE` `op` a declared argument of a platform-called entry function
-/// under the rest of its register, which nothing writes? Only once the arguments
+/// (a [`stated entry`](Funcdata::kuna_stated_entry), or a Mach-O `main`) under the rest of its register, which nothing writes? Only once the arguments
 /// of every call are settled: an extension of `argc` would pass for a value the
 /// body computes for the call.
 pub(crate) fn above_argument(data: &Funcdata, op: OpId) -> bool {
-    if !data.kuna_stated_entry || (0..data.num_calls()).any(|i| data.get_call_specs(i).is_input_active()) {
+    let declared = data.kuna_stated_entry || data.kuna_main_handed().is_some();
+    if !declared || (0..data.num_calls()).any(|i| data.get_call_specs(i).is_input_active()) {
         return false;
     }
     let Some(piece) = data.obank().get(op) else { return false };

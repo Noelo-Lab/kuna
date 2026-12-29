@@ -1,0 +1,18 @@
+[[settable]]
+option = "iteexpr"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "angr-ITE-region-converter-expr"
+summary = "Extend `iteregion` from single-`COPY` arms to any single-statement computed pure-value arm (`if (c) v = *p; else v = q;` -> `v = c ? *p : q;`, or `v = c ? b + 5 : b - 3;`). The arm's assignment op may be any pure value op (`LOAD`, `INT_*`, `PTR*`, `CAST`, `SUBPIECE`, …) whose second-level operands are single-use implied varnodes; side-effecting and control ops (a `STORE`, a call, a branch, an `INDIRECT`/`MULTIEQUAL`) are rejected, so an arm is never a call. The C conditional evaluates only the taken arm, so the rewrite computes what the if/else did. Both arms must assign one variable: the same storage, or two registers the printer names as one variable (an optimizing compiler often builds the value in `eax` in one arm and `ebx` in the other); `p8_structure/kuna_iteregion.rs`. Print-only (same mechanism as iteregion). Measured on the decbench corpus (O0, O2, O2-noinline) against the previous default (off outside the aggressive mode): 134 more functions structurally exact and 48 fewer, 908 scores changed (586 closer, 322 further); the losses are sources that wrote the if/else. 11 of 675 datatest assertions moved; those four upstream tests pin `option iteexpr off`."
+use_when = "On by default: `v1 = (*a0) ? *(int *)(*a0 + 0x10) : -1;` rather than a four-line if/else. Set it off when the source likely wrote an explicit if/else (the compiler emits the same code either way). Requires `option iteregion` (default auto), whose arm match it broadens. Each rewrite is logged (`iteregion:`)."
+example = "option iteexpr off"
+source_decompiler = "angr"
+inspiration = "decbench:O0-coreutils (ternary under-recovery vs angr/ida); angr ITERegionConverter computed-arm regions"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "if (c) v = <expr1>; else v = <expr2>; where a conditional v = c ? expr1 : expr2 is expected|few ?: conditionals on format/flag/size code|computed-arm assignment diamond (v = *p / v = b + k) not folded to a conditional"

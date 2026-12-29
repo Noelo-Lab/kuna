@@ -5,7 +5,9 @@ use super::{elf_plt::PltSym, elfv1::Descriptors};
 
 pub(super) fn resolve(file: &object::File<'_>) -> Vec<PltSym> {
     let mut out = Vec::new();
-    visit(file, |addr, name, slot, _| out.push(PltSym { addr, name, slot }));
+    visit(file, |addr, name, slot, _| {
+        out.push(PltSym { addr, name, slot, source: crate::kuna_namesource::NameSource::SymbolTable })
+    });
     out
 }
 

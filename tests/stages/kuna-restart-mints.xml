@@ -1,0 +1,75 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A drive that replaces another starts from the structures the first one
+    found (shard.rs discard_since). The chunk is the 496 bytes of libtiff 4.5's
+    PredictorSetupEncode (gcc 12 -O2, arm64, from the corpus libtiff.so.6.0.2
+    at 0x36a20; its call to PredictorSetup leaves the chunk). kuna recovers its
+    switch on the predictor late and restarts (option loweredswitch), and
+    synthesizes a structure for its first parameter. The pass the restart
+    discards synthesizes one too: before the fix the restarted pass found it,
+    minted its own as struct_1 and typed the parameter `struct_1 *`, and the
+    second decompile here, which applies the recorded cascade from its first
+    pass, reused it. A decompile with the option off, which needs no restart,
+    types it `struct_0 *`.
+    #1: both decompiles type the parameter `struct_0 *`, the first after its
+    restart. #2: no struct_1 anywhere, so the discarded pass's structure is not
+    declared either.
+
+    The PredictorSetupEncode bytes are libtiff's (tif_predict.c), under its
+    license (libtiff 4.5.0 LICENSE.md):
+
+    Copyright (c) 1988-1997 Sam Leffler
+    Copyright (c) 1991-1997 Silicon Graphics, Inc.
+
+    Permission to use, copy, modify, distribute, and sell this software and
+    its documentation for any purpose is hereby granted without fee, provided
+    that (i) the above copyright notices and this permission notice appear in
+    all copies of the software and related documentation, and (ii) the names of
+    Sam Leffler and Silicon Graphics may not be used in any advertising or
+    publicity relating to the software without the specific, prior written
+    permission of Sam Leffler and Silicon Graphics.
+
+    THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
+    WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+    IN NO EVENT SHALL SAM LEFFLER OR SILICON GRAPHICS BE LIABLE FOR
+    ANY SPECIAL, INCIDENTAL, INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND,
+    OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+    WHETHER OR NOT ADVISED OF THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF
+    LIABILITY, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+    OF THIS SOFTWARE.
+-->
+<bytechunk space="ram" offset="0x36a20">
+fd7bbea9fd030091f35301a9f30300aa14f441f9813e40f920003fd6a0000035
+00008052f35341a9fd7bc2a8c0035fd6e00313aa9cffff9740ffff34800240b9
+1f080071200300541f0c00716000005420008052f4ffff1762ce41f901000090
+e0fffff02150029100000091811a00f95f0000ebe0feff54820e00f901000090
+62d641f960ce01f920401b9161de41f9821200f960d601f9811600f960de01f9
+20008052e0ffff1760ea40791f80007140080054e80500541f20007160070054
+1f400071a1000054e0fffff000c01791801a00f91f2003d561ce41f9e0fffff0
+000000913f0000eb6001005462d641f9810e00f90100009060ce01f920401b91
+61de41f9821200f960d601f9811600f960de01f9601240b9c0f93f36811a40f9
+e0fffff000c017913f0000ebe0020054e0fffff0008012913f0000eb60040054
+e0fffff000400d913f0000eb21f8ff54400200b000a047f90100009021401491
+811a00f9604202f920008052aeffff171f00017121fbff54e0fffff000400d91
+801a00f9d5ffff17400200b000a047f90100009021001991811a00f9604202f9
+20008052a0ffff17e0fffff000001d91801a00f9c9ffff17e0fffff000801291
+801a00f9c5ffff17400200b000a047f90100009021901691811a00f9604202f9
+2000805290ffff171f2003d51f2003d5
+</bytechunk>
+<symbol space="ram" offset="0x36a20" name="PredictorSetupEncode"/>
+</binaryimage>
+<script>
+  <com>lo fu PredictorSetupEncode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu PredictorSetupEncode</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Restart mints #1: the restarted decompile and the one after it type the parameter with struct_0" min="2" max="2">PredictorSetupEncode\(struct_0 \*a0\)</stringmatch>
+<stringmatch name="Restart mints #2: the discarded pass's structure is gone" min="0" max="0">struct_1</stringmatch>
+<stringmatch name="Restart mints #3: both decompiles print the predictor switch the restart recovered" min="2" max="2">switch\(a0->field_0x74\)</stringmatch>
+</decompilertest>

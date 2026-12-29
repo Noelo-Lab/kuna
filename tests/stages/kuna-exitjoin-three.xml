@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    exitjoin with three return blocks on one loop. `pump` leaves its loop by
+    three conditional returns (popeq), each a bare epilogue of its own, and the
+    paths to them last wrote the global `state` differently.
+
+    The join took the blocks in pairs with one kept block: the first pair got
+    a MULTIEQUAL sized for the edges the kept block had then, and the second
+    pair moved more edges in without giving that MULTIEQUAL an input for them.
+    The store on the second exit was lost, `if (state == 5) return;`, and in a
+    larger function ActionReturnSplit read the missing input and the
+    decompile failed.
+
+    One pass, default options: every block joined to one kept block moves
+    its edges before the MULTIEQUAL is built, with an input per edge.
+
+    Source: decompiler/crates/kuna-analysis/tests/fixtures/exitjoin_three.s
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/exitjoin_three.o</com>
+  <com>read symbols</com>
+  <com>lo fu pump</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="EXITJOIN-THREE #1: the three returns join" min="1" max="1">^void pump\(.*\) // exit-joined x2$</stringmatch>
+<stringmatch name="EXITJOIN-THREE #2: the second exit keeps its store" min="1" max="1">^      state \+= 7;
+      return;</stringmatch>
+<stringmatch name="EXITJOIN-THREE #3: the second exit tests the value it stores" min="1" max="1">^    if \(state \+ 7 == 0xc\) \{</stringmatch>
+<stringmatch name="EXITJOIN-THREE #4: the first exit returns after its own store" min="1" max="1">^    state = \*a0;
+    if \(state == 1\)
+      return;</stringmatch>
+</decompilertest>

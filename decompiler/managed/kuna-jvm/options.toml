@@ -3,7 +3,7 @@
 # One [[option]] row per exposed decision, spelled jvm_<vineflower long name with
 # '-' turned into '_'>; `vineflower` is the engine key the row sets (empty for an
 # option of kuna's own). Fields follow a [[settable]] row of
-# decompiler/crates/kuna-decomp/phases.toml; `phase`/`subphase` name the
+# decompiler/crates/kuna-decomp/phases.d/; `phase`/`subphase` name the
 # kuna-jvm source folder and the module(s) that read the key. build.rs turns
 # this file into the static table of src/p0_knowledge/kuna_options.rs.
 

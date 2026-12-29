@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_csel_aarch64.so",
+    "binary_sha256": "dd5545497c633f049a5d9e548e15516f6c93166cb5872b2903fe57ef45e5b90d",
+    "binary_size": 1856,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_csel_aarch64.so",
+    "selector": "caller",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  pick\\(v1,v2,a0\\);"
+    ],
+    "stdout_absent": [
+      "not printed"
+    ]
+  },
+  "notes": "The guard beside calleedeadarg-keeps-a-register-a-conditional-move-leaves-unwritten: AArch64 csel branches inside the instruction, which the entry walk scores against the registers it was entered with, so the caller keeps all three arguments, as it did before.",
+  "probe_id": "p-d44c3aff4016"
+}

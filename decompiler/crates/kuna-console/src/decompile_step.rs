@@ -154,6 +154,7 @@ pub fn decompile_one_prefollowed(
     raw_callee_bound: &dyn Fn(u64, &str) -> Option<int4>,
 ) -> DecompileStep {
     let _load = arch.load_scope();
+    let mark = kuna_decomp::kuna_structsynth::shard::MintMark::take(arch);
     let mut first = decompile_one_prefollowed_once(
         arch,
         name,
@@ -173,6 +174,8 @@ pub fn decompile_one_prefollowed(
                 break;
             }
             drop(first);
+            // (kuna) The dropped round's structures do not answer the next one.
+            kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
             first = decompile_one_prefollowed_once(
                 arch,
                 name,
@@ -199,6 +202,13 @@ fn decompile_one_prefollowed_once(
     prefollowed: Option<Funcdata>,
     raw_callee_bound: &dyn Fn(u64, &str) -> Option<int4>,
 ) -> DecompileStep {
+    // (kuna) Every drive below that replaces the previous one starts from the
+    // structures this one found: a replaced drive's structures would answer the
+    // next drive's lookups, so the function would be typed and numbered otherwise
+    // than a decompile that needs no second drive ([`shard::discard_since`]).
+    //
+    // [`shard::discard_since`]: kuna_decomp::kuna_structsynth::shard::discard_since
+    let mark = kuna_decomp::kuna_structsynth::shard::MintMark::take(arch);
     let formatstring_mode = arch.analysis_formatstring;
     let saved_readonlypropagate = arch.readonlypropagate;
     // Only the LOOP needs the drive to fold the format constant out of read-only
@@ -236,6 +246,13 @@ fn decompile_one_prefollowed_once(
     };
     let proto_overrides: &[(Address, PrototypePieces)] = &first_overrides;
     arch.format_override_callpoints = parked.iter().map(|s| s.callpoint).collect();
+    // A nested callee drive inside this one installs the callee's parked sites
+    // too, and withdraws what this step's audit finds contradicted.
+    arch.format_site_audit = Some(audit_parked_format_sites);
+    // ... and runs the loop over its own drive, as this step does below.
+    arch.format_site_discovery = formatstring_mode
+        .loop_pass()
+        .then_some(extract_format_string_overrides as kuna_decomp::architecture::FormatSiteDiscovery);
     // A RET-call chain beginning at the function entry is safe to recognize
     // without an assertion: every link stored its own fall-through before the
     // RETURN, which distinguishes it from the incoming return address and from
@@ -266,20 +283,7 @@ fn decompile_one_prefollowed_once(
             flow_overrides.push((site.clone(), kuna_decomp::overrides::flow_type::BRANCH));
         }
     }
-    flow_overrides.extend(seed.flow_overrides.iter().filter_map(|(site, kind)| {
-        // RETURN on a raw RETURN link is the original instruction semantics,
-        // not an override the engine can apply. Treat it as a clean veto.
-        if *kind == kuna_decomp::overrides::flow_type::RETURN
-            && (entry_chain.iter().any(|derived| derived == site)
-                || push_immediate_ret
-                    .as_ref()
-                    .is_some_and(|(derived, _)| derived == site))
-        {
-            None
-        } else {
-            Some((site.clone(), *kind))
-        }
-    }));
+    flow_overrides.extend(seed.flow_overrides.iter().cloned());
     // `load function` followed the entry before automatic recognition ran.
     // Rebuild only this uncommon shape; every ordinary function still adopts
     // the already-followed IR. A parked format-string override is the same
@@ -319,6 +323,8 @@ fn decompile_one_prefollowed_once(
             Some(input) => {
                 let found = kuna_analysis::listing::kuna_floatglobals::scan(arch, &input);
                 arch.kuna_float_globals = Some(Rc::new(found));
+                drop(result);
+                kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
                 result = kuna_decomp::decompile_drive::decompile_func_full_with_override_dyn(
                     arch,
                     name,
@@ -373,6 +379,8 @@ fn decompile_one_prefollowed_once(
         last_overrides.clone_from(&merged);
         arch.format_override_callpoints.retain(|at| !dropped.contains(at));
         arch.format_override_callpoints.extend(discovered.iter().map(|(a, _)| a.get_offset()));
+        drop(result);
+        kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
         result = kuna_decomp::decompile_drive::decompile_func_full_with_objects(
             arch,
             name,
@@ -399,6 +407,8 @@ fn decompile_one_prefollowed_once(
     };
     if !contradicted.is_empty() {
         kuna_decomp::kuna_callrettype::refuse(arch, &redo_entry, &contradicted);
+        drop(result);
+        kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
         result = kuna_decomp::decompile_drive::decompile_func_full_with_objects(
             arch,
             name,
@@ -425,6 +435,11 @@ fn decompile_one_prefollowed_once(
         _ => None,
     };
     if let (Ok(first), Some(storage)) = (&result, read) {
+        // (kuna) The redo starts from the structures this decompile found, and a
+        // dropped redo leaves none of its own: the kept drive is driven again in
+        // its place, since its structures went before the redo.
+        let discarded = kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
+        let redo_mark = kuna_decomp::kuna_structsynth::shard::MintMark::take(arch);
         let redo = kuna_decomp::decompile_drive::with_caller_return_types(arch, first, &storage, raw_callee_bound, |arch| {
             kuna_decomp::kuna_callerreads::force(arch, &redo_entry, storage.clone());
             let objects = if arch.kuna_raw_thumb_call_returns.is_empty() {
@@ -453,9 +468,31 @@ fn decompile_one_prefollowed_once(
         });
         if let Some(redo) = redo {
             result = Ok(redo);
+        } else if discarded {
+            kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
+            result = kuna_decomp::decompile_drive::decompile_func_full_with_objects(
+                arch,
+                name,
+                redo_entry.clone(),
+                size,
+                seed.mapped_symbols,
+                seed.usepoint_symbols,
+                seed.dynamic_symbols,
+                seed.pending_proto,
+                &flow_overrides,
+                &last_overrides,
+                seed.mapped_params,
+                None,
+                seed.object_assertions,
+                seed.purpose,
+            );
+        } else {
+            kuna_decomp::kuna_structsynth::shard::discard_since(arch, &redo_mark);
         }
     }
     arch.format_override_callpoints.clear();
+    arch.format_site_audit = None;
+    arch.format_site_discovery = None;
     arch.readonlypropagate = saved_readonlypropagate;
     DecompileStep { result, discovered }
 }

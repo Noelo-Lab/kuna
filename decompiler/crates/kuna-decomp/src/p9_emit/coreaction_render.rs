@@ -846,6 +846,10 @@ impl Action for ActionConstantPtr {
                 if crate::kuna_swiftstrobj::is_string_object(data, vn, &rampoint) {
                     continue;
                 }
+                // (kuna `kernlog`) The end of a table is no reference to the message behind it.
+                if crate::kuna_kernlog::is_table_end(data, op, &rampoint) {
+                    continue;
+                }
                 // (kuna) Mid-string char pointer. `is_pointer` admits a constant
                 // that lands in the MIDDLE of a read-only character array (it
                 // clears `needexacthit` for exactly that case), which is how a

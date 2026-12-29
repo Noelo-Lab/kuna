@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+  <!--
+      kuna arrayparam: a parameter declared as an array of unknown size.
+
+      gcc -O2 x86-64 code for
+        char *second(int n, char *const v[]) { return v[1]; }
+        int pick(int m[][4], long i) { return m[i][2]; }
+        char *third(int n, char *v[]) { return v[2]; }
+      C reads a parameter `T x[]` as `T *x` (C11 6.7.6.3p7).  The declaration
+      parser refused it as bad C syntax, named or unnamed, so the stated
+      prototypes were dropped and each function kept its inferred signature.
+      Strict fix in the C-declaration grammar, no option; one pass.
+  -->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b4608c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="second"/>
+<bytechunk space="ram" offset="0x100010" readonly="true">
+48c1e6048b443708c3
+</bytechunk>
+<symbol space="ram" offset="0x100010" name="pick"/>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+488b4610c3
+</bytechunk>
+<symbol space="ram" offset="0x100020" name="third"/>
+</binaryimage>
+<script>
+  <com>map prototype second char *second(int4 n,char *const v[])</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int4 pick(int4 m[][4],int8 i);</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern char *third(int4,char *[]);</com>
+  <com>lo fu third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-ARRAYPARAM #1: char *const v[] in a stated prototype is a pointer" min="1" max="1">char \* second\(int4 n,char \*\*v\)</stringmatch>
+<stringmatch name="KUNA-ARRAYPARAM #2: argv's second element is read through the parameter" min="1" max="1">return v\[1\];</stringmatch>
+<stringmatch name="KUNA-ARRAYPARAM #3: int4 m[][4] is a pointer to a row of four" min="1" max="1">int4 pick\(int4 \(\*m\)\[4\],int8 i\)</stringmatch>
+<stringmatch name="KUNA-ARRAYPARAM #4: the indexed row and column print as two subscripts" min="1" max="1">return m\[i\]\[2\];</stringmatch>
+<stringmatch name="KUNA-ARRAYPARAM #5: an unnamed char *[] is a pointer" min="1" max="1">char \* third\(int4 a0,char \*\*a1\)</stringmatch>
+</decompilertest>

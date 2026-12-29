@@ -154,7 +154,9 @@ end function sample
             assert!(body.contains("counter_3_1"), "{body}");
             format!("unsigned {normalized}=5;\nunsigned counter_3_1=11;")
         } else {
-            format!("int {normalized}=0;\nvoid gfortran_runtime_error_at(const char *where, ...) {{ (void)where; abort(); }}")
+            // `_gfortran_runtime_error_at` is already an identifier, so `ident`
+            // keeps it, leading `_` and all, and the body calls it so.
+            format!("int {normalized}=0;\nvoid _gfortran_runtime_error_at(const char *where, ...) {{ (void)where; abort(); }}")
         };
         let regenerated = input.with_extension("regenerated.c");
         let executable = input.with_extension("exe");

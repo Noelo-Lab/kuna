@@ -18,6 +18,7 @@ pub(super) fn commit(
     prog: &mut ConsoleProgram,
     code_space: &Rc<AddrSpace>,
     names: &[(u64, String)],
+    known_bodies: &[u64],
     owned: &SignatureNames,
 ) -> KunaResult<()> {
     let free: Vec<bool> = names.iter().map(|(vma, name)| !owned.blocks(prog, *vma, name)).collect();
@@ -36,7 +37,10 @@ pub(super) fn commit(
                 continue;
             }
             prog.arch_mut().symboltab.rename_symbol(sid, name)?;
-            prog.register_overload(name, addr.clone());
+            // A fingerprint match is a signature's name; `crtbehave` names a
+            // function from what its body does.
+            let source = if known_bodies.binary_search(vma).is_ok() { NameSource::KnownBody } else { NameSource::Signature };
+            prog.register_overload(name, addr.clone(), NameOrigin::new(source));
         }
         let model = if name == COOKIE_CHECK {
             &in_ecx

@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_forwarddouble_x86_64.so",
+    "binary_sha256": "477575aebcbf00a2c7f82eb997cf6a5707a97bfd683adc0f7ac5357c5600e43d",
+    "binary_size": 13496,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_forwarddouble_x86_64.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_1025\\(a0,7,dat_2000\\)"
+    ],
+    "stdout_absent": [
+      "not printed"
+    ]
+  },
+  "notes": "forward(k, 2.5, 7): the callee hands its double on to leaf untouched and its recovered list lacks it. The call left the 2.5 out, sub_1025(a0,7); it prints behind the two the list names now, which keep their places.",
+  "probe_id": "p-ca5bd30bba7e"
+}

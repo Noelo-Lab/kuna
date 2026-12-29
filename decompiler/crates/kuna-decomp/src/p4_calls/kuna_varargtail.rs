@@ -55,13 +55,33 @@ use crate::funcdata::Funcdata;
 const MAX_NODES: u32 = 256;
 
 /// The storage of every recovered parameter in `storage` whose value only feeds
-/// a variadic tail ([`only_feeds_a_vararg_tail`]).
+/// a variadic tail ([`only_feeds_a_vararg_tail`]), in a general register.
+///
+/// A float register is never such a parameter: a caller passes a float in a
+/// variadic tail only where it states so (SysV counts the vector registers it
+/// fills in `al`, `mov $1,%eax`), and no compiler pads a variadic call with
+/// one. jansson `jsonp_dtostr(buf,size,value,prec)` hands `value` to
+/// `snprintf(buf,size,"%.17g",value)`; taking that `xmm0` for a tail value
+/// stopped every caller from passing it, and `jsonp_dtostr(s,100,prec)` bound
+/// the buffer to the `double`.
 pub fn vararg_tail_inputs(data: &Funcdata, storage: &[(Address, int4)]) -> Vec<Address> {
     storage
         .iter()
-        .filter(|(addr, size)| only_feeds_a_vararg_tail(data, addr, *size))
+        .filter(|(addr, size)| !in_a_float_register(data, addr, *size) && only_feeds_a_vararg_tail(data, addr, *size))
         .map(|(addr, _)| addr.clone())
         .collect()
+}
+
+/// Is `[addr, addr+size)` inside a float input register of the function's own
+/// model?
+fn in_a_float_register(data: &Funcdata, addr: &Address, size: int4) -> bool {
+    let proto = data.get_func_proto();
+    proto.has_model()
+        && proto.model().input_opt().is_some_and(|list| {
+            list.get_entry().iter().any(|e| {
+                e.get_type() == crate::dtype::type_class::TYPECLASS_FLOAT && e.justified_contain(addr, size) >= 0
+            })
+        })
 }
 
 /// Does the function's own incoming value for `[addr, addr+size)` reach nothing

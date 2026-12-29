@@ -188,6 +188,14 @@ pub(super) fn aggregate_size(die: &DieSnap) -> Option<int4> {
     Some(bs as int4)
 }
 
+/// The DIE that names `die`: its parent, or for a type defined outside its scope the
+/// parent of the declaration its `DW_AT_specification` refers to. GCC defines a type
+/// unit's struct that way, at the unit's top level.
+fn naming_scope(die: &DieSnap, dies: &BTreeMap<usize, DieSnap>) -> Option<usize> {
+    let declaration = die.origin_ref.filter(|_| die.origin_is_spec).and_then(|origin| dies.get(&origin));
+    declaration.unwrap_or(die).parent
+}
+
 /// The base interned name: the DIE's own `DW_AT_name` qualified by its
 /// namespace/class/struct ancestry, else the typedef it was reached through, else
 /// a `fallback` made distinctive by the shape it describes.
@@ -218,7 +226,7 @@ pub(super) fn qualified_name(
         };
     }
     let mut path: Vec<&str> = Vec::new();
-    let mut cur = die.parent;
+    let mut cur = naming_scope(die, dies);
     // The DIE tree is finite and acyclic, but bound the walk anyway: a corrupt
     // parent link must not hang the loader.
     for _ in 0..MAX_SCOPE_DEPTH {
@@ -234,7 +242,7 @@ pub(super) fn qualified_name(
         {
             path.push(&p.name);
         }
-        cur = p.parent;
+        cur = naming_scope(p, dies);
     }
     if path.is_empty() {
         return die.name.clone();

@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_badtail_armhf.so",
+    "binary_sha256": "e29beaf59dedf19ea452675f889ef7486e719064c5bb21d7ea268fbd4925a6c3",
+    "binary_size": 4632,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_badtail_armhf.so",
+    "selector": "pack_out",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "return pack\\(a0,a1,a2,a3\\) \\+ 1;"
+    ],
+    "stdout_absent": [
+      "pack\\(a0\\)"
+    ]
+  },
+  "notes": "pack's tail branch ends at bytes that are no instruction, so the decompiled body no longer uses the r0 it copies for that call. What a body cut short does not use proves nothing, and neither does the store of r0 gcc's stack probe makes at sp - 4096 + 4072: pack_out still passes all four.",
+  "probe_id": "p-e367de20698a"
+}

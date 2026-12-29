@@ -1,4 +1,5 @@
-//! Context transactions for speculative decoding, preserving values and write boundaries.
+//! Context transactions for speculative decoding, preserving values and write boundaries,
+//! and snapshots of the context a host puts back between decodes.
 
 use std::cell::RefCell;
 
@@ -108,5 +109,46 @@ impl Drop for DecodeContextScope<'_> {
     fn drop(&mut self) {
         self.database.borrow_mut().rollback_decode_context();
         self.cache.replace(std::mem::take(&mut self.saved_cache));
+    }
+}
+
+/// A copy of a translator's context database and its cache, which
+/// [`crate::sleigh::Sleigh::kuna_restore_context`] puts back: the context
+/// values, write boundaries and tracked registers a decode reads, as they stood
+/// when [`crate::sleigh::Sleigh::kuna_context_snapshot`] took it. The copy
+/// stays, so it can be put back again.
+pub struct ContextSnapshot {
+    database: Box<dyn ContextDatabase>,
+    cache: ContextCache,
+}
+
+impl ContextSnapshot {
+    pub(crate) fn of(
+        database: &RefCell<Box<dyn ContextDatabase>>,
+        cache: &RefCell<ContextCache>,
+    ) -> Self {
+        Self {
+            database: database.borrow().clone_for_speculation(),
+            cache: cache.borrow().clone(),
+        }
+    }
+
+    /// Replace `database` and `cache` with copies of this snapshot's.
+    pub(crate) fn restore(
+        &self,
+        database: &RefCell<Box<dyn ContextDatabase>>,
+        cache: &RefCell<ContextCache>,
+    ) {
+        database.replace(self.database.clone_for_speculation());
+        cache.replace(self.cache.clone());
+    }
+}
+
+impl Clone for ContextSnapshot {
+    fn clone(&self) -> Self {
+        Self {
+            database: self.database.clone_for_speculation(),
+            cache: self.cache.clone(),
+        }
     }
 }

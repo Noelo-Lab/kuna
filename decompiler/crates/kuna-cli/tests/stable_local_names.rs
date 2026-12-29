@@ -464,21 +464,24 @@ fn an_enumeration_retype_names_its_constants() {
     }
 }
 
-/// A local the function only passes by address (`read`'s buffer) has no
+/// A local the function only passes by address (an empty object's `this`) has no
 /// instance to carry a retype to, so its Symbol takes the type: the retype
-/// used to leave `char v1` in place while reporting itself applied. The
-/// buffer prints read's `buf` (`libcnames`); a retype keeps that name, and
-/// one that names the local `v1` gives it that name.
+/// used to leave `char v1` in place while reporting itself applied. `rd` and
+/// `rdn` also set the buffer first and return it. It prints read's `buf`
+/// (`libcnames`); a retype keeps that name, and one that names the local by its
+/// number gives it that name.
 #[test]
 fn an_address_only_local_takes_its_retype() {
+    let code = decompile_in("cpp_mangled_x86_64", "main", &[], &["type v1 unsigned char v1"]);
+    assert!(code.contains("  unsigned char v1; // stack - 0x11"), "{code}");
     let fixture = "retypeoutparam_x86_64";
     let e4 = "typedef enum E4 { E_ZERO = 0, E_ONE = 1 } E4;";
     for (function, directives, decl) in [
-        ("rd", &["type v1 unsigned char v1"][..], "  unsigned char v1;"),
-        ("rd", &["type v1 bool v1"][..], "  bool v1;"),
-        ("rd", &["type v1 unsigned char"][..], "  unsigned char buf;"),
+        ("rd", &["type v2 unsigned char v2"][..], "  unsigned char v2;"),
+        ("rd", &["type v2 bool v2"][..], "  bool v2;"),
+        ("rd", &["type v2 unsigned char"][..], "  unsigned char buf;"),
         ("rd", &["type buf unsigned char"][..], "  unsigned char buf;"),
-        ("rd", &["name v1 ch", "type ch unsigned char ch"][..], "  unsigned char ch;"),
+        ("rd", &["name v2 ch", "type ch unsigned char ch"][..], "  unsigned char ch;"),
         ("rdn", &["type v1 int v1"][..], "  int v1;"),
         ("rdn", &[e4, "type v1 E4 v1"][..], "  E4 v1;"),
     ] {
@@ -583,7 +586,7 @@ fn a_suffixed_name_reaches_the_local_shown_under_it() {
     assert!(code.contains("  int dup; // r8d") && code.contains(" last; // r9"), "{code}");
     let code = decompile(&["name v4 mix", "name mix_1 buf"]);
     assert!(code.contains("  char buf [32]; // stack - 0x48"), "{code}");
-    let code = decompile_in("retypeoutparam_x86_64", "rd", &[], &["name v1 read", "name read_1 ch"]);
+    let code = decompile_in("retypeoutparam_x86_64", "rd", &[], &["name v2 read", "name read_1 ch"]);
     assert!(code.contains("  char ch; // stack - 0x1") && code.contains("read(0,&ch,1)"), "{code}");
 }
 
@@ -648,7 +651,7 @@ fn a_stack_retype_that_changes_the_width_is_refused_before_it_applies() {
     }
     for (function, directive, reason) in [
         ("rdn", "type v1 long", "Storage is 4 bytes, the stated type is 8"),
-        ("rd", "type v1 char[4]", "Storage is 1 bytes, the stated type is 4 and runs past the end of the stack"),
+        ("rd", "type v2 char[4]", "Storage is 1 bytes, the stated type is 4 and runs past the end of the stack"),
     ] {
         let plain = decompile_in("retypeoutparam_x86_64", function, &[], &[]);
         let (code, rows) = outcomes("retypeoutparam_x86_64", function, &[directive]);

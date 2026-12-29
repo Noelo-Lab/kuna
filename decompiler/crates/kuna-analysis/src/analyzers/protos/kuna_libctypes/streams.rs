@@ -68,7 +68,7 @@ use kuna_base::types::uint4;
 use kuna_decomp::dtype::TypeFactory;
 use object::{elf, Object, ObjectSymbol, RelocationFlags, RelocationTarget};
 
-use super::Layout;
+use crate::analyzers::protos::LibcNaming;
 use crate::pass::TypedDataFact;
 
 /// The three stream names, in `.dynsym` spelling.
@@ -117,12 +117,13 @@ fn minted_names_taken(file: &object::File) -> HashSet<String> {
 ///
 /// Empty for anything but a linked ELF on one of the four handled
 /// architectures, and empty when the `FILE` shell cannot be minted.
-pub(super) fn stream_data_symbols(
+pub(super) fn stream_data_symbols<N: Into<LibcNaming>>(
     file: &object::File,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: Layout,
+    naming: N,
 ) -> Vec<TypedDataFact> {
+    let naming = naming.into();
     let mut out = Vec::new();
     if file.format() != object::BinaryFormat::Elf
         || file.kind() == object::ObjectKind::Relocatable
@@ -157,7 +158,7 @@ pub(super) fn stream_data_symbols(
         return out;
     }
 
-    let Ok(stream) = super::named_aggregate("FILE", types, word_size, layout) else {
+    let Ok(stream) = super::named_aggregate("FILE", types, word_size, naming) else {
         return out;
     };
     let ptr = types.get_size_of_pointer();

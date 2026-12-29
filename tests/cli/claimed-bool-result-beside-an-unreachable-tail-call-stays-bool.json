@@ -1,0 +1,42 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwddead_a64.so",
+    "binary_sha256": "d73dfd8ffd7a22cd4636319b030eb72665f26bd61af4db5482d8dac737487c5c",
+    "binary_size": 3032,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwddead_a64.so",
+    "selector": "dead_arm",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "bool dead_arm\\(void \\*a0\\)\\n\\{\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "bool dead_uc\\(void \\*a0\\)\\n\\{\\n  return same\\(a0\\); // tail-call\\n\\}",
+      "bool live_both\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  return idle\\(\\); // tail-call\\n\\}",
+      "char live_uc\\(void \\*a0,int a1\\)\\n\\{\\n  if \\(!a1\\)\\n    return same\\(a0\\); // tail-call\\n  return uc\\(a0\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "\\(bool\\)",
+      "char dead_(arm|uc)\\(",
+      "bool live_uc\\("
+    ]
+  },
+  "notes": "dead_arm is `mov w9,#0; cbnz w9,1f; b same; 1: b idle`: its second tail call is on a branch never taken. `bool` is handed on only where every producer of the claimed result states it, and the removed call, stating nothing, refused the live one, so dead_arm printed `char` around `_Bool same`. A removed producer has no say. live_uc's two live producers disagree and stay `char`."
+}

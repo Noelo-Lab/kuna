@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    `option stackguard fold` on x86-64 is the IDA/Hex-Rays view: the epilogue
+    compare and the `__stack_chk_fail` block are structurally removed (the same
+    proven cut as `on`), and the surviving FS segment base is folded to the
+    SLEIGH `FS_OFFSET` register in kuna's own spelling, never IDA's
+    `__readfsqword`/`_QWORD`.  A realistic anchored frame keeps the prologue
+    cookie line (`*(... *)(FS_OFFSET + 0x28)`); this hand-built leaf frame is
+    small enough that copy propagation merges the saved cookie into the compare,
+    so after the guard is cut its dead init is collected too and the fold body
+    is just `return;`.  These assertions pin the off-vs-fold contract: only the
+    raw pass keeps the fail call and the named `fs_offset` base.
+
+    Hand-assembled x86-64 at 0x100000:
+
+        mov rax, fs:0x28
+        mov [rsp+8], rax
+        mov rax, [rsp+8]
+        cmp rax, fs:0x28
+        jne 0x100026
+        ret
+        nop x7
+    0x100026: call __stack_chk_fail (0x10002d)
+        jmp .
+    0x10002d: __stack_chk_fail: ret
+
+    Pass 1 (stackguard off) keeps the FS base local `v1` and the expanded
+    `v1 + 0x28` reads on the load and compare lines, plus the fail call.
+    Pass 2 (stackguard fold) elides the guard.  Counts span both printed bodies
+    and count matching LINES.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">64488b0425280000004889442408488b44240864483b0425280000007508c390909090909090e802000000ebfec3</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x10002d" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard fold</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-FOLD-X64 #1: only the raw pass keeps __stack_chk_fail; fold elides the epilogue guard" min="1" max="1">__stack_chk_fail</stringmatch>
+<stringmatch name="SG-FOLD-X64 #2: the raw pass references v1 + 0x28 on the load and compare lines" min="2" max="2">v1 \+ 0x28</stringmatch>
+<stringmatch name="SG-FOLD-X64 #3: the raw pass names the fs_offset base local" min="1" max="1">int8 v1; // fs_offset</stringmatch>
+<stringmatch name="SG-FOLD-X64 #4: folding introduces no IDA intrinsic" min="0" max="0">_ReadStatusReg</stringmatch>
+<stringmatch name="SG-FOLD-X64 #5: neither pass emits the IDA _QWORD alias" min="0" max="0">_QWORD</stringmatch>
+</decompilertest>

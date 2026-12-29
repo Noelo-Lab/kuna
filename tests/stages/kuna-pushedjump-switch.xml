@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    A switch inside a Delphi try/finally block (kuna_pushedjump.rs).
+
+        cmp dword ptr [ebp-4],64h / jne sw / jmp done
+        sw:   mov eax,[ebp-4] / cmp eax,3 / ja done / jmp [eax*4+table]
+        done: ... push after / mov dword ptr [402004h],0 / ret
+        after: mov eax,7 / mov esp,ebp / pop ebp / ret
+
+    The flow reaches the ret before the switch, and the walk cannot prove the ret's
+    target while the switch is not read, so both tables are recovered in one batch.
+    The switch is read off a copy of the flow, which has no code at `after` yet
+    (flow.rs recover_jump_tables), so the pushed address is taken after it.
+    Before: the switch was left an indirect call and its cases were lost.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5589e55031c055686f10400064ff30648920837dfc647502eb3d8b45fc83f8037735ff248580104000c705002040000a
+000000eb22c705002040000b000000eb16c705002040000c000000eb0ac705002040000d00000031c05a595964891068
+76104000c7050420400000000000c3e98c000000ebeeb80700000089ec5dc3902910400035104000411040004d104000
+000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000b801000000c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="inblock"/>
+</binaryimage>
+<script>
+  <com>option unrolledguard off</com>
+  <com>lo fu inblock</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PUSHEDJUMP-SWITCH #1: the switch in the block is recovered" min="1" max="1">switch\(</stringmatch>
+<stringmatch name="PUSHEDJUMP-SWITCH #2: each of its cases is printed" min="4" max="4">case [0-3]:</stringmatch>
+<stringmatch name="PUSHEDJUMP-SWITCH #3: the function goes on after the block" min="1" max="1">return 7;</stringmatch>
+<stringmatch name="PUSHEDJUMP-SWITCH #4: no jump is left unresolved" min="0" max="0">jump-as-call</stringmatch>
+</decompilertest>

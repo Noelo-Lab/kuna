@@ -39,7 +39,7 @@ fn lookups_after_a_declaration_see_the_declared_name() {
     assert_eq!(before.name, "authenticate");
     assert!(prog.resolve_entry(&EntrySelector::Name("checked_login".into())).is_err());
 
-    prog.declare_function(before.addr.clone(), Some("checked_login"), 0)
+    prog.declare_function(before.addr.clone(), Some("checked_login"), 0, kuna_console::engine::NameSource::Declared)
         .expect("declare a second name at authenticate's entry");
 
     let declared = named(&prog, "checked_login");
@@ -56,7 +56,7 @@ fn lookups_after_a_declaration_see_the_declared_name() {
 fn a_symbol_spelled_like_an_address_takes_the_prototype() {
     let mut prog = load();
     let strcmp = named(&prog, "strcmp");
-    prog.declare_function(strcmp.addr.clone(), Some("0x400664"), 0)
+    prog.declare_function(strcmp.addr.clone(), Some("0x400664"), 0, kuna_console::engine::NameSource::Declared)
         .expect("name the strcmp stub like authenticate's address");
     prog.set_assertions(vec![Directive {
         raw: "prototype 0x400664 void *hashit(void *out,void *input)".into(),

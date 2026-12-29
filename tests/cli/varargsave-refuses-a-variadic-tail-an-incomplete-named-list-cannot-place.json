@@ -1,0 +1,43 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_gap_x86_64.so",
+    "binary_sha256": "04b5ec7b469fbf790ed30c7b5875f1c4e17dfdf55b76090028e25ece81a85b08",
+    "binary_size": 3904,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_gap_x86_64.so",
+    "selector": "calle_d",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "  sub_17a0\\(a0,1,2,3,4,0x428,dat_420\\);\n",
+      "  sub_1810\\(dat_418\\); // warn: argument in XMM1_Qa not printed: sub_1810's recovered named parameters are not all of them, so nothing places it\n",
+      "  sub_17a0\\(a0,1,2,3,4,0x42b,7\\);\n",
+      "  sub_1710\\(1,0x428,dat_420\\);\n",
+      "  sub_1810\\(dat_418,a0,9\\);\n"
+    ],
+    "stdout_absent": [
+      "sub_17a0\\(dat_420",
+      "sub_1810\\(dat_418,dat_420"
+    ]
+  },
+  "notes": "eset prints (...) and vfd (double a0,...): calle_d's double printed in front of eset's six named integers (sub_17a0(dat_420,a0,1,...)), and callb's 2.5 in vfd's n slot, its 5 dropped. The prologue proves eset's six integers named, so calle_d's double goes last; callb refuses its 2.5. calle_i's integers, which hold their places named or variadic, and callb_i's named n still bind.",
+  "probe_id": "p-61b25ac43f93"
+}

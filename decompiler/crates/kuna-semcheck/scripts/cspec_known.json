@@ -1,0 +1,8 @@
+[
+  {"arch": "arm-hf", "where": "sink_mixed parameter 8 (float)", "kind": "mismatch",
+   "what": "kuna reads it from s6; the compiled callee reads it from D1",
+   "reason": "AAPCS-VFP back-fills a float into the s register a double left free (s3 here); kuna's ARM model takes s registers in order"},
+  {"arch": "arm-hf", "where": "sink_mixed parameter 10 (double)", "kind": "mismatch",
+   "what": "kuna reads it from d4; the compiled callee reads it from D3",
+   "reason": "after that back-fill the next double is d3; kuna's model, which did not back-fill, reads d4"}
+]

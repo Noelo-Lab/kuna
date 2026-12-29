@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so",
+    "binary_sha256": "05977c0130ac9ff7349a5be6bffc8518a64f2cd1546bda8f45ba013132f9f5be",
+    "binary_size": 7112,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so",
+    "selector": "chk_one",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "bool chk_one\\(void \\*a0,unsigned int a1\\)\\n\\{\\n  return chk\\(a0,1,a1\\); // tail-call\\n\\}",
+      "bool chk_after\\(void \\*a0,unsigned int a1\\)\\n\\{\\n  bool v1; // w0\\n  \\n  v1 = chk\\(a0,1,a1\\);"
+    ],
+    "stdout_absent": [
+      "char chk_one\\(",
+      "char chk_after\\(",
+      "\\n  chk\\(a0,1,a1\\);"
+    ]
+  },
+  "notes": "chk reads the pointer chk_one forwards, so the call reads x0 as its argument and passthrough plants no read. Heritage still puts the trial for the rest of x0 ahead of the result byte's, upstream's lookup compares a one-byte range with the first trial only, and the big-endian chk_one and chk_after lost the result (`chk(a0,1,a1); return v1;`)."
+}

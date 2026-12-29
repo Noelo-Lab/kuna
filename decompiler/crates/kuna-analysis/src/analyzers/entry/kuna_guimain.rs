@@ -1441,9 +1441,7 @@ impl Code<'_> {
     /// (the static runtime's), or an import spelled as one.
     fn takes_exit_status(&self, callee: Callee) -> bool {
         match callee {
-            Callee::Import(slot) => self
-                .import_name(slot)
-                .is_some_and(|n| n.trim_start_matches('_') == "exit" || n == "ExitProcess"),
+            Callee::Import(slot) => self.import_name(slot).is_some_and(takes_exit_status),
             _ => true,
         }
     }
@@ -1558,6 +1556,24 @@ impl Code<'_> {
         }
         purge
     }
+}
+
+/// Whether the import `name` ends the program with the status it is passed.
+pub(super) fn takes_exit_status(name: &str) -> bool {
+    // The UCRT exports `exit` under a private `_o_` spelling as well.
+    let name = name.strip_prefix("_o_").unwrap_or(name);
+    name.trim_start_matches('_') == "exit" || name == "ExitProcess"
+}
+
+/// The bytes the i386 function at `entry` releases past its return address at
+/// every return, when they agree and it has one.
+pub(super) fn released_bytes(
+    translate: &dyn Translate,
+    code_space: &Rc<AddrSpace>,
+    execs: &[(u64, u64, Vec<u8>)],
+    entry: u64,
+) -> Option<u64> {
+    Code::new(translate, code_space, execs, &[], &[], &|_| false)?.purge(entry)
 }
 
 /// The image functions a walk calls with exactly its own three arguments.

@@ -40,6 +40,9 @@
 //! not place, whose guards may not cover the slots the copies would read
 //! directly. The copies' frame accesses become stack slots in the same pass
 //! that turns pushes into them, before the stack's own first heritage.
+//!
+//! On x86-64 a move into a by-value parameter of a locked prototype becomes one
+//! copy of all its bytes ([`by_value`]).
 
 use std::collections::BTreeMap;
 
@@ -54,10 +57,13 @@ pub(crate) const MAX_ELEMENTS: u64 = 16;
 /// The most bytes a move may copy and still be expanded.
 pub(crate) const MAX_BYTES: u64 = 64;
 
-/// The stack pointer width of the one target, x86-32. On x86-64 the copy
-/// leaves `RCX` zero and `RSI` at the source's end, which the System V
-/// register trials of a call that follows read as arguments.
+/// The stack pointer width of the target whose moves are expanded, x86-32. On
+/// x86-64 the copy leaves `RCX` zero and `RSI` at the source's end, which the
+/// System V register trials of a call that follows read as arguments; there only
+/// [`by_value`] rewrites a move, for a call whose prototype is locked.
 const STACK_POINTER_BYTES: i32 = 4;
+
+mod by_value;
 
 /// One `rep movs` loop: `head` tests the count and leaves when it is zero,
 /// `body` moves one element and branches back.
@@ -82,6 +88,8 @@ struct RepMove {
     base: Option<(VarnodeId, Vec<VarnodeId>)>,
     /// The values the head's phis take on the way in.
     entering: Vec<VarnodeId>,
+    /// The head phis of the source and of the destination.
+    pointers: Option<(VarnodeId, VarnodeId)>,
     /// The destination enters as the stack pointer itself.
     at_stack_pointer: bool,
 }
@@ -128,8 +136,8 @@ enum Place {
     /// The stack pointer plus a constant a call's adjustment of the stack
     /// pointer, not yet solved, makes unknown.
     Shifted,
-    /// The phi being resolved, unchanged around a loop.
-    Cycle,
+    /// This phi, which is being resolved, plus this constant.
+    Cycle(VarnodeId, u64),
     Unplaced,
 }
 
@@ -147,9 +155,8 @@ fn frame_offset(fd: &Funcdata, sp: VarnodeId, vn: VarnodeId, visiting: &mut Vec<
     let size = fd.vbank().get(vn).map_or(0, |v| v.get_size());
     let shift = |place: Place, by: u64| match place {
         Place::At(o) => Place::At(o.wrapping_add(by) & kuna_base::address::calc_mask(size)),
-        Place::Shifted => Place::Shifted,
-        Place::Cycle if by == 0 => Place::Cycle,
-        _ => Place::Unplaced,
+        Place::Cycle(phi, o) => Place::Cycle(phi, o.wrapping_add(by) & kuna_base::address::calc_mask(size)),
+        other => other,
     };
     match (op.code(), op.get_in(0), op.get_in(1)) {
         (OpCode::CPUI_COPY, Some(a), _) => frame_offset(fd, sp, a, visiting, budget),
@@ -167,25 +174,27 @@ fn frame_offset(fd: &Funcdata, sp: VarnodeId, vn: VarnodeId, visiting: &mut Vec<
         {
             match frame_offset(fd, sp, a, visiting, budget) {
                 Place::At(_) | Place::Shifted => Place::Shifted,
-                other => other,
+                Place::Cycle(phi, 0) => Place::Cycle(phi, 0),
+                _ => Place::Unplaced,
             }
         }
         (OpCode::CPUI_MULTIEQUAL, _, _) => {
             if visiting.contains(&vn) {
-                return Place::Cycle;
+                return Place::Cycle(vn, 0);
             }
             visiting.push(vn);
-            let mut found = Place::Cycle;
+            let mut found = Place::Cycle(vn, 0);
             for i in 0..op.num_input() {
                 let Some(input) = op.get_in(i) else {
                     found = Place::Unplaced;
                     break;
                 };
                 match (frame_offset(fd, sp, input, visiting, budget), found) {
-                    (Place::Cycle, _) => {}
-                    (Place::At(o), Place::Cycle) => found = Place::At(o),
+                    // Back at this phi, or at an outer one, unchanged.
+                    (Place::Cycle(_, 0), _) => {}
+                    (Place::At(o), Place::Cycle(..)) => found = Place::At(o),
                     (Place::At(o), Place::At(p)) if o == p => {}
-                    (Place::Shifted, Place::Cycle) => found = Place::Shifted,
+                    (Place::Shifted, Place::Cycle(..)) => found = Place::Shifted,
                     _ => {
                         found = Place::Unplaced;
                         break;
@@ -365,6 +374,21 @@ fn next_call(fd: &Funcdata, rep: &RepMove, moves: &[RepMove]) -> Option<(BlockId
     None
 }
 
+/// The bytes pushed between the stack pointer value `base` and the call at `at`, whose
+/// push of the return address is among the ops `before` it.
+fn pushed_since(fd: &Funcdata, base: VarnodeId, at: &kuna_base::address::Address, before: &[OpId]) -> Option<i64> {
+    let reg = fd.vbank().get(base).map(|v| (v.get_addr().clone(), v.get_size()))?;
+    let top = before.iter().rev().find_map(|&o| {
+        let op = fd.obank().get(o)?;
+        (op.get_addr() == at
+            && matches!(op.code(), OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_ADD)
+            && op.get_out().is_some_and(|out| is_register(fd, out, &reg)))
+        .then(|| op.get_in(0))
+        .flatten()
+    })?;
+    offset_from(fd, base, top).filter(|&offset| offset <= 0).map(|offset| -offset)
+}
+
 /// Is the block `rep` writes at the stack pointer the outgoing arguments of the
 /// first call that follows it? The callee must read into the block, or pop
 /// all of it (by its reached returns too, when `returned`); under a model
@@ -379,24 +403,10 @@ fn argument_block(fd: &Funcdata, sp: VarnodeId, rep: &RepMove, moves: &[RepMove]
     }
     let Some((block, call, path)) = next_call(fd, rep, moves) else { return false };
     let Some(call_op) = fd.obank().get(call) else { return false };
-    let at = call_op.get_addr().clone();
     let Some(reg) = fd.vbank().get(*base).map(|v| (v.get_addr().clone(), v.get_size())) else { return false };
     let ops = fd.bb_ops(block);
     let Some(position) = ops.iter().position(|&o| o == call) else { return false };
-    let push = ops[..position].iter().rev().find_map(|&o| {
-        let op = fd.obank().get(o)?;
-        (*op.get_addr() == at
-            && matches!(op.code(), OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_ADD)
-            && op.get_out().is_some_and(|out| is_register(fd, out, &reg)))
-        .then(|| op.get_in(0))
-        .flatten()
-    });
-    let Some(before) = push else { return false };
-    let Some(offset) = offset_from(fd, *base, before) else { return false };
-    if offset > 0 {
-        return false;
-    }
-    let pushed = -offset;
+    let Some(pushed) = pushed_since(fd, *base, call_op.get_addr(), &ops[..position]) else { return false };
     let Some(fc) = (0..fd.num_calls()).map(|i| fd.get_call_specs(i)).find(|fc| fc.get_op() == call) else { return false };
     // A locked prototype that reads none of the block (Ghidra's `(void)` for a
     // by-value struct) makes every expanded store dead: the copy would vanish.
@@ -595,9 +605,10 @@ fn entering_phi(fd: &Funcdata, entry: &BTreeMap<VarnodeId, Vec<VarnodeId>>, body
     None
 }
 
-/// The `rep movs` loop headed by `head`, if it is one with a small constant
-/// count that reads or writes the frame.
-fn rep_move(fd: &Funcdata, sp: VarnodeId, head: BlockId) -> Option<RepMove> {
+/// The `rep movs` loop headed by `head`, if it is one with a constant count that
+/// copies at most `max_elements` elements and `max_bytes` bytes and reads or writes
+/// the frame.
+fn rep_move(fd: &Funcdata, sp: VarnodeId, head: BlockId, max_elements: u64, max_bytes: u64) -> Option<RepMove> {
     let graph = fd.bblocks_ref();
     let h = graph.block(head);
     if h.size_in() < 2 || h.size_out() != 2 {
@@ -699,7 +710,7 @@ fn rep_move(fd: &Funcdata, sp: VarnodeId, head: BlockId) -> Option<RepMove> {
     if fd.vbank().get(fd.obank().get(store)?.get_in(2)?)?.get_size() as u64 != element {
         return None;
     }
-    if !(1..=MAX_ELEMENTS).contains(&count) || count * element > MAX_BYTES {
+    if !(1..=max_elements).contains(&count) || count * element > max_bytes {
         return None;
     }
     let entering = |vn: VarnodeId| -> Option<&Vec<VarnodeId>> {
@@ -725,9 +736,10 @@ fn rep_move(fd: &Funcdata, sp: VarnodeId, head: BlockId) -> Option<RepMove> {
     if !reads_frame && !writes_frame {
         return None;
     }
-    let walker = fd.obank().get(store)?.get_in(1)?;
+    let walker = entering_phi(fd, &entry, body, fd.obank().get(store)?.get_in(1)?);
+    let reader = entering_phi(fd, &entry, body, fd.obank().get(load)?.get_in(1)?);
     let forward = phis.iter().any(|&(out, back)| {
-        entering_phi(fd, &entry, body, walker) == Some(out) && offset_from(fd, out, back) == Some(element as i64)
+        walker == Some(out) && offset_from(fd, out, back) == Some(element as i64)
     });
     let base = match bases.as_slice() {
         [Some(first), rest @ ..] if forward && rest.iter().all(|b| b.as_ref().map(|b| b.0) == Some(first.0)) => {
@@ -752,6 +764,7 @@ fn rep_move(fd: &Funcdata, sp: VarnodeId, head: BlockId) -> Option<RepMove> {
         bytes: count * element,
         base,
         entering: entry.values().flatten().copied().collect(),
+        pointers: reader.zip(walker),
         at_stack_pointer: to_arguments,
     })
 }
@@ -768,39 +781,11 @@ fn walks_frame(fd: &Funcdata, sp: VarnodeId, moves: &[RepMove]) -> bool {
     })
 }
 
-fn expand(fd: &mut Funcdata, rep: &RepMove) -> kuna_base::error::KunaResult<()> {
-    let body_ops = fd.bb_ops(rep.body);
-    let body = &body_ops[..body_ops.len() - 1];
-    let mut after: Vec<(VarnodeId, Vec<(OpId, i32)>)> = Vec::new();
-    for &(out, _) in &rep.phis {
-        let mut uses = Vec::new();
-        for op in fd.vbank().get(out).map(|v| v.descend_iter().collect::<Vec<_>>()).unwrap_or_default() {
-            let Some(o) = fd.obank().get(op) else { continue };
-            if o.get_parent() == Some(rep.body) || o.get_parent() == Some(rep.head) {
-                continue;
-            }
-            for slot in 0..o.num_input() {
-                if o.get_in(slot) == Some(out) {
-                    uses.push((op, slot));
-                }
-            }
-        }
-        after.push((out, uses));
-    }
-    let head = fd.bblocks_ref().block(rep.head);
-    let to_body = (0..head.size_out()).find(|&i| head.get_out(i) == rep.body).unwrap();
-    let test = fd
-        .bb_op_tail(rep.head)
-        .and_then(|b| fd.obank().get(b))
-        .and_then(|b| b.get_in(1))
-        .and_then(|t| fd.vbank().get(t))
-        .and_then(|t| t.get_def());
-    fd.branch_remove_internal(rep.head, to_body)?;
-    if let Some(test) = test {
-        fd.op_destroy(test);
-    }
-    fd.bblocks_mut().block_mut(rep.body).set_dead();
-    fd.branch_remove_internal(rep.body, 0)?;
+/// What each head phi holds after the move.
+type Finals = BTreeMap<VarnodeId, VarnodeId>;
+
+/// Append the body's ops to the head, once for each element.
+fn repeat_body(fd: &mut Funcdata, rep: &RepMove, body: &[OpId]) -> kuna_base::error::KunaResult<Finals> {
     let mut current: BTreeMap<VarnodeId, VarnodeId> = rep.phis.iter().map(|p| (p.0, p.0)).collect();
     for _ in 0..rep.count {
         let mut produced: BTreeMap<VarnodeId, VarnodeId> = BTreeMap::new();
@@ -840,6 +825,49 @@ fn expand(fd: &mut Funcdata, rep: &RepMove) -> kuna_base::error::KunaResult<()> 
             .map(|&(out, back)| (out, produced.get(&back).or_else(|| current.get(&back)).copied().unwrap_or(back)))
             .collect();
     }
+    Ok(current)
+}
+
+/// Replace the loop of `rep` by what `copy` appends to its head: the ops that move all
+/// the bytes, given the loop's body.
+fn expand(
+    fd: &mut Funcdata,
+    rep: &RepMove,
+    copy: impl FnOnce(&mut Funcdata, &RepMove, &[OpId]) -> kuna_base::error::KunaResult<Finals>,
+) -> kuna_base::error::KunaResult<()> {
+    let body_ops = fd.bb_ops(rep.body);
+    let body = &body_ops[..body_ops.len() - 1];
+    let mut after: Vec<(VarnodeId, Vec<(OpId, i32)>)> = Vec::new();
+    for &(out, _) in &rep.phis {
+        let mut uses = Vec::new();
+        for op in fd.vbank().get(out).map(|v| v.descend_iter().collect::<Vec<_>>()).unwrap_or_default() {
+            let Some(o) = fd.obank().get(op) else { continue };
+            if o.get_parent() == Some(rep.body) || o.get_parent() == Some(rep.head) {
+                continue;
+            }
+            for slot in 0..o.num_input() {
+                if o.get_in(slot) == Some(out) {
+                    uses.push((op, slot));
+                }
+            }
+        }
+        after.push((out, uses));
+    }
+    let head = fd.bblocks_ref().block(rep.head);
+    let to_body = (0..head.size_out()).find(|&i| head.get_out(i) == rep.body).unwrap();
+    let test = fd
+        .bb_op_tail(rep.head)
+        .and_then(|b| fd.obank().get(b))
+        .and_then(|b| b.get_in(1))
+        .and_then(|t| fd.vbank().get(t))
+        .and_then(|t| t.get_def());
+    fd.branch_remove_internal(rep.head, to_body)?;
+    if let Some(test) = test {
+        fd.op_destroy(test);
+    }
+    fd.bblocks_mut().block_mut(rep.body).set_dead();
+    fd.branch_remove_internal(rep.body, 0)?;
+    let current = copy(fd, rep, body)?;
     for (out, uses) in after {
         let last = current[&out];
         for (op, slot) in uses {
@@ -868,11 +896,13 @@ fn expand_with(fd: &mut Funcdata, returned: bool) -> i32 {
     }
     let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return 0 };
     let Some(sp) = fd.find_spacebase_input(&stack) else { return 0 };
-    if fd.vbank().get(sp).map_or(true, |v| v.get_size() != STACK_POINTER_BYTES) {
-        return 0;
+    match fd.vbank().get(sp).map(|v| v.get_size()) {
+        Some(STACK_POINTER_BYTES) => {}
+        Some(by_value::STACK_POINTER_BYTES) => return by_value::copy_all(fd, sp),
+        _ => return 0,
     }
     let mut found: Vec<RepMove> =
-        (0..fd.bblocks_get_size()).filter_map(|i| rep_move(fd, sp, fd.bblocks_get_block(i))).collect();
+        (0..fd.bblocks_get_size()).filter_map(|i| rep_move(fd, sp, fd.bblocks_get_block(i), MAX_ELEMENTS, MAX_BYTES)).collect();
     if !found.iter().any(|m| m.to_arguments) {
         return 0;
     }
@@ -916,7 +946,7 @@ fn expand_with(fd: &mut Funcdata, returned: bool) -> i32 {
     }
     let mut expanded = 0;
     for rep in &moves {
-        if expand(fd, rep).is_err() {
+        if expand(fd, rep, repeat_body).is_err() {
             break;
         }
         expanded += 1;

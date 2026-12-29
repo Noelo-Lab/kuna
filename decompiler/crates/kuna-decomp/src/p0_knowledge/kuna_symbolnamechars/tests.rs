@@ -128,13 +128,28 @@ fn ident_folds_the_clone_suffixes_safe_leaves_alone() {
     assert_eq!(ident(b"err_fatal.constprop.0"), "err_fatal_constprop_0");
     assert_eq!(ident(b"main.part.1"), "main_part_1");
     assert_eq!(ident(b"add_fdes.cold"), "add_fdes_cold");
-    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "0000001b_plt_call_printf_GLIBC_2_17");
+    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "_0000001b_plt_call_printf_GLIBC_2_17");
     // `::` survives as scope structure in both modes.
     assert_eq!(ident(b"a::b::c::Deep"), "a::b::c::Deep");
     assert_eq!(safe(b"a::b::c::Deep"), "a::b::c::Deep");
     // And the hostile shapes reduce to plain identifiers.
     assert_eq!(ident(b"a*/b"), "a_x2a_x2fb");
     assert_eq!(ident(b"a\nb"), "a_x0ab");
+}
+
+/// A name that is already an identifier is not reduced: collapsing `_` runs and
+/// trimming the edges would put libtiff's static `_TIFFVSetField` and its export
+/// `TIFFVSetField` under one name, which a unit then defines twice.
+#[test]
+fn ident_keeps_a_name_that_is_already_an_identifier() {
+    for name in ["_TIFFVSetField", "__libc_csu_init", "a__b", "trailing_", "_", "ns::_inner"] {
+        assert_eq!(ident(name.as_bytes()), name);
+    }
+    assert_ne!(ident(b"_TIFFVSetField"), ident(b"TIFFVSetField"));
+    // A reduced name keeps the leading `_` run of its source.
+    assert_eq!(ident(b"_TIFFVSetField.part.0"), "_TIFFVSetField_part_0");
+    assert_eq!(ident(b"TIFFVSetField.part.0"), "TIFFVSetField_part_0");
+    assert_eq!(ident(b"__x86.get_pc_thunk.bx"), "__x86_get_pc_thunk_bx");
 }
 
 /// `ident` must never DELETE a name. The identifier reduction drops empty
@@ -159,6 +174,13 @@ fn ident_never_deletes_a_name() {
     // An empty name in, an empty name out — the RTTI contract, unchanged.
     assert_eq!(ident(b""), "");
     assert_eq!(safe(b""), "");
+}
+
+#[test]
+fn ident_never_begins_with_a_digit() {
+    for (raw, ident) in [("??2@YAPAXI@Z", "_2_YAPAXI_Z"), ("2", "_2"), ("_2x", "_2x"), ("a::2b", "a::2b")] {
+        assert_eq!(sanitize_symbol_name(raw, NameChars::Ident), ident);
+    }
 }
 
 /// The hoisted identifier reduction — these are the assertions that lived on
