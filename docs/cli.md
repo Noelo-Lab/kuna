@@ -1543,8 +1543,15 @@ $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(cha
   (**v1)("%s %d %d",a1,(unsigned long)a0,(unsigned long)(a0 + 1),*v1); // jump-as-call
 $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(char *fmt, ...)' \
       --assert 'callproto 0x13b0 void f(char *fmt, char *s, int a, int b)'
-  (**v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
+  (*(void (*)(char *,char *,int,int))*v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
 ```
+
+In C output, `callproto` can also convert an indirect call's target at
+that one instruction. For example, with a slot declared `void (*hook)(void)`
+and `callproto 0x1009 int invoke(int)`, a call through the slot reads
+`(*(int (*)(int))hook)(0x11)`. The slot declaration and other calls through
+it keep their own types. This requires `calltargettype` and `ctypes`, and
+a signature C can pass in the storage used by the call.
 
 The call is laid out under the default calling convention, so a declaration
 naming any other (`__thiscall` on x86) is **rejected**; a name the compiler
