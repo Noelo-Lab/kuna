@@ -5301,9 +5301,12 @@ round-trip for `<=`. The analysis wants one canonical compare form, so
 pool rule `ruleaction_1.rs (RuleIntLessEqual)` — carried in its own group
 `canonicalcompare`, enabled in every root variant — and the two branch-flip
 primitives in `funcdata_op.rs` (`op_normalize_flip` and the flip-in-place
-path). Each rewrite stamps a provenance bit on the op
-(`canonical_lessequal`). At the very end of the drive — after structuring's
-last flips, before prototype/cast/naming fixation —
+path). A flip can follow type inference, so a constant typed as a pointer keeps
+that type: negating `p <= (char *)0xffff` prints `(char *)0x10000 <= p`, not
+`0x10000 <= p`, which orders a pointer against a number. Kuna does not look up
+a string or global at the rebuilt limit, in either comparison form. Each rewrite stamps a
+provenance bit on the op (`canonical_lessequal`). At the very end of the drive —
+after structuring's last flips, before prototype/cast/naming fixation —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_compareform.rs
 (ActionPresentCompareForm)` (group `presentcompare`, `decompile` variant only)
 inverts every still-marked op back to the source `<=` form, re-validating the

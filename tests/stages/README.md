@@ -2322,3 +2322,6 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-pointer-compare-reversal.xml` checks that a test which structuring reverses keeps
+the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
