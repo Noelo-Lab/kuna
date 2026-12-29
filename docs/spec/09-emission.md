@@ -1468,6 +1468,11 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+When a field address prints as `&item.value` and `value` is a union,
+passing that address to an integer pointer needs a cast too. The completed
+callee declaration decides the type: `sink((int *)&item.value)`. A call that
+already names the integer member, `sink(&item.value.current)`, stays as is.
+
 The same reconciliation casts a call where C would refuse the conversion
 between an address and an integer. An argument printed as the whole name of a
 parameter or a local the function declares is cast to the callee's emitted
@@ -1508,9 +1513,9 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Structures, unions, members, other expressions, the arguments a callee's
+Except for the union field address above, structures, unions, members, other expressions, the arguments a callee's
 `...` takes, and calls with a per-call prototype override (even when finalized
-argument storage exists) abstain, and an address abstains for a non-character
+argument storage exists) abstain, and a local address abstains for a non-character
 pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A

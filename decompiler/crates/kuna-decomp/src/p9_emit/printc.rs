@@ -2630,7 +2630,21 @@ impl PrintC {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
                     crate::kuna_langgo::identifier(&atom.name)
                 } else { atom.name.clone() };
-                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup)
+                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup);
+                if let Some(crate::kuna_pointerargs::Emitted::UnionField(op, start)) =
+                    self.pointer_candidate.as_ref().map(|c| &c.emitted)
+                {
+                    if atom.op == Some(op_key(*op)) {
+                        let start = *start;
+                        if let (Some(mut c), PrintEmit::NoMarkup(emit), Some(record)) =
+                            (self.pointer_candidate.take(), &self.emit, self.pointer_record.as_mut())
+                        {
+                            c.call.site = crate::kuna_pointerargs::Site::UnionAddress;
+                            c.call.expression = emit.output()[start..].to_owned();
+                            record.calls.push(c.call);
+                        }
+                    }
+                }
             }
             TagType::BitFieldToken => {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
@@ -3643,7 +3657,7 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        let kind = crate::kuna_pointerargs::parameter_kind(&ty).filter(|_| back.is_empty());
                         if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
@@ -13781,7 +13795,18 @@ impl PrintC {
             if !valueon {
                 // Printing an ampersand.
                 let tok = self.lang_token(&tokens::ADDRESSOF);
-            self.push_op(tok, Some(op_key(op)));
+                self.push_op(tok, Some(op_key(op)));
+                // `&` prints when the member operator is pushed. The field
+                // token ends the argument before any enclosing calls close.
+                if let (Some(c), PrintEmit::NoMarkup(emit)) = (&mut self.pointer_candidate, &mut self.emit) {
+                    use crate::kuna_pointerargs::Emitted;
+                    if matches!(c.emitted, Emitted::Name(id) if id == op)
+                        && fieldtype.as_ref().is_some_and(|ty| ty.get_metatype() == crate::dtype::type_metatype::TYPE_UNION)
+                    {
+                        c.emitted = Emitted::UnionField(op, emit.output().len());
+                        c.call.position = emit.position();
+                    }
+                }
                 if flex {
                     // EMIT  &( ).name
                     self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
