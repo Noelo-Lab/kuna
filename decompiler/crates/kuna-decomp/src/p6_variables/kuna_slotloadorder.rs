@@ -25,6 +25,7 @@ use crate::cover::{Cover, PcodeOpSet};
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
 use crate::heritage::LoadGuard;
+use crate::kuna_calleememory::preserves;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
 use crate::op::PcodeOp;
@@ -122,16 +123,26 @@ fn write_of<'a>(fd: &'a Funcdata, high: &HighVariable, i: i32) -> Option<&'a Pco
     fd.obank().get(def).filter(|op| !op.is_dead() && !op.is_marker())
 }
 
+/// Is `op` a `COPY` of the variable `slot`?
+fn copies_slot(fd: &Funcdata, slot: HighVariableId, op: &PcodeOp) -> bool {
+    op.code() == OpCode::CPUI_COPY
+        && op.get_in(0).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.get_high() == Some(slot))
+}
+
+/// Does `value` hold a `COPY` of `slot`, whose variable is `high`, over a call that may write the
+/// slot? `o = y; if (a) inc(&y); y = o;` Joined, the two would lose the value from before the call.
+fn holds_over_call(fd: &Funcdata, slot: VarnodeId, high: HighVariableId, value: &HighVariable) -> bool {
+    let copies = (0..value.num_instances()).filter(|&i| write_of(fd, value, i).is_some_and(|op| copies_slot(fd, high, op)));
+    let mut covers = copies.filter_map(|i| fd.vbank().get(value.get_instance(i))?.cover());
+    covers.any(|cover| write_by_call_inside(fd, slot, cover))
+}
+
 /// Where each write of `value` stands. A `COPY` of `slot` into `value` writes what the slot
 /// holds and is not one.
 fn value_writes(fd: &Funcdata, slot: HighVariableId, value: &HighVariable) -> Vec<(BlockId, Option<uintm>)> {
-    let copies_slot = |op: &PcodeOp| {
-        op.code() == OpCode::CPUI_COPY
-            && op.get_in(0).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.get_high() == Some(slot))
-    };
     (0..value.num_instances())
         .filter_map(|i| write_of(fd, value, i))
-        .filter(|op| !copies_slot(op))
+        .filter(|op| !copies_slot(fd, slot, op))
         .filter_map(|op| Some((op.get_parent()?, Some(op.get_seq_num().get_order()))))
         .collect()
 }
@@ -202,7 +213,8 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
 }
 
 /// Is a call reached from one of the [`value_writes`] of `value` before the frame slot of
-/// `slot` is written, when a call can hold the slot's address? The call reads the bytes the
+/// `slot` is written, when a call can hold the slot's address, or does `value` keep the slot's
+/// old value over such a call ([`holds_over_call`])? The call reads the bytes the
 /// program left in the slot, and no Varnode shows it. So does a `LOAD` whose addresses are
 /// known. `calls` is the merge's sorted set of the ops that may write the frame. A live marker
 /// of the slot ends a path as a write does: it reads the slot's old value there, and a Cover
@@ -214,6 +226,9 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
         return false;
     };
     let (Some(tied), Some(other)) = (high(id), high(value)) else { return false };
+    if holds_over_call(fd, slot, id, other) {
+        return true;
+    }
     let starts = value_writes(fd, id, other);
     if starts.is_empty() {
         return false;
@@ -249,19 +264,21 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
 
 /// Does `op` read `slot` in the text after a call that may write it, though the program read it
 /// before? `cover` runs from the slot's write to `op`. A marker of the slot itself prints nothing.
-/// A call whose body is known to leave the slot's bytes alone has no part in this: the program may
-/// well read the slot behind it.
 pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
     let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
     let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
-    let keeps = |call: &FuncCallSpecs| {
-        let slot = fd.vbank().get(slot);
-        slot.is_some_and(|slot| crate::kuna_calleememory::preserves(fd, call, slot.get_addr(), slot.get_size()))
+    !out.is_some_and(same) && is_shared(fd, slot) && write_by_call_inside(fd, slot, cover)
+}
+
+/// Does a call that may write `slot` lie inside `cover`? A call whose body is known to leave the
+/// slot's bytes alone does not count: the program may well read the slot behind it.
+fn write_by_call_inside(fd: &Funcdata, slot: VarnodeId, cover: &Cover) -> bool {
+    let Some(slot) = fd.vbank().get(slot) else {
+        return false;
     };
+    let keeps = |call: &FuncCallSpecs| preserves(fd, call, slot.get_addr(), slot.get_size());
     let mut calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i));
-    !out.is_some_and(same)
-        && is_shared(fd, slot)
-        && calls.any(|call| op_inside(fd, cover, call.get_op()) && !keeps(call))
+    calls.any(|call| op_inside(fd, cover, call.get_op()) && !keeps(call))
 }
 
 /// Does the live `op` lie inside `cover`, not at one of its ends?

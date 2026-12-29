@@ -594,7 +594,7 @@ elimination took the marker too, and `see` got a local that nothing sets.
 read an older value of its own slot in place of the store, so the `INDIRECT` of `see` read what `fill`
 left, and the store had no reader. It stays now unless no other code can have the slot's address.
 The marker can also be offered the register that carried the old value, which has no slot to compare.
-`(declines)` keeps a store of a call's value there, and it follows that value through copies and cuts.
+`(declines)` keeps a store of a call's value there, and it follows that value through copies.
 
 **Call and return guards.** For ranges with new addresses, data-flow across
 call sites is made explicit before renaming
