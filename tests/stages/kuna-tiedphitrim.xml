@@ -48,7 +48,10 @@
       and reload it through a LOAD, but also compute x in the loop and store
       it into buf[0] after the loop.  The trim would let x merge into buf[0],
       printing a store inside the loop that the loop's first reload reads
-      back, so the loop keeps upstream's merge.
+      back, so xa13's loop keeps upstream's merge.  In xa11 the loop's LOAD
+      goes through a pointer whose range holds buf[0], so the byte that the
+      machine keeps in al is a variable of its own, and buf[0] is stored only
+      after the loop, as `mov %cl,(%rsp)` does.
 
     t8, t1 and t1b (gcc 11 -O2, byte for byte; their callees are stubs and
     each group sits at its link addresses plus a constant, so the rel32 calls
@@ -317,16 +320,16 @@ for \(; a0; a0 = a0 \+ -1\) \{
 v1\[0\] = v1\[0\] \* 0x1f \+ 7;
 \}
 return v1\[0\];</stringmatch>
-<stringmatch name="TIEDPHITRIM #11: xa11 keeps upstream's merge, the loop's x stored into buf[0] only after the loop" min="1" max="1">while \(v1 = v2, v6\[0\]\) \{
-v2 = v6\[0\] \+ 1 \+ v5;
-v3 = &amp;v4\[1\];
-v5 = v5 \* 3 \+ \(int4\)v6\[0\];
-v6\[0\] = \*v4;
-v4 = v3;
-v1 = v2;
-if \(v3 == &amp;v6\[0x1f\]\) break;
+<stringmatch name="TIEDPHITRIM #11: xa11 keeps the byte in its own variable, the loop's x stored into buf[0] only after the loop" min="1" max="1">while \(v2 = v3, v1\) \{
+v3 = v1 \+ 1 \+ v6;
+v4 = &amp;v5\[1\];
+v6 = v6 \* 3 \+ \(int4\)v1;
+v1 = \*v5;
+v5 = v4;
+v2 = v3;
+if \(v4 == &amp;v7\[0x1f\]\) break;
 \}
-v6\[0\] = v1;</stringmatch>
+v7\[0\] = v2;</stringmatch>
 <stringmatch name="TIEDPHITRIM #12: xa13 keeps upstream's merge, the loop's x stored into buf[0] only after the loop" min="1" max="1">v5\[0\] = v5\[v3 &amp; 0x3f\];
 v1 = v2;
 if \(100000 &lt; v4\) break;
