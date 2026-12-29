@@ -49,6 +49,8 @@
 //!   this clause the brake also keeps ordinary arithmetic stores alive, which
 //!   turns 3 upstream datatests' if/else diamonds into `?:` ternaries and
 //!   degrades union field resolution: 7/675 assertions move.  With it, 0/675.
+//!   The value is followed through copies and cuts: `o = y; inc(&y); y = o; see(&y);`
+//!   stores a copy of what a callee left in `y`.
 //! - **the tied output must not be `persist`.**  A global already has heritage's
 //!   own RETURN-COPY (`addrforce`) keeping its last store printed, so the brake
 //!   buys nothing there; letting it fire on globals made the `copytrim` datatest
@@ -90,11 +92,8 @@ pub fn declines(data: &Funcdata, op: OpId, vn: VarnodeId, invn: VarnodeId) -> bo
     if data.lone_descend(vn) != Some(op) {
         return false;
     }
-    let Some(def) = iv.get_def() else {
-        return false;
-    };
     matches!(
-        data.obank().get(def).map(|o| o.code()),
+        source(data, invn),
         Some(
             OpCode::CPUI_CALL
                 | OpCode::CPUI_CALLIND
@@ -102,4 +101,19 @@ pub fn declines(data: &Funcdata, op: OpId, vn: VarnodeId, invn: VarnodeId) -> bo
                 | OpCode::CPUI_INDIRECT
         )
     )
+}
+
+/// The most copies and cuts between a call's value and its store.
+const MAX_CUTS: u32 = 8;
+
+/// The operation that computes `vn`, seen through copies and cuts of the low or high part.
+fn source(data: &Funcdata, mut vn: VarnodeId) -> Option<OpCode> {
+    for _ in 0..MAX_CUTS {
+        let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+        if !matches!(op.code(), OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE) {
+            return Some(op.code());
+        }
+        vn = op.get_in(0)?;
+    }
+    None
 }
