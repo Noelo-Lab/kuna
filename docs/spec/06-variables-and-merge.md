@@ -921,6 +921,13 @@ of several frame addresses, whose guard has its range, counts as such a call for
 `s = *p; t = *q; x = s; y = t;`, with `p` and `q` each at `x` or `y`, printed `x = *p; y = *q;`, and the
 second LOAD read the new `x`.
 
+A LOAD through an index or a chosen address printed behind a write of a slot as well, though the program
+made it before: `t = v[i]; v[2] = 9; v[j] = t;` came out as `v[2] = 9; v[j] = v[i];`, which reads the 9
+for `i == 2`. The test of an implied LOAD looks for STOREs between it and its use, and the write of a
+slot is a COPY. `(crosses_slot_write)` looks for the writes of each slot in the bytes that the LOAD may
+read: those of its known addresses, or else the whole local that it indexes. With one in between, the
+value gets a statement of its own.
+
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
 op shapes (a constant step, or the same op on each side down to a common

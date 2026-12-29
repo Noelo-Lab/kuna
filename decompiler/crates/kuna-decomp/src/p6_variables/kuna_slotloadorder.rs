@@ -15,6 +15,7 @@
 
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::types::uintm;
 use kuna_num::opcodes::OpCode;
 use smallvec::SmallVec;
@@ -258,6 +259,37 @@ pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover:
 fn op_inside(fd: &Funcdata, cover: &Cover, op: OpId) -> bool {
     let block = fd.obank().get(op).filter(|op| !op.is_dead()).and_then(|op| op.get_parent());
     block.is_some_and(|b| cover.contain(fd.block_index_pub(b), fd.op_cover_point_pub(op), 2))
+}
+
+/// Would the `LOAD` that gives `value`, printed where `value` is read, stand behind a write of a
+/// frame slot that it may read? `t = v[i]; v[2] = 9; v[j] = t;` A merge can have put the write in
+/// a COPY without the slot's address, so it is looked for among all values of the slot's variable.
+pub(crate) fn crosses_slot_write(fd: &Funcdata, value: VarnodeId) -> bool {
+    let Some(value) = fd.vbank().get(value) else { return false };
+    let is_its = |guard: &&LoadGuard| value.get_def() == Some(guard.op) && !guard.dynamic_stack;
+    let (Some(cover), Some(guard)) = (value.cover(), fd.get_load_guards().iter().find(is_its)) else {
+        return false;
+    };
+    let (first, end) = read_bytes(fd, guard);
+    let at = |offset| Address::new(Rc::clone(&guard.spc), offset);
+    let slots = fd.vbank().iter_loc_addr_range(&at(first), &at(end)).filter_map(|vn| fd.vbank().get(vn));
+    let tied = slots.filter(|slot| slot.is_addr_tied() && !slot.has_no_local_alias());
+    tied.filter_map(|slot| fd.high_bank().get(slot.get_high()?)).any(|slot| {
+        let written = (0..slot.num_instances()).filter(|&i| write_of(fd, slot, i).is_some());
+        let mut writes = written.filter_map(|i| fd.vbank().get(slot.get_instance(i))?.get_def());
+        writes.any(|op| op_inside(fd, cover, op))
+    })
+}
+
+/// The first frame byte that the `LOAD` of `guard` may read and the one behind the last: those of
+/// its known addresses, or without them the whole local that it indexes.
+fn read_bytes(fd: &Funcdata, guard: &LoadGuard) -> (u64, u64) {
+    let base = Address::new(Rc::clone(&guard.spc), guard.pointer_base);
+    let local = || fd.get_scope_local()?.container_entry_key(&base, &Address::new_invalid());
+    match local().filter(|_| !guard.is_range_locked()) {
+        Some((_, first, size)) => (first, first.wrapping_add(size as u64)),
+        None => (guard.minimum_offset, guard.maximum_offset.wrapping_add(1)),
+    }
 }
 
 /// Does `op` read a frame slot that [`is_shared`]?

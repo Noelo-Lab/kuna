@@ -1563,6 +1563,10 @@ fn check_implied_cover(
     {
         return false;
     }
+    // (kuna) a load through an index or a chosen pointer stays ahead of a write of a slot it may read.
+    if load.is_some() && crate::p6_variables::kuna_slotloadorder::crosses_slot_write(data, vn) {
+        return false;
+    }
     // (kuna) a load of a global holding a stored pointer stays ahead of a write;
     // see [`crate::p6_variables::kuna_pointeevalue::load_crosses_write`].
     if crate::p6_variables::kuna_pointeevalue::load_crosses_write(data, vn) {

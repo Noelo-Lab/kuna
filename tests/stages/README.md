@@ -2338,3 +2338,6 @@ before one is written. `single` reads one.
 
 `kuna-oldback{,-a64}.xml` checks a store that puts the value from before a call back into a
 local that the call may change. `kept` puts nothing back.
+
+`kuna-loadcross{,-a64}.xml` checks a load through an index or a chosen pointer ahead of a write
+of a slot it may read: it gets a statement of its own. In `apart` the write is to another local.
