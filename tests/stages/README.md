@@ -40,6 +40,12 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-outgrowncall.xml` checks, on PowerPC64, a call through a register that each
+case of a switch loads, where the first pass recovers one case of the table. With
+a different function in each case the call stays indirect after the restart adds
+the other cases; with the same function in each it is direct, and a target the
+user states is kept.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:

@@ -5310,9 +5310,18 @@ function pointers). On a hit,
 rewrites the op to a direct CALL with a fresh fspec annotation and immediately
 persists the lesson into P0:
 `decompiler/crates/kuna-decomp/src/p0_knowledge/overrides.rs
-(Override::insert_indirect_override)` keyed by the site address, so a restart
+(Override::insert_resolved_call)` keyed by the site address, so a restart
 re-lifts the site as a direct call from the start
 (`FlowInfo::setup_callind_specs` consults the override before building specs).
+(kuna) The lesson holds for the paths the resolving pass had. A multistage
+jump-table restart adds the other cases of a switch, and one of them can load a
+different function into the same register, while a direct call no longer reads
+the register that would show it. The re-flow after such a restart therefore
+starts without the resolved targets
+(`overrides.rs (Override::drop_outgrown_calls)`), and the next pass resolves
+each call again with every case in the graph, or leaves it indirect. A target
+the user stated (`override indirect`, `--assert callee`) stays, and so does a
+resolved one when a restart adds no path.
 (kuna) The discovered prototype is the callee symbol's, and a symbol whose
 declaration is parked only as pieces holds an unlocked one; a call whose inputs
 the early slot query above already locked keeps its own declaration as the

@@ -8195,7 +8195,8 @@ impl FuncCallSpecs {
         // schedules, `FlowInfo::setupCallindSpecs` (`applyIndirect`) rebuilds the
         // CALLIND straight as a direct CALL to the resolved target.
         let site = self.op_addr(data);
-        data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        // (kuna) Until a re-flow brings paths this pass does not have.
+        data.get_override_mut().insert_resolved_call(site, newfd_entry);
 
         // Try our best to merge existing prototype with the one just handed.
         let mut newinput: Vec<Option<VarnodeId>> = Vec::new();

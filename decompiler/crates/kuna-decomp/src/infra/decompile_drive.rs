@@ -1812,6 +1812,7 @@ fn refollow_flow(arch: &mut Architecture, fd: &mut Funcdata) -> KunaResult<()> {
     }
     fd.drop_pending_comments(ANALYSIS_WARNINGS);
     fd.clear();
+    fd.get_override_mut().drop_outgrown_calls();
     // Move the cleared shell out so `follow_flow_on_fd` can re-flow it (it takes
     // `fd` by value, mirroring the fresh-build path), then put the re-flowed IR
     // back into the caller's slot.  The throwaway placeholder is a minimal valid
