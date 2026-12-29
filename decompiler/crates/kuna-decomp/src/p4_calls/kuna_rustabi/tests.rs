@@ -774,3 +774,56 @@ fn a_range_past_the_top_of_its_space_proves_nothing() {
     assert!(!wraps.proves_untouched(&at(u64::MAX - 9), 6), "a write past the top overlaps the bytes under it");
     assert!(wraps.proves_untouched(&at(u64::MAX - 31), 8), "and leaves a range below its start alone");
 }
+
+#[test]
+fn repeated_writes_count_once_but_separate_ranges_exhaust_the_budget() {
+    let mut writes = vec![(3, 16, 4); MAX_PROBE_WRITES + 1];
+    writes.extend((1..MAX_PROBE_WRITES).map(|i| (3, 16 + 4 * i as u64, 4)));
+    assert!(within_write_budget(&mut writes));
+    writes.push((3, 16, 8));
+    assert!(!within_write_budget(&mut writes));
+}
+
+#[test]
+fn only_a_store_reached_through_its_address_sum_spares_other_registers() {
+    use kuna_num::pcoderaw::VarnodeData;
+    use kuna_sleigh::translate::PcodeEmit;
+    let fd = build_fd(RustAbiMode::Always);
+    let at = Address::new(space(&fd, "ram"), 0x400);
+    let register = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "register", false, 2, 1, 4, addrspace_flags::hasphysical, 1, 1,
+    ));
+    let literal = |offset| VarnodeData { space: Some(space(&fd, "const")), offset, size: 2 };
+    let source = VarnodeData { space: Some(register.clone()), offset: 0x10, size: 4 };
+    let tmp = VarnodeData { space: Some(space(&fd, "unique")), offset: 0x20, size: 2 };
+    for kind in ["fixed", "forward", "backward", "dynamic", "redefined", "elsewhere", "memory", "past", "straddle", "at_add"] {
+        let mut emit = ProbeEmit::default();
+        if matches!(kind, "forward" | "elsewhere" | "at_add") {
+            let dest = VarnodeData { size: 4, ..literal(match kind { "at_add" => 1, "forward" => 2, _ => 3 }) };
+            emit.dump(&at, OpCode::CPUI_CBRANCH, None, &[dest, source.clone()]);
+        }
+        // A 16-bit pointer wraps to 0x24, as in a register bank indexed by a lane.
+        let mut tmp = tmp.clone();
+        if kind == "past" { tmp.size = 8; }
+        let index = match kind {
+            "dynamic" => source.clone(),
+            "straddle" => literal(14),
+            _ => literal(0x34),
+        };
+        emit.dump(&at, OpCode::CPUI_INT_ADD, Some(&tmp), &[literal(0xfff0), index]);
+        if kind == "redefined" {
+            emit.dump(&at, OpCode::CPUI_COPY, Some(&tmp), std::slice::from_ref(&source));
+        }
+        let id = if kind == "memory" { 2 } else { 4 };
+        emit.dump(&at, OpCode::CPUI_STORE, None, &[literal(id), tmp.clone(), source.clone()]);
+        if kind == "backward" {
+            emit.dump(&at, OpCode::CPUI_BRANCH, None, &[VarnodeData { size: 4, ..literal(u32::MAX as u64) }]);
+        }
+        emit.finish_stores();
+        let space = if kind == "memory" { space(&fd, "ram") } else { register.clone() };
+        let summary = CalleeReturnWrites::from_parts(emit.writes, emit.store_spaces, !emit.unresolved);
+        let spared = |off| summary.proves_untouched(&Address::new(space.clone(), off), 2);
+        assert!(!spared(0x23) && !spared(0x27), "{kind}");
+        assert_eq!(spared(0x28), matches!(kind, "fixed" | "elsewhere" | "at_add"), "{kind}");
+    }
+}

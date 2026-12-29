@@ -663,6 +663,15 @@ const MAX_PROBE_INSTRUCTIONS: u32 = 192;
 /// shape the probe is looking for.
 const MAX_PROBE_WRITES: usize = 512;
 
+// Most leaves never reach the cap. Only compact a walk about to exceed it.
+fn within_write_budget(writes: &mut Vec<(int4, u64, int4)>) -> bool {
+    if writes.len() > MAX_PROBE_WRITES {
+        writes.sort_unstable();
+        writes.dedup();
+    }
+    writes.len() <= MAX_PROBE_WRITES
+}
+
 /// The user-op ids [`probe_callee_return_writes`] reads through rather than
 /// stopping at.
 #[derive(Clone, Copy, Debug, Default)]
@@ -676,6 +685,11 @@ pub struct ProbeUserOps {
 /// Recording sink for [`probe_callee_return_writes`] (the probe's `PcodeEmit`).
 #[derive(Default)]
 struct ProbeEmit {
+    register: Option<(int4, u64)>,
+    ordinal: i64,
+    address_sum: Option<(u64, int4, u64)>,
+    indexed: Vec<(i64, int4, u64, int4)>,
+    entries: Vec<i64>,
     writes: Vec<(int4, u64, int4)>,
     return_targets: Vec<(int4, u64, int4)>,
     store_spaces: Vec<int4>,
@@ -705,6 +719,60 @@ struct ProbeEmit {
 }
 
 impl ProbeEmit {
+    /// A register array element can be written through the sum of two
+    /// literals. Only trust the immediately preceding op, and defer the
+    /// decision until we have seen even the backward local branches.
+    fn note_register_address(&mut self, opc: OpCode, out: Option<&kuna_num::pcoderaw::VarnodeData>, inputs: &[kuna_num::pcoderaw::VarnodeData]) {
+        self.ordinal += 1;
+        if self.register.is_none() {
+            self.register = out.into_iter().chain(inputs).filter_map(|v| v.space.as_ref())
+                .find(|s| s.get_type() == spacetype::IPTR_PROCESSOR && s.get_name() == "register" && s.get_word_size() == 1)
+                .map(|s| (s.get_index(), s.get_highest()));
+        }
+        if opc == OpCode::CPUI_STORE {
+            return;
+        }
+        self.address_sum = None;
+        if opc != OpCode::CPUI_INT_ADD { return; }
+        let (Some(o), [a, b]) = (out, inputs) else { return };
+        if (1..=8).contains(&o.size) && o.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
+            && inputs.iter().all(|v| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT))
+        {
+            let value = a.offset.wrapping_add(b.offset) & (u64::MAX >> (64 - 8 * o.size));
+            self.address_sum = Some((o.offset, o.size as int4, value));
+        }
+    }
+
+    fn store(&mut self, inputs: &[kuna_num::pcoderaw::VarnodeData]) {
+        let (sum, [space, ptr, value]) = (self.address_sum.take(), inputs) else {
+            self.unresolved = true;
+            return;
+        };
+        let idx = space.offset as int4;
+        if let Some((tmp, size, off)) = sum {
+            if ptr.offset == tmp && ptr.size as int4 == size
+                && ptr.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
+                && self.register.is_some_and(|(id, max)| {
+                    id == idx && off <= max && value.size > 0 && value.size as u64 - 1 <= max - off
+                })
+            {
+                self.indexed.push((self.ordinal, idx, off, value.size as int4));
+                return;
+            }
+        }
+        self.store_spaces.push(idx);
+    }
+
+    fn finish_stores(&mut self) {
+        for &(at, idx, off, size) in &self.indexed {
+            if self.entries.contains(&at) {
+                self.store_spaces.push(idx);
+            } else {
+                self.writes.push((idx, off, size));
+            }
+        }
+    }
+
     fn same_storage(a: &kuna_num::pcoderaw::VarnodeData, b: &kuna_num::pcoderaw::VarnodeData) -> bool {
         a.offset == b.offset && a.size == b.size
             && a.space.as_ref().zip(b.space.as_ref()).is_some_and(|(a,b)| a.get_index() == b.get_index())
@@ -789,6 +857,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
         outvar: Option<&kuna_num::pcoderaw::VarnodeData>,
         vars: &[kuna_num::pcoderaw::VarnodeData],
     ) {
+        self.note_register_address(opc, outvar, vars);
         if let Some(o) = outvar {
             if let Some(sp) = &o.space {
                 if sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR {
@@ -887,11 +956,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                     self.loads.push((out.clone(), ptr.clone()));
                 } else { self.unresolved = true; }
             }
-            OpCode::CPUI_STORE => {
-                if let Some(v) = vars.first() {
-                    self.store_spaces.push(v.offset as int4);
-                }
-            }
+            OpCode::CPUI_STORE => self.store(vars),
             OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => {
                 match vars.first().and_then(|v| v.space.as_ref()) {
                     // A p-code-relative branch stays inside this instruction.
@@ -899,6 +964,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                     // ignoring it over-approximates the writes -- the safe
                     // direction -- and must NOT end the machine-level flow.
                     Some(sp) if sp.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT => {
+                        self.entries.push(self.ordinal + vars[0].offset as i32 as i64);
                         self.internal_branch = true;
                     }
                     Some(sp) => {
@@ -993,6 +1059,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         .collect();
     let mut seen: std::collections::HashSet<(int4, u64)> = std::collections::HashSet::new();
     let mut todo: Vec<Address> = vec![entry.clone()];
+    let mut register = None;
     let mut budget = MAX_PROBE_INSTRUCTIONS;
     while let Some(at) = todo.pop() {
         let Some(sp) = at.get_space() else {
@@ -1002,12 +1069,13 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         if !seen.insert((sp.get_index(), at.get_offset())) {
             continue;
         }
-        if budget == 0 || res.writes.len() > MAX_PROBE_WRITES {
+        if budget == 0 {
             res.complete = false;
             break;
         }
         budget -= 1;
         let mut emit = ProbeEmit {
+            register,
             stack: return_stack.clone(),
             fastfail_swi: userops.fastfail_swi,
             mode_switch: userops.mode_switch,
@@ -1020,6 +1088,8 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
                 break;
             }
         };
+        register = emit.register;
+        emit.finish_stores();
         res.reads_nonreturn_memory |= !emit.loads.is_empty() && !emit.return_only_memory_reads(&return_stack);
         res.reads_offstack_memory |= emit.offstack_read;
         res.writes_stack_outside_return |= emit.changes_stack_outside_return(&return_stack);
@@ -1044,6 +1114,10 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
             if !res.store_spaces.contains(&sp) {
                 res.store_spaces.push(sp);
             }
+        }
+        if !within_write_budget(&mut res.writes) {
+            res.complete = false;
+            break;
         }
         if emit.unresolved || hits_stop || (through_calls.is_none() && !emit.returning_calls.is_empty()) {
             res.complete = false;

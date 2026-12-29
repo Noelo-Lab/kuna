@@ -4543,6 +4543,17 @@ is the pre-seeding hook (`seed_varnode_value`) that lets `switchsharedcase`
 inject the loop-carried table base — a register value that exists in no load
 image — before each path walk.
 
+### SH-4 vector lanes
+
+`fipr` pairs corresponding lanes of two vectors and writes the fourth lane of
+the destination. `ftrv` multiplies each matrix row by the same four input
+lanes before replacing all four outputs. `SuperH4.sinc` addresses `fr0` through
+`fr3` at offsets 0, 4, 8, 12 within `fv0` on big-endian SH-4, but 4, 0, 12, 8
+on little-endian SH-4 because each double has its halves reversed. The same
+layout applies to the other three vectors. The matrix registers `xf0` through
+`xf15` are addressed by name. See `kuna-sh4-vector-le.xml` and
+`kuna-sh4-vector-be.xml`.
+
 ## 2.6 Cleanup-call removal
 
 **(oxidizer) `option cleanupcode`, default on (DIV-81),

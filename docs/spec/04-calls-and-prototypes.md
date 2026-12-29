@@ -7567,6 +7567,14 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
+The callee walk (`kuna_rustabi.rs (walk_body)`) limits distinct writes, not
+assignments. Repeated flag writes need only one record per range. A register
+`STORE` usually rules out preservation throughout the space. Where the preceding
+op adds two literals into the address temporary and no local branch can enter
+at the store, only that byte range is written. For example, SH-4 `fipr` writes
+the fourth vector lane, not every integer register. A computed index still
+rules out the whole bank. Memory stores are not narrowed by this rule.
+
 A walk that stopped at a returning direct call and nowhere else records that
 it did (`CalleeReturnWrites::stopped_at_call`), and for such a callee the
 driver also reads its call tree (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
