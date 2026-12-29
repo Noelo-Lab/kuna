@@ -902,6 +902,22 @@ in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
 v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
 apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
 
+A call that has the slot's address may write it, and once nothing reads the slot behind the call no
+Varnode shows that. `o = x; inc(&x); return o;` printed as `inc(&x); return x;`. Two places now ask
+`kuna_slotloadorder.rs (is_shared)`, whether other code can reach the slot. `Merge::eliminateIntersect`
+cuts a read of the slot off with a COPY ahead of the call (`(reads_across_call)`), and
+`ActionMarkImplied` keeps an expression that reads the slot ahead of a later call or memory operation,
+as it does a LOAD (`(reads_shared_slot)`). A stack parameter has no Symbol before the pipeline ends, so
+nothing marks it as private: `varmap.rs (ScopeLocal::keeps_parameter)` finds it private while the
+function hands out no address at or below it.
+
+Such a call also reads the slot. `get(&s); x = s; do x = step(x); while (x < 100); use(&s);` printed
+`s = step(s)`, and `use` read the loop's value. `(call_sees_write)`, asked with the test of the crossed
+calls and so also before a forced merge, keeps a value apart when a call follows one of its writes
+before the slot is written. A COPY of the slot is no such write. A store right after the definition
+ends the path, and so does a live MULTIEQUAL or INDIRECT of the slot, whose input's Cover shows the old
+value. When the value is an input of a forced merge, the merge trims that input.
+
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
 op shapes (a constant step, or the same op on each side down to a common
@@ -4143,7 +4159,8 @@ this, `c = buf[0]; while (c) { x = c + acc + 1; ...; c = buf[n - 1]; } buf[0] = 
 would let `x` merge into `buf[0]`, printing `buf[0] = x` inside the loop, where the
 loop's first `buf[n - 1]` reads it back. The loop blocks are those the head
 dominates and that reach the head again. Second, `Merge` records each trimmed loop
-variable with its location, and `merge.rs (Merge::merge)` and
+variable with its location, also when a test of Covers or calls trimmed the read first, and
+`merge.rs (Merge::merge)` and
 `merge.rs (Merge::merge_test)` test every merge into that location as if the
 location's variable still held the loop variable
 (`kuna_tiedphitrim.rs (intersects)`). No address-tied variable merges with the

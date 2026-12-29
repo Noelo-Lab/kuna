@@ -1569,10 +1569,12 @@ fn check_implied_cover(
         return false;
     }
     // (kuna syscallregs) a system call's error flag reads like the call it
-    // follows, so it is printed ahead of any later call as well.
+    // follows, so it is printed ahead of any later call as well. So is a value read
+    // from a frame slot that a call can write.
     if (data.obank().get(def).map(|o| o.is_call()).unwrap_or(false)
         || load.is_some()
-        || crate::kuna_syscallregs::is_error_flag(data, def))
+        || crate::kuna_syscallregs::is_error_flag(data, def)
+        || crate::p6_variables::kuna_slotloadorder::reads_shared_slot(data, def))
         && has_cover
     {
         for &callop in memory_ops {

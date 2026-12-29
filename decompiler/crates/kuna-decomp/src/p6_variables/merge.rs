@@ -516,6 +516,16 @@ pub trait MergeContext: HighContext {
         false
     }
 
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::call_sees_write`].
+    fn call_sees_write(&self, _slot: VarnodeId, _value: HighVariableId, _calls: &crate::cover::PcodeOpSet) -> bool {
+        false
+    }
+
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::reads_across_call`].
+    fn reads_across_call(&self, _slot: VarnodeId, _op: OpId, _cover: &Cover) -> bool {
+        false
+    }
+
     // --- Cover construction for a single read (eliminateIntersect) --------
     /// Build the [`Cover`] of the single read of `vn` by `op` (the C++
     /// `Cover single; single.addDefPoint(vn); single.addRefPoint(op,vn)`).
@@ -1156,6 +1166,7 @@ impl MergeIntersect {
         let rep_addr = ctx.vn_loc_view(vn).addr;
         let untied_cover = ctx.high_get_cover(untied);
         untied_cover.intersect_op_set(cache.affecting_ops_mut(), &rep_addr)
+            || ctx.call_sees_write(vn, untied, cache.affecting_ops_mut())
     }
 
     /// Update a HighVariable's Cover if dirty, purging stale cache tests (C++
@@ -1917,6 +1928,9 @@ impl Merge {
             }
         }
 
+        // (kuna) A test below may trim the read of the slot that names a loop variable.
+        let walked = crate::p6_variables::kuna_tiedphitrim::tied_slots(ctx, op).map(|(_, storage)| (Vec::new(), storage));
+
         // Test if a merge violates cover restrictions.
         let mut failed = self.merge_test_pass(ctx, op, high_out, max);
 
@@ -1940,7 +1954,7 @@ impl Merge {
             }
         }
 
-        if let Some((slots, storage)) = crate::p6_variables::kuna_tiedphitrim::tied_slots(ctx, op) {
+        if let Some((slots, storage)) = crate::p6_variables::kuna_tiedphitrim::tied_slots(ctx, op).or(walked) {
             for slot in slots {
                 self.trim_op_input(ctx, op, slot)?;
             }
@@ -2304,7 +2318,7 @@ impl Merge {
                     break 'blocks; // No need to iterate further
                 }
             }
-            if insertop {
+            if insertop || ctx.reads_across_call(vn, op, &single) {
                 markedop.push(op);
             }
         }

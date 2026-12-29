@@ -2326,3 +2326,9 @@ the high four bytes on a big-endian target.
 `kuna-movedvalue{,-a64}.xml` checks a local whose value goes into another local before a
 call gets its address: the other local's slot is stored, also behind a branch that stores
 only one of two values. `saved` needs no store.
+
+`kuna-readbeforecall{,-a64}.xml` checks a local that is read before a call gets its address and
+changes it: the read stays in front of the call. `after` reads it behind the call.
+
+`kuna-latecallread{,-a64}.xml` checks a value that starts from a local and changes in a
+register, while a later call still reads the local: it gets a variable of its own.

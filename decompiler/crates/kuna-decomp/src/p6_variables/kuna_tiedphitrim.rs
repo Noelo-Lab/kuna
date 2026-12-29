@@ -28,7 +28,8 @@
 //!
 //! Each named slot gets upstream's `trimOpInput` COPY on its entering edge, so
 //! the loop reads `S` once into its own variable.  Upstream's exclusion stays in
-//! force: `Merge` records the loop variable and `S`, and [`intersects`] keeps the
+//! force: `Merge` records the loop variable and `S`, also when a test of Covers or calls
+//! trimmed the slots first, and [`intersects`] keeps the
 //! loop variable out of every address-tied variable and keeps anything live in
 //! the loop out of `S`.
 

@@ -1,0 +1,50 @@
+<decompilertest>
+<!--
+A value read from a local before a call gets its address belongs in front of that call: `inc` changes the
+local. `plain` and `sum` printed the read behind it, so `sum` came out as `after`, which does read behind it.
+clang -target x86_64-linux-gnu -O2 -fwrapv -ffreestanding -fomit-frame-pointer of:
+u32 plain(void) { u32 x; fill(&x, 4); u32 o = x; inc(&x, 4); return o; }
+u64 sum(u64 b) { u64 x; fill(&x, 8); u64 o = b + x; inc(&x, 8); return o; }
+u64 after(u64 b) { u64 x; fill(&x, 8); inc(&x, 8); return b + x; }
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48897c24f848897424f0488b4424f0488b4c24f88901c3660f1f840000000000
+48897c24f848897424f0488b4424f0488b4c24f88b114801c28911c30f1f4000
+555350488d5c2404be040000004889dfe8abffffff8b6c2404be040000004889
+dfe8baffffff89e84883c4085b5dc390415653504889fb4989e6be080000004c
+89f7e879ffffff48031c24be080000004c89f7e888ffffff4889d84883c4085b
+415ec3666666662e0f1f840000000000415653504889fb4989e6be080000004c
+89f7e839ffffffbe080000004c89f7e84cffffff48031c244889d84883c4085b
+415ec3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="inc"/>
+<symbol space="ram" offset="0x100040" name="plain"/>
+<symbol space="ram" offset="0x100070" name="sum"/>
+<symbol space="ram" offset="0x1000b0" name="after"/>
+</binaryimage>
+<script>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="READBEFORECALL #1: plain reads the local before the call" min="1" max="1">fill\(&amp;v[0-9]+,4\);
+v[0-9]+ = v[0-9]+;
+inc\(&amp;v[0-9]+,4\);
+return v[0-9]+;</stringmatch>
+<stringmatch name="READBEFORECALL #2: sum reads the local before the call" min="1" max="1">fill\(&amp;v[0-9]+,8\);
+a0 \+= v[0-9]+;
+inc\(&amp;v[0-9]+,8\);
+return a0;</stringmatch>
+<stringmatch name="READBEFORECALL #3: after reads the local behind the call" min="1" max="1">fill\(&amp;v[0-9]+,8\);
+inc\(&amp;v[0-9]+,8\);
+return (a0 \+ v[0-9]+|v[0-9]+ \+ a0);</stringmatch>
+</decompilertest>

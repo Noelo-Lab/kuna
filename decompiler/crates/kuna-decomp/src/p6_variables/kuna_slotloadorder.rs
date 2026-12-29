@@ -10,6 +10,7 @@
 //! y = frame[i];` and `frame[i]` read `t` when it indexes the slot.
 //! [`load_sees_write`] finds a guarded `LOAD` of the slot's bytes that is
 //! reached from a write of the value before the slot is written again.
+//! [`call_sees_write`] does the same for a call that may hold the slot's address.
 
 use std::rc::Rc;
 
@@ -17,12 +18,17 @@ use kuna_base::types::uintm;
 use kuna_num::opcodes::OpCode;
 use smallvec::SmallVec;
 
-use crate::context::{BlockId, HighVariableId};
+use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
+use crate::cover::{Cover, PcodeOpSet};
 use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
+use crate::op::PcodeOp;
+use crate::variable::HighVariable;
+use crate::varmap::ScopeLocal;
+use crate::varnode::Varnode;
 
-/// The blocks one walk enters at most; a longer walk keeps the two apart.
+/// The blocks a walk to a `LOAD` enters at most; a longer walk keeps the two apart.
 const MAX_BLOCKS: usize = 1024;
 
 /// What a walk meets first in a block.
@@ -34,9 +40,11 @@ pub(crate) enum Meets {
 }
 
 /// Does a walk forward from one of `starts` (a block and the position to
-/// scan from) meet a `LOAD` before a write on some path?
+/// scan from) meet a `LOAD` before a write on some path? A walk
+/// that enters more than `limit` blocks counts as one that does.
 pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash, P: Copy + Default>(
     starts: &[(B, P)],
+    limit: usize,
     scan: &mut dyn FnMut(B, P) -> Meets,
     successors: &mut dyn FnMut(B, &mut Vec<B>),
 ) -> bool {
@@ -53,7 +61,7 @@ pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash, P: Copy + Defaul
         successors(block, &mut next);
         for &to in &next {
             if entered.insert(to) {
-                if entered.len() > MAX_BLOCKS {
+                if entered.len() > limit {
                     return true;
                 }
                 pending.push((to, P::default()));
@@ -83,7 +91,7 @@ fn walk_events<B: Copy + Eq + std::hash::Hash>(
         let i = after.map_or(0, |start| list.partition_point(|&(order, _)| order <= start));
         list.get(i).map_or(Meets::Nothing, |&(_, event)| event)
     };
-    load_before_write(starts, &mut scan, successors)
+    load_before_write(starts, MAX_BLOCKS, &mut scan, successors)
 }
 
 /// Must the HighVariables `a` and `b` stay apart because one is an
@@ -101,10 +109,34 @@ pub fn keeps_apart(ctx: &mut dyn MergeContext, a: HighVariableId, b: HighVariabl
     ctx.slot_load_sees_write(slot, value)
 }
 
-/// Is a guarded `LOAD` that may read the frame bytes of `slot` reached from a
-/// write of `value` before `slot` is written? A write is a live operation,
-/// not a marker, whose output is an instance; a `COPY` of `slot` into `value`
-/// writes what the slot holds and is not one.
+/// The live operation, not a marker, that writes instance `i` of `high`.
+fn write_of<'a>(fd: &'a Funcdata, high: &HighVariable, i: i32) -> Option<&'a PcodeOp> {
+    let def = fd.vbank().get(high.get_instance(i))?.get_def()?;
+    fd.obank().get(def).filter(|op| !op.is_dead() && !op.is_marker())
+}
+
+/// Where each write of `value` stands. A `COPY` of `slot` into `value` writes what the slot
+/// holds and is not one.
+fn value_writes(fd: &Funcdata, slot: HighVariableId, value: &HighVariable) -> Vec<(BlockId, Option<uintm>)> {
+    let copies_slot = |op: &PcodeOp| {
+        op.code() == OpCode::CPUI_COPY
+            && op.get_in(0).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.get_high() == Some(slot))
+    };
+    (0..value.num_instances())
+        .filter_map(|i| write_of(fd, value, i))
+        .filter(|op| !copies_slot(op))
+        .filter_map(|op| Some((op.get_parent()?, Some(op.get_seq_num().get_order()))))
+        .collect()
+}
+
+/// Appends the blocks that follow `block` to `out`.
+fn successors(fd: &Funcdata, block: BlockId, out: &mut Vec<BlockId>) {
+    let flow = fd.bblocks_ref().block(block);
+    out.extend((0..flow.size_out()).map(|i| flow.get_out(i)));
+}
+
+/// Is a guarded `LOAD` that may read the frame bytes of `slot` reached from one of the
+/// [`value_writes`] of `value` before `slot` is written?
 pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVariableId) -> bool {
     let guards = fd.get_load_guards();
     if guards.is_empty() {
@@ -115,10 +147,6 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
     };
     let (Some(tied), Some(other)) = (fd.high_bank().get(slot), fd.high_bank().get(value)) else {
         return false;
-    };
-    let write = |high: &crate::variable::HighVariable, i: i32| {
-        let def = fd.vbank().get(high.get_instance(i))?.get_def()?;
-        fd.obank().get(def).filter(|op| !op.is_dead() && !op.is_marker())
     };
     let bytes = (0..tied.num_instances()).find_map(|i| {
         fd.vbank()
@@ -148,34 +176,87 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
     if !has_load {
         return false;
     }
-    let mut starts = Vec::new();
-    for i in 0..other.num_instances() {
-        let Some(op) = write(other, i) else {
-            continue;
-        };
-        if op.code() == OpCode::CPUI_COPY
-            && op.get_in(0).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.get_high() == Some(slot))
-        {
-            continue;
-        }
-        let Some(block) = op.get_parent() else {
-            continue;
-        };
-        starts.push((block, Some(op.get_seq_num().get_order())));
-    }
+    let starts = value_writes(fd, slot, other);
     if starts.is_empty() {
         return false;
     }
-    for op in (0..tied.num_instances()).filter_map(|i| write(tied, i)) {
+    for op in (0..tied.num_instances()).filter_map(|i| write_of(fd, tied, i)) {
         if let Some(block) = op.get_parent() {
             events.entry(block).or_default().push((op.get_seq_num().get_order(), Meets::Write));
         }
     }
-    let mut successors = |block: BlockId, out: &mut Vec<BlockId>| {
-        let flow = fd.bblocks_ref().block(block);
-        out.extend((0..flow.size_out()).map(|i| flow.get_out(i)));
+    walk_events(&starts, events, &mut |block, out| successors(fd, block, out))
+}
+
+/// Is a call reached from one of the [`value_writes`] of `value` before the frame slot of
+/// `slot` is written, when a call can hold the slot's address? The call reads the bytes the
+/// program left in the slot, and no Varnode shows it. `calls` is the merge's sorted set of the
+/// ops that may write the frame. A live marker of the slot ends a path as a write does: it
+/// reads the slot's old value there, and a Cover shows that. The walk has no block limit:
+/// what holds for two values must hold for them joined, or a forced merge fails half way.
+pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariableId, calls: &PcodeOpSet) -> bool {
+    let high = |id| fd.high_bank().get(id);
+    let Some(id) = fd.vbank().get(slot).and_then(|v| v.get_high()).filter(|_| is_shared(fd, slot)) else {
+        return false;
     };
-    walk_events(&starts, events, &mut successors)
+    let (Some(tied), Some(other)) = (high(id), high(value)) else { return false };
+    let starts = value_writes(fd, id, other);
+    if starts.is_empty() {
+        return false;
+    }
+    let mut writes: FxHashMap<BlockId, SmallVec<[uintm; 2]>> = FxHashMap::default();
+    for v in (0..tied.num_instances()).filter_map(|i| fd.vbank().get(tied.get_instance(i))) {
+        let def = v.get_def().and_then(|op| fd.obank().get(op));
+        if let Some(op) = def.filter(|op| !op.is_dead() && (!op.is_marker() || v.is_addr_tied())) {
+            if let Some(block) = op.get_parent() {
+                writes.entry(block).or_default().push(op.get_seq_num().get_order());
+            }
+        }
+    }
+    let mut scan = |block: BlockId, after: Option<uintm>| {
+        let is_call = |op| fd.obank().get(op).is_some_and(|op| op.is_call());
+        let call = calls.ops_after(fd.block_index_pub(block), after).find(|&(op, _)| is_call(op));
+        let write = writes.get(&block).and_then(|w| w.iter().copied().filter(|&o| after.is_none_or(|a| o > a)).min());
+        match (call, write) {
+            (Some((_, call)), write) if write.is_none_or(|w| call <= w) => Meets::Load,
+            (_, Some(_)) => Meets::Write,
+            _ => Meets::Nothing,
+        }
+    };
+    load_before_write(&starts, usize::MAX, &mut scan, &mut |block, out| successors(fd, block, out))
+}
+
+/// Does `op` read `slot` in the text after a call that may write it, though the program read it
+/// before? `cover` runs from the slot's write to `op`. A marker of the slot itself prints nothing.
+pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+    let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
+    let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
+    let mut calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i).get_op());
+    !out.is_some_and(same) && is_shared(fd, slot) && calls.any(|call| op_inside(fd, cover, call))
+}
+
+/// Does the live `op` lie inside `cover`, not at one of its ends?
+fn op_inside(fd: &Funcdata, cover: &Cover, op: OpId) -> bool {
+    let block = fd.obank().get(op).filter(|op| !op.is_dead()).and_then(|op| op.get_parent());
+    block.is_some_and(|b| cover.contain(fd.block_index_pub(b), fd.op_cover_point_pub(op), 2))
+}
+
+/// Does `op` read a frame slot that [`is_shared`]?
+pub(crate) fn reads_shared_slot(fd: &Funcdata, op: OpId) -> bool {
+    let Some(op) = fd.obank().get(op) else { return false };
+    (0..op.num_input()).filter_map(|i| op.get_in(i)).any(|slot| is_shared(fd, slot))
+}
+
+/// Can code elsewhere reach the frame slot `slot` through its address? Once nothing reads the
+/// slot after a call, no Varnode shows that the call may write it.
+fn is_shared(fd: &Funcdata, slot: VarnodeId) -> bool {
+    let private = |slot: &Varnode| {
+        let parameter = |scope: &ScopeLocal| scope.keeps_parameter(slot.get_offset(), slot.get_size());
+        slot.has_no_local_alias() || fd.get_scope_local().is_some_and(parameter)
+    };
+    fd.vbank().get(slot).zip(fd.get_arch().manage().get_stack_space()).is_some_and(|(slot, stack)| {
+        slot.is_addr_tied() && Rc::ptr_eq(slot.get_space(), stack) && !private(slot)
+    })
 }
 
 #[cfg(test)]
@@ -188,7 +269,7 @@ mod tests {
             blocks[b].0.iter().skip(from).copied().find(|&m| m != Meets::Nothing).unwrap_or(Meets::Nothing)
         };
         let mut successors = |b: usize, out: &mut Vec<usize>| out.extend_from_slice(blocks[b].1);
-        load_before_write(starts, &mut scan, &mut successors)
+        load_before_write(starts, MAX_BLOCKS, &mut scan, &mut successors)
     }
 
     #[test]
