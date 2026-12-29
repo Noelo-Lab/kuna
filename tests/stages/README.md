@@ -2335,3 +2335,6 @@ register, while a later call still reads the local: it gets a variable of its ow
 
 `kuna-loadswap{,-a64}.xml` checks a swap through two chosen pointers: both locals are read
 before one is written. `single` reads one.
+
+`kuna-oldback{,-a64}.xml` checks a store that puts the value from before a call back into a
+local that the call may change. `kept` puts nothing back.

@@ -63,6 +63,16 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
+/// Does `vn` come from a store that puts `old`, an older value of a frame slot, back into the
+/// slot? `o = y; inc(&y); y = o; see(&y);` A marker of the slot that read `old` itself would
+/// say that the slot still holds it, and the store would be gone. In a slot whose address
+/// nobody has, no call can have changed the value in between.
+pub fn puts_back(data: &Funcdata, vn: VarnodeId, old: VarnodeId) -> bool {
+    data.vbank().get(vn).zip(data.vbank().get(old)).is_some_and(|(v, old)| {
+        !old.is_persist() && !old.has_no_local_alias() && (v.is_stack_store() || v.get_addr() != old.get_addr())
+    })
+}
+
 /// Would propagating `invn` into marker `op` (in place of `vn`) orphan the
 /// address-tied `COPY` that stores a call's return value into a frame local?
 ///

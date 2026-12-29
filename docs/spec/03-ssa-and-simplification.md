@@ -589,6 +589,11 @@ result to the `INDIRECT` of `see` or to the slot's own `MULTIEQUAL`, and the sto
 goes without a reader. Nothing then marked the slot as written, so dead-code
 elimination took the marker too, and `see` got a local that nothing sets.
 
+**A store that puts an older value back stays** (`kuna_tiedstorekeep.rs (puts_back)`, always on).
+`fill(&y); o = y; inc(&y); y = o; see(&y);` stores the value that `y` had before `inc`. A marker may
+read an older value of its own slot in place of the store, so the `INDIRECT` of `see` read what `fill`
+left, and the store had no reader. It stays now unless no other code can have the slot's address.
+
 **Call and return guards.** For ranges with new addresses, data-flow across
 call sites is made explicit before renaming
 (`heritage.rs (Heritage::guard_calls)`). Each call spec is asked what effect the
