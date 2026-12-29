@@ -22,6 +22,7 @@ use smallvec::SmallVec;
 
 use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::cover::{Cover, PcodeOpSet};
+use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
 use crate::heritage::LoadGuard;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
@@ -248,11 +249,19 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
 
 /// Does `op` read `slot` in the text after a call that may write it, though the program read it
 /// before? `cover` runs from the slot's write to `op`. A marker of the slot itself prints nothing.
+/// A call whose body is known to leave the slot's bytes alone has no part in this: the program may
+/// well read the slot behind it.
 pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
     let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
     let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
-    let mut calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i).get_op());
-    !out.is_some_and(same) && is_shared(fd, slot) && calls.any(|call| op_inside(fd, cover, call))
+    let keeps = |call: &FuncCallSpecs| {
+        let slot = fd.vbank().get(slot);
+        slot.is_some_and(|slot| crate::kuna_calleememory::preserves(fd, call, slot.get_addr(), slot.get_size()))
+    };
+    let mut calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i));
+    !out.is_some_and(same)
+        && is_shared(fd, slot)
+        && calls.any(|call| op_inside(fd, cover, call.get_op()) && !keeps(call))
 }
 
 /// Does the live `op` lie inside `cover`, not at one of its ends?

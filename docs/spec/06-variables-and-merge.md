@@ -905,7 +905,8 @@ apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
 A call that has the slot's address may write it, and once nothing reads the slot behind the call no
 Varnode shows that. `o = x; inc(&x); return o;` printed as `inc(&x); return x;`. Two places now ask
 `kuna_slotloadorder.rs (is_shared)`, whether other code can reach the slot. `Merge::eliminateIntersect`
-cuts a read of the slot off with a COPY ahead of the call (`(reads_across_call)`), and
+cuts a read of the slot off with a COPY ahead of the call (`(reads_across_call)`), unless the callee's
+body shows that it leaves those bytes alone (`kuna_calleememory.rs (preserves)`), and
 `ActionMarkImplied` keeps an expression that reads the slot ahead of a later call or memory operation,
 as it does a LOAD (`(reads_shared_slot)`). A stack parameter has no Symbol before the pipeline ends, so
 nothing marks it as private: `varmap.rs (ScopeLocal::keeps_parameter)` finds it private while the
@@ -1083,14 +1084,14 @@ register; after the merge the emitted C mutates the slot, so it claims a store
 the machine never performs, and if the slot's address escaped earlier — the
 usual case, since an escaped object is why the slot's entry value was
 INDIRECT-only in the first place — a later call handed that object reads a value
-that never existed. Nothing in the merge phalanx catches this. A CPUI_INDIRECT
+that never existed. No Cover shows this. A CPUI_INDIRECT
 is attached only where the storage is still live in the SSA, so a slot whose
 last read happens before the loop carries no INDIRECT at any call after it, its
 cover ends at that read, and `merge_test_required`'s cover intersection has
-nothing to intersect. This is upstream behaviour, not a porting gap — stock
-Ghidra emits the same fabricated store on the same input — so the flag ships
+nothing to intersect. `kuna_slotloadorder.rs (call_sees_write)` refuses the merge
+where such a call follows. Stock Ghidra emits the fabricated store, so the flag ships
 **off** and kuna's default keeps the register local. Turning it on reproduces
-Ghidra's partitioning; leaving it off restores the inert stub exactly, and
+Ghidra's partitioning but for those merges; leaving it off restores the inert stub exactly, and
 `indirectonly` then has no writer and both readers take their more-variables
 branch.
 
