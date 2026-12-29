@@ -1,0 +1,74 @@
+<decompilertest>
+<!--
+A local whose value goes into another local before a call gets its address still has to be
+stored in its own slot: the call reads it there. The copy was propagated into the call's
+effect on the slot, or into the slot's join, so nothing that wrote the slot was left with a
+use, and the store was dropped. The callee then got the value from before.
+clang -target aarch64-linux-gnu -O2 -fwrapv -ffreestanding of:
+u64 swapped(u64 a) { u32 x, y; fill(&x, 4); fill(&y, 4); u32 o = x; if (a & 1) inc(&y, 4);
+  { u32 t = x; x = y; y = t; } see(&y, 4); return a + o; }
+u64 picked(u64 a) { u32 x, y, z; fill(&x, 4); fill(&z, 4); u32 t = x; if (a & 1) t = z;
+  if (a & 2) see(&x, 4); y = t; see(&y, 4); return a; }
+u64 joined(u64 a) { u32 x, y; fill(&x, 4); fill(&y, 4); u32 o = x; if (a & 1) inc(&x, 4);
+  if (a & 2) y = x; else y = o; see(&y, 4); return a; }
+u64 saved(u64 a) { u32 x; fill(&x, 4); u64 b = a * 3; fill(&x, 4); return b + x; }
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff4300d1e00700f9e10700b9e80740b9e90740f9280100b9ff430091c0035fd6
+ff4300d1e00700f9e10700b9e80740b9e90740f92a0140b94801080b280100b9
+ff430091c0035fd6ff4300d1e00700f9e10700b9e80740f9080140b9ff430091
+c0035fd6ffc300d1fd7b01a9fd43009181008052f44f02a9f30300aaa01300d1
+e0ffff97e023009181008052ddffff97b4c35fb8e803142ab3000036e0230091
+81008052dfffff97a8c35fb8e90b40b9e023009181008052e80b00b9a9c31fb8
+e2ffff976002148bf44f42a9fd7b41a9ffc30091c0035fd6ff0301d1fd7b01a9
+fd43009181008052f44f03a9f30300aaa0730091f51300f9c2ffff97a01300d1
+81008052bfffff97b41f40b9b5c35fb893000836a073009181008052cbffff97
+7f0240f2a0630091810080528802951aa81b00b9c5ffff97e00313aaf44f43a9
+fd7b41a9f51340f9ff030191c0035fd6ffc300d1fd7b01a9fd43009181008052
+f44f02a9f30300aaa01300d1a5ffff97e023009181008052a2ffff97b4c35fb8
+e803142ab3000036a01300d181008052a4ffff97a8c35fb87f027ff2e0230091
+810080528802881ae80b00b9a7ffff97e00313aaf44f42a9fd7b41a9ffc30091
+c0035fd6fd7bbea9fd030091f30b00f9f30300aaa07300918100805289ffff97
+a0730091810080527306138b85ffff97a81f40b96002088bf30b40f9fd7bc2a8
+c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="inc"/>
+<symbol space="ram" offset="0x100048" name="see"/>
+<symbol space="ram" offset="0x100064" name="swapped"/>
+<symbol space="ram" offset="0x1000d8" name="picked"/>
+<symbol space="ram" offset="0x100150" name="joined"/>
+<symbol space="ram" offset="0x1001c4" name="saved"/>
+</binaryimage>
+<script>
+  <com>lo fu swapped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu picked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu saved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="MOVEDVALUE-A64 #1: swapped stores the first value in the slot that see gets" min="1" max="1">v[0-9]+ = v[0-9]+;
+v[0-9]+ = v[0-9]+;
+see\(&amp;v[0-9]+,4\);
+return a0 \+ v[0-9]+;</stringmatch>
+<stringmatch name="MOVEDVALUE-A64 #2: picked stores the chosen value in its slot" min="1" max="1">v[0-9]+ = v[0-9]+;
+if \(a0 &amp; 1\)
+v[0-9]+ = v[0-9]+;
+see\(&amp;v[0-9]+,4\);</stringmatch>
+<stringmatch name="MOVEDVALUE-A64 #3: joined stores the old or the new value in its slot" min="1" max="1">v[0-9]+ = v[0-9]+;
+if \(a0 &amp; 2\)
+v[0-9]+ = v[0-9]+;
+see\(&amp;v[0-9]+,4\);</stringmatch>
+<stringmatch name="MOVEDVALUE-A64 #4: saved needs no store" min="1" max="1">fill\(&amp;v[0-9]+,4\);
+fill\(&amp;v[0-9]+,4\);
+return .*(v[0-9]+ \+ a0 \* 3|a0 \* 3 \+ .*v[0-9]+);</stringmatch>
+</decompilertest>

@@ -2322,3 +2322,7 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-movedvalue{,-a64}.xml` checks a local whose value goes into another local before a
+call gets its address: the other local's slot is stored, also behind a branch that stores
+only one of two values. `saved` needs no store.

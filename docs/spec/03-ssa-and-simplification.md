@@ -581,6 +581,14 @@ between them. The mark is carried onto each partition cell,
 which claims nothing new — a piece of a store is a store — and the copy prints
 in full.
 
+**A marker that takes its value from another place is a store as well**
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
+(stores_marker)`, always on). `fill(&x); o = x; if (a) inc(&x); y = b ? x : o;
+see(&y);` merges both values of `x` in a register. `RulePropagateCopy` gives the
+result to the `INDIRECT` of `see` or to the slot's own `MULTIEQUAL`, and the store
+goes without a reader. Nothing then marked the slot as written, so dead-code
+elimination took the marker too, and `see` got a local that nothing sets.
+
 **Call and return guards.** For ranges with new addresses, data-flow across
 call sites is made explicit before renaming
 (`heritage.rs (Heritage::guard_calls)`). Each call spec is asked what effect the

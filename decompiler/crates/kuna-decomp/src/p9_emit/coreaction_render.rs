@@ -1582,7 +1582,7 @@ fn directwrite_apply(data: &mut Funcdata, propagate_indirect: bool) -> ApplyResu
                     propagate = false;
                     src.get_addr() != out.get_addr() || out.is_persist()
                 } else {
-                    false
+                    stores_marker(data, op, vn)
                 }
             } else if vn.is_persist() {
                 true
@@ -1625,6 +1625,16 @@ fn directwrite_apply(data: &mut Funcdata, propagate_indirect: bool) -> ApplyResu
         }
     }
     0
+}
+
+/// Does the marker `op` with the result `out` stand for a store into the frame? Copy propagation puts a
+/// stored value into the marker that reads the slot, and the store itself goes. The value then comes
+/// from another place than the slot.
+fn stores_marker(data: &Funcdata, op: &crate::op::PcodeOp, out: &crate::varnode::Varnode) -> bool {
+    let values = if op.code() == OpCode::CPUI_INDIRECT { 1 } else { op.num_input() };
+    let moved = |id: &VarnodeId| data.vbank().get(*id).is_some_and(|value| value.get_addr() != out.get_addr());
+    out.get_space().get_type() == spacetype::IPTR_SPACEBASE
+        && (0..values).filter_map(|i| op.get_in(i)).filter(moved).any(|id| stack_copy_from_marker(data, id))
 }
 
 /// A stack-store COPY may read a marker directly or through one more COPY.
