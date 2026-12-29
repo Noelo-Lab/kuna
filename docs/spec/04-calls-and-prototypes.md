@@ -650,7 +650,13 @@ parameter, `ParamListStandard::assign_address` tries each decoded `ModelRule`
 in order — first non-fail response wins — and only when every rule fails falls
 back to the classic algorithm: map the type's metatype to a storage class and
 take the first unconsumed entry of that class (or a general one) that fits
-(`assign_address_fallback`). A too-big return value degrades to the
+(`assign_address_fallback`). When a declared value uses only part of a
+joined entry, its storage names just those bytes after justification
+(`ParamEntry::get_addr_by_slot_justify`). A six-byte result in two four-byte
+registers uses the low register and the low two bytes of the high register:
+at offset zero on little-endian machines, two on big-endian machines.
+An implied floating-point extension still uses the entire physical register.
+A too-big return value degrades to the
 **hidden-return** protocol: the output is rewritten as return-by-pointer
 (`INDIRECTSTORAGE`) and a synthetic pointer parameter is prepended to the input
 list, drawn from the dedicated hidden-return class or the normal pointer slots
