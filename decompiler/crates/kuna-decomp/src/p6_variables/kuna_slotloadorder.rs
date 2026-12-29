@@ -10,7 +10,8 @@
 //! y = frame[i];` and `frame[i]` read `t` when it indexes the slot.
 //! [`load_sees_write`] finds a guarded `LOAD` of the slot's bytes that is
 //! reached from a write of the value before the slot is written again.
-//! [`call_sees_write`] does the same for a call that may hold the slot's address.
+//! [`call_sees_write`] does the same for a call that may hold the slot's address, and for a
+//! `LOAD` through one of several known addresses. It is asked in the forced merges as well.
 
 use std::rc::Rc;
 
@@ -21,6 +22,7 @@ use smallvec::SmallVec;
 use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::cover::{Cover, PcodeOpSet};
 use crate::funcdata::Funcdata;
+use crate::heritage::LoadGuard;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
 use crate::op::PcodeOp;
@@ -72,6 +74,9 @@ pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash, P: Copy + Defaul
 }
 
 type Events = SmallVec<[(uintm, Meets); 2]>;
+
+/// The order numbers of some ops of each block.
+type Orders = FxHashMap<BlockId, SmallVec<[uintm; 2]>>;
 
 /// Basic-block order numbers are strictly increasing in list order. Only
 /// guarded loads and writes can end the walk. Load wins when a single
@@ -135,11 +140,25 @@ fn successors(fd: &Funcdata, block: BlockId, out: &mut Vec<BlockId>) {
     out.extend((0..flow.size_out()).map(|i| flow.get_out(i)));
 }
 
+/// The guarded `LOAD`s that may read one of the frame bytes `first` to `last`.
+fn guarded_loads(fd: &Funcdata, first: u64, last: u64) -> impl Iterator<Item = (&LoadGuard, &PcodeOp)> {
+    let stack = fd.get_arch().manage().get_stack_space();
+    fd.get_load_guards()
+        .iter()
+        .filter(move |g| {
+            !g.dynamic_stack
+                && stack.is_some_and(|stack| Rc::ptr_eq(&g.spc, stack))
+                && first <= g.maximum_offset
+                && last >= g.minimum_offset
+                && g.is_valid(fd, OpCode::CPUI_LOAD)
+        })
+        .filter_map(|g| Some((g, fd.obank().get(g.op)?)))
+}
+
 /// Is a guarded `LOAD` that may read the frame bytes of `slot` reached from one of the
 /// [`value_writes`] of `value` before `slot` is written?
 pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVariableId) -> bool {
-    let guards = fd.get_load_guards();
-    if guards.is_empty() {
+    if fd.get_load_guards().is_empty() {
         return false;
     }
     let Some(stack) = fd.get_arch().manage().get_stack_space() else {
@@ -159,18 +178,10 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
     };
     let mut events: FxHashMap<BlockId, Events> = FxHashMap::default();
     let mut has_load = false;
-    for g in guards {
-        if !g.dynamic_stack
-            && Rc::ptr_eq(&g.spc, stack)
-            && first <= g.maximum_offset
-            && last >= g.minimum_offset
-            && g.is_valid(fd, OpCode::CPUI_LOAD)
-        {
-            has_load = true;
-            let op = fd.obank().get(g.op).expect("valid load guard");
-            if let Some(block) = op.get_parent() {
-                events.entry(block).or_default().push((op.get_seq_num().get_order(), Meets::Load));
-            }
+    for (_, op) in guarded_loads(fd, first, last) {
+        has_load = true;
+        if let Some(block) = op.get_parent() {
+            events.entry(block).or_default().push((op.get_seq_num().get_order(), Meets::Load));
         }
     }
     if !has_load {
@@ -190,10 +201,11 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
 
 /// Is a call reached from one of the [`value_writes`] of `value` before the frame slot of
 /// `slot` is written, when a call can hold the slot's address? The call reads the bytes the
-/// program left in the slot, and no Varnode shows it. `calls` is the merge's sorted set of the
-/// ops that may write the frame. A live marker of the slot ends a path as a write does: it
-/// reads the slot's old value there, and a Cover shows that. The walk has no block limit:
-/// what holds for two values must hold for them joined, or a forced merge fails half way.
+/// program left in the slot, and no Varnode shows it. So does a `LOAD` whose addresses are
+/// known. `calls` is the merge's sorted set of the ops that may write the frame. A live marker
+/// of the slot ends a path as a write does: it reads the slot's old value there, and a Cover
+/// shows that. The walk has no block limit: what holds for two values must hold for them
+/// joined, or a forced merge fails half way.
 pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariableId, calls: &PcodeOpSet) -> bool {
     let high = |id| fd.high_bank().get(id);
     let Some(id) = fd.vbank().get(slot).and_then(|v| v.get_high()).filter(|_| is_shared(fd, slot)) else {
@@ -204,7 +216,14 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
     if starts.is_empty() {
         return false;
     }
-    let mut writes: FxHashMap<BlockId, SmallVec<[uintm; 2]>> = FxHashMap::default();
+    let mut loads = Orders::default();
+    let bytes = fd.vbank().get(slot).map(|v| (v.get_offset(), v.get_offset().wrapping_add(v.get_size() as u64 - 1)));
+    for (_, op) in bytes.into_iter().flat_map(|(a, b)| guarded_loads(fd, a, b)).filter(|(g, _)| g.is_range_locked()) {
+        if let Some(block) = op.get_parent() {
+            loads.entry(block).or_default().push(op.get_seq_num().get_order());
+        }
+    }
+    let mut writes = Orders::default();
     for v in (0..tied.num_instances()).filter_map(|i| fd.vbank().get(tied.get_instance(i))) {
         let def = v.get_def().and_then(|op| fd.obank().get(op));
         if let Some(op) = def.filter(|op| !op.is_dead() && (!op.is_marker() || v.is_addr_tied())) {
@@ -215,10 +234,10 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
     }
     let mut scan = |block: BlockId, after: Option<uintm>| {
         let is_call = |op| fd.obank().get(op).is_some_and(|op| op.is_call());
-        let call = calls.ops_after(fd.block_index_pub(block), after).find(|&(op, _)| is_call(op));
-        let write = writes.get(&block).and_then(|w| w.iter().copied().filter(|&o| after.is_none_or(|a| o > a)).min());
-        match (call, write) {
-            (Some((_, call)), write) if write.is_none_or(|w| call <= w) => Meets::Load,
+        let next = |orders: &Orders| orders.get(&block)?.iter().copied().filter(|&o| after.is_none_or(|a| o > a)).min();
+        let call = calls.ops_after(fd.block_index_pub(block), after).find(|&(op, _)| is_call(op)).map(|(_, order)| order);
+        match (call.into_iter().chain(next(&loads)).min(), next(&writes)) {
+            (Some(read), write) if write.is_none_or(|w| read <= w) => Meets::Load,
             (_, Some(_)) => Meets::Write,
             _ => Meets::Nothing,
         }

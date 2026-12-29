@@ -916,7 +916,10 @@ Such a call also reads the slot. `get(&s); x = s; do x = step(x); while (x < 100
 calls and so also before a forced merge, keeps a value apart when a call follows one of its writes
 before the slot is written. A COPY of the slot is no such write. A store right after the definition
 ends the path, and so does a live MULTIEQUAL or INDIRECT of the slot, whose input's Cover shows the old
-value. When the value is an input of a forced merge, the merge trims that input.
+value. When the value is an input of a forced merge, the merge trims that input. A LOAD through one
+of several frame addresses, whose guard has its range, counts as such a call for the bytes of that range:
+`s = *p; t = *q; x = s; y = t;`, with `p` and `q` each at `x` or `y`, printed `x = *p; y = *q;`, and the
+second LOAD read the new `x`.
 
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching

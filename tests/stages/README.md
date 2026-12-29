@@ -2332,3 +2332,6 @@ changes it: the read stays in front of the call. `after` reads it behind the cal
 
 `kuna-latecallread{,-a64}.xml` checks a value that starts from a local and changes in a
 register, while a later call still reads the local: it gets a variable of its own.
+
+`kuna-loadswap{,-a64}.xml` checks a swap through two chosen pointers: both locals are read
+before one is written. `single` reads one.

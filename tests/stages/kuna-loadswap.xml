@@ -1,0 +1,45 @@
+<decompilertest>
+<!--
+Two pointers are each at one of two locals, and both locals are read through them before either is
+written. The first store printed ahead of the second load, which then read the new value. The value
+has to stay in its register until the slot is written. `single` reads once and needs none.
+clang -target x86_64-linux-gnu -O2 -fwrapv -ffreestanding -fomit-frame-pointer of:
+u64 through(u64 a, u64 b, u32 *q) { u32 x, z; fill(&x, 4); fill(&z, 4); u32 *p = &x; u32 *r = &z; if (a & 1) { sink(a); p = &z; r = &x; } u32 s = *p; u32 t = *r; x = s; z = t; if (b & 8) fill(&x, 4); else *q = t; see(&x, 4); see(&z, 4); return a; }
+u64 single(u64 a, u64 b) { u32 x, z; fill(&x, 4); fill(&z, 4); u32 *p = &x; if (a & 1) { sink(a); p = &z; } x = *p + 1; if (b & 8) fill(&z, 4); see(&x, 4); see(&z, 4); return a; }
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48897c24f8897424f48b4424f4488b4c24f88901c3662e0f1f84000000000090
+48897c24f0897424fc488b4424f08b00c3662e0f1f8400000000000f1f440000
+48897c24f8c3662e0f1f8400000000004157415641554154534883ec104989d6
+4989f74889fb4c8d6424084c89e7be04000000e888ffffff4c8d6c240c4c89ef
+be04000000e876fffffff6c30174124889dfe8a9ffffff4c8d64240c4c8d6c24
+08418b0c24418b4500894c24088944240c41f6c7087505418906eb0f488d7c24
+08be04000000e835ffffff488d7c2408be04000000e846ffffff488d7c240cbe
+04000000e837ffffff4889d84883c4105b415c415d415e415fc3660f1f440000
+41574156415453504989f64889fb4c8d7c24044c89ffbe04000000e8e0feffff
+4989e44c89e7be04000000e8d0fefffff6c301740b4889dfe803ffffff4d89e7
+418b07ffc08944240441f6c608740d4889e7be04000000e8a4feffff488d7c24
+04be04000000e8b5feffff4889e7be04000000e8a8feffff4889d84883c4085b
+415c415e415fc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="see"/>
+<symbol space="ram" offset="0x100040" name="sink"/>
+<symbol space="ram" offset="0x100050" name="through"/>
+<symbol space="ram" offset="0x100100" name="single"/>
+</binaryimage>
+<script>
+  <com>lo fu through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOADSWAP #1: through reads both before it writes one" min="1" max="1">v[0-9]+ = \*v[0-9]+;
+v[0-9]+ = \*v[0-9]+;
+v[0-9]+ = v[0-9]+;</stringmatch>
+<stringmatch name="LOADSWAP #2: single reads once" min="1" max="1">\*v[0-9]+ \+ 1;</stringmatch>
+</decompilertest>
