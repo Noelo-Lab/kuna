@@ -4835,6 +4835,8 @@
     "data:WHILELO: scalar comparison remains live in the control",
     "data:WHILELO: the halfword predicate from zero reaches its store",
     "data:WHILELO: unused byte counts are discarded",
+    "data:WIDESHIFT #1: every arithmetic shift by the width or more gives the sign",
+    "data:WIDESHIFT #2: only the left shift gives zero",
     "data:WINCONSTANTS #10: two members compared",
     "data:WINCONSTANTS #11: a member stored",
     "data:WINCONSTANTS #12: a predefined key and an access right",
