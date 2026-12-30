@@ -458,6 +458,7 @@ define token instr (32)
   qv2223		= (22,23)  # HVX Vector predicate reg (Q0..Q3)
   
   mu			= (13,13)  # M0/M1 reg
+  csu			= (13,13)  # CS0/CS1 reg, the start of the buffer of M0/M1
   
   cs5			= (16,20)  # 32-bit control reg
   css5			= (16,20)  # dual 32-bit control reg
@@ -689,6 +690,7 @@ attach variables [ cdd5_ ]
 	  C25C24_ _ C27C26_ _ C29C28_ _ UTIMER_ _ ];
   
 attach variables [ mu ] [ M0 M1 ];
+attach variables [ csu ] [ CS0 CS1 ];
 
 attach variables [ pu12 pu25 ] [ P0 P1 ];
 attach variables [ pu12_ pu25_ ] [ P0.new P1.new ];

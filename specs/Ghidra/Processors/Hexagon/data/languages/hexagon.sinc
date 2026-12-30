@@ -7,7 +7,7 @@ define pcodeop lock;
 define pcodeop unlock;
 define pcodeop lock_valid;
 define pcodeop bitReverse;
-define pcodeop circularAdd;
+define pcodeop circularAdd; # (pointer, signed byte increment, Mu, start of the buffer)
 define pcodeop countTrailingZeros;
 define pcodeop countTrailingOnes;
 define pcodeop countLeadingBits;
@@ -1128,8 +1128,6 @@ LdMemRsRelxC9d: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 3; ] { export *[ram]:
 LdMemRsRelxC9w: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 2; ] { export *[ram]:4 LdAddrRsRelxC9; }
 LdMemRsRelxC9h: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 1; ] { export *[ram]:2 LdAddrRsRelxC9; }
 LdMemRsRelxC9b0: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 0; ] { export *[ram]:1 LdAddrRsRelxC9; }
-LdMemRsRelxC9b1: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 1; ] { export *[ram]:1 LdAddrRsRelxC9; }
-LdMemRsRelxC9b2: LdAddrRsRelxC9	is LdAddrRsRelxC9 [ shift = 2; ] { export *[ram]:1 LdAddrRsRelxC9; }
 
 # Class-9 Load Memory: Rx++#s4 -- 'cond=1' context must be set by conditional instructions!
 LdAddrAIS4C9: "("^rx5^"++#"^inc^")"		is cond=0 & rx5 & rx5_ & s0508 [ inc = s0508 << shift; ] {
@@ -1150,20 +1148,21 @@ LdMemAIS4C9d: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 3; ] { export *[ram]:8 LdAd
 LdMemAIS4C9w: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 2; ] { export *[ram]:4 LdAddrAIS4C9; }
 LdMemAIS4C9h: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 1; ] { export *[ram]:2 LdAddrAIS4C9; }
 LdMemAIS4C9b0: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 0; ] { export *[ram]:1 LdAddrAIS4C9; }
-LdMemAIS4C9b1: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 1; ] { export *[ram]:1 LdAddrAIS4C9; }
-LdMemAIS4C9b2: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 2; ] { export *[ram]:1 LdAddrAIS4C9; }
+
+# The shift of the access as an operand, for increments that come from a register
+AccessShift: n		is mu [ n = shift + 0; ] { export *[const]:4 n; }
 
 # Class-9 Load Memory: Rx++#s4:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu & s0508 
+LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=0 & rx5 & rx5_ & mu & csu & s0508 
 		[ inc = s0508 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:4, mu, csu);
 	export rx5; 
  <<COMMIT>>
   	rx5 = tmp;
 }
-LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu & s0508 
+LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=1 & rx5 & rx5_ & mu & csu & s0508 
 		[ inc = s0508 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:4, mu, csu);
 	export rx5; 
  <<COMMIT_COND>>
 	if (ConditionReg == 0) goto <nocommit>;
@@ -1174,30 +1173,28 @@ LdMemAIS4CircMuC9d: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 3; ] { ex
 LdMemAIS4CircMuC9w: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 2; ] { export *[ram]:4 LdAddrAIS4CircMuC9; }
 LdMemAIS4CircMuC9h: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 1; ] { export *[ram]:2 LdAddrAIS4CircMuC9; }
 LdMemAIS4CircMuC9b0: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 0; ] { export *[ram]:1 LdAddrAIS4CircMuC9; }
-LdMemAIS4CircMuC9b1: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 1; ] { export *[ram]:1 LdAddrAIS4CircMuC9; }
-LdMemAIS4CircMuC9b2: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 2; ] { export *[ram]:1 LdAddrAIS4CircMuC9; }
 
 # Class-9 Load Memory: Rx++I:circ(Mu) -- 'cond=1' context must be set by conditional instructions! 
-LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu {
-	i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"	is cond=0 & rx5 & rx5_ & mu & csu & AccessShift {
+	i:4 = (((mu s>> 21) & 0xffffff80) | zext(mu[17,7])) << AccessShift; # I is a signed count of elements
+	tmp:4 = circularAdd(rx5, i, mu, csu);
 	export rx5; 
  <<COMMIT>>
   	rx5 = tmp;
 }
-LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu {
-	i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & rx5 & rx5_ & mu & csu & AccessShift {
+	i:4 = (((mu s>> 21) & 0xffffff80) | zext(mu[17,7])) << AccessShift; # I is a signed count of elements
+	tmp:4 = circularAdd(rx5, i, mu, csu);
 	export rx5;
  <<COMMIT_COND>>
 	if (ConditionReg == 0) goto <nocommit>;
 	rx5 = tmp;
   <nocommit>
 }
-LdMemAIICircMuC9d: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:8 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9w: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:4 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9h: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:2 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9b: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:1 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9d: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 3; ] { export *[ram]:8 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9w: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 2; ] { export *[ram]:4 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9h: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 1; ] { export *[ram]:2 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9b: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 0; ] { export *[ram]:1 LdAddrAIICircMuC9; }
  
 # Class-9 Load Memory: Rx++Mu and Rx++Mu:brev - op25 selects mode -- 'cond=1' context must be set by conditional instructions!
 LdAddrAIMuC9: "("^rx5^"++"^mu^")"		is cond=0 & op25=0 & rx5 & rx5_ & mu {
@@ -1217,14 +1214,16 @@ LdAddrAIMuC9: "("^rx5^"++"^mu^")"		is cond=1 & op25=0 & rx5 & rx5_ & mu {
   <nocommit>
 }
 LdAddrAIMuC9: "("^rx5^"++"^mu^":brev)"	is cond=0 & op25=1 & rx5 & rx5_ & mu {
-	ptr:4 = (rx5 & 0xffff0000) + bitReverse(rx5 & 0x0ffff);
+	low:2 = bitReverse(rx5:2);
+	ptr:4 = (rx5 & 0xffff0000) | zext(low);
 	tmp:4 = rx5 + mu;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp;
 }
 LdAddrAIMuC9: "("^rx5^"++"^mu^":brev)"	is cond=1 & op25=1 & rx5 & rx5_ & mu {
-	ptr:4 = (rx5 & 0xffff0000) + bitReverse(rx5 & 0x0ffff);
+	low:2 = bitReverse(rx5:2);
+	ptr:4 = (rx5 & 0xffff0000) | zext(low);
 	tmp:4 = rx5 + mu;
 	export ptr;
  <<COMMIT_COND>>
@@ -1352,17 +1351,17 @@ StMemAIS4C10h: StAddrAIS4C10	is StAddrAIS4C10 [ shift = 1; ] { export *[ram]:2 S
 StMemAIS4C10b: StAddrAIS4C10	is StAddrAIS4C10 [ shift = 0; ] { export *[ram]:1 StAddrAIS4C10; }
 
 # Class-10 Store Memory: Rx++#s4:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & i1=0 & s0306 
+StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & csu & i1=0 & s0306 
 		[ inc = s0306 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:4, mu, csu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp; 
 }
-StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & i1=0 & s0306 
+StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & csu & i1=0 & s0306 
 		[ inc = s0306 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:4, mu, csu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT_COND>>
@@ -1376,17 +1375,17 @@ StMemAIS4CircMuC10h: StAddrAIS4CircMuC10	is StAddrAIS4CircMuC10 [ shift = 1; ] {
 StMemAIS4CircMuC10b: StAddrAIS4CircMuC10	is StAddrAIS4CircMuC10 [ shift = 0; ] { export *[ram]:1 StAddrAIS4CircMuC10; }
 
 # Class-10 Store Memory: Rx++I:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & i1=1 {
-	i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & csu & i1=1 & AccessShift {
+	i:4 = (((mu s>> 21) & 0xffffff80) | zext(mu[17,7])) << AccessShift; # I is a signed count of elements
+	tmp:4 = circularAdd(rx5, i, mu, csu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp; 
 }
-StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & i1=1 {
-	i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & csu & i1=1 & AccessShift {
+	i:4 = (((mu s>> 21) & 0xffffff80) | zext(mu[17,7])) << AccessShift; # I is a signed count of elements
+	tmp:4 = circularAdd(rx5, i, mu, csu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT_COND>>
@@ -1394,10 +1393,10 @@ StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5
 	rx5 = tmp;
   <nocommit>
 }
-StMemAIICircMuC10d: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:8 StAddrAIICircMuC10; }
-StMemAIICircMuC10w: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:4 StAddrAIICircMuC10; }
-StMemAIICircMuC10h: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:2 StAddrAIICircMuC10; }
-StMemAIICircMuC10b: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:1 StAddrAIICircMuC10; }
+StMemAIICircMuC10d: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 3; ] { export *[ram]:8 StAddrAIICircMuC10; }
+StMemAIICircMuC10w: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 2; ] { export *[ram]:4 StAddrAIICircMuC10; }
+StMemAIICircMuC10h: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 1; ] { export *[ram]:2 StAddrAIICircMuC10; }
+StMemAIICircMuC10b: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 0; ] { export *[ram]:1 StAddrAIICircMuC10; }
 
 # Class-10 Store Memory: Rx++Mu and Rx++Mu:brev - op25 selects mode -- 'cond=1' context must be set by conditional instructions!
 StAddrAIMuC10: "("^rx5^"++"^mu^")"	is cond=0 & op2527=6 & rx5 & rx5_ & mu {
@@ -1417,14 +1416,16 @@ StAddrAIMuC10: "("^rx5^"++"^mu^")"	is cond=1 & op2527=6 & rx5 & rx5_ & mu {
   <nocommit>
 }
 StAddrAIMuC10: "("^rx5^"++"^mu^":brev)"	is cond=0 & op2527=7 & rx5 & rx5_ & mu {
-	ptr:4 = (rx5 & 0xffff0000) + bitReverse(rx5 & 0x0ffff);
+	low:2 = bitReverse(rx5:2);
+	ptr:4 = (rx5 & 0xffff0000) | zext(low);
 	tmp:4 = rx5 + mu;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp;
 }
 StAddrAIMuC10: "("^rx5^"++"^mu^":brev)"	is cond=1 & op2527=7 & rx5 & rx5_ & mu {
-	ptr:4 = (rx5 & 0xffff0000) + bitReverse(rx5 & 0x0ffff);
+	low:2 = bitReverse(rx5:2);
+	ptr:4 = (rx5 & 0xffff0000) | zext(low);
 	tmp:4 = rx5 + mu;
 	export ptr;
  <<COMMIT_COND>>
@@ -7949,9 +7950,9 @@ define pcodeop memcpy;
 #    1  0  0  1  1  0  1  0  1  0  0  f  f  f  f  f  P  P  0  1  I  I  I  I  +  I  I  y  y  y  y  y  
 
 
-:memb_fifo Rdd5,LdMemRsAssignxC9b EndPacket	is iclass=9 & op2127=0x54 & op1213=1 & op7=0 & LdMemRsAssignxC9b & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemRsAssignxC9b EndPacket	is iclass=9 & op2127=0x54 & op1213=1 & op7=0 & LdMemRsAssignxC9b & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemRsAssignxC9b;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -7960,9 +7961,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  0  i  i  0  1  0  0  s  s  s  s  s  P  P  i  i  i  i  i  i  i  i  i  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemRsRelxC9b0 EndPacket	is iclass=9 & op27=0 & op2124=4 & LdMemRsRelxC9b0 & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemRsRelxC9b0 EndPacket	is iclass=9 & op27=0 & op2124=4 & LdMemRsRelxC9b0 & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemRsRelxC9b0;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -7971,9 +7972,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  0  0  1  0  0  t  t  t  t  t  P  P  n  1  I  I  I  I  n  I  I  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemRsRelShiftxC9b EndPacket	is iclass=9 & op2127=0x64 & op12=1 & LdMemRsRelShiftxC9b & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemRsRelShiftxC9b EndPacket	is iclass=9 & op2127=0x64 & op12=1 & LdMemRsRelShiftxC9b & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemRsRelShiftxC9b;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -7982,9 +7983,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  1  0  0  z  z  z  z  z  P  P  0  0  +  +  +  i  i  i  i  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemAIS4C9b0 EndPacket	is iclass=9 & op2127=0x54 & op0913=0 & LdMemAIS4C9b0 & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemAIS4C9b0 EndPacket	is iclass=9 & op2127=0x54 & op0913=0 & LdMemAIS4C9b0 & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemAIS4C9b0;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -7993,9 +7994,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  1  0  0  z  z  z  z  z  P  P  u  0  +  +  0  i  i  i  i  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemAIS4CircMuC9b0 EndPacket	is iclass=9 & op2127=0x44 & op0912=0 & LdMemAIS4CircMuC9b0 & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemAIS4CircMuC9b0 EndPacket	is iclass=9 & op2127=0x44 & op0912=0 & LdMemAIS4CircMuC9b0 & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemAIS4CircMuC9b0;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -8009,9 +8010,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  0  1  0  0  z  z  z  z  z  P  P  u  0  +  +  +  +  0  +  +  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemAIMuC9b EndPacket	is iclass=9 & op2627=3 & op2124=4 & op0512=0 & LdMemAIMuC9b & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemAIMuC9b EndPacket	is iclass=9 & op2627=3 & op2124=4 & op0512=0 & LdMemAIMuC9b & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemAIMuC9b;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -8020,9 +8021,9 @@ define pcodeop memcpy;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  1  0  0  z  z  z  z  z  P  P  u  0  +  +  1  +  0  +  +  y  y  y  y  y  
 
-:memb_fifo Rdd5,LdMemAIICircMuC9b EndPacket	is iclass=9 & op2127=0x44 & op0512=0x10 & LdMemAIICircMuC9b & Rdd5 & $(END_PACKET) {
+:memb_fifo Rdd5,LdMemAIICircMuC9b EndPacket	is iclass=9 & op2127=0x44 & op0512=0x10 & LdMemAIICircMuC9b & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_byte = LdMemAIICircMuC9b;
-	Rdd5 = (Rdd5 >> 8) | (zext(tmp_byte) << 56);
+	Rdd5 = (rdd5 >> 8) | (zext(tmp_byte) << 56);
 	build EndPacket;
 }
 
@@ -8032,11 +8033,22 @@ define pcodeop memcpy;
 #    1  0  0  1  1  0  1  0  0  0  1  f  f  f  f  f  P  P  0  1  I  I  I  I  +  I  I  d  d  d  d  d  
 
 # TODO: Uncertain how dest register is modified - could be very simple
-define pcodeop membh32; # It is assumed that a byte is loaded from memory at the specified address
-define pcodeop membh64; # It is assumed that a byte is loaded from memory at the specified address
+macro unpackSigned16to32(src2, dest4) {
+	lo:2 = sext(src2:1);
+	hi:2 = src2 s>> 8;
+	dest4 = (zext(hi) << 16) | zext(lo);
+}
 
-:membh Rd5,LdMemRsAssignxC9b EndPacket	is iclass=9 & op2127=0x51 & op1213=1 & op7=0 & Rd5 & LdMemRsAssignxC9b & $(END_PACKET) {
-	Rd5 = membh32(LdMemRsAssignxC9b);
+macro unpackSigned32to64(src4, dest8) {
+	b0:2 = sext(src4:1);
+	b1:2 = sext(src4[8,8]);
+	b2:2 = sext(src4[16,8]);
+	b3:2 = sext(src4[24,8]);
+	dest8 = (zext(b3) << 48) | (zext(b2) << 32) | (zext(b1) << 16) | zext(b0);
+}
+
+:membh Rd5,LdMemRsAssignxC9h EndPacket	is iclass=9 & op2127=0x51 & op1213=1 & op7=0 & Rd5 & LdMemRsAssignxC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemRsAssignxC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8045,8 +8057,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  0  i  i  0  0  0  1  s  s  s  s  s  P  P  i  i  i  i  i  i  i  i  i  d  d  d  d  d  
 
-:membh Rd5,LdMemRsRelxC9b1 EndPacket	is iclass=9 & op27=0 & op2224=0 & op21=1 & Rd5 & LdMemRsRelxC9b1 & $(END_PACKET) {
-	Rd5 = membh32(LdMemRsRelxC9b1);
+:membh Rd5,LdMemRsRelxC9h EndPacket	is iclass=9 & op27=0 & op2224=0 & op21=1 & Rd5 & LdMemRsRelxC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemRsRelxC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8055,8 +8067,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  0  0  0  0  1  t  t  t  t  t  P  P  n  1  I  I  I  I  n  I  I  d  d  d  d  d  
 
-:membh Rd5,LdMemRsRelShiftxC9b EndPacket	is iclass=9 & op2127=0x61 & op12=1 & Rd5 & LdMemRsRelShiftxC9b & $(END_PACKET) {
-	Rd5 = membh32(LdMemRsRelShiftxC9b);
+:membh Rd5,LdMemRsRelShiftxC9h EndPacket	is iclass=9 & op2127=0x61 & op12=1 & Rd5 & LdMemRsRelShiftxC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemRsRelShiftxC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8065,8 +8077,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  0  0  1  z  z  z  z  z  P  P  0  0  +  +  +  i  i  i  i  d  d  d  d  d  
 
-:membh Rd5,LdMemAIS4C9b1 EndPacket		is iclass=9 & op2127=0x51 & op0913=0 & Rd5 & LdMemAIS4C9b1 & $(END_PACKET) {
-	Rd5 = membh32(LdMemAIS4C9b1);
+:membh Rd5,LdMemAIS4C9h EndPacket		is iclass=9 & op2127=0x51 & op0913=0 & Rd5 & LdMemAIS4C9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemAIS4C9h, Rd5);
 	build EndPacket;
 }
 
@@ -8075,8 +8087,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  0  0  1  z  z  z  z  z  P  P  u  0  +  +  0  i  i  i  i  d  d  d  d  d  
 
-:membh Rd5,LdMemAIS4CircMuC9b1 EndPacket	is iclass=9 & op2127=0x41 & op0912=0 & Rd5 & LdMemAIS4CircMuC9b1 & $(END_PACKET) {
-	Rd5 = membh32(LdMemAIS4CircMuC9b1);
+:membh Rd5,LdMemAIS4CircMuC9h EndPacket	is iclass=9 & op2127=0x41 & op0912=0 & Rd5 & LdMemAIS4CircMuC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemAIS4CircMuC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8090,8 +8102,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  0  0  0  1  z  z  z  z  z  P  P  u  0  +  +  +  +  0  +  +  d  d  d  d  d  
 
-:membh Rd5,LdMemAIMuC9b EndPacket		is iclass=9 & op2627=3 & op2124=1 & op0512=0 & Rd5 & LdMemAIMuC9b & $(END_PACKET) {
-	Rd5 = membh32(LdMemAIMuC9b);
+:membh Rd5,LdMemAIMuC9h EndPacket		is iclass=9 & op2627=3 & op2124=1 & op0512=0 & Rd5 & LdMemAIMuC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemAIMuC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8100,8 +8112,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  0  0  1  z  z  z  z  z  P  P  u  0  +  +  1  +  0  +  +  d  d  d  d  d  
 
-:membh Rd5,LdMemAIICircMuC9b EndPacket	is iclass=9 & op2127=0x41 & op0512=0x10 & Rd5 & LdMemAIICircMuC9b & $(END_PACKET) {
-	Rd5 = membh32(LdMemAIICircMuC9b);
+:membh Rd5,LdMemAIICircMuC9h EndPacket	is iclass=9 & op2127=0x41 & op0512=0x10 & Rd5 & LdMemAIICircMuC9h & $(END_PACKET) {
+	unpackSigned16to32(LdMemAIICircMuC9h, Rd5);
 	build EndPacket;
 }
 
@@ -8110,8 +8122,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  1  1  1  f  f  f  f  f  P  P  0  1  I  I  I  I  +  I  I  d  d  d  d  d  
 
-:membh Rdd5,LdMemRsAssignxC9b EndPacket	is iclass=9 & op2127=0x57 & op1213=1 & op7=0 & Rdd5 & LdMemRsAssignxC9b & $(END_PACKET) {
-	Rdd5 = membh64(LdMemRsAssignxC9b);
+:membh Rdd5,LdMemRsAssignxC9w EndPacket	is iclass=9 & op2127=0x57 & op1213=1 & op7=0 & Rdd5 & LdMemRsAssignxC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemRsAssignxC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8120,8 +8132,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  0  i  i  0  1  1  1  s  s  s  s  s  P  P  i  i  i  i  i  i  i  i  i  d  d  d  d  d  
 
-:membh Rdd5,LdMemRsRelxC9b2 EndPacket	is iclass=9 & op27=0 & op2224=3 & op21=1 & Rdd5 & LdMemRsRelxC9b2 & $(END_PACKET) {
-	Rdd5 = membh64(LdMemRsRelxC9b2);
+:membh Rdd5,LdMemRsRelxC9w EndPacket	is iclass=9 & op27=0 & op2224=3 & op21=1 & Rdd5 & LdMemRsRelxC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemRsRelxC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8130,8 +8142,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  0  0  1  1  1  t  t  t  t  t  P  P  n  1  I  I  I  I  n  I  I  d  d  d  d  d  
 
-:membh Rdd5,LdMemRsRelShiftxC9b EndPacket	is iclass=9 & op2127=0x67 & op12=1 & Rdd5 & LdMemRsRelShiftxC9b & $(END_PACKET) {
-	Rdd5 = membh32(LdMemRsRelShiftxC9b);
+:membh Rdd5,LdMemRsRelShiftxC9w EndPacket	is iclass=9 & op2127=0x67 & op12=1 & Rdd5 & LdMemRsRelShiftxC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemRsRelShiftxC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8140,8 +8152,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  1  1  1  z  z  z  z  z  P  P  0  0  +  +  +  i  i  i  i  d  d  d  d  d  
 
-:membh Rdd5,LdMemAIS4C9b2 EndPacket		is iclass=9 & op2127=0x57 & op0913=0 & Rdd5 & LdMemAIS4C9b2 & $(END_PACKET) {
-	Rdd5 = membh64(LdMemAIS4C9b2);
+:membh Rdd5,LdMemAIS4C9w EndPacket		is iclass=9 & op2127=0x57 & op0913=0 & Rdd5 & LdMemAIS4C9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemAIS4C9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8150,8 +8162,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  1  1  1  z  z  z  z  z  P  P  u  0  +  +  0  i  i  i  i  d  d  d  d  d  
 
-:membh Rdd5,LdMemAIS4CircMuC9b2 EndPacket	is iclass=9 & op2127=0x47 & op0912=0 & Rdd5 & LdMemAIS4CircMuC9b2 & $(END_PACKET) {
-	Rdd5 = membh64(LdMemAIS4CircMuC9b2);
+:membh Rdd5,LdMemAIS4CircMuC9w EndPacket	is iclass=9 & op2127=0x47 & op0912=0 & Rdd5 & LdMemAIS4CircMuC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemAIS4CircMuC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8165,8 +8177,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  0  1  1  1  z  z  z  z  z  P  P  u  0  +  +  +  +  0  +  +  d  d  d  d  d  
 
-:membh Rdd5,LdMemAIMuC9b EndPacket		is iclass=9 & op2627=3 & op2124=7 & op0512=0 & Rdd5 & LdMemAIMuC9b & $(END_PACKET) {
-	Rdd5 = membh64(LdMemAIMuC9b);
+:membh Rdd5,LdMemAIMuC9w EndPacket		is iclass=9 & op2627=3 & op2124=7 & op0512=0 & Rdd5 & LdMemAIMuC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemAIMuC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -8175,8 +8187,8 @@ define pcodeop membh64; # It is assumed that a byte is loaded from memory at the
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  1  1  1  z  z  z  z  z  P  P  u  0  +  +  1  +  0  +  +  d  d  d  d  d  
 
-:membh Rdd5,LdMemAIICircMuC9b EndPacket	is iclass=9 & op2127=0x47 & op0512=0x10 & Rdd5 & LdMemAIICircMuC9b & $(END_PACKET) {
-	Rdd5 = membh64(LdMemAIICircMuC9b);
+:membh Rdd5,LdMemAIICircMuC9w EndPacket	is iclass=9 & op2127=0x47 & op0512=0x10 & Rdd5 & LdMemAIICircMuC9w & $(END_PACKET) {
+	unpackSigned32to64(LdMemAIICircMuC9w, Rdd5);
 	build EndPacket;
 }
 
@@ -9668,9 +9680,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  0  1  0  f  f  f  f  f  P  P  0  1  I  I  I  I  +  I  I  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemRsAssignxC9h EndPacket	is iclass=9 & op2127=0x52 & op1213=1 & op7=0 & LdMemRsAssignxC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemRsAssignxC9h EndPacket	is iclass=9 & op2127=0x52 & op1213=1 & op7=0 & LdMemRsAssignxC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemRsAssignxC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9679,9 +9691,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  0  i  i  0  0  1  0  s  s  s  s  s  P  P  i  i  i  i  i  i  i  i  i  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemRsRelxC9h EndPacket	is iclass=9 & op27=0 & op2124=2 & LdMemRsRelxC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemRsRelxC9h EndPacket	is iclass=9 & op27=0 & op2124=2 & LdMemRsRelxC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemRsRelxC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9690,9 +9702,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  0  0  0  1  0  t  t  t  t  t  P  P  n  1  I  I  I  I  n  I  I  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemRsRelShiftxC9h EndPacket	is iclass=9 & op2127=0x62 & op12=1 & LdMemRsRelShiftxC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemRsRelShiftxC9h EndPacket	is iclass=9 & op2127=0x62 & op12=1 & LdMemRsRelShiftxC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemRsRelShiftxC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9701,9 +9713,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  0  0  1  0  z  z  z  z  z  P  P  0  0  +  +  +  i  i  i  i  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemAIS4C9h EndPacket	is iclass=9 & op2127=0x52 & op0913=0 & LdMemAIS4C9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemAIS4C9h EndPacket	is iclass=9 & op2127=0x52 & op0913=0 & LdMemAIS4C9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemAIS4C9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9712,9 +9724,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  0  1  0  z  z  z  z  z  P  P  u  0  +  +  0  i  i  i  i  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemAIS4CircMuC9h EndPacket	is iclass=9 & op2127=0x42 & op0912=0 & LdMemAIS4CircMuC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemAIS4CircMuC9h EndPacket	is iclass=9 & op2127=0x42 & op0912=0 & LdMemAIS4CircMuC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemAIS4CircMuC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9728,9 +9740,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  0  0  1  0  z  z  z  z  z  P  P  u  0  +  +  +  +  0  +  +  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemAIMuC9h EndPacket	is iclass=9 & op2627=3 & op2124=2 & op0512=0 & LdMemAIMuC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemAIMuC9h EndPacket	is iclass=9 & op2627=3 & op2124=2 & op0512=0 & LdMemAIMuC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemAIMuC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -9739,9 +9751,9 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  0  0  0  1  0  z  z  z  z  z  P  P  u  0  +  +  1  +  0  +  +  y  y  y  y  y  
 
-:memh_fifo Rdd5,LdMemAIICircMuC9h EndPacket	is iclass=9 & op2127=0x42 & op0512=0x10 & LdMemAIICircMuC9h & Rdd5 & $(END_PACKET) {
+:memh_fifo Rdd5,LdMemAIICircMuC9h EndPacket	is iclass=9 & op2127=0x42 & op0512=0x10 & LdMemAIICircMuC9h & Rdd5 & rdd5 & $(END_PACKET) {
 	local tmp_hword = LdMemAIICircMuC9h;
-	Rdd5 = (Rdd5 >> 16) | (zext(tmp_hword) << 48);
+	Rdd5 = (rdd5 >> 16) | (zext(tmp_hword) << 48);
 	build EndPacket;
 }
 
@@ -10067,7 +10079,7 @@ macro unpack32to64(src4, dest8) {
 	lo0:4 = src4 & 0x000000ff;
 	hi1:4 = src4 & 0xff000000;
 	lo1:4 = src4 & 0x00ff0000;
-	dest8 = (zext(hi1) << 32) + (zext(lo1) << 16) + (zext(hi0) << 8) + zext(lo0);
+	dest8 = (zext(hi1) << 24) + (zext(lo1) << 16) + (zext(hi0) << 8) + zext(lo0);
 }
 
 :memubh Rdd5,LdMemRsAssignxC9w EndPacket	is iclass=9 & op2127=0x55 & op1213=1 & op7=0 & Rdd5 & LdMemRsAssignxC9w & $(END_PACKET) {
