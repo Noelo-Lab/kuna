@@ -4539,8 +4539,9 @@ impl Architecture {
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
         ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
-        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
+        let known_result = ctx.syscall_regs_family.is_some_and(|f| f.always_returns());
+        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland || known_result); // (kuna) syscallregs
         ctx.syscall_regs_userops =
             crate::kuna_syscallregs::userop_ids(&self.userops, ctx.syscall_regs_family);
         ctx.peb_names = self.peb_names.fires(

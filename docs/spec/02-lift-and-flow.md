@@ -2466,7 +2466,8 @@ id's processor field picks the family, and the family's user-op
 PowerPC) is resolved to its index at seam time, leaving out one a compiler spec
 has specialized with a `<callotherfixup>`. A matching `CALLOTHER` (the index, at
 most the instruction's immediate, no output) is rewritten in place. On
-Hexagon only `trap0(#1)` matches, the cause that Linux serves. It writes the
+Hexagon only `trap0(#1)`, Linux's system call, has the user-op, so `auto` acts on any image;
+the lift keeps other traps as unknown calls. It writes the
 result register. After its existing inputs it reads the number register (`r7`
 on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC, `R6` on Hexagon) and then
 the argument registers in order (`r0`–`r6`, `x0`–`x7`, `a0`–`a6`, `a0`–`a3`

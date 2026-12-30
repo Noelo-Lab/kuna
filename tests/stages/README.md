@@ -42,7 +42,7 @@ descriptor's size beside a `.name` symbol.
 
 `kuna-syscallregs-hexagon.xml` checks option `syscallregs` on clang -O2 Hexagon code:
 `trap0(#1)` prints the system call number and arguments and returns the kernel's
-result, and `trap0(#9)`, which Linux does not serve, keeps its registers.
+result, by default too. `trap0(#9)`, which Linux does not serve, stays an unknown call.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2

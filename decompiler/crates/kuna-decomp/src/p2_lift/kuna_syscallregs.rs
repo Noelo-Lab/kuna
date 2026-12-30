@@ -70,6 +70,11 @@
 //! image the loader identified as a program for an operating system's user
 //! space ([`SyscallRegsMode::fires`]); `on` acts on any image.
 //!
+//! Hexagon is the exception: `auto` acts on any image there
+//! ([`SyscallFamily::always_returns`]). Its user-op stands for `trap0(#1)` alone, which
+//! is Linux's system call. A trap with another number, such as those of the QuRT
+//! kernel, stays an unknown call in the lift.
+//!
 //! # What it does not model
 //!
 //! Outside MIPS, a wrapper that hands its own incoming arguments to the kernel
@@ -200,6 +205,11 @@ impl SyscallFamily {
         }
     }
 
+    /// Is the user-op one that only a system returning a value serves?
+    pub fn always_returns(self) -> bool {
+        self == SyscallFamily::Hexagon
+    }
+
     /// The register the kernel returns its result in.
     pub fn result(self) -> &'static str {
         match self {
@@ -279,10 +289,7 @@ fn is_syscall(data: &Funcdata, op: OpId) -> bool {
     else {
         return false;
     };
-    // Hexagon's kernel serves cause 1; other causes belong to other monitors.
-    let cause = || oth.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant()).map(|v| v.get_offset());
     u32::try_from(index).is_ok_and(|i| data.get_arch().syscall_regs_userops.contains(&i))
-        && (data.get_arch().syscall_regs_family != Some(SyscallFamily::Hexagon) || cause() == Some(1))
 }
 
 /// Is `op` the `syscall_error()` this pass placed after a system call?

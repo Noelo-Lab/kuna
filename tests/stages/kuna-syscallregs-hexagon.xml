@@ -23,10 +23,11 @@
         }
         long kept(long x) { asm volatile("trap0(#9)" ::: "memory"); return x + 1; }
 
-    Pass 1 (option syscallregs on) reads the number from R6 and the arguments
-    from R0 on, and takes the result from R0. kept is the control: Linux serves
-    cause 1 only, so cause 9 leaves its registers alone in both passes. Pass 2
-    (option syscallregs off) reads nothing and writes nothing.
+    The default pass prints after: `auto` acts on any Hexagon image, since only Linux's
+    cause 1 has the user-op. Pass 1 (option syscallregs on) reads the number from R6 and
+    the arguments from R0 on, and takes the result from R0. Pass 2 (option syscallregs off)
+    reads nothing and writes nothing. kept is the control in every pass: cause 9 belongs to
+    another system, so it stays a call that may change R0.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 0240617006c8007800c200f504c0005400c09f520040007f0040007f00c0007f
@@ -38,6 +39,9 @@
 <symbol space="ram" offset="0x100040" name="kept"/>
 </binaryimage>
 <script>
+  <com>load function after</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option syscallregs on</com>
   <com>load function pair</com>
   <com>decompile</com>
@@ -61,9 +65,9 @@
   <com>quit</com>
 </script>
 <stringmatch name="Hexagon trap: the call reads number and arguments and returns" min="1" max="1">return trap0\(1,0x40,a1,a0</stringmatch>
-<stringmatch name="Hexagon trap: the test reads the result" min="1" max="1">v[0-9]+ = trap0\(1,0xac\);</stringmatch>
-<stringmatch name="Hexagon trap: the sum adds the result" min="1" max="1">return v[0-9]+ \+ a0;</stringmatch>
-<stringmatch name="Hexagon trap: another cause keeps the argument" min="2" max="2">return a0 \+ 1;</stringmatch>
+<stringmatch name="Hexagon trap: the test reads the result, by default too" min="2" max="2">v[0-9]+ = trap0\(1,0xac\);</stringmatch>
+<stringmatch name="Hexagon trap: the sum adds the result" min="2" max="2">return v[0-9]+ \+ a0;</stringmatch>
+<stringmatch name="Hexagon trap: another cause stays an unknown call" min="2" max="2">return \(\*v[0-9]+\)\([^)]*\) \+ 1;</stringmatch>
 <stringmatch name="Hexagon trap: off reads nothing" min="2" max="2">^  trap0\(1\);</stringmatch>
-<stringmatch name="Hexagon trap: no vector and no status write" min="0" max="0">getTrap|S6 =</stringmatch>
+<stringmatch name="Hexagon trap: only the other cause has a vector" min="2" max="2">getTrap0Vector</stringmatch>
 </decompilertest>
