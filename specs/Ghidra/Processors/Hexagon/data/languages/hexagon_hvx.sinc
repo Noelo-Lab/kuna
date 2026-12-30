@@ -142,6 +142,8 @@ VdQF32_0004: Vd5^".qf32"  is Vd5 { export Vd5; }
 Vs_0004: vs5  is vs5 {
    tmp:$(HVX_VECTOR_SIZE) = vs5;
    export tmp;
+ <<EXEC_VECTOR>>
+   tmp = vs5; # a store reads the vector that its packet loads
 }
 
 # source vector - read-only use - see Vs_0004 (used for lane naming only)

@@ -3,17 +3,20 @@
 <!-- 1000: { v8.tmp = vmem(r0+#0); v9 = vor(v8,v8) } { vmem(r1+#0) = v9 } { jumpr r31 }
      1010: { p0 = cmp.eq(r1,#0) } { if (p0) v0 = vmem(r0++#1) } { jumpr r31 }
      101c: { v0 = vmem(r1+#0) } { vmemu(r0++#1) = v0 } { jumpr r31 }
-     1028: { v2 = vmem(r0+#0) } { r0 = vextract(v2,r1) } { jumpr r31 } -->
+     1028: { v2 = vmem(r0+#0) } { r0 = vextract(v2,r1) } { jumpr r31 }
+     1034: { v8.cur = vmem(r0+#0); vmem(r1+#0) = v8 } { jumpr r31 } -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 c948281c 48c00028 09c02128 00c09f52
 00c00175 40c18029 00c09f52
 00c00128 e0c12029 00c09f52
 02c00028 20c20192 00c09f52
+28400028 08c02128 00c09f52
 </bytechunk>
 <symbol space="ram" offset="0x1000" name="copy_tmp"/>
 <symbol space="ram" offset="0x1010" name="advance_if"/>
 <symbol space="ram" offset="0x101c" name="store_advance"/>
 <symbol space="ram" offset="0x1028" name="element"/>
+<symbol space="ram" offset="0x1034" name="copy_cur"/>
 </binaryimage>
 <script>
   <com>load function copy_tmp</com>
@@ -28,8 +31,11 @@ c948281c 48c00028 09c02128 00c09f52
   <com>load function element</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function copy_cur</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
-<stringmatch name="HEXVECTOR #1: an operation reads the vector that a later word of the packet loads" min="1" max="1">a1 &amp; 0xffffff80\) = .*a0 &amp; 0xffffff80</stringmatch>
+<stringmatch name="HEXVECTOR #1: operations and stores read the vector that their packet loads" min="2" max="2">a1 &amp; 0xffffff80\) = .*a0 &amp; 0xffffff80</stringmatch>
 <stringmatch name="HEXVECTOR #2: a conditional load advances its pointer" min="1" max="1">a0 (\+=|\+) 0x80</stringmatch>
 <stringmatch name="HEXVECTOR #3: a store uses the pointer before it advances" min="1" max="1">^ *\*a0 = </stringmatch>
 <stringmatch name="HEXVECTOR #4: an element comes from the named vector" min="1" max="1">a0 &amp; 0xffffff80\) &gt;&gt; \(a1 &amp; 0x7c\) \* 8</stringmatch>

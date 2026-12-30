@@ -2057,7 +2057,7 @@
     "data:HEXSHIFT #2: a word pair shifts right by the count, not by its negation",
     "data:HEXSHIFT #3: both counts are the signed low 7 bits",
     "data:HEXSHIFT #4: a left shift by a negative count goes right",
-    "data:HEXVECTOR #1: an operation reads the vector that a later word of the packet loads",
+    "data:HEXVECTOR #1: operations and stores read the vector that their packet loads",
     "data:HEXVECTOR #2: a conditional load advances its pointer",
     "data:HEXVECTOR #3: a store uses the pointer before it advances",
     "data:HEXVECTOR #4: an element comes from the named vector",
