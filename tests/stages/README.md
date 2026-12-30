@@ -2297,6 +2297,10 @@ number with 4 fraction bits multiply by 16.
 `kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
 one copies the 16 bits.
 
+`kuna-a64unsignedconvert.xml` checks that each unsigned AArch64 conversion of a single or
+a double to 32 bits prints as the low half of a signed 64-bit one in its own rounding mode,
+and that the signed forms stay 32-bit conversions.
+
 `kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.

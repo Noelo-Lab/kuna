@@ -60,8 +60,9 @@ sources; `slacomp` produces the same digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
 instructions with a 32-bit general destination, the scale of the half-precision
-fixed-point conversions and the bit copy of the half-precision `FMOV`. It was
-regenerated with `slacomp`, which reproduces the previous digest on the previous sources.
+fixed-point conversions, the bit copy of the half-precision `FMOV` and the unsigned
+conversions of a single or a double to 32 bits. It was regenerated with `slacomp`, which
+reproduces the previous digest on the previous sources.
 
 The x86 entries include the width-specific x87 integer-conversion operations,
 the control-word writes of `FXRSTOR` and `XRSTOR`/`XRSTORS`, and the signed
