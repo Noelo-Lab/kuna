@@ -15,11 +15,13 @@
 //! [`drop_unwritten`] removes such a trial in the first scoring pass, while the
 //! function's own writes are still there.
 //!
-//! [`drop_restored`] makes such a trial inactive in two more cases. At an exception
-//! return the value belongs to the interrupted code, so no restored register is
-//! a result. At an ordinary return a restored register may be a result the
-//! function set before it saved the context, so only one that the model returns
-//! beside another register goes: the high half of a pair.
+//! A result the function set before it saved the context is still its result:
+//! `mul %e2,%d4,%d5 ; svlcx ; ... ; rslcx ; ret` returns eight bytes. The high half
+//! of a pair may also be a scratch register, though. It stays only where a write
+//! that reaches the save covers the low half too, or left a value nothing reads.
+//!
+//! At an exception return the value belongs to the interrupted code, and
+//! [`drop_restored`] makes every restored register inactive.
 //!
 //! A register that the function writes after the restore is never one of these,
 //! nor is a handler's own D2, which answers a system call.
@@ -51,7 +53,8 @@ pub fn drop_unwritten(data: &Funcdata, active: &mut ParamActive, return_ops: &[O
     let rets = live(data, return_ops);
     for i in 0..active.get_num_trials() {
         let t = active.get_trial(i);
-        if restored_at_all(data, &rets, t.get_slot()) && !written_before_save(data, t.get_address(), t.get_size()) {
+        let high = beside_another(active, i);
+        if restored_at_all(data, &rets, t.get_slot()) && !written_before_save(data, t.get_address(), t.get_size(), high) {
             active.get_trial_mut(i).mark_no_use();
         }
     }
@@ -59,8 +62,9 @@ pub fn drop_unwritten(data: &Funcdata, active: &mut ParamActive, return_ops: &[O
 
 /// Can a write of the range reach an instruction that saves a context? The
 /// restoring instructions' own writes do not count, nor do the ops that carry a
-/// register past a call or a join.
-fn written_before_save(data: &Funcdata, addr: &Address, size: i32) -> bool {
+/// register past a call or a join. For the high half of a pair, only a write that
+/// also covers the low half counts, or one whose value nothing reads.
+fn written_before_save(data: &Funcdata, addr: &Address, size: i32, high: bool) -> bool {
     let at = |op: OpId| data.obank().get(op).and_then(|o| Some((o.get_parent()?, o.get_seq_num().get_order())));
     let saves: Vec<_> = data
         .obank()
@@ -73,7 +77,10 @@ fn written_before_save(data: &Funcdata, addr: &Address, size: i32) -> bool {
             .get(op)
             .filter(|o| o.code() != OpCode::CPUI_MULTIEQUAL && (o.code() != OpCode::CPUI_INDIRECT || o.is_indirect_creation()))
             .and_then(|o| data.vbank().get(o.get_out()?))
-            .is_some_and(|v| crate::kuna_x64syscall::overlaps(v.get_addr(), v.get_size(), addr, size))
+            .is_some_and(|v| {
+                crate::kuna_x64syscall::overlaps(v.get_addr(), v.get_size(), addr, size)
+                    && (!high || v.get_addr().get_offset() < addr.get_offset() || unread(data, v))
+            })
             && !beside(data, op, &data.get_arch().context_restore_userops)
     };
     let graph = data.bblocks_ref();
@@ -99,6 +106,22 @@ fn written_before_save(data: &Funcdata, addr: &Address, size: i32) -> bool {
     false
 }
 
+/// Is `v` read by nothing but joins and calls it is carried past?
+fn unread(data: &Funcdata, v: &crate::varnode::Varnode) -> bool {
+    let mut todo: Vec<OpId> = v.descend_iter().collect();
+    let mut seen = HashSet::new();
+    while let Some(op) = todo.pop() {
+        let Some(o) = data.obank().get(op) else { continue };
+        if !matches!(o.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT) {
+            return false;
+        }
+        if seen.insert(op) {
+            todo.extend(o.get_out().and_then(|out| data.vbank().get(out)).into_iter().flat_map(|v| v.descend_iter()));
+        }
+    }
+    true
+}
+
 fn live(data: &Funcdata, return_ops: &[OpId]) -> Vec<OpId> {
     return_ops
         .iter()
@@ -121,23 +144,24 @@ pub fn drop_restored(data: &Funcdata, active: &mut ParamActive, return_ops: &[Op
         return;
     }
     let rets = live(data, return_ops);
-    let exception = rets.iter().all(|&r| beside(data, r, &arch.exception_return_userops));
+    if !rets.iter().all(|&r| beside(data, r, &arch.exception_return_userops)) {
+        return;
+    }
     for i in 0..active.get_num_trials() {
         if !active.get_trial(i).is_active() {
             continue;
         }
-        if restored_at_all(data, &rets, active.get_trial(i).get_slot()) && (exception || beside_another(active, i)) {
+        if restored_at_all(data, &rets, active.get_trial(i).get_slot()) {
             active.get_trial_mut(i).mark_inactive();
         }
     }
 }
 
-/// Is there another active trial in the storage just below trial `i`'s?
+/// Is there another trial in the storage just below trial `i`'s?
 fn beside_another(active: &ParamActive, i: i32) -> bool {
     let own = active.get_trial(i).get_address();
     (0..active.get_num_trials()).filter(|&j| j != i).map(|j| active.get_trial(j)).any(|t| {
-        t.is_active()
-            && t.get_address().get_space().map(|s| s.get_index()) == own.get_space().map(|s| s.get_index())
+        t.get_address().get_space().map(|s| s.get_index()) == own.get_space().map(|s| s.get_index())
             && t.get_address().get_offset() + t.get_size() as u64 == own.get_offset()
     })
 }

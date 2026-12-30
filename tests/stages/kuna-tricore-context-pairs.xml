@@ -1,0 +1,64 @@
+<decompilertest>
+<!--
+    A result computed before TriCore saves a context is still the result after the restore,
+    both halves of an eight-byte one included. The rule that drops a reloaded D3 beside D2
+    cut pr_halves and pr_join down to four bytes.
+
+    Assembled with GNU as 2.20 for TC1.6.2. D3:D2 on QEMU's tc37x, for D4 = D5 = 70000:
+        pr_keep     mul e2,d4,d5 ; svlcx ; D2, D3 = 1, 2 ; rslcx           1:24101100
+        pr_halves   d2 = d4+d5, d3 = d4^d5 ; svlcx ; same ; rslcx          0:000222e0
+        pr_paths    two returns, each with its own pair, save and restore   1:24101100
+        pr_onepath  one pair, two returns, only one saves and restores     1:24101100
+        pr_join     the halves come from two branches, then one save       0:000222e0
+    With D4 = -3, D5 = 9 the second paths return 8:7, ffffffff:ffffffe5 and 8:7.
+
+    Controls that return four bytes: ct_scratch reads its D3 to compute D2 before the save,
+    and ct_after sets no D3 before the save.
+-->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x80000000" readonly="true">
+73546a200d000002821282230d004002009073546a200d00000282230d004002
+c212009073546a200d00000282220d004002c21300900b5400200f54c0300d00
+0002821282230d00400200900e4973546a200d00000282230d00400200908272
+3b8000300d00000282120d004002009073546a200e480d000002822382320d00
+4002009000900e460b5400200f54c0303c0482723b8000300d00000282128223
+0d00400200900b5400300b4300200d000002821282230d00400200900d000002
+3b30064082730d00400202420090
+</bytechunk>
+<symbol space="ram" offset="0x80000000" name="pr_keep"/>
+<symbol space="ram" offset="0x80000036" name="pr_halves"/>
+<symbol space="ram" offset="0x8000004c" name="pr_paths"/>
+<symbol space="ram" offset="0x80000070" name="pr_onepath"/>
+<symbol space="ram" offset="0x80000086" name="pr_join"/>
+<symbol space="ram" offset="0x800000a6" name="ct_scratch"/>
+<symbol space="ram" offset="0x800000bc" name="ct_after"/>
+</binaryimage>
+<script>
+  <com>load function pr_keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pr_halves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pr_paths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pr_onepath</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pr_join</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ct_scratch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ct_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Context pairs #1: every function that sets a pair returns eight bytes" min="5" max="5">^(u?int8|(unsigned )?long long) pr_</stringmatch>
+<stringmatch name="Context pairs #2: a restored pair is read whole, on each returning path" min="6" max="6">return \*\((u?int8|(unsigned )?long long) \*\)\(restoreLowerContext\(\) \+ 0x18\);</stringmatch>
+<stringmatch name="Context pairs #3: the path without a save returns the product" min="1" max="1">return a0 \* a1;</stringmatch>
+<stringmatch name="Context pairs #4: a scratch or unwritten D3 is no high half" min="2" max="2">^unsigned int ct_</stringmatch>
+</decompilertest>

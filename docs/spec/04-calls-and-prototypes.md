@@ -7217,10 +7217,11 @@ beside `drop_set_aside` below. TriCore's `RSLCX` reloads D2, D3 and A2 with
 thirteen other registers. Where every RETURN is an exception return
 (`returnFromException()`, from `RFE`), a value that comes straight from such an
 instruction belongs to the interrupted code and is no result. At an ordinary return
-D2 may hold a result from before the context was saved, so only a register returned
-beside another active one is dropped, or one that no write of the function can
-have set before a context save (`drop_unwritten`), which still holds what the caller left there. A register written
-after the reload stays.
+D2 and D3 may hold a result from before the context was saved. A register is dropped only
+where no write of the function can have set it before a context save (`drop_unwritten`),
+since it still holds what the caller left there. For the high half of a pair such a write
+counts only if it covers the low half too or leaves a value nothing reads, because D3 may
+have been scratch. A register written after the reload stays.
 
 #### (kuna) A register set for a system register is not a high word (`kuna_retsysreg.rs`)
 
