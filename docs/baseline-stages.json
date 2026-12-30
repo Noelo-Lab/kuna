@@ -4714,6 +4714,7 @@
     "data:TriCore arithmetic #2: ADDS.U saturates the carry out of the sum",
     "data:TriCore shifts #1: SHA.H shifts each half with its sign",
     "data:TriCore shifts #2: BMERGE returns its value",
+    "data:TriCore shifts #3: SH by a count of 0 to 24 is one shift",
     "data:UCOMISS unordered #10: setnp and setb are the ordered x < y",
     "data:UCOMISS unordered #11: setp beside an exact seta stays",
     "data:UCOMISS unordered #12: setnp beside an exact setb through a pointer stays",

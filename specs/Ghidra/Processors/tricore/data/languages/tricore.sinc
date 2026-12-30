@@ -7465,7 +7465,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 {
 	local shift_count:4 = sext(Rd1215[0,6]);
 	shift_count = (shift_count << (32 - 6)) s>> (32 - 6);
-	ternary(Rd2831, shift_count s>= 0, Rd0811 << shift_count, Rd0811 >> -shift_count);
+	# As in arithshift, both directions are computed with a count of 0 to 31
+	local right = shift_count s< 0;
+	ternary(Rd2831, right, (Rd0811 >> (~shift_count & 31)) >> 1, Rd0811 << (shift_count & 31));
 }
 
 # SHD[c], D[a], const9 (RC)
