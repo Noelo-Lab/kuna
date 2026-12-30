@@ -5,6 +5,16 @@ Anchors:
   - decompiler/crates/kuna-decomp/src/p2_lift
 ```
 
+A SLEIGH `crossbuild` can use a named section of another instruction.
+For example, the last word of a Hexagon packet runs the earlier words'
+conditional operations and register commits in the order given by the spec.
+`decompiler/crates/kuna-sleigh/src/sleigh.rs (append_cross_build)` resolves
+each referenced instruction once using the context at its address.
+It does not run that instruction a second time, replay context
+changes or include its bytes in the length of the current instruction.
+Named sections cannot themselves issue `crossbuild`. Starting a fresh decode
+in the middle of a packet does not reconstruct context from preceding bytes.
+
 For Go images, `kuna_atomicxadd.rs` records a bounded single-instruction
 LOCK/load/add/exchange/store/UNLOCK candidate before SSA. The record retains
 original op identities and the old-value load; it changes no p-code. All memory
