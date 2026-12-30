@@ -228,9 +228,10 @@ no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
 The Hexagon entry includes the `vhist` constructors, the bit 27 that the
-set-and-jump compounds require to be clear, and the ends and starts of hardware
-loops. The pinned C++ compiler reproduces the previous digest on the previous
-sources and matches the Rust compiler on the updated ones.
+set-and-jump compounds require to be clear, the ends and starts of hardware
+loops, and corrected results of scalar instructions. The pinned C++ compiler
+reproduces the previous digest on the previous sources and matches the Rust
+compiler on the updated ones.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
