@@ -256,7 +256,7 @@ Pd0506: pu0506		is pu0506 & pu0506_ {
 # A shift count in a register is the signed low 7 bits. A negative one shifts the other way.
 ShiftCount: rt5	is rt5 { cnt:4 = (rt5 << 25) s>> 25; export cnt; }
 
-NotPs2: "!"^pu1617	is pu1617	{ tmp:1 = !pu1617; export tmp; }
+NotPs2: "!"^pu1617	is pu1617	{ tmp:1 = ~pu1617; export tmp; } # all eight bits, each for one byte of a vector
 
 # Relative Destination Address (relative to start of packet) 
 # NOTE: All relative addresses support immext (relative offset is not shifted when immext is present and first two bits always cleared)

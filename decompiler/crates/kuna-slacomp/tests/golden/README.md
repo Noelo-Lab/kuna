@@ -230,7 +230,8 @@ no source line and no unique offset moves. Its digest was regenerated with
 The Hexagon entry includes the `vhist` constructors, the bit 27 that the
 set-and-jump compounds require to be clear, the ends and starts of hardware
 loops, corrected results of scalar instructions, and instructions that were
-missing, and corrected memory forms. The pinned C++ compiler
+missing, and corrected
+memory forms and predicates. The pinned C++ compiler
 reproduces the previous digest on the previous sources and matches the Rust
 compiler on the updated ones.
 

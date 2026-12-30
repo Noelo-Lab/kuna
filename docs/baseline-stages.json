@@ -2044,6 +2044,8 @@
     "data:HEXMISSING #1: neither function stops as unimplemented",
     "data:HEXMISSING #2: a byte sum has all sixteen terms",
     "data:HEXMISSING #3: the product is stored",
+    "data:HEXPREDICATE #1: and with a complement keeps every bit",
+    "data:HEXPREDICATE #2: or with a complement keeps every bit",
     "data:HEXPRODUCTS #1: a doubled product uses both operands",
     "data:HEXPRODUCTS #2: rounding does not drop the low half",
     "data:HEXPRODUCTS #3: the whole sum is subtracted",

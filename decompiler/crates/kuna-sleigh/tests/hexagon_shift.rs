@@ -252,6 +252,12 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0xe7c2c320], 0x48666c84f71e0914, 0x81f13c5a),
         // r1:0 += vmpybu(r2,r3)
         (&[0xe782c320], 0xe2662884d51ef914, 0x81f13c5a),
+        // p0 = and(p1,!p2)
+        (&[0x6b62c100], 0x9566778811223344, 0x81f13c0c),
+        // p0 = or(p1,!p2)
+        (&[0x6be2c100], 0x9566778811223344, 0x81f13c3e),
+        // p1 = and(p3,!p1)
+        (&[0x6b61c301], 0x9566778811223344, 0x81f1815a),
     ]);
 }
 
