@@ -214,6 +214,7 @@ fn cmd_test(argv: &[String]) -> Result<i32, String> {
     let mut datatests_dir: Option<String> = None;
     let mut baseline: Option<String> = None;
     let mut save_baseline: Option<String> = None;
+    let mut exact_baseline = false;
     let mut json = false;
     let mut jvm = false;
     let mut manifest: Option<String> = None;
@@ -263,6 +264,7 @@ fn cmd_test(argv: &[String]) -> Result<i32, String> {
                 native_flag = Some("--datatests-dir");
             }
             "--baseline" => baseline = Some(take_value(argv, &mut i, "--baseline")?),
+            "--exact-baseline" => exact_baseline = true,
             "--save-baseline" => save_baseline = Some(take_value(argv, &mut i, "--save-baseline")?),
             "--json" => json = true,
             "-h" | "--help" => {
@@ -283,13 +285,16 @@ fn cmd_test(argv: &[String]) -> Result<i32, String> {
         if let Some(flag) = native_flag {
             return Err(format!("--jvm runs the JVM corpus on its own; drop {flag}"));
         }
-        if baseline.is_some() || save_baseline.is_some() {
+        if baseline.is_some() || save_baseline.is_some() || exact_baseline {
             return Err("--jvm has no baseline: every case must match".into());
         }
         return run_jvm_tests(manifest, names, json, jobs, out, save_digests);
     }
     if jobs.is_some() || manifest.is_some() || out.is_some() || save_digests {
         return Err("--jobs, --manifest, --out and --save-digests apply to --jvm".into());
+    }
+    if exact_baseline && baseline.is_none() {
+        return Err("--exact-baseline needs --baseline F".into());
     }
     if !names.is_empty() && mode == Mode::All {
         return Err("--name requires --unittests, --datatests or --jvm".into());
@@ -303,6 +308,7 @@ fn cmd_test(argv: &[String]) -> Result<i32, String> {
         sleighpath,
         datatests_dir,
         baseline,
+        exact_baseline,
         save_baseline,
         json,
     };
@@ -337,8 +343,8 @@ fn run_jvm_tests(
 fn usage_test() {
     eprintln!(
         "usage: kuna test [--all|--unittests|--datatests|--jvm] [--name N].. [--json] \\\n\
-         \x20                [--datatests-dir D] [--baseline F] [--save-baseline F] \\\n\
-         \x20                [--binary B] [--sleighpath D]\n\
+         \x20                [--datatests-dir D] [--baseline F [--exact-baseline]] \\\n\
+         \x20                [--save-baseline F] [--binary B] [--sleighpath D]\n\
          \n\
          Run the parity gates.  Unit results are parsed off stderr and datatest\n\
          results off stdout, and the exit code is nonzero on any failure OR any\n\
@@ -350,8 +356,9 @@ fn usage_test() {
          \n\
          --datatests-dir D selects the corpus: tests/datatests (the default, = make\n\
          test) or tests/stages (the kuna-owned issue cases, = make test-stages).\n\
-         --baseline F compares against a recorded result; --save-baseline F re-records\n\
-         one.  Re-recording docs/baseline.json to absorb a regression is never\n\
+         --baseline F compares against a recorded result, and --exact-baseline also\n\
+         fails a passing test F does not list; --save-baseline F re-records one.\n\
+         Re-recording docs/baseline.json to absorb a regression is never\n\
          sanctioned -- see docs/agents.md.\n\
          --json emits {{unit_footer,data_footer,passing,returncode,failures,selection}},\n\
          plus parity with --baseline; selection is {{complete,errors,data,unit}}, where\n\

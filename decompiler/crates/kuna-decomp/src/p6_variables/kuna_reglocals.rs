@@ -171,6 +171,26 @@ impl DeclarationHighs {
         )
     }
 
+    /// The stack pieces of each declaration that has any, by its printed name:
+    /// the signed frame offsets its storage comment lists under `varhomes all`,
+    /// whatever the comment itself shows.
+    pub fn stack_homes(&self, fd: &Funcdata, arch: &Architecture) -> Vec<(String, Vec<i64>)> {
+        let Some(stack) = arch.manage().get_stack_space() else { return Vec::new() };
+        self.0
+            .iter()
+            .filter_map(|(name, highs)| {
+                let offsets: BTreeSet<i64> = highs
+                    .iter()
+                    .filter_map(|&high| crate::kuna_varsources::high_homes(fd, arch, high))
+                    .flat_map(|(homes, _)| homes.into_values())
+                    .filter(|(space, _)| space.get_index() == stack.get_index())
+                    .map(|(_, offset)| crate::decompile_drive::signed_space_offset(stack, offset))
+                    .collect();
+                (!offsets.is_empty()).then(|| (name.clone(), offsets.into_iter().collect()))
+            })
+            .collect()
+    }
+
     /// The varrefs of every instance of the highs the declaration `name` covers.
     pub fn varrefs(&self, fd: &Funcdata, name: &str) -> BTreeSet<u64> {
         let mut out = BTreeSet::new();

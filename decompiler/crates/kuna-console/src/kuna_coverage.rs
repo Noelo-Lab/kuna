@@ -62,6 +62,30 @@ pub fn output_ranges(prog: &ConsoleProgram, fd: &Funcdata) -> Vec<(u64, u64)> {
     )
 }
 
+/// (kuna `flowgraph`) The instruction-level control-flow graph of the flow the
+/// decompile followed for `fd` ([`Funcdata::flow_graph`]), with its addresses in
+/// `prog`'s target address units, as a result reports them; instruction
+/// lengths stay bytes.
+pub fn output_flow(
+    prog: &ConsoleProgram,
+    fd: &Funcdata,
+) -> Option<std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>> {
+    fd.flow_graph().map(|graph| output_graph(prog, graph))
+}
+
+/// `graph` as [`output_flow`] gives a result the graph of its `Funcdata`.
+pub fn output_graph(
+    prog: &ConsoleProgram,
+    graph: &std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>,
+) -> std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph> {
+    if prog.code_unit_bytes() == 1 {
+        return std::sync::Arc::clone(graph);
+    }
+    std::sync::Arc::new(
+        graph.mapped(|at| prog.output_code_offset(at), |end| prog.output_code_end_offset(end)),
+    )
+}
+
 /// How many executable bytes one read takes.
 const CHUNK: u64 = 1 << 20;
 

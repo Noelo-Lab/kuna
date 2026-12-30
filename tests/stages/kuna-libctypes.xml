@@ -640,8 +640,8 @@ return sink\(v1\);</stringmatch>
 <stringmatch name="LIBCTYPES #53: and no argument anywhere in this file names an undeclared stack location" min="0" max="0">&amp;Stack[0-9a-f]+</stringmatch>
 <stringmatch name="LIBCTYPES #54: glibc, the getenv results are not stored into the integer members of the stat that shared their slot" min="0" max="0">buf\.st_(dev|ino) =</stringmatch>
 <stringmatch name="LIBCTYPES #55: glibc, the slot stays the words the program stores pointers into" min="1" max="1">\*\(char \*\*\)buf = getenv\("SHELL"\);</stringmatch>
-<stringmatch name="LIBCTYPES #56: in both passes the word pace's pollfd and double share is the double" min="2" max="2">float8 v[0-9]+; // ax \| stack - 0x18 \| xmm0_qa</stringmatch>
-<stringmatch name="LIBCTYPES #57: and that word is neither declared pollfd nor read as a pun of one" min="0" max="0">(pollfd v[0-9]+; // ax \| stack - 0x18|union \{ pollfd from; float8 to; \})</stringmatch>
+<stringmatch name="LIBCTYPES #56: in both passes the word pace's pollfd and double share is the double" min="2" max="2">float8 v[0-9]+; // stack - 0x18$</stringmatch>
+<stringmatch name="LIBCTYPES #57: and that word is neither declared pollfd nor read as a pun of one" min="0" max="0">(pollfd v[2-9]; // |union \{ pollfd from; float8 to; \})</stringmatch>
 <stringmatch name="LIBCTYPES #58: glibc, the port is read through ai_addr at its byte offset, not as a member of the sockaddr the table does not lay out" min="1" max="1">v1 = \(\(uint2 \*\)pai-&gt;ai_addr\)\[1\];</stringmatch>
 <stringmatch name="LIBCTYPES #59: off and opaque, the whole read is at byte offsets, opaque naming no member of the addrinfo it does not lay out" min="2" max="2">v1 = \*\(uint2 \*\)\(\(\(int8 \*\)pai\)\[3\] \+ 2\);</stringmatch>
 <stringmatch name="LIBCTYPES #60: in every pass the sin6_scope_id read 24 bytes in, past a struct sockaddr, is at its byte offset" min="3" max="3">\(uint8\)\*\(uint4 \*\)\(v1 \+ 0x18\) &lt;&lt; 0x20</stringmatch>

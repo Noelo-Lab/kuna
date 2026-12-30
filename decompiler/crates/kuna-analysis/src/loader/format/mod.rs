@@ -38,6 +38,19 @@ pub struct ImportSym {
     pub name: Vec<u8>,
     /// Whether this address represents an imported target or a defined export.
     pub kind: ImportSymKind,
+    /// The table entry's own spelling, when `name` differs from it (a Mach-O
+    /// symbol without its leading `_`).
+    pub raw: Option<Vec<u8>>,
+    /// What states the name ([`crate::kuna_namesource`]).
+    pub source: crate::kuna_namesource::NameSource,
+}
+
+impl ImportSym {
+    /// A symbol-table name `name` that the table spells `spelling`.
+    pub(crate) fn spelled(addr: u64, name: Vec<u8>, spelling: &[u8], kind: ImportSymKind) -> Self {
+        let raw = (name.as_slice() != spelling).then(|| spelling.to_vec());
+        Self { addr, name, kind, raw, source: crate::kuna_namesource::NameSource::SymbolTable }
+    }
 }
 
 /// The file-backed **header page** a format maps ahead of its first section:

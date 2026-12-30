@@ -1,0 +1,125 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna testcase: a PE's string and memory routines are named by what they do
+    (option crtnames, value on, the default).
+
+    Stage:      P1 external-refinement
+                (`kuna-analysis/src/analyzers/fid/kuna_crtbehave.rs`, which runs a
+                candidate in `kuna_pcodevm.rs`).
+
+    crtbehave_pe_i386.exe and crtbehave_pe_x64.exe (clean-room, sources and recipes
+    in the .s files beside them) hold routines of their own writing, which no
+    fingerprint knows. 0x401000 calls a memcpy with a jump table, a strcpy and a
+    strcmp: with `table` each is a sub_ (#1), and by default each has its name and
+    prototype (#2 to #4). 0x4011f0 calls the functions that differ from strcpy or
+    strcmp in one way, which keep their sub_ names (#5 to #8): one takes a null
+    source, one returns the end, one xors with a variable that is 0 in the file and
+    one compares without case. The thunk of strcpy is named after it (#9).
+
+    The x64 function calls a memset that picks `rep stosb` by a variable, a memmove, a
+    strcspn whose frame has the /GS cookie and its check, and a vector strchr (#10 to
+    #13). The memset that multiplies by a variable, 1 in the file, is none (#14).
+
+    crtbehave_near_pe_i386.exe (clean-room, source and recipe in its .s file) holds six
+    functions that do what a routine does on short calls and not on others, which keep
+    their sub_ names (#15 to #20): a strcpy that stops after 0x1fff bytes, a strlen
+    that counts in 16 bits, a memset that changes its byte when a variable it compares
+    four instructions later has one value, a strcmp that folds case and a wcscpy that
+    runs an x87 instruction, each by a variable, and a wcscmp that folds the Latin-1
+    capitals; with `table` they are sub_s as well. Of its two copies, the one that is
+    right where the areas overlap is memmove and the one that copies forwards is memcpy
+    (#21, #22); with `table` both are sub_ (#23). A wcslen whose other path, chosen by
+    a variable, starts with a VEX instruction keeps its sub_ (#24). A strnlen whose VEX
+    path is chosen by a variable that the code after a cpuid writes, as the runtime
+    keeps what the processor supports, is strnlen (#25), and sub_ with `table` (#26).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_pe_i386.exe</com>
+  <com>option crtnames table</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001210</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_near_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x10001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x10001260</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_near_pe_i386.exe</com>
+  <com>option crtnames table</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x10001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x10001260</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CRTBEHAVE #1: table: 0x401000 calls three functions without names" min="3" max="3">sub_40(10e0|1040|10c0)\(</stringmatch>
+<stringmatch name="CRTBEHAVE #2: the copy of a counted buffer is memcpy" min="1" max="1">  memcpy\(dest,a0,a1\);</stringmatch>
+<stringmatch name="CRTBEHAVE #3: the copy up to a terminator is strcpy, and its result a string" min="1" max="1">  s1 = strcpy\(dest,a0\);</stringmatch>
+<stringmatch name="CRTBEHAVE #4: the compare is strcmp, and its argument a string" min="1" max="1">strcmp\(s1,\"key\"\) == 0</stringmatch>
+<stringmatch name="CRTBEHAVE #5: a copy that takes a null source keeps its sub_" min="1" max="1">  sub_401140\(</stringmatch>
+<stringmatch name="CRTBEHAVE #6: a copy that returns the end keeps its sub_" min="1" max="1">  sub_401160\(</stringmatch>
+<stringmatch name="CRTBEHAVE #7: a copy that xors with a variable keeps its sub_" min="1" max="1">  sub_401180\(</stringmatch>
+<stringmatch name="CRTBEHAVE #8: a compare without case keeps its sub_" min="1" max="1">  sub_4011b0\(</stringmatch>
+<stringmatch name="CRTBEHAVE #9: a thunk of strcpy has its name and prototype" min="1" max="1">  j_strcpy\(&amp;dat_403004,\"key\"\);</stringmatch>
+<stringmatch name="CRTBEHAVE #10: x64: memset" min="1" max="1">  memset\(a0,0,0x40\);</stringmatch>
+<stringmatch name="CRTBEHAVE #11: x64: the copy that handles overlap is memmove" min="1" max="1">  memmove\(a0,a1,a2\);</stringmatch>
+<stringmatch name="CRTBEHAVE #12: x64: strcspn, with a /GS frame" min="1" max="1">strcspn\(a1,</stringmatch>
+<stringmatch name="CRTBEHAVE #13: x64: the vector strchr" min="1" max="1">  strchr\(a0,</stringmatch>
+<stringmatch name="CRTBEHAVE #14: x64: a memset that scales its value keeps its sub_" min="1" max="1">  return sub_1400011b0\(0x140003018,1,4\);</stringmatch>
+<stringmatch name="CRTBEHAVE #15: a strcpy that stops at a buffer's size keeps its sub_" min="2" max="2">sub_10001040\(</stringmatch>
+<stringmatch name="CRTBEHAVE #16: a strlen that counts in 16 bits keeps its sub_" min="2" max="2">sub_10001080\(</stringmatch>
+<stringmatch name="CRTBEHAVE #17: a memset whose byte a later compare of a variable changes keeps its sub_" min="2" max="2">sub_100010a0\(</stringmatch>
+<stringmatch name="CRTBEHAVE #18: a strcmp that folds case by a variable keeps its sub_" min="2" max="2">sub_10001100\(</stringmatch>
+<stringmatch name="CRTBEHAVE #19: a wcscmp that folds the Latin-1 capitals keeps its sub_" min="2" max="2">sub_10001140\(</stringmatch>
+<stringmatch name="CRTBEHAVE #20: a wcscpy with an x87 path chosen by a variable keeps its sub_" min="2" max="2">sub_100011c0\(</stringmatch>
+<stringmatch name="CRTBEHAVE #21: the copy that handles overlap is memmove" min="1" max="1">  memmove\(dest,src,n\);</stringmatch>
+<stringmatch name="CRTBEHAVE #22: the copy that only goes forwards is memcpy" min="1" max="1">  memcpy\(dest,src,n\);</stringmatch>
+<stringmatch name="CRTBEHAVE #23: table: neither copy has a name" min="2" max="2">sub_100012(10|40)\(</stringmatch>
+<stringmatch name="CRTBEHAVE #24: a wcslen with a VEX path chosen by a variable keeps its sub_" min="2" max="2">sub_100012b0\(</stringmatch>
+<stringmatch name="CRTBEHAVE #25: a strnlen with a VEX path chosen by what cpuid found is strnlen" min="1" max="1">  strnlen\(</stringmatch>
+<stringmatch name="CRTBEHAVE #26: table: that strnlen has no name" min="1" max="1">sub_100012e0\(</stringmatch>
+</decompilertest>

@@ -1,0 +1,88 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A second buffer a call gets in an argument register stays a second buffer.
+    gcc forms the address of b in rsi (pair) or rdx (third) and copies it to rdi
+    for the zero fill, and the argument recovery takes an address with such a
+    second use off the call.  Nothing but the fill is then left to read the
+    address of b, which is how the fill of a string buffer looks, and a and b
+    would print as one char array of 272 bytes.  Stage: P6 stack-frame layout
+    (kuna_splitinit.rs, note_dropped), option arraysize off|on|calls.  Each
+    function is decompiled with the option off, then on; the assertion counts
+    span both passes.
+
+    gcc 11 -O1 -fstack-protector-strong -fno-pic, linked at 0x401000; use, use2 and
+    use3 have no bytes, and eight ret follow the code:
+
+        int text(void)  { char s[260] = "sky and sea"; return use(s); }
+        int same(void)  { char s[260] = "sky and sea"; return use3(s, 260, s); }
+        int pair(void)  { char a[16] = "sky and sea 123"; char b[256];
+                          __builtin_memset(b, 0, 256); return use2(a, b); }
+        int third(void) { char a[16] = "sky and sea 123"; char b[256];
+                          __builtin_memset(b, 0, 256); return use3(a, 256, b); }
+
+    text and same join, pair and third print the same with the option on.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+4881ec1801000064488b042528000000488984240801000031c048b8736b7920
+616e6420ba73656100488904244889542408488d7c2410b91e000000b8000000
+00f348abc707000000004889e7e8ae0f0000488b94240801000064482b142528
+00000075084881c418010000c3e88e1200004881ec1801000064488b04252800
+0000488984240801000031c048b8736b7920616e6420ba736561004889042448
+89542408488d7c2410b91e000000b800000000f348abc707000000004889e2be
+040100004889e7e834110000488b94240801000064482b142528000000750848
+81c418010000c3e8141200004881ec2801000064488b04252800000048898424
+1801000031c048b8736b7920616e642048ba7365612031323300488904244889
+542408488d742410b920000000b8000000004889f7f348ab4889e7e8c00f0000
+488b94241801000064482b14252800000075084881c428010000c3e8a0110000
+4881ec2801000064488b042528000000488984241801000031c048b8736b7920
+616e642048ba7365612031323300488904244889542408488d542410b9200000
+00b8000000004889d7f348abbe000100004889e7e847100000488b9424180100
+0064482b14252800000075084881c428010000c3e827110000c3c3c3c3c3c3c3
+c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="text"/>
+<symbol space="ram" offset="0x401072" name="same"/>
+<symbol space="ram" offset="0x4010ec" name="pair"/>
+<symbol space="ram" offset="0x401160" name="third"/>
+<symbol space="ram" offset="0x402000" name="use"/>
+<symbol space="ram" offset="0x402100" name="use2"/>
+<symbol space="ram" offset="0x402200" name="use3"/>
+<symbol space="ram" offset="0x402300" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>parse line extern void __stack_chk_fail(void);</com>
+  <com>option arraysize off</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option arraysize on</com>
+  <com>lo fu text</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="splitinit-regs #1: a joined buffer has the size of its initializer" min="2" max="2">  char v1 \[260\];</stringmatch>
+<stringmatch name="splitinit-regs #2: the fill clears the rest of the joined buffer" min="2" max="2">  builtin_memset\(&amp;v1\[0x10\],0,0xf0\);</stringmatch>
+<stringmatch name="splitinit-regs #3: a second buffer stays apart with the option on" min="4" max="4">  builtin_memset\(v2,0,0x100\);</stringmatch>
+<stringmatch name="splitinit-regs #4: no array holds both buffers" min="0" max="0"> \[272\];</stringmatch>
+<stringmatch name="splitinit-regs #5: no fill starts inside the text buffer of 16 bytes" min="0" max="0">builtin_memset\(&amp;v[0-9]+\[0x10\],0,0x100\);</stringmatch>
+</decompilertest>

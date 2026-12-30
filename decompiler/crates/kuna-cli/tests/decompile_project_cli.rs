@@ -1022,7 +1022,11 @@ fn jobs_project_artifacts_are_byte_identical_to_serial() {
 /// sweep, `itaniumrtti_x86_64.so` mints two structures,
 /// `explicit_branch_assertion_pe_i386.exe` is 32-bit, and in
 /// `structsynth_teb_pe_x86_64.exe` the `TEB` type comes from a function that
-/// synthesizes nothing. `synth:force` decompiles every function that asked
+/// synthesizes nothing. In `restart_struct_twice_a64` the first function is
+/// decompiled with a restart whose discarded pass mints a structure the
+/// restarted pass destroys, so a worker that recorded that pass's lookup
+/// numbered the second function's structure one higher than the serial export.
+/// `synth:force` decompiles every function that asked
 /// again rather than renaming it. The 32-bit slot was `i386_pie_nl` until
 /// `libctypes` gained `re_pattern_buffer`: that binary's ONE synthesized
 /// structure is the regex buffer, which is now named from
@@ -1038,6 +1042,7 @@ fn jobs_project_names_synthesized_structs_as_the_serial_export_does() {
         "itaniumrtti_x86_64.so",
         "explicit_branch_assertion_pe_i386.exe",
         "structsynth_teb_pe_x86_64.exe",
+        "restart_struct_twice_a64",
     ] {
         let bin = fixture(fixture_name);
         let stem = std::path::Path::new(fixture_name).file_name().unwrap().to_str().unwrap();

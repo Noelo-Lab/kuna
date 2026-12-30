@@ -117,7 +117,8 @@ impl<'a> EmulateFunction<'a> {
     /// holds, by executing the pure ops that define it back to held values
     /// and constants, at most `budget` of them.  `None` when that needs any
     /// other input or op, when it reaches no held value, or when a LOAD's
-    /// address reaches none.
+    /// address reaches none. Where the image must be immutable
+    /// ([`Self::set_readonly_image_required`]), a read-only word is held.
     pub fn evaluate_held(&mut self, vn: VarnodeId, budget: usize) -> Option<uintb> {
         let mut ops = Vec::new();
         if !self.held_tree(vn, &mut ops, budget)? {
@@ -140,6 +141,9 @@ impl<'a> EmulateFunction<'a> {
         let v = self.fd.vbank().get(vn)?;
         if v.is_constant() {
             return Some(false);
+        }
+        if self.readonly_image_required && v.is_read_only() && !v.is_written() {
+            return Some(true);
         }
         let def = v.get_def()?;
         if let Some(&(_, held)) = ops.iter().find(|(op, _)| *op == def) {

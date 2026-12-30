@@ -2140,6 +2140,35 @@ impl LabelRows {
 /// guard ([`JumpBasicModel::row_dispatch`]).
 const GUARD_EVALUATION_OPS: usize = 32;
 
+/// The one destination `vn` holds where read-only memory decides it: the word
+/// `vn` itself is, as C++ has it, or (kuna) a value computed from such words and
+/// constants. The second is a table of offsets while flow has found one index
+/// only, as before the back edges of a loop around the switch are decoded. A
+/// computed value past the reach of a table's one address, as the table would
+/// hold it ([`JumpBasicModel::destination`]), counts for nothing:
+/// [`JumpTable::sanity_check`] would call it a thunk, whose jump prints with no
+/// warning, though it can be the first case of a function over 64 KiB. Nor does a
+/// word past that reach that names the function's own code: a thunk's names another
+/// function.
+fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Option<uintb>> {
+    let (space, mask) = JumpBasicModel::destination_space(fd, jump);
+    let jump = fd.obank().get(jump).unwrap().get_addr().get_offset();
+    let local = |raw| {
+        let dest = JumpBasicModel::destination(&space, mask, raw).get_offset();
+        crate::kuna_constselectjump::kuna_destination_is_local(jump, dest)
+    };
+    let v = fd.vbank().get(vn).unwrap();
+    if v.is_read_only() {
+        let addr = Address::new(Rc::clone(v.get_space()), v.get_offset());
+        let raw = fd.get_arch().get_load_image_value(&addr, v.get_size())?;
+        let case = local(raw) || !crate::p2_lift::kuna_bytemaprows::own_code(fd, raw);
+        return Ok(case.then_some(raw));
+    }
+    let mut emul = EmulateFunction::new(fd);
+    emul.set_readonly_image_required(true);
+    Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
+}
+
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
 
@@ -2522,12 +2551,8 @@ impl JumpBasicModel {
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
             // Check for jump through readonly variable.
             let vn = self.path_meld.get_varnode(0);
-            if fd.vbank().get(vn).unwrap().is_read_only() {
-                let spc = Rc::clone(fd.vbank().get(vn).unwrap().get_space());
-                let off = fd.vbank().get(vn).unwrap().get_offset();
+            if let Some(val) = fixed_destination(fd, vn, indirect)? {
                 let vsize = fd.vbank().get(vn).unwrap().get_size();
-                let addr = Address::new(spc, off);
-                let val = fd.get_arch().get_load_image_value(&addr, vsize)?;
                 self.varnode_index = 0;
                 let op0 = self.path_meld.get_op(0);
                 let jr = self.jrange_range_mut();
@@ -6799,8 +6824,10 @@ impl JumpTable {
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let reached = self.loadpoints.clone();
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, Some(&loadcounts))?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &reached, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(reached, &loadcounts, self.addresstable.len(), &cut);
             LoadTable::collapse_table(&mut self.loadpoints);
@@ -6820,10 +6847,83 @@ impl JumpTable {
             r?;
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, None)?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &loads, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(loads, &loadcounts, self.addresstable.len(), &cut);
+        }
+        Ok(())
+    }
+
+    /// (kuna) Fail when the sanity check cut a row the code may dispatch and
+    /// the cut is not the table's end, so the kept rows are only the entries
+    /// kuna could read. `rows`, `loads` and `loadcounts` are the emulated table,
+    /// `cut` is [`Self::cut_rows_dispatched`]'s answer for its cut rows.
+    ///
+    /// Cutting is right for a mask wider than a read-only table: the word past
+    /// the end is no entry. It is not when
+    ///   - a load-time fixup writes that word (`{ keep, free }`, `free` imported);
+    ///   - the table is in memory the program can write, where a store can fill
+    ///     the word, in an image that says which memory that is: one that holds
+    ///     the jump itself in read-only memory (`.data.rel.ro` is constant also
+    ///     where the image does not protect it, as in an object file);
+    ///   - the first row and a later cut one are functions' entries, so a null
+    ///     between them is a hole in a table of functions.
+    ///
+    /// A table of the function's own labels, as a computed `goto` reads, is a
+    /// complete switch wherever it is, unless a cut row is a label too.
+    fn refuse_part_of_a_table(
+        &self,
+        fd: &Funcdata,
+        rows: &[Address],
+        loads: &[LoadTable],
+        loadcounts: &[int4],
+        cut: &[bool],
+    ) -> KunaResult<()> {
+        let Some(first_cut) = cut.iter().position(|&dispatched| dispatched) else { return Ok(()) };
+        let kept = self.addresstable.len();
+        let arch = fd.get_arch();
+        let entry = |row: usize| loads.get(usize::try_from(*loadcounts.get(row)?).ok()?.checked_sub(1)?);
+        let read_only = |at: &Address| {
+            arch.query_global_range_properties(at) & crate::varnode::varnode_flags::readonly != 0
+        };
+        let owner = arch.function_owner(fd.get_address());
+        let label = |row: &Address| {
+            let home = fd.get_address();
+            // A Thumb function's own symbol may be a byte past its entry (the mode bit).
+            owner.as_ref().is_some_and(|owner| owner(row.get_offset()) == owner(home.get_offset() | 1))
+                && row != home
+                && arch.in_section_of(home, row)
+        };
+        let cut_rows = || rows[kept..].iter().zip(cut).filter(|&(_, &dispatched)| dispatched).map(|(row, _)| row);
+        if rows[..kept].iter().any(label) && !cut_rows().any(label) {
+            return Ok(());
+        }
+        let filled = entry(kept + first_cut).is_some_and(|word| {
+            arch.loader.as_ref().and_then(|loader| loader.try_borrow().ok()).is_some_and(|loader| {
+                loader.is_unresolved_fixup(&word.addr, word.size.max(0) as u32)
+            })
+        });
+        let relocated_const = |at: &Address| {
+            let names = arch.loader.as_ref().and_then(|loader| Some(loader.try_borrow().ok()?.kuna_section_names()));
+            names.is_some_and(|names| {
+                names.iter().any(|(vma, size, name)| {
+                    at.get_offset().wrapping_sub(*vma) < *size && name.starts_with(".data.rel.ro")
+                })
+            })
+        };
+        let writable = read_only(&self.opaddress)
+            && entry(0).is_some_and(|word| !read_only(&word.addr) && !relocated_const(&word.addr));
+        let hole = || {
+            owner.as_ref().is_some_and(|owner| {
+                let function = |row: &Address| owner(row.get_offset()) == Some(row.get_offset());
+                function(&rows[0]) && cut_rows().any(function)
+            })
+        };
+        if filled || writable || hole() {
+            return Err(KunaError::lowlevel("Only a part of the jumptable could be read"));
         }
         Ok(())
     }

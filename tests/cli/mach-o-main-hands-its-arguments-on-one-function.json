@@ -1,0 +1,36 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "main"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "tests/fixtures/macho-lc-main/c-arm64-hands-on-stripped",
+    "binary_sha256": "9a15815b9318bc0363ab9cbcf6705ea6dd2b141ef9f3af0dc720194f4ec54a5d",
+    "binary_size": 49936,
+    "binary_source": "in-repo",
+    "in_repo_path": "tests/fixtures/macho-lc-main/c-arm64-hands-on-stripped"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int main\\(int argc,char \\*\\*argv\\)",
+      "sub_100000560\\((\\(unsigned int\\))?argc,argv\\)"
+    ],
+    "stdout_absent": [
+      "main\\(void\\)"
+    ]
+  }
+}

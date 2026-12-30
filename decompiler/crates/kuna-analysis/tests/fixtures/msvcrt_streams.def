@@ -1,0 +1,9 @@
+LIBRARY msvcrt.dll
+EXPORTS
+__iob_func
+fopen
+fclose
+fgetc
+fputs
+fprintf
+_fileno

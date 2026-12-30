@@ -153,8 +153,8 @@
     char field_0x6;
     char field_0x7;
 \};</stringmatch>
-<stringmatch name="stackstruct #11: gcc -O0's later slots stay separate locals" min="1" max="1">struct_0 v1; // al \| ax \| cl \| eax \| stack - 0x38
-  unsigned long v2; // eax \| stack - 0x30</stringmatch>
+<stringmatch name="stackstruct #11: gcc -O0's later slots stay separate locals" min="1" max="1">struct_0 v1; // stack - 0x38$
+  unsigned long v2; // stack - 0x30$</stringmatch>
 <stringmatch name="stackstruct #12: the vector zero store's lanes put the count in the gcc -O2 record" min="1" max="1">if \(v5\.field_0x8\)</stringmatch>
 <stringmatch name="stackstruct #13: memset's byte count puts the data pointer in the clang -O0 record" min="1" max="1">v1\.field_0x10 \+ \(uint8\)v2</stringmatch>
 <stringmatch name="stackstruct #14: one 8-byte word stays a scalar with the options off and on" min="4" max="4">return \(v1 &gt;&gt; 0x20\) \+ \(v1 &amp; 0xffffffff\);</stringmatch>

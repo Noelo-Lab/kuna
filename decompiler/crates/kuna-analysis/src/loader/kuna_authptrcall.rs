@@ -68,9 +68,11 @@ fn auth_ptr_binds(file: &object::File, bytes: &[u8]) -> AnalysisOutput {
         .collect();
     slots.sort_unstable();
     for (va, name) in slots {
+        let spelling = name;
         let name = name.strip_prefix('_').unwrap_or(name);
         let Some(end) = va.checked_add(width).filter(|_| !name.is_empty()) else { continue };
-        out.symbols.push(SymFact { addr: va, name: name.to_string(), kind: SymKind::Function });
+        let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::SymbolTable, name, spelling);
+        out.symbols.push(SymFact { addr: va, name: name.to_string(), kind: SymKind::Function, origin });
         out.externref.push((va, end));
     }
     out

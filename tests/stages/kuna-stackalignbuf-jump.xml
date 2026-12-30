@@ -135,14 +135,14 @@ c3
 <stringmatch name="Stack align jump #2: its buffer is not above the stack pointer" min="0" max="0">__builtin_dwarf_cfa</stringmatch>
 <stringmatch name="Stack align jump #3: a function a symbol names rounds from the call's residue" min="1" max="1">^int8 salloca\(char \*a0,int4 a1\)
 \{
-  int8 v1; // rax \| stack - 0x38$</stringmatch>
+  int8 v1; // stack - 0x38$</stringmatch>
 <stringmatch name="Stack align jump #4: a function that opens a frame rounds from the call's residue" min="1" max="1">^int8 sallocb\(char \*a0,int4 a1\)
 \{
-  int8 v1; // rax \| stack - 0x38$</stringmatch>
+  int8 v1; // stack - 0x38$</stringmatch>
 <stringmatch name="Stack align jump #5: a symbol a jump enters inside a frame rounds from the body's stack pointer" min="1" max="1">^void midsym\(void\)
 \{
   int4 v1; // ebx
   unsigned int v2 \[4\]; // stack - 0x10$</stringmatch>
-<stringmatch name="Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^  char v3 \[8\]; // al \| stack - 0x20$</stringmatch>
+<stringmatch name="Stack align jump #6: a label that pushes stack arguments rounds from the body's stack pointer" min="1" max="1">^  char v3 \[8\]; // stack - 0x20$</stringmatch>
 <stringmatch name="Stack align jump #7: no buffer overlaps a return address" min="0" max="0">CONCAT71</stringmatch>
 </decompilertest>

@@ -72,7 +72,7 @@ fn bodies_linkage_blocks_and_decorations_are_dropped_but_layout() {
         vec![
             (4, prototype("twice", "int twice(int v)")),
             (5, prototype("dup", "char *dup(const char *s)")),
-            (6, prototype("run", "int run(char *const *argv, void *ap)")),
+            (6, prototype("run", "int run(char *const argv[], void *ap)")),
             (7, typedef("struct __attribute__((packed))hdr{char tag;int len;}")),
         ]
     );

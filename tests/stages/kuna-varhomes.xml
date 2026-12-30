@@ -1,0 +1,108 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    varhomes: a local's comment names the one location it lives in.
+
+    Hand-written assembly (Intel syntax), assembled at 0x1000:
+
+    slot_home:     call make_value; mov [ebp-12],eax; cmp [ebp-12],0; then
+                   mov eax,[ebp-12]; mov [esp],eax; call sink, twice.  eax
+                   delivers the value and reloads it, [esp] hands it to the
+                   callee, and it lives in [ebp-12] (#1).
+    register_home: mov ebx,eax; push ebx; call sink; push ebx; call sink;
+                   lea eax,[ebx+3].  It lives in the saved register ebx, and
+                   the pushed slots are only the calls' arguments (#2).
+    pushed_value:  test eax,eax; push eax; call sink.  It lives in eax: the
+                   slot is never read back (#3).
+    pair_home:     the 64-bit result in edx:eax has one home, the pair (#4).
+    global_load:   mov esi,[0x3000]; push esi; call sink; mov eax,esi.  The
+                   global is where the value came from, not its home (#5).
+    array_home:    lea eax,[esp+12]; push eax; call fill, then an indexed
+                   load.  An array's home is its first element's (#6).
+
+    Stage / sub-stage: P9 "naming-policy".  Pass 1 runs with the default
+    (primary), pass 2 with "option varhomes all", which lists every location
+    the value passed through (#7-#10).  The statements are the same in both
+    passes (#11, #12).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+5589e583ec18e8e50000008945f4837df4007507b8ffffffffeb1b8b45f4890424e8ea0000008b45f4890424e8df0000
+00b800000000c9c38db42600000000905383ec08e8a700000089c353e8bf00000053e8b900000083c4108d43035bc390
+e88b00000085c0740950e8a100000083c404c38db426000000008db600000000538b5c2408e876000000890389530401
+d05bc38db426000000008db600000000568b35003000008d4601a30030000056e85b00000083c40489f05ec38d742600
+83ec1c8d44240c50e85300000083c4048b4c242083e1038b448c0c0344240c83c41cc38db426000000008db600000000
+a100300000030504300000c38d742600a1003000008b1504300000c38d7426008b442404a304300000c38db600000000
+8b4c2404a104300000890189410489410889410cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x3000">0000000000000000</bytechunk>
+</binaryimage>
+<script>
+  <com>map function r0x1000 slot_home</com>
+  <com>map function r0x1040 register_home</com>
+  <com>map function r0x1060 pushed_value</com>
+  <com>map function r0x1080 pair_home</com>
+  <com>map function r0x10a0 global_load</com>
+  <com>map function r0x10c0 array_home</com>
+  <com>map function r0x10f0 make_value</com>
+  <com>map function r0x1100 make_pair</com>
+  <com>map function r0x1110 sink</com>
+  <com>map function r0x1120 fill</com>
+  <com>lo fu slot_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu register_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pushed_value</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu global_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu array_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option varhomes all</com>
+  <com>lo fu slot_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu register_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pushed_value</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu global_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu array_home</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="varhomes #1: a value reloaded from its frame slot for each use lives in the slot" min="1" max="1">^unsigned int slot_home\(void\) // return-dupe$
+^\{$
+^  int4 v1; // stack - 0x10$</stringmatch>
+<stringmatch name="varhomes #2: a value pushed from a saved register lives in the register" min="1" max="1">^  int4 v1; // ebx$</stringmatch>
+<stringmatch name="varhomes #3: a slot nothing reads back is no home" min="1" max="1">^  int4 v1; // eax$</stringmatch>
+<stringmatch name="varhomes #4: a register pair is one home under both values" min="2" max="2">^  uint8 v2; // edx:eax$</stringmatch>
+<stringmatch name="varhomes #5: the global a value was loaded from is no home" min="1" max="1">^  int4 v1; // esi$</stringmatch>
+<stringmatch name="varhomes #6: an array lives at its first element under both values" min="2" max="2">^  int4 v1 \[4\]; // stack - 0x10$</stringmatch>
+<stringmatch name="varhomes #7: all lists the slots the value was passed in" min="1" max="1">^  int4 v1; // eax \| ebx \| stack - 0x10 \| stack - 0x14$</stringmatch>
+<stringmatch name="varhomes #8: all lists the result register and the outgoing slot" min="1" max="1">^  int4 v1; // eax \| stack - 0x10 \| stack - 0x1c$</stringmatch>
+<stringmatch name="varhomes #9: all lists the pushed argument" min="1" max="1">^  int4 v1; // eax \| stack - 0x4$</stringmatch>
+<stringmatch name="varhomes #10: all lists the global" min="1" max="1">^  int4 v1; // esi \| ram 0x3000 \| stack - 0x8$</stringmatch>
+<stringmatch name="varhomes #11: the slot's statements are the same in both passes" min="2" max="2">^  v1 = make_value\(\);$
+^  if \(!v1\)$
+^    return 0xffffffff;$
+^  sink\(v1\);$
+^  sink\(v1\);$
+^  return 0;$</stringmatch>
+<stringmatch name="varhomes #12: the register's statements are the same in both passes" min="2" max="2">^  return v1 \+ 3;$</stringmatch>
+</decompilertest>

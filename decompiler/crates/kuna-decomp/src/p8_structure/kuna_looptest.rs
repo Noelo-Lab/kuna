@@ -523,8 +523,17 @@ impl<'a> Loop<'a> {
             let first = usize::from(op.code() == OpCode::CPUI_LOAD);
             let (u, a) = (used.len(), again.len());
             let pend = self.pending.borrow().len();
-            let mut inputs = (first as i32..op.num_input())
-                .try_for_each(|i| self.printed_ok(op.get_in(i).ok_or("missing input")?, budget, used, again));
+            let through = matches!(op.code(), OpCode::CPUI_LOAD | OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD);
+            let mut inputs = (first as i32..op.num_input()).try_for_each(|i| {
+                let input = op.get_in(i).ok_or("missing input")?;
+                self.printed_ok(input, budget, used, again)?;
+                // `&q->k` has the value of `q`, not its type, and a read prints no `*` over
+                // an address that is an expression, so no variable may stand for it here.
+                if through && i == first as i32 && again.last().is_some_and(|&(vn, _)| vn == input) {
+                    return Err("condition reads through a recomputed address");
+                }
+                Ok(())
+            });
             // A recomputed carried value prints without needing the guard.
             if inputs.is_ok() && self.pending.borrow().len() > pend && self.recomputed(vn).is_some() {
                 self.pending.borrow_mut().truncate(pend);
@@ -622,7 +631,8 @@ impl<'a> Loop<'a> {
 
     /// The latch input of a carried variable (in its own HighVariable) that the implied
     /// expression `vn` computes again: the same pure ops over the same values, reading no
-    /// memory.  The test can print that variable instead.
+    /// memory.  The test can print that variable instead, except as the address of a read,
+    /// field or element.
     fn recomputed(&self, vn: VarnodeId) -> Option<VarnodeId> {
         let none = BTreeSet::new();
         let b = Builder { fd: self.fd, subst: None, body: &none, fresh: &BTreeSet::new(), repl: None };

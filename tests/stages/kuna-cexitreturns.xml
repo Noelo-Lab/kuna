@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna testcase: Microsoft's `_cexit` returns to its caller.
+
+    Stage:      P2 flow (`kuna-decomp/src/p2_lift/kuna_noreturnextern.rs`) and
+                the known no-return names
+                (`kuna-analysis/src/loader/noreturn.rs`).
+
+    `_cexit` and `_c_exit` run the C runtime's exit-time cleanup and return;
+    a startup tail or a DLL's teardown carries on after one. Ghidra's ELF
+    no-return list names them, so a call to one cut its caller short. teardown
+    (0x1000) calls `_cexit` and returns 7 (#1, #2); quit_now (0x1010) calls
+    `exit` and is still cut there (#3).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+e83b000000b807000000c39090909090e83b000000b808000000c390909090909090909090909090909090909090909090909090909090909090909090909090c3909090909090909090909090909090c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="teardown"/>
+<symbol space="ram" offset="0x1010" name="quit_now"/>
+<symbol space="ram" offset="0x1040" name="_cexit"/>
+<symbol space="ram" offset="0x1050" name="exit"/>
+</binaryimage>
+<script>
+  <com>lo fu teardown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu quit_now</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CEXIT #1: the call to _cexit is not marked no-return" min="1" max="1">^  _cexit\(\);$</stringmatch>
+<stringmatch name="CEXIT #2: the code after it is kept" min="1" max="1">^  return 7;</stringmatch>
+<stringmatch name="CEXIT #3: a call to exit still ends its caller" min="1" max="1">^  exit\(\); // no-return$</stringmatch>
+</decompilertest>

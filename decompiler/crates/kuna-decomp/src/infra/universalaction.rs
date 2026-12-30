@@ -301,6 +301,25 @@ pub fn universal_sched(
     extra_pool_rules: Vec<RuleRow>,
     truncated: bool,
 ) -> SchedNode {
+    universal_sched_with(
+        stackspace,
+        stackspace_index,
+        extra_pool_rules,
+        truncated,
+        crate::kuna_loweredswitch::new_shared_store(),
+    )
+}
+
+/// [`universal_sched`] with the lowered-switch table its Detect and Install
+/// halves share given, so the [`ActionDatabase`] that installs the tree can hold
+/// it too.
+pub fn universal_sched_with(
+    stackspace: Option<Rc<AddrSpace>>,
+    stackspace_index: Option<i32>,
+    extra_pool_rules: Vec<RuleRow>,
+    truncated: bool,
+    lowered_store: crate::kuna_loweredswitch::SharedLoweredSwitchStore,
+) -> SchedNode {
     use crate::blockaction::{
         ActionBlockStructure, ActionBranchFlip, ActionFinalStructure, ActionNodeJoin,
         ActionNormalizeBranches, ActionPreferComplement, ActionReturnSplit, ActionStructureTransform,
@@ -434,6 +453,8 @@ pub fn universal_sched(
         rrow!("divchain", "analysis", crate::ruleaction_7::RuleDivChain),
         rrow!("signnearmult", "analysis", crate::ruleaction_7::RuleSignNearMult),
         rrow!("modopt", "analysis", crate::ruleaction_7::RuleModOpt),
+        // (kuna) after modopt, so a constant remainder is recognized first.
+        rrow!("divnarrow", "analysis", crate::kuna_divnarrow::RuleDivNarrow::new("analysis")),
         rrow!("signmod2nopt", "analysis", crate::ruleaction_7::RuleSignMod2nOpt),
         rrow!("signmod2nopt2", "analysis", crate::ruleaction_7::RuleSignMod2nOpt2),
         rrow!("signmod2opt", "analysis", crate::ruleaction_7::RuleSignMod2Opt),
@@ -539,7 +560,6 @@ pub fn universal_sched(
     // `loweredStore`): the Detect half (fullloop) writes it, the Install half
     // (mainloop) reads it on the restart.  Cloned into both action closures so
     // they reference the same inner table.
-    let lowered_store = crate::kuna_loweredswitch::new_shared_store();
     let lowered_store_install = lowered_store.clone();
     let lowered_store_keep = lowered_store.clone();
     let lowered_store_detect = lowered_store;
@@ -724,6 +744,13 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stringcalls (option `stringcalls`): the byte loop MSVC
+            // expands strlen, strcmp and strcpy to, collapsed into the call by
+            // giving it its final values and removing its back edge.
+            act!(Box::new(crate::kuna_strloop::ActionStrLoop::new("returnsplit"))),
+            // (kuna) stringcalls: the word and byte halves of an inlined copy
+            // are one call, and a copy of a whole string is strcpy or strcat.
+            act!(Box::new(crate::kuna_strmerge::ActionStrMerge::new("returnsplit"))),
             // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
             // putc_unlocked/getc_unlocked diamond becomes the call by turning
             // the `__overflow`/`__uflow` call into the builtin and removing the
@@ -999,7 +1026,10 @@ pub fn install_universal(
     truncated: bool,
 ) {
     crate::action::build_default_groups(db);
-    db.set_universal(build_universal_action(stackspace, stackspace_index, extra_pool_rules, truncated));
+    let lowered_store = db.kuna_lowered_switch.clone();
+    db.set_universal(
+        universal_sched_with(stackspace, stackspace_index, extra_pool_rules, truncated, lowered_store).materialize(),
+    );
 }
 
 #[cfg(test)]

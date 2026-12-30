@@ -70,6 +70,7 @@ mod tests {
             addr,
             name: name.into(),
             kind: SymKind::Function,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo),
         }
     }
 
@@ -84,6 +85,7 @@ mod tests {
                 addr: 1,
                 name: "target".into(),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo),
             },
         ];
         merge_symbols(&mut symbols, vec![function(1, "left::deep::target")]);
@@ -211,6 +213,7 @@ mod tests {
                 addr: 1,
                 name: "left::target".into(),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo),
             }],
         );
         assert_eq!(symbols.len(), 2);

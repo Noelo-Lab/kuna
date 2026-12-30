@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    The functions around the startup code of a 32-bit MSVC program.
+
+    `crtstart_pe_i386.exe` (source `crtstart_pe_i386.asm` beside it) starts like one:
+    the entry point ends in `jmp common_main` (0x401305), which hands both ends of
+    two initializer tables to the routines that call through them. Nothing else
+    names `common_main`, the initializers (0x4012ce, 0x4012f1, 0x4012f9) or the two
+    routines another function ends in a `jmp` to (0x401260, 0x4012b0). They were
+    missing, and the gap walk started a function at the first `push eax; call` on a
+    4-byte boundary instead: 0x4012e0, inside the first initializer, and 0x401354,
+    inside the `__except` filter of `common_main`.
+
+    Pass 1 (`mode aggressive`) lists all six and neither of the two, nor the three
+    lookalikes: code addresses a routine only adds up (0x40121b), a block laid out
+    behind another function that uses its own function's frame (0x401240), and the
+    code behind a call that the routine called jumps back to (0x4013b6).
+    Three more functions nothing names start right behind a constant: a factor the
+    function in front multiplies by (0x40147c), an interface identifier it returns
+    (0x4014a8) and the text MSVC puts in front of `_except_handler3` (0x4014d0).
+    Those bytes decode as code that runs into the function, whose start is not
+    there. 0x401490 is a block of another function that uses no frame and jumps
+    back into the middle of it.
+    Four more open with the common pair and build no frame, behind bytes that decode
+    without a break as code that runs into them: a string (0x401510), an identifier
+    and an odd number of zeros (0x401540), `mov edi,edi` and a switch table
+    (0x401580), and the `add eax,0` MASM aligns with (0x4015a0).
+    The filter is no function, but it is code: 0x4015b0, which only it calls, is one.
+    Pass 2 (`option tailcallentry off`) shows that the branches are what names the
+    last three.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe</com>
+  <com>mode aggressive</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe</com>
+  <com>mode aggressive</com>
+  <com>option tailcallentry off</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CRTSTART #1: the three functions of the initializer tables, in both passes" min="6" max="6">0x(4012ce|4012f1|4012f9) sub_</stringmatch>
+<stringmatch name="CRTSTART #2: the function the entry point jumps to, by its branch" min="1" max="1">0x401305 sub_401305</stringmatch>
+<stringmatch name="CRTSTART #3: the two routines a function ends in a jump to, by theirs" min="2" max="2">0x(401260|4012b0) sub_</stringmatch>
+<stringmatch name="CRTSTART #4: no start inside the initializer or the exception filter" min="0" max="0">0x(4012e0|401354) sub_</stringmatch>
+<stringmatch name="CRTSTART #5: code addresses nothing calls through are no functions" min="0" max="0">0x(40121b|401105) sub_</stringmatch>
+<stringmatch name="CRTSTART #6: a block that uses the frame of the function around it is none" min="0" max="0">0x401240 sub_</stringmatch>
+<stringmatch name="CRTSTART #7: nor is the code a called routine jumps back to" min="0" max="0">0x4013b6 sub_</stringmatch>
+<stringmatch name="CRTSTART #8: a function behind a constant starts behind it, in both passes" min="6" max="6">0x(401480|4014b8|4014d8) sub_</stringmatch>
+<stringmatch name="CRTSTART #9: not on the constant" min="0" max="0">0x(40147c|4014a8|4014b0|4014d0) sub_</stringmatch>
+<stringmatch name="CRTSTART #10: a block that jumps back into the function around it is none" min="0" max="0">0x401490 sub_</stringmatch>
+<stringmatch name="CRTSTART #11: nor does code start on a string, an identifier, a switch table or filler" min="0" max="0">0x(4014ff|401500|401537|401572|401574|40159b) sub_</stringmatch>
+<stringmatch name="CRTSTART #12: the function behind each stays, in both passes" min="8" max="8">0x(401510|401540|401580|4015a0) sub_</stringmatch>
+<stringmatch name="CRTSTART #13: the function only the exception filter calls, in both passes" min="2" max="2">0x4015b0 sub_</stringmatch>
+</decompilertest>

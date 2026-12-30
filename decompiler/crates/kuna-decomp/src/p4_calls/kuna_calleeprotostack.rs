@@ -185,20 +185,63 @@ pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
 /// at fixed offsets, so one corrected pop among them moves where a guessed
 /// call's arguments are read, and an undeclared callee loses the one its
 /// neighbour's slot now shares.
+///
+/// Wherever a declared pop its callee's code contradicts stays
+/// ([`keeps_contradicted_pop`]), a C runtime import that takes its pop only
+/// from the `__cdecl` the analysis tier bound it to goes back to the guess too
+/// ([`bound_runtime_pop`]): the guess at such an import is what absorbed the
+/// declared pop's error before that binding. A MinGW `mbrtowc` declared
+/// under `__stdcall` is credited with popping its arguments, and with
+/// `localeconv`'s pop exact on the same path, every slot after the join
+/// moves. A call through a register loaded from the import's slot is
+/// resolved later, and `ActionDeindirect` leaves its pop to the guess in such
+/// a function as well ([`crate::p4_calls::kuna_slotdeindirect::bound_pop`]).
 pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
     let taken: Vec<(int4, int4)> =
         (0..data.num_calls()).filter_map(|i| evidence_replaced(data, i).map(|declared| (i, declared))).collect();
-    if taken.is_empty() {
-        return;
+    if !taken.is_empty() {
+        let exact = (0..data.num_calls())
+            .all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i) || declared_import_call(data, i));
+        if !exact {
+            for (i, declared) in taken {
+                data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
+            }
+        }
     }
-    let exact = (0..data.num_calls())
-        .all(|i| taken.iter().any(|&(t, _)| t == i) || pop_exact(data, i) || declared_import_call(data, i));
-    if exact {
-        return;
+    if keeps_contradicted_pop(data) {
+        for i in 0..data.num_calls() {
+            if bound_runtime_pop(data, i) {
+                data.get_call_specs_mut(i).proto_mut().set_extra_pop(EXTRAPOP_UNKNOWN);
+            }
+        }
     }
-    for (i, declared) in taken {
-        data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
-    }
+}
+
+/// Does any call in the function keep the pop its declaration implies while
+/// its callee's own code states another: a pop [`settle_declared_pops`] gave
+/// back, or one the declaration kept ([`resolve_declared_extra_pop`])?
+pub fn keeps_contradicted_pop(data: &crate::funcdata::Funcdata) -> bool {
+    (0..data.num_calls()).any(|i| {
+        let fc = data.get_call_specs(i);
+        let ep = fc.get_extra_pop();
+        fc.proto().is_input_locked()
+            && !fc.proto().is_dotdotdot()
+            && fc.proto().has_model()
+            && fc.get_model_extra_pop() == EXTRAPOP_UNKNOWN
+            && ep == declared_extra_pop(fc.proto())
+            && PopEvidence::of_declared(fc).extra_pop().is_some_and(|evidence| evidence != ep)
+            && data.get_arch().query_function_extra_pop(fc.get_entry_address()).is_none()
+    })
+}
+
+/// Does call spec `i` take its pop only from the `__cdecl` the analysis tier
+/// bound an undeclared C runtime import to
+/// ([`crate::Architecture::loader_proto_models`])?
+fn bound_runtime_pop(data: &crate::funcdata::Funcdata, i: int4) -> bool {
+    let fc = data.get_call_specs(i);
+    !fc.proto().is_input_locked()
+        && fc.get_extra_pop() != EXTRAPOP_UNKNOWN
+        && data.get_arch().bound_proto_model(fc.get_entry_address()).is_some_and(|m| m.get_name() == "__cdecl")
 }
 
 /// Will call spec `i`, through a register its own block loads from an

@@ -325,6 +325,30 @@ pub fn declared(data: &Funcdata, i: int4, slot: &Address, name: &str) -> Option<
     Some(Rc::new(fp))
 }
 
+/// The undeclared import at `slot` with the pop of the `__cdecl` the analysis
+/// tier bound it to (a Microsoft C runtime's export,
+/// [`crate::Architecture::loader_proto_models`]), where its own prototype,
+/// `proto`, leaves the pop unknown: a `mov ebx,[rand]; call ebx` resolved
+/// after the calls took their models. Only the pop changes, so the call keeps
+/// its model and resolving it does not restart the function; the stack solve
+/// that follows reads the pop as exact rather than guessing it off the pushes.
+/// In a function that keeps a declared pop its callee's code contradicts, the
+/// pop stays a guess, as a direct call's does there
+/// ([`crate::p4_calls::kuna_calleeprotostack::settle_declared_pops`]).
+pub fn bound_pop(data: &Funcdata, slot: &Address, proto: &FuncProto) -> Option<Rc<FuncProto>> {
+    if proto.is_input_locked()
+        || proto.get_extra_pop() != crate::fspec::EXTRAPOP_UNKNOWN
+        || crate::p4_calls::kuna_calleeprotostack::keeps_contradicted_pop(data)
+    {
+        return None;
+    }
+    let model = data.get_arch().bound_proto_model(slot).filter(|m| m.get_name() == "__cdecl")?;
+    let mut fp = FuncProto::new();
+    fp.copy(proto);
+    fp.set_extra_pop(model.get_extra_pop());
+    Some(Rc::new(fp))
+}
+
 /// The declaration `pieces` laid out under `site`, the model the call already
 /// has, when that moves nothing but the pop: the models have the same effects,
 /// and every parameter of `fp` and the return `declared` states keep their

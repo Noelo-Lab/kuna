@@ -125,7 +125,13 @@ function matchesComments(fnData) {
   }
   return shown.length;
 }
-for (const fn of [main, sumTo, add, fx('make_item'), fx('globals-stripped')]) matchesComments(fn);
+const score = fx('score');
+assert.deepEqual(localDecls(score.code).map((d) => [d.name, d.storage]), [['v1', 'rbp - 0xc'], ['v2', 'rbp - 0x8']], 'the comments name one location each');
+const boxes = (fnData) => frameModel(fnData, X86).slots.filter((s) => s.kind === 'var').map((s) => [s.name, s.offset]);
+assert.deepEqual(boxes(score), [['v2', -16], ['v1', -20], ['v2', -32]],
+  'a slot v2 only passes through (the prologue\'s copy of the argument) keeps its box');
+assert.deepEqual(boxes({ ...score, stack_homes: null }), [['v2', -16], ['v1', -20]], 'an engine without stack_homes: the comments\' locations');
+for (const fn of [main, sumTo, add, score, fx('make_item'), fx('globals-stripped')]) matchesComments(fn);
 const item = frameModel({
   ...fx('make_item'), code: 'struct_0 * make_item(unsigned int a0)\n{\n  struct_0 *p; // rax | rbp - 0x8\n  \n  p = malloc(0x28);\n  return p;\n}',
   proto: 'struct_0 * make_item(unsigned int a0)',

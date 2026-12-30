@@ -1165,6 +1165,10 @@ impl Rule for RuleStructOffset0 {
             if sub_type.get_size() < movesize {
                 return 0; // Subtype too small to handle LOAD/STORE
             }
+            // (kuna libctypes) Part of a libc record's pointer member is no member.
+            if crate::kuna_libcfit::splits_a_pointer(data, &base_type, 0, Some(movesize)) {
+                return 0;
+            }
         } else if meta == type_metatype::TYPE_ARRAY {
             if (base_type.get_size() as int4) < movesize {
                 return 0;

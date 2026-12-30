@@ -1,0 +1,116 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A divide whose operands fit half the width of the instruction. x86-64
+    `div r64` divides a 16-byte RDX:RAX, and `xor edx,edx` in front of it makes
+    the high half zero. RuleSubCommute moves the one truncation that reads the
+    quotient through both operands, and stopped at a constant dividend, at a
+    constant divisor wider than the read and at a quotient read twice. Those
+    printed the 16-byte division:
+
+        return SUB164(ZEXT416(a0) / ZEXT816(4),0);
+        return n &lt;= SUB168((ZEXT816(0) &lt;&lt; 0x40 | ZEXT816(0xffffffffffffffff)) / ...
+
+    Source (GNU as, x86-64), one function per shape:
+
+        unsigned count4(unsigned n)               n / 4 through div rcx
+        unsigned long rem4(unsigned n)            n % 4 through div rcx
+        bool fits(unsigned long n, unsigned long size)    n &lt;= SIZE_MAX / size
+        unsigned digits(v, base, out)             the quotient read as 64 and 32 bits
+        int hundred(int d)                        100 / d through cdq; idiv
+        long lquot(int a, int b)                  (long)a / (long)b: INT_MIN / -1
+                                                  fits 64 bits and not 32
+        unsigned long wide(hi, lo, d)             a real 16-byte dividend
+        unsigned step(hi, lo, d)                  a long division step, whose
+                                                  remainder heads the next dividend
+        unsigned long back(unsigned n)            n - n / c * c: RuleModOpt makes
+                                                  the remainder first
+        long most(long d)                         LONG_MAX / d through cqo, whose RDX is
+                                                  the high half of the extended constant
+        unsigned tens(lo, d)                      (10 * 2^32 + lo) / d in two steps
+
+    lquot, wide, step and tens keep their width.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+89f831d2b90400000048f7f1c30f1f0089f831d2b90400000048f7f14889d0c3
+48c7c0ffffffff31d248f7f64839f80f93c00fb6c0c3662e0f1f840000000000
+4989d04531c94889f831d248f7f64b8914c849ffc185c075f04489c8c30f1f00
+b86400000099f7ffc30f1f80000000004863c74863ce489948f7f9c30f1f4000
+4989d04889fa4889f049f7f0c30f1f0089d189f831d2f7f189f0f7f1c30f1f00
+89f84989c031d2b9fdffffff48f7f1480fafc14929c04c89c0c3660f1f440000
+48b8ffffffffffffff7f489948f7ffc3
+4189f889f1b80a00000031d2f7f14489c0f7f1c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="count4"/>
+<symbol space="ram" offset="0x1010" name="rem4"/>
+<symbol space="ram" offset="0x1020" name="fits"/>
+<symbol space="ram" offset="0x1040" name="digits"/>
+<symbol space="ram" offset="0x1060" name="hundred"/>
+<symbol space="ram" offset="0x1070" name="lquot"/>
+<symbol space="ram" offset="0x1080" name="wide"/>
+<symbol space="ram" offset="0x1090" name="step"/>
+<symbol space="ram" offset="0x10a0" name="back"/>
+<symbol space="ram" offset="0x10c0" name="most"/>
+<symbol space="ram" offset="0x10d0" name="tens"/>
+</binaryimage>
+<script>
+  <com>parse line extern uint4 count4(uint4 n);</com>
+  <com>parse line extern uint8 rem4(uint4 n);</com>
+  <com>parse line extern bool fits(uint8 n, uint8 size);</com>
+  <com>parse line extern uint4 digits(uint8 v, uint8 base, uint8 *out);</com>
+  <com>parse line extern int4 hundred(int4 d);</com>
+  <com>parse line extern int8 lquot(int4 a, int4 b);</com>
+  <com>parse line extern uint8 wide(uint8 hi, uint8 lo, uint8 d);</com>
+  <com>parse line extern uint4 step(uint4 hi, uint4 lo, uint4 d);</com>
+  <com>parse line extern uint8 back(uint4 n);</com>
+  <com>parse line extern int8 most(int8 d);</com>
+  <com>parse line extern uint4 tens(uint4 lo, uint4 d);</com>
+  <com>lo fu count4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rem4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu digits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu hundred</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lquot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu most</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tens</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="divnarrow #1: the quotient is a division of the operands" min="1" max="1">return n / 4;</stringmatch>
+<stringmatch name="divnarrow #2: a remainder read as 64 bits divides 32" min="1" max="1">return n % 4;</stringmatch>
+<stringmatch name="divnarrow #3: a constant dividend with a cleared high half" min="1" max="1">return n &lt;= 0xffffffffffffffff / size;</stringmatch>
+<stringmatch name="divnarrow #4: a quotient read at two widths is computed once" min="1" max="1">v1 = v / base;</stringmatch>
+<stringmatch name="divnarrow #5: its low word is the loop's condition" min="1" max="1">while \(\(int4\)v1\);</stringmatch>
+<stringmatch name="divnarrow #6: a signed constant dividend" min="1" max="1">return 100 / d;</stringmatch>
+<stringmatch name="divnarrow #7: INT_MIN / -1 keeps the width that holds it" min="1" max="1">return \(int8\)a / b;</stringmatch>
+<stringmatch name="divnarrow #8: a real 16-byte dividend keeps its division" min="1" max="1">return SUB168\([^Z]* / [^Z]*,0\);</stringmatch>
+<stringmatch name="divnarrow #9: a long division step keeps its remainder shifted" min="1" max="1">return \(uint4\)\(\(\(uint8\)hi % d &lt;&lt; 0x20 \| \(uint8\)lo\) / \(uint8\)d\);</stringmatch>
+<stringmatch name="divnarrow #10: no operand is extended to 16 bytes" min="0" max="0">ZEXT[48]16|SUB164</stringmatch>
+<stringmatch name="divnarrow #11: a quotient multiplied back is still a remainder" min="1" max="1">return n % 0xfffffffd;</stringmatch>
+<stringmatch name="divnarrow #12: a signed constant dividend extended by cqo" min="1" max="1">return 0x7fffffffffffffff / d;</stringmatch>
+<stringmatch name="divnarrow #13: the first step of a long division keeps its remainder shifted" min="1" max="1">return \(uint4\)\(\(10U?L* % d &lt;&lt; 0x20 \| \(uint8\)lo\) / \(uint8\)d\);</stringmatch>
+</decompilertest>

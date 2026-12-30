@@ -12,7 +12,7 @@
     Before the pass the CRT startup called the program's own entry as one
     more `sub_<addr>`, so nothing in the inventory said where the program
     starts. The pass names that callee `main`, at the call site and at its
-    own definition.
+    own definition, and it takes `main`'s declaration with the name.
     The first argument is a variable: the startup reads `dat_14000c028` into
     ecx before it stores `__initenv` through `.refptr.__imp___initenv`, and
     passes that register to main (`option indexaliasguard`).
@@ -35,6 +35,6 @@ c3
   <com>quit</com>
 </script>
 <stringmatch name="PEMAIN #1: the CRT startup never calls the program entry as an anonymous sub" min="0" max="0">= sub_140001592\(v\d+,dat_14000c020\);</stringmatch>
-<stringmatch name="PEMAIN #2: the call site names main" min="1" max="1">= main\(v\d+,dat_14000c020\);</stringmatch>
-<stringmatch name="PEMAIN #3: main is defined under its name" min="1" max="1">unsigned long long main\(unsigned int a0\)</stringmatch>
+<stringmatch name="PEMAIN #2: the call site names main" min="1" max="1">= main\(v\d+,dat_14000c020,envp\);</stringmatch>
+<stringmatch name="PEMAIN #3: main is defined under its name" min="1" max="1">int4 main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
 </decompilertest>

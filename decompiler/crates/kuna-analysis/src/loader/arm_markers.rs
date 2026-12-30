@@ -151,6 +151,14 @@ pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
         }
     }
 
+    // (kuna) A PLT stub with a Thumb entry states both modes by its bytes,
+    // which is all a stripped image has: Thumb over the four-byte entry, A32
+    // over the stub behind it.
+    for (entry, stub) in super::elf_plt::arm_thumb_entries(file) {
+        out.context_paints.push(ContextPaint { addr: entry, end: Some(stub), var: TMODE, value: 1 });
+        out.context_paints.push(ContextPaint { addr: stub, end: Some(stub.wrapping_add(12)), var: TMODE, value: 0 });
+    }
+
     out
 }
 
@@ -172,11 +180,11 @@ fn rehomed_thumb_functions(file: &object::File, image: &ObjectLoadImage) -> Vec<
         .map(|sym| sym.address())
         .collect();
     image
-        .func_symbols()
+        .func_symbol_records()
         .into_iter()
-        .chain(image.func_symbol_aliases())
-        .filter(|(addr, name)| thumb.contains(addr) && !name.is_empty())
-        .map(|(addr, name)| SymFact { addr: addr & !1, name, kind: SymKind::Function })
+        .chain(image.func_symbol_alias_records())
+        .filter(|s| thumb.contains(&s.addr) && !s.name.is_empty())
+        .map(|s| SymFact { addr: s.addr & !1, name: s.name, kind: SymKind::Function, origin: s.origin })
         .collect()
 }
 

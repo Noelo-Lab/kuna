@@ -1,0 +1,506 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A function that forwards its first argument to a call and returns the
+    call's one-byte result returns that result at its callee's type when the
+    callee reads the argument, as it does when the callee only hands the
+    argument on (kuna-passthrough-byteret.xml). P4 `passthrough`
+    (`p4_calls/kuna_passthrough.rs`, `claimed_result_trial` and
+    `copied_result_type`), no option.
+
+    The fwdread fixtures are GCC 15.2 output of one source (fixtures README)
+    for AArch64 in both byte orders, ARM, PPC32 and x86-64 at -O2 and for
+    Thumb at -Os:
+
+        _Bool chk(struct node *base, unsigned kind, unsigned id)
+        { return base->kind == kind + id; }
+        _Bool chk_one(struct node *base, unsigned id)
+        { return chk(base, 1, id); }
+
+        chk_one:  mov w2,w1; mov w1,#1; b chk        (AArch64)
+                  mov r2,r1; mov r1,#1; b chk        (ARM)
+                  mr r5,r4; li r4,1; b chk           (PPC32)
+
+    chk reads `base`, so it owns an argument trial for the register and
+    `passthrough` gives chk_one's call no read of it: the call reads the
+    register as the argument it is. Heritage splits x0 into the result byte
+    and the rest and gives the call an output trial for each in address order,
+    upstream's lookup compares a one-byte range with the first trial only, and
+    on big-endian AArch64 the call lost its result (`chk(a0,1,a1); return
+    v1;`). That lookup was repaired only for a call `passthrough` had itself
+    given the register, and now serves any result the pass claimed. One byte
+    of a 4-byte register is not split: the RETURN reads a copy of the call's
+    result in the same storage, `bool` does not cross a COPY, and chk_one
+    printed `char` for chk's `bool`. The copy now hands on the callee's return
+    type. It stays where it is, so the call still prints inside the return
+    statement.
+
+      below_seven   `return below(x, 7);` around `_Bool below(int, int)`
+      digit_seven   the same around `_Bool digit(unsigned char, int)`
+      wdigit_seven  the same around `_Bool wdigit(unsigned short, int)`
+      chk_after     `r = chk(base, 1, id); touched = 1; return r;`
+      kind_one, skind_one, flag_one, sflag_one
+                    chk_one around callees returning `unsigned char`,
+                    `signed char`, `unsigned short` and `short`
+      is_idle       `return idle();` around `_Bool idle(void)`
+      same_step     `return same(step(base, pool + 11));`, Thumb and x86-64
+      flagged_set   `touched = 1; return flagged(base);`, a `_Bool` callee
+                    stated `unsigned char`
+      kind_set      `touched = 1; return kind_b(base, 1, 2);`
+      cond_same     `if (sel) touched = 1; return same(base);`
+      same_sw       a switch returning `same(base)` on two arms, one after a
+                    store, and `idle()` on the other two
+      two_calls     `if (sel) { note(); return idle(); } return same(base);`
+      pick, pick2   `if (sel) return uc(base); return same(base);` and the
+                    arms swapped, around `unsigned char uc(struct node *)`
+      pick_sc       the same around `signed char sc(struct node *)`
+      pick3         a switch returning `same(base)`, `uc(base)` and
+                    `flagged(base)`
+      pick_wide     `if (sel) return wide(base); return same(base);` around
+                    `unsigned int wide(struct node *)`
+
+    Assert #1: chk_one returns `bool` on every image, in both byte orders.
+    Assert #2: each returns the call's result in one statement.
+    Assert #3: the wrappers of a callee with a narrow first parameter return
+    `bool` on AArch64, ARM and x86-64, and below_seven on Thumb. The PPC32
+    three are not run: their callees' results are not found at one byte before
+    or after.
+    Assert #4: chk_after, which is no tail call, returns `bool` on the five
+    images it is run on.
+    Assert #5: the big-endian chk_after keeps the result it saves.
+    Assert #6: no tail-calling wrapper of a `bool` callee returns `char`.
+    Assert #7 (control): the wrappers of the other four callees are as they
+    were. A function decompiled alone states such a callee's result at the
+    register's width.
+    Assert #8 (control): with `passthrough off` nothing is claimed and the
+    function is as it was.
+    Assert #9 (control): a call given the register still returns `bool` once
+    its callee turns out to take no parameter and the read is retired. The
+    x86-64 is_idle is not run: its callee extends the result and is stated
+    `unsigned int`.
+    Assert #10 (control): a result produced after an earlier call prints
+    inside the return statement.
+    Assert #11: and is `bool` there too.
+    Assert #12: flagged_set and kind_set return the call in one statement on
+    Thumb and x86-64, as before. The other four images print a temporary
+    before and after.
+    Assert #13: so does every `bool` call that printed inside its return
+    statement before: cond_same and same_sw on ARM, Thumb and PPC32, cond_same
+    on x86-64, two_calls on all but x86-64, and now the big-endian two_calls,
+    and the `same(base)` of pick, pick2 and pick_sc, and of the Thumb pick3.
+    Assert #14: cond_same returns `bool` on every image, same_sw and two_calls
+    on all but x86-64, where neither result is claimed.
+    Assert #15: `bool` is handed on only where every call that produces the
+    result states it. pick and pick2 return `unsigned char` on ARM, Thumb and
+    PPC32, as they did: the copy of `same(base)` hands on no type and `uc`'s
+    is the one that reaches the RETURN.
+    Assert #16: nothing is cast to `bool`. Handing on `bool` from one of two
+    producers declared the function `bool` and printed `return (bool)uc(a0);`,
+    which the AArch64 and x86-64 pick did before this change through the
+    CALL's own output.
+    Assert #17: pick, pick2 and pick_sc return `char` on AArch64 in both byte
+    orders and on x86-64.
+    Assert #18: each call of `uc` or `sc` prints inside its return statement,
+    the big-endian ones too, where both results were lost.
+    Assert #19 (control): three producers of two types are as they were on
+    Thumb, the one image where pick3's result is claimed.
+    Assert #20 (control): pick_wide, whose other producer states four bytes,
+    and the ARM, Thumb and PPC32 pick_sc, whose `same(base)` is no tail call,
+    are as they were.
+
+    No upstream issue. On the tree before this change #1 to #6, #11, #13,
+    #14 and #16 to #18 fail and the rest pass. #15 to #18 fail if `bool` is
+    handed on without the producers agreeing. #1, #2, #4, #5, #6, #9, #13 and #14 fail if a
+    claimed result the upstream lookup misses is not looked up among the
+    call's trials, and all of those but #9 if only a call that was given the
+    register is served. #1 to #4, #6, #11 and #14 fail if the copy hands on no
+    type. #12 and #13 fail if the copy is taken away wherever the register
+    reaches the call as the function's own input.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd61f2003d5</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sflag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function digit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wdigit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chk_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_idle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_arm.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sflag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function digit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wdigit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chk_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_idle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_ppc.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sflag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chk_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_idle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sflag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function digit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wdigit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chk_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_idle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_x64.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sflag_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function digit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wdigit_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chk_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_thumb.so</com>
+  <com>read symbols</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below_seven</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_idle</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flagged_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function cond_same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function same_sw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_calls</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdread_a64be.so</com>
+  <com>read symbols</com>
+  <com>option passthrough off</com>
+  <com>load function chk_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Read tail result #1: the function returns its callee's bool on every image" min="6" max="6">^bool chk_one\(void \*a0,</stringmatch>
+<stringmatch name="Read tail result #2: every call keeps its result, the big-endian one too" min="6" max="6">^bool chk_one\([a-z0-9 ,*]+\)
+\{
+  return chk\(a0,1,a1\); // tail-call</stringmatch>
+<stringmatch name="Read tail result #3: so do the wrappers of a callee with a narrow first parameter" min="13" max="13">^bool (below|digit|wdigit)_seven\(</stringmatch>
+<stringmatch name="Read tail result #4: and the function that returns the result after a store" min="5" max="5">^bool chk_after\(void \*a0,</stringmatch>
+<stringmatch name="Read tail result #5: the saved result is the call's on every image" min="5" max="5">^  v1 = chk\(a0,1,a1\);</stringmatch>
+<stringmatch name="Read tail result #6: no tail-calling wrapper of a bool callee returns char" min="0" max="0">^(char|int1) (chk_one|below_seven|digit_seven|wdigit_seven)\(</stringmatch>
+<stringmatch name="Read tail result #7: the wrappers of wider and non-bool callees are as before" min="20" max="20">^(int4|uint4|unsigned int) (kind_one|skind_one|flag_one|sflag_one)\(void \*a0,</stringmatch>
+<stringmatch name="Read tail result #8: with passthrough off nothing is claimed" min="1" max="1">^void chk_one\(void \*a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Read tail result #9: a callee without parameters leaves the result bool" min="5" max="5">^bool is_idle\(void\)</stringmatch>
+<stringmatch name="Read tail result #10: a result after an earlier call keeps its return statement" min="2" max="2">^  return same\(v1\); // tail-call</stringmatch>
+<stringmatch name="Read tail result #11: and its callee's bool" min="2" max="2">^bool same_step\(</stringmatch>
+<stringmatch name="Read tail result #12: a non-bool result after a store keeps its return statement" min="4" max="4">^  return (flagged\(a0\)|kind_b\(a0,1,2\)); // tail-call</stringmatch>
+<stringmatch name="Read tail result #13: every bool call stays inside its return statement" min="41" max="41">^ +return (same\(a0\)|idle\(\)); // tail-call</stringmatch>
+<stringmatch name="Read tail result #14: after a store, a branch or another call the result is bool" min="16" max="16">^bool (cond_same|same_sw|two_calls)\(</stringmatch>
+<stringmatch name="Read tail result #15: producers of two types leave the function its unsigned char" min="6" max="6">^uint1 pick2?\(void \*a0,int4 a1\)</stringmatch>
+<stringmatch name="Read tail result #16: and nothing is cast to bool" min="0" max="0">\(bool\)</stringmatch>
+<stringmatch name="Read tail result #17: nor declared bool where the register is split" min="9" max="9">^char pick(2|_sc)?\(void \*a0,int4 a1\)</stringmatch>
+<stringmatch name="Read tail result #18: every other producer stays inside its return statement" min="19" max="19">^ +return (uc|sc)\(a0\); // tail-call</stringmatch>
+<stringmatch name="Read tail result #19: three producers of two types are as before" min="1" max="1">^uint1 pick3\(void \*a0,int4 a1\)</stringmatch>
+<stringmatch name="Read tail result #20: a four-byte producer and one beside a plain call are as before" min="9" max="9">^((uint8|void) pick_wide|int4 pick_sc)\(void \*a0,int4 a1\)</stringmatch>
+</decompilertest>

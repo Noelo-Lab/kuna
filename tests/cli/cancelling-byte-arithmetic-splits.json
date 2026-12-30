@@ -20,7 +20,7 @@
       {
         "path": "functions[0].code",
         "op": "matches",
-        "value": "builtin_strncpy\\(usage,\"Usage: %s <password>\\\\n\",0x15\\);"
+        "value": "\\bstrncpy\\(usage,\"Usage: %s <password>\\\\n\",0x15\\);"
       }
     ]
   },

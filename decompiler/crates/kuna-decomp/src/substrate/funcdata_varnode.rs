@@ -598,6 +598,7 @@ impl Funcdata {
             vbank.create_def(s, m.clone(), ct, def, &mut replace)?
         };
         self.obank_mut().get_mut(op).expect("new_varnode_out: stale op").set_output(Some(vn));
+        self.bump_cse_root(op);
         self.assign_high(vn);
         if laned && s >= self.get_min_laned_size() {
             self.check_for_laned_register(s, m);
@@ -631,6 +632,7 @@ impl Funcdata {
             vbank.create_def_unique(s, ct, def, &mut replace)?
         };
         self.obank_mut().get_mut(op).expect("new_unique_out: stale op").set_output(Some(vn));
+        self.bump_cse_root(op);
         self.assign_high(vn);
         if laned && s >= self.get_min_laned_size() {
             let addr =
@@ -905,6 +907,7 @@ impl Funcdata {
                 if let Some(o) = self.obank_mut().get_mut(op) {
                     o.clear_input(slot);
                 }
+                self.bump_cse_root(op);
             }
         }
         let def = self.vbank().get(vn).and_then(|v| v.get_def());
@@ -912,6 +915,7 @@ impl Funcdata {
             if let Some(o) = self.obank_mut().get_mut(defop) {
                 o.set_output(None);
             }
+            self.bump_cse_root(defop);
             self.vbank_mut().make_free_for_destroy(vn);
         }
         // ~Varnode(): if (high != 0) { high->remove(this); if (high->isUnattached())
@@ -1541,6 +1545,7 @@ impl Funcdata {
             if i < 0 {
                 continue;
             }
+            crate::kuna_varhomes::note_read(self, op, vn, newvn);
             self.op_set_input_local(op, newvn, i)?;
         }
         Ok(())
@@ -1780,6 +1785,9 @@ impl Funcdata {
                 self.vbank_mut().get_mut(cvn).expect("op_set_input: stale cvn").update_type(ty);
                 vn = cvn;
             }
+        }
+        if slot != 0 {
+            self.bump_cse_root(op);
         }
         let old = self.obank().get(op).and_then(|o| o.get_in(slot));
         if let Some(oldvn) = old {
@@ -2411,10 +2419,7 @@ impl Funcdata {
                             .map(|ov| ov.get_space().get_type() == spacetype::IPTR_INTERNAL)
                             .unwrap_or(false);
                         let in0 = o.get_in(0);
-                        let in0_incid = in0
-                            .and_then(|iv| self.vbank().get(iv))
-                            .map(|iv| iv.is_incidental_copy())
-                            .unwrap_or(false);
+                        let in0_incid = in0.is_some_and(|iv| self.moved_result(opmatch, iv));
                         if !out_internal && !o.is_incidental_copy() && !in0_incid {
                             cur_flags |= traverse_flags::actionalt;
                         }
@@ -2581,6 +2586,17 @@ impl Funcdata {
         found
     }
 
+    /// Is a copy out of `vn` bookkeeping on the way to `reader`, a RETURN: is `vn` one of the
+    /// registers `<incidentalcopy>` lists?
+    ///
+    /// (kuna) Upstream looks through these copies on the way to a call as well. An argument is
+    /// popped into its stack slot, so what a call left in ST0 is one (`g(ldexpl(x, 2))`), and the
+    /// `fxch`s between several of them would use up `maxlevel`.
+    fn moved_result(&self, reader: OpId, vn: VarnodeId) -> bool {
+        self.vbank().get(vn).is_some_and(|v| v.is_incidental_copy())
+            && self.obank().get(reader).is_some_and(|o| o.code() == OpCode::CPUI_RETURN)
+    }
+
     /// The C++ `ancestorOpUse` body for one Varnode, recursing through
     /// [`ancestor_op_use_in`](Self::ancestor_op_use_in).
     #[allow(clippy::too_many_arguments)]
@@ -2604,7 +2620,9 @@ impl Funcdata {
             }
             let is_typelock =
                 self.vbank().get(invn).map(|v| v.is_type_lock()).unwrap_or(false);
-            if !is_typelock {
+            // (kuna) The platform's declaration of `main` says what the register
+            // holds, not that a call the body leaves it in takes it.
+            if !is_typelock || self.kuna_stated_entry {
                 return Ancestry::NONE;
             }
             // typelocked input is as good as written.
@@ -2620,7 +2638,8 @@ impl Funcdata {
             OpCode::CPUI_INDIRECT => {
                 if self.obank().get(def).map(|o| o.is_indirect_creation()).unwrap_or(false) {
                     return Ancestry::of(
-                        self.kuna_forced_scoring() && self.only_op_use(invn, op, trial, main_flags),
+                        (self.moved_result(op, invn) && crate::kuna_x87return::left_by_call(self, def))
+                            || (self.kuna_forced_scoring() && self.only_op_use(invn, op, trial, main_flags)),
                     );
                 }
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
@@ -2699,14 +2718,17 @@ impl Funcdata {
                     .unwrap_or(false);
                 let incidental = self.obank().get(def).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
-                let in0_incid = in0
-                    .and_then(|v| self.vbank().get(v))
-                    .map(|v| v.is_incidental_copy())
-                    .unwrap_or(false);
-                if space_internal || incidental || in0_incid {
+                let in0_incid = in0.is_some_and(|v| self.moved_result(op, v));
+                if space_internal || incidental {
                     if let Some(in0) = in0 {
                         return self.ancestor_op_use_in(memo, maxlevel - 1, in0, op, trial, offset, main_flags);
                     }
+                }
+                // (kuna) Upstream walks on through this copy too. A few x87 pushes and pops then
+                // reach `maxlevel`, and the value's other uses, a store or a compare, count
+                // against the result.
+                if in0_incid && !in0.is_some_and(|vn| crate::kuna_x87return::holds_result(self, vn)) {
+                    return Ancestry::NONE;
                 }
                 if crate::p4_calls::kuna_laneglue::clears_bank(self, def) {
                     return Ancestry::NONE;
@@ -2773,10 +2795,7 @@ impl Funcdata {
                     .map(|v| v.get_space().get_type() == spacetype::IPTR_INTERNAL)
                     .unwrap_or(false);
                 let incidental = self.obank().get(def).map(|o| o.is_incidental_copy()).unwrap_or(false);
-                let in0_incid = in0
-                    .and_then(|v| self.vbank().get(v))
-                    .map(|v| v.is_incidental_copy())
-                    .unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.moved_result(op, v));
                 let overlap_match = in0
                     .map(|in0v| {
                         let (inv, in0vn) = (self.vbank().get(invn), self.vbank().get(in0v));
@@ -3289,8 +3308,7 @@ impl AncestorRealistic {
                     .unwrap_or(false);
                 let incid = fd.obank().get(op).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = fd.obank().get(op).and_then(|o| o.get_in(0));
-                let in0_incid =
-                    in0.and_then(|v| fd.vbank().get(v)).map(|v| v.is_incidental_copy()).unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.reader.is_some_and(|reader| fd.moved_result(reader, v)));
                 let in1_off = fd
                     .obank()
                     .get(op)
@@ -3346,8 +3364,7 @@ impl AncestorRealistic {
                     .unwrap_or(false);
                 let incid = fd.obank().get(op).map(|o| o.is_incidental_copy()).unwrap_or(false);
                 let in0 = fd.obank().get(op).and_then(|o| o.get_in(0));
-                let in0_incid =
-                    in0.and_then(|v| fd.vbank().get(v)).map(|v| v.is_incidental_copy()).unwrap_or(false);
+                let in0_incid = in0.is_some_and(|v| self.reader.is_some_and(|reader| fd.moved_result(reader, v)));
                 let same_addr = {
                     let out = fd.obank().get(op).and_then(|o| o.get_out());
                     match (out.and_then(|v| fd.vbank().get(v)), in0.and_then(|v| fd.vbank().get(v))) {

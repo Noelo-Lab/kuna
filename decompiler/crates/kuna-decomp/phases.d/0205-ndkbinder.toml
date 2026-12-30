@@ -1,0 +1,18 @@
+[[settable]]
+option = "ndkbinder"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P1"
+subphase = "external-refinement"
+strength = "HARD"
+rewind = "P1"
+issue = "kuna-android-binder"
+summary = "Android ELF libraries can define Binder services with libbinder_ndk. Recover the interface descriptor and callbacks and associate transaction codes with the names the library registered."
+use_when = "On by default. Inspect inbound Binder requests and their dispatch sites; turn off to view the underlying native callbacks without Binder facts."
+example = "kuna functions libexample.so --option ndkbinder off"
+source_decompiler = "kuna"
+inspiration = "NDK Binder class definition and transaction code to function name map"
+change_kind = "analysis-enablement"
+tier = "analysis"
+symptoms = "native Binder dispatch callback is anonymous|numbered Binder request branches have no method names"

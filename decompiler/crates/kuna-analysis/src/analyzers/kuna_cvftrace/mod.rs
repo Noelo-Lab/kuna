@@ -86,6 +86,7 @@ impl AnalysisPass for CvfTracePass {
                     addr: r.addr,
                     name: r.name,
                     by_signature: false,
+                    origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::DebugInfo),
                 })
                 .collect();
         }

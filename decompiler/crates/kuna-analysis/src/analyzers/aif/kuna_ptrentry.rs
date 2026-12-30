@@ -299,7 +299,11 @@ pub fn pointer_entry_seeds(
         return Vec::new();
     }
 
-    let sites = code_pointer_sites(file, exec_ranges);
+    let mut sites = code_pointer_sites(file, exec_ranges);
+    // A small integer in data can look like a pointer into the PLT, where the
+    // bytes beside a stub's Thumb entry decode and run into the entry.
+    let stubs = crate::loader::elf_plt::arm_thumb_entries(file);
+    sites.retain(|&target, _| !crate::loader::elf_plt::beside_arm_thumb_entry(&stubs, target));
     let mut decoder = GapDecoder::new(translate, code_space, exec_ranges);
     let mut accepted: BTreeSet<u64> = BTreeSet::new();
     let mut claimed: BTreeSet<u64> = BTreeSet::new();

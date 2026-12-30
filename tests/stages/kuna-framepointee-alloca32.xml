@@ -52,9 +52,9 @@ a100a00408c3
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="FRAMEPOINTEE alloca32 #1: off (pass 3) the alloca block takes tag's unsigned char" min="1" max="1">^  uint1 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #1: off (pass 3) the alloca block takes tag's unsigned char" min="1" max="1">^  uint1 \*v2; // edi$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alloca32 #2: off, every element is stored through an int cast" min="1" max="1">^      \*\(int4 \*\)&amp;v2\[v3 \* 4\] = v1\[v3\] \* 3;$</stringmatch>
-<stringmatch name="FRAMEPOINTEE alloca32 #3: default and on (passes 1 and 2) the alloca block is int *" min="2" max="2">^  int4 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #3: default and on (passes 1 and 2) the alloca block is int *" min="2" max="2">^  int4 \*v2; // edi$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alloca32 #4: default and on, the block is indexed by element" min="2" max="2">^      v2\[v3\] = v1\[v3\] \* 3;$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alloca32 #5: default and on, the copy loop reads the block as int" min="2" max="2">^      \*\(int4 \*\)\(a0 \+ v4 \* 4\) = v2\[v4\];$</stringmatch>
 <stringmatch name="FRAMEPOINTEE alloca32 #6: tag keeps its unsigned char in every pass" min="3" max="3">^  uint1 v6 \[92\]; // stack - 0x6c$</stringmatch>

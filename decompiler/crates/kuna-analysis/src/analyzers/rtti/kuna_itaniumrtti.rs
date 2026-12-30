@@ -669,11 +669,13 @@ fn emit(typeinfos: &[TypeInfo], subs: &[SubVtable], rk: &RefKind, out: &mut Anal
             addr: ti.addr,
             name: data_label(&ti.class, "typeinfo"),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         out.symbols.push(SymFact {
             addr: ti.name_addr,
             name: data_label(&ti.class, "typeinfo_name"),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
     }
 
@@ -687,6 +689,7 @@ fn emit(typeinfos: &[TypeInfo], subs: &[SubVtable], rk: &RefKind, out: &mut Anal
             addr: sub.header,
             name: data_label(&ti.class, &suffix),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         // The value an object's vptr actually HOLDS is the first slot's address, two
         // words past the header a `_ZTV<C>` symbol names — that is the constant a
@@ -695,6 +698,7 @@ fn emit(typeinfos: &[TypeInfo], subs: &[SubVtable], rk: &RefKind, out: &mut Anal
             addr: sub.first_slot,
             name: data_label(&ti.class, &suffix.replacen("vtable", "vptr", 1)),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         let end = sub.first_slot + sub.slots.len() as u64 * ptr;
         out.readonly.push((sub.header, end));
@@ -702,7 +706,7 @@ fn emit(typeinfos: &[TypeInfo], subs: &[SubVtable], rk: &RefKind, out: &mut Anal
     }
 
     for (addr, name) in attribute_slots(typeinfos, &labelled) {
-        out.symbols.push(SymFact { addr, name, kind: SymKind::Function });
+        out.symbols.push(SymFact { addr, name, kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed) });
     }
 }
 

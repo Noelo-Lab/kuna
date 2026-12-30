@@ -194,6 +194,11 @@ unclassifiable ones for a human).
 
 ### Shared counters in a busy queue — the merge is not the hard part
 
+*History: the hard-coded counters below are gone. The count tests compare against the
+registry, the catalog tallies are lower bounds, and `docs/baseline-stages.json` is only
+sorted keys, which `make test-stages` compares exactly. The rule still stands: never add a
+literal shared total.*
+
 This queue ran up to four output-changing PRs concurrently, and every one of them touches
 the same handful of hard-coded counters (`catalog_bytecompat.rs`, `phase_catalog.json`,
 `kuna-base/src/xml.rs`' corpus count, `docs/baseline-stages.json`, the `kuna_phases`

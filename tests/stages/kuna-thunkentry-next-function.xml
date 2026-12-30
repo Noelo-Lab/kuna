@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    kuna analysis (thunkentry): a call to the function right after it is a thunk.
+
+    A stripped static i386 image. die_oom (0x8048094) is one call to fatal
+    (0x8048099), which follows it. SLEIGH lowers a call to the next instruction
+    to a branch, as it does call .+5; pop. fatal does not take the return
+    address off the stack, so it is a function of its own.
+
+    Stage: P1 program prep (Listing walk, thunkentry).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/nextcall_i386
+    (nextcall_i386.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/nextcall_i386</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Next function thunk #1: the function that calls is listed" min="1" max="1">0x8048094 sub_8048094</stringmatch>
+<stringmatch name="Next function thunk #2: the function after it is listed" min="1" max="1">0x8048099 sub_8048099</stringmatch>
+</decompilertest>

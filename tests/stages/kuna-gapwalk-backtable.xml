@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna analysis (gap walk): handlers that tail-call their dispatcher are
+    functions, not blocks of a loop around it.
+
+    A stripped static x86-64 image without .eh_frame. run (0x400710) jumps to
+    next_op (0x400720) right behind it, which jumps through a table of four
+    handlers (0x400610 to 0x400670), and each handler ends with a jump back to
+    next_op. Only tail calls reach next_op, so it is in no function list and its
+    table jump counts as code of run. run2 (0x400740) reaches next_op2 (0x400760)
+    by a conditional tail call and has its own four handlers (0x400690 to
+    0x4006f0).
+
+    Stage: P1 program prep (Listing walk, aif, calltable).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/callbacktable_x64
+    (callbacktable_x64.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/callbacktable_x64</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Gap walk back table #1: the callers of both dispatchers are listed" min="2" max="2">0x4007(10|40) sub_</stringmatch>
+<stringmatch name="Gap walk back table #2: the handlers of a dispatcher reached by a jump are listed" min="4" max="4">0x4006(10|30|50|70) sub_</stringmatch>
+<stringmatch name="Gap walk back table #3: the handlers of a dispatcher reached by a conditional jump are listed" min="4" max="4">0x4006(90|b0|d0|f0) sub_</stringmatch>
+</decompilertest>

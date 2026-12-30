@@ -13,7 +13,8 @@
 //! Following Increment 15's pattern (the real-Go no-return e2e), this test BUILDS
 //! a tiny Go program at runtime in an isolated temp dir with a private
 //! `GOCACHE`/`GOPATH` (hermetic — never touches the user's environment), guarded
-//! on `go` being on PATH. An installed compiler must build the fixture successfully.
+//! on `go` being on PATH. An installed compiler must build the fixture for every
+//! target it can build at all.
 //! The hermetic parser logic is pinned separately by the unit tests in
 //! `kuna-analysis/src/pclntab/tests.rs` (no `go` needed), so the merge-blocking
 //! gate does not depend on a Go toolchain.
@@ -33,13 +34,7 @@ fn repo_root() -> PathBuf {
 
 /// `true` if a runnable `go` toolchain is on PATH.
 fn go_available() -> bool {
-    Command::new("go")
-        .arg("version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::common::go_at_least("verify_go_pclntab", 0)
 }
 
 /// A small Go program with a named, non-inlined function (`compute`) called from
@@ -85,10 +80,47 @@ fn build_go_flags(
     goarch: &str,
     flags: &[&str],
 ) -> bool {
+    build_source(dir, MAIN_GO, out_bin, goos, goarch, flags)
+}
+
+/// [`build_go`] for a stripped fixture, or `false` when the installed Go cannot build
+/// for `goos/goarch` at all: Ubuntu's go-1.18 cannot assemble its darwin/arm64 runtime.
+/// A fixture that fails on a Go that builds for the target fails the test.
+fn build_target(
+    dir: &std::path::Path,
+    out_bin: &std::path::Path,
+    goos: &str,
+    goarch: &str,
+) -> bool {
+    if build_go(dir, out_bin, goos, goarch, /* strip */ true) {
+        return true;
+    }
+    let probe = dir.join("probe");
+    let empty = "package main\n\nfunc main() {}\n";
+    let targetable = build_source(&probe, empty, &probe.join("empty"), goos, goarch, &[]);
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        !targetable,
+        "the installed Go failed to build the {goos}/{goarch} fixture"
+    );
+    let why = format!("the installed Go cannot build for {goos}/{goarch}");
+    crate::common::skip_go("verify_go_pclntab", &why);
+    false
+}
+
+/// Build the one-file program `source` into `out_bin`, with a private cache.
+fn build_source(
+    dir: &std::path::Path,
+    source: &str,
+    out_bin: &std::path::Path,
+    goos: &str,
+    goarch: &str,
+    flags: &[&str],
+) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    if std::fs::write(dir.join("main.go"), MAIN_GO).is_err() {
+    if std::fs::write(dir.join("main.go"), source).is_err() {
         return false;
     }
     let mut cmd = Command::new("go");
@@ -160,7 +192,6 @@ fn decompile(prog: kuna_console::engine::ConsoleProgram, func: &str) -> String {
 #[test]
 fn stripped_go_functions_recovered_from_pclntab() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_pclntab_{}", std::process::id()));
@@ -201,7 +232,6 @@ fn stripped_go_functions_recovered_from_pclntab() {
 #[test]
 fn stripped_go_pie_functions_recovered_from_pclntab() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_pclntab_pie_{}", std::process::id()));
@@ -228,15 +258,13 @@ fn stripped_go_pie_functions_recovered_from_pclntab() {
 #[test]
 fn stripped_go_macho_functions_recovered_from_pclntab() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     let dir = std::env::temp_dir().join(format!("kuna_go_pclntab_macho_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out_bin = dir.join("go_stripped_macho");
-    if !build_go(&dir, &out_bin, "darwin", "arm64", /* strip */ true) {
-        let _ = std::fs::remove_dir_all(&dir);
-        panic!("installed Go compiler failed to cross-build the darwin/arm64 fixture");
+    if !build_target(&dir, &out_bin, "darwin", "arm64") {
+        return;
     }
     let prog = bootstrap(out_bin.to_str().expect("utf8 path"));
 
@@ -268,7 +296,6 @@ fn stripped_go_macho_functions_recovered_from_pclntab() {
 #[test]
 fn stripped_go_pe_functions_recovered_from_pclntab() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     for goarch in ["amd64", "386", "arm64"] {
@@ -301,7 +328,6 @@ fn stripped_go_pe_functions_recovered_from_pclntab() {
 #[test]
 fn fast_inventory_walk_leaves_pclntab_functions_to_the_table() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     for (goos, file) in [("linux", "go_stripped"), ("windows", "go_stripped.exe")] {
@@ -377,16 +403,14 @@ fn wipe_pclntab_magic(bin: &std::path::Path) -> (Vec<u8>, usize) {
 #[test]
 fn wiped_pclntab_magic_recovers_the_same_functions() {
     if !go_available() {
-        eprintln!("verify_go_pclntab: skipping (`go` not on PATH)");
         return;
     }
     for (goos, goarch) in [("linux", "amd64"), ("windows", "amd64"), ("darwin", "arm64"), ("linux", "386")] {
         let dir = std::env::temp_dir().join(format!("kuna_go_wiped_{goos}_{goarch}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let intact = dir.join("go_stripped");
-        if !build_go(&dir, &intact, goos, goarch, /* strip */ true) {
-            let _ = std::fs::remove_dir_all(&dir);
-            panic!("installed Go compiler failed to build the {goos}/{goarch} fixture");
+        if !build_target(&dir, &intact, goos, goarch) {
+            continue;
         }
         let (wiped, hits) = wipe_pclntab_magic(&intact);
         assert_eq!(hits, 1, "{goos}/{goarch}: one pcHeader to wipe");

@@ -16,6 +16,7 @@
 //! float of its width where a user-defined operation's output is a float, or
 //! `void` without one; a name called both with and without an output, or at two
 //! output sizes, takes the widest, and at one width the `undefinedN` spelling.
+//! `strcmp` and `memcmp` are `int`, since `strcmp(a,b) < 0` reads the sign.
 //!
 //! The printer keeps one [`Calls`] for the function it is printing, starts it
 //! empty with each function and answers it from `PrintC::unit_calls`, which
@@ -28,7 +29,9 @@
 //! (`__libc_start_main(main)`). [`crate::kuna_callprototypes::declarations`]
 //! records each such call in a [`Calls`] of its own, and declares it as
 //! `extern T name(KUNA_ANY_ARGS);`, at the type of the call's output, spelled
-//! as the float of its width where that output is a float.
+//! as the float of its width where that output is a float. On a PE an import
+//! with a declared prototype is declared with it (`wintypes`,
+//! [`crate::kuna_callprototypes::declared_import`]).
 //!
 //! The header writes the imports in a block of their own ([`header_block`]),
 //! one per name across every function at the widest type a call has, and the
@@ -55,9 +58,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use kuna_num::opcodes::OpCode;
 
+use crate::architecture::Architecture;
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::type_metatype;
 use crate::funcdata::Funcdata;
@@ -92,7 +97,7 @@ impl Calls {
             return;
         }
         if let Some(returns) = fd.obank().get(op).and_then(|o| returns(fd, o.code(), o.get_out())) {
-            self.note(name, returns);
+            self.note(name, signed(name, returns));
         }
     }
 
@@ -178,7 +183,7 @@ fn rank_of(ty: &str) -> i32 {
     match ty {
         "void" => -1,
         "bool" => 1,
-        "float" => 4,
+        "float" | "int" => 4,
         "double" => 8,
         "long double" => 16,
         _ => ty.strip_prefix("undefined").and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -205,24 +210,85 @@ pub(crate) fn declarable(name: &str) -> bool {
 /// is, and so is a declarator whose last `(void)` is not the function's own, as
 /// in a function returning a function pointer. Before C23, clang warns at a
 /// call that passes arguments to `()` (`-Wdeprecated-non-prototype`); it
-/// compiles.
-pub fn unknown_stub_params(proto: &mut Option<String>, code: &mut Option<String>) {
+/// compiles. Returns the bytes of the old `code` it rewrote, the definition's
+/// `void`, so a caller holding a map of the code's tokens can follow the edit.
+pub fn unknown_stub_params(proto: &mut Option<String>, code: &mut Option<String>) -> Option<Range<usize>> {
     let (Some(proto), Some(code)) = (proto.as_mut(), code.as_mut()) else {
-        return;
+        return None;
     };
     let declarator = proto.trim().trim_end_matches(';').to_owned();
-    let Some(head) = declarator
+    let head = declarator
         .strip_suffix("(void)")
-        .filter(|head| head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-    else {
-        return;
-    };
-    let Some(at) = definition_line(code, &declarator) else {
-        return;
-    };
+        .filter(|head| head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))?;
+    let at = definition_line(code, &declarator)?;
     let open = format!("{head}(KUNA_ANY_ARGS)");
     code.replace_range(at..at + declarator.len(), &open);
     *proto = proto.replacen(&declarator, &open, 1);
+    let void = at + head.len() + 1;
+    Some(void..void + "void".len())
+}
+
+/// Does the decompile `data` of a jump stub leave unknown what the stub
+/// forwards, so that a `(void)` kuna recovered for it says nothing? It does
+/// where kuna could not follow the stub's jump: the flow treated the jump as a
+/// call through the slot (a call whose jump table failed, `Treating indirect
+/// jump as call`), as at an import's PLT stub. It does too where the stub took
+/// a tail call to the export its image binds it to whose arguments nothing
+/// proved ([`crate::kuna_gottailcall::left_unproven`]). It does not where kuna resolved
+/// the jump: the flow followed a one-destination table into the destination's
+/// body, whose reads the recovered prototype states, or `gottailcall` took a
+/// tail call to a function a callee-first run filed as taking and returning
+/// nothing, or whose statement it checked against this decompile. A `(void)`
+/// there is what kuna proved: `void tick(void)`, which tail-calls `bump`
+/// through its GOT slot in an `-fno-plt` build. It reads every comment of the
+/// program, so ask it of a stub only.
+pub fn stub_forwards_unknown(arch: &Architecture, data: &Funcdata) -> bool {
+    let unfollowed = (0..data.num_calls()).any(|i| {
+        let call = data.get_call_specs(i);
+        call.is_bad_jump_table() && data.obank().get(call.get_op()).is_some_and(|op| !op.is_dead())
+    });
+    unfollowed || crate::kuna_gottailcall::left_unproven(arch, data)
+}
+
+/// Does the decompile `data` do nothing but jump where kuna could not follow:
+/// its one call is the jump the flow treated as a call through a slot (a call
+/// whose jump table failed), and it stores nothing to memory? Whatever its
+/// code's shape, such a function hands its caller's arguments on as they came:
+/// a PLT entry or header on any architecture (ARM's `add ip, pc; ldr pc`,
+/// RISC-V's `auipc t3; ld t3; jalr t1, t3`, a PowerPC64 call stub or its
+/// `__glink_PLTresolve`), a Mach-O or IFUNC stub, or a thunk through a pointer
+/// kuna cannot read. A register written to compute the target, or a save to
+/// the stack frame, is no store to memory; a user-defined operation (a trap, an
+/// undefined instruction) is more than the jump.
+pub fn only_forwards(data: &Funcdata) -> bool {
+    let obank = data.obank();
+    let live = |id: OpId| obank.get(id).is_some_and(|op| !op.is_dead());
+    let mut calls = (0..data.num_calls()).map(|i| data.get_call_specs(i)).filter(|call| live(call.get_op()));
+    calls.next().is_some_and(|call| call.is_bad_jump_table())
+        && calls.next().is_none()
+        && !obank.iter_code(OpCode::CPUI_STORE).any(live)
+        && !obank.iter_code(OpCode::CPUI_CALLOTHER).any(live)
+}
+
+/// The address of the slot the jump of `data` that kuna could not follow reads
+/// its target from, where that address is fixed: the target is the word at a
+/// constant address of the data space, read directly or through a LOAD of a
+/// constant pointer. `None` where the slot is reached through a register (a
+/// TOC or GOT base) or the target is computed.
+pub fn forwarded_slot(arch: &Architecture, data: &Funcdata) -> Option<u64> {
+    let ram = arch.manage().get_default_data_space()?;
+    let call = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|call| call.is_bad_jump_table())?;
+    let op = data.obank().get(call.get_op()).filter(|op| !op.is_dead())?;
+    let target = data.vbank().get(op.get_in(0)?)?;
+    match target.get_def().and_then(|def| data.obank().get(def)) {
+        None => (!target.is_constant() && target.get_space().get_index() == ram.get_index())
+            .then(|| target.get_offset()),
+        Some(load) if load.code() == OpCode::CPUI_LOAD => {
+            let pointer = data.vbank().get(load.get_in(1)?)?;
+            pointer.is_constant().then(|| pointer.get_offset())
+        }
+        Some(_) => None,
+    }
 }
 
 /// Where `code`'s definition line starts with `declarator`: at the start of a
@@ -245,6 +311,15 @@ fn returns(fd: &Funcdata, code: OpCode, out: Option<VarnodeId>) -> Option<Return
     let out = out.and_then(|out| fd.vbank().get(out));
     let float = out.is_some_and(|vn| vn.get_type().get_metatype() == type_metatype::TYPE_FLOAT);
     returns_of(code, out.map(|vn| vn.get_size()), float)
+}
+
+/// The type `returns` is for a call of `name`: the order a comparison gives is
+/// a signed number.
+fn signed(name: &str, returns: Returns) -> Returns {
+    match name.trim_start_matches("builtin_") {
+        "strcmp" | "memcmp" if returns.0 == 4 => (4, "int"),
+        _ => returns,
+    }
 }
 
 /// The declared type of a call to `code`'s helper, operation or import with an
@@ -384,6 +459,13 @@ mod tests {
             unknown_stub_params(&mut proto, &mut code);
             (proto.unwrap(), code.unwrap())
         };
+        // What it returns is where the definition's `void` was.
+        let old = "// was void f(void) once\nvoid f(void) // warn: bad data\n{\n}";
+        let (mut proto, mut code) = (Some("void f(void);".to_owned()), Some(old.to_owned()));
+        let void = unknown_stub_params(&mut proto, &mut code).expect("the stub's (void) is rewritten");
+        assert_eq!((&old[void.clone()], void.start), ("void", old.find("f(void) //").unwrap() + 2));
+        let (mut proto, mut code) = (Some("char *strdup(char *a0);".to_owned()), Some("char *strdup(char *a0)\n{\n}".to_owned()));
+        assert_eq!(unknown_stub_params(&mut proto, &mut code), None);
         assert_eq!(
             rewrite("unsigned long strfry(void);", "unsigned long strfry(void)\n{\n  return (*dat_1002730)();\n}"),
             (
@@ -429,6 +511,21 @@ mod tests {
         assert!(forward.contains("extern undefined16 FLOAT_RINT(KUNA_ANY_ARGS);"), "{forward}");
         let wider = header_block(["undefined8 FLOAT_RINT(KUNA_ANY_ARGS);", "long double FLOAT_RINT(KUNA_ANY_ARGS);"], |_| false);
         assert!(wider.contains("extern long double FLOAT_RINT(KUNA_ANY_ARGS);"), "{wider}");
+    }
+
+    #[test]
+    fn a_string_comparison_is_declared_signed() {
+        let mut calls = Calls::default();
+        for name in ["strcmp", "builtin_memcmp", "strlen"] {
+            calls.note(name, signed(name, (4, "undefined4")));
+        }
+        assert_eq!(
+            calls.declarations(),
+            ["int builtin_memcmp(KUNA_ANY_ARGS);", "int strcmp(KUNA_ANY_ARGS);", "undefined4 strlen(KUNA_ANY_ARGS);"]
+        );
+        let lines = calls.declarations();
+        let block = header_block(lines.iter().map(String::as_str), |_| false);
+        assert!(block.contains("#ifndef strcmp\nextern int strcmp(KUNA_ANY_ARGS);\n#endif\n"), "{block}");
     }
 
     #[test]

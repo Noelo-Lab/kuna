@@ -1154,7 +1154,9 @@ fn abi_load_scopes_share_one_proof_per_buffer_and_retain_nothing() {
 #[test]
 fn abi_and_on_agree_on_which_imports_never_return() {
     for little in [false, true] {
-        for (name, terminal) in [("err", true), ("abort", true), ("__cxa_rethrow", false)] {
+        for (name, terminal) in
+            [("err", true), ("abort", true), ("__cxa_rethrow", true), ("__cxa_bad_typeid", false)]
+        {
             let mut f = Fixture::new(Plt::Short);
             f.pic_collision = true;
             f.little = little;

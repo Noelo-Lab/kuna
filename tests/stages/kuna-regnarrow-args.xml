@@ -41,6 +41,7 @@ f30f1efa69c7b179379ec1e807c36690f30f1efa400fbec769c0b179379ec1e805c366662e0f1f
 </bytechunk>
 </binaryimage>
 <script>
+  <com>option varhomes all</com>
   <com>map function r0x40202f sinkl</com>
   <com>map function r0x40203d f0000</com>
   <com>map function r0x403080 f0017</com>

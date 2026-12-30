@@ -76,14 +76,14 @@ c0035fd6
 </script>
 <stringmatch name="swifthelpers off: the helper call is anonymous and passes a bare constant" min="1" max="1">v2 = sub_112e4\(0x31da0\);</stringmatch>
 <stringmatch name="swifthelpers off: the lazy witness table accessor is anonymous" min="1" max="1">hf\.measure\(_:\)\(&amp;v1,v2,sub_11328\(\)\);</stringmatch>
-<stringmatch name="swifttypes off: the accessor result is an integer" min="1" max="1">unsigned long v1; // x0 \| x19</stringmatch>
+<stringmatch name="swifttypes off: the accessor result is an integer" min="1" max="1">unsigned long v1; // x0$</stringmatch>
 <stringmatch name="swifthelpers on: the helper is named and its cache names the type it asks for" min="1" max="1">v2 = __swift_instantiateConcreteTypeFromMangledName\(&amp;hf\.Box&lt;hf\.Unit&gt;\.type_metadata_demangling_cache\);</stringmatch>
 <stringmatch name="swifthelpers on: the lazy witness table accessor is named after its conformance at the concrete type" min="1" max="1">hf\.measure\(_:\)\(&amp;v1,v2,&lt;hf\.Box&lt;hf\.Unit&gt;:hf\.Shape&gt;\.lazy_protocol_witness_table_accessor\(\)\);</stringmatch>
 <stringmatch name="swifthelpers on: the accessor takes nothing" min="1" max="1">void \* &lt;hf\.Box&lt;hf\.Unit&gt;:hf\.Shape&gt;\.lazy_protocol_witness_table_accessor\(void\)</stringmatch>
 <stringmatch name="swifthelpers on: its cache is named" min="1" max="1">if \(&lt;hf\.Box&lt;hf\.Unit&gt;:hf\.Shape&gt;\.lazy_protocol_witness_table_cache\)</stringmatch>
 <stringmatch name="swifthelpers on: the Abstract helper is named too" min="1" max="1">__swift_instantiateConcreteTypeFromMangledNameAbstract\(&amp;hf\.Box&lt;hf\.Unit&gt;\.type_metadata_demangling_cache\)</stringmatch>
-<stringmatch name="swifttypes on: the helper result is a metadata pointer" min="2" max="2">swift\.type_metadata \*v2; // x0</stringmatch>
-<stringmatch name="swifttypes on: a generic accessor's result is a metadata pointer" min="1" max="1">swift\.type_metadata \*v1; // x0 \| x19</stringmatch>
-<stringmatch name="swifttypes on: a result whose value witness table is loaded is typed too" min="1" max="1">swift\.type_metadata \*self; // x0 \| x23</stringmatch>
+<stringmatch name="swifttypes on: the helper result is a metadata pointer" min="2" max="2">swift\.type_metadata \*v2; // (x0|x19)$</stringmatch>
+<stringmatch name="swifttypes on: a generic accessor's result is a metadata pointer" min="1" max="1">swift\.type_metadata \*v1; // x0$</stringmatch>
+<stringmatch name="swifttypes on: a result whose value witness table is loaded is typed too" min="1" max="1">swift\.type_metadata \*self; // x23$</stringmatch>
 <stringmatch name="swifttypes on: the table below it stays a byte offset" min="1" max="1">v5 = \(\(swift\.value_witness_table \*\*\)self\)\[-1\];</stringmatch>
 </decompilertest>

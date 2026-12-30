@@ -524,9 +524,9 @@ pub(crate) fn decompile_project(
         if callee_first {
             eprintln!(
                 "note: --jobs decompiles without the callee-first order (option protoorder, on by \
-                 default), so call-argument types, and which globals and tables are arrays, can \
-                 differ from a serial run; add --option protoorder off to make the two \
-                 byte-identical"
+                 default), so call-argument types, which globals and tables are arrays, and \
+                 what a PLT stub passes on can differ from a serial run; add --option \
+                 protoorder off to make the two byte-identical"
             );
         }
         let inventory = prog.function_entries_canonical();
@@ -554,10 +554,15 @@ pub(crate) fn decompile_project(
         }
         let base = kuna_console::project::export_options(targets.len() == 1);
         let funcs = crate::decompile_all::decompile_callee_first(
-            &mut prog, args, targets, explicit, base, &mut landed,
+            &mut prog, args, targets, explicit, whole, base, &mut landed,
         );
         (funcs, None)
     } else {
+        // (kuna `gottailcall`) A selection decompiles the export a PLT stub
+        // tail-calls by itself when the selection leaves it out, as `decompile`
+        // and a narrowed `decompile-all` do (`decompile_all::decompile_entries`),
+        // so the stub takes the export's prototype here too.
+        prog.arch_mut().kuna_tail_callee_batch = !whole;
         let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &mut |prog, targets, first| {
             if first {
                 decompile_export_targets_watched(prog, targets, &mut landed)
@@ -565,6 +570,7 @@ pub(crate) fn decompile_project(
                 kuna_console::project::decompile_export_targets(prog, targets)
             }
         });
+        prog.arch_mut().kuna_tail_callee_batch = false;
         (funcs, None)
     };
     if let Some(watch) = watch {
@@ -656,12 +662,23 @@ pub(crate) fn decompile_project(
     let coverage = whole.then(|| kuna_console::kuna_coverage::Code::of(&prog).measure_results(&results));
     Ok(ProjectCompletion {
         summary: format!(
-            "wrote {}: {files}; functions: {ok} ok, {failed} failed{}\n",
+            "wrote {}: {files}; functions: {ok} ok, {failed} failed{}{}\n",
             out_dir.display(),
+            bad_instruction_clause(&results),
             coverage_clause(coverage.as_ref())
         ),
         error,
     })
+}
+
+/// The completion line's `; N ran into bad instructions` clause: how many
+/// functions decompiled with undecodable bytes in their flow. Empty when none
+/// did, so a clean export's line is unchanged.
+pub(crate) fn bad_instruction_clause(results: &[FuncResult]) -> String {
+    match results.iter().filter(|r| r.hit_bad_instruction()).count() {
+        0 => String::new(),
+        n => format!("; {n} ran into bad instructions"),
+    }
 }
 
 /// (kuna `coverage`) The completion line's `; code: ...` clause: how much of the

@@ -852,7 +852,7 @@ impl HighVariable {
                     rep_view = vn_view;
                     rep_lock = vn_lock;
                 }
-            } else if 0 > vn_view.type_.type_order_formal(&rep_view.type_).unwrap_or(0) {
+            } else if vn_view.type_.kuna_preferred_to(&rep_view.type_, true) {
                 rep = vn;
                 rep_view = vn_view;
                 rep_lock = vn_lock;

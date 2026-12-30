@@ -4,9 +4,10 @@
 # Vendored verbatim from Ghidra Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn
 # (the data backing NoReturnFunctionAnalyzer, "Non-Returning Functions - Known").
 # See decompiler/crates/kuna-analysis/src/s1_loader/noreturn.rs.
+#
+# (kuna divergence) `cexit` and `c_exit` are left out: Microsoft's `_cexit` and
+# `_c_exit` run the exit-time cleanup and return to their caller.
 exit
-cexit
-c_exit
 abort
 reboot
 longjmp
@@ -43,6 +44,11 @@ quick_exit
 assert_perror_fail
 chk_fail
 libc_fatal
+#
+# (kuna divergence) `__cxa_rethrow` (`throw;`) and `__cxa_end_cleanup` (the end of
+# an ARM EHABI cleanup pad, which resumes the unwind) never come back by the C++ ABI.
+cxa_rethrow
+cxa_end_cleanup
 #
 # (kuna divergence, DIV-78) The libstdc++ std::__throw_* exception-throw helpers
 # (<bits/functexcept.h>, plus __throw_regex_error from <bits/regex_error.h>).

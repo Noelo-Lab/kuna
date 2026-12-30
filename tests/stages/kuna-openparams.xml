@@ -1,0 +1,46 @@
+<decompilertest>
+<!-- `int f()` states a return type and no parameters. scale(a, b) returns 3 * a + b and has
+     both in registers; use(a, b) returns scale(a + 1, b) + 2, passing its own b on unwritten;
+     through(x, f) returns f(x) + 1. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">8d047f01f0c3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">4883ec0883c701e8e4ffffff4883c40883c002c3</bytechunk>
+<bytechunk space="ram" offset="0x1030" readonly="true">4883ec08ffd64883c40883c001c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="scale"/>
+<symbol space="ram" offset="0x1010" name="use"/>
+<symbol space="ram" offset="0x1030" name="through"/>
+</binaryimage>
+<script>
+  <com>lo fu use</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int scale();</com>
+  <com>lo fu use</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scale</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int scale(int first,int second);</com>
+  <com>parse line extern unsigned int scale();</com>
+  <com>lo fu scale</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int scale(void);</com>
+  <com>parse line extern int scale();</com>
+  <com>lo fu use</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int through(int x,int (*f)());</com>
+  <com>lo fu through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="An empty parameter list leaves a call the arguments it has with nothing stated" min="2" max="2">return scale\(a0 \+ 1,a1\) \+ 2;</stringmatch>
+<stringmatch name="An empty parameter list leaves the function the parameters its body reads" min="1" max="1">^int4 scale\(int4 a0,int4 a1\)$</stringmatch>
+<stringmatch name="An empty parameter list keeps the parameters an earlier declaration states" min="1" max="1">^uint4 scale\(int4 first,int4 second\)$</stringmatch>
+<stringmatch name="An empty parameter list keeps a void one stated before it" min="1" max="1">return scale\(\) \+ 2;</stringmatch>
+<stringmatch name="A pointer to a function with an empty parameter list prints as it is declared" min="1" max="1">^int4 through\(int4 x,int4 \(\*f\)\(\)\)$</stringmatch>
+<stringmatch name="A call through such a pointer keeps its argument" min="1" max="1">return \(\*f\)\(x\) \+ 1;</stringmatch>
+</decompilertest>

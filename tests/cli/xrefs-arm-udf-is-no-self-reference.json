@@ -1,0 +1,42 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "xrefs",
+    "{{BIN}}",
+    "--from",
+    "trap_arm",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_udf_arm.so",
+    "binary_sha256": "b5b56b353252d8f661d3d8ff4cc15d2a2e31416ad9c6e1f4457276607c658e92",
+    "binary_size": 9076,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/regoffset_udf_arm.so",
+    "selector": "trap_arm",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 0
+      }
+    ]
+  },
+  "notes": "`trap_arm` is A32 `udf #1`; see xrefs-thumb-udf-is-no-self-reference."
+}

@@ -21,8 +21,8 @@ fn decompile_all(extra: &[&str]) -> String {
 fn an_import_result_read_whole_is_connected_and_keeps_its_type() {
     let out = decompile_all(&[]);
     assert!(out.contains("return (double)v1 + elapsed();"), "the result stays connected:\n{out}");
-    assert!(out.contains("double dval(void)"), "{out}");
-    assert!(!out.contains("void dval(void)"), "{out}");
+    assert!(out.contains("double dval(KUNA_ANY_ARGS)"), "{out}");
+    assert!(!out.contains("void dval("), "{out}");
     let pun = "((union { double from; unsigned long long to; }){ .from = dval() }).to;";
     assert_eq!(out.matches(pun).count(), 2, "{out}");
     assert!(!out.contains("    dval();"), "{out}");

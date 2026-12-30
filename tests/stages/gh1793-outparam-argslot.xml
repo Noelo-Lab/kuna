@@ -98,7 +98,7 @@ ffffff4885c0b8010000007812488b4c24604889da488b01ff500848c1e83f48
 <stringmatch name="outparam-argslot #1: the out-parameter never prints as raw storage" min="0" max="0">fill\(a0,0,0x10,&amp;Stack</stringmatch>
 <stringmatch name="outparam-argslot #2: the call fills the variable the body reads" min="2" max="2">fill\(a0,0,0x10,&amp;v2\) &lt;= -1</stringmatch>
 <stringmatch name="outparam-argslot #3: the load after the call reads that variable" min="2" max="2">\(\*v2 \+ 8\)</stringmatch>
-<stringmatch name="outparam-argslot #4: the variable is the entry+0x38 slot" min="2" max="2">int8 \*v2; // rcx \| stack \+ 0x38</stringmatch>
+<stringmatch name="outparam-argslot #4: the variable is the entry+0x38 slot" min="2" max="2">int8 \*v2; // stack \+ 0x38$</stringmatch>
 <stringmatch name="outparam-argslot #5: the cleared slot is the one the call fills" min="1" max="1">v2 = NULL;
 if \(\(int8\)fill\(a0,0,0x10,&amp;v2\)</stringmatch>
 <stringmatch name="outparam-argslot #6: the loop sums the slot it passes" min="1" max="1">store\(a0,&amp;v2\);

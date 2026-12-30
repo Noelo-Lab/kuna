@@ -3,7 +3,7 @@
 //! same name, which is defined under a C name of its own, built from
 //! `<name>_plt`, while its callers still call the definition.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kuna_decomp::{architecture::Architecture, funcdata::Funcdata};
@@ -99,7 +99,8 @@ fn named(arch: &Architecture, address: &kuna_base::address::Address, display: &s
 /// defines under the same `name`. The loader names such a
 /// stub after the definition, so a project would define the name twice; a
 /// definition printed under another name (an alias) is no clash, and its stub
-/// keeps the name its callers print.
+/// keeps the name its callers print. The Thumb entry in front of an ARM stub
+/// ([`thumb_entry_of`]) then clashes with the stub instead.
 fn plt_local_place(
     arch: &Architecture,
     address: &kuna_base::address::Address,
@@ -108,10 +109,21 @@ fn plt_local_place(
     let stub = address.get_offset();
     let target = kuna_decomp::kuna_pltlocal::target_of(&arch.plt_local, stub)?;
     let space = address.get_space()?;
-    let definition = kuna_base::address::Address::new(Rc::clone(space), target);
-    (arch.symboltab.function_display_name_across_scopes(&definition)? == name)
+    let prints_name = |at: u64| {
+        let at = kuna_base::address::Address::new(Rc::clone(space), at);
+        arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|display| display == name)
+    };
+    (prints_name(target) || thumb_entry_of(&arch.plt_local, stub, target).is_some_and(prints_name))
         .then(|| with_stubs(arch, |stubs| stubs.places.get(&stub).copied()))
         .flatten()
+}
+
+/// The ARM stub that `entry`, bound to `target` in `table`, is the four-byte
+/// Thumb entry of: the stub right behind it with the same binding. No PLT stub
+/// is as short as four bytes, so no other pair is that close.
+fn thumb_entry_of(table: &[(u64, u64)], entry: u64, target: u64) -> Option<u64> {
+    let stub = entry.checked_add(4)?;
+    (kuna_decomp::kuna_pltlocal::target_of(table, stub) == Some(target)).then_some(stub)
 }
 
 /// The place of each stub of one image, computed in one pass over its table:
@@ -170,33 +182,14 @@ fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
     let db = &arch.symboltab;
     let symbol = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
     let typed = |candidate: &str| arch.types().find_by_name(candidate).ok().flatten().is_some();
-    let mut enumerators = None;
     let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
     let mut candidate = base.clone();
     let mut n = 1;
-    while symbol(&candidate)
-        || typed(&candidate)
-        || enumerators.get_or_insert_with(|| enumerators_of(arch)).contains(&candidate)
-    {
+    while symbol(&candidate) || typed(&candidate) || arch.types_impl().has_enumerator(&candidate) {
         candidate = format!("{base}_x{n}");
         n += 1;
     }
     candidate
-}
-
-/// The enumerators of every enumeration the type factory holds. The header
-/// declares them in the type block, in C's ordinary-identifier namespace beside
-/// the functions, and neither the type lookup nor the symbol table sees them.
-fn enumerators_of(arch: &Architecture) -> HashSet<String> {
-    arch.types_impl()
-        .dependent_order()
-        .iter()
-        .filter_map(|ty| match &ty.kind {
-            kuna_decomp::dtype::DatatypeKind::Enum { namemap } => Some(namemap.values().cloned()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
 }
 
 fn display_at(
@@ -232,12 +225,21 @@ mod tests {
     }
 
     #[test]
+    fn a_thumb_entry_is_four_bytes_in_front_of_its_stub() {
+        let table = [(0x1bc, 0x1e4), (0x1c0, 0x1e4), (0x1cc, 0x1f0), (0x1d0, 0x200), (0x1e0, 0x1e4)];
+        let stub = |entry, target| super::thumb_entry_of(&table, entry, target);
+        assert_eq!(stub(0x1bc, 0x1e4), Some(0x1c0));
+        assert_eq!(stub(0x1c0, 0x1e4), None);
+        assert_eq!(stub(0x1cc, 0x1f0), None);
+    }
+
+    #[test]
     fn project_naming_gives_each_stub_of_a_definition_a_name_of_its_own() {
         let mut program = boolless();
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         let at = |offset| Address::new(Rc::clone(&space), offset);
         for (offset, name) in [(0x6000, "bump"), (0x7000, "other"), (0x1040, "bump"), (0x1050, "other"), (0x1060, "bump")] {
-            program.declare_function(at(offset), Some(name), 4).unwrap();
+            program.declare_function(at(offset), Some(name), 4, crate::engine::NameSource::Declared).unwrap();
         }
         program.arch_mut().plt_local = Rc::new(vec![(0x1040, 0x6000), (0x1050, 0x7000), (0x1060, 0x6000)]);
         let named = |offset, name| super::named(program.arch(), &at(offset), name);
@@ -251,7 +253,7 @@ mod tests {
     fn a_stub_name_skips_a_symbol_a_type_and_an_enumerator() {
         let mut program = boolless();
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
-        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
+        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4, crate::engine::NameSource::Declared).unwrap();
         for decl in ["typedef int bump_plt_1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
             let typedef = crate::assertions::Body::Typedef { decl: decl.into() };
             crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
@@ -308,14 +310,14 @@ mod tests {
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         let entry = Address::new(Rc::clone(&space), 0x6000);
         program
-            .declare_function(entry.clone(), Some("helper_linkage"), 4)
+            .declare_function(entry.clone(), Some("helper_linkage"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(
             super::display_at(program.arch(), &entry, "helper").as_deref(),
             Some("helper_linkage")
         );
         program
-            .declare_function(entry.clone(), Some("caller_named"), 4)
+            .declare_function(entry.clone(), Some("caller_named"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(
             super::display_at(program.arch(), &entry, "helper").as_deref(),
@@ -323,7 +325,7 @@ mod tests {
         );
         let method = Address::new(space, 0x7000);
         program
-            .declare_function(method.clone(), Some("ns::method"), 4)
+            .declare_function(method.clone(), Some("ns::method"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(super::display_at(program.arch(), &method, "method"), None);
         assert_eq!(

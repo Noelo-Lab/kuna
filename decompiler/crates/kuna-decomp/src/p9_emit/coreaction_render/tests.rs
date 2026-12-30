@@ -209,6 +209,7 @@ fn clone_filtered_preserves_parameterization() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: Some(Rc::clone(&ram)),
         analysis_finished: true, // already finished on the source
+        solved_again: false,
     };
     let list = ActionGroupList::from_names(["g"]);
     let cl = sp.clone_filtered(&list).expect("present");
@@ -235,6 +236,7 @@ fn stackptrflow_no_stack_latches_finished() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: None,
         analysis_finished: false,
+        solved_again: false,
     };
     // No stack space => analysis_finished set, no change.
     assert_eq!(sp.apply(&mut fd, &mut ctx), 0);
@@ -261,6 +263,7 @@ fn stackptrflow_with_stack_runs_and_latches() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: Some(ram),
         analysis_finished: false,
+        solved_again: false,
     };
     assert_eq!(sp.apply(&mut fd, &mut ctx), 0);
     assert!(

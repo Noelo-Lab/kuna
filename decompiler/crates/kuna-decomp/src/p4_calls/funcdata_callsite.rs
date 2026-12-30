@@ -66,12 +66,14 @@ pub struct PendingCallFixup {
 /// definitely-unused trial has its dataflow freed (`opSetInput` with a zero
 /// constant).  The `aliascheck` is the deferred-gather local alias checker
 /// (`AliasChecker::gather(..., defer=true)`), supplied by the caller, and
-/// `held` the (kuna `calleeargs`) bound guard's index for this pass.
+/// `held` the (kuna `calleeargs`) bound guard's index for this pass. (kuna) `removals` is
+/// [`crate::p4_calls::kuna_delphiregister::argument_removals`].
 pub fn check_input_trial_use(
     idx: int4,
     data: &mut Funcdata,
     aliascheck: &mut AliasChecker,
     held: &mut crate::p4_calls::kuna_calleestackargs::Contenders,
+    removals: &[std::ops::Range<u64>],
 ) {
     // INDEX-BASED (CORRECTION-7 #3): the call spec stays in `data.qlst` so the
     // ancestor walk (`ancestor_op_use` -> `only_op_use` -> `check_call_double_use`)
@@ -109,6 +111,11 @@ pub fn check_input_trial_use(
     let stack_args = stack_args.filter(|_| !(0..data.num_calls()).any(|j| data.get_call_specs(j).callee_moves_stack()));
     let arg_bound = stack_args.map(|a| (4 + a.bound as i64).max(if callee_pop { expop as i64 } else { 0 }));
     let read_end = stack_args.map(|a| 4 + a.read as i64);
+    // (kuna) What a Delphi callee releases is its argument, though the slot was a `try` frame
+    // whose address escaped. See [`crate::p4_calls::kuna_delphiregister`].
+    let released = (callee_pop && data.get_arch().delphi_register).then_some(expop as i64);
+    let read_end = read_end.max(released);
+    let removed_end = crate::p4_calls::kuna_delphiregister::removed_end(data.get_call_specs(idx));
 
     // (kuna) The registers a variadic call's caller counts as filled (`al`, CR6).
     let counted =
@@ -155,9 +162,20 @@ pub fn check_input_trial_use(
             && !crate::p4_calls::kuna_calleestackargs::contested(data, idx, vn, held)
         {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if let Some(end) = removed_end.filter(|_| is_spacebase) {
+            // (kuna) The callee reads the words that the caller removes, and none above them.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if trial_end <= end {
+                trial.set_ancestor_realistic();
+                trial.set_ancestor_solid();
+                trial.mark_active();
+            } else {
+                trial.mark_no_use();
+            }
         } else if is_spacebase {
             // hasLocalAlias(vn): build the alias info lazily on first use.
-            let has_alias = !read_end.is_some_and(|end| trial_end <= end) && {
+            let own_push = crate::p4_calls::kuna_calleestackargs::takes_own_push(data, idx, trial_end);
+            let has_alias = !own_push && !read_end.is_some_and(|end| trial_end <= end) && {
                 let mut access = data.alias_gather_access();
                 aliascheck.has_local_alias(Some((vn_space.clone(), vn_offset)), &mut access)
             } && crate::p4_calls::kuna_directalias::aliases(data, aliascheck, vn_offset, vn_size);
@@ -209,7 +227,7 @@ pub fn check_input_trial_use(
                     // mutated trial back afterward.
                     let mut trial =
                         data.get_call_specs(idx).active_input().get_trial(i).clone();
-                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0);
+                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0) || own_push;
                     *data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i) = trial;
                     if only {
                         data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
@@ -235,9 +253,20 @@ pub fn check_input_trial_use(
             trial.set_ancestor_solid();
             trial.mark_active();
         } else if {
+            // (kuna `machomain`) `main`'s own argument, which the callee takes.
+            let t = data.get_call_specs(idx).active_input().get_trial(i);
+            crate::p4_calls::kuna_mainargs::hands_on(data, idx, vn, t.get_address(), t.get_size())
+        } {
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            trial.set_ancestor_realistic();
+            trial.set_ancestor_solid();
+            trial.mark_active();
+        } else if {
             let t = data.get_call_specs(idx).active_input().get_trial(i);
             data.get_call_specs(idx).carries_jump_target(t.get_address(), t.get_size())
         } {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if crate::p4_calls::kuna_delphiregister::holds_removed_argument(data, removals, vn) {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if {
             // (kuna) `passthrough`: a trial on a range the pass claimed is left
@@ -366,6 +395,11 @@ pub fn check_input_trial_use(
                     {
                         data.get_call_specs_mut(idx).get_active_input().mark_needs_final_check();
                     }
+                } else if crate::p4_calls::kuna_passthrough::stated_taken(data, idx, i, true) {
+                    // (kuna `passthrough`) A float slot the callee states and
+                    // its body reads holds the argument whatever else the value
+                    // does past the call; see the function.
+                    data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
                 } else if !crate::p4_calls::kuna_varargformat::activate_trial(
                     data, idx, i, &format_arguments,
                 ) {
@@ -376,6 +410,8 @@ pub fn check_input_trial_use(
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,
             ) {
+            } else if crate::p4_calls::kuna_passthrough::stated_taken(data, idx, i, false) {
+                data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
             } else if vn_is_input || {
                 // (kuna) `passthrough`: the incoming register carried past calls
                 // that leave it alone, to a callee whose recovered prototype
@@ -401,6 +437,7 @@ pub fn check_input_trial_use(
 
         // If definitely not used, free up the dataflow.
         if data.get_call_specs_mut(idx).get_active_input().get_trial(i).is_definitely_not_used() {
+            crate::p6_variables::kuna_splitinit::note_dropped(data, vn);
             let c = data.new_constant(vn_size, 0);
             let _ = data.op_set_input(op, c, slot);
             crate::p4_calls::kuna_directalias::refresh(data, aliascheck, vn);
@@ -498,6 +535,13 @@ pub fn build_input_from_trials(
     let num_trials = fc.get_active_input().get_num_trials();
     for i in 0..num_trials {
         if !fc.get_active_input().get_trial(i).is_used() {
+            let (slot, held) = {
+                let t = fc.get_active_input().get_trial(i);
+                (t.get_slot(), !t.is_unref())
+            };
+            if let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)).filter(|_| held) {
+                crate::p6_variables::kuna_splitinit::note_dropped(data, vn);
+            }
             continue; // Don't keep unused parameters
         }
         let (sz, addr, slot, is_unref) = {

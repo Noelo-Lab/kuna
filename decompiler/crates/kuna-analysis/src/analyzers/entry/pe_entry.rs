@@ -13,7 +13,9 @@
 //!
 //! 1. **The entry point** (`AddressOfEntryPoint + ImageBase`) — `object`'s
 //!    `file.entry()` already returns this as a VMA for PE (verified: the PE arm
-//!    rebases, unlike Mach-O `LC_MAIN`). The `_start`/`mainCRTStartup`.
+//!    rebases, unlike Mach-O `LC_MAIN`). The `_start`/`mainCRTStartup`. An
+//!    `AddressOfEntryPoint` of 0 states no entry (a resource-only DLL), which
+//!    [`super::image_entry_vma`] reports as none rather than as the image base.
 //! 2. **`.pdata` exception handlers** — the x64 SEH analog of ELF `.eh_frame`
 //!    FDEs. Each `RUNTIME_FUNCTION` record (`{BeginAddress, EndAddress,
 //!    UnwindInfoAddress}`, 12 bytes, all RVAs) marks a function: `BeginAddress`
@@ -80,9 +82,8 @@ pub(super) fn pe_entry_candidates(
 ) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
 
-    // Oracle 1: the entry point. `object` returns the rebased VMA for PE.
-    let entry = file.entry();
-    if entry != 0 {
+    // Oracle 1: the entry point, absent where `AddressOfEntryPoint` is 0.
+    if let Some(entry) = super::image_entry_vma(file, bytes) {
         out.push(entry);
     }
 

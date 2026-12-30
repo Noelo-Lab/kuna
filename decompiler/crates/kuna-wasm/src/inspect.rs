@@ -186,6 +186,9 @@ fn function_json(prog: &ConsoleProgram, f: &FuncResult, kind: &str, sections: &[
         (None, Some(_)) => ("[]".to_string(), Some("no token map for this record".to_string())),
         (None, None) => ("[]".to_string(), None),
     };
+    let stack_homes = arr(f.detail.iter().flat_map(|d| &d.stack_homes).map(|(name, offsets)| {
+        Obj::new().str("name", name).raw("offsets", &arr(offsets.iter().map(i64::to_string))).end()
+    }));
     let entry = f.byte_address;
     let size = if f.size > 0 { f.size as u64 } else { prog.function_extent_at(entry) };
     let (rows, truncated) = function_rows(prog, entry, size, FUNCTION_ROW_CAP);
@@ -238,6 +241,7 @@ fn function_json(prog: &ConsoleProgram, f: &FuncResult, kind: &str, sections: &[
         .raw("instructions", &instructions)
         .bool("instructions_truncated", truncated)
         .raw("frame", &frame_json(prog, entry, &rows))
+        .raw("stack_homes", &stack_homes)
         .end()
 }
 

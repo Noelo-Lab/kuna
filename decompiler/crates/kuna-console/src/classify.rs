@@ -30,11 +30,11 @@ use crate::engine::ConsoleProgram;
 use object::{Object, ObjectSection, ObjectSymbol};
 
 /// ELF sections that hold import/linkage stubs (procedure-linkage tables).
-const ELF_STUB_SECTIONS: &[&str] = &[".plt", ".plt.got", ".plt.sec", ".iplt", ".MIPS.stubs"];
+pub(crate) const ELF_STUB_SECTIONS: &[&str] = &[".plt", ".plt.got", ".plt.sec", ".iplt", ".MIPS.stubs"];
 
 /// Mach-O stub-section name fallbacks (used alongside the authoritative
 /// `S_SYMBOL_STUBS` section-type flag).
-const MACHO_STUB_SECTIONS: &[&str] = &[
+pub(crate) const MACHO_STUB_SECTIONS: &[&str] = &[
     "__stubs",
     "__auth_stubs",
     "__symbol_stub",

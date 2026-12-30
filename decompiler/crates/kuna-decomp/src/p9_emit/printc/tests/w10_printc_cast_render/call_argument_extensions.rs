@@ -21,7 +21,7 @@ fn argument(source: Rc<Datatype>, target: Rc<Datatype>, zext: bool) -> (Funcdata
     fd.push_call_specs(call);
     let recovered = crate::kuna_protoorder::RecoveredTypes {
         inputs: vec![(storage, target.get_size(), target)], arity_sound: false,
-        output: None, result: None, vararg_tail: Vec::new(), reads: Vec::new(), passes: Vec::new(), priors: Vec::new(),
+        takes_nothing: false, takes_nothing_else: false, no_stack_argument: false, output: None, result: None, vararg_tail: Vec::new(), reads: Vec::new(), passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(), cut_short: false, priors: Vec::new(),
         made: Vec::new(),
     };
     fd.kuna_set_protoorder_types(&entry, Rc::new(recovered));

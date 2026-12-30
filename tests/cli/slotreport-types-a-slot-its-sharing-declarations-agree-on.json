@@ -35,5 +35,5 @@
       "\"name\": \"main\",(?:(?!\"variables\":)[\\s\\S])*\"variables\": \\[(?:(?!\"code\":)[\\s\\S])*?\"name\": \"local_38\",\\s*\"type\": \"undefined4\",\\s*\"kind\": \"stack\",\\s*\"arg_index\": null,\\s*\"stack_offset\": -56,"
     ]
   },
-  "notes": "ON: gcc -O0 main spills int r to stack - 0x38, and the C splits it into two declarations that both list the slot: int v1; // eax | stack - 0x38 and int v2; // eax | edx | ram 0x404040 | stack - 0x34 | stack - 0x38. Both are 4-byte int, so the frame row local_38 at -56 is reported as int instead of undefined4."
+  "notes": "ON: gcc -O0 main spills int r to stack - 0x38, and the C splits it into two declarations that both list the slot (option varhomes all): int v1; // eax | stack - 0x38 and int v2; // eax | edx | ram 0x404040 | stack - 0x34 | stack - 0x38. Both are 4-byte int, so the frame row local_38 at -56 is reported as int instead of undefined4."
 }

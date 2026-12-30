@@ -61,7 +61,7 @@ fn declared_group(fixture: &str, entry: u64) -> Option<Rc<kuna_decomp::dtype::Da
         .expect("bootstrap fixture with built processor specs");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
     let space = prog.arch().manage().get_default_code_space().expect("code space").clone();
-    prog.declare_function(Address::new(Rc::clone(&space), entry), Some("getgrnam"), 0)
+    prog.declare_function(Address::new(Rc::clone(&space), entry), Some("getgrnam"), 0, kuna_console::engine::NameSource::Declared)
         .expect("the declaration lands");
     let held = prog.arch().types().find_by_name("group").expect("type lookup");
     std::env::remove_var(LIBCTYPES_ENV);

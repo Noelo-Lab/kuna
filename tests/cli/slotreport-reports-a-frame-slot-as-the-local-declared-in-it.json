@@ -35,5 +35,5 @@
       "\"name\": \"clamp_delta\",(?:(?!\"variables\":)[\\s\\S])*\"variables\": \\[(?:(?!\"code\":)[\\s\\S])*?\"name\": \"local_10\",\\s*\"type\": \"undefined8\",\\s*\"kind\": \"stack\",\\s*\"arg_index\": null,\\s*\"stack_offset\": -16,"
     ]
   },
-  "notes": "ON: gcc -O0 clamp_delta keeps its long in rax and spills it to stack - 0x10; the C declares long v1; // rax | stack - 0x10. The frame row local_10 at -16 is reported at the type the C declares there, long, instead of undefined8."
+  "notes": "ON: gcc -O0 clamp_delta keeps its long in rax and spills it to stack - 0x10; the C declares long v1; // stack - 0x10. The frame row local_10 at -16 is reported at the type the C declares there, long, instead of undefined8."
 }

@@ -140,6 +140,7 @@ impl Selectors {
                 addr: sel_va,
                 name: format!("sel_{}", sanitize_selector(sel)),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
             });
         }
     }
@@ -168,6 +169,7 @@ pub(super) fn emit(
             addr: va,
             name: format!("selRef_{}", sanitize_selector(&sel)),
             size: ps as u32,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         push_slot(&mut const_slots, va, ps);
     }
@@ -191,6 +193,7 @@ pub(super) fn emit(
                 addr: va,
                 name: format!("{prefix}{class}"),
                 size: ps as u32,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
             });
         }
     }
@@ -207,7 +210,12 @@ pub(super) fn emit(
                 None => continue,
             },
         };
-        out.data_objects.push(DataObjectFact { addr: va, name: format!("protoRef_{name}"), size: ps as u32 });
+        out.data_objects.push(DataObjectFact {
+            addr: va,
+            name: format!("protoRef_{name}"),
+            size: ps as u32,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
+        });
     }
 
     for sec in super::sections::sections_named(file, SEC_STUBS) {
@@ -217,13 +225,13 @@ pub(super) fn emit(
                 let Some(sel) = img.read_cstr(sel_va).filter(|s| !s.is_empty()) else { continue };
                 selectors.name(out, sel_va, &sel);
                 let name = format!("objc_msgSend${sel}");
-                out.symbols.push(SymFact { addr: stub_va, name: name.clone(), kind: SymKind::Function });
+                out.symbols.push(SymFact { addr: stub_va, name: name.clone(), kind: SymKind::Function, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed) });
                 if let Some(enc) = selectors.encoding(&sel).filter(|e| img.charge(e.len() as u64)) {
                     if let Some(pieces) = stub_prototype(&name, enc, file.architecture(), arch, tctx) {
                         out.prototypes_at.push((stub_va, pieces));
                     }
                 }
-                out.fid_names.push(FidMatch { addr: stub_va, name, by_signature: false });
+                out.fid_names.push(FidMatch { addr: stub_va, name, by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed) });
             }
         }
     }

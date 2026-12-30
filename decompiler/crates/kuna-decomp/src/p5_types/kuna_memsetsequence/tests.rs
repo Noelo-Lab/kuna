@@ -198,6 +198,28 @@ fn drops_ops_past_contiguous_run() {
     assert_eq!(seq.move_ops().len(), 16);
 }
 
+/// A stack buffer below the frame base: three 8-byte zero COPYs at -0x18, -0x10
+/// and -0x8 end exactly at offset 0. The run's end wraps the space (-8 + 8 is 0)
+/// and the footprint is the wrapped difference, 24 bytes, as the C++ uintb
+/// arithmetic computes, instead of an overflow panic in a debug build.
+#[test]
+fn stack_run_ending_at_the_frame_base_wraps() {
+    let mut fd = build_fd();
+    let bl = mk_block(&mut fd);
+    let mut nodes = Vec::new();
+    for (i, back) in [0x18u64, 0x10, 0x8].into_iter().enumerate() {
+        let off = 0u64.wrapping_sub(back);
+        let op = mk_copy_const(&mut fd, bl, i as u64, 8, 0);
+        nodes.push(node(&fd, off, op, 8));
+    }
+    let ct = char1(&fd);
+    let seq = MemsetSequence::from_collected(ct, nodes, &fd);
+    assert!(seq.is_valid_fill());
+    assert_eq!(seq.fill_value(), 0x00);
+    assert_eq!(seq.fill_count(), 24);
+    assert_eq!(seq.move_ops().len(), 3);
+}
+
 // --- form_fill_run: negative / decline paths ---------------------------------
 
 /// A different fill byte mid-run ends the contiguous run; if what precedes it is

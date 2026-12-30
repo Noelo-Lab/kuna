@@ -86,7 +86,7 @@ pub fn pick_representative(members: impl Iterator<Item = Option<Member>>) -> Opt
         let better = if cur.type_lock != cand.type_lock {
             cand.type_lock
         } else {
-            cand.ty.type_order_formal(&cur.ty).unwrap_or(0) < 0
+            cand.ty.kuna_preferred_to(&cur.ty, true)
         };
         if better {
             rep = Some(cand);

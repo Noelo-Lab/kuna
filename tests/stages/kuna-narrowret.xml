@@ -90,8 +90,8 @@ fff7bdff30432946fff7c4ff01305df804bbf0bdb0b502af0446fff7b6ff0546200afff7b2ff8542
 </script>
 <stringmatch name="NARROWRET #1: a callee narrows its own byte return in both passes" min="2" max="2">uint1 next_byte\(char a0\)</stringmatch>
 <stringmatch name="NARROWRET #2: a callee returns its comparison as bool in both passes" min="2" max="2">bool above\(uint4 a0,uint4 a1\)</stringmatch>
-<stringmatch name="NARROWRET #3: with nothing stated the byte results stay register-wide" min="2" max="2">uint4 v1; // r0 \| r5</stringmatch>
-<stringmatch name="NARROWRET #4: with nothing stated the truth values stay register-wide" min="2" max="2">uint4 v1; // r0 \| r6</stringmatch>
+<stringmatch name="NARROWRET #3: with nothing stated the byte results stay register-wide" min="2" max="2">uint4 v1; // r5$</stringmatch>
+<stringmatch name="NARROWRET #4: with nothing stated the truth values stay register-wide" min="2" max="2">uint4 v1; // r6$</stringmatch>
 <stringmatch name="NARROWRET #5: and are combined bitwise" min="2" max="2">return mix\(v2 \| v1,a0\) \+ 1;</stringmatch>
-<stringmatch name="NARROWRET #6: a sign-extended result stays signed" min="2" max="2">[^u]int4 v1; // r0 \| r5</stringmatch>
+<stringmatch name="NARROWRET #6: a sign-extended result stays signed" min="2" max="2">[^u]int4 v1; // r5$</stringmatch>
 </decompilertest>

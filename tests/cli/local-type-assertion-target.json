@@ -42,7 +42,7 @@
       {
         "path": "functions[0].code",
         "op": "contains",
-        "value": "unsigned int *p; // rax"
+        "value": "unsigned int *p; // stack - 0x10"
       }
     ]
   },

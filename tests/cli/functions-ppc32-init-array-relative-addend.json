@@ -1,0 +1,47 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "functions",
+    "{{BIN}}",
+    "--filter",
+    "_INIT_0",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-cli/tests/fixtures/ppc32-pic-driver.so",
+    "binary_sha256": "f8fb705d73328ed32ada3fb50f56ae9e1b501cece6f018be792ff04354754a7c",
+    "binary_size": 5228,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-cli/tests/fixtures/ppc32-pic-driver.so",
+    "selector": null,
+    "selector_kind": "none"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 1
+      },
+      {
+        "path": "functions[0].address_hex",
+        "op": "eq",
+        "value": "0x4f0"
+      }
+    ]
+  },
+  "notes": "GNU ld leaves a PPC32 `.init_array` word zero and states the constructor in its `R_PPC_RELATIVE` addend. The element was dropped as a null pointer and the function at 0x4f0 was not listed."
+}

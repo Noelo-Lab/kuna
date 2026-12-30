@@ -1,0 +1,204 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna `stringcalls`: MSVC expands the C library's string routines inline.
+    strlen is a byte loop and the distance of two pointers, strcmp a loop that
+    reads two characters a round and leaves the carry flag for
+    `sbb eax,eax; or eax,1`, strcpy a byte loop or a `rep movsd` of the
+    terminator and all, and compilers before 2005 spell strcpy and strcat as
+    `repne scasb` scans and a `rep movsd` / `rep movsb` pair. The C showed the
+    loops, `-(uint4)v3 | 1` and `builtin_memcpy(a0,(void *)0x401200,0xc)`.
+
+    Stage / sub-stage: P3 "simplification-quiescence".  The P0 assertion
+    `option stringcalls off|auto|on` decides whether what is proved to be the
+    library routine prints as the call; `auto`, the default, does so for an
+    image of a Windows compiler model, which this one is by its arch string.
+
+    The bytes are hand-written i386 in the compiler's instruction shapes,
+    assembled by nasm, cdecl: text_len (strlen), order (strcmp returned), same
+    (strcmp tested against zero), difference (the characters' difference, which
+    is no strcmp), drop_first (each character stored over the one before it,
+    which is no strcpy), append (strcat), local_copy (strcpy into a char[64] of
+    its own frame), local_suffix (the same, then strcat of a literal, whose words
+    would otherwise lay the array out as one variable each), set_name (strcpy of
+    a literal), is_option (strcmp with a literal).  At 0x401300 are six that
+    must not become one call: shift (a string moved down its own buffer by a
+    run-time distance), trim (the same, the distance found by a scan), masked (a
+    pointer and a masked index that both step, so no string is read in order),
+    near_copies (eight and three bytes copied eight bytes up, which as one
+    memcpy would overlap), strlen (the routine itself, which would call itself
+    for ever) and two_fields (32 and 20 bytes cleared side by side, no halves of
+    one fill).  last_digit subtracts '0' from the wchar_t a wcslen ends at, and
+    wide_local writes a wide string to its frame a character at a time, keeps the
+    address of the second one and takes the length.
+
+    Pass 1 runs with no option line, so it pins the shipped default.  Pass 2
+    (`option stringcalls off`) reproduces the bug for the first ten.
+-->
+<bytechunk space="ram" offset="0x401000">
+8b4424048d50018a084084c975f929d0c3909090909090909090909090909090568b74240c8b4424088a103a16751a84d274128a50013a5601750e83c00283c6
+0284d275e431c0eb0519c083c8015ec3568b74240c8b4424088a103a16751a84d274128a50013a5601750e83c00283c60284d275e431c0eb0519c083c80185c0
+5e7506b801000000c331c0c390909090568b74240c8b5424080fb6020fb60e29c87506424685c975f05ec390909090908b4c24048a410188014184c075f6c390
+56578b7c241083c9ff31c0f2aef7d129cf89fe89ca8b7c240c83c9fff2ae89d14fc1e902f3a589d183e103f3a45f5ec383ec408b4424448d142429c28a08880c
+024084c975f68d042450e8a100000083c444c39090909090909090909090909083ec408b4424448d142429c28a08880c024084c975f68d4424ff8a48014084c9
+75f88b0d001240008b150412400089088b0d081240008950048948088d042450e84b00000083c444c39090909090909056578b7c240cbe00124000b903000000
+f3a55f5ec3909090909090909090909056578b74240cbf0c124000b90300000031c0f3a60f94c05f5ec3909090909090c3cccccccccccccccccccccccccccccc
+</bytechunk>
+<bytechunk space="ram" offset="0x401200" readonly="true">
+4e4f54455041442e455845002d780090
+</bytechunk>
+<bytechunk space="ram" offset="0x401300">
+8b4424048b4c240801c18a114188104084d275f6c390909090909090909090908b44240489c180392075064180392074fa8a114188104084d275f6c390909090
+568b4c240831c089c283e2038a1411404184d275f25ec390909090909090909056578b74240c8d7e08b902000000f3a5b903000000f3a45f5ec3909090909090
+8b4424048d50018a084084c975f929d0c3cccccccccccccccccccccccccccccc5731c08b7c2408b908000000f3ab8b7c240883c720b905000000f3ab5fc3cccc
+8b4c240489c88d5002668b0883c0026685c975f5668b40fc6683e8306683f80919c0f7d8c3cccccccccccccccccccccc83ec148b442418668904244066894424
+0240668944240440668944240640668944240840668944240a4031c0668944240c8d0c248d410289442410668b0183c1026685c075f52b4c24108d14245152e8
+6cfdffff83c41cc3cccccccccccccccc
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="text_len"/>
+<symbol space="ram" offset="0x401020" name="order"/>
+<symbol space="ram" offset="0x401050" name="same"/>
+<symbol space="ram" offset="0x401090" name="difference"/>
+<symbol space="ram" offset="0x4010b0" name="drop_first"/>
+<symbol space="ram" offset="0x4010c0" name="append"/>
+<symbol space="ram" offset="0x4010f0" name="local_copy"/>
+<symbol space="ram" offset="0x401120" name="local_suffix"/>
+<symbol space="ram" offset="0x401170" name="set_name"/>
+<symbol space="ram" offset="0x401190" name="is_option"/>
+<symbol space="ram" offset="0x4011b0" name="use"/>
+<symbol space="ram" offset="0x401300" name="shift"/>
+<symbol space="ram" offset="0x401320" name="trim"/>
+<symbol space="ram" offset="0x401340" name="masked"/>
+<symbol space="ram" offset="0x401360" name="near_copies"/>
+<symbol space="ram" offset="0x401380" name="strlen"/>
+<symbol space="ram" offset="0x4013a0" name="two_fields"/>
+<symbol space="ram" offset="0x4013c0" name="last_digit"/>
+<symbol space="ram" offset="0x4013f0" name="wide_local"/>
+</binaryimage>
+<script>
+  <com>lo fu text_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu order</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu difference</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu drop_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu append</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_suffix</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_name</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu is_option</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu trim</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu near_copies</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu strlen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two_fields</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu last_digit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide_local</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stringcalls off</com>
+  <com>lo fu text_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu order</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu difference</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu drop_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu append</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_suffix</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu set_name</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu is_option</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="stringcalls #1: by default a byte loop to the terminator is strlen" min="1" max="1">^  return strlen\(a0\);</stringmatch>
+<stringmatch name="stringcalls #2: a compare loop's result is strcmp itself, not a value made of its flags" min="1" max="1">^  return strcmp\(a0,a1\);</stringmatch>
+<stringmatch name="stringcalls #3: tested against zero, it is the test" min="1" max="1">^  if \(!strcmp\(a0,a1\)\)</stringmatch>
+<stringmatch name="stringcalls #4: two scans and two repeated moves are one strcat" min="1" max="1">^  strcat\(a0,a1\);</stringmatch>
+<stringmatch name="stringcalls #5: a copy loop into a local is strcpy into one array" min="1" max="1">^  strcpy\(v1,a0\);
+^  use\(v1\);</stringmatch>
+<stringmatch name="stringcalls #13: words stored after a string's end are strcat of the literal, into one array" min="1" max="1">^  char v1 \[64\];.*
+^  
+^  strcpy\(v1,a0\);
+^  strcat\(v1,"NOTEPAD.EXE"\);
+^  use\(v1\);</stringmatch>
+<stringmatch name="stringcalls #6: a literal copied through its terminator has no length" min="1" max="1">^  strcpy\(a0,"NOTEPAD.EXE"\);</stringmatch>
+<stringmatch name="stringcalls #7: nor has one compared through its terminator" min="1" max="1">^  return strcmp\(a0,"-x"\) == 0;</stringmatch>
+<stringmatch name="stringcalls #8: no builtin name by default, four with the option off" min="4" max="4">builtin_mem</stringmatch>
+<stringmatch name="stringcalls #9: a copy over the source itself keeps its loop in both passes" min="2" max="2">^    \*a0 = \*v1;</stringmatch>
+<stringmatch name="stringcalls #10: a loop that gives the characters' difference keeps its loop in both passes" min="2" max="2">^    if \(\*a0 != v1\)</stringmatch>
+<stringmatch name="stringcalls #11: with the option off the result is the loop's carry flag -- the bug" min="1" max="1">^  return -\(uint4\)v3 \| 1;</stringmatch>
+<stringmatch name="stringcalls #12: and the literal an address and a length -- the bug" min="1" max="1">^  builtin_memcpy\(a0,\(void \*\)0x401200,0xc\);</stringmatch>
+<stringmatch name="stringcalls #14: a string moved inside its own buffer, by a distance given or scanned for, keeps its loop" min="2" max="2">^    \*a0\+\+ = v1;
+^  \} while \(v1\);</stringmatch>
+<stringmatch name="stringcalls #15: so does a loop whose address adds a masked index to a pointer" min="1" max="1">^    v1 = &amp;a0\[v2 &amp; 3\];</stringmatch>
+<stringmatch name="stringcalls #16: copies that would overlap as one stay two" min="1" max="1">^  memcpy\(\(void \*\)\(\(int4\)a0 \+ 8\),a0,8\);</stringmatch>
+<stringmatch name="stringcalls #17: strlen does not call itself" min="1" max="1">^int4 strlen\(char \*a0\)
+^\{
+^  char \*v1; // edx
+^  char v2; // cl
+^  
+^  v1 = &amp;a0\[1\];
+^  do \{
+^    v2 = \*a0\+\+;
+^  \} while \(v2\);
+^  return a0 - v1;</stringmatch>
+<stringmatch name="stringcalls #18: two fills side by side stay two" min="1" max="1">^  memset\(a0,0,0x20\);
+^  memset\(\(void \*\)\(\(int4\)a0 \+ 0x20\),0,0x14\);</stringmatch>
+<stringmatch name="stringcalls #19: a wide character less a digit, not plus a character" min="1" max="1">\(uint2\)\(a0\[wcslen\(a0\) - 1\] - 0x30U\) &lt; 9</stringmatch>
+<stringmatch name="stringcalls #20: a wide string stored a character at a time is one array" min="1" max="1">^  wchar2 v1 \[8\];.*
+^  wchar2 \*v2;.*
+^  
+^  v1\[0\] = \(wchar2\)a0;</stringmatch>
+</decompilertest>

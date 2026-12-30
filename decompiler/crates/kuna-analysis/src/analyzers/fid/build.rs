@@ -97,6 +97,11 @@ pub fn build_records(
     // an operand's value bytes suppresses that scalar to the `0xfeeddead`
     // placeholder (so a relocatable reference does not leak into the hash).
     let relocs = ObjectRelocations::from_object(&file, image);
+    // A linked image has no relocations left, so an address is known by its value,
+    // as on the matching side.
+    let linked = (!crate::loader::reloc_object::is_synthetically_laid_out(&file))
+        .then(|| arch.translate().loader_rc().borrow().shared_bytes())
+        .flatten();
 
     // The per-architecture skipper set (x86 ⇒ the NOP/alignment skipper; non-x86
     // ⇒ empty, never skips).
@@ -110,6 +115,10 @@ pub fn build_records(
     let mut records: Vec<FidRecord> = Vec::new();
     let mut seen: std::collections::HashSet<(u64, u64, String)> = std::collections::HashSet::new();
     let switches = OnceCell::new();
+
+    let is_function = |vma: u64| {
+        funcs.binary_search_by_key(&vma, |(a, _)| if arm32 { *a & !1 } else { *a }).is_ok()
+    };
 
     for (idx, (entry, name)) in funcs.iter().enumerate() {
         if name.is_empty() {
@@ -132,9 +141,10 @@ pub fn build_records(
             }
         }
         let extent = match crate::fid::extent::decode_extent(
-            arch, translate, address, next, coverage, &code_space, &switches,
+            arch, translate, &mut |vma| crate::fid::extent::Step::decode(translate, vma, &code_space),
+            address, crate::fid::extent::ExtentBound::Next(next), coverage, &is_function, &code_space, &switches,
         ) {
-            Ok(extent) => extent,
+            Ok(extent) => extent.insns,
             Err(reason) => {
                 if dbg {
                     eprintln!("[fid] {name} @ {entry:#x}: {reason}, skip");
@@ -157,7 +167,11 @@ pub fn build_records(
         for ins in &extent {
             let addr = Address::new(Rc::clone(&code_space), ins.addr);
             match translate.instruction_mask(&addr) {
-                Ok(mask) => fps.push(fingerprint_from_mask(ins.addr, ins.len, ins.is_call, mask)),
+                Ok(mask) => {
+                    let mut fingerprint = fingerprint_from_mask(ins.addr, ins.len, ins.is_call, mask);
+                    super::mark_addresses(&mut fingerprint, linked.as_deref(), code_space.get_addr_size());
+                    fps.push(fingerprint);
+                }
                 Err(e) => {
                     if dbg {
                         eprintln!("[fid]   instruction_mask @ {:#x} err: {e}", ins.addr);

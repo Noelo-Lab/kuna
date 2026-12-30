@@ -1,0 +1,175 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    The stream record of a PE's C runtime (`option libctypes off|opaque|glibc`,
+    default `glibc`).
+    msvcrt.dll and the Visual C++ runtimes up to 2013 export their stream table
+    as an array of `struct _iobuf` (eight members, 32 bytes on x86 and 48 on
+    x64), and `__iob_func()` returns its first element. A PE that imports a
+    stream function from one of them, and nothing from the Universal CRT, has
+    its stream slots named `FILE *` with that runtime's width, and under the
+    default with its members.
+    The XML wrapper only supplies the harness architecture (the `option`
+    command needs one before the first `load file`). Every pass clears it and
+    loads one of the three images built from `fileptr.c` (see the fixtures
+    README): `fileptr_i386.exe` and `fileptr_x86_64.exe` against msvcrt.dll,
+    `fileptr_ucrt_x86_64.exe` against api-ms-win-crt-stdio-l1-1-0.dll.
+    Passes 1 and 2 are `off`. `report` writes to stderr at 0x40 bytes past the
+    table (#1), and `pending`, which reads the record as the runtime's own
+    flush does, takes an `int4 *` and reads words at offsets (#2, #3).
+    Pass 3 is `opaque` on the i386 image: the streams are elements of the
+    runtime's table (#4, #5), the helper takes a `FILE *` (#6), and the record
+    is a sized shell with no members (#7).
+    Pass 4 is the default on the i386 image and pass 5 on the x64 one: the
+    helper reads `_flag`, `_ptr` and `_base` by name (#8, #9). The x64 build
+    subtracts the low four bytes of the two pointers, which stay reads of the
+    members (#10), and `fopen`'s result is a `FILE *` (#11).
+    `next` keeps one pointer that is a stream on one path and a string on the
+    other, as mingw's scanf core does. The string path reads it a byte at a
+    time, which no member of the record is, so `fgetc`'s vote declines: the
+    pointer stays a `char *` (#12) and only the stream call casts it (#13); no
+    byte of the `_ptr` member is read anywhere (#14). Under `opaque` the shell
+    has no members and the byte read stays on the pointer (#19).
+    `start` passes the second element of the table (#15).
+    Passes 2 and 6 load the Universal CRT image, whose `FILE` is one pointer
+    wide; it is left out, so the default prints what `off` prints (#16-#18).
+    Passes 7 and 8 load `fileptr_ctrl_i386.exe` and `fileptr_ctrl_x86_64.exe`:
+    a control call whose one `void *` argument is a stream, the address to
+    write the stream to, or a file name, by command. `_fileno` and `fopen`
+    disagree about the pointer, so the stream call's vote declines: both
+    calls cast it (#20, #21), and the stream written back is a store through
+    the pointer, never the record's `_ptr` member (#22-#24).
+    The script ends on the default (pass 6): the gate is a process environment
+    variable, and the corpus runs in one process.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>option libctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401090</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ucrt_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes opaque</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401090</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes glibc</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401090</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ucrt_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ctrl_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ctrl_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="FILEPTR #1: off, stderr is an address 0x40 past the table" min="1" max="1">^  fprintf\(\(void \*\)\(__iob_func\(\) \+ 0x40\),"%s: %d\\n",v1,v2\);$</stringmatch>
+<stringmatch name="FILEPTR #2: off, the helper takes an int array" min="1" max="1">^int4 sub_401090\(int4 \*a0\) // early-return x3$</stringmatch>
+<stringmatch name="FILEPTR #3: off, and reads words at offsets" min="1" max="1">^  return \*v1 - v1\[2\];$</stringmatch>
+<stringmatch name="FILEPTR #4: stderr is element 2 of the runtime's table" min="2" max="2">^  fprintf\(&amp;__iob_func\(\)\[2\],"%s: %d\\n",a0,a1\);$</stringmatch>
+<stringmatch name="FILEPTR #5: stdout is element 1, on x86 and x64" min="3" max="3">^  fputs\("done\\n",&amp;__iob_func\(\)\[1\]\);$</stringmatch>
+<stringmatch name="FILEPTR #6: the helper takes a FILE *" min="2" max="2">^int4 sub_401090\(FILE \*a0\) // early-return x3$</stringmatch>
+<stringmatch name="FILEPTR #7: opaque, a sized record with no members" min="1" max="1">^  return \*\(int4 \*\)a0 - \(\(int4 \*\)a0\)\[2\];$</stringmatch>
+<stringmatch name="FILEPTR #8: the runtime's members" min="1" max="1">^  return a0-&gt;_ptr - a0-&gt;_base;$</stringmatch>
+<stringmatch name="FILEPTR #9: the flag tests read _flag, on x86 and x64" min="2" max="2">\(a0-&gt;_flag &amp; 3U\) != 2</stringmatch>
+<stringmatch name="FILEPTR #10: four bytes of a pointer member stay on the member" min="1" max="1">^  return \*\(int4 \*\)&amp;a0-&gt;_ptr - \*\(int4 \*\)&amp;a0-&gt;_base;$</stringmatch>
+<stringmatch name="FILEPTR #11: fopen returns a FILE *" min="1" max="1">^  FILE \*fp; // edi$</stringmatch>
+<stringmatch name="FILEPTR #12: the string path reads bytes through a char pointer" min="2" max="2">^  if \(\*stream\)$</stringmatch>
+<stringmatch name="FILEPTR #13: and the stream call takes it by a cast" min="2" max="2">^    fgetc\(\(FILE \*\)stream\);$</stringmatch>
+<stringmatch name="FILEPTR #14: no byte of the _ptr member" min="0" max="0">stream-&gt;_ptr</stringmatch>
+<stringmatch name="FILEPTR #15: the table is stepped by its own width" min="1" max="1">^  return sub_401090\(&amp;v3\[1\]\) \+ v2 \+ v1;$</stringmatch>
+<stringmatch name="FILEPTR #16: the Universal CRT's fopen result stays void *" min="2" max="2">^  void \*fp; // rdi$</stringmatch>
+<stringmatch name="FILEPTR #17: and its stream accessor is not named" min="2" max="2">^  fputs\("done\\n",\(void \*\)__acrt_iob_func\(1\)\);$</stringmatch>
+<stringmatch name="FILEPTR #18: and its string reader reads as before" min="2" max="2">^  if \(\*a0-&gt;field_0x0\)$</stringmatch>
+<stringmatch name="FILEPTR #19: opaque, the byte read stays on the pointer" min="1" max="1">^  if \(\*\(char \*\)stream\)$</stringmatch>
+<stringmatch name="FILEPTR #20: a control argument that is also a file name reaches the stream call by a cast" min="2" max="2">^      c = _fileno\(\(FILE \*\)a2\);$</stringmatch>
+<stringmatch name="FILEPTR #21: and the file name reaches fopen by a cast" min="2" max="2">^      fp = fopen\(\(char \*\)a2,"rb"\);$</stringmatch>
+<stringmatch name="FILEPTR #22: its stream written back is no _ptr member" min="0" max="0">a2-&gt;_ptr</stringmatch>
+<stringmatch name="FILEPTR #23: the stream is written where the caller asks" min="1" max="1">^        \*a2 = a0\[2\];$</stringmatch>
+<stringmatch name="FILEPTR #24: on x64 through a FILE **" min="1" max="1">^        \*a2 = a0-&gt;field_0x8;$</stringmatch>
+</decompilertest>

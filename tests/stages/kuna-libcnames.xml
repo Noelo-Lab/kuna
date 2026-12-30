@@ -79,7 +79,7 @@ c3
 </script>
 <stringmatch name="libcnames #1: with the option off open's result is a vN" min="1" max="1">^  v1 = open\(a0,0\);$</stringmatch>
 <stringmatch name="libcnames #2: and read's count and descriptor are vNs too" min="1" max="1">^    v3 = read\(v1,v4,0x200\);$</stringmatch>
-<stringmatch name="libcnames #3: with the option on the first descriptor is fd" min="1" max="1">^  int4 fd; // eax \| ebp$</stringmatch>
+<stringmatch name="libcnames #3: with the option on the first descriptor is fd" min="1" max="1">^  int4 fd; // ebp$</stringmatch>
 <stringmatch name="libcnames #4: the second open is fd_2, also after every rename" min="4" max="4">^  fd_2 = open\(a1,0x241,0x1a4\);$</stringmatch>
 <stringmatch name="libcnames #5: read's result is n and it reads from fd" min="1" max="1">^    n = read\(fd,buf,0x200\);$</stringmatch>
 <stringmatch name="libcnames #6: the stack buffer read and write take by address is v4 with the option off" min="1" max="1">^  char v4 \[512\]; // stack - 0x228$</stringmatch>
@@ -95,8 +95,8 @@ c3
 <stringmatch name="libcnames #12: the rename names the first descriptor src" min="3" max="3">^  src = open\(a0,0\);$</stringmatch>
 <stringmatch name="libcnames #13: and no local takes the freed fd" min="1" max="1">^    n = read\(src,buf,0x200\);$</stringmatch>
 <stringmatch name="libcnames #14: renaming v5 to read's library name leaves that local its number" min="1" max="1">^  int8 n; // r12
-^  int4 src; // eax \| ebp
+^  int4 src; // ebp$
 ^  int8 v3; // rax$</stringmatch>
 <stringmatch name="libcnames #15: and the next rename reaches it by that number" min="1" max="1">^    got = read\(src,buf,0x200\);$</stringmatch>
-<stringmatch name="libcnames #16: fd_2 is declared under the same spelling through every rename" min="4" max="4">^  int4 fd_2; // eax \| r13d$</stringmatch>
+<stringmatch name="libcnames #16: fd_2 is declared under the same spelling through every rename" min="4" max="4">^  int4 fd_2; // r13d$</stringmatch>
 </decompilertest>

@@ -291,6 +291,7 @@ pub(crate) fn scan_mips_isa_markers(file: &object::File) -> AnalysisOutput {
                         addr: even,
                         name: name.to_string(),
                         kind: SymKind::Function,
+                        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::SymbolTable),
                     });
                 }
             }

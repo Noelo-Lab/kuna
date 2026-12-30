@@ -1,0 +1,96 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    A Linux kernel message literal opens with KERN_SOH (0x01) and a level
+    character: printk(KERN_WARNING "%s: up\n", ...) holds 01 34 25 73 3a ...
+    The 1-byte string matcher rejects 0x01 and reports the run one byte late,
+    at the level character, which nothing refers to. The call's argument, the
+    address of the 0x01, then covers no string and prints as an integer.
+
+    The kernlog option (stage P1, code/data partition) reads the literal from
+    its prefix in an image with a .modinfo section, and the printer spells the
+    prefix as its macro.
+
+    Pass 1 (option kernlog off): the two prefixed formats print as addresses
+    (#1, #2).
+    Pass 2 (default): KERN_WARNING with its text (#3) and KERN_CONT alone (#4).
+    Both passes: a format with no prefix is a literal either way (#5), and
+    0x01 before a character that is no level stays an address (#6).
+    Both passes: the int `level` holds 0x3401, the bytes of KERN_WARNING, and
+    keeps its name (#7); the same word in a table is passed by address (#8). The
+    walk over that table stops at the address where a message starts (#9), and
+    the message itself prints with its level (#10).
+    Both passes: the same walk over halfwords (#11) and over records read
+    through a byte pointer (#12) compares through a cast, and the pointer starts
+    at the table, not at a literal (#13). The two messages behind those tables
+    print with their level (#14, #15). The middle of a byte table that reads as
+    KERN_CRIT "3353" is passed by address (#16).
+
+    Source: decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.s
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.o</com>
+  <com>option kernlog off</com>
+  <com>read symbols</com>
+  <com>lo fu log_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu get_level</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk_short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk_records</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pass_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.o</com>
+  <com>read symbols</com>
+  <com>lo fu log_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu get_level</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk_short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk_records</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pass_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KERNLOG #1: off, the KERN_WARNING format is an address" min="1" max="1">printk\(0x40010c,"log_up"\);</stringmatch>
+<stringmatch name="KERNLOG #2: off, the KERN_CONT format is an address" min="1" max="1">printk\(0x40011d\);</stringmatch>
+<stringmatch name="KERNLOG #3: the level prints as its macro before the text" min="1" max="1">printk\(KERN_WARNING "%s: up\\n","log_up"\);</stringmatch>
+<stringmatch name="KERNLOG #4: a prefix with no text is the macro alone" min="1" max="1">printk\(KERN_CONT\);</stringmatch>
+<stringmatch name="KERNLOG #5: a format with no prefix is a literal in both passes" min="2" max="2">printk\("plain message\\n"\);</stringmatch>
+<stringmatch name="KERNLOG #6: 0x01 before a non-level character stays an address" min="2" max="2">printk\(0x40012f\);</stringmatch>
+<stringmatch name="KERNLOG #7: an int that holds 0x3401 keeps its name" min="2" max="2">return level;</stringmatch>
+<stringmatch name="KERNLOG #8: the same word in a table is no KERN_WARNING" min="2" max="2">visit\(0x400144\);</stringmatch>
+<stringmatch name="KERNLOG #9: the end of a table is an address, not the message there" min="2" max="2">v1 != \(unsigned int \*\)0x400150;</stringmatch>
+<stringmatch name="KERNLOG #10: the message behind the table prints its level" min="1" max="1">printk\(KERN_ERR "walked\\n"\);</stringmatch>
+<stringmatch name="KERNLOG #11: the end of a halfword table is an address behind its cast" min="2" max="2">v1 != \(int2 \*\)0x400164;</stringmatch>
+<stringmatch name="KERNLOG #12: the end of a record table is an address behind its cast" min="2" max="2">v1 != \(char \*\)0x400180\)</stringmatch>
+<stringmatch name="KERNLOG #13: a walk starts at its table" min="2" max="2">v1 = &amp;dat_400170;</stringmatch>
+<stringmatch name="KERNLOG #14: the message behind the halfwords prints its level" min="1" max="1">printk\(KERN_INFO "halves\\n"\);</stringmatch>
+<stringmatch name="KERNLOG #15: the message behind the records prints its level" min="1" max="1">printk\(KERN_DEBUG "records\\n"\);</stringmatch>
+<stringmatch name="KERNLOG #16: the middle of a byte table is no message" min="2" max="2">visit\(0x40018c\);</stringmatch>
+</decompilertest>

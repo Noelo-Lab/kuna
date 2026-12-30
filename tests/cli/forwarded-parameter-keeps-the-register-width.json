@@ -33,15 +33,15 @@
       "eq": 0
     },
     "stdout_matches": [
-      "enabled\\(node \\*a0,unsigned int a1\\)",
-      "flag_of\\(a0,1,a1\\)"
+      "unsigned int enabled\\(node \\*a0,unsigned int a1\\)\\n\\{\\n  return flag_of\\(a0,1,a1\\); // tail-call\\n\\}"
     ],
     "stdout_absent": [
-      "enabled\\(unsigned int a0"
+      "enabled\\(unsigned int a0",
+      "void enabled\\("
     ],
     "stderr_absent": [
       "rejected"
     ]
   },
-  "notes": "enabled is `mov w2,w1; mov w1,#1; b flag_of`: it hands its pointer on in x0 and returns flag_of's unsigned int. The parameter took the callee's 4-byte return width, so `type a0 struct node *` was refused and --assert-strict exited 1. The patterns leave the return type open: with the parameter typed the function prints `void`, as it already does around an 8-byte callee, a separate defect."
+  "notes": "enabled is `mov w2,w1; mov w1,#1; b flag_of`: it hands its pointer on in x0 and returns flag_of's unsigned int. The parameter took the callee's 4-byte return width, so `type a0 struct node *` was refused and --assert-strict exited 1. Once it was typed, the replay's locked x0 counted as the function touching the return register and the function printed `void`."
 }

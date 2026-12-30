@@ -1,0 +1,7 @@
+LIBRARY api-ms-win-crt-stdio-l1-1-0.dll
+EXPORTS
+__acrt_iob_func
+fopen
+fclose
+fgetc
+fputs

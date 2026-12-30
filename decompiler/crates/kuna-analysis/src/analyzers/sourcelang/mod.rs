@@ -824,7 +824,7 @@ fn detect_rich_header(bytes: &[u8]) -> RichVerdict {
 
 /// Does the PE image carry a valid `Rich` header, which only Microsoft's linker
 /// writes?
-pub(crate) fn has_rich_header(bytes: &[u8]) -> bool {
+pub fn has_rich_header(bytes: &[u8]) -> bool {
     detect_rich_header(bytes) != RichVerdict::None
 }
 

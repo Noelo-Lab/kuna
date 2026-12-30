@@ -120,7 +120,7 @@ f231c0c3
 <stringmatch name="FLAGWIDTH #2: default keeps join_words' int flag in eax" min="1" max="1">^  int4 v3; // eax$</stringmatch>
 <stringmatch name="FLAGWIDTH #3: gcc's _Bool (test al,al) is a bool under both values, as join_words' flag is under off" min="3" max="3">^  bool v3; // zf$</stringmatch>
 <stringmatch name="FLAGWIDTH #4: off rebuilds count_runs' flag as a bool in zf" min="1" max="1">^  bool v2; // zf$</stringmatch>
-<stringmatch name="FLAGWIDTH #5: default keeps spill_flag's int flag in its stack slot" min="2" max="2">^  int4 v[0-9]+; // eax \| stack - 0x44$</stringmatch>
+<stringmatch name="FLAGWIDTH #5: default keeps spill_flag's int flag in its stack slot" min="1" max="1">^  int4 v[0-9]+; // stack - 0x44$</stringmatch>
 <stringmatch name="FLAGWIDTH #6: off rebuilds spill_flag's flag as bools in temporaries" min="2" max="2">^  bool v[0-9]+; // tmp$</stringmatch>
-<stringmatch name="FLAGWIDTH #7: clang's _Bool flags (movzbl, test $1,sil) are bools under both values" min="4" max="4">^  bool v3; // sil \| zf$</stringmatch>
+<stringmatch name="FLAGWIDTH #7: clang's _Bool flags (movzbl, test $1,sil) are bools under both values" min="4" max="4">^  bool v3; // sil$</stringmatch>
 </decompilertest>

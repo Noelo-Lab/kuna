@@ -84,6 +84,9 @@ pub struct DynRelocs {
     /// `[start, stop]` **inclusive** byte ranges of the written slots that
     /// `PT_GNU_RELRO` covers — the ones a reader may treat as constant.
     pub const_ranges: Vec<(u64, u64)>,
+    /// The slots a relocation or bind fills with a value not known here: an
+    /// import's address, or one of a relocation kind kuna does not apply.
+    pub unresolved: std::collections::BTreeSet<u64>,
 }
 
 /// The `RELATIVE` / `GLOB_DAT` / `JUMP_SLOT` `r_type` triple for `machine`, or
@@ -254,11 +257,15 @@ pub fn resolve(file: &object::File, bytes: &[u8]) -> DynRelocs {
     let dynsym = file.dynamic_symbol_table();
     for (offset, reloc) in file.dynamic_relocations().into_iter().flatten() {
         let fixup = table.classify(file, offset, &reloc);
-        let Some(value) = fixup.written() else { continue };
+        let Some(value) = fixup.written() else {
+            out.unresolved.insert(offset);
+            continue;
+        };
         if fixup.kind == FixupKind::Bind {
             let symbol = fixup.symbol.and_then(|idx| dynsym.as_ref()?.symbol_by_index(idx).ok());
             if symbol.is_some_and(|s| matches!(s.flags(), object::SymbolFlags::Elf { st_info, .. }
                 if st_info & 15 == object::elf::STT_GNU_IFUNC)) {
+                out.unresolved.insert(offset);
                 continue;
             }
         }
@@ -747,7 +754,8 @@ fn macho_chained(file: &object::File, bytes: &[u8]) -> DynRelocs {
         .filter(|&(vma, _)| fixups.in_readonly_segment(vma))
         .map(|(vma, _)| (vma, vma.wrapping_add(width as u64 - 1)))
         .collect();
-    DynRelocs { writes, const_ranges }
+    let unresolved = fixups.binds().map(|(vma, _)| vma).collect();
+    DynRelocs { writes, const_ranges, unresolved }
 }
 
 #[cfg(test)]

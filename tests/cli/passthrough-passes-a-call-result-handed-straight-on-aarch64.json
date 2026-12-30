@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_handedresult_aarch64.so",
+    "binary_sha256": "5e18d85297c5ddb6e5a32a5f1ea2a1e28b7882d60a70de36bcbb08a5e69a5de7",
+    "binary_size": 2856,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_handedresult_aarch64.so",
+    "selector": "get_fixed",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_103c4\\(strtod\\(a1,NULL\\),a0,0x330\\); // tail-call"
+    ],
+    "stdout_absent": [
+      "sub_103c4\\(\\)"
+    ]
+  },
+  "notes": "The AAPCS64 twin of passthrough-passes-a-call-result-handed-straight-on: strtod's d0 handed straight on.",
+  "probe_id": "p-6bfacc081bc3"
+}

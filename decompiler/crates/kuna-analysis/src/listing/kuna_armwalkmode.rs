@@ -118,6 +118,78 @@ impl ModeField {
     }
 }
 
+/// The instructions one misread function's flow is followed over.
+const MAX_MISREAD_INSNS: usize = 4000;
+
+/// The `entries` the context database reads as A32 although the code around them
+/// is Thumb: the entry, or one of the two decoded instructions next to it on
+/// either side, is in Thumb mode or on an address A32 code cannot have.
+///
+/// The gap walk reads an address nothing has painted as A32, so in a stripped
+/// Thumb image it can accept a Thumb function, or bytes just before one.
+pub(crate) fn misread_entries(
+    listing: &super::Listing,
+    arch: &Architecture,
+    space: &Rc<AddrSpace>,
+    entries: impl Iterator<Item = u64>,
+) -> Vec<u64> {
+    let Some(field) = ModeField::from_arch(arch) else { return Vec::new() };
+    let a32 = |at: u64| field.get(arch, space, at) == 0;
+    let thumb = |at: u64| at & 2 != 0 || !a32(at);
+    let before = |at: u64| listing.instruction_before(at).map(|insn| insn.addr);
+    let after = |at: u64| listing.next_instruction_start_after(at);
+    let beside = |at: u64| {
+        std::iter::successors(before(at), |&at| before(at)).take(2).any(thumb)
+            || std::iter::successors(after(at), |&at| after(at)).take(2).any(thumb)
+    };
+    entries.filter(|&at| a32(at) && (at & 2 != 0 || beside(at))).collect()
+}
+
+/// The functions of `listing` that only the calls of `misread` functions name.
+/// Thumb code read as A32 spells calls to arbitrary addresses.
+pub(crate) fn misread_callees(
+    listing: &super::Listing,
+    arch: &Architecture,
+    space: &Rc<AddrSpace>,
+    misread: Vec<u64>,
+    seeds: &[u64],
+) -> BTreeSet<u64> {
+    let mut callees = BTreeSet::new();
+    let Some(field) = ModeField::from_arch(arch) else { return callees };
+    let mut sites = HashSet::new();
+    let mut work = misread;
+    while let Some(entry) = work.pop() {
+        let mut called = Vec::new();
+        let mut flow = vec![entry];
+        let mut budget = MAX_MISREAD_INSNS;
+        while let Some(insn) = flow.pop().and_then(|at| listing.instruction_at(at)) {
+            if budget == 0 {
+                break;
+            }
+            if (insn.addr != entry && listing.function_at(insn.addr).is_some()) || !sites.insert(insn.addr) {
+                continue;
+            }
+            budget -= 1;
+            called.extend(insn.calls().iter().copied());
+            flow.extend(insn.branches().iter().copied().chain(insn.fall_through).filter(|&to| listing.is_instruction_start(to)));
+        }
+        for callee in called {
+            let discovered = listing.function_at(callee).is_some_and(|f| !f.from_symbol);
+            if !discovered || seeds.binary_search(&callee).is_ok() || callees.contains(&callee) {
+                continue;
+            }
+            let mut calls = listing.refs_to(callee).iter().filter(|r| r.kind == super::RefKind::Call);
+            if calls.all(|r| sites.contains(&r.from)) {
+                callees.insert(callee);
+                if callee & 2 != 0 && field.get(arch, space, callee) == 0 {
+                    work.push(callee);
+                }
+            }
+        }
+    }
+    callees
+}
+
 impl ArmWalkMode {
     /// `Some` for a linked ARM ELF with an even `e_entry`, build attributes that
     /// allow A32, no metadata `TMode` paint (mapping symbol, Thumb function

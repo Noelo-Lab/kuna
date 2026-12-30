@@ -2,7 +2,7 @@
 //! not need, for a consumer that pays for every token (an LLM agent).
 //!
 //! `off`, the default, changes nothing. `comments` leaves out the storage
-//! comment of each local declaration (`int v2; // eax | r12d`) and the note a
+//! comment of each local declaration (`int v2; // r12d`) and the note a
 //! P8 structuring rewrite leaves on the line it reshaped (`// branch-flip`, the
 //! prototype's `// early-return x2`), under either `warnstyle`. Those notes say
 //! how the same program was printed, not what it does; the engine's warnings

@@ -1,0 +1,47 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "functions",
+    "{{BIN}}",
+    "--filter",
+    "_INIT_1",
+    "--json"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/swift_icf_elf",
+    "binary_sha256": "7792ab125c0d6b31afd892a953b77f8dc5ab06964ae9246550896f084a469316",
+    "binary_size": 11712,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/swift_icf_elf",
+    "selector": null,
+    "selector_kind": "none"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_is_json": true,
+    "json": [
+      {
+        "path": "count",
+        "op": "eq",
+        "value": 1
+      },
+      {
+        "path": "functions[0].address_hex",
+        "op": "eq",
+        "value": "0x23b0"
+      }
+    ]
+  },
+  "notes": "LLD leaves the `.init_array` words zero. The second constructor is the `R_X86_64_RELATIVE` addend 0x23b0; it was listed as `sub_23b0`, and the first, at 0x23a0, not at all."
+}

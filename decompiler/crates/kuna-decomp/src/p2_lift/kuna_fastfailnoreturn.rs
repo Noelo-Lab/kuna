@@ -88,10 +88,11 @@ pub const SWI_USEROP: &str = "swi";
 /// `x86:LE:64:default:windows` — a Windows image?
 ///
 /// The last `:`-component is the compiler-spec id; the Windows ones x86 ships are
-/// `windows` (MSVC) and `clangwindows` (clang-cl), both of which emit `__fastfail`.
-/// Borland's two predate it and are not accepted.
+/// `windows` (MSVC) and `clangwindows` (clang-cl), both of which emit `__fastfail`,
+/// and `borlanddelphi`, which the loader gives a Delphi PE. A rule about Microsoft's
+/// calling conventions must leave the last one out.
 pub fn archid_is_windows(archid: &str) -> bool {
-    matches!(archid.rsplit(':').next(), Some("windows") | Some("clangwindows"))
+    matches!(archid.rsplit(':').next(), Some("windows" | "clangwindows" | "borlanddelphi"))
 }
 
 /// Is `op` the `CALLIND` half of a Windows `int 0x29` (`__fastfail`)?

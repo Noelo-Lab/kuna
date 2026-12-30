@@ -932,6 +932,7 @@ impl Rule for RuleMultiCollapse {
                     if let Some(substitute) = substitute {
                         // Already copied: use the copy's output as substitute.
                         let subout = op_out(data, substitute).expect("substitute has no output");
+                        data.join_consume(copyr, subout);
                         data.total_replace(copyr, subout).expect("RuleMultiCollapse: totalReplace");
                         data.op_destroy(cur_op);
                     } else {
@@ -2056,6 +2057,7 @@ impl Rule for RulePropagateCopy {
             crate::p3_dataflow::kuna_stackreadscope::record_propagated_read(data, copyop, invn);
             crate::kuna_wordreturn::note_propagated(data, copyop, op);
             data.kuna_inherit_storage(invn, vn);
+            crate::kuna_varhomes::note_read(data, op, vn, invn);
             data.note_wave_input_change(op, vn, invn);
             data.op_set_input(op, invn, i).expect("RulePropagateCopy: opSetInput"); // propagate just a single copy
             return 1;

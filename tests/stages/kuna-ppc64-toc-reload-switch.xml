@@ -73,5 +73,5 @@
 <stringmatch name="PPC64 TOC reload #2: on labels the last case" min="1" max="1">case 3:</stringmatch>
 <stringmatch name="PPC64 TOC reload #3: on keeps every case body" min="1" max="1">return 0x2c;</stringmatch>
 <stringmatch name="PPC64 TOC reload #4: the default on a byte chunk and off keep the jump-as-call" min="2" max="2">jump-as-call</stringmatch>
-<stringmatch name="PPC64 TOC reload #5: the default on a byte chunk and off read r2 from the unwritten slot" min="2" max="2">// r2 \| stack - 0x58</stringmatch>
+<stringmatch name="PPC64 TOC reload #5: the default on a byte chunk and off read r2 from the unwritten slot" min="2" max="2">// stack - 0x58$</stringmatch>
 </decompilertest>

@@ -75,12 +75,12 @@ fn a_pool_word_survives_the_skip_of_a_predicated_computed_jump() {
 
 /// A table with no range check gives no case count, so no reader walks its
 /// cases, whether or not the code before its entry was decoded: the dispatch
-/// files only the row its PC-relative operand gives, as before A32 tables
-/// were read.
+/// files nothing. Its PC operand is its own address plus 8, which is no
+/// reference to itself (`regoffset`).
 #[test]
 fn an_unguarded_a32_table_at_an_entry_reads_no_case() {
     let idx = index();
-    assert_eq!(from(idx, UNGUARDED), vec![(UNGUARDED, XrefKind::Data)]);
+    assert_eq!(from(idx, UNGUARDED), vec![]);
     assert!(idx.switch_tables().iter().all(|t| t.dispatch != UNGUARDED), "{:?}", idx.switch_tables());
 }
 

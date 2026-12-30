@@ -1,0 +1,34 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    kuna analysis (gap walk): case blocks that go back into the loop around their
+    switch are no functions, even where the switch has no stack frame.
+
+    A stripped static i386 image without .eh_frame. Only the gap walk (aif) finds
+    run (0x8049000), a loop over opcodes, and it also accepts the case blocks
+    (0x8049040 to 0x8049110), which open like twenty other functions. The stack
+    pointer is back at its entry value at the table jump, as before a tail call,
+    but the blocks jump to 0x8049015, on run's way to the table jump.
+
+    Stage: P1 program prep (Listing walk, aif, calltable).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/gapwalkloop_i386
+    (gapwalkloop_i386.c).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gapwalkloop_i386</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Gap walk loop #1: the function only the gap walk finds is listed" min="1" max="1">0x8049000 sub_8049000</stringmatch>
+<stringmatch name="Gap walk loop #2: none of its case blocks is a function" min="0" max="0">0x80490[1-9a-f][0-9a-f] sub_|0x80491[0-3][0-9a-f] sub_</stringmatch>
+<stringmatch name="Gap walk loop #3: the function after it is listed" min="1" max="1">0x8049140 sub_8049140</stringmatch>
+</decompilertest>

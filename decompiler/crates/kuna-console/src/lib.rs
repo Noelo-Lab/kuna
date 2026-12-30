@@ -59,6 +59,7 @@ mod kuna_qualifiedstorage;
 mod kuna_prototype_inputs;
 pub mod assertsyntax;
 mod kuna_callproto;
+mod kuna_openparams;
 pub mod kuna_cheader;
 pub mod grammar;
 pub mod rulecompile;
@@ -68,6 +69,8 @@ mod kuna_projectfunctionnames;
 mod kuna_undefinedwidths;
 
 mod kuna_blobdata;
+mod kuna_userentries;
 mod kuna_dataidentifiers;
+mod kuna_dataname;
 mod kuna_globaltypes;
 mod kuna_stringoverlaps;

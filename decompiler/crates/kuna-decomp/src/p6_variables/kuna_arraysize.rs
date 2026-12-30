@@ -213,6 +213,10 @@ pub(crate) struct Evidence {
     /// carries a value a later op reads from, within the count: the call
     /// writes them, so they belong to the buffer.
     read_through: Vec<(intb, intb)>,
+    /// The lengths a library function writes or reads exactly there, at an
+    /// address that is only ever the start (`memset`, either side of
+    /// `memcpy`, `write`, a `__*_chk` object size): the object holds them.
+    exact: Vec<intb>,
 }
 
 /// Where the accesses through one escaped address land, as signed frame
@@ -269,6 +273,17 @@ const INDEX_BELOW: intb = 16;
 /// bytes at `vn` on a path where `vn` is that base needs that many bytes there;
 /// a value that may be either of two bases states nothing about either.
 fn start_of(fd: &Funcdata, vn: VarnodeId, bases: &BTreeMap<VarnodeId, intb>) -> Option<intb> {
+    walk_start(fd, vn, bases, false)
+}
+
+/// `start_of` where every value `vn` may take is that start, so a pointer
+/// that is the frame address on one path only (`p = small ? buf : heap`)
+/// has none.
+fn only_start(fd: &Funcdata, vn: VarnodeId, bases: &BTreeMap<VarnodeId, intb>) -> Option<intb> {
+    walk_start(fd, vn, bases, true)
+}
+
+fn walk_start(fd: &Funcdata, vn: VarnodeId, bases: &BTreeMap<VarnodeId, intb>, only: bool) -> Option<intb> {
     let mut found: Option<intb> = None;
     let mut pending = vec![vn];
     let mut seen: Vec<VarnodeId> = Vec::new();
@@ -288,11 +303,15 @@ fn start_of(fd: &Funcdata, vn: VarnodeId, bases: &BTreeMap<VarnodeId, intb>) -> 
             continue;
         }
         let Some(op) = fd.vbank().get(v).and_then(|x| x.get_def()).and_then(|d| fd.obank().get(d)) else {
+            if only {
+                return None;
+            }
             continue;
         };
         match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => pending.extend(op.get_in(0)),
             OpCode::CPUI_MULTIEQUAL => pending.extend((0..op.num_input()).filter_map(|s| op.get_in(s))),
+            _ if only => return None,
             _ => {}
         }
     }
@@ -529,7 +548,7 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
     }
     let mut sizes: BTreeMap<intb, Evidence> = BTreeMap::new();
     let mut stored: StoredResults = Vec::new();
-    let mut counted: Vec<(intb, intb, Says, Option<VarnodeId>, Option<OpId>)> = Vec::new();
+    let mut counted: Vec<(intb, intb, Says, Option<VarnodeId>, Option<OpId>, bool)> = Vec::new();
     for i in 0..fd.num_calls() {
         let fc = fd.get_call_specs(i);
         let Some(o) = fd.obank().get(fc.get_op()) else { continue };
@@ -544,6 +563,7 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
             }
             known = true;
             let Some(start) = o.get_in(*ptr as int4 + 1).and_then(|v| start_of(fd, v, &bases)) else { continue };
+            let only = o.get_in(*ptr as int4 + 1).and_then(|v| only_start(fd, v, &bases)) == Some(start);
             let mut n: Option<intb> = Some(1);
             for arg in counts.iter() {
                 n = match (n, constant(fd, o.get_in(*arg as int4 + 1))) {
@@ -559,7 +579,8 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
             if let Some(r) = result {
                 stored.push((start, r, bytes));
             }
-            counted.push((start, bytes, *says, result, (*says != Says::Reads).then(|| fc.get_op())));
+            let exact = only && matches!(says, Says::Covers | Says::Reads | Says::Object);
+            counted.push((start, bytes, *says, result, (*says != Says::Reads).then(|| fc.get_op()), exact));
         }
         if known || level < LEVEL_CALLS {
             continue;
@@ -572,12 +593,21 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
                     continue;
                 }
                 if let Some(bytes) = constant(fd, o.get_in(s)) {
-                    counted.push((start, bytes, Says::Constant, None, None));
+                    counted.push((start, bytes, Says::Constant, None, None, false));
                 }
             }
         }
     }
     if counted.is_empty() {
+        // (kuna `wintypes`) `single` asks where a Windows object's address goes.
+        if fd.get_arch().sdk_types {
+            let reaches = bases
+                .iter()
+                .filter(|&(_, &offset)| state.windows_object_at(offset))
+                .map(|(&base, &offset)| trace(fd, base, offset, &stored))
+                .collect();
+            state.set_stated_sizes(sizes, Vec::new(), reaches, level != LEVEL_OFF);
+        }
         return;
     }
     let mut unproven: Vec<intb> = Vec::new();
@@ -587,18 +617,39 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
         }
     }
     unproven.sort_unstable();
-    for (start, bytes, says, result, call) in counted {
+    for (start, bytes, says, result, call, exact) in counted {
         let terminated = result.is_some_and(|r| {
             indexed.iter().any(|&(off, sum, i)| off == start && carries(fd, i, r) && byte_access_only(fd, sum))
         });
         let ev = sizes.entry(start).or_default();
         ev.counts.push((bytes + terminated as intb, says, terminated));
+        if exact {
+            ev.exact.push(bytes);
+        }
         if let Some(call) = call {
             ev.read_through.extend(read_through(fd, call, space, start, start.saturating_add(bytes)));
         }
     }
     let reaches = bases.iter().map(|(&base, &offset)| trace(fd, base, offset, &stored)).collect();
     state.set_stated_sizes(sizes, unproven, reaches, level != LEVEL_OFF);
+}
+
+/// (kuna `wintypes`) The size of the one Windows object the open range `cur`
+/// holds, where only the `gap` to the next hint says there are a few of them:
+/// `GetClientRect (hWnd, &rc)` takes one `RECT`, and the bytes behind it are
+/// padding or a slot nothing reads. An address of the object that a loop
+/// advances, or that reaches past it at a constant offset, keeps the gap
+/// (`for (p = rcs; ..; p++) GetWindowRect (*h++, p)`).
+pub fn single(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Option<int4> {
+    let elem = cur.type_.get_align_size();
+    let (start, one) = (cur.sstart, elem as intb);
+    let few = elem > 2 && (2 * one..5 * one).contains(&gap);
+    if !few || !cur.type_.kuna_is_windows_object() || cur.highind >= 0 || cur_end - start > one {
+        return None;
+    }
+    let stated = state.stated_sizes(start).is_some_and(|ev| ev.counts.iter().any(|c| c.0 > one));
+    let walked = state.reaches().iter().any(|r| r.offset == start && (r.open_up || r.hi > start + one));
+    (!stated && !walked && !state.unproven_index_in(start - INDEX_BELOW, start + gap)).then_some(elem)
 }
 
 /// The byte size the open range `cur`, whose absorbed hints end at `cur_end`,
@@ -648,11 +699,31 @@ pub fn fit(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Optio
 /// when a count reaches past `cur_end`: the callee writes or reads that many
 /// bytes there, so whatever the frame holds below that end is part of the
 /// buffer. Every library count is a lower bound on the buffer's size; a
-/// constant beside the address in another call (`calls`) is not.
+/// constant beside the address in another call (`calls`) is not. The ranges a
+/// later op reads from the call's writes end it whatever the option says; with
+/// the option on, so does the whole length a library function writes or reads
+/// exactly there (`memset`, either side of `memcpy`, `write`) or a `__*_chk`
+/// object size.
 pub fn stated_end(cur: &RangeHint, cur_end: intb, state: &MapState) -> Option<intb> {
     let ev = state.stated_sizes(cur.sstart)?;
-    let end = ev.read_through.iter().map(|&(_, hi)| hi).max()?;
+    let end = ev.read_through.iter().map(|&(_, hi)| hi).chain(exact_end(cur, state)).max()?;
     (end > cur_end).then_some(end)
+}
+
+/// With the option on, does a library function write or read an exact length
+/// at `sstart`, an address that is only ever the start of its object
+/// (`Evidence::exact`)?
+pub fn starts_exact(sstart: intb, state: &MapState) -> bool {
+    state.array_size_on() && state.stated_sizes(sstart).is_some_and(|ev| !ev.exact.is_empty())
+}
+
+/// With the option on, where the longest length a library function writes or
+/// reads exactly at the start of the open range `cur` ends (`Evidence::exact`).
+pub fn exact_end(cur: &RangeHint, state: &MapState) -> Option<intb> {
+    if !state.array_size_on() {
+        return None;
+    }
+    state.stated_sizes(cur.sstart)?.exact.iter().map(|&bytes| cur.sstart.saturating_add(bytes)).max()
 }
 
 /// The frame ranges in `[lo, hi)` whose value the guard INDIRECTs of `call`

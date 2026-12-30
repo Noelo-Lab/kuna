@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    WinMain and DllMain named from the arguments an i386 MSVC startup from
+    before __ImageBase passes them (P1 program prep, `pemain`, decoded half).
+    One pass, no option: a strict fix.
+
+    The XML wrapper only provides the harness architecture; the pass clears it
+    and loads two in-tree images through the CLI's own loader.
+
+    `guimain_pe_i386.exe` calls
+    `exit(WinMain(GetModuleHandleA(NULL), NULL, line, si.dwFlags & 1 ? si.wShowWindow : 10))`
+    from a frame a `_SEH_prolog`-style helper builds. Nothing names the callee,
+    so it was `sub_401140(HINSTANCE a0,unsigned int a1,LPCSTR a2,UINT a3)`, and
+    the startup called it as `sub_401140(GetModuleHandleA(NULL),0,v2,v1)`.
+    `init_app(GetModuleHandleA(NULL), 0)` passes no show state and stays
+    `sub_401100`.
+
+    `guimain_dll_i386.dll`'s entry point hands its three arguments to the
+    runtime's hook through a data word, to its initializer and to DllMain, and
+    returns what DllMain returns. DllMain was `sub_4010e0`; the initializer,
+    whose result the entry only tests, stays `sub_4010c0`.
+
+    Asserts 1, 3, 4 and 6 fail before the change; 2 and 5 hold on both sides.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guimain_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401140</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guimain_dll_i386.dll</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="GUIMAIN #1: the startup calls WinMain by name" min="1" max="1">= WinMain\(GetModuleHandleA\(NULL\),NULL,</stringmatch>
+<stringmatch name="GUIMAIN #2: the call without a show state keeps its anonymous name" min="1" max="1">sub_401100\(</stringmatch>
+<stringmatch name="GUIMAIN #3: WinMain takes its declaration" min="1" max="1">WinMain\(HINSTANCE hInstance,HINSTANCE hPrevInstance,LPSTR lpCmdLine,int4 nShowCmd\)</stringmatch>
+<stringmatch name="GUIMAIN #4: the entry point calls DllMain by name" min="1" max="1">= DllMain\(</stringmatch>
+<stringmatch name="GUIMAIN #5: the initializer keeps its anonymous name" min="3" max="3">sub_4010c0\(</stringmatch>
+<stringmatch name="GUIMAIN #6: DllMain takes its declaration" min="1" max="1">BOOL DllMain\(HINSTANCE hinstDLL,DWORD fdwReason,void \*lpvReserved\)</stringmatch>
+</decompilertest>

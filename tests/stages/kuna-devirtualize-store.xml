@@ -1,0 +1,20 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_store_x86_64</com>
+  <com>read symbols</com>
+  <com>load function store_through_a_keyed_address</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_on_each_branch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DEVIRTUALIZE-STORE #1: both functions are devirtualized" min="2" max="2">devirtualize: VM-protected function recovered</stringmatch>
+<stringmatch name="DEVIRTUALIZE-STORE #2: the slot holds the argument before the store that replaces it" min="2" max="2">v[0-9]+\[0\] = a0;</stringmatch>
+<stringmatch name="DEVIRTUALIZE-STORE #3: each return reads the slot after the store" min="3" max="3">return v[0-9]+\[0\];</stringmatch>
+<stringmatch name="DEVIRTUALIZE-STORE #4: no return gives back the argument the store replaced" min="0" max="0">return a0;</stringmatch>
+</decompilertest>

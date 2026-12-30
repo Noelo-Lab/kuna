@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna analysis (falseentry): a literal pool word of a position-independent
+    image is an offset, not a code pointer.
+
+    A Thumb shared object. first (0x10000) loads the number 0x10011 from its
+    pool, which equals the Thumb address of the data in front of second
+    (0x10018). Read as a code pointer, the data became a function, its code
+    ran into second, and second lost its entry.
+
+    Stage: P1 program prep (Listing walk, aif, falseentry).
+
+    Image: decompiler/crates/kuna-analysis/tests/fixtures/poolpic_thumb
+    (poolpic_thumb.s).
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/poolpic_thumb</com>
+  <com>option listing on</com>
+  <com>option aif on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PIC pool #1: the function behind the data keeps its entry" min="1" max="1">0x10018 sub_10018</stringmatch>
+<stringmatch name="PIC pool #2: the data the number happens to name is no function" min="0" max="0">0x10010 sub_</stringmatch>
+</decompilertest>

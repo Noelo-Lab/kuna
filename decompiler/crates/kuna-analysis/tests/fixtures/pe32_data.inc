@@ -8,6 +8,7 @@
 ;   iat, iat_end                  the Import Address Table
 ; It ends with `%include "pe32_data_end.inc"`. A `.data` section (read/write)
 ; is always present; put writable globals there.
+; `-DRICH` adds the Rich header Microsoft's linker writes before the PE header.
 ;
 ; File layout: headers at 0, .text at RVA 0x1000, .rdata after it.
 ; FileAlignment 0x200, SectionAlignment 0x1000, image base 0x400000.
@@ -22,6 +23,15 @@ mz:
     dw 'MZ'
     times 0x3a db 0
     dd RVA(pe)
+
+%ifdef RICH
+%define RICH_KEY 0x5a5a1234
+    dd 0x536e6144 ^ RICH_KEY           ; 'DanS'
+    times 3 dd RICH_KEY
+    dd 0x01047809 ^ RICH_KEY, 1 ^ RICH_KEY ; @comp.id 0x0104 (VS2017 cl), count
+    db 'Rich'
+    dd RICH_KEY
+%endif
 
 pe:
     db 'PE', 0, 0

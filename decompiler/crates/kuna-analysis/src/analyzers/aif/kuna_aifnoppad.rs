@@ -209,7 +209,7 @@ pub(super) fn is_padding(insn: &ProbedInsn, wide: bool) -> bool {
 }
 
 /// Whether `mnemonic operands` is an `ori` of an `rN` register into itself with zero.
-fn is_ori_fill(mnemonic: &str, operands: &str) -> bool {
+pub(crate) fn is_ori_fill(mnemonic: &str, operands: &str) -> bool {
     if !mnemonic.eq_ignore_ascii_case("ori") {
         return false;
     }

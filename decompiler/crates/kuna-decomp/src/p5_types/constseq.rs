@@ -261,17 +261,25 @@ impl ArraySequence {
         if let Some(types) = data.get_arch().types_rc() {
             if let Ok(narrow) = types.get_type_char(types.get_size_of_char()) {
                 if Rc::ptr_eq(&self.char_type, &narrow) {
-                    return (BUILTIN_STRNCPY as uintb, self.num_elements);
+                    return (self.library_copy(data, BUILTIN_STRNCPY), self.num_elements);
                 }
             }
             if let Ok(wide) = types.get_type_char(types.get_size_of_wchar()) {
                 if Rc::ptr_eq(&self.char_type, &wide) {
-                    return (BUILTIN_WCSNCPY as uintb, self.num_elements);
+                    return (self.library_copy(data, BUILTIN_WCSNCPY), self.num_elements);
                 }
             }
         }
         let index = self.num_elements * self.char_type.get_align_size();
         (BUILTIN_MEMCPY as uintb, index)
+    }
+
+    /// (kuna `stringcalls`) The builtin for a copy of these characters, given the
+    /// one that takes a count: `strcpy` when the last is the only zero.
+    fn library_copy(&self, data: &Funcdata, copy: u32) -> uintb {
+        let bytes = (self.num_elements * self.char_type.get_align_size()).max(0) as usize;
+        let text = self.byte_array.get(..bytes).unwrap_or(&[]);
+        crate::kuna_stringcalls::literal_copy(data.get_arch().string_calls, copy, text) as uintb
     }
 }
 

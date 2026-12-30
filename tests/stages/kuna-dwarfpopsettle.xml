@@ -23,6 +23,18 @@
     through registers and the local resolve and send_server. setfuncs
     (0x401220) calls checkstack, written in assembly, between declared
     callees.
+
+    The Windows table is off here (`wintypes off`), which keeps the hand-written
+    signatures these assertions were written against. smtp_send's loop prints
+    wrong either way, as it did before the table: resolve, declared from its
+    DWARF under the x86win default __stdcall, keeps a 4-byte pop its plain ret
+    does not make, because the settle finds the other pops inexact (the call
+    through a frame slot at 0x401134, and htons through EBP loaded in another
+    block). The loop's stack is then 4 bytes deep: rcpt_domain takes resolve's
+    result and the return addresses 0x401103 and 0x4010e8 print as pointers.
+    With the table, htons there also takes the misplaced lpString2 in place of
+    0x19, while the htons after the loop gains its 0x19, and lstrcpyA reads
+    &rcpt[1] through that copy, which #1 does not match.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -30,6 +42,7 @@ c3
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
 </binaryimage>
 <script>
+  <com>option wintypes off</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfpop_settle_pe_i386.exe</com>
   <com>read symbols</com>

@@ -289,8 +289,10 @@ fn check_clog_folds_load_to_copy() {
     let newsp = fd.new_varnode(SP_SIZE, &reg_addr(&fd, SP_OFF), None);
     fd.op_set_output(addop, newsp).unwrap();
 
+    assert!(super::clog_remains(&fd, &stackspc, 0), "the loaded amount is seen");
     let repaired = super::check_clog(&mut fd, &stackspc, 0);
     assert_eq!(repaired, 1, "exactly one clog should be repaired");
+    assert!(!super::clog_remains(&fd, &stackspc, 0), "a repaired clog is not");
 
     // The LOAD is now a COPY of the stored constant value (0x1234).
     let code = fd.obank().get(loadop).map(|o| o.code());

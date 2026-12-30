@@ -288,9 +288,9 @@ impl FidHasher {
     /// (`FunctionExtentGenerator.calculateExtent`; see [`crate::fid::extent`]).
     /// `relocs` is the relocation oracle for the 4-way scalar rule. Returns `None`
     /// when the extent has fewer than `short_code_unit_limit` usable code units.
-    pub fn hash(
+    pub fn hash<I: std::borrow::Borrow<InsnFingerprint>>(
         &mut self,
-        extent: &[InsnFingerprint],
+        extent: &[I],
         relocs: &dyn RelocationQuery,
     ) -> Option<FidHashQuad> {
         // `if (extent.size() < shortCodeUnitLimit) return null;`
@@ -306,6 +306,7 @@ impl FidHasher {
         let mut code_unit_index: i32 = -1;
 
         for insn in extent {
+            let insn = insn.borrow();
             // `++codeUnitIndex;`
             code_unit_index += 1;
             // `if (codeUnitIndex >= Short.MAX_VALUE - 1) break;`

@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "stepped",
+    "--assert-strict",
+    "--assert",
+    "type a1 int"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdlock_a64be.so",
+    "binary_sha256": "c1b653ec8490602566ad97c751638dadf41c289bad0c194f398952ee612a9d2f",
+    "binary_size": 3256,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdlock_a64be.so",
+    "selector": "stepped",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void stepped\\(long a0,int a1\\)\\n\\{\\n  flag_of\\(\\(void \\*\\)\\(a0 \\+ 0x18\\),1,a1\\); // tail-call\\n\\}"
+    ],
+    "stdout_absent": [
+      "return"
+    ],
+    "stderr_absent": [
+      "rejected"
+    ]
+  },
+  "notes": "Control: stepped is `mov w2,w1; add x0,x0,#0x18; mov w1,#1; b flag_of`. The body writes x0 for the callee's first argument, which the claim reads as the function's own use of the register whether or not the parameter is locked, so the function prints `void` with and without the assertion, though its source returns `unsigned int`."
+}

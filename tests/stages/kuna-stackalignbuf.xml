@@ -222,7 +222,7 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
+<stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(v1 \+ 0x1ffU &amp; 0xfffffffffffffe40 \| 0x40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
 <stringmatch name="Stack align buffer #2: the entry stack pointer is not taken as 64-aligned" min="0" max="0">Stack0000000000000000</stringmatch>
 <stringmatch name="Stack align buffer #3: only the buffer is masked, not the realigned frame" min="2" max="2">0xffffffffffffffc0</stringmatch>
 <stringmatch name="Stack align buffer #6: a difference across the realignment is not a constant" min="0" max="0">return 0x38;</stringmatch>
@@ -235,7 +235,7 @@ c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
 <stringmatch name="Stack align buffer #12: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
 <stringmatch name="Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type" min="1" max="1">^[a-z0-9 ]+ salloca\(char \*[a-z0-9]+,</stringmatch>
 <stringmatch name="Stack align buffer #14: the ABI's rounding to 16 is folded" min="0" max="0">0xfffffffffffffff0</stringmatch>
-<stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // stack - 0x38$</stringmatch>
 <stringmatch name="Stack align buffer #16: a C function's rounding lands where the C ABI puts it" min="1" max="1">^void goalign\(.*\)
 \{
   char v1 \[56\]; // stack - 0x38$</stringmatch>

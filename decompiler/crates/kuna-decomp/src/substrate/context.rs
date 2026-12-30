@@ -735,6 +735,8 @@ pub struct ArchContext {
     pub call_mechanisms: Rc<crate::kuna_callmechanisms::Mechanisms>,
     /// (kuna) `callmechanisms` — apply compiler-spec prototype entry/return p-code.
     pub call_mechanism_effects: bool,
+    /// (kuna `kernlog`) The sorted addresses of a kernel module's message literals.
+    pub kernlog_literals: Rc<Vec<u64>>,
     /// (kuna) `callmechanisms auto` — only return payloads whose stored slot the next instruction
     /// reloads, forwarded into that reload when possible.
     pub call_mechanism_reload_only: bool,
@@ -1087,6 +1089,12 @@ pub struct ArchContext {
     /// read by [`kuna_libcfit`](crate::p5_types::kuna_libcfit), which holds a
     /// named libc pointer vote to what the caller does through it.
     pub libctypes: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table, whose
+    /// records answer to the same rules as the laid-out libc records.
+    pub sdk_types: bool,
+    /// (kuna `wintypes`) The Windows API table, for the pointer a
+    /// `GetProcAddress` of a tabled name returns ([`crate::kuna_procaddress`]).
+    pub sdk_api: Option<Rc<crate::kuna_procaddress::SdkApi>>,
     /// (kuna) reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`, default-on).  Read by the
     /// [`crate::kuna_loweredswitch`] detect/install actions.
@@ -1239,6 +1247,9 @@ pub struct ArchContext {
     /// indexed stack base reaches past upstream's four elements. Levels in
     /// [`crate::p6_variables::kuna_arrayextent`]; read by `gather_open`.
     pub array_extent: int4,
+    /// (kuna) `option countedwalk`: a stack pointer walk a counter ends gets
+    /// room for what it may touch ([`crate::p6_variables::kuna_countedwalk`]).
+    pub counted_walk: bool,
     /// (kuna) `option arraysize off|on|calls`: end an escaped stack buffer at
     /// the byte count its calls state. Levels in
     /// [`crate::p6_variables::kuna_arraysize`]; read by `restructure`.
@@ -1273,6 +1284,12 @@ pub struct ArchContext {
     pub rep_string: bool,
     /// (kuna) `repstring frame` — also one into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna) `stringcalls` — print an inlined string or memory routine as the
+    /// library call, resolved against the compiler model.
+    pub string_calls: bool,
+    /// (kuna) `stringcalls` — the C runtime is Microsoft's, whose `strcmp`
+    /// returns exactly -1, 0 or 1.
+    pub string_calls_exact: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1586,6 +1603,10 @@ pub struct ArchContext {
     /// `strip_stack_guard`, opt-in default-off).  Read by
     /// [`crate::kuna_stackguard`]'s `ActionStripStackGuard`.
     pub strip_stack_guard: bool,
+    /// (kuna) `option stackguard fold`: remove only the epilogue comparison
+    /// and `__stack_chk_fail` block (IDA-style elision); the C printer folds
+    /// the TLS base and keeps the prologue cookie init.
+    pub stack_guard_fold: bool,
     /// (kuna) strip rustc's bounds / slice / divide-by-zero panic branches
     /// (kuna) Strip the MSVC `/GS` frame-cookie boilerplate (option
     /// `msvcstackguard`, default-off).  Read by
@@ -1708,6 +1729,10 @@ pub struct ArchContext {
     /// (`None` = never), dead-op removal also removes the dead chain behind the
     /// removed op; shared from the real architecture. Read by `ActionPool`.
     pub dead_cascade: Option<u32>,
+    /// (kuna `rulecache`) Keep the declines of a long rule-pool run's
+    /// subvariable traces; shared from the real architecture. Read by
+    /// `Funcdata::start_rule_pass`.
+    pub rulecache: bool,
     /// The program load image (C++ `Architecture::loader`), shared from the
     /// engine through `build_arch_handle`.  Read by jump-table emulation
     /// (`EmulateFunction::executeLoad` -> `get_load_image_value`) to fetch the
@@ -1824,12 +1849,19 @@ pub struct ArchContext {
     /// to it does the same at the call site.
     pub bound_proto_models:
         Rc<std::collections::BTreeMap<(int4, kuna_base::types::uintb), Rc<crate::fspec::ProtoModel>>>,
+    /// (kuna `entrymainproto`) The functions whose prototype states what the
+    /// platform passes, by entry `(space index, offset)`
+    /// ([`crate::Architecture::set_stated_entry_prototype_at`]).
+    pub stated_entries: Rc<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
+    /// (kuna) The image is read under `x86delphi.cspec`
+    /// ([`crate::p4_calls::kuna_delphiregister`]).
+    pub delphi_register: bool,
     /// (kuna `calleereginputs`) The `__thiscall` model, the ECX storage a
     /// virtual call reads its `this` from and EAX's, when the option applies.
     pub virtual_this: Option<(Rc<crate::fspec::ProtoModel>, kuna_base::address::Address, int4, kuna_base::address::Address)>,
@@ -1861,6 +1893,7 @@ impl ArchContext {
         ArchContext {
             call_mechanisms: Rc::default(),
             call_mechanism_effects: false,
+            kernlog_literals: Rc::default(),
             call_mechanism_reload_only: false,
             manage,
             min_laned_register_size: 4,
@@ -1871,8 +1904,10 @@ impl ArchContext {
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
             bound_proto_models: Rc::default(),
+            stated_entries: Rc::default(),
             swift_abi: None,
             swift_enum_cases: Rc::default(),
+            delphi_register: false,
             virtual_this: None,
             defaultfp: None,
             evalfp_current: None,
@@ -1992,6 +2027,8 @@ impl ArchContext {
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr
             section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
+            sdk_types: false, // (kuna) wintypes, copied from Architecture
+            sdk_api: None,
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
             // endptrbound only re-expresses an address the walk already compares
@@ -2040,6 +2077,7 @@ impl ArchContext {
             call_array_extent: false,
             stack_struct: false,
             array_extent: 0,             // arrayextent (Architecture::reset_defaults sets the shipped default)
+            counted_walk: false,         // countedwalk (Architecture::reset_defaults sets the shipped default)
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
             stack_views: false, // stackviews (opt-in)
@@ -2052,6 +2090,8 @@ impl ArchContext {
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)
+            string_calls: false, // stringcalls (live value copied from the Architecture)
+            string_calls_exact: false,
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
@@ -2132,6 +2172,7 @@ impl ArchContext {
             mark_indirect_only: false, // indirectonly (opt-in default-off)
             type_merge: crate::kuna_typemerge::TypeMerge::Evident, // typemerge (default evident)
             strip_stack_guard: false,    // stackguard (opt-in default-off)
+            stack_guard_fold: false,     // stackguard fold (IDA-style epilogue elision)
             strip_msvc_stack_guard: true, // msvcstackguard (the live gate rides build_arch_handle)
             go_bounds: true,
             go_keep_divide_checks: false,
@@ -2160,6 +2201,7 @@ impl ArchContext {
             unrolled_guard: false, // (kuna) angr opt-in default off (upstream byte-identical)
             jumptable_share_partial: true, // (kuna) DIV: upstream stageJumpTable shape
             dead_cascade: Some(crate::p3_dataflow::kuna_deadcascade::DEFAULT_PASSES),
+            rulecache: true,
             loader: None,
             // C++ Architecture default: readonlypropagate = false (resetDefaults);
             // `option readonly` flips it before the per-function build_arch_handle.
@@ -2367,6 +2409,29 @@ impl ArchContext {
     pub fn bound_proto_model(&self, addr: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
         let key = (addr.get_space()?.get_index(), addr.get_offset());
         self.bound_proto_models.get(&key).cloned()
+    }
+
+    /// Is the prototype parked on the callee at `addr` what the platform passes
+    /// it ([`Self::stated_entries`])?
+    pub fn is_stated_entry(&self, addr: &Address) -> bool {
+        !self.stated_entries.is_empty()
+            && addr.get_space().is_some_and(|s| self.stated_entries.contains(&(s.get_index(), addr.get_offset())))
+    }
+
+    /// (kuna `wintypes`) The table name and parameter count of the library
+    /// declaration parked on the callee at `addr`, without copying it.
+    pub fn callee_library_declaration(&self, addr: &Address) -> Option<(&str, usize)> {
+        if self.remote_scope.is_some() {
+            return None;
+        }
+        let space_index = addr.get_space()?.get_index();
+        let offset = addr.get_offset();
+        self.callee_protos
+            .iter()
+            .find(|(si, off, _)| *si == space_index && *off == offset)
+            .map(|(_, _, pieces)| pieces)
+            .filter(|pieces| pieces.kuna_library_table && !pieces.name.is_empty())
+            .map(|pieces| (pieces.name.as_str(), pieces.intypes.len()))
     }
 
     /// (kuna `libcnames`) The library names the prototype parked on the

@@ -91,18 +91,21 @@
 //! This pass therefore consults it as a second source **for the prototype only**
 //! — the entry and the name stay that pass's own.
 //!
+//! Oracle 4 does not read an i386 `_start`, and its x86-64 arm matches an
+//! argument-setup encoding and a following `call`, which is evidence enough to
+//! add a function entry but not to assert that the function is the C `main`. The
+//! C runtime's own name is, and a stripped static image does not have it. On
+//! x86 and x86-64, [`ElfStartupMainPass`] decodes `_start` where either is
+//! missing and takes `main` from what it passes: the address of a function in
+//! front of the initial stack's `argc` and `argv` ([`super::kuna_startupargs`]).
+//!
 //! ## What it refuses
 //!
 //! - a non-ELF image (Mach-O is `machomain`'s, PE is
 //!   [`super::kuna_entrymainproto`]'s);
-//! - an image with no symbol spelled `__libc_start_main` at all, whose `main`
+//! - any other image with no symbol spelled `__libc_start_main`, whose `main`
 //!   (if it names one) may be a bare-metal routine called with nothing in its
-//!   argument registers. Oracle 4's
-//!   x86-64 arm matches an argument-setup encoding and a following `call`, which
-//!   is evidence enough to add a function entry but not to assert that the
-//!   function is the C `main`; the C runtime's own name is what distinguishes a
-//!   glibc crt1 from a hand-rolled entry point, and a fully stripped static
-//!   image states neither;
+//!   argument registers;
 //! - a recovered address equal to `_start` itself, or outside every executable
 //!   section;
 //! - an address that already carries a function symbol other than `main`,
@@ -146,6 +149,7 @@ use object::read::{Object, ObjectSymbol};
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
+use super::kuna_startupargs::{elf_main, Startup};
 use super::{executable_sections, existing_function_addrs, in_executable_section};
 
 /// The name the C runtime's contract licenses for `__libc_start_main`'s first
@@ -195,6 +199,70 @@ impl AnalysisPass for ElfMainPass {
         }
         out
     }
+}
+
+/// The half of `elfmain` that decodes `_start`, for a stripped x86 image that
+/// names no runtime or whose `_start` oracle 4 does not read (i386). It runs at
+/// the commit, when the decoder is ready, and only where [`ElfMainPass`] claims
+/// nothing.
+pub struct ElfStartupMainPass;
+
+impl AnalysisPass for ElfStartupMainPass {
+    fn phase(&self) -> Phase {
+        Phase::P1
+    }
+
+    fn id(&self) -> &'static str {
+        "elfmain"
+    }
+
+    fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
+        let mut out = AnalysisOutput::default();
+        if let Some(vma) = startup_main(ctx) {
+            out.entries.push(vma);
+            out.entry_names.push((vma, MAIN.to_string()));
+            out.prototypes.extend(main_prototype(ctx));
+        }
+        out
+    }
+}
+
+/// The `main` the code at the entry point passes to the C runtime, under the same
+/// refusals as [`main_claim`].
+fn startup_main(ctx: &AnalysisCtx) -> Option<u64> {
+    use object::Architecture as A;
+    let (file, bytes) = (ctx.file, ctx.bytes);
+    if file.format() != object::BinaryFormat::Elf
+        || !matches!(file.architecture(), A::X86_64 | A::I386)
+        || !is_executable(file, bytes)
+        || scan_runtime_names(file).1 != MainSymbol::Absent
+        || main_claim(file, bytes).is_some()
+    {
+        return None;
+    }
+    let execs = executable_sections(file);
+    let entry = file.entry();
+    // A GOT slot's pointer: what its relocation makes it, or the word the linker
+    // left in an image that is not relocated.
+    let relocated = super::relative_targets(file);
+    let pointer = |slot: u64| {
+        relocated.get(&slot).copied().or_else(|| {
+            let (base, bytes) = super::section_bytes_containing(file, slot)?;
+            let width = if file.is_64() { 8 } else { 4 };
+            let word = bytes.get((slot - base) as usize..)?.get(..width)?;
+            Some(word.iter().rev().fold(0, |value, &byte| value << 8 | u64::from(byte)))
+        })
+    };
+    let startup = Startup {
+        translate: ctx.arch.translate(),
+        code_space: ctx.arch.manage().get_default_code_space()?,
+        wide: file.is_64(),
+        entry,
+        local: &|at| in_executable_section(&execs, at),
+        slot: &|_| None,
+    };
+    let vma = elf_main(&startup, &pointer)?;
+    (vma != entry && existing_function_addrs(file, bytes).binary_search(&vma).is_err()).then_some(vma)
 }
 
 /// Where the address of the claimed `main` came from, which decides who names it.
