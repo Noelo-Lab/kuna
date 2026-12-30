@@ -110,6 +110,22 @@ fn elf32_accepts_16_bit_x86_decoder() {
 }
 
 #[test]
+fn a_hexagon_elf_needs_no_target() {
+    // { r0 = #7 } { jumpr r31 }
+    let code: Vec<u8> = [0x7800c0e0u32, 0x529fc000].into_iter().flat_map(u32::to_le_bytes).collect();
+    let mut bytes = arm_images::elf(&code, &[], &[(0, "entry", 8)]);
+    bytes[18..20].copy_from_slice(&object::elf::EM_HEXAGON.to_le_bytes());
+    bytes[36..40].copy_from_slice(&0x60u32.to_le_bytes()); // e_flags: v60
+    let path = common::scratch_file("hexagon-target", "elf");
+    std::fs::write(&path, bytes).unwrap();
+    let automatic = successful(run("decompile", &path, &["entry"]));
+    assert!(automatic.contains("return 7;"), "{automatic}");
+    let explicit = successful(run("decompile", &path, &["entry", "--target", "Hexagon:LE:32:default"]));
+    assert_eq!(automatic, explicit);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn default_target_matches_automatic_elf_and_pe_loading() {
     let code: Vec<u8> = [0xe3a00007u32, 0xe12fff1e]
         .into_iter()
