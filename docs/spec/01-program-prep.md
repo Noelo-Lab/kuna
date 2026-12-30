@@ -89,7 +89,8 @@ qualified name is a function of its own (`engine.rs (register_overload)`); sized
 **address** first (`find_function_across_scopes` — stable across demangling, which
 renames the funcsym before install) with a name fallback for imports, and rename
 facts (FID, ObjC, PDB) pass a **label gate** (`engine.rs (is_generic_placeholder_name)`)
-that only ever overwrites an engine `sub_*`/`func_*`/`FUN_*`/`LAB_*` placeholder. Two fact
+for engine `sub_*`/`func_*`/`FUN_*`/`LAB_*` placeholders. Code signatures can also
+name a function discovered through an ELF init or fini array (§1.4). Two fact
 kinds are not installed globally: DWARF stack locals are parked per function and
 re-seeded into each freshly-rebuilt `Funcdata`'s `ScopeLocal` at decompile time (the
 `map addr`/`seed_mapped_symbols` path), and the `error(nonzero,…)` call-site list is
@@ -7850,9 +7851,16 @@ every other binary's pass list is byte-identical to before the pass existed):
   strict kept 12 of the 390 correct names `on` gives a stripped static program
   and did not remove its one wrong name, and against a database built from
   another static program linked with the same `libc.a` it kept 8 of 432 and
-  removed both wrong names. Renames are only through the placeholder label
-  gate: the stripped-static-library recovery (`sub_4017c0` → `kuna_crc32`) with no
-  way to clobber a real name.
+  removed both wrong names.
+
+  FID and FLIRT can replace an engine placeholder or a generated ELF array
+  name. For `_INIT_<i>` and `_FINI_<i>` the record at that address must have
+  source `Composed`. A supplied symbol with that spelling stays protected.
+  An accepted signature becomes the primary name. The slot remains in
+  `functions --json` as an alias, so either name selects the same body.
+  This rule leaves `_DT_INIT`, `_DT_FINI`, inferred `main` and virtual slots
+  alone. With no accepted signature the array name remains primary.
+
   Build and lookup share a reachable instruction walk
   (`decompiler/crates/kuna-analysis/src/analyzers/fid/extent.rs (decode_extent)`).
   It follows fall-through and in-body direct branches up to the next function
@@ -8158,23 +8166,22 @@ every other binary's pass list is byte-identical to before the pass existed):
   function matches every empty-function module), a name found at two
   entries goes only to the strictly best scored one or to none, and a name the
   binary already carries is not given again. The names go out through the FID
-  rename stream and its placeholder label gate. FID and FLIRT names are code
+  rename stream and its label gate. FID and FLIRT names are code
   signature guesses (`FidMatch::by_signature`): the commit applies the metadata
   renames (PDB, Objective-C, Swift) first, so a guess never replaces one, and
   applies a guess only when every FID and FLIRT name at that address agrees.
   A supplied function name is protected even when it resembles a `sub_` or
-  `FUN_` placeholder. Before replacing a discovery placeholder, the engine
+  `FUN_` placeholder. Before replacing a generated name, the engine
   checks both the signature spelling and its loader-style canonical spelling
-  for existing name ownership. A collision leaves the placeholder and the
+  for existing name ownership. A collision leaves the generated name and the
   established name available at their original addresses.
   A defined ELF object label inside an allocated, mapped section reserves its
   spelling for this check even when its declared size is zero. Its name
   provides ownership evidence only and supplies no data object extent.
   Eligible signature proposals at different entries that share a raw or
-  canonical spelling all keep their placeholders. Ownership is checked before
+  canonical spelling all keep their original names. Ownership is checked before
   any of the proposals are installed, so traversal order cannot choose an owner.
-  When the two passes disagree, the function keeps its placeholder rather than
-  taking whichever name sorts first.
+  When the two passes disagree, the function keeps its original name.
   Measured on stripped static programs against their unstripped twins (right/wrong
   names): x86-64 against Debian 12 `libc.a` with `glibc_amd64.sig` 338/0, Debian 13
   337/1, i386 with `glibc_i386.sig` 227/4, AArch64 Debian 13 with `glibc_arm64.sig`
