@@ -2513,7 +2513,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twenty_one_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_two_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
