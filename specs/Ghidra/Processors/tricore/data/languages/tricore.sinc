@@ -1460,6 +1460,8 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.IE = 1;
 	# ICR.CCPN = const8;
 	# if (tmp_FCX == LCX) trap(FCD);
+
+	ICR = (ICR & 0xffff7f00) | 0x8000 | (const0815Z & 0xff);
 }
 @endif
 
@@ -1480,6 +1482,8 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.IE = 1;
 	# ICR.CCPN = const9[7:0];
 	# if (tmp_FCX == LCX) trap(FCD);
+
+	ICR = (ICR & 0xffff7f00) | 0x8000 | (const1220Z & 0xff);
 }
 
 

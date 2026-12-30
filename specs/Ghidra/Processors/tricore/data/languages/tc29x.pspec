@@ -7,7 +7,13 @@
     <property key="useropLibs" value="tricore"/>
   </properties>
   
-  <programcounter register="PC"/> 
+  <programcounter register="PC"/>
+  <volatile outputop="write_volatile" inputop="read_volatile">
+    <range space="register" first="0x8000" last="0xf0ff"/> <!-- memory protection, cache, FPU trap and trigger registers -->
+    <range space="register" first="0xfc00" last="0xfc17"/> <!-- CCTRL, CCNT, ICNT, M1CNT-M3CNT -->
+    <range space="register" first="0xfd00" last="0xfd4b"/> <!-- debug registers -->
+    <range space="register" first="0xfe14" last="0xfe2f"/> <!-- SYSCON, CPU_ID, CORE_ID, BIV, BTV, ISP, ICR -->
+  </volatile>
   <data_space space="ram"/>
 			
   <default_memory_blocks>
