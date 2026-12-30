@@ -4816,6 +4816,30 @@ impl RuleDoubleOut {
         vn_set_precis_lo(data, vnlo);
         1
     }
+
+    /// (kuna) Join two argument registers the compiler specification splits
+    /// (`<prefersplit>`) when they are one of its register pairs, Hexagon R1:R0,
+    /// and an arithmetic or floating operation reads them as one value. Readers of
+    /// one half take it from the whole.
+    fn join_argument(&self, data: &mut Funcdata, vnhi: VarnodeId, vnlo: VarnodeId, piece_op: OpId) -> int4 {
+        let (hi, lo) = (vn_get_addr(data, vnhi), vn_get_addr(data, vnlo));
+        let half = vn_get_size(data, vnlo);
+        if half != 4 || vn_get_size(data, vnhi) != half || vn_is_type_lock(data, vnhi) || vn_is_type_lock(data, vnlo) {
+            return 0;
+        }
+        let (first, second) = if lo.is_big_endian() { (hi, lo) } else { (lo, hi) };
+        if &first + half as i64 != second
+            || data.get_func_proto().is_input_locked()
+            || !data.get_func_proto().possible_input_param(&first, 2 * half)
+        {
+            return 0;
+        }
+        let whole = op_get_out(data, piece_op).expect("doubleout: piece out");
+        if !descend_ops(data, whole).into_iter().any(|op| op_is_arith_or_float(data, op)) {
+            return 0;
+        }
+        combine_input_varnodes_checked(data, vnhi, vnlo) as int4
+    }
 }
 
 impl Rule for RuleDoubleOut {
@@ -4840,7 +4864,7 @@ impl Rule for RuleDoubleOut {
             return 0;
         }
         if !vn_is_persist(data, vnhi) || !vn_is_persist(data, vnlo) {
-            return 0;
+            return self.join_argument(data, vnhi, vnlo, op);
         }
 
         if !vn_is_precis_hi(data, vnhi) || !vn_is_precis_lo(data, vnlo) {

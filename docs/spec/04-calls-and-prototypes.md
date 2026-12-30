@@ -12402,6 +12402,18 @@ builds of those (one lane at a time through the frame, or `pand`) keep their 8
 bytes. The stage tests `tests/stages/kuna-floatlane.xml`
 and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
+### (kuna) A split register-pair argument (`double.rs (RuleDoubleOut)`)
+
+A compiler specification can ask heritage to split a register pair
+(`<prefersplit>`, all pairs on Hexagon and TriCore), because the two registers
+often hold unrelated values. An argument in a pair was split too, and
+`double add(double a, double b)` on Hexagon had `unsigned int a0,unsigned int a1`
+for `a`. `RuleDoubleOut::join_argument` joins two 4-byte inputs that a `PIECE`
+concatenates when their storage is one entry of the parameter list and an
+arithmetic or floating operation reads the whole. A pair that is only stored,
+returned or shifted stays two arguments: `(long long)hi << 32 | lo` looks the
+same. `tests/stages/kuna-pair-inputs.xml` covers both.
+
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
 x86 `div` and `idiv` write the quotient to `eax`/`rax` and the remainder to
