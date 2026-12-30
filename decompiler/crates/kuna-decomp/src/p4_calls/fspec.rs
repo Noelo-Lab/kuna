@@ -3133,8 +3133,10 @@ impl ParamListStandard {
                         }
                     }
                     let groups = self.entry[eidx].get_all_groups();
+                    // (kuna) A value in a register pair leaves no hole in the
+                    // pair's second register: Hexagon R1:R0, TriCore E4.
                     let whole = self.whole_float_groups
-                        && self.entry[eidx].get_type() == type_class::TYPECLASS_FLOAT;
+                        || self.entry[eidx].get_type() != type_class::TYPECLASS_FLOAT;
                     for &grp in if whole { &groups[..] } else { &groups[..1] } {
                         while (hitlist.len() as i32) <= grp {
                             hitlist.push(None);

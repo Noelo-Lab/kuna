@@ -3372,6 +3372,8 @@
     "data:PACFLOW #5: the FPAC-less failure check folds away (no brk, no compare)",
     "data:PACFLOW #6: no hidden PAC op surfaces as a user op",
     "data:PACFLOW #7: the braaz call still passes its argument",
+    "data:PAIRARGS #1: TriCore keeps the words of E6 and the stack argument",
+    "data:PAIRARGS #2: Hexagon keeps the argument behind a double",
     "data:PARAMETER-ALIAS #1: the input stays in the signature",
     "data:PARAMETER-ALIAS #2: entry comparisons read the input",
     "data:PARAMETER-ALIAS #3: the later local retains both assigned values",

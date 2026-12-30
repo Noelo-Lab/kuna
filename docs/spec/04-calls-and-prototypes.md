@@ -934,6 +934,12 @@ parameter list. For the standard input list the decision sequence is:
    has more active trials; likewise unused slots inside a partially-used
    aligned entry. Trials then sort into formal parameter order
    (`ParamTrial::cmp` — group, then entry, then justified offset/address).
+   (kuna) An entry that covers several groups counts for all of them. Upstream
+   counts its first group only, so a `double` in Hexagon's R3:R2 left R3 looking
+   like a hole. The synthetic trial there clashed with the pair, and every
+   argument behind it was dropped (`tests/stages/kuna-pair-arguments.xml` and
+   `kuna-pair-arguments-hexagon.xml`). Floating entries count this way only for
+   the hard-float ARM lists.
 2. **`force_exclusion_group`** — inside one exclusion group an *active* trial
    evicts every overlapping trial. If a group has only inactive candidates,
    `mark_best_inactive` keeps the most plausible one: +5 for a realistic

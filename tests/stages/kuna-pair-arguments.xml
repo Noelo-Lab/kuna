@@ -1,0 +1,18 @@
+<decompilertest>
+<!-- An argument behind a value in a register pair.
+     tricore-gcc -mtc162 -O2: long long scaled(long long a, long long b, int c)
+     { return a - b * c; } takes a in E4, b in E6 and c on the stack. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+54a0 0b000008 23606824 23700a33 23610a33 0090
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="scaled"/>
+</binaryimage>
+<script>
+  <com>lo fu scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PAIRARGS #1: TriCore keeps the words of E6 and the stack argument" min="1" max="1">^unsigned long long scaled\(int8 a0,int4 a1,int4 a2,int4 a3\)$</stringmatch>
+</decompilertest>
