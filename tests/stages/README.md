@@ -2301,6 +2301,9 @@ one copies the 16 bits.
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
 
+`kuna-loopbodytest.xml` checks that a loop around a switch keeps the test at its top. Before,
+the test was printed as a bare statement inside `while( true )`.
+
 `kuna-splitparam.xml` checks that a structure copied into a parameter field by field
 keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
 the fields after the join (#3), a constant (#4) and the structure passed on (#5). No

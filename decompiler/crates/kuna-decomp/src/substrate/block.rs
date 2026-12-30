@@ -3038,9 +3038,9 @@ impl BlockGraph {
     /// renders via `emit_block_graph` (each member emitted in list order), so the
     /// already-folded members (`BlockSwitch`, `BlockIf`, …) print structurally.
     ///
-    /// Requires every member to already be structured (each member's *internal*
-    /// branching folded); a member that is still a bare multi-out decision will
-    /// render its non-fallthrough edges as gotos.  Returns the new `BlockInfLoop`.
+    /// Requires every member to already be structured: a live edge that does not
+    /// lead to the next member, or from the last one to the head, prints nowhere.
+    /// Returns the new `BlockInfLoop`.
     pub fn new_block_inf_loop_region(&mut self, graph_id: BlockId, body: &[BlockId]) -> BlockId {
         debug_assert!(!body.is_empty());
         // 1. Absorb the body set into one inner BlockGraph (Graph type).
