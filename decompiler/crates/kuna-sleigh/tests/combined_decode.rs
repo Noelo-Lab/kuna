@@ -271,6 +271,27 @@ fn a_pipelined_loop_sets_all_of_p3_after_its_prologue() {
 }
 
 #[test]
+fn a_pipelined_loop_end_keeps_what_its_packet_writes_to_p3() {
+    // { r2 = #0; r4 = #0 } { p3 = spNloop0(1f,#1) } 1: { ...; r2 = add(r2,#1) }:endloop0 { r0 = p3 }
+    // The compare and the end of the prologue are ANDed.
+    for setup in [0x69a0c009, 0x69c0c009] {
+        for (body, p3) in [
+            // p3 = cmp.eq(r2,#77)
+            (&[0x750289a3, 0xb002c022][..], 0),
+            // p3 = cmp.eq(r2,#0)
+            (&[0x75028003, 0xb002c022], 0xff),
+            // p3 = cmp.eq(r2,#77); p3 = cmp.eq(r4,#0)
+            (&[0x750289a3, 0x75044003, 0xb002c022], 0),
+            // p3 = and(p0,p0); p0 = cmp.eq(r2,#77)
+            (&[0x6b008003, 0x750249a0, 0xb002c022], 0),
+        ] {
+            let words = [&[0x28022804, setup], body, &[0x8943c000]].concat();
+            execute_loop(&words, &[("R0", p3)]);
+        }
+    }
+}
+
+#[test]
 fn an_extended_loop_start_is_added_to_the_packet_address() {
     // { r0 = #0 } { jump 3f }
     // 1: { r0 = add(r0,#1); nop }:endloop0
