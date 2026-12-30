@@ -3376,6 +3376,8 @@
     "data:PACFLOW #7: the braaz call still passes its argument",
     "data:PAIRARGS #1: TriCore keeps the words of E6 and the stack argument",
     "data:PAIRARGS #2: Hexagon keeps the argument behind a double",
+    "data:PAIRINPUTS #1: a double in R1:R0 is one argument",
+    "data:PAIRINPUTS #2: two joined words stay two arguments",
     "data:PARAMETER-ALIAS #1: the input stays in the signature",
     "data:PARAMETER-ALIAS #2: entry comparisons read the input",
     "data:PARAMETER-ALIAS #3: the later local retains both assigned values",

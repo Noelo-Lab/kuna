@@ -4818,8 +4818,8 @@ impl RuleDoubleOut {
     }
 
     /// (kuna) Join two argument registers the compiler specification splits
-    /// (`<prefersplit>`) when they are one of its register pairs, Hexagon R1:R0,
-    /// and an arithmetic or floating operation reads them as one value. Readers of
+    /// (`<prefersplit>`) when the pair is itself a parameter, Hexagon R1:R0, and
+    /// an arithmetic or floating operation reads them as one value. Readers of
     /// one half take it from the whole.
     fn join_argument(&self, data: &mut Funcdata, vnhi: VarnodeId, vnlo: VarnodeId, piece_op: OpId) -> int4 {
         let (hi, lo) = (vn_get_addr(data, vnhi), vn_get_addr(data, vnlo));
@@ -4828,7 +4828,13 @@ impl RuleDoubleOut {
             return 0;
         }
         let (first, second) = if lo.is_big_endian() { (hi, lo) } else { (lo, hi) };
-        if &first + half as i64 != second
+        let split = data.get_arch().split_records.iter().any(|r| {
+            r.storage.size as int4 == 2 * half
+                && r.storage.offset == first.get_offset()
+                && r.storage.space.as_ref().map(|x| x.get_index()) == first.get_space().map(|x| x.get_index())
+        });
+        if !split
+            || &first + half as i64 != second
             || data.get_func_proto().is_input_locked()
             || !data.get_func_proto().possible_input_param(&first, 2 * half)
         {
