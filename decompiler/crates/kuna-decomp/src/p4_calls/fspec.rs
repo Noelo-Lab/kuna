@@ -8194,8 +8194,13 @@ impl FuncCallSpecs {
         // Record the indirect->direct redirect so that, on the restart this method
         // schedules, `FlowInfo::setupCallindSpecs` (`applyIndirect`) rebuilds the
         // CALLIND straight as a direct CALL to the resolved target.
+        // (kuna) The redirect is kept by address. With another computed transfer in
+        // the instruction it would reach both, so this call is only rebuilt in place.
         let site = self.op_addr(data);
-        data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        let shared = self.shares_site(data);
+        if !shared {
+            data.get_override_mut().insert_indirect_override(site.clone(), newfd_entry);
+        }
 
         // Try our best to merge existing prototype with the one just handed.
         let mut newinput: Vec<Option<VarnodeId>> = Vec::new();
@@ -8214,9 +8219,12 @@ impl FuncCallSpecs {
                 return Ok(()); // don't restart
             }
         }
+        if shared {
+            data.warning("Callee prototype not applied: the instruction has several computed jumps or calls", &site);
+            return Ok(());
+        }
         data.set_restart_pending(true);
         // (kuna) restart observability
-        let site = self.op_addr(data);
         restartlog.record_at(data, KunaRestartReason::ProtoDeindirect, &site);
         Ok(())
     }
@@ -8238,13 +8246,19 @@ impl FuncCallSpecs {
         let mut newoutput: Vec<VarnodeId> = Vec::new();
 
         let site = self.op_addr(data);
-        let mut saved = FuncProto::new();
-        saved.copy(fp);
-        data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        // (kuna) Kept by address, like the redirect of `deindirect`.
+        let shared = self.shares_site(data);
+        if !shared {
+            let mut saved = FuncProto::new();
+            saved.copy(fp);
+            data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        }
 
         if self.late_restriction(data, fp, &mut newinput, &mut newoutput)? {
             self.commit_new_inputs(data, &mut newinput)?;
             self.commit_new_outputs(data, &mut newoutput)?;
+        } else if shared {
+            data.warning("Prototype not applied: the instruction has several computed jumps or calls", &site);
         } else {
             // Too late to make restrictions to correct prototype: force a restart.
             data.set_restart_pending(true);
@@ -8256,6 +8270,20 @@ impl FuncCallSpecs {
         self.proto.set_input_errors(fp.has_input_errors());
         self.proto.set_output_errors(fp.has_output_errors());
         Ok(())
+    }
+
+    /// Does the instruction hold another computed jump or call, also one that
+    /// was already made direct? An override kept by address would reach both.
+    fn shares_site(&self, data: &Funcdata) -> bool {
+        let op = data.obank().get(self.op).expect("FuncCallSpecs::shares_site: stale call op");
+        data.shares_transfer_address(self.op)
+            || data.call_specs().iter().any(|other| {
+                other.through_slot
+                    && other.op != self.op
+                    && data.obank().get(other.op).is_some_and(|other| {
+                        other.is_dead() == op.is_dead() && other.get_addr() == op.get_addr()
+                    })
+            })
     }
 
     /// The address of this call site's CALL op (C++ `op->getAddr()`).
