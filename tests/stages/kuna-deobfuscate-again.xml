@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_interp_x86_64</com>
+  <com>read symbols</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>load function sw_writable</com>
+  <com>comment instr 0x1189 the note of the user</com>
+  <com>comment instr 0x1191 the note of the user</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>load function sw_writable</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option deobfuscate off</com>
+  <com>load function sw_writable</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option deobfuscate off</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DEOBFUSCATE-AGAIN #1: each decompile with the technique named prints the recovered body" min="4" max="4">for \(v2 = 0; v2 &lt;= 9; v2 = v2 \+ 1\) \{</stringmatch>
+<stringmatch name="DEOBFUSCATE-AGAIN #2: each decompile with deobfuscation off prints the interpreter" min="2" max="2">switch\(\*v[0-9]+\) \{</stringmatch>
+<stringmatch name="DEOBFUSCATE-AGAIN #3: only a recovered body has the header that says so" min="4" max="4">devirtualize: VM-protected function recovered</stringmatch>
+<stringmatch name="DEOBFUSCATE-AGAIN #4: the user's comments stay through every decompile" min="6" max="6">/\* the note of the user \*/</stringmatch>
+</decompilertest>

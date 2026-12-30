@@ -128,7 +128,7 @@ fn ident_folds_the_clone_suffixes_safe_leaves_alone() {
     assert_eq!(ident(b"err_fatal.constprop.0"), "err_fatal_constprop_0");
     assert_eq!(ident(b"main.part.1"), "main_part_1");
     assert_eq!(ident(b"add_fdes.cold"), "add_fdes_cold");
-    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "0000001b_plt_call_printf_GLIBC_2_17");
+    assert_eq!(ident(b"0000001b.plt_call.printf@@GLIBC_2.17"), "_0000001b_plt_call_printf_GLIBC_2_17");
     // `::` survives as scope structure in both modes.
     assert_eq!(ident(b"a::b::c::Deep"), "a::b::c::Deep");
     assert_eq!(safe(b"a::b::c::Deep"), "a::b::c::Deep");
@@ -174,6 +174,13 @@ fn ident_never_deletes_a_name() {
     // An empty name in, an empty name out — the RTTI contract, unchanged.
     assert_eq!(ident(b""), "");
     assert_eq!(safe(b""), "");
+}
+
+#[test]
+fn ident_never_begins_with_a_digit() {
+    for (raw, ident) in [("??2@YAPAXI@Z", "_2_YAPAXI_Z"), ("2", "_2"), ("_2x", "_2x"), ("a::2b", "a::2b")] {
+        assert_eq!(sanitize_symbol_name(raw, NameChars::Ident), ident);
+    }
 }
 
 /// The hoisted identifier reduction — these are the assertions that lived on

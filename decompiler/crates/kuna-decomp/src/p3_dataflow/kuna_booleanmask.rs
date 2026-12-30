@@ -1,9 +1,11 @@
 //! Port of `decompiler/cpp/kuna_booleanmask.{cc,hh}` — boolean
 //! sign-extension-mask simplification (kuna GH-1282, S3 simplification-quiescence).
 //!
-//! `RuleBoolSignShift` folds `(b << k) s>> k` into the sign-extended-mask form
-//! `0 - b` = `INT_2COMP(b)` (0 or all-ones) when the pre-shift value's NZMask
-//! occupies only the low `(width*8 - k)` bits.  Always on.
+//! `RuleBoolSignShift` folds `(b << k) s>> k`, the sign extension of a field of
+//! `width*8 - k` bits, when the NZMask of `b` shows that `b` stays in the field.
+//! Where only the top bit of the field can be set, a boolean in a field of one bit
+//! for example, the result is `0 - b` = `INT_2COMP(b)`.  Where the top bit is
+//! clear it is `b`.  Always on.
 //!
 //! ## STUB(W6) — opcode-flag resolution
 //!
@@ -22,8 +24,7 @@ use crate::action::{ActionGroupList, Rule, RuleSpec};
 use crate::funcdata::Funcdata;
 use crate::context::{OpId, TypeOp, VarnodeId};
 
-/// (kuna GH-1282) Fold `(b << k) s>> k` into the sign-extended-mask form `0 - b`
-/// (C++ `RuleBoolSignShift`).
+/// (kuna GH-1282) Fold `(b << k) s>> k` into `0 - b` or `b` (C++ `RuleBoolSignShift`).
 pub struct RuleBoolSignShift {
     /// Rule group (C++ `Rule::basegroup`, set by the `Rule(g,0,"boolsignshift")`
     /// constructor).
@@ -110,11 +111,16 @@ impl Rule for RuleBoolSignShift {
         };
         let width: int4 = vn_size(data, boolvn);
         // The value shifted up must occupy only the low (width*8 - sa) bits.
-        if (width as uintb).wrapping_mul(8) <= sa {
-            return 0;
+        let field = (width as uintb).wrapping_mul(8).saturating_sub(sa);
+        if width > 8 || field == 0 {
+            return 0; // The known-nonzero mask stops at 8 bytes
         }
-        let tophalf: uintb = (1u64 << ((width as uintb).wrapping_mul(8) - sa)).wrapping_sub(1);
-        if (vn_nzmask(data, boolvn) & !tophalf) != 0 {
+        let top: uintb = 1u64 << (field - 1);
+        let bits = vn_nzmask(data, boolvn);
+        // A field that is zero or its own top bit negates itself: `1 << 31 s>> 31` is -1 and
+        // `2 << 30 s>> 30` is -2.  A field whose top bit is known clear is unchanged.
+        let negates = bits & !top == 0;
+        if !negates && bits & !(top - 1) != 0 {
             return 0;
         }
 
@@ -122,9 +128,13 @@ impl Rule for RuleBoolSignShift {
             return 0;
         }
 
-        // Rewrite `(b << sa) s>> sa`  =>  `0 - b`  (INT_2COMP gives 0 or all-ones).
+        // Rewrite `(b << sa) s>> sa`  =>  `0 - b`  (INT_2COMP), or `b`.
         // STUB(W6): glb->inst[CPUI_INT_2COMP] property flags (see module docs).
-        data.op_set_opcode(op, TypeOp::new(OpCode::CPUI_INT_2COMP, 0, "INT_2COMP"));
+        if negates {
+            data.op_set_opcode(op, TypeOp::new(OpCode::CPUI_INT_2COMP, 0, "INT_2COMP"));
+        } else {
+            data.op_set_opcode_code(op, OpCode::CPUI_COPY);
+        }
         data.op_set_input(op, boolvn, 0)
             .expect("RuleBoolSignShift: opSetInput on a live op (internal invariant)");
         // Drop the shift-amount constant.

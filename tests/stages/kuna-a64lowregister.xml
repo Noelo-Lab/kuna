@@ -1,0 +1,43 @@
+<decompilertest>
+<!--
+    An instruction that moves a vector register's value into a 32-bit general
+    register clears the upper half of the 64-bit one in the same step, as the
+    integer instructions do.  Were it two writes of 4 bytes, x0 would be two
+    values, and the pointer that each function hands to fail in x0 would lose
+    its upper half and print as an unsigned int.  FMOV of a float's bits keeps
+    the two writes: as one value the 64-bit bit-field read of f_bits would take
+    the upper half of d0 too, and a0 would print as an unsigned long.
+      f_cvt:  cbz w2,1f; fcvtzs w0,d0;      ret; 1: stp x29,x30,[sp,#-16]!; bl fail
+      f_elem: cbz w2,1f; umov w0,v0.h[1];   ret; 1: stp x29,x30,[sp,#-16]!; bl fail
+      f_bits: fmov w1,s0; fcvt d1,s0; ubfx x1,x1,#20,#11; cmp w1,#0x42a; b.hi 1f;
+              fmov d0,#1.0; fmadd d0,d1,d1,d0; fcvt s0,d0; ret; 1: fadd s0,s0,s0; ret
+      fail:   stp x29,x30,[sp,#-16]!; str xzr,[x0,#8]; strb wzr,[x1]; 1: b 1b
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+620000340000781ec0035fd6fd7bbfa9110000940100261e01c0221e217854d3
+3fa81071a800005400106e1e2000411f0040621ec0035fd60028201ec0035fd6
+62000034003c060ec0035fd6fd7bbfa901000094fd7bbfa91f0400f93f000039
+00000014
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="f_cvt"/>
+<symbol space="ram" offset="0x100014" name="f_bits"/>
+<symbol space="ram" offset="0x100040" name="f_elem"/>
+<symbol space="ram" offset="0x100054" name="fail"/>
+</binaryimage>
+<script>
+<com>lo fu f_cvt</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu f_bits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu f_elem</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="A float conversion to a 32-bit register leaves the pointer beside it whole" min="1" max="1">f_cvt\([^,]*,void \*a1,</stringmatch>
+<stringmatch name="A move of a float's bits to a 32-bit register leaves the float parameter a float" min="1" max="1">f_bits\(float4 a0\)</stringmatch>
+<stringmatch name="A move of a vector element to a 32-bit register leaves the pointer beside it whole" min="1" max="1">f_elem\([^,]*,void \*a1,</stringmatch>
+</decompilertest>

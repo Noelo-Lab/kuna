@@ -1706,6 +1706,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         object_location: t.object_location.clone(),
         callee_hints: Vec::new(),
         ranges: Vec::new(),
+        flow: None,
         synth: None,
         pointerargs: None,
         stdarg: false,
@@ -2259,6 +2260,37 @@ mod tests {
             }),
             callee_hints: vec![0x401200, 0x401340, 0xffff_ffff_ffff_fff0],
             ranges: vec![(0x401200, 0x401210), (0x401220, 0x401233)],
+            // (`flowgraph`) Every exit and edge kind, and an unnamed edge.
+            flow: Some(std::sync::Arc::new(kuna_decomp::kuna_flowgraph::FlowGraph {
+                instructions: vec![(0x401200, 2), (0x401202, 5), (0x401220, 1)],
+                blocks: {
+                    use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock};
+                    vec![
+                        FlowBlock {
+                            start: 0x401200,
+                            end: 0x401207,
+                            edges: vec![
+                                (0x401200, None),
+                                (0x401207, Some(EdgeKind::False)),
+                                (0x401220, Some(EdgeKind::True)),
+                            ],
+                            exit: None,
+                        },
+                        FlowBlock {
+                            start: 0x401207,
+                            end: 0x401210,
+                            edges: vec![
+                                (0x401220, Some(EdgeKind::Indirect)),
+                                (0x401230, Some(EdgeKind::Unconditional)),
+                            ],
+                            exit: Some(Exit::Unresolved),
+                        },
+                        FlowBlock { start: 0x401220, end: 0x401221, edges: Vec::new(), exit: Some(Exit::Return) },
+                        FlowBlock { start: 0x401230, end: 0x401231, edges: Vec::new(), exit: Some(Exit::Halt) },
+                        FlowBlock { start: 0x401231, end: 0x401233, edges: Vec::new(), exit: Some(Exit::Undecoded) },
+                    ]
+                },
+            })),
             synth: None,
             pointerargs: None,
             stdarg: true,
@@ -2322,6 +2354,7 @@ mod tests {
             && a.object_location == b.object_location
             && a.callee_hints == b.callee_hints
             && a.ranges == b.ranges
+            && a.flow == b.flow
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
@@ -2449,6 +2482,7 @@ mod tests {
             object_location: None,
             callee_hints: Vec::new(),
             ranges: Vec::new(),
+            flow: None,
             synth: None,
             pointerargs: None,
             stdarg: false,
@@ -2484,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_nineteen_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_one_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2510,6 +2544,7 @@ mod tests {
             object_location: None,
             callee_hints: Vec::new(),
             ranges: Vec::new(),
+            flow: None,
             synth: None,
             pointerargs: None,
             stdarg: false,
@@ -2518,7 +2553,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES20\x01\x60\0\0\0".as_slice(),
+            b"KUNAJOBRES21\x01\x61\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2532,6 +2567,7 @@ mod tests {
             b"\0\0\0\0", // field calls
             b"\0\0\0\0", // callee hints
             b"\0\0\0\0", // ranges
+            b"\0", // flow graph
             b"\0\0", // synth and pointer arguments
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
@@ -3102,6 +3138,7 @@ mod tests {
             object_location: None,
             callee_hints: Vec::new(),
             ranges: Vec::new(),
+            flow: None,
             synth: None,
             pointerargs: None,
             stdarg: false,

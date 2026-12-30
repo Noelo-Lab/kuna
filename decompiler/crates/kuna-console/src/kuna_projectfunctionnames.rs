@@ -3,7 +3,7 @@
 //! same name, which is defined under a C name of its own, built from
 //! `<name>_plt`, while its callers still call the definition.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kuna_decomp::{architecture::Architecture, funcdata::Funcdata};
@@ -182,36 +182,14 @@ fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
     let db = &arch.symboltab;
     let symbol = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
     let typed = |candidate: &str| arch.types().find_by_name(candidate).ok().flatten().is_some();
-    let mut enumerators = None;
     let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
     let mut candidate = base.clone();
     let mut n = 1;
-    while symbol(&candidate)
-        || typed(&candidate)
-        || (arch.types_impl().kuna_ever_enumerator(&candidate)
-            && enumerators.get_or_insert_with(|| enumerators_of(arch)).contains(&candidate))
-    {
+    while symbol(&candidate) || typed(&candidate) || arch.types_impl().has_enumerator(&candidate) {
         candidate = format!("{base}_x{n}");
         n += 1;
     }
     candidate
-}
-
-/// The enumerators of every enumeration the type factory holds. The header
-/// declares them in the type block, in C's ordinary-identifier namespace beside
-/// the functions, and neither the type lookup nor the symbol table sees them.
-/// It orders every type held, so [`stub_name`] asks it only about a name some
-/// enumeration has had.
-fn enumerators_of(arch: &Architecture) -> HashSet<String> {
-    arch.types_impl()
-        .dependent_order()
-        .iter()
-        .filter_map(|ty| match &ty.kind {
-            kuna_decomp::dtype::DatatypeKind::Enum { namemap } => Some(namemap.values().cloned()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
 }
 
 fn display_at(

@@ -169,6 +169,31 @@ fn nzmask_above_low_bits_declines() {
     assert_eq!(fd.obank().get(op).unwrap().code(), OpCode::CPUI_INT_SRIGHT);
 }
 
+/// (b << sa) s>> sa in one byte: (shift, value and its mask, result).
+#[test]
+fn a_field_is_negated_only_by_its_top_bit() {
+    let cases = [
+        (7, 1, Some(OpCode::CPUI_INT_2COMP)),
+        (6, 2, Some(OpCode::CPUI_INT_2COMP)),
+        (1, 0x40, Some(OpCode::CPUI_INT_2COMP)),
+        (6, 1, Some(OpCode::CPUI_COPY)),
+        (1, 0x3f, Some(OpCode::CPUI_COPY)),
+        (6, 3, None),
+        (1, 0x7f, None),
+        (1, 0x80, None),
+    ];
+    for (sa, value, result) in cases {
+        let mut fd = build_fd();
+        let (op, boolvn) = build_idiom(&mut fd, sa, value);
+        assert_eq!(RuleBoolSignShift::new().apply_op(op, &mut fd), result.is_some() as int4, "{sa} {value:#x}");
+        let op = fd.obank().get(op).unwrap();
+        assert_eq!(op.code(), result.unwrap_or(OpCode::CPUI_INT_SRIGHT), "{sa} {value:#x}");
+        if result.is_some() {
+            assert_eq!((op.num_input(), op.get_in(0)), (1, Some(boolvn)), "{sa} {value:#x}");
+        }
+    }
+}
+
 #[test]
 fn mismatched_shift_amounts_decline() {
     let mut fd = build_fd();

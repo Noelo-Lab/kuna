@@ -208,6 +208,7 @@ fn windows_gate_accepts_only_the_windows_cspecs() {
     assert!(archid_is_windows("x86:LE:32:default:windows"));
     assert!(archid_is_windows("x86:LE:64:default:clangwindows"));
     assert!(!archid_is_windows("x86:LE:64:default:gcc"));
+    assert!(archid_is_windows("x86:LE:32:default:borlanddelphi"));
     assert!(!archid_is_windows("x86:LE:32:default:borlandcpp"));
     assert!(!archid_is_windows("ARM:LE:32:v8:default"));
     assert!(!archid_is_windows(""));

@@ -71,6 +71,7 @@ mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_mipspage;
 mod kuna_regoffset;
+pub(crate) mod kuna_returningname;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
@@ -185,6 +186,11 @@ pub struct Listing {
     has_refs: bool,
     /// Bounded, deduplicated x86 `PUSH imm` candidates collected for fast discovery.
     stack_callback_refs: Vec<(u64, u64)>,
+    /// The code after a Delphi `finally` block, whose address the function pushed
+    /// and jumps to ([`walk`]'s pushed jumps), with that push.
+    pushed_code: BTreeMap<u64, u64>,
+    /// See [`Listing::past_pushes`].
+    past_pushes: BTreeSet<u64>,
     /// The `(start, end, mode)` ARM decode-mode runs [`kuna_flowmode`] proved
     /// and the context database disagrees with; empty when it has none.
     mode_runs: Vec<(u64, u64, u32)>,
@@ -357,6 +363,8 @@ impl Listing {
             has_assembly: true,
             has_refs: false,
             stack_callback_refs: Vec::new(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -520,6 +528,8 @@ impl Listing {
             refs: self.refs.into_edges(),
             funcs: self.funcs,
             stack_callback_refs: self.stack_callback_refs.into_iter().map(|(s, t)| (t, s)).collect(),
+            pushed_code: self.pushed_code,
+            past_pushes: self.past_pushes,
             mode_runs: self.mode_runs,
         };
         Self::build_resuming(file, arch, translate, seeds, funcsym_seeds, seed_names, detail, plan,
@@ -566,6 +576,8 @@ impl Listing {
                     has_assembly: detail.assembly,
                     has_refs: false,
                     stack_callback_refs: Vec::new(),
+                    pushed_code: BTreeMap::new(),
+                    past_pushes: BTreeSet::new(),
                     mode_runs: Vec::new(),
                     a32_extents: Vec::new(),
                     x86_switch_rebuild: false,
@@ -613,7 +625,9 @@ impl Listing {
         // `kuna_ppclocalentry`).
         let local_entries = kuna_ppclocalentry::fold_map(file, seeds);
         let tail_transfers: BTreeMap<u64, u64> = mips_transfers.iter().copied().collect();
-        let want_stack_callbacks = arch.analysis_fast_funcdisc
+        // A worker leaves the discovery to its parent but follows a function's own
+        // pushed jumps itself.
+        let want_stack_callbacks = (arch.analysis_fast_funcdisc || kuna_decomp::kuna_pushedjump::applies(arch))
             && matches!(file.architecture(), object::Architecture::I386 | object::Architecture::X86_64);
 
         let tables = kuna_thumbswitch::HalfwordTables::new(
@@ -665,8 +679,11 @@ impl Listing {
             stack_callback_refs: st
                 .stack_callback_refs
                 .into_iter()
+                .filter(|_| arch.analysis_fast_funcdisc)
                 .map(|(target, source)| (source, target))
                 .collect(),
+            pushed_code: st.pushed_code,
+            past_pushes: if arch.analysis_fast_funcdisc { BTreeSet::new() } else { st.past_pushes },
             mode_runs: st.mode_runs,
             a32_extents: painter.a32_extents().to_vec(),
             x86_switch_rebuild: x86_tables.is_some(),
@@ -761,6 +778,8 @@ impl Listing {
             has_assembly: detail.assembly,
             has_refs: detail.refs,
             stack_callback_refs: Vec::new(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -785,6 +804,8 @@ impl Listing {
             has_assembly,
             has_refs: false,
             stack_callback_refs: Vec::new(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -810,6 +831,8 @@ impl Listing {
             has_assembly: true,
             has_refs: false,
             stack_callback_refs,
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
@@ -818,6 +841,15 @@ impl Listing {
             named_data: BTreeSet::new(),
             library_names: Vec::new(),
         }
+    }
+
+    /// Test-only: the same Listing going on at each target of `pushes`, a push and
+    /// its value.
+    #[cfg(test)]
+    pub(crate) fn with_pushed_code_for_test(mut self, pushes: Vec<(u64, u64)>) -> Listing {
+        self.pushed_code = pushes.iter().map(|&(push, target)| (target, push)).collect();
+        self.stack_callback_refs = pushes;
+        self
     }
 
     /// Test-only: the same Listing with `refs` as its cross-reference model.
@@ -973,6 +1005,19 @@ impl Listing {
 
     pub(crate) fn stack_callback_refs(&self) -> &[(u64, u64)] {
         &self.stack_callback_refs
+    }
+
+    /// Each address a function pushes and goes on at, which is no function's, with
+    /// the push.
+    pub(crate) fn pushed_code(&self) -> &BTreeMap<u64, u64> {
+        &self.pushed_code
+    }
+
+    /// The functions that only code past [`Self::pushed_code`] calls; none with
+    /// `fast_funcdisc`. The gap walk compares no gap with them, as more openings
+    /// to compare with make it take more blocks for functions.
+    pub(crate) fn past_pushes(&self) -> &BTreeSet<u64> {
+        &self.past_pushes
     }
 
     /// The ARM `TMode` paints over proven code whose mode the context database
@@ -1210,6 +1255,8 @@ mod tests {
             has_assembly: true,
             has_refs: true,
             stack_callback_refs: Vec::new(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,

@@ -215,3 +215,73 @@ fn a_padded_callee_that_hands_r3_on_still_takes_the_callers_r3() {
     assert_eq!(arguments(cf4, "fwd4"), 4, "{cf4}");
     assert_eq!(arguments(cf4, "cf4"), 4, "{cf4}");
 }
+
+/// `ten` takes ten parameters, some of them on the stack. `stored` also stores each value it
+/// passes, so its registers were refused and the list ended before the stack; `popped`
+/// takes its last slot back into a register that it returns.
+#[test]
+fn a_stack_slot_the_callee_reads_is_an_argument() {
+    for (fixture, callers) in [
+        ("stack_arguments_x86_64.so", &["stored", "popped"][..]),
+        ("stack_arguments_aarch64.so", &["stored"]),
+    ] {
+        let (text, err, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
+        assert_eq!(code, 0, "{text}{err}");
+        for caller in callers {
+            let body = text.split(&format!("// Function: {caller} @")).nth(1).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(arguments(body, "ten"), 10, "{caller}: {body}");
+        }
+    }
+}
+
+/// `set` and `set_far` are variadic, so their own lists state every stack slot their
+/// `va_arg`s can reach. What an earlier call was handed still lies in the ones a shorter
+/// call does not fill, and `locals` keeps its own array there. AArch64's `set_far` has
+/// eight named parameters and saves no register, so only the caller's stores tell.
+#[test]
+fn a_stack_slot_a_variadic_callee_could_reach_is_no_argument() {
+    let decompile = |fixture: &str| {
+        let (text, err, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture)]);
+        assert_eq!(code, 0, "{text}{err}");
+        text
+    };
+    let body = |text: &str, name: &str| {
+        text.split(&format!("// Function: {name} @")).nth(1).unwrap_or_else(|| panic!("{text}")).to_string()
+    };
+    let arm = decompile("stale_stack_arguments_armhf.so");
+    let leftover = body(&arm, "leftover");
+    assert_eq!(arguments(&leftover, "ten"), 10, "{leftover}");
+    assert_eq!(arguments(&leftover, "set"), 3, "{leftover}");
+    let second = leftover.split("set(").nth(2).map(|call| format!("set({call}")).unwrap_or_else(|| panic!("{leftover}"));
+    assert_eq!(arguments(&second, "set"), 5, "{leftover}");
+    assert_eq!(arguments(&body(&arm, "locals"), "set"), 3, "{arm}");
+    let far = body(&decompile("stale_stack_arguments_aarch64.so"), "leftover_far");
+    assert_eq!(arguments(&far, "twelve"), 12, "{far}");
+    assert_eq!(arguments(&far, "set_far"), 9, "{far}");
+}
+
+/// `fail` is variadic and ends in a call that does not return, so the walk of its own entry
+/// stops early. Handing its `va_list` on in `r9` would make `r8` and `r9` parameters of
+/// `fail`, and then of `pop`, which sets neither.
+#[test]
+fn a_variadic_function_that_does_not_return_keeps_its_saved_registers() {
+    let (text, err, code) =
+        common::run_kuna(&["decompile-all", &common::fixture("variadic_error_win64.dll")]);
+    assert_eq!(code, 0, "{text}{err}");
+    let pop = text.split("// Function: pop @").nth(1).unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(arguments(pop, "pop"), 2, "{pop}");
+    assert_eq!(arguments(pop, "fail"), 2, "{pop}");
+}
+
+/// `message` and `message_at` leave their named parameters in their registers for the call,
+/// and `va_start` states how many there are.
+#[test]
+fn a_variadic_function_hands_its_named_registers_on() {
+    let (text, err, code) =
+        common::run_kuna(&["decompile-all", &common::fixture("variadic_registers_x86_64.so")]);
+    assert_eq!(code, 0, "{text}{err}");
+    for (caller, callee, count) in [("message", "format", 5), ("message_at", "format_at", 7)] {
+        let body = text.split(&format!("// Function: {caller} @")).nth(1).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(arguments(body, callee), count, "{caller}: {body}");
+    }
+}

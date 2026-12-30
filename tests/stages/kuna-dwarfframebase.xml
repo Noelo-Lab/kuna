@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A stack variable located from the frame pointer (kuna dwarfframebase).
+
+    clang -O0 states RBP as a function's DW_AT_frame_base.  The DWARF pass read
+    every base as the call frame address, which is 16 bytes above RBP here, so
+    pick's locals had their names and types 16 bytes too high.  The unwind table
+    now says how far below the entry's stack pointer RBP is.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/dwarfframebase.c
+    (the command is in the fixtures' README.md).
+    A strict fix with no option: one pass pins the slots.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/dwarfframebase_clang_O0_x86_64.so</com>
+  <com>read symbols</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="dwarfframebase #1: the array clang locates from RBP is at its own slot" min="1" max="1">^  int4 third \[4\]; // stack - 0x28$</stringmatch>
+<stringmatch name="dwarfframebase #2: the integer below it is at its own slot" min="1" max="1">^  int4 fourth; // ([^\n]+ \| )?stack - 0x2c( \| [^\n]+)?$</stringmatch>
+<stringmatch name="dwarfframebase #3: both are passed by name" min="1" max="1">^  fill\(third,4\);$</stringmatch>
+</decompilertest>

@@ -224,8 +224,8 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("GetDC", Sig { ret: Ty::VoidPtr, params: &[Ty::VoidPtr], vararg: -1 }),
     ("MessageBoxA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::CharPtr, Ty::CharPtr, Ty::UInt], vararg: -1 }),
     ("MessageBoxW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::WCharPtr, Ty::WCharPtr, Ty::UInt], vararg: -1 }),
-    ("DefWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
-    ("DefWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("DefWindowProcA", Sig { ret: Ty::Long, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Long], vararg: -1 }),
+    ("DefWindowProcW", Sig { ret: Ty::Long, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Long], vararg: -1 }),
     ("CharNextA", Sig { ret: Ty::CharPtr, params: &[Ty::CharPtr], vararg: -1 }),
     ("CharNextW", Sig { ret: Ty::WCharPtr, params: &[Ty::WCharPtr], vararg: -1 }),
     ("GetDesktopWindow", Sig { ret: Ty::VoidPtr, params: &[], vararg: -1 }),
@@ -237,8 +237,8 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("GetClassLongW", Sig { ret: Ty::UInt, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
     ("SetPropA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::CharPtr, Ty::VoidPtr], vararg: -1 }),
     ("SetPropW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::WCharPtr, Ty::VoidPtr], vararg: -1 }),
-    ("CallWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
-    ("CallWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("CallWindowProcA", Sig { ret: Ty::Long, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Long], vararg: -1 }),
+    ("CallWindowProcW", Sig { ret: Ty::Long, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Long], vararg: -1 }),
     // --- vcruntime's one callee-cleans export ---
     // `extern "C" __declspec(noreturn) void __stdcall _CxxThrowException(void *,
     // _ThrowInfo *)` (vcruntime `throw.cpp`): `__stdcall`, unlike the CRT's
@@ -353,6 +353,11 @@ mod tests {
         let get = |want: &str| &WIN32.iter().find(|(n, _)| *n == want).expect(want).1;
         assert_eq!(get("DefWindowProcW").params.len(), 4, "hWnd, Msg, wParam, lParam");
         assert_eq!(get("DefWindowProcA").params.len(), 4, "hWnd, Msg, wParam, lParam");
+        for name in ["DefWindowProcA", "DefWindowProcW", "CallWindowProcA", "CallWindowProcW"] {
+            assert!(matches!(get(name).ret, Ty::Long), "{name}: an LRESULT is a signed LONG_PTR");
+            let [.., wparam, lparam] = get(name).params else { panic!("{name}: too few parameters") };
+            assert!(matches!((wparam, lparam), (Ty::Size, Ty::Long)), "{name}: a UINT_PTR and a LONG_PTR");
+        }
         assert_eq!(get("CharNextA").params.len(), 1, "lpsz");
         assert!(matches!(get("CharNextW").params[0], Ty::WCharPtr), "the W form takes LPCWSTR");
         assert!(get("GetDesktopWindow").params.is_empty());

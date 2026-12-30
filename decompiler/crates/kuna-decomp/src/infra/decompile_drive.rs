@@ -151,11 +151,21 @@ impl FlowEnvironment for ArchFlowEnv {
     ) {
         self.arch().with_context_db_mut(|db| {
             if entry || db.get_context(addr)[mode.word] & mode.mask != mode.value {
-                let last = if entry { addr.get_offset() } else { mode.last };
-                let end = last.min(addr.get_space().unwrap().get_highest()).checked_add(1)
-                    .map(|end| Address::new(Rc::clone(addr.get_space().unwrap()), end))
-                    .unwrap_or_default();
+                let end_after = |last: u64| {
+                    last.min(addr.get_space().unwrap().get_highest()).checked_add(1)
+                        .map(|end| Address::new(Rc::clone(addr.get_space().unwrap()), end))
+                        .unwrap_or_default()
+                };
+                let end = end_after(if entry { addr.get_offset() } else { mode.last });
                 let _ = db.set_variable_region(b"TMode", addr, &end, mode.value >> mode.mask.trailing_zeros());
+                // No function starts inside an IT block. The state is there when
+                // another function's flow ran on into the literal pool before
+                // this one, and a word of it decoded as `it`. The block may cover
+                // four instructions; an `it` of this function sets its own again.
+                if entry {
+                    let end = end_after(addr.get_offset().saturating_add(15));
+                    let _ = db.set_variable_region(b"condit", addr, &end, 0);
+                }
             }
         });
     }
@@ -228,18 +238,26 @@ impl FlowEnvironment for ArchFlowEnv {
     }
     fn query_call_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         if !self.arch().kuna_retpop {
-            return None;
+            return crate::p4_calls::kuna_delphiregister::callee_pop(self.arch(), entry);
         }
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
     fn query_declared_return_immediate_pop(&self, entry: &Address) -> Option<int4> {
         crate::p4_calls::kuna_calleepurge::callee_return_pop(self.arch(), entry).map(|pop| pop as int4 + 4)
     }
-    fn query_call_cleanup(&self, call_at: &Address) -> u32 {
-        if !self.arch().kuna_retpop {
+    fn query_call_cleanup(&self, entry: &Address, call_at: &Address) -> u32 {
+        let delphi = crate::p4_calls::kuna_delphiregister::applies(self.arch());
+        if !self.arch().kuna_retpop && !delphi {
+            return 0;
+        }
+        // Delphi frees its locals with pops too (`pop ecx; pop edx`).
+        if delphi && crate::p4_calls::kuna_calleepurge::releases_all_it_touches(self.arch(), entry) {
             return 0;
         }
         crate::p4_calls::kuna_calleepurge::call_cleanup(self.arch(), call_at)
+    }
+    fn query_call_argument_pops(&self, entry: &Address, call_at: &Address) -> std::ops::Range<kuna_base::types::uintb> {
+        crate::p4_calls::kuna_delphiregister::argument_pops(self.arch(), entry, call_at)
     }
     fn query_callind_cleanup(&self, call_at: &Address) -> u32 {
         crate::p4_calls::kuna_calleereginputs::callind_cleanup(self.arch(), call_at)
@@ -601,6 +619,19 @@ impl FlowEnvironment for ArchFlowEnv {
 
     fn stated_jump_targets(&self, site: &Address) -> Option<&crate::jumptable::StatedJump> {
         self.arch().stated_jump_targets.get(site)
+    }
+
+    fn pushed_jumps(
+        &self,
+        entry: &Address,
+        cases: &crate::kuna_pushedjump::Cases,
+        budget: &mut usize,
+    ) -> crate::kuna_pushedjump::PushedJumps {
+        crate::kuna_pushedjump::of_function(self.arch(), entry, cases, budget)
+    }
+
+    fn leaves_block(&self, entry: &Address, jump: &Address) -> Option<u64> {
+        crate::kuna_pushedjump::leaves_block(self.arch(), entry, jump)
     }
 
     fn stated_callee_site(&self, fd: &Funcdata, site: &Address) -> bool {
@@ -1354,6 +1385,13 @@ fn generate_flow_once(
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
+    // A callee followed inside a caller's contract is held to the caller's
+    // extent, so its flow is not the function's own.
+    if crate::kuna_flowgraph::kept() && CONTRACT_DEPTH.with(|depth| depth.get() == 0) {
+        data.kuna_flow_graph =
+            crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
+        crate::kuna_flowgraph::note_followed(data.get_address(), data.kuna_flow_graph.as_ref());
+    }
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
@@ -1435,6 +1473,8 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
         }
         let pending = data.drain_pending_comments();
         crate::kuna_gottailcall::clear_stale_warnings(arch, &func_addr, &pending);
+        crate::kuna_pushedjump::clear_stale_warnings(arch, &func_addr, &pending);
+        crate::kuna_deobf::clear_stale_warnings(arch, &func_addr, &pending);
         for (tp, ad, txt) in pending {
             arch.commentdb.add_comment_no_duplicate(tp, &func_addr, &ad, &txt);
         }
@@ -3506,7 +3546,9 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
 /// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
-/// for a bit reinterpretation ([`crate::kuna_compactc`]).
+/// for a bit reinterpretation ([`crate::kuna_compactc`]), and for AArch64
+/// `KUNA_ENTRY_SP`, the stack pointer a function was entered with
+/// ([`crate::kuna_callerstack`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
@@ -3516,6 +3558,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
     if arch.print().options.compact_c.bitcast_macro() {
         out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
+    if crate::kuna_callerstack::is_aarch64(arch) {
+        out.push_str(crate::kuna_callerstack::ENTRY_SP_DEFINE);
     }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves

@@ -140,15 +140,15 @@ pub trait LoadImage {
     /// function the image can call is the consumer's check.
     fn kuna_import_word(&self, _addr: u64) -> Option<String> { None }
 
-    /// (kuna `passthrough`) The load-time fixups the loader lists. A loader that does
-    /// not list them is [`FixupCoverage::Unknown`]: its bytes are not a run-time value.
-    fn fixup_coverage(&self) -> FixupCoverage { FixupCoverage::Unknown("the loader lists no fixups".into()) }
-
     /// (kuna `passthrough`) `(vma, size)` of each range the loader's parsed structure
     /// (program headers and the dynamic section's tables) says is metadata, not program
     /// data. Never taken from section names; empty when the loader parses none, so
     /// nothing is skipped.
     fn kuna_metadata_ranges(&self) -> Vec<(u64, u64)> { Vec::new() }
+
+    /// The load-time fixups the loader lists. A loader that does not list them is
+    /// [`FixupCoverage::Unknown`]: its bytes are not a run-time value.
+    fn fixup_coverage(&self) -> FixupCoverage { FixupCoverage::Unknown("the loader lists no fixups".into()) }
 
     /// (kuna `passthrough`) Whether a call that reaches this code entry through the
     /// dynamic linker (a PLT stub, a GOT slot) may run another object's body: a
@@ -163,6 +163,12 @@ pub trait LoadImage {
 
     /// Whether the linked ELF binds this literal slot to an undefined function symbol.
     fn is_elf_import_slot(&self, _entry: &Address) -> bool { false }
+
+    /// (kuna) Whether a load-time fixup fills a word that starts in the `size` bytes
+    /// at `addr` with a value this image does not hold, such as an import's address.
+    /// The bytes read there are then not the run-time value. `false` also where the
+    /// loader lists no fixups.
+    fn is_unresolved_fixup(&self, _addr: &Address, _size: u32) -> bool { false }
 
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }

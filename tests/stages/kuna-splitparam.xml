@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+   struct S { short a, b; };
+   int pick(struct S v, struct S *p, int c) { if (c) v = *p; return v.a * 3 + v.b; }   clang -O2
+   void fill(struct S v, int c) { if (c) v = (struct S){1, 2}; use(v); }                 gcc -O2
+   Each copy into the parameter is split into fields. The fields belong to the
+   parameter: with a variable of their own, the path without the copy read a
+   variable that nothing had set.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+85d274090fb73e0fb74602eb0589f8c1
+e8100fbfcf8d0c499801c8c390909090
+85f6b8010002000f45f8e9d10f0000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="pick"/>
+<symbol space="ram" offset="0x100020" name="fill"/>
+<symbol space="ram" offset="0x101000" name="use"/>
+</binaryimage>
+<script>
+  <com>parse line struct S { int2 a; int2 b; };</com>
+  <com>parse line extern int4 pick(S v,S *p,int4 c);</com>
+  <com>parse line extern void fill(S v,int4 c);</com>
+  <com>parse line extern void use(S v);</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Split parameter #1" min="1" max="1">    v\.a = p-&gt;a;</stringmatch>
+<stringmatch name="Split parameter #2" min="1" max="1">    v1 = v\.b;</stringmatch>
+<stringmatch name="Split parameter #3" min="1" max="1">v\.a \* 3</stringmatch>
+<stringmatch name="Split parameter #4" min="1" max="1">    v\.b = 2;</stringmatch>
+<stringmatch name="Split parameter #5" min="1" max="1">  use\(v\);</stringmatch>
+<stringmatch name="Split parameter #6" min="0" max="0">S v[0-9]</stringmatch>
+</decompilertest>

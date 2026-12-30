@@ -434,6 +434,13 @@ impl SubvariableFlow {
             return (None, false);
         }
 
+        // (kuna) A parameter the prototype states with its size alone
+        // (`undefined8`) is never type-locked, so the refusals below do not see
+        // it, but its size is as stated as a typed parameter's.
+        if v.is_input() && v.is_locked_input() && v.get_size() != self.flowsize {
+            return (None, false);
+        }
+
         if self.sextrestrictions {
             if v.get_size() != self.flowsize {
                 if (!self.aggressive) && v.is_input() {
@@ -5189,6 +5196,20 @@ impl Rule for RuleSplitCopy {
         {
             return 0;
         }
+        // (kuna) A number of a literal pool whose bytes read as text has the type of a string
+        // there. In a register it is a number, unless the register only carries it to memory.
+        let chars = |ty: &Datatype| ty.get_metatype() == type_metatype::TYPE_ARRAY && ty.get_array_base().is_some_and(|base| base.is_char_print());
+        let text = |ty: &Datatype| chars(ty) || ty.get_metatype() == type_metatype::TYPE_PARTIALSTRUCT && ty.get_partial_base().is_some_and(|whole| chars(&whole));
+        let register = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|vn| vn.get_space().get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR && vn.get_space().get_name() == "register");
+        let to_memory = |op: OpId| data.obank().get(op).is_some_and(|op| match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => op.get_out().is_some_and(|vn| !register(vn)),
+            OpCode::CPUI_STORE => op.get_in(1) != Some(out),
+            _ => false,
+        });
+        let number = register(in0) || data.vbank().get(in0).is_some_and(|vn| vn.is_constant());
+        if number && register(out) && (text(&in_type) || text(&out_type)) && !data.descend_snapshot(out).into_iter().all(to_memory) {
+            return 0;
+        }
         let mut splitter = SplitDatatype::from_funcdata(data);
         match splitter.split_copy(data, op, &in_type, &out_type) {
             Ok(true) => 1,
@@ -7114,6 +7135,31 @@ mod tests {
         assert!(!flow.trace_backward(&mut fd, root).unwrap());
         let zero_mask = flow.set_replacement(&mut fd, input, 0, true);
         assert!(zero_mask.0.is_none());
+    }
+
+    #[test]
+    fn a_stated_parameter_keeps_its_size_when_only_its_low_byte_is_read() {
+        // A Go function returning `bool` whose 8-byte `rax` parameter is stated by
+        // its size alone: until the call it is handed to is resolved, only `al` is
+        // read. Cutting the input there left the call no whole word to take.
+        for stated in [false, true] {
+            let mut fd = build_fd();
+            let input = mk_input(&mut fd, 0x40, 8);
+            fd.vbank_mut().get_mut(input).unwrap().set_consume(0xff);
+            if stated {
+                fd.vbank_mut().get_mut(input).unwrap().set_locked_input();
+            }
+            let zero = fd.new_constant(4, 0);
+            let op = mk_op(&mut fd, 0x1000, 2, OpCode::CPUI_SUBPIECE);
+            wire_in(&mut fd, op, input, 0);
+            wire_in(&mut fd, op, zero, 1);
+            let low = mk_reg(&mut fd, 0x40, 1);
+            wire_out(&mut fd, op, low);
+            for aggressive in [false, true] {
+                let mut flow = SubvariableFlow::new(&mut fd, input, 0xff, aggressive, false, false).unwrap();
+                assert_eq!(flow.do_trace(&mut fd).unwrap(), !stated, "stated {stated}, aggressive {aggressive}");
+            }
+        }
     }
 
     #[test]

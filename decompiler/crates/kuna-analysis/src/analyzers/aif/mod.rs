@@ -111,6 +111,7 @@ use kuna_sleigh::translate::Translate;
 use crate::listing::{decode::{decode_one_with_assembly, Decoded}, FlowKind, Listing};
 
 pub(crate) mod kuna_addrtakenentry;
+pub(crate) mod kuna_casecode;
 pub mod kuna_aifbracket;
 pub mod kuna_aifcorroborate;
 mod kuna_aiflinear;
@@ -577,13 +578,17 @@ fn fingerprint_over_listing(
 
 /// Build the function-start fingerprint histogram over every DISCOVERED function
 /// (Ghidra's `funcStartMap`): map each prologue fingerprint to the number of
-/// discovered functions that share it.
+/// discovered functions that share it. The code after a `finally` block opens as
+/// the compiler writes code too, and counts with them
+/// (`kuna_callbackentry.rs (followed_pushes)`).
 fn build_fingerprint_histogram(
     listing: &Listing,
     decoder: &mut GapDecoder,
 ) -> BTreeMap<Fingerprint, usize> {
     let mut hist: BTreeMap<Fingerprint, usize> = BTreeMap::new();
-    for (&entry, _) in listing.functions() {
+    let entries = listing.functions().map(|(&entry, _)| entry);
+    let entries = entries.filter(|entry| !listing.past_pushes().contains(entry));
+    for entry in entries.chain(crate::listing::kuna_callbackentry::followed_pushes(listing)) {
         if let Some(fp) = fingerprint_in_listing(listing, decoder, entry) {
             *hist.entry(fp).or_insert(0) += 1;
         }

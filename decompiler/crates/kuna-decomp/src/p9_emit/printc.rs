@@ -2721,6 +2721,22 @@ struct PartialWalk {
     result_type: Option<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
+/// The bytes a `__builtin_memset` or `__builtin_memmove` writes
+/// ([`PrintC::wide_source`]).
+enum WideSource {
+    /// One byte, repeated.
+    Fill(u8),
+    /// The bytes of a variable that no member names, at this offset.
+    Piece(String, PartialWalk, int8),
+    /// A whole variable.
+    Variable,
+}
+
+/// Is `v` a variable the C names, whose address a copy can take?
+fn is_wide_variable(v: &crate::varnode::Varnode) -> bool {
+    !v.is_constant() && !v.is_implied() && v.get_high().is_some()
+}
+
 impl PrintC {
     /// A plain render starts this function's record when asked to. A markup pass
     /// keeps the plain render's record of the same function (provenance and
@@ -3101,7 +3117,7 @@ impl PrintC {
             self.pending_loop_plans = plans;
             let _emitted_decls = self.emit_local_var_decls(fd, arch);
             self.for_dead_temps.clear();
-            self.emit_indirect_input_aliases(fd);
+            self.emit_indirect_input_aliases(fd, arch);
             for (name, value) in &mmio_definitions {
                 self.emit.tag_line();
                 self.emit.print(&format!("#define {name} ({value})"), SyntaxHighlight::NoColor);
@@ -4105,8 +4121,7 @@ impl PrintC {
                 decls.iter().map(|(_, name)| name.as_str()),
                 occupied.iter().map(String::as_str),
             );
-            let globals = fd.get_arch().global_name_scope();
-            let taken = |name: &str| globals.as_ref().is_some_and(|g| g.has_symbol_name(name));
+            let taken = global_names_taken(fd, arch);
             for (high, name) in &mut decls {
                 let unique = names.unique_with(name, &taken);
                 if unique != *name {
@@ -9454,6 +9469,10 @@ impl PrintC {
                                         let extraction = super::kuna_fieldextract::plan(
                                             fd, op, &ct, idx, off2,
                                         );
+                                        let word = extraction.as_ref()
+                                            .filter(|taken| taken.pointer && !self.options.nocasts)
+                                            .and_then(|_| arch.types()
+                                                .get_base(f.field_type.get_size(), type_metatype::TYPE_UINT).ok());
                                         if off2 == 0 || extraction.is_some() {
                                             if let Some(extraction) = &extraction {
                                                 if !self.options.nocasts {
@@ -9461,6 +9480,9 @@ impl PrintC {
                                                 }
                                                 if extraction.shift != 0 {
                                                     self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+                                                }
+                                                if let Some(word) = &word {
+                                                    self.push_cast_open(word, op);
                                                 }
                                             }
                                             let fname = f.name.clone();
@@ -9479,6 +9501,9 @@ impl PrintC {
                                                 op_key(op),
                                             ));
                                             if let Some(extraction) = &extraction {
+                                                if let Some(word) = &word {
+                                                    self.push_cast_close(word);
+                                                }
                                                 if extraction.shift != 0 {
                                                     self.push_constant_ir(extraction.shift, 4, op);
                                                 }
@@ -10319,7 +10344,7 @@ impl PrintC {
         Some(first_argument)
     }
 
-    fn emit_indirect_input_aliases(&mut self, fd: &Funcdata) {
+    fn emit_indirect_input_aliases(&mut self, fd: &Funcdata, arch: &Architecture) {
         if self.out_lang != crate::kuna_lang::OutLang::C { return; }
         let inputs = crate::kuna_indirectargs::mutable_inputs(fd);
         if inputs.is_empty() { return; }
@@ -10330,8 +10355,7 @@ impl PrintC {
         let mut names = crate::kuna_dedupvardecls::DeclNameUniquifier::new(
             std::iter::empty::<&str>(), occupied.iter().map(String::as_str),
         );
-        let globals = fd.get_arch().global_name_scope();
-        let taken = |name: &str| globals.as_ref().is_some_and(|g| g.has_symbol_name(name));
+        let taken = global_names_taken(fd, arch);
         for input in inputs {
             let parameter = self.signature_param_names.get(&input.slot).cloned()
                 .expect("indirect input alias requires an emitted parameter");
@@ -10816,7 +10840,7 @@ impl PrintC {
             ));
             return;
         }
-        if self.push_post_increment(fd, arch, op, ptr) {
+        if self.push_post_increment(fd, arch, op, ptr, true) {
             return;
         }
         let usearray = self.check_array_deref(fd, ptr) || self.is_value_indirect_input(fd, ptr);
@@ -10829,13 +10853,16 @@ impl PrintC {
         self.push_vn_ir_m(fd, arch, ptr, op, m);
     }
 
-    /// (kuna `postinc`) `*ptr++` for a LOAD or STORE `kuna_postinc` marked.
-    fn push_post_increment(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, ptr: VarnodeId) -> bool {
+    /// (kuna `postinc`) `*ptr++` for a LOAD or STORE `kuna_postinc` marked, or
+    /// `ptr++` for a caller that takes the pointer (`deref` off).
+    fn push_post_increment(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, ptr: VarnodeId, deref: bool) -> bool {
         let marked = fd.obank().get(op).is_some_and(|o| o.get_addlflags() & crate::op::pcodeop_addlflags::kuna_postinc != 0);
         if !marked {
             return false;
         }
-        self.push_op(&tokens::DEREFERENCE, Some(op_key(op)));
+        if deref {
+            self.push_op(&tokens::DEREFERENCE, Some(op_key(op)));
+        }
         self.push_op(&tokens::POST_INCREMENT, Some(op_key(op)));
         self.push_vn_explicit_ir(fd, arch, ptr, op);
         self.push_atom(&Atom::syntax("", TagType::BlankToken, crate::printlanguage::SyntaxHighlight::no_color));
@@ -10886,6 +10913,9 @@ impl PrintC {
                 return;
             }
         }
+        if self.emit_wide_store(fd, arch, op) {
+            return;
+        }
         let mods = self.context.mods();
         self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
         let ptr = match fd.obank().get(op).and_then(|o| o.get_in(1)) {
@@ -10893,7 +10923,7 @@ impl PrintC {
             None => return,
         };
         let val = fd.obank().get(op).and_then(|o| o.get_in(2));
-        if self.push_post_increment(fd, arch, op, ptr) {
+        if self.push_post_increment(fd, arch, op, ptr, true) {
             if let Some(val) = val {
                 self.push_store_value(fd, arch, val, op, mods);
             }
@@ -12353,7 +12383,7 @@ impl PrintC {
 
     /// (kuna `partialaccess`) A plain store or copy of a width C has no scalar
     /// for, into bytes no member names, as the compiler's `__builtin_memset` or
-    /// `__builtin_memcpy` of exactly those bytes. Like the printer's other copies
+    /// `__builtin_memmove` of exactly those bytes. Like the printer's other copies
     /// they need no declaration: a program that never calls `memset` or `memcpy`
     /// imports neither, so a unit would declare neither. The source is a
     /// constant whose bytes are all equal, the same kind of piece, or a variable;
@@ -12374,63 +12404,127 @@ impl PrintC {
         else {
             return false;
         };
-        let (Some(ov), Some(iv)) = (fd.vbank().get(out), fd.vbank().get(input)) else { return false };
+        let Some(ov) = fd.vbank().get(out) else { return false };
         let size = ov.get_size();
         if size <= 0 || is_scalar_width(size) || ov.get_type().get_metatype() == type_metatype::TYPE_FLOAT {
             return false;
         }
-        let wide = |w: &PartialWalk| -> Option<int8> {
-            match w.stack.last() {
-                Some(&PartialEntry::Unnamed(off, s)) if s == size && w.finalcast.is_none() => Some(off),
-                _ => None,
-            }
-        };
-        let target = self.piece_walk(fd, arch, out, op, -1, false).and_then(|(n, w)| wide(&w).map(|o| (n, w, o)));
-        let piece_source =
-            self.piece_walk(fd, arch, input, op, 0, true).and_then(|(n, w)| wide(&w).map(|o| (n, w, o)));
-        let fill = iv.is_constant().then(|| {
-            let value = iv.get_offset();
-            let low = (value & 0xff) as u8;
-            let equal = (0..size.min(8) as u32).all(|i| ((value >> (8 * i)) & 0xff) as u8 == low)
-                && (size <= 8 || value == 0);
-            equal.then_some(low)
-        });
-        let variable = |v: &crate::varnode::Varnode| !v.is_constant() && !v.is_implied() && v.get_high().is_some();
-        let whole_array = variable(ov)
+        let target = self.wide_piece(fd, arch, out, op, -1, false);
+        let Some(source) = self.wide_source(fd, arch, input, op, 0) else { return false };
+        let whole_array = is_wide_variable(ov)
             && matches!(ov.get_type().get_metatype(), type_metatype::TYPE_ARRAY | type_metatype::TYPE_UNKNOWN);
-        if target.is_none() && !(whole_array && piece_source.is_some()) {
+        if target.is_none() && !(whole_array && matches!(source, WideSource::Piece(..))) {
             return false;
         }
-        if target.is_some() && piece_source.is_none() && fill.flatten().is_none() && !variable(iv) {
-            return false;
-        }
-        if fill.is_some_and(|f| f.is_none()) && piece_source.is_none() {
-            return false;
-        }
-        let key = Some(op_key(op));
-        let filled = fill.flatten();
-        self.push_op(&tokens::FUNCTION_CALL, key);
-        let callee = if filled.is_some() { "__builtin_memset" } else { "__builtin_memcpy" };
-        self.push_atom(&Atom::syntax(callee, TagType::FuncToken, crate::printlanguage::SyntaxHighlight::funcname_color));
-        self.push_op(&tokens::COMMA, key);
-        self.push_op(&tokens::COMMA, key);
+        self.push_wide_call(&source, op);
         match target {
             Some((name, walk, off)) => self.push_piece_address(arch, &name, &walk, off, out, op),
             None => {
-                self.push_op(&tokens::ADDRESSOF, key);
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
                 self.push_vn_ir(fd, arch, out, op);
             }
         }
-        match (filled, piece_source) {
-            (Some(byte), _) => self.push_constant_ir_fmt_sign(byte as uintb, 0, op, display_format::NONE, false),
-            (None, Some((name, walk, off))) => self.push_piece_address(arch, &name, &walk, off, input, op),
-            (None, None) => {
-                self.push_op(&tokens::ADDRESSOF, key);
-                self.push_vn_ir(fd, arch, input, op);
+        self.push_wide_source(fd, arch, source, input, op);
+        true
+    }
+
+    /// (kuna `partialaccess`) `*p = v` where `p` points at an array: C assigns
+    /// no array, so the statement writes the same bytes with the compiler's
+    /// builtin. A volatile target and a value with no address to copy from (the
+    /// result of an operator) keep the assignment.
+    fn emit_wide_store(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
+        use crate::kuna_typequal::is_volatile;
+        if !self.options.partial_access
+            || self.out_lang != crate::kuna_lang::OutLang::C
+            || self.sink_value.is_some_and(|(store, _)| store == op)
+        {
+            return false;
+        }
+        let Some((ptr, value)) = fd.obank().get(op).and_then(|o| Some((o.get_in(1)?, o.get_in(2)?))) else {
+            return false;
+        };
+        let size = fd.vbank().get(value).map(|v| v.get_size());
+        let array = fd.vn_type_read_facing(ptr, op).get_ptr_to().is_some_and(|t| {
+            t.get_metatype() == type_metatype::TYPE_ARRAY
+                && Some(t.get_size()) == size
+                && !is_volatile(&t)
+                && !t.get_array_base().is_some_and(|element| is_volatile(&element))
+        });
+        if !array || self.is_value_indirect_input(fd, ptr) {
+            return false;
+        }
+        let Some(source) = self.wide_source(fd, arch, value, op, 2) else { return false };
+        self.push_wide_call(&source, op);
+        if !self.push_post_increment(fd, arch, op, ptr, false) {
+            let mods = self.context.mods() & !(modifiers::PRINT_LOAD_VALUE | modifiers::PRINT_STORE_VALUE);
+            self.push_vn_ir_m(fd, arch, ptr, op, mods);
+        }
+        self.push_wide_source(fd, arch, source, value, op);
+        true
+    }
+
+    /// (kuna `partialaccess`) The walk to the artificial member `vn` prints as,
+    /// with the member's byte offset, when it covers the whole of `vn`.
+    fn wide_piece(
+        &self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        slot: int4,
+        allow_cast: bool,
+    ) -> Option<(String, PartialWalk, int8)> {
+        let size = fd.vbank().get(vn)?.get_size();
+        let (name, walk) = self.piece_walk(fd, arch, vn, op, slot, allow_cast)?;
+        match walk.stack.last() {
+            Some(&PartialEntry::Unnamed(off, s)) if s == size && walk.finalcast.is_none() => Some((name, walk, off)),
+            _ => None,
+        }
+    }
+
+    /// (kuna `partialaccess`) Where a builtin reads the bytes of `vn` from;
+    /// `None` when they are neither one repeated byte nor in a variable.
+    fn wide_source(&self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId, slot: int4) -> Option<WideSource> {
+        let v = fd.vbank().get(vn)?;
+        if v.is_constant() {
+            let (size, value) = (v.get_size(), v.get_offset());
+            let low = (value & 0xff) as u8;
+            let equal = (0..size.min(8) as u32).all(|i| ((value >> (8 * i)) & 0xff) as u8 == low)
+                && (size <= 8 || value == 0);
+            return equal.then_some(WideSource::Fill(low));
+        }
+        match self.wide_piece(fd, arch, vn, op, slot, true) {
+            Some((name, walk, off)) => Some(WideSource::Piece(name, walk, off)),
+            None => is_wide_variable(v).then_some(WideSource::Variable),
+        }
+    }
+
+    /// (kuna `partialaccess`) Open the builtin that writes `source`; the
+    /// caller pushes the target's address, then [`Self::push_wide_source`]. The
+    /// instruction reads all its bytes before it writes one, and nothing proves the
+    /// two places apart (a pointer may lead into the source), so a copy is a memmove.
+    fn push_wide_call(&mut self, source: &WideSource, op: OpId) {
+        let key = Some(op_key(op));
+        self.push_op(&tokens::FUNCTION_CALL, key);
+        let callee = if matches!(source, WideSource::Fill(_)) { "__builtin_memset" } else { "__builtin_memmove" };
+        self.push_atom(&Atom::syntax(callee, TagType::FuncToken, crate::printlanguage::SyntaxHighlight::funcname_color));
+        self.push_op(&tokens::COMMA, key);
+        self.push_op(&tokens::COMMA, key);
+    }
+
+    /// (kuna `partialaccess`) The builtin's last two arguments: the fill byte
+    /// or the address of `vn`, and the byte count of `vn`.
+    fn push_wide_source(&mut self, fd: &Funcdata, arch: &Architecture, source: WideSource, vn: VarnodeId, op: OpId) {
+        match source {
+            WideSource::Fill(byte) => self.push_constant_ir_fmt_sign(byte as uintb, 0, op, display_format::NONE, false),
+            WideSource::Piece(name, walk, off) => self.push_piece_address(arch, &name, &walk, off, vn, op),
+            WideSource::Variable => {
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+                self.push_vn_ir(fd, arch, vn, op);
             }
         }
+        let size = fd.vbank().get(vn).map_or(0, |v| v.get_size());
         self.push_constant_ir_fmt_sign(size as uintb, 0, op, display_format::NONE, false);
-        true
     }
 
     /// (kuna `partialaccess`) The address of the bytes a walk ends in an
@@ -12698,7 +12792,7 @@ impl PrintC {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
-            kuna_global_data_name(arch.kuna_name_style(), vaddr.get_offset())
+            kuna_global_data_name(fd, arch, &vaddr)
         } else {
             let mut s = String::new();
             let sn = spc.get_name();
@@ -12907,7 +13001,7 @@ impl PrintC {
                 if let Some((addr, cast)) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
                     let cast = cast && !self.options.nocasts;
                     if cast { self.push_cast_open(&ct, op); }
-                    self.push_global_ref_ir(arch, addr, op, vn);
+                    self.push_global_ref_ir(fd, arch, addr, op, vn);
                     if cast { self.push_cast_close(&ct); }
                     return;
                 }
@@ -13257,7 +13351,7 @@ impl PrintC {
         let name = match if stack_pointer_storage {
             kuna_storage_location_name(&loc)
         } else {
-            kuna_unnamed_location_name(arch, &loc, size)
+            kuna_unnamed_location_name(fd, arch, &loc, size)
         } {
             Some(n) => n,
             None => return,
@@ -13333,7 +13427,7 @@ impl PrintC {
                 return;
             }
         }
-        let name = loc.and_then(|loc| kuna_unnamed_location_name(arch, &loc, ptr_size));
+        let name = loc.and_then(|loc| kuna_unnamed_location_name(fd, arch, &loc, ptr_size));
         let name = match name {
             Some(n) => n,
             None => {
@@ -13356,7 +13450,7 @@ impl PrintC {
 
     /// CFA references must retain their own call frame when the C is rebuilt.
     fn caller_stack_function(&self, fd: &Funcdata, arch: &Architecture) -> bool {
-        if arch.archid != "x86:LE:64:default:gcc" {
+        if arch.archid != "x86:LE:64:default:gcc" && !crate::kuna_callerstack::is_aarch64(arch) {
             return false;
         }
         fd.obank().iter_alive().any(|op| {
@@ -13406,7 +13500,7 @@ impl PrintC {
 
     /// (kuna `globalref`) `&dat_<addr>`: the address of the global a constant
     /// pointer names, in place of the `(T *)0x<addr>` cast.
-    fn push_global_ref_ir(&mut self, arch: &Architecture, addr: u64, op: OpId, vn: VarnodeId) {
+    fn push_global_ref_ir(&mut self, fd: &Funcdata, arch: &Architecture, addr: u64, op: OpId, vn: VarnodeId) {
         // (kuna `elemptr`) An array's name is already the address of its first
         // element, of exactly the pointer type the constant had.
         if !self.globalref.is_array(addr) {
@@ -13414,7 +13508,7 @@ impl PrintC {
             self.push_op(tok, Some(op_key(op)));
         }
         self.push_atom(&Atom::with_op_vn(
-            kuna_global_data_name(arch.kuna_name_style(), addr),
+            body_data_name(fd, arch, addr),
             TagType::VarToken,
             crate::printlanguage::SyntaxHighlight::special_color,
             op_key(op),
@@ -14808,6 +14902,16 @@ fn declaration_occupied_names(
     names
 }
 
+/// Tells whether a symbol of the program, or data a caller states a name for,
+/// has a name, so that a local declared with it would hide the global.
+fn global_names_taken<'a>(fd: &Funcdata, arch: &'a Architecture) -> impl Fn(&str) -> bool + 'a {
+    let globals = fd.get_arch().global_name_scope();
+    move |name| {
+        globals.as_ref().is_some_and(|globals| globals.has_symbol_name(name))
+            || arch.stated_data_names.values().any(|stated| stated.name == name)
+    }
+}
+
 /// Head op of an sblocks-arena basic block (when the structured node itself is
 /// a Basic, not a Copy referencing bblocks).
 fn sblocks_basic_head(fd: &Funcdata, bb: BlockId) -> Option<OpId> {
@@ -15200,9 +15304,13 @@ pub fn declaration_text(ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str, rt
     field_decl_text(ct, name, rt.clone())
 }
 
-/// (kuna `globalref`) The name the printer gives the unnamed global at `addr`.
+/// (kuna `globalref`) The name the printer gives the global at `addr` in the
+/// default data space that no symbol covers: the caller's, or its address's.
 pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
-    kuna_global_data_name(arch.kuna_name_style(), addr)
+    match arch.stated_data_names.get(&addr) {
+        Some(stated) => stated.name.clone(),
+        None => kuna_address_data_name(arch.kuna_name_style(), addr),
+    }
 }
 
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
@@ -15660,11 +15768,30 @@ fn kuna_global_naming(spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
 /// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex offset>`; ghidra-mode
 /// (`name_style_ghidra`) prints the Ghidra GUI convention `DAT_%08x` instead
 /// (what Java's `isDynamicSymbolName` recognizes as dynamic).
-fn kuna_global_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
+fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
     if style == crate::database::KunaNameStyle::Ghidra {
         return format!("DAT_{off:08x}");
     }
     format!("dat_{off:x}")
+}
+
+/// The name of data no symbol covers at `loc`, in any processor space: a caller
+/// states names in the default data space alone.
+fn kuna_global_data_name(fd: &Funcdata, arch: &Architecture, loc: &kuna_base::address::Address) -> String {
+    let index = |space: &std::rc::Rc<kuna_base::space::AddrSpace>| space.get_index();
+    if loc.get_space().map(index) == arch.manage().get_default_data_space().map(index) {
+        return body_data_name(fd, arch, loc.get_offset());
+    }
+    kuna_address_data_name(arch.kuna_name_style(), loc.get_offset())
+}
+
+/// [`global_data_name`] as the body of `fd` spells it: a caller's name that a
+/// parameter or a local of `fd` has too is qualified (`::name`), as a symbol's is.
+fn body_data_name(fd: &Funcdata, arch: &Architecture, addr: u64) -> String {
+    let name = global_data_name(arch, addr);
+    let hidden = arch.stated_data_names.contains_key(&addr)
+        && fd.get_scope_local().is_some_and(|scope| scope.local_name_used(&name));
+    if hidden { format!("::{name}") } else { name }
 }
 
 /// The varnode a dereferenced `PTRSUB` reads (the `LOAD` output) or writes
@@ -15719,6 +15846,7 @@ fn spacebase_unnamed_address(
 /// same "no Symbol covers this storage" identifier.  `None` only for an
 /// address with no space.
 fn kuna_unnamed_location_name(
+    fd: &Funcdata,
     arch: &Architecture,
     loc: &kuna_base::address::Address,
     size: int4,
@@ -15729,7 +15857,7 @@ fn kuna_unnamed_location_name(
         return Some(regname);
     }
     if kuna_global_naming(spc) {
-        return Some(kuna_global_data_name(arch.kuna_name_style(), loc.get_offset()));
+        return Some(kuna_global_data_name(fd, arch, loc));
     }
     let mut s = String::new();
     let sn = spc.get_name();

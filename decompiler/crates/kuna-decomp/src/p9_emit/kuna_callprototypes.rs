@@ -112,12 +112,18 @@ pub fn declarations(arch: &Architecture, fd: &Funcdata) -> Result<Declarations, 
     declarations.extend(arch.print().unit_calls().declarations());
     declarations.extend(arch.print().unit_constants());
     declarations.extend(arch.print().import_data_declarations(rt, || {
-        prelude_macros(&crate::decompile_drive::print_c_recompile_prelude(arch))
+        header_macros(arch)
     })?);
     Ok(Declarations {
         declarations: declarations.into_iter().collect(),
         callwide_prototypes,
     })
+}
+
+/// The macros the header of `arch`'s exported C defines, none of which C can
+/// declare as a name.
+pub fn header_macros(arch: &Architecture) -> BTreeSet<String> {
+    prelude_macros(&crate::decompile_drive::print_c_recompile_prelude(arch))
 }
 
 /// The macros the recompile `prelude` defines, read from its own text: each

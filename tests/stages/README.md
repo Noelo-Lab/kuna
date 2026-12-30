@@ -221,6 +221,10 @@ max;` and a lone conditional update keep their `if`. Under `option iteregion
 on` the two selects print as the copy of one value and the `if` that replaces
 it.
 
+`kuna-iteregion-twovariables.xml` checks option `iteregion on` on clang -O0
+i386: an if/else whose arms assign two parameters, both through EAX, keeps its
+branches, and the one whose arms assign one parameter prints as `?:`.
+
 `kuna-nullelse.xml` checks option `nullelse` (default on) on gcc -O2 x86-64: a
 pointer the compiler set to null before a test and the test's one clause
 overwrote with a call prints the null as the `else` arm, and an integer zero
@@ -586,8 +590,8 @@ version binds `free` to glibc (`free@GLIBC_2.0` from `libc.so.6` or
 `libpthread.so.0`), the N32, O32 and N64 wrappers forward the pointer, as they
 do when a console declaration names the stub `free`. An unversioned `free`, one
 versioned by another library or by `GLIBC_PRIVATE`, and a caller's
-`void free(void)` declaration pass nothing, and a console declaration naming
-the stub `exit` keeps today's `exit();`. The same glibc image keeps
+`void free(void)` declaration pass nothing. A console declaration naming the
+stub `exit` prints `exit(a0);` and does not end the flow: the loader still binds `free` there. The same glibc image keeps
 `strlen(a0) + 1`, and `sincos`, which no table declares on MIPS, keeps today's
 recovery.
 
@@ -955,6 +959,12 @@ pointer. A test of a body value, an unoptimized function's frame counter and a
 walk to a pointer argument stay do-while loops. `option looptest binary`
 restores every do-while.
 
+`kuna-looptest-address.xml` checks clang -O1 x86-64 loops whose test reads through
+the stepped pointer: a first field, a first field compared with 0 and an element of
+an array that is the first field. Each keeps its bottom test (`while (v1->k)`),
+where the plan printed the pointer itself (`while (p)`). A test that compares the
+pointer prints at the top.
+
 `kuna-switchmerge.xml` checks option `switchmerge`: two AArch64 range-checked
 jump tables on one selector, the second reached when the first's range check
 fails, print as one `switch` whose holes take the one `default:` arm. In `f`
@@ -1106,9 +1116,28 @@ places a `.cold` block: that row is real, so the table keeps it and ends at row
 28, the first read from the map. One pass, no option. Source:
 `fixtures/kuna-bytemap-noguard.asm`.
 
+`kuna-switchfirstslot.xml` checks a switch in a loop that is entered with a
+constant index: the word of the table that index selects is followed first, and
+the case it leads to brings flow back to the dispatch with the whole range.
+`kuna-switchfirstfar.xml` checks the same switch with its cases out of a table's
+reach: the jump stays unresolved and says so. `kuna-switchfirstfarword.xml` checks
+it with a table of addresses, and `kuna-switchfirsttag.xml` where only the alignment
+of the destination puts the case out of reach.
+
+`kuna-parttable.xml` checks a jump through a table of functions with an entry
+inside the index's bound that is not in the file: filled by a relocation of an
+import, by a store, or a null between two functions. It stays a call through the
+table, where it was a call of the one entry that was read. A table whose rows end
+in nulls and a switch whose mask is wider than its table are still switches.
+`kuna-parttable-labels.xml` checks that two more such tables stay switches: the
+labels of a computed `goto` in writable memory, and an object file's constant
+table in `.data.rel.ro`.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
+The conditions around a one-destination jump, and the code behind them, are still
+printed (#4, #5).
 
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
@@ -1580,6 +1609,9 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-devirtualize-sound.xml` | A devirtualized function must not print anything false about its program: loops whose exit tests need more than two observed counter values, branches on memory, globals and pointer arguments, two branches to one label, values across System V calls, two virtual exits into one native epilogue that must run once, a virtual branch decided by a flag a join merged, memory a call writes through a stack-passed pointer and past the first 16 bytes behind a pointer argument. The synthetic `devirt_vm2_x86_64` fixture runs twenty hand-written bytecode programs through one interpreter; three of them report an incomplete program in the header | P2 flow-follow (VM devirtualization) | the default `auto`, one pass (strict correctness fixes) |
 | `kuna-devirtualize-frame.xml` | A read through a computed frame address in a devirtualized function is printed ahead of every direct write of frame storage it may read. The `devirt_frame_x86_64` fixture (gcc -O0 from `devirt_frame_x86_64.c`) is a hand-written Tigress-style interpreter whose program reads `st[i]`, stores the sum to `st[2]` and reads `st[i]` again; the first read printed inside both sums, so the one after the store read `st[2]` back for `i = 2` | P6 implied expressions (`p6_variables/kuna_stackloadcover.rs` `crosses_write`, body policy `loads_before_frame_writes`) | the default `auto`, one pass (strict correctness fix) |
 | `kuna-devirtualize-slot.xml` | A value stays out of a frame slot that a read through a computed frame address may still see. The `devirt_slot_x86_64` fixture (gcc -O0 from `devirt_slot_x86_64.c`) is a hand-written Tigress-style interpreter whose program computes `st[0] & st[1]` and then reads `st[i]`; the AND took `st[1]`'s variable and printed as `v2[1] &= v2[0];` ahead of the read, which returned 8 for `a = 7` where the program returns 16 | P6 merge (`p6_variables/kuna_slotloadorder.rs` `keeps_apart`, in the copy and adjacent merges) | the default `auto`, one pass (strict correctness fix) |
+| `kuna-devirtualize-store.xml` | A store into a devirtualized frame through an address the program keeps XOR-ed or offset had no guard, so a later read of the slot kept the value from before it: `store_through_a_keyed_address` and one path of `store_on_each_branch` in the `devirt_store_x86_64` fixture printed `return a0;` where the program returns `a0 + 5` | P3 heritage (`p3_dataflow/kuna_framestores.rs` `mark`, body policy `guard_stack_stores`) | the default `auto`, one pass (strict correctness fix) |
+
+| `kuna-deobfuscate-again.xml` | Setting `option deobfuscate` again and decompiling the same function again printed the raw interpreter: the second recovery read its instructions from the body the first one had installed, and the header of the first result stayed on the page, after `off` too. `sw_writable` of the `devirt_interp_x86_64` fixture is decompiled six times in one session, with the technique named four times and off twice, with and without a new `load function`; two comments the user attached, one the recovered body prints and one the interpreter prints, have to survive all of them | P2 flow-follow (`kuna_deobf.rs` `front` and `clear_stale_warnings`) | `option deobfuscate devirtualize` vs `option deobfuscate off` in one session (strict correctness fix) |
 | `kuna-riscv64-int-float-struct.xml` | RISC-V lp64d passes and returns `struct { long a; double b; }` in a0 + fa0, `{ float, int }` in fa0 + a0 and `{ float, double }` in fa0 + fa1; riscv64-fp.cspec joined all three into a1:a0, so callees read the floating field from an unnamed fa0 and callers stored a stray a1 into it | P4 calls (riscv64-fp.cspec `float-field-struct` and `float-integer-struct` rules, `p4_calls/kuna_aggregateabi.rs` `assign_fields`) | none, one pass (strict correctness fix) |
 | `kuna-riscv32-int-float-struct.xml` | RISC-V ilp32d passes and returns the padded `struct { int a; double b; }` in a0 + fa0; riscv32-fp.cspec passed it through a pointer, so `take_id` subtracted the address of `s` | P4 calls (riscv32-fp.cspec direct-field rules) | none, one pass (strict correctness fix) |
 | `kuna-riscv-narrow-float-struct.xml` | the direct-field rules of the hard-float RISC-V models also reached soft-float (lp64) and single-float (lp64f) images, which pass `struct { long a; double b; }` in a0 + a1, so `put_ld` stored an unnamed a1 into `gd` | P4 calls (`p4_calls/kuna_riscvfloatabi.rs` `apply` drops the rules when the ELF header states a float ABI narrower than double) | none, one pass (strict correctness fix) |
@@ -1597,7 +1629,10 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-importslotvalues.xml` | `-fPIC` code that stores an import's address loads it from the import's ELF `GLOB_DAT` slot, and the slot's own value printed as the slot (`g_read = dat_2530`) | P9 emission (`p9_emit/printc.rs` `import_slot_address` prints the value of a slot whose symbol `elfgotimports` found typed a function as the import and one typed data as `&import`; an untyped weak import keeps its slot and is the control) | `option importdata off` = the bug, the default = the fix |
 | `kuna-vcallthis.xml` | a virtual call loads its target from a slot of a table the object's first word points to and passes the object in rdi; rdi is read by that load too, so only_op_use rejected its trial and `obj->vfn(obj)` printed with no arguments | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs` activates the first argument register's trial at a CALLIND whose target is two loads rooted at the value it holds; a first register holding another value and a one-load call are controls) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-vcallthis-a64.xml` | the AArch64 twin of `kuna-vcallthis.xml`, with the object in x0 | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs`) | `option vcallthis off` = the bug, the default = the fix |
+| `kuna-dataname.xml` | naming a global took `data <addr> <decl>`, which also states and locks a type; `map data-name` states the name alone, and `dat_f00` prints as `ticks` with the rest of the C unchanged (hand-assembled x86-64) | P9 naming-policy (`p9_emit/printc.rs (global_data_name)`, `kuna-console/src/kuna_dataname.rs`) | the first decompile, before the directive |
+| `kuna-dataname-alias.xml` | an authored SPARC function that walks a structure passed by value through its pointer; `map data-name` gives data the name that pointer's local would take (`node_addr`), so the local is `node_addr_1` | P9 emission (`p9_emit/printc.rs (emit_indirect_input_aliases, global_names_taken)`) | always on |
 | `kuna-restart-mints.xml` | a function restarted to recover a lowered switch typed its first parameter with the structure the restarted pass minted after the one the discarded pass left (`struct_1 *`), where a decompile with no restart typed it `struct_0 *` | P5 structure synthesis across a restart (`p5_types/kuna_structsynth/shard.rs (discard_since)` destroys the discarded pass's structures before the re-flow, `infra/decompile_drive.rs (run_pipeline)`) | the first decompile before the fix = the bug; `option loweredswitch off`, which needs no restart, gives `struct_0 *` |
+| `kuna-openparams.xml` | `extern int scale();` was refused as bad syntax; it states the return type alone, so a caller that passes its own second parameter on keeps it (`scale(a0 + 1,a1)`), the function keeps the parameters its body reads, and a list stated before it stays (hand-assembled x86-64) | P4 prototype-source (`kuna-console/src/kuna_openparams.rs`) | the first decompile, before the declaration |
 
 `kuna-storecopyeffects.xml` pins the AArch64 address-spill store across calls,
 repeated stores, a load between calls, and a truly dead-store control. The
@@ -1948,6 +1983,12 @@ times: with the default, with the option on and with it off.
 - The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
   The array keeps `int` in every pass.
 
+`kuna-noreturnnames.xml` checks that a listed no-return name yields to the body the
+image gives it. The program's own `panic`, `err` and `verr` return, so their callers
+go on (#1 to #3), called directly and through PLT stubs; before, each caller ended
+at the call. Its `errx` loops and keeps its name (#4), and so does an import whose thunk
+has a symbol (#5).
+
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
 with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
@@ -1981,6 +2022,32 @@ eight to `internal_r`. Under `option passthrough off` the call has none.
 which zeroes a dead local at `8(r1)` through `r10` before calling the
 seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
 counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
+
+`kuna-pushedjump.xml` checks a jump to an address the function itself pushed, how
+32-bit Delphi leaves a `finally` block, on i386 PE assembly in the fast mode. By
+`pop eax; jmp eax`, by `ret`, with two exits and with one block inside another the
+function goes on to its end (#3 to #6), and no pushed address is a function (#1);
+before, they were listed as functions and the function ended at the jump or the
+`ret`. After a cleanup that calls through a pointer, in a switch case, and where the
+walk never reaches it, the function goes on too, with a warning that the target is
+assumed (#7, #9, #10). A callback whose
+address is pushed for a call stays a function (#2), and so does the target of a
+`push; ret`. A call after a block and after a call through a pointer keeps the two
+arguments its callee pops, by a `ret 8` past a block of its own (#11). Of two words pushed together, the one the first call
+pops is not printed for the next call too (#12, #13).
+
+`kuna-pushedjump-gaps.xml` checks where such a jump is not followed. In a function
+nothing calls, neither the cleanup of a `finally` block nor the code after it is a
+function, in the reliable mode and in the aggressive one (#1), and the function goes
+on after its blocks (#2, #6); before, the search of the gaps took them for functions,
+as they open like known ones or like the code after known ones' blocks. A pushed
+address replaced through the frame register is followed to both values (#3), and one
+that a jump to another function returns to is a function of its own (#4, #5). In the
+reliable mode, code that opens only like functions that nothing but the code after a
+block calls is not listed for it (#7, #8).
+
+`kuna-pushedjump-switch.xml` checks that a `switch` inside such a block is still
+recovered when the flow finds the block's `ret` first.
 
 `kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
 forwards `r0`) of a callee that returns a buffer slot its own call filled
@@ -2055,8 +2122,33 @@ scan takes: the parameter keeps its 4-byte width and nothing prints `& 0xfffffff
 option `rulecache` `off` and `far`: the C, the live IR and the number of ops
 created are the same.
 
+`kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
+wider write filled before, stays when that half's address goes to a call, and that a
+slot `push rax` only made room with is cut into the locals stored in it, which have no
+value before their own first store. A value stored there and read stays.
+
+`kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
+of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
+`regparm` parameter whose stated prototype has it on the stack is stored for its two calls.
+
 `kuna-anddistribute.xml` checks `RuleAndDistribute` on gcc -O2 x86-64: a mask over
 an OR of three bit fields moves onto the one field that needs it.
+
+`kuna-delphiregister.xml` checks that a 32-bit Delphi program is read under
+`x86delphi.cspec`, on i386 PE assembly in the fast mode. A `register` function shows
+its parameters in EAX, EDX and ECX and those on the stack, an Int64 result in EDX:EAX
+and a Double in ST0; its callers pass them. A `stdcall` function and an import take
+the stack alone. Before, the registers read as unset variables and
+the calls passed none.
+
+`kuna-delphistack.xml` checks the calls of the same model on assembly in the shape
+Delphi compiles: a nested routine that takes its parent's frame on the stack and the
+call after it, a stack argument after a loop of pushes that clears locals, two calls
+that pop an Int64 above a local, two calls through a class's table that pass their
+object, a call through a pointer between two saved registers, a constructor with a
+`try`, a call through a class's table with a stack argument before a `finally`, a nested
+routine that calls through EBP, a value saved around a call that can pop its own
+return address, and a nested routine that takes the result of a virtual call.
 
 `kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
 and x64, whose runtime helpers have no symbols. With the option off the i386
@@ -2164,6 +2256,10 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
 
+`kuna-cse-self-match.xml` checks that a signed shift of a value by itself
+decompiles: the shift reads one value twice and was merged with itself, a change
+that never ended.
+
 `kuna-countedwalk.xml` checks option `countedwalk` (default `off`) on ChaCha20
 built for AArch64 Android, whose 64-byte keystream block at `sp + 0x40` an
 8-byte loop and a byte loop walk with post-indexed loads, each ended by a
@@ -2198,3 +2294,39 @@ byte by default (#11).
 over a plain `char` has `case -4:` off (#1) and `case 0xfc:` by default (#2), since the
 selector is never negative there. The signed low bytes of two loaded words compare as
 `(char)*a0` off (#3) and take one cast to the signed byte by default (#4, #5).
+
+`kuna-a64lowregister.xml` checks that `fcvtzs` and `umov` into `w0` leave the pointer
+whole that the function passes on in `x0` on its other path, and that `fmov w1,s0`
+leaves the parameter in `s0` a `float`.
+
+`kuna-a64halffixed.xml` checks that the four half-precision conversions to a fixed-point
+number with 4 fraction bits multiply by 16.
+
+`kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
+one copies the 16 bits.
+
+`kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
+locals from RBP: an array and an integer have their names and types at their own
+slots, 16 bytes below where they stood when RBP was read as the call frame address.
+
+`kuna-splitparam.xml` checks that a structure copied into a parameter field by field
+keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
+the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
+second variable of the structure is declared (#6).
+
+`kuna-x87moved.xml` checks that a double copied through the x87 stack behind a call makes no
+result of what the call left in ST0, and that a double loaded before the copy stays one, as
+do a maximum, a post-increment, a value before three copies and the float of a callee. A
+float the function reads after a call to an unknown callee is a result too when it stays in
+ST0 (#5), and an argument when it is stored for the next call (#6).
+
+`kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
+call with a locked prototype is that call's argument, and that the copy is printed as
+one when the callee has none.
+
+`kuna-reusedargument.xml` checks two copies to the same bytes of the stack for two calls:
+both are read or neither is, and a copy that walks down is not read.
+
+`kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
+an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
+the high four bytes on a big-endian target.
