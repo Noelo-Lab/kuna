@@ -515,11 +515,11 @@ define pcodeop wait;
 @else
 define pcodeop bmerge;
 define pcodeop bsplit;
+@endif
 define pcodeop load_lower_context;
 define pcodeop load_upper_context;
 define pcodeop store_lower_context;
 define pcodeop store_upper_context;
-@endif
 
 
 
@@ -622,49 +622,34 @@ macro ternary(res, cond, avar, bvar) {
 	res = (avar * zext(cond != 0)) + (bvar * zext(cond == 0));
 }
 
-@if defined(TRICORE_VERBOSE)
-macro load_lower_context(EA) {
-      # dummy = *[ram]:4 EA ;
-      EA = EA + 4;
-      # dummy = *[ram]:4 EA ;
-      EA = EA + 4;
-      a2 = *[ram]:4 EA ; EA = EA + 4;
-      a3 = *[ram]:4 EA ; EA = EA + 4;
-      d0 = *[ram]:4 EA ; EA = EA + 4;
-      d1 = *[ram]:4 EA ; EA = EA + 4;
-      d2 = *[ram]:4 EA ; EA = EA + 4;
-      d3 = *[ram]:4 EA ; EA = EA + 4;
-      a4 = *[ram]:4 EA ; EA = EA + 4;
-      a5 = *[ram]:4 EA ; EA = EA + 4;
-      a6 = *[ram]:4 EA ; EA = EA + 4;
-      a7 = *[ram]:4 EA ; EA = EA + 4;
-      d4 = *[ram]:4 EA ; EA = EA + 4;
-      d5 = *[ram]:4 EA ; EA = EA + 4;
-      d6 = *[ram]:4 EA ; EA = EA + 4;
-      d7 = *[ram]:4 EA ; EA = EA + 4;
+# A context area is sixteen words. LDLCX and LDUCX skip the first two.
+macro reload_lower_context(EA) {
+	local area:4 = EA;
+	a2 = *[ram]:4 (area + 8);
+	a3 = *[ram]:4 (area + 12);
+	d0 = *[ram]:4 (area + 16);
+	d1 = *[ram]:4 (area + 20);
+	d2 = *[ram]:4 (area + 24);
+	d3 = *[ram]:4 (area + 28);
+	a4 = *[ram]:4 (area + 32);
+	a5 = *[ram]:4 (area + 36);
+	a6 = *[ram]:4 (area + 40);
+	a7 = *[ram]:4 (area + 44);
+	d4 = *[ram]:4 (area + 48);
+	d5 = *[ram]:4 (area + 52);
+	d6 = *[ram]:4 (area + 56);
+	d7 = *[ram]:4 (area + 60);
 }
-@endif
 
-@if defined(TRICORE_VERBOSE)
-macro store_lower_context(EA) {
-	*[ram]:4 EA = PCXI; EA = EA + 4;
-	*[ram]:4 EA = a11; EA = EA + 4;
-	*[ram]:4 EA = a2; EA = EA + 4;
-	*[ram]:4 EA = a3; EA = EA + 4;
-	*[ram]:4 EA = d0; EA = EA + 4;
-	*[ram]:4 EA = d1; EA = EA + 4;
-	*[ram]:4 EA = d2; EA = EA + 4;
-	*[ram]:4 EA = d3; EA = EA + 4;
-	*[ram]:4 EA = a4; EA = EA + 4;
-	*[ram]:4 EA = a5; EA = EA + 4;
-	*[ram]:4 EA = a6; EA = EA + 4;
-	*[ram]:4 EA = a7; EA = EA + 4;
-	*[ram]:4 EA = d4; EA = EA + 4;
-	*[ram]:4 EA = d5; EA = EA + 4;
-	*[ram]:4 EA = d6; EA = EA + 4;
-	*[ram]:4 EA = d7; EA = EA + 4;
+define pcodeop saveLowerContext;    # takes an area from the free list and fills it
+define pcodeop restoreLowerContext; # returns the address of the area it releases
+define pcodeop returnFromException;  # resumes the interrupted code
+
+macro release_lower_context() {
+	local released:4 = restoreLowerContext();
+	reload_lower_context(released);
+	a11 = *[ram]:4 (released + 4);
 }
-@endif
 
 macro _restore_upper_context(EA) {
 	a10 = *[ram]:4 EA; EA = EA + 4;
@@ -707,36 +692,23 @@ macro restore_debug_context(EA) {
 define pcodeop restore_debug_context;
 @endif
 
-@if defined(TRICORE_VERBOSE)
-macro load_upper_context(EA) {
-      # dummy = *[ram]:4 EA;
-      EA = EA + 4;
-      # dummy = *[ram]:4 EA;
-      EA = EA + 4;
-      _restore_upper_context(EA);
+macro reload_upper_context(EA) {
+	local area:4 = EA;
+	a10 = *[ram]:4 (area + 8);
+	a11 = *[ram]:4 (area + 12);
+	d8 = *[ram]:4 (area + 16);
+	d9 = *[ram]:4 (area + 20);
+	d10 = *[ram]:4 (area + 24);
+	d11 = *[ram]:4 (area + 28);
+	a12 = *[ram]:4 (area + 32);
+	a13 = *[ram]:4 (area + 36);
+	a14 = *[ram]:4 (area + 40);
+	a15 = *[ram]:4 (area + 44);
+	d12 = *[ram]:4 (area + 48);
+	d13 = *[ram]:4 (area + 52);
+	d14 = *[ram]:4 (area + 56);
+	d15 = *[ram]:4 (area + 60);
 }
-@endif
-
-@if defined(TRICORE_VERBOSE)
-macro store_upper_context(EA) {
-      *[ram]:4 EA = PCXI; EA = EA + 4;
-      *[ram]:4 EA = PSW; EA = EA + 4;
-      *[ram]:4 EA = a10; EA = EA + 4;
-      *[ram]:4 EA = a11; EA = EA + 4;
-      *[ram]:4 EA = d8; EA = EA + 4;
-      *[ram]:4 EA = d9; EA = EA + 4;
-      *[ram]:4 EA = d10; EA = EA + 4;
-      *[ram]:4 EA = d11; EA = EA + 4;
-      *[ram]:4 EA = a12; EA = EA + 4;
-      *[ram]:4 EA = a13; EA = EA + 4;
-      *[ram]:4 EA = a14; EA = EA + 4;
-      *[ram]:4 EA = a15; EA = EA + 4;
-      *[ram]:4 EA = d12; EA = EA + 4;
-      *[ram]:4 EA = d13; EA = EA + 4;
-      *[ram]:4 EA = d14; EA = EA + 4;
-      *[ram]:4 EA = d15; EA = EA + 4;
-}
-@endif
 
 macro BitReverseAddressingMode(rege, rego, EA) {
       local index:2 = rego[0,16];
@@ -1461,6 +1433,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.CCPN = const8;
 	# if (tmp_FCX == LCX) trap(FCD);
 
+	saveLowerContext();
 	ICR = (ICR & 0xffff7f00) | 0x8000 | (const0815Z & 0xff);
 }
 @endif
@@ -1483,6 +1456,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.CCPN = const9[7:0];
 	# if (tmp_FCX == LCX) trap(FCD);
 
+	saveLowerContext();
 	ICR = (ICR & 0xffff7f00) | 0x8000 | (const1220Z & 0xff);
 }
 
@@ -3627,16 +3601,16 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # LDLCX off18 (ABS)(Absolute Addressing Mode)
 :ldlcx off18 is PCPMode=0 & ( op0007=0x15 & op0811=0x0 ; op2627=0x2 ) & off18
 {
-	#TODO  context
 	load_lower_context(off18);
+	reload_lower_context(off18);
 }
 
 # LDLCX A[b], off10 (BO) (Base + Short Index Addressing Mode)
 :ldlcx BO is PCPMode=0 & ( op0007=0x49 & op0811=0x0 ; off10 & op2227=0x24 ) & BO
 {
-	#TODO  context
 	build BO;
 	load_lower_context(BO);
+	reload_lower_context(BO);
 }
 
 # LDMST A[b], off10, E[a] (BO)(Post-increment Addressing Mode)
@@ -3670,16 +3644,16 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # LDUCX A[b], off10 (BO)(Base + Short Index Addressing Mode)
 :lducx BO is PCPMode=0 & ( op0007=0x49 & op0811=0x0 ; off10 & op2227=0x25 ) & BO
 {
-	#TODO  context
 	build BO;
 	load_upper_context(BO);
+	reload_upper_context(BO);
 }
 
 # LDUCX off18 (ABS)(Absolute Addressing Mode)
 :lducx off18 is PCPMode=0 & ( op0007=0x15 & op0811=0x0 ; op2627=0x3 ) & off18
 {
-	#TODO  context
 	load_upper_context(off18);
+	reload_upper_context(off18);
 }
 
 # LEA A[a], off18 (ABS)(Absolute Addressing Mode)
@@ -7147,6 +7121,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 
 	local tmp:4 = a11 & 0xFFFFFFFE;
 	restoreCallerState(FCX, LCX, PCXI);
+	returnFromException();
 	return [tmp];
 }
 
@@ -7169,6 +7144,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 
 	local tmp:4 = a11 & 0xFFFFFFFE;
 	restoreCallerState(FCX, LCX, PCXI);
+	returnFromException();
 	return [tmp];
 }
 @endif
@@ -7207,6 +7183,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	# M(EA, word) = FCX;
 	# FCX[19:0] = PCXI[19:0];
 	# PCXI = new_PCXI;
+	release_lower_context();
 }
 
 # RSTV (SYS)
@@ -8066,14 +8043,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # STLCX off18 (ABS)(Absolute Addressing Mode)
 :stlcx off18 is PCPMode=0 & ( op0007=0x15 & op0811=0x0 ; op2627=0x0 ) & off18
 {
-	#TODO  context
 	store_lower_context(off18);
 }
 
 # STLCX A[b], off10 (BO)(Base + Short Index Addressing Mode)
 :stlcx BO is PCPMode=0 & ( op0007=0x49 & op0811=0x0 ; op2227=0x26 ) & BO
 {
-	#TODO  context
 	build BO;
 	store_lower_context(BO);
 }
@@ -8081,14 +8056,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # STUCX off18 (ABS)(Absolute Addressing Mode)
 :stucx off18 is PCPMode=0 & ( op0007=0x15 & op0811=0x0 ; op2627=0x1 ) & off18
 {
-	#TODO  context
 	store_upper_context(off18);
 }
 
 # STUCX A[b], off10 (BO)(Base + Short Index Addressing Mode)
 :stucx BO is PCPMode=0 & ( op0007=0x49 & op0811=0x0 ; op2227=0x27 ) & BO
 {
-	#TODO  context
 	build BO;
 	store_upper_context(BO);
 }
@@ -8244,6 +8217,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	# PCXI[19:0] = FCX[19:0];
 	# FCX[19:0] = new_FCX[19:0];
 	# if (tmp_FCX == LCX) trap(FCD);
+	saveLowerContext();
 }
 
 # SWAP.W A[b], off10, D[a] (BO)(Base + Short Offset Addressing Mode)

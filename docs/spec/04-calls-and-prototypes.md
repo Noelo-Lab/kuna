@@ -7210,6 +7210,18 @@ copies of a `tbb` jump table decoded as code in betaflight. Lua 5.4 built for AR
 Thumb, i386, MIPS and RISC-V 32 by clang and gcc at O0 and O2 (12,503 functions)
 changes none.
 
+#### (kuna) A reloaded register is not a result (`kuna_restoredreturn.rs`)
+
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_restoredreturn.rs (drop_restored)` runs
+beside `drop_set_aside` below. TriCore's `RSLCX` reloads D2, D3 and A2 with
+thirteen other registers. Where every RETURN is an exception return
+(`returnFromException()`, from `RFE`), a value that comes straight from such an
+instruction belongs to the interrupted code and is no result. At an ordinary return
+D2 may hold a result from before the context was saved, so only a register returned
+beside another active one is dropped, or one that no write of the function can
+have set before a context save (`drop_unwritten`), which still holds what the caller left there. A register written
+after the reload stays.
+
 #### (kuna) A register set for a system register is not a high word (`kuna_retsysreg.rs`)
 
 `int f(void) { int r = g(); __asm volatile("vmsr fpscr, %0" :: "r"(0x3000000));

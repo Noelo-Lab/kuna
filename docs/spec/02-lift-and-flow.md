@@ -447,6 +447,13 @@ and `RESTORE` stay in the output and each `MFCR` reads again. PSW and the contex
 pointers (PCXI, FCX, LCX) are not: arithmetic and every call touch them. The TC172x and
 TC176x targets are unchanged.
 
+`LDLCX` and `LDUCX` load the registers of a TriCore context from the area they
+address. `STLCX` and `STUCX` stay named operations on their area: sixteen visible
+stores would make every argument register a parameter. `SVLCX` and `BISR` take their area from
+a free list, and `RSLCX` returns one to it, so those areas have no address in the
+function: `restoreLowerContext()` stands for the released area, and each register
+is a load at its place in it. A load that nothing reads disappears.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

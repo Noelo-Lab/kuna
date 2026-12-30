@@ -40,6 +40,10 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-tricore-context.xml` checks TriCore's context instructions: a register that `rslcx`
+or `ldlcx` reloads no longer keeps the caller's stale value, nested pairs read
+separate areas, and an interrupt handler that ends in `rslcx; rfe` returns nothing.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
