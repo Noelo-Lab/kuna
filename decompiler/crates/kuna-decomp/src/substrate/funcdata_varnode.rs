@@ -2209,6 +2209,11 @@ impl Funcdata {
 
         if fc.is_input_active() {
             let curtrial = fc.active_input().get_trial_for_input_varnode(j);
+            // (kuna) The other half of the same value, for a callee that states
+            // the registers of the pair apart.
+            if op == opmatch && trial.is_value_half() && curtrial.is_value_half() {
+                return true;
+            }
             // (kuna `calleereginputs`) A register the other callee reads is that
             // call's own argument, so this use is not explained away by it.
             if crate::p4_calls::kuna_calleereginputs::reads_register(fc, curtrial.get_address(), curtrial.get_size()) {
