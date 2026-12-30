@@ -43,7 +43,7 @@ fn bits(loc: &VarnodeData, from: u64, to: u64) -> (u64, u64) {
 /// says of the same bytes. They go first: a lookup answers with the first
 /// entry that holds the storage, and `ActionConstbase` puts the first entry's
 /// COPY last.
-pub(crate) fn merge(track: &mut TrackedSet, stated: &[TrackedContext]) {
+pub fn merge(track: &mut TrackedSet, stated: &[TrackedContext]) {
     for value in stated {
         track.retain(|old| !contains(&value.loc, &old.loc));
         for old in track.iter_mut().filter(|old| old.loc.size <= 8 && overlaps(&old.loc, &value.loc)) {
@@ -54,6 +54,18 @@ pub(crate) fn merge(track: &mut TrackedSet, stated: &[TrackedContext]) {
         }
     }
     track.splice(0..0, stated.iter().cloned());
+}
+
+/// Is `loc` the register `data` returns through, its value stated, while `data`
+/// is the copy that recovers where a jump goes? A jump through that register is
+/// the function's return whatever address it holds, and is known by the incoming
+/// register it reads, so that copy keeps it as an input.
+pub(crate) fn returned_through(data: &Funcdata, loc: &VarnodeData) -> bool {
+    let arch = data.get_arch();
+    data.is_jumptable_recovery_on()
+        && arch.indirect_return_addr.as_ref().is_some_and(|held| {
+            overlaps(held, loc) && arch.entry_registers.iter().any(|stated| overlaps(held, &stated.loc))
+        })
 }
 
 /// Mark `op`, the COPY `ActionConstbase` makes for `loc`, if its value was stated.

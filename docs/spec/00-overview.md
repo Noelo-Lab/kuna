@@ -4667,7 +4667,12 @@ covers and goes first, which is the entry `tracked_value` returns and the one wh
 `ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
 stands for what the storage already holds and is not printed
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
-(restates_shared_storage)`); a write by one of the function's instructions is.
+(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+the function that recovers where an indirect jump goes keeps the register it returns through
+as an input (`returned_through`): a return is recognized by that input, not by its value.
+For the same reason `returnbranch` does not read a RETURN whose register still holds, or
+holds again, the value stated for it as a jump to a known address
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (forget_entry_values)`).
 
 Two of those snapshots — the global-symbol query and the callee-prototype list —
 are whole-database derivations, so re-deriving them once per function dominates

@@ -859,14 +859,18 @@ An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the d
 that function alone: its callers, its callees and every other function are decompiled as
 without it. It replaces a value the processor specification or the loader gives the same
 storage (x86's `DF = 0`). A register the function shares with the rest of the program as a
-variable is not assigned the value in the C, since it holds it already. The
-directive is rejected, with why, for a function or register that does not exist, a register
-of more than 8 bytes, a value that does not fit, the stack pointer, a volatile register, a
-second value for the same storage, and a register that can pass an argument unless the
-function's parameters are declared (`prototype`), since the function would lose a parameter
-its callers pass. In a run of several functions the named one is decompiled a second time,
-without the value, for what the others learn of it. If the signature recovered under the
-value then takes or returns something else, the directive has a warning; declare the prototype.
+variable is not assigned the value in the C, since it holds it already. A value stated for
+the register that holds the return address is what the code reads there, and a jump to it is
+still the function's return. On a target whose specification does not name that register
+(ARM, AArch64, MIPS64), this is so for the return instruction; an indirect jump through a
+copy of the register is a jump to the stated address. The directive is rejected, with why,
+for a function or register that does not exist, a register of more than 8 bytes, a value
+that does not fit, the stack pointer, a volatile register, a second value for the same
+storage, and a register that can pass an argument unless the function's parameters are
+declared (`prototype`), since the function would lose a parameter its callers pass. In a run
+of several functions the named one is decompiled a second time, without the value, for what
+the others learn of it. If the signature recovered under the value then takes or returns
+something else, the directive has a warning; declare the prototype.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The

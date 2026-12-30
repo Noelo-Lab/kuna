@@ -139,6 +139,83 @@ fn two_values_for_one_storage_conflict_and_a_repeat_does_not() {
     assert_eq!(both("entry-register twin R12 8").2, 0);
 }
 
+/// The return address is a value like another, and a jump to it is still the return.
+#[test]
+fn a_stated_return_address_is_data_and_still_returns() {
+    let decompile = |target: &str, code: &[u32], stated: &str| {
+        let little = target.contains(":LE:");
+        let code: Vec<u8> = code.iter().flat_map(|w| if little { w.to_le_bytes() } else { w.to_be_bytes() }).collect();
+        one(target, &code, &[&format!("entry-register 0x1000 {stated}")])
+    };
+    for target in ["MIPS:BE:32:default", "MIPS:LE:32:default"] {
+        // move v0,ra; jr ra; nop
+        for c in decompile(target, &[0x03e01025, 0x03e00008, 0], "ra 0x1234") {
+            assert!(c.contains("return 0x1234;"), "{target}: {c}");
+        }
+        // move t9,ra; jr t9; li v0,7
+        for c in decompile(target, &[0x03e0c825, 0x03200008, 0x24020007], "ra 0x1234") {
+            assert!(c.contains("return 7;"), "{target}: {c}");
+        }
+        // The same by way of a stack slot.
+        let spill = [0x27bdfff8, 0xafbf0004, 0x8fb90004, 0x27bd0008, 0x03200008, 0x24020007];
+        for c in decompile(target, &spill, "ra 0x1234") {
+            assert!(c.contains("return 7;"), "{target}: {c}");
+        }
+    }
+    // move t8,ra; li ra,0x1018; move t9,ra; jr t9; li v0,7; nop, then at 0x1018
+    // jr t8; addiu v0,v0,1. The first jump goes where the new value says.
+    let replaced = [
+        0x03e0c025, 0x341f1018, 0x03e0c825, 0x03200008, 0x24020007, 0, 0x03000008, 0x24420001,
+    ];
+    for target in ["MIPS:BE:32:default", "MIPS:LE:32:default"] {
+        for stated in ["ra 0x1234", "s0 0x1234"] {
+            for c in decompile(target, &replaced, stated) {
+                assert!(c.contains("return 8;"), "{target} {stated}: {c}");
+            }
+        }
+    }
+    // The same of RISC-V: mv t3,ra; li ra,0x1018; mv t1,ra; li a0,7; jr t1, then at 0x1018
+    // addi a0,a0,1; jr t3.
+    let replaced = [
+        0x00008e13, 0x000010b7, 0x01808093, 0x00008313, 0x00700513, 0x00030067, 0x00150513, 0x000e0067,
+    ];
+    for c in decompile("RISCV:LE:64:default", &replaced, "ra 0x1234") {
+        assert!(c.contains("return 8;"), "{c}");
+    }
+    // MIPS64's specification names no return register, so a jump through a copy
+    // prints as a call. Stating all or half of the value does not change that.
+    for target in ["MIPS:BE:64:default", "MIPS:LE:64:default"] {
+        let copy = [0x03e0c825, 0x03200008, 0x24020007];
+        for (stated, callee) in [("s0 0x1234", "v1)()"), ("ra 0x1234", "0x1234)()"), ("ra_lo 0x1234", "CONCAT44(v1,0x1234))()")] {
+            for c in decompile(target, &copy, stated) {
+                assert!(c.contains(callee) && c.contains("jump-as-call"), "{target} {stated}: {c}");
+            }
+        }
+        for (stated, value) in [("ra 0x1234", "return 0x1234;"), ("ra_lo 0x1234", "return CONCAT44(v1,0x1234);")] {
+            for c in decompile(target, &[0x03e01025, 0x03e00008, 0], stated) {
+                assert!(c.contains(value), "{target} {stated}: {c}");
+            }
+        }
+    }
+    // mov x0,x30; ret, then mov x9,x30; mov x0,7; mov x30,x9; ret, then the same with
+    // x30 set to 0x1014 for a first ret, whose target adds 1 and returns by x9.
+    let a64 = "AARCH64:LE:64:v8A";
+    for (code, value) in [
+        (&[0xaa1e03e0u32, 0xd65f03c0][..], "return 0x1234;"),
+        (&[0xaa1e03e9, 0xd28000e0, 0xaa0903fe, 0xd65f03c0], "return 7;"),
+        (&[0xaa1e03e9, 0xd282029e, 0xd28000e0, 0xd65f03c0, 0xd503201f, 0x91000400, 0xaa0903fe, 0xd65f03c0], "return 8;"),
+    ] {
+        for c in decompile(a64, code, "x30 0x1234") {
+            assert!(c.contains(value), "{a64}: {c}");
+        }
+    }
+    // mov r0,lr; bx lr
+    let code: Vec<u8> = [0xe1a0000eu32, 0xe12fff1e].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let args = ["--isa", "arm", "--entry", "0x1000", "--assert", "entry-register 0x1000 lr 0x1234", "--assert-strict"];
+    let (c, stderr, status) = run("decompile-all", "ARM:LE:32:v7", &code, &args);
+    assert!(status == 0 && c.contains("return 0x1234;"), "{stderr}{c}");
+}
+
 #[test]
 fn an_entry_at_the_last_address_is_rejected() {
     let args = [

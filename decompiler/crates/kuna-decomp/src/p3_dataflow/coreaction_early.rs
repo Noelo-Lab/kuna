@@ -302,6 +302,9 @@ impl Action for ActionConstbase {
         // For each tracked register: emit a `COPY #val` whose output is the
         // register storage, inserted at the start of the entry block.
         for ctx in &trackset {
+            if crate::kuna_entryregister::returned_through(data, &ctx.loc) {
+                continue;
+            }
             let space = ctx
                 .loc
                 .space
