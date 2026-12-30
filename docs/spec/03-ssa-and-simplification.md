@@ -4810,6 +4810,36 @@ loop with `~v3 - 1`. `kuna-cli/tests/strlenscan_round_trip.rs` prints gcc 9
 x86-64 ones beside the source, with buffers whose bytes past the terminator are
 not zero, to check each printed function computes the same values.
 
+**Divide steps** (`option divsteps`, values `off`, `on` and `always`, default
+**on**) — `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divsteps.rs
+(ActionDivSteps)`, in the fullloop tail right after `strlenscan`. TriCore 1.3
+divides a word with `DVINIT`, four `DVSTEP` and, for signed operands, `DVADJ`.
+SLEIGH lifts each step as an eight-round loop inside one instruction, so `a % 7`
+printed as four loops. The pass takes a loop of one block whose operations all
+sit at one address, whose counter leaves after a fixed number of rounds, and
+which carries one remainder and one quotient. It evaluates a round over sums of
+those two values, the quotient's top bit and the divisor, for both outcomes of
+the comparison and, for a signed step, each pair of operand signs. The result
+must be a step of restoring division: the divisor is taken off the shifted
+remainder exactly when it fits, and the outcome enters the quotient.
+
+Loops form a division when each starts with the pair the previous one leaves,
+all have one divisor, the first remainder is zero (or the dividend's sign), and
+the rounds consume every dividend bit, at the top of a zero-filled word for the
+byte and halfword `DVINIT`. The remainder then never exceeds the dividend bits
+read so far, so the shift cannot wrap. For a signed division the values computed
+after the last step must be the corrected quotient and remainder, evaluated for
+each sign and for a remainder of `-|d|` and any other. Then `INT_DIV`/`INT_REM`
+or their signed forms take their place and the back edges are removed.
+
+The hardware gives a result for a zero divisor and for the most negative word
+divided by -1, where C has none. Under `on` the divisor must be a constant other
+than those, or a branch above the steps must be decided by it and lead elsewhere
+for them. `always` drops this condition, like the C of a `DIV` instruction.
+Three steps, a second divisor, a remainder read between steps and a signed
+sequence without its correction keep their loops.
+`tests/stages/kuna-divsteps.xml` shows each of these cases.
+
 **Inline copies, fills and compares** (`option repstring`, values `off`, `on`
 and `frame`, default **frame**) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_repstring.rs

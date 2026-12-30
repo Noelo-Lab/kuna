@@ -1277,6 +1277,8 @@ pub struct ArchContext {
     pub devectorize_reduction: bool,
     /// (kuna) `strlenscan` — collapse an inline `repnz scasb` length into `strlen`.
     pub strlen_scan: bool,
+    /// (kuna) `divsteps` — collapse TriCore divide steps into a division.
+    pub div_steps: int4,
     /// (kuna) `stdiomacro` — print glibc's inlined stdio fast paths as the call.
     pub stdio_macro: bool,
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
@@ -2087,6 +2089,7 @@ impl ArchContext {
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
+            div_steps: 0, // divsteps (live value copied from the Architecture)
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)

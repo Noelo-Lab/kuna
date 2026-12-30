@@ -1,0 +1,83 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- tricore-gcc -mtc131 -O2: a / b and a % b, unsigned and signed. The other
+     functions are assembled: a byte dividend (dvinit.bu and one step), a
+     constant divisor, a divisor tested for zero, and four sequences that are not
+     divisions (three steps, a changed divisor, a remainder read after two steps,
+     a signed remainder without its correction). -->
+<bytechunk space="ram" offset="0x000">4b54a020 6b50e022 6b50e022 6b50e022 6b50e022 0090</bytechunk>
+<bytechunk space="ram" offset="0x040">4b54a020 6b50e022 6b50e022 6b50e022 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x080">4b54a021 6b50f022 6b50f022 6b50f022 6b50f022 6b50d022 0090</bytechunk>
+<bytechunk space="ram" offset="0x0c0">4b54a021 6b50f022 6b50f022 6b50f022 6b50f022 6b50d022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x100">8ff40f41 4b54a024 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x140">8275 4b54a020 6b50e022 6b50e022 6b50e022 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x180">4b54a020 6b50e022 6b50e022 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x1c0">4b54a020 6b50e022 6b50e022 6b60e022 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x200">4b54a020 6b50e022 6b50e022 0236 6b50e022 6b50e022 0232 4262 0090</bytechunk>
+<bytechunk space="ram" offset="0x240">4b54a021 6b50f022 6b50f022 6b50f022 6b50f022 0232 0090</bytechunk>
+<!-- mov d2,d5; jz d5,+0x1a; the unsigned division; mov d2,d6: b ? a / b : 0 -->
+<bytechunk space="ram" offset="0x280">0252 765c 4b54a060 6b50e066 6b50e066 6b50e066 6b50e066 0262 0090</bytechunk>
+<symbol space="ram" offset="0x000" name="udiv"/>
+<symbol space="ram" offset="0x040" name="umod"/>
+<symbol space="ram" offset="0x080" name="sdiv"/>
+<symbol space="ram" offset="0x0c0" name="smod"/>
+<symbol space="ram" offset="0x100" name="bmod"/>
+<symbol space="ram" offset="0x140" name="umod7"/>
+<symbol space="ram" offset="0x180" name="three"/>
+<symbol space="ram" offset="0x1c0" name="changed"/>
+<symbol space="ram" offset="0x200" name="midway"/>
+<symbol space="ram" offset="0x240" name="unadjusted"/>
+<symbol space="ram" offset="0x280" name="guarded"/>
+</binaryimage>
+<script>
+  <com>lo fu umod7</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu umod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option divsteps always</com>
+  <com>lo fu udiv</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu umod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sdiv</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu smod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu three</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu changed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu midway</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unadjusted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option divsteps off</com>
+  <com>lo fu umod7</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="divsteps #1: a constant divisor is divided by" min="1" max="1">^  return a0 % 7;$</stringmatch>
+<stringmatch name="divsteps #2: so is one a branch rules out zero for" min="1" max="1">^  return a0 / a1;$</stringmatch>
+<stringmatch name="divsteps #3: always gives the unsigned and the signed pair" min="2" max="2">^  return CONCAT44\(a0 % a1,a0 / a1\);$</stringmatch>
+<stringmatch name="divsteps #4: and both remainders alone" min="2" max="2">^  return a0 % a1;$</stringmatch>
+<stringmatch name="divsteps #5: the signed operands are signed" min="1" max="1">^int4 smod\(int4 a0,int4 a1\)$</stringmatch>
+<stringmatch name="divsteps #6: a byte dividend takes one step" min="1" max="1">^  return \(uint4\)a0 % a1;$</stringmatch>
+<stringmatch name="divsteps #7: an unproved divisor, the four other sequences and off keep every loop" min="23" max="23">^  while \(v[0-9]+ &lt; 8\) \{$</stringmatch>
+</decompilertest>
