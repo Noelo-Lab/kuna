@@ -2312,6 +2312,10 @@ do a maximum, a post-increment, a value before three copies and the float of a c
 float the function reads after a call to an unknown callee is a result too when it stays in
 ST0 (#5), and an argument when it is stored for the next call (#6).
 
+`kuna-zerofillbesidecall.xml` checks that an AArch64 function that returns a double in `d0` on
+one path and a call's result on another returns a double, and that one that writes all of `q0`,
+that starts a vector with a load or a move, or whose callee returns 16 bytes, keeps 16.
+
 `kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
 call with a locked prototype is that call's argument, and that the copy is printed as
 one when the callee has none.
