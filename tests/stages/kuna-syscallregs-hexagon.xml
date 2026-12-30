@@ -23,11 +23,11 @@
         }
         long kept(long x) { asm volatile("trap0(#9)" ::: "memory"); return x + 1; }
 
-    The default pass prints after: `auto` acts on any Hexagon image, since only Linux's
-    cause 1 has the user-op. Pass 1 (option syscallregs on) reads the number from R6 and
-    the arguments from R0 on, and takes the result from R0. Pass 2 (option syscallregs off)
-    reads nothing and writes nothing. kept is the control in every pass: cause 9 belongs to
-    another system, so it stays a call that may change R0.
+    This image names no operating system, so the default pass keeps the trap as an unknown
+    call that may change R0: Zephyr serves cause 1 as well as Linux. Pass 1 (option
+    syscallregs on) reads the number from R6 and the arguments from R0 on, and takes the
+    result from R0. Pass 2 (option syscallregs off) prints what the default does. kept is
+    the control: cause 9 is the unknown call in every pass.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 0240617006c8007800c200f504c0005400c09f520040007f0040007f00c0007f
@@ -65,9 +65,9 @@
   <com>quit</com>
 </script>
 <stringmatch name="Hexagon trap: the call reads number and arguments and returns" min="1" max="1">return trap0\(1,0x40,a1,a0</stringmatch>
-<stringmatch name="Hexagon trap: the test reads the result, by default too" min="2" max="2">v[0-9]+ = trap0\(1,0xac\);</stringmatch>
-<stringmatch name="Hexagon trap: the sum adds the result" min="2" max="2">return v[0-9]+ \+ a0;</stringmatch>
-<stringmatch name="Hexagon trap: another cause stays an unknown call" min="2" max="2">return \(\*v[0-9]+\)\([^)]*\) \+ 1;</stringmatch>
-<stringmatch name="Hexagon trap: off reads nothing" min="2" max="2">^  trap0\(1\);</stringmatch>
-<stringmatch name="Hexagon trap: only the other cause has a vector" min="2" max="2">getTrap0Vector</stringmatch>
+<stringmatch name="Hexagon trap: the test reads the result" min="1" max="1">v[0-9]+ = trap0\(1,0xac\);</stringmatch>
+<stringmatch name="Hexagon trap: the sum adds the result" min="1" max="1">return v[0-9]+ \+ a0;</stringmatch>
+<stringmatch name="Hexagon trap: only the option names the call" min="2" max="2">trap0\(</stringmatch>
+<stringmatch name="Hexagon trap: every other pass and cause is an unknown call" min="5" max="5">getTrap0Vector\(\)</stringmatch>
+<stringmatch name="Hexagon trap: an unknown call changes R0" min="0" max="0">return a0( \+ 1)?;</stringmatch>
 </decompilertest>

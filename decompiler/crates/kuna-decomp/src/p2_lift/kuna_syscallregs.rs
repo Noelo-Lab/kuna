@@ -70,10 +70,11 @@
 //! image the loader identified as a program for an operating system's user
 //! space ([`SyscallRegsMode::fires`]); `on` acts on any image.
 //!
-//! Hexagon is the exception: `auto` acts on any image there
-//! ([`SyscallFamily::always_returns`]). Its user-op stands for `trap0(#1)` alone, which
-//! is Linux's system call. A trap with another number, such as those of the QuRT
-//! kernel, stays an unknown call in the lift.
+//! Hexagon traps enter whatever system set the vector, and the number says nothing about
+//! which one: Linux and Zephyr both serve `trap0(#1)`. So a trap is an unknown call unless
+//! this pass acts. The compiler spec expands the `trap0` user-op, which stands for
+//! `trap0(#1)`, into that call, and the expansion is left out where the pass acts
+//! ([`SyscallFamily::replaces_fixup`]). Other numbers are always the call.
 //!
 //! # What it does not model
 //!
@@ -205,8 +206,9 @@ impl SyscallFamily {
         }
     }
 
-    /// Is the user-op one that only a system returning a value serves?
-    pub fn always_returns(self) -> bool {
+    /// Does the compiler spec expand the user-op of its own accord, for images this
+    /// pass does not act on?
+    pub fn replaces_fixup(self) -> bool {
         self == SyscallFamily::Hexagon
     }
 
@@ -728,7 +730,7 @@ pub fn userop_ids(
 ) -> Vec<uint4> {
     family
         .and_then(|f| userops.get_op_by_name(f.userop().as_bytes()))
-        .filter(|u| u.get_inject_id().is_none())
+        .filter(|u| u.get_inject_id().is_none() || family.is_some_and(SyscallFamily::replaces_fixup))
         .map(|u| vec![u.get_index() as uint4])
         .unwrap_or_default()
 }

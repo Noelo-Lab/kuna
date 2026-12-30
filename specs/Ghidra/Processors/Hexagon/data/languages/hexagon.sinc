@@ -14018,7 +14018,8 @@ define pcodeop getTrap0Vector;
 	call [dest];
 }
 
-# Linux serves cause 1 as its system call. The handler defines what it reads and returns.
+# Cause 1 is the system call of Linux and Zephyr. The compiler spec makes it an unknown call
+# like the other causes, unless option syscallregs gives it its registers.
 define pcodeop trap0; # (cause)
 
 :trap0 Uimm8_0812_0204 EndPacket 	is iclass=5 & op2127=0x20 & op1620=0 & op13=0 & op0507=0 & op0001=0 & i0812=0 & i0204=1 & Uimm8_0812_0204 & $(END_PACKET) {
