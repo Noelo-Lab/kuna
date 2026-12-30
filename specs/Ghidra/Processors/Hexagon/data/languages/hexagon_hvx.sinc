@@ -6685,12 +6685,15 @@ define pcodeop vadd_vclb_VwVw;
 #    0  0  1  0  1  1  0  0  1  0  0  t  t  t  t  t  P  P  i  v  v  i  i  i  0  0  0  0  0  0  0  0
 
 :vmem^VPuCond1112_S05 Z,VAlignMemAddrRxS4 EndPacket  is iclass=0x2 & op2127=0x64 & op0007=0x0 & VPuCond1112_S05 & Z & VAlignMemAddrRxS4 & $(END_PACKET) {
+   tmp:$(HVX_VECTOR_SIZE) = Z;
    build VPuCond1112_S05;
    build EndPacket;
+ <<EXEC_COND>>
+   if (ConditionReg == 0) goto <skip>;
+   tmp = VAlignMemAddrRxS4; # before the stores of the packet
+  <skip>
  <<COMMIT_COND>>
-   if (ConditionReg == 0) goto <nocommit>;
-   Z = VAlignMemAddrRxS4;
-  <nocommit>
+   Z = tmp;
 }
 
 define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding predicate bit is set
