@@ -1,4 +1,5 @@
-//! TriCore TC1.6.2 instruction set, DVADJ, DVSTEP and DVSTEP.U (RRR).
+//! TriCore TC1.6.2 instruction set, DIV and DIV.U (RR), DVADJ, DVSTEP and
+//! DVSTEP.U (RRR).
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use kuna_base::address::Address;
@@ -14,11 +15,11 @@ use kuna_sleigh::{
 fn machine() -> (EmulatePcodeCache, Rc<RefCell<MemoryState>>, Address) {
     // DVSTEP.U with distinct E2,E4,D6; in-place E2,E2,D6; divisor in either half
     // of E14. Then DVINIT E2,D4,D6; DVSTEP E2,E2,D6; DVADJ E2,E2,D6 and, with the
-    // divisor in the result pair, DVADJ E2,E4,D3.
+    // divisor in the result pair, DVADJ E2,E4,D3. Last DIV and DIV.U E2,D4,D6.
     let code = vec![
         0x6b, 0x60, 0xe0, 0x24, 0x6b, 0x60, 0xe0, 0x22, 0x6b, 0xe0, 0xe0, 0xe4, 0x6b, 0xf0,
         0xe0, 0xe4, 0x4b, 0x64, 0xa0, 0x21, 0x6b, 0x60, 0xf0, 0x22, 0x6b, 0x60, 0xd0, 0x22,
-        0x6b, 0x30, 0xd0, 0x24, 0, 0,
+        0x6b, 0x30, 0xd0, 0x24, 0x4b, 0x64, 0x01, 0x22, 0x4b, 0x64, 0x11, 0x22, 0, 0,
     ];
     let image = RawLoadImage::from_bytes("dvstep.u", code);
     let mut sleigh = Sleigh::new(Box::new(image), Box::new(ContextInternal::new()));
@@ -103,6 +104,35 @@ fn an_adjustment_keeps_a_remainder_of_any_size() {
         let regs = state.borrow();
         let result = (regs.get_value_by_name("d2").unwrap(), regs.get_value_by_name("d3").unwrap());
         assert_eq!(result, expected, "{quotient:#x}, {remainder:#x} by {divisor:#x}");
+    }
+}
+
+/// V tells of a zero divisor and, for DIV, of the most negative word divided by
+/// -1. SV collects it, AV is cleared, and C, SAV and the rest of PSW are kept.
+#[test]
+fn a_division_sets_the_overflow_flags() {
+    let (mut cpu, state, start) = machine();
+    let (v, sv, av) = (1u64 << 30, 1u64 << 29, 1u64 << 28);
+    for (offset, signed) in [(32, true), (36, false)] {
+        for (dividend, divisor) in
+            [(7, 2), (0, 0), (0x8000_0000, 0), (0x8000_0000, 0xffff_ffff), (0x8000_0001, 0xffff_ffff), (0x8000_0000, 1)]
+        {
+            let overflow = divisor == 0 || (signed && dividend == 0x8000_0000 && divisor == 0xffff_ffff);
+            for psw in [0xb80, 0xffff_ffff, 0xb80 | sv, 0xb80 | v | av, 0x8800_0b80] {
+                state.borrow_mut().set_value_by_name("d4", dividend).unwrap();
+                state.borrow_mut().set_value_by_name("d6", divisor).unwrap();
+                state.borrow_mut().set_value_by_name("PSW", psw).unwrap();
+                cpu.set_execute_address(&(&start + offset)).unwrap();
+                // The flags are written before p-code refuses a zero divisor.
+                assert_eq!(cpu.execute_instruction().is_err(), divisor == 0);
+                let expected = (psw & !(v | av)) | if overflow { v | sv } else { 0 };
+                assert_eq!(
+                    state.borrow().get_value_by_name("PSW").unwrap(),
+                    expected,
+                    "{dividend:#x} by {divisor:#x}, signed {signed}, PSW {psw:#x}"
+                );
+            }
+        }
     }
 }
 
