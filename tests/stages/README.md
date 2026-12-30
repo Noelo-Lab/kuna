@@ -2312,6 +2312,13 @@ do a maximum, a post-increment, a value before three copies and the float of a c
 float the function reads after a call to an unknown callee is a result too when it stays in
 ST0 (#5), and an argument when it is stored for the next call (#6).
 
+`kuna-unsignedelement.xml` checks that an unsigned shift, division and remainder of an array
+element keep their sign when a loop makes the array signed, and that the signed ones stay
+compound assignments.
+
+`kuna-widesigneddivide.xml` checks that both operands of a signed 16-byte division are cast to
+`__int128` where the dividend comes in two registers, and that an unsigned one has no cast.
+
 `kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
 call with a locked prototype is that call's argument, and that the copy is printed as
 one when the callee has none.

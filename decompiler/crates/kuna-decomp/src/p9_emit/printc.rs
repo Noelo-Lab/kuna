@@ -7267,6 +7267,11 @@ impl PrintC {
             (Some(a), Some(b)) if a == b => {}
             _ => return false,
         }
+        // `r[2] >>= 3` has no place for the cast that keeps the sign of an element or a field.
+        let is_cast = |(_, walk): (String, PartialWalk)| walk.finalcast.is_some() && !walk.stack.is_empty();
+        if super::kuna_piecesign::reads_sign(opc) && self.piece_walk(fd, arch, in0, op, 0, true).is_some_and(is_cast) {
+            return false;
+        }
         // Compound assignment cannot guard an overshift or cast its signed shiftee.
         if opc == OpCode::CPUI_INT_LEFT
             && self.out_lang == crate::kuna_lang::OutLang::C
@@ -7900,10 +7905,28 @@ impl PrintC {
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
+                    if self.divides_wide_signed(fd, arch, op, slot) {
+                        self.push_op(&tokens::TYPECAST, Some(op_key(op)));
+                        self.push_atom(&Atom::syntax("__int128", TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+                    }
                     self.push_vn_ir(fd, arch, v, op);
                 }
             }
         }
+    }
+
+    /// Is input `slot` an operand of a signed sixteen-byte division `op`? Every such value prints
+    /// as `unsigned __int128`, at which C would divide unsigned. An array is no operand C can cast
+    /// to it, unless it is read as a number (`*(unsigned __int128 *)v`, [`Self::wide_piece`]).
+    fn divides_wide_signed(&self, fd: &Funcdata, arch: &Architecture, op: OpId, slot: int4) -> bool {
+        let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
+        self.out_lang == crate::kuna_lang::OutLang::C
+            && !self.options.nocasts
+            && arch.types().get_size_of_pointer() == 8
+            && fd.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_INT_SDIV | OpCode::CPUI_INT_SREM))
+            && fd.vbank().get(vn).is_some_and(|v| v.get_size() == 16)
+            && (self.local_byte_array_name(fd, arch, vn).is_none()
+                || self.options.partial_access && self.wide_piece(fd, arch, vn, op, slot, true).is_some())
     }
 
     fn emit_rust_signed_text(
@@ -12120,9 +12143,14 @@ impl PrintC {
         }
 
         if allow_cast && finalcast.is_none() && !stack.is_empty() {
-            if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
-                if super::kuna_piecesign::changes_sign(value, member) {
-                    finalcast = Some(std::rc::Rc::clone(value));
+            let value = if fd.obank().get(op).is_some_and(|o| super::kuna_piecesign::reads_sign(o.code())) {
+                crate::kuna_declhightype::merged_type(fd, vn)
+            } else {
+                fd.vbank().get(vn).map(|v| std::rc::Rc::clone(v.get_type()))
+            };
+            if let (Some(member), Some(value)) = (&ct, value) {
+                if super::kuna_piecesign::changes_sign(&value, member) {
+                    finalcast = Some(value);
                 } else {
                     finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
