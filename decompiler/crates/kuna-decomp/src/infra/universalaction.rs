@@ -899,7 +899,7 @@ pub fn universal_sched_with(
             act!(crate::p8_structure::kuna_headsink::ActionHeadSink::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
-            act!(ActionBlockStructure::boxed("blockrecovery")),
+            act!(ActionBlockStructure::boxed_printed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),
             act!(ActionStructureTransform::boxed("blockrecovery", false)),
             // (kuna, option `branchflip`, default-off) angr-SAILR-style negated-

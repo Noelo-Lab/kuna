@@ -2322,3 +2322,10 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
+the loop inside it apart. Before, the condition waited for that loop and was printed as a
+bare statement.
+
+`kuna-structunfinished.xml` checks that blocks which cannot all be folded are printed with
+gotos, and not as the unfinished structure, where two tests had lost their jumps.

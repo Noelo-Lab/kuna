@@ -1014,12 +1014,15 @@ pub struct BlockGraph {
     /// (kuna `foldentry`) Edges a fold moved from a component other than its
     /// entry onto the folded node ([`crate::p8_structure::kuna_foldentry`]).
     pub side_entries: u32,
+    /// (kuna) A structuring stopped before every block was folded, so a test may
+    /// have no jump to print. Such a tree is built again before it is printed.
+    pub unfinished: bool,
 }
 
 impl BlockGraph {
     /// Construct an empty graph.
     pub fn new() -> BlockGraph {
-        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0 }
+        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0, unfinished: false }
     }
 
     /// Borrow a block (panics on stale handle, per ADR 0001).
