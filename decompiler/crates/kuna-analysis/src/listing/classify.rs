@@ -23,8 +23,14 @@
 //!  3. **delay slots are already folded into `len`** by `one_instruction`, so
 //!     `fall_vma = vma + len` is correct — never re-decode the delay slot.
 
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
+use kuna_decomp::kuna_pcread::{reads_own_pc, Facts};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::translate::Translate;
 
 use super::model::{FlowKind, FlowType, RawOp};
 
@@ -148,6 +154,29 @@ impl FlowCapture {
 }
 
 impl Classified {
+    /// Follow a call that only reads the PC as the branch it is
+    /// ([`kuna_decomp::kuna_pcread`]), so its target is no function. One of the
+    /// `entries` is a function on other evidence and keeps the call.
+    pub(super) fn follow_pc_read(
+        &mut self,
+        facts: Option<&Facts>,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        vma: u64,
+        entries: &[u64],
+    ) {
+        let &[target] = self.calls() else { return };
+        if !reads_own_pc(facts, translate, &Address::new(Rc::clone(code_space), vma), target)
+            || entries.contains(&target)
+        {
+            return;
+        }
+        self.flow = FlowType { kind: FlowKind::UnconditionalBranch, is_jump: true, ..Default::default() };
+        self.flows.truncate(1);
+        self.call_count = 0;
+        self.fall_through = None;
+    }
+
     pub(crate) fn calls(&self) -> &[u64] {
         &self.flows[..self.call_count]
     }

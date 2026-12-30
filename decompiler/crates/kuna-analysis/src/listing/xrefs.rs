@@ -1003,6 +1003,7 @@ fn descend(
         return empty();
     };
 
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
     let coverage = super::ExecutableCoverage::from_view(view);
     let exec = &coverage.ranges;
     // A relocatable object is laid out synthetically by the loader, so the raw
@@ -1821,6 +1822,7 @@ fn descend(
                     .map(|op| RawOp { opcode: op.opcode, in0: op.ins.first().cloned() }),
             );
             let mut c = classify(&raw, vma, len);
+            c.follow_pc_read(pc_reads.as_ref(), translate, &code_space, vma, seeds);
             if stub_sites.contains(&vma) {
                 c.flow = FlowType {
                     kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,

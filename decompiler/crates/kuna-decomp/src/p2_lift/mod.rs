@@ -84,6 +84,7 @@ pub mod kuna_calleeoverride; // (kuna) a caller-stated destination for an indire
 pub mod kuna_stubtailcall; // (kuna) a loader-proven lazy-binding stub flows as a tail call
 
 pub mod kuna_ppcpcread;
+pub mod kuna_pcread; // (kuna) a call of its own return address that only reads the PC
 
 pub mod kuna_indirectreturn;
 

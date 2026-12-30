@@ -325,6 +325,7 @@ pub(super) struct ParallelInputs<'a> {
     pub painter: &'a ContextPainter,
     pub local_entries: &'a BTreeMap<u64, u64>,
     pub tail_transfers: &'a BTreeMap<u64, u64>,
+    pub pc_reads: Option<&'a kuna_decomp::kuna_pcread::Facts>,
     pub policy: WalkPolicy,
     pub detail: ListingDetail,
 }
@@ -856,6 +857,8 @@ fn run(
     let exec_ranges = inputs.exec_ranges;
     let local_entries = inputs.local_entries;
     let tail_transfers = inputs.tail_transfers;
+    let pc_reads = inputs.pc_reads;
+    let seeds = inputs.seeds;
     let policy = inputs.policy;
     let detail = inputs.detail;
 
@@ -870,6 +873,8 @@ fn run(
             exec_ranges,
             local_entries,
             tail_transfers,
+            pc_reads,
+            seeds,
             policy,
             detail,
             tables: None,

@@ -559,6 +559,16 @@ impl FlowEnvironment for ArchFlowEnv {
             |dest| self.query_call(dest).is_some())
     }
 
+    fn pc_read(&self, site: &Address, dest: &Address) -> crate::kuna_pcread::PcRead {
+        use crate::kuna_pcread::{inspect, may_read_pc, Facts, PcRead};
+        // A known function keeps its call.
+        if !may_read_pc(site, dest) || self.query_call(dest).is_some() {
+            return PcRead::No;
+        }
+        let arch = self.arch();
+        Facts::new(arch).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
+    }
+
     fn prepare_flow_override(&self, fd: &mut Funcdata, site: &Address, kind: u32) -> KunaResult<()> {
         crate::p2_lift::kuna_ppc32lrflow::align_target(fd, self.arch(), site, kind)
     }
