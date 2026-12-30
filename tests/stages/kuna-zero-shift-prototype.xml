@@ -1,0 +1,94 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+31c089f9d3e0c3909090909090909090
+31c089f1d3f88907c390909090909090
+8d4f0383f10731c0d3e08906c3909090
+897c24fc8b4c24fc31c0d3e08906c390
+85f6740831c089f9d3e0eb0289d0c390
+8b0daaff0f0031c0d3e089c289d0c390
+8b0d9aff0f0031c0d3e08907c3909090
+8b0d8aff0f0031c0d3e0894424fc8b44
+24fcc390909090909090909090909090
+8b0d6aff0f0031c0d3e083c001c39090
+8b0d5aff0f0031c0d3e009f8c3909090
+8b0d4aff0f0031c0d3e031f80fafc6c3
+</bytechunk>
+<bytechunk space="ram" offset="0x200000">00000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="count_param"/>
+<symbol space="ram" offset="0x100010" name="stored_param"/>
+<symbol space="ram" offset="0x100020" name="derived_param"/>
+<symbol space="ram" offset="0x100030" name="spilled_param"/>
+<symbol space="ram" offset="0x100040" name="phi_return"/>
+<symbol space="ram" offset="0x100050" name="copied_return"/>
+<symbol space="ram" offset="0x100060" name="plain_count"/>
+<symbol space="ram" offset="0x100070" name="frame_return"/>
+<symbol space="ram" offset="0x100090" name="constant_sum"/>
+<symbol space="ram" offset="0x1000a0" name="returned_or"/>
+<symbol space="ram" offset="0x1000b0" name="returned_product"/>
+</binaryimage>
+<!--
+  A shift of zero that shows an undeclared prototype stays as it is. P3
+  dataflow, kuna_zeroshift. x86-64 assembly, nothing declared:
+    count_param    the count is the first parameter, the result is returned
+    stored_param   the count is the second parameter, the result is stored
+    derived_param  the count is (first parameter + 3) ^ 7
+    spilled_param  the count goes through the frame
+    phi_return     the result reaches the return on one of two paths
+    copied_return  the result is copied before the return
+    frame_return   the result goes through the frame before the return
+    constant_sum   (0 << count) + 1 is returned
+    returned_or    (0 << count) | first parameter is returned
+  Two take their count from a global, show nothing about the prototype and fold:
+    plain_count       the result is stored
+    returned_product  ((0 << count) ^ first parameter) * second parameter is
+                      returned; the product stays and has its own width
+-->
+<script>
+<com>lo fu count_param</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu stored_param</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu derived_param</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu spilled_param</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu phi_return</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu copied_return</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu plain_count</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu frame_return</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu constant_sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu returned_or</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu returned_product</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Zero shift keeps a count parameter" min="1" max="1">^int4 count_param\(\w+ a0\)$</stringmatch>
+<stringmatch name="Zero shift keeps a count parameter beside a store" min="1" max="1">^void stored_param\(int4 \*a0,\w+ a1\)$</stringmatch>
+<stringmatch name="Zero shift keeps a parameter its count is derived from" min="1" max="1">^void derived_param\(\w+ a0,int4 \*a1\)$</stringmatch>
+<stringmatch name="Zero shift keeps a parameter spilled to the frame" min="1" max="1">^void spilled_param\(\w+ a0,int4 \*a1\)$</stringmatch>
+<stringmatch name="Zero shift keeps the return width through a merge" min="1" max="1">^int4 phi_return\(\w+ a0,int4 a1,int4 a2\)( // return-dupe)?$</stringmatch>
+<stringmatch name="Zero shift keeps the return width through copies" min="1" max="1">^int4 copied_return\(void\)$</stringmatch>
+<stringmatch name="Zero shift keeps the return width through the frame" min="1" max="1">^int4 frame_return\(void\)$</stringmatch>
+<stringmatch name="Zero shift keeps the return width of a constant sum" min="1" max="1">^int4 constant_sum\(void\)$</stringmatch>
+<stringmatch name="Zero shift stays beside a returned value" min="1" max="1">^  return 0 &lt;&lt; .* \| a0;$</stringmatch>
+<stringmatch name="Zero shift folds under an op that stays" min="1" max="1">^  return a0 \* a1;$</stringmatch>
+<stringmatch name="Zero shift without prototype evidence folds" min="1" max="1">^  \*a0 = 0;$</stringmatch>
+</decompilertest>

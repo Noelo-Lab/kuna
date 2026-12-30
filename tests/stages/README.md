@@ -2322,3 +2322,19 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-zero-shift.xml` checks on x86-64 that functions with a declared prototype
+return 0 for zero shifted left, right or arithmetically right by an unknown count,
+and that one shifted by the same count keeps its shift.
+
+`kuna-zero-shift-effects.xml` checks that a call and a volatile read stay when the
+count they made is no longer used, and that a zero stored through a declared
+`int4 *` keeps that type.
+
+`kuna-zero-shift-prototype.xml` checks that a shift of zero stays when it shows an
+undeclared prototype: its count is a parameter, directly, derived or spilled to the
+frame, or its result reaches the return through a merge, a copy, the frame or an
+op that would fold with it. One that shows neither folds, also when the return
+reads it through an op that stays.
+`kuna-zero-shift-sub.xml` checks on MIPS, where `$zero` is a constant from the start,
+that one subtracted from the returned value stays too.
