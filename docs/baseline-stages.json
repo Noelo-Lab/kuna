@@ -3699,6 +3699,8 @@
     "data:RETPUSHEDHALF #3: no invented argument is used as the high half of the return",
     "data:RETPUSHEDHALF #4: the same-register save/restore is unmoved, because the pop writes the register it pushed",
     "data:RETPUSHEDHALF #5: a plain register-to-register move into RDX is unmoved: no stack, no push, nothing to reject",
+    "data:RETSCRATCH #1: the updated value is returned",
+    "data:RETSCRATCH #2: the loop keeps its work",
     "data:RETSYSREG #1: a system register operand is never a returned high word",
     "data:RETSYSREG #2: a value computed in r0 is returned alone",
     "data:RETSYSREG #3: the old BASEPRI and PRIMASK are returned alone",

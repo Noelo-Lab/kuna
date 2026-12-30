@@ -12396,6 +12396,29 @@ builds of those (one lane at a time through the frame, or `pand`) keep their 8
 bytes. The stage tests `tests/stages/kuna-floatlane.xml`
 and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
+### (kuna) Scratch left in a later result register (`kuna_returnscratch.rs`)
+
+A RETURN reads every register a result may come back in, and each is scored by
+`funcdata_varnode.rs (Funcdata::only_op_use)`: a value read elsewhere is not a
+result. A value computed from it can end up in a later result register of the
+same RETURN. gcc computes a CRC step on x86-64 as `eax ^= -(eax & 1) & poly`
+with the mask in EDX, and EDX still holds it at `ret`. The walk from EAX followed
+the mask to that RETURN and counted another use, the walk from EDX found EAX, and
+neither was returned. Dead-code removal then left `void crc(void)` with an empty
+loop.
+
+The rule (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnscratch.rs
+(score)`) runs when every trial has been checked and none was accepted. It scores
+them again in order and lets the walk pass when it reaches the same RETURN
+through later slots only, with a value some operation changed on the way. The
+first trial that is then the result at every live RETURN is accepted. The scored
+value itself in a second register is still a use, and so is a result in an
+earlier register, so EDX above stays scratch. A function that already returns
+something is not scored again: a byte in EAX that a loop adds to XMM0 is an
+operand of the result, not the result. Nor is one that needed the retry pass of
+`kuna_condexeret.rs`, whose verdict stands. `tests/stages/kuna-return-scratch.xml`
+covers the CRC loop.
+
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
 x86 `div` and `idiv` write the quotient to `eax`/`rax` and the remainder to
