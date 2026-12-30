@@ -153,9 +153,7 @@ pub fn check_input_trial_use(
         let reloaded = {
             let fc = data.get_call_specs(idx);
             let t = fc.active_input().get_trial(i);
-            crate::p4_calls::kuna_restoredreturn::reloaded_argument(
-                data, fc.get_entry_address(), vn, t.get_address(), t.get_size(),
-            )
+            crate::p4_calls::kuna_restoredreturn::reloaded_argument(data, fc, vn, t.get_address(), t.get_size())
         };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
 

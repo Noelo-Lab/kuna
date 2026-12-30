@@ -36,7 +36,7 @@ use kuna_base::address::Address;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
-use crate::fspec::ParamActive;
+use crate::fspec::{FuncCallSpecs, ParamActive};
 use crate::funcdata::Funcdata;
 
 /// The user op that reloads the lower context from the area last saved, and the one that
@@ -166,8 +166,8 @@ pub enum Reloaded {
     Untaken,
 }
 
-/// Score `vn`, which the call to `entry` finds in `[addr, addr+size)`.
-pub fn reloaded_argument(data: &Funcdata, entry: &Address, vn: VarnodeId, addr: &Address, size: i32) -> Reloaded {
+/// Score `vn`, which `call` finds in `[addr, addr+size)`.
+pub fn reloaded_argument(data: &Funcdata, call: &FuncCallSpecs, vn: VarnodeId, addr: &Address, size: i32) -> Reloaded {
     let arch = data.get_arch();
     if arch.context_restore_userops.is_empty() {
         return Reloaded::Value;
@@ -176,8 +176,9 @@ pub fn reloaded_argument(data: &Funcdata, entry: &Address, vn: VarnodeId, addr: 
     if written_before_save(data, saves, addr, size, false) {
         return Reloaded::Value;
     }
+    let entry = call.get_entry_address();
     if !entry.is_invalid() {
-        if data.kuna_callee_entry_dead(entry).is_some_and(|d| d.answers() && d.never_takes(addr, size)) {
+        if crate::p4_calls::kuna_passthrough::callee_never_reads(data, call, addr, size) {
             return Reloaded::Untaken;
         }
         if crate::kuna_entryreads::callee_takes(data, entry, addr, size, false) {

@@ -49,6 +49,7 @@ both halves on every returning path, and that a D3 used as scratch is no high ha
 
 `kuna-tricore-context-arguments.xml` checks that a call after `rslcx` passes only the registers its
 callee takes, and that saving the upper context keeps no argument or result.
+`kuna-tricore-context-forwarding.xml` checks a callee that only jumps to the one that reads it.
 
 `kuna-tricore-context-external.xml` checks the same call where the callee is unknown: it passes what
 it would without the save and the restore.

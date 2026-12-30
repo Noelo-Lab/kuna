@@ -9,6 +9,8 @@
         tail_none   svlcx ; mov d4,99 ; rslcx ; j takes_none        (reads no argument)
         tail_reads  the same, j takes_d4 (d2 = d4 + 1)
         tail_set    mov d4,7 ; the same, j takes_d4
+        tail_fwd    the same as tail_reads, j forwards, which only jumps to takes_d4
+        plain_fwd   j forwards, without the save and the restore
         upper_only  svlcx ; mov d4,7 ; stucx ; rslcx ; j takes_none
         upper_ret   svlcx ; mov d2,7 ; stucx ; rslcx ; ret
     QEMU's tc37x returns 6 and 8 from tail_reads and tail_set for D4 = 5. STUCX saves D8 to
@@ -32,6 +34,7 @@ a5df004000908b14002000901dfffdff9d8000080d0000023b3006400d004002
 <symbol space="ram" offset="0x80000024" name="tail_reads"/>
 <symbol space="ram" offset="0x80000034" name="tail_set"/>
 <symbol space="ram" offset="0x80000046" name="tail_fwd"/>
+<symbol space="ram" offset="0x80000056" name="plain_fwd"/>
 <symbol space="ram" offset="0x800000ba" name="upper_only"/>
 <symbol space="ram" offset="0x800000d4" name="upper_ret"/>
 </binaryimage>
@@ -45,6 +48,12 @@ a5df004000908b14002000901dfffdff9d8000080d0000023b3006400d004002
   <com>load function tail_set</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function tail_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>load function upper_only</com>
   <com>decompile</com>
   <com>print C</com>
@@ -55,5 +64,7 @@ a5df004000908b14002000901dfffdff9d8000080d0000023b3006400d004002
 </script>
 <stringmatch name="Context arguments #1: a callee that reads nothing gets nothing" min="2" max="2">^  takes_none\(\); // tail-call$</stringmatch>
 <stringmatch name="Context arguments #2: a callee gets the one register it reads" min="2" max="2">^  return takes_d4\([^,()]+\); // tail-call$</stringmatch>
-<stringmatch name="Context arguments #3: an upper context saves no result" min="1" max="1">^void upper_ret\(void\)</stringmatch>
+<stringmatch name="Context arguments #3: a callee that hands the register on gets it, as without the restore" min="2" max="2">^  (return )?forwards\([^,()]+\); // tail-call$</stringmatch>
+<stringmatch name="Context arguments #4: every argument read after the restore is the saved D4" min="3" max="3">restoreLowerContext\(\) \+ 0x30\)</stringmatch>
+<stringmatch name="Context arguments #5: an upper context saves no result" min="1" max="1">^void upper_ret\(void\)</stringmatch>
 </decompilertest>
