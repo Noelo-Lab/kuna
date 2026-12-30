@@ -355,6 +355,13 @@ visible with cosmetic cast suppression. Rust uses the corresponding unsigned
 word casts with `from_bits` or `to_bits`. Other pointer widths and addressable
 unit sizes do not enter this path.
 
+`CONCAT44(hi,lo)` and the other pair helpers stand for unsigned values, whatever
+type the pair's readers gave it. `coreaction_casts.rs (get_output_token_piece)`
+therefore gives a `PIECE` an unsigned type, and an operation that depends on the
+sign casts it: `int v = a << 16 | b; return v >> 5;` prints
+`(int)CONCAT22(a0,a1) >> 5` on i386, where the shift without the cast is a
+logical one. An assignment, a logical shift or a sum needs no cast.
+
 The x87 integer conversions (`x87_float_to_int16/32/64`, chapter 02) produce
 signed integer bits of their own width (`coreaction_infertypes.rs
 (output_type_local)`), even when the memory they store to is later read as a

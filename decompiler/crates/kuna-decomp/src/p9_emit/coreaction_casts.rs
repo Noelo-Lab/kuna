@@ -1197,8 +1197,9 @@ fn get_output_token_piece(data: &mut Funcdata, op: OpId) -> Rc<Datatype> {
     };
     let out_size = data.vbank().get(outvn).map(|v| v.get_size()).unwrap_or(1);
     let dt = data.vn_high_type_def_facing(outvn);
-    let meta = dt.get_metatype();
-    if meta == type_metatype::TYPE_INT || meta == type_metatype::TYPE_UINT {
+    // (kuna) A `CONCAT44(hi,lo)` is unsigned however its result is used, so a
+    // signed shift, comparison or conversion of one needs its cast.
+    if dt.get_metatype() == type_metatype::TYPE_UINT {
         return dt;
     }
     match data.get_arch().types_rc() {
