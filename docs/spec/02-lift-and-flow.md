@@ -442,6 +442,12 @@ This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
 
+TriCore `DVSTEP.U E[c], E[d], D[b]` reads the partial dividend from `E[d]`
+and writes the updated quotient and remainder to the low and high halves of
+`E[c]`. Each of its eight steps compares the shifted remainder with the
+divisor as unsigned values. The sign bit of a wrapped 32-bit difference
+does not tell whether the subtraction would borrow.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

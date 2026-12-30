@@ -35,6 +35,9 @@ mod sparc_delay_slot_condition;
 #[path = "sparc_float_to_integer.rs"]
 mod sparc_float_to_integer;
 
+#[path = "tricore_dvstep.rs"]
+mod tricore_dvstep;
+
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;
 
