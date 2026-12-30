@@ -953,6 +953,9 @@ pub struct ArchContext {
     /// (kuna) CALLOTHER ids of the x87 integer conversions read by
     /// [`RuleX87Truncate`](crate::kuna_x87truncate::RuleX87Truncate).
     pub x87_float_to_int_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) CALLOTHER ids of the partial operations read by
+    /// [`RuleHexFloat`](crate::kuna_hexfloat::RuleHexFloat), or none of them.
+    pub hexagon_float_userops: Vec<kuna_base::types::uint4>,
     /// SLEIGH FIST/FISTP conversion userops and their signed output widths.
     /// Resolved by name once when building the architecture snapshot.
     pub x87_integer_userops: Vec<(kuna_base::types::uint4, int4)>,
@@ -1988,6 +1991,7 @@ impl ArchContext {
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
             x87_float_to_int_userops: Vec::new(),
+            hexagon_float_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
             sve_cntb_userop: None,

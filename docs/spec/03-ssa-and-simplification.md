@@ -5212,6 +5212,23 @@ x87 converts to the integer indefinite value when invalid is masked, take
 `FLOAT_TRUNC`'s unspecified result, as for `FISTTP`. Not settable: the rewrite
 is the conversion the instruction performs under that control word.
 
+**hexfloat** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_hexfloat.rs
+(RuleHexFloat)`, oppool1, fires on CALLOTHER. *Pattern:* the last operation of
+one of the two sequences LLVM writes for a Hexagon floating operation. A V67
+`double` product is `dfmpyfix` of both operands, `dfmpyll`, the two `dfmpylh`
+and `dfmpyhh`. A `float` quotient starts from `sfrecipa`, `sffixupn` and
+`sffixupd`, refines the reciprocal twice and the quotient twice, and ends in
+`sfmpy:scale` with the exponent `sfrecipa` returned. *Rewrite:* the last
+operation becomes `FLOAT_MULT` or `FLOAT_DIV` of the original operands, and the
+named operations that nothing reads any more are deleted. *Bounds:* every
+operation, its operands and their order must match, with one freedom: either
+`dfmpylh` may come first. No intermediate value may be read elsewhere. The
+shorter division of `-ffast-math` keeps its operations, because its result is
+not correctly rounded. As for the other floating operations, the sticky status
+bits in `USR` are not modeled. Not settable: each sequence returns the IEEE
+result in all four rounding modes.
+
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
 (RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS and

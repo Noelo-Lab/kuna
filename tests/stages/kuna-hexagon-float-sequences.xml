@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- clang 21 -mv68 -O2:
+       double mul(double a, double b) { return a * b; }
+       double mac(double a, double b, double c) { return a * b + c; }
+       float quotient(float a, float b) { return a / b; }
+     and with -ffast-math, whose division is not correctly rounded:
+       float fast(float a, float b) { return a / b; } -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+644240e8 66c042e8 60c6a4e8 60c604ea 60c406ea 604684ea 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">
+664240e8 60c042e8 62c0a6e8 62c006ea 62c600ea 62c086ea 604402e8 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1080" readonly="true">
+8341e0eb 2741c0eb 0040f803 04c00078 0241c0eb 0040f803 05c00078 e4c307ef
+00400008 00400276 06c06270 c3c304ef c04302ef e5c307ef e64007ef c3c305ef
+c0c306ef e2c700ef 804362ef 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1100" readonly="true">
+8241e0eb 2341c0eb 0040f803 04c00078 0040f803 06c00078 e4c203ef c2c204ef
+e64203ef 03c1c0eb c2c206ef 004342eb 00c09f52
+</bytechunk>
+<!-- mul with the operands of the second dfmpylh in the order of the first. -->
+<bytechunk space="ram" offset="0x1180" readonly="true">
+644240e8 66c042e8 60c6a4e8 60c604ea 60c604ea 604684ea 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="mul"/>
+<symbol space="ram" offset="0x1040" name="mac"/>
+<symbol space="ram" offset="0x1080" name="quotient"/>
+<symbol space="ram" offset="0x1100" name="fast"/>
+<symbol space="ram" offset="0x1180" name="unbalanced"/>
+</binaryimage>
+<script>
+  <com>lo fu mul</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mac</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu quotient</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fast</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unbalanced</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="HEXFLOAT #1: a double product" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* a2;</stringmatch>
+<stringmatch name="HEXFLOAT #2: a product and a sum" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* .*CONCAT44\(a3,a2\) \}\)\.to \+ a4;</stringmatch>
+<stringmatch name="HEXFLOAT #3: a float quotient" min="1" max="1">return a0 / a1;</stringmatch>
+<stringmatch name="HEXFLOAT #4: the fast division keeps its estimate" min="1" max="1">reciprocal\(</stringmatch>
+<stringmatch name="HEXFLOAT #5: other middle products are no multiplication" min="1" max="1">dfmpyhh\(</stringmatch>
+</decompilertest>
