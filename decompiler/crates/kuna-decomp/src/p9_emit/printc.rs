@@ -5692,7 +5692,8 @@ impl PrintC {
         {
             return true;
         }
-        crate::p9_emit::kuna_stackmarkers::nonprinting(fd, op)
+        crate::kuna_entryregister::restates_shared_storage(fd, op)
+            || crate::p9_emit::kuna_stackmarkers::nonprinting(fd, op)
     }
 
     /// (kuna) Is `blk` a `0`/`1` select diamond that the S8 `iteboolean` pass

@@ -5878,6 +5878,8 @@
     "data:enabled short store retains base",
     "data:entry value reaches the number call at every overlap level",
     "data:entry value reaches the push call at every overlap level",
+    "data:entry-register #1: only the named function reads the stated value",
+    "data:entry-register #2: the other function still reads the register",
     "data:equal-width float initializes from its formal input",
     "data:equal-width input has no uninitialized shadow local",
     "data:errtail #1: default, the second guard prints as a guard clause",

@@ -316,6 +316,7 @@ impl Action for ActionConstbase {
             data.op_set_opcode_code(op, OpCode::CPUI_COPY);
             data.op_set_input(op, vnin, 0).expect("ActionConstbase: opSetInput");
             data.op_insert_begin(op, bb);
+            crate::kuna_entryregister::mark(data, op, &ctx.loc);
         }
         0
     }

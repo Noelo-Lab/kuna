@@ -817,6 +817,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
+| `entry-register <func> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -853,6 +854,19 @@ enumeration's constant, is a macro of the exported C's header (`NULL`), or is so
 says so; a global that starts inside a `data` object keeps its name. A later `data`,
 `import` or `function` that gives something else the name is rejected, and so is a C
 declaration that gives it to a type or an enumeration's constant.
+
+An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
+that function alone: its callers, its callees and every other function are decompiled as
+without it. It replaces a value the processor specification or the loader gives the same
+storage (x86's `DF = 0`). A register the function shares with the rest of the program as a
+variable is not assigned the value in the C, since it holds it already. The
+directive is rejected, with why, for a function or register that does not exist, a register
+of more than 8 bytes, a value that does not fit, the stack pointer, a volatile register, a
+second value for the same storage, and a register that can pass an argument unless the
+function's parameters are declared (`prototype`), since the function would lose a parameter
+its callers pass. In a run of several functions the named one is decompiled a second time,
+without the value, for what the others learn of it. If the signature recovered under the
+value then takes or returns something else, the directive has a warning; declare the prototype.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The
