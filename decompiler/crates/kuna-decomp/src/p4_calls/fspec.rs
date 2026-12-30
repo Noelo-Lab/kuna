@@ -8194,8 +8194,13 @@ impl FuncCallSpecs {
         // Record the indirect->direct redirect so that, on the restart this method
         // schedules, `FlowInfo::setupCallindSpecs` (`applyIndirect`) rebuilds the
         // CALLIND straight as a direct CALL to the resolved target.
-        let site = self.op_addr(data);
-        data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        // (kuna) The redirect is kept by address. With another computed transfer in
+        // the instruction it would reach both, so this call is only rebuilt in place.
+        let shared = data.shares_transfer_address(self.op);
+        if !shared {
+            let site = self.op_addr(data);
+            data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        }
 
         // Try our best to merge existing prototype with the one just handed.
         let mut newinput: Vec<Option<VarnodeId>> = Vec::new();
@@ -8213,6 +8218,9 @@ impl FuncCallSpecs {
                 self.commit_new_outputs(data, &mut newoutput)?;
                 return Ok(()); // don't restart
             }
+        }
+        if shared {
+            return Ok(());
         }
         data.set_restart_pending(true);
         // (kuna) restart observability

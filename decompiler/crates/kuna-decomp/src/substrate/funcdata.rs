@@ -3031,19 +3031,47 @@ impl Funcdata {
     }
 
     /// Find the jump table associated with a BRANCHIND op, or `None` (C++
-    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`): look up the table whose
-    /// `getOpAddress()` matches the op's address.
+    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`).
     pub fn find_jump_table(&self, op: OpId) -> Option<&crate::jumptable::JumpTable> {
-        let addr = self.obank().get(op)?.get_addr();
-        self.jumpvec.iter().find(|jt| jt.get_op_address() == addr)
+        self.find_jump_table_index(op).map(|idx| &self.jumpvec[idx])
+    }
+
+    /// Does the instruction of `op` hold another BRANCHIND or CALLIND? What is
+    /// kept under its address alone then names no single transfer. An unresolved
+    /// BRANCHIND becomes a CALLIND. A destroyed operation stays in the bank as a
+    /// dead one, but every operation is dead while flow is followed, so only
+    /// those in the state of `op` count.
+    pub fn shares_transfer_address(&self, op: OpId) -> bool {
+        self.obank().get(op).is_some_and(|o| {
+            self.obank().iter_at(o.get_addr()).any(|(_, other)| {
+                other != op
+                    && self.obank().get(other).is_some_and(|other| {
+                        matches!(other.code(), OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND)
+                            && other.is_dead() == o.is_dead()
+                    })
+            })
+        })
     }
 
     /// Index of the jump table associated with a BRANCHIND op (companion to
     /// [`find_jump_table`](Self::find_jump_table) for the `collectEdges` consult,
     /// which needs the index to read the out-edge address table).
+    ///
+    /// (kuna) The table linked to `op` itself comes first. Upstream takes the
+    /// first one at its address, which is only right for the single BRANCHIND
+    /// of an instruction.
     pub fn find_jump_table_index(&self, op: OpId) -> Option<usize> {
-        let addr = self.obank().get(op)?.get_addr().clone();
-        self.jumpvec.iter().position(|jt| *jt.get_op_address() == addr)
+        let addr = self.obank().get(op)?.get_addr();
+        let mut at_address = None;
+        for (idx, jt) in self.jumpvec.iter().enumerate() {
+            if jt.get_op_address() == addr {
+                if jt.get_indirect_op() == Some(op) {
+                    return Some(idx);
+                }
+                at_address.get_or_insert(idx);
+            }
+        }
+        at_address.filter(|_| !self.shares_transfer_address(op))
     }
 
     /// Perform an entire heritage pass linking Varnode reads to writes (C++
