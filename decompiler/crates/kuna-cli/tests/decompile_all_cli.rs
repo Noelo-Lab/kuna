@@ -5762,6 +5762,9 @@ fn a_zero_extended_narrow_load_round_trips_through_the_printed_c() {
     }
 }
 
+// The x86-64 cast fixtures use signed plain char. The host compiler may default to unsigned.
+const CAST_FIXTURE_CHAR_FLAG: &str = "-fsigned-char";
+
 /// (kuna `castimplied`) A cast C's own conversion already performs is left out,
 /// and a cast that changes the value stays.  The fixture widens values into libc
 /// arguments, into variables of the wider type, out through `return`, and under
@@ -5856,6 +5859,7 @@ int main(void) {
                 )
                 .unwrap();
                 let out = Command::new(cc)
+                    .arg(CAST_FIXTURE_CHAR_FLAG)
                     .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
                     .capped_output()
@@ -6315,6 +6319,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(["-std=gnu11", level, "-w", "-Wno-error=int-conversion", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                         .args(common::CC_GCC15_DEMOTE)
                         .capped_output()
@@ -6566,6 +6571,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(common::CC_GCC15_DEMOTE)
                         .args([
                             "-std=gnu11", level, "-w", "-fno-strict-aliasing", "-fwrapv", "-Wno-error=int-conversion", "-Werror=incompatible-pointer-types",
