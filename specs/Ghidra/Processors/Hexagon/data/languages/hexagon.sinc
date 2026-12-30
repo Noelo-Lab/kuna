@@ -1783,6 +1783,9 @@ EndOfLoop: " :endloop0 :endloop1" 	is parse1=2 & parse2=2 & CheckLpcfg { # Last 
 
 # CrossBuild: 
 # - include <<COMMIT>> <<COMMIT_COND>> and <<FLOW>> pcode for all instructions in packet 
+# - vector instructions run in <<EXEC_VECTOR>>, after <<FORWARD>> has put the vectors that the packet loads
+#   with .cur or .tmp in their registers. An instruction that reads one may come before the load.
+#   <<RESTORE>> puts the old vector back after a .tmp.
 
 CrossBuildAddr0: loc      is epsilon [ loc = inst_start; ]      { export *:4 loc; }
 CrossBuildAddr1: loc      is epsilon [ loc = inst_start - 4; ]  { export *:4 loc; }
@@ -1790,15 +1793,24 @@ CrossBuildAddr2: loc      is epsilon [ loc = inst_start - 8; ]  { export *:4 loc
 CrossBuildAddr3: loc      is epsilon [ loc = inst_start - 12; ] { export *:4 loc; }
 
 CrossBuild:      is packetOffset=0 & CrossBuildAddr0 [ phase=8; ]	{
-    crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr0,FORWARD;
+	crossbuild CrossBuildAddr0,EXEC_VECTOR;
+	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr0,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT_COND;
 	ReturnAddr = inst_next; 
 	crossbuild CrossBuildAddr0,FLOW;
 }
 CrossBuild:      is packetOffset=1 & CrossBuildAddr0 & CrossBuildAddr1	[ phase=8; ] { 
-    crossbuild CrossBuildAddr1,EXEC_COND;
-    crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr1,EXEC_COND;
+	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,FORWARD;
+	crossbuild CrossBuildAddr1,EXEC_VECTOR;
+	crossbuild CrossBuildAddr0,EXEC_VECTOR;
+	crossbuild CrossBuildAddr1,RESTORE;
+	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr1,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT;
 	crossbuild CrossBuildAddr1,COMMIT_COND;
@@ -1808,9 +1820,18 @@ CrossBuild:      is packetOffset=1 & CrossBuildAddr0 & CrossBuildAddr1	[ phase=8
 	crossbuild CrossBuildAddr0,FLOW;
 }
 CrossBuild:      is packetOffset=2 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBuildAddr2 [ phase=8; ]	{
-    crossbuild CrossBuildAddr2,EXEC_COND;
-    crossbuild CrossBuildAddr1,EXEC_COND;
-    crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr2,EXEC_COND;
+	crossbuild CrossBuildAddr1,EXEC_COND;
+	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr2,FORWARD;
+	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,FORWARD;
+	crossbuild CrossBuildAddr2,EXEC_VECTOR;
+	crossbuild CrossBuildAddr1,EXEC_VECTOR;
+	crossbuild CrossBuildAddr0,EXEC_VECTOR;
+	crossbuild CrossBuildAddr2,RESTORE;
+	crossbuild CrossBuildAddr1,RESTORE;
+	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr2,COMMIT;
 	crossbuild CrossBuildAddr1,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT;
@@ -1827,6 +1848,18 @@ CrossBuild:      is packetOffset=3 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBu
 	crossbuild CrossBuildAddr2,EXEC_COND;
 	crossbuild CrossBuildAddr1,EXEC_COND;
 	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr3,FORWARD;
+	crossbuild CrossBuildAddr2,FORWARD;
+	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,FORWARD;
+	crossbuild CrossBuildAddr3,EXEC_VECTOR;
+	crossbuild CrossBuildAddr2,EXEC_VECTOR;
+	crossbuild CrossBuildAddr1,EXEC_VECTOR;
+	crossbuild CrossBuildAddr0,EXEC_VECTOR;
+	crossbuild CrossBuildAddr3,RESTORE;
+	crossbuild CrossBuildAddr2,RESTORE;
+	crossbuild CrossBuildAddr1,RESTORE;
+	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr3,COMMIT;
 	crossbuild CrossBuildAddr2,COMMIT;
 	crossbuild CrossBuildAddr1,COMMIT;

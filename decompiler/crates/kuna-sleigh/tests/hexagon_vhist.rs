@@ -103,6 +103,11 @@ fn vector_products_z_register_and_nontemporal_stores_are_lifted() {
         (0x2c17c100, "vmem Z,(R23+#0x1)"),
         (0x2c97c800, "vmem.if(P1) Z,(R23)"),
         (0x9212e140, "memcpy R18,R1,M1"),
+        // Bit 21 negates the condition of a move, but not of vcombine.
+        (0x1a64c228, "vcombine.if(P1) V9V8,V2,V4"),
+        (0x1a44c228, "vcombine.if(!P1) V9V8,V2,V4"),
+        (0x1a00c228, "assign.if(P1) V8,V2"),
+        (0x1a20c228, "assign.if(!P1) V8,V2"),
         // Bit 22 is the hint.
         (0x2822c102, "vmem (R2+#0x1),V2"),
         (0x2862c102, "vmem:nt (R2+#0x1),V2"),
