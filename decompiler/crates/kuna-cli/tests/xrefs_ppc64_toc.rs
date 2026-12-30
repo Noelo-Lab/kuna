@@ -5,14 +5,18 @@ use crate::common;
 use object::{Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
 use serde_json::Value;
 
-fn rows(image: &str, args: &[&str]) -> Vec<Value> {
+fn report(image: &str, args: &[&str]) -> Value {
     let image = common::fixture(image);
     let mut argv = vec!["xrefs", image.as_str()];
     argv.extend(args);
     argv.push("--json");
     let (stdout, stderr, status) = common::run_kuna(&argv);
     assert_eq!(status, 0, "{argv:?}\n{stderr}\n{stdout}");
-    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    serde_json::from_str(&stdout).unwrap()
+}
+
+fn rows(image: &str, args: &[&str]) -> Vec<Value> {
+    let doc = report(image, args);
     doc["xrefs"].as_array().unwrap().clone()
 }
 
@@ -47,6 +51,256 @@ fn slot(image: &str, name: &str) -> u64 {
             _ => None,
         })
         .unwrap_or_else(|| panic!("{name} in {image}"))
+}
+
+/// GCC loads the table pointer from the TOC in the small model and
+/// adds a split offset to r2 in the medium model.
+#[test]
+fn a_toc_switch_reaches_the_import_read_in_each_case() {
+    for (image, dispatch) in [
+        ("toc_switch_ppc64_small.so", "0x35c"),
+        ("toc_switch_ppc64_medium.so", "0x350"),
+        ("toc_switch_ppc64le_small.so", "0x354"),
+        ("toc_switch_ppc64le_medium.so", "0x348"),
+    ] {
+        let readers = rows(image, &["--to", "first"]);
+        assert_eq!(readers.len(), 1, "{image}");
+        assert_eq!(readers[0]["from_function"]["name"], "choose");
+        assert_eq!(readers[0]["kind"], "read");
+        let cases = rows(image, &["--from", dispatch, "--kind", "jump"]);
+        assert_eq!(cases.len(), 6, "{image}");
+        let refs = rows(image, &["--from", "choose"]);
+        for name in ["first", "second", "third", "fourth", "fifth", "sixth"] {
+            let word = slot(image, name);
+            assert!(refs.iter().any(|r| r["kind"] == "read" && r["to_address"] == word), "{image}: {name}");
+        }
+    }
+}
+
+const ELF_V1: &str = "toc_switch_ppc64_small.so";
+const ELF_V2: &str = "toc_switch_ppc64le_small.so";
+
+/// In both linked images the instruction addresses are also file offsets.
+fn patched_switch(image: &str, change: impl FnOnce(&mut Vec<u8>), args: &[&str]) -> Value {
+    let mut bytes = std::fs::read(common::fixture(image)).unwrap();
+    change(&mut bytes);
+    let path = common::scratch_file("toc-switch", "so");
+    std::fs::write(&path, bytes).unwrap();
+    let doc = report(path.to_str().unwrap(), args);
+    std::fs::remove_file(path).unwrap();
+    doc
+}
+
+fn word(bytes: &mut [u8], at: usize, value: u32) {
+    let word = if bytes[5] == object::elf::ELFDATA2MSB { value.to_be_bytes() } else { value.to_le_bytes() };
+    bytes[at..at + 4].copy_from_slice(&word);
+}
+
+#[test]
+fn toc_switch_uses_the_relocation_addend_and_signed_deltas() {
+    let doc = patched_switch(ELF_V1, |b| {
+        // A working register is safe here. The rotate discards its high half.
+        word(b, 0x340, 0x280b_0002); // cmplwi r11,2
+        word(b, 0x34c, 0x796b_1788); // rldic r11,r11,2,30
+        word(b, 0x350, 0x7d2a_5aaa); // lwax r9,r10,r11
+        // Leave the TOC word empty. Move the table into padding after the cases.
+        word(b, 0xf0c, 0);
+        word(b, 0x2ac, 0x3e8); // R_PPC64_RELATIVE addend
+        for (i, target) in [0x3a0u32, 0x3b0, 0x3c0].into_iter().enumerate() {
+            word(b, 0x3e8 + i * 4, target.wrapping_sub(0x3e8));
+        }
+    }, &["--from", "0x35c", "--kind", "jump"]);
+    let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+    assert_eq!(targets, [0x3a0, 0x3b0, 0x3c0]);
+}
+
+#[test]
+fn toc_switch_needs_a_stable_base_and_a_bounded_selector() {
+    let reject = |change: fn(&mut [u8])| {
+        let doc = patched_switch(ELF_V1, |b| change(b), &["--from", "0x35c", "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "{doc}");
+    };
+    reject(|b| word(b, 0x344, 0x4185_009c)); // bgt cr1, but cmplwi sets cr0
+    reject(|b| word(b, 0x364, 3)); // misaligned target inside the table
+    reject(|b| word(b, 0x364, 0x8000_0000)); // not code
+    reject(|b| word(b, 0x294, 0x9f40)); // .opd states a different TOC base
+    reject(|b| word(b, 0x2a4, 20)); // GLOB_DAT instead of RELATIVE
+    reject(|b| {
+        // r11 is not a zero-extended argument. cmplwi leaves its high bits unchecked.
+        word(b, 0x340, 0x280b_0005);
+        word(b, 0x34c, 0x796b_1764); // sldi r11,r11,2
+        word(b, 0x350, 0x7d2a_5aaa); // lwax r9,r10,r11
+    });
+}
+
+#[test]
+fn toc_switch_needs_an_independent_entry_for_an_argument() {
+    // The ELFv1 descriptor points elsewhere. Asking for the compare
+    // explicitly does not make its selector an incoming argument.
+    let doc = patched_switch(ELF_V1, |b| {
+        word(b, 0x27c, 0x3e0); // descriptor entry relocation addend
+        word(b, 0xeec, 0x3e0); // descriptor file bytes
+    }, &["--from", "0x340", "--kind", "read"]);
+    assert_eq!(doc["count"], 1); // just the table pointer
+}
+
+#[test]
+fn toc_switch_needs_a_fresh_argument_at_the_entry() {
+    let doc = patched_switch(ELF_V1, |b| {
+        // Move choose forward one word. A case now branches to an
+        // instruction that changes r3 and falls into the comparison.
+        b.copy_within(0x340..0x3e8, 0x344);
+        word(b, 0x27c, 0x344);
+        word(b, 0xeec, 0x344);
+        word(b, 0x2ac, 0x364);
+        word(b, 0x340, 0x7863_07c6); // sldi r3,r3,32
+        word(b, 0x3b0, 0x4bff_ff90); // b 0x340
+    }, &["--from", "0x360", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_checks_the_entry_setup_even_with_a_full_width_compare() {
+    let doc = patched_switch(ELF_V2, |b| {
+        word(b, 0x338, 0x2823_0005); // cmpldi r3,5
+        word(b, 0x2a0, 0x330); // relocation writes the entry pair
+    }, &["--from", "0x354", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_requires_an_immutable_table() {
+    for (at, value) in [
+        (0x44, 7), // The text PT_LOAD is writable despite the section flags.
+        (0x2a0, 0x35a), // An unaligned relocation overlaps two deltas.
+        (0x2a0, 0x340), // The loader writes the ld instruction.
+        (0x290, 0), // R_PPC64_NONE, leaving an unrebased pointer.
+        (0xe78, 0x290), // DT_RELA extends beyond the readable relocations.
+    ] {
+        let doc = patched_switch(ELF_V2, |b| word(b, at, value), &["--from", "0x354", "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "edit at {at:#x}");
+    }
+}
+
+#[test]
+fn toc_switch_declines_a_symbol_sized_copy() {
+    let doc = patched_switch(ELF_V2, |b| {
+        word(b, 0x2a0, 0x310); // Copy starts well before the code and table.
+        word(b, 0x2a8, object::elf::R_PPC64_COPY);
+        word(b, 0x238, 0x68); // st_size of the copied symbol
+    }, &["--from", "0x354", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_needs_relro_protection_on_every_possible_page_size() {
+    let doc = patched_switch(ELF_V2, |b| {
+        // Put the second load at a file offset congruent to its VMA
+        // even on 64 KiB pages. RELRO ends at 0x2000.
+        b.resize(0x2000, 0);
+        b.copy_within(0xe10..0xf40, 0x1e10);
+        word(b, 0x80, 0x1e10);
+    }, &["--from", "0x354", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_accepts_a_local_entry_call_but_not_a_jump_back_to_an_argument() {
+    let args = ["--from", "0x354", "--kind", "jump"];
+    // A case calls the local entry, discovered after the switch.
+    let called = patched_switch(ELF_V2, |b| word(b, 0x39c, 0x4bff_ff9d), &args);
+    assert_eq!(called["count"], 6);
+    for branch in [0x4bff_ff9c, 0x4bff_ff94] { // branch to local or global entry
+        let jumped = patched_switch(ELF_V2, |b| word(b, 0x39c, branch), &args);
+        assert_eq!(jumped["count"], 0);
+    }
+}
+
+#[test]
+fn toc_switch_rejects_an_invalid_first_word_even_at_the_minimum_ceiling() {
+    let doc = patched_switch(ELF_V1, |b| word(b, 0x360, 3),
+        &["--from", "choose", "--option", "jumptablemax", "1"]);
+    assert_eq!(doc["coverage"]["unread_tables_count"], 1);
+}
+
+#[test]
+fn toc_switch_needs_switchextent_only_for_an_inferred_argument_width() {
+    let args = ["--from", "0x35c", "--kind", "jump", "--option", "switchextent", "off"];
+    assert!(rows(ELF_V1, &args).is_empty());
+    // cmpldi checks the entire selector. No inference is needed.
+    let doc = patched_switch(ELF_V1, |b| word(b, 0x340, 0x2823_0005), &args);
+    assert_eq!(doc["count"], 6);
+}
+
+#[test]
+fn toc_switch_rejects_a_writable_slot() {
+    let doc = patched_switch(ELF_V1, |b| {
+        // Turn the last program header (GNU_RELRO) into PT_NULL.
+        assert_eq!(&b[0xe8..0xec], &object::elf::PT_GNU_RELRO.to_be_bytes());
+        word(b, 0xe8, 0);
+    }, &["--from", "0x35c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_does_not_give_cases_a_replaced_toc_pointer() {
+    let doc = patched_switch(ELF_V1, |b| {
+        word(b, 0x348, 0xe842_8008); // ld r2,-32760(r2)
+        word(b, 0x350, 0x7d22_1aaa); // lwax r9,r2,r3
+        word(b, 0x354, 0x7d29_1214); // add r9,r9,r2
+    }, &["--to", "first"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_rejects_a_join_from_a_longer_default_path() {
+    let doc = patched_switch(ELF_V1, |b| {
+        // The default reaches the scale after the other path reaches bctr.
+        word(b, 0x344, 0x4181_003c); // bgt 0x380
+        word(b, 0x38c, 0x6000_0000); // nop
+        word(b, 0x39c, 0x4bff_ffb0); // b 0x34c
+    }, &["--from", "0x35c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+    assert_eq!(doc["coverage"]["unread_tables_count"], 1);
+}
+
+#[test]
+fn toc_switch_loses_its_proof_when_a_case_bypasses_the_guard() {
+    for branch in [0x4bff_ffa4, 0x4bff_ff94] { // b 0x350 (lwax) or 0x340 (entry)
+        let doc = patched_switch(ELF_V1, |b| word(b, 0x3ac, branch), &["--from", "choose"]);
+        assert_eq!(doc["coverage"]["unread_tables_count"], 1);
+        assert_eq!(doc["count"], 1); // Only the TOC word. No speculative case reads.
+    }
+}
+
+#[test]
+fn toc_switch_respects_the_table_ceiling() {
+    for (limit, jumps) in [("1", 0), ("2", 2)] {
+        let doc = report(ELF_V1,
+            &["--from", "0x35c", "--kind", "jump", "--option", "jumptablemax", limit]);
+        assert_eq!(doc["count"], jumps);
+        assert_eq!(doc["coverage"]["unread_tables_count"], 0);
+    }
+}
+
+#[test]
+fn toc_switch_votes_for_calls_to_known_function_entries() {
+    // Give three of the six destinations function symbols in .symtab.
+    let vote = |back_edge| patched_switch(ELF_V2, |b| {
+        if back_edge { word(b, 0x35c, 0xffff_ffd8); } // one target is the global entry
+        let file = object::File::parse(b.as_slice()).unwrap();
+        let (start, _) = file.section_by_name(".symtab").unwrap().file_range().unwrap();
+        let text = file.section_by_name(".text").unwrap().index().0;
+        for (i, entry) in [0x390, 0x3a0, 0x3b0].into_iter().enumerate() {
+            let at = start as usize + (14 + i) * 24;
+            b[at + 4] = 0x12; // STB_GLOBAL, STT_FUNC
+            b[at + 6..at + 8].copy_from_slice(&(text as u16).to_le_bytes());
+            word(b, at + 8, entry);
+            word(b, at + 16, 16);
+        }
+    }, &["--from", "0x354", "--kind", "call", "--option", "calltable", "on"]);
+    assert_eq!(vote(false)["count"], 6);
+    assert_eq!(vote(true)["count"], 0);
 }
 
 /// The last is a position-dependent executable, whose global entries the

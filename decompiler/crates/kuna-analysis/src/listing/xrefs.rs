@@ -82,6 +82,7 @@ use super::classify::{absolute_branch_target, classify};
 use super::context::ContextPainter;
 use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
+use super::kuna_ppc64switch;
 use super::kuna_ppc64toc;
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
@@ -999,8 +1000,32 @@ fn descend(
     measure: bool,
     interior_walks: bool,
 ) -> XrefIndex {
+    // A newly reached case can disprove the dispatch that reached it.
+    // Discard that walk, including all its speculative descendants. Retry
+    // without the rejected sites, then without TOC switches if necessary.
+    let mut excluded = Some(HashSet::new());
+    loop {
+        match descend_once(view, arch, translate, seeds, focus, (unflagged, declared), measure, interior_walks, excluded.as_ref()) {
+            Ok(index) => return index,
+            Err(bad) => excluded = excluded.filter(|set| set.is_empty()).map(|_| bad),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn descend_once(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+    focus: &[u64],
+    (unflagged, declared): (&[(u64, u64)], &[u64]),
+    measure: bool,
+    interior_walks: bool,
+    excluded: Option<&HashSet<u64>>,
+) -> Result<XrefIndex, HashSet<u64>> {
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else {
-        return empty();
+        return Ok(empty());
     };
 
     let coverage = super::ExecutableCoverage::from_view(view);
@@ -1162,6 +1187,9 @@ fn descend(
     let mut gotbase = kuna_ppcgotbase::GotBase::default();
     // (kuna) `ppc64toc`: the rows of the bodies read so far, filed after the walk.
     let mut toc_rows = kuna_ppc64toc::Pending::default();
+    let mut toc_dispatches = Vec::new();
+    let mut toc_fallthroughs = HashSet::new();
+    let toc_image = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -1448,6 +1476,8 @@ fn descend(
                         st = State::new(&seed_set, measure || preserve_bodies);
                         gotbase.reset();
                         toc_rows.reset();
+                        toc_dispatches.clear();
+                        toc_fallthroughs.clear();
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1647,6 +1677,7 @@ fn descend(
         let mut after_call: HashSet<u64> = HashSet::new();
         let mut callees: Vec<u64> = Vec::new();
         let mut insn_queue = VecDeque::from([(entry, entry_mode)]);
+        let mut toc_jumps = VecDeque::new();
         let body_range = admitted.contains(&entry)
             .then(|| unflagged[unflagged.partition_point(|&(lo, _)| lo <= entry) - 1]);
         // (kuna) `switchtable`: the dispatches this body's decoding filled the gap
@@ -1745,7 +1776,7 @@ fn descend(
                 }
             }
             insn_queue.pop_front()
-        }) {
+        }).or_else(|| toc_jumps.pop_front()) {
             if st.decoded.contains(&vma) {
                 continue; // already decoded (the VisitStat dedup)
             }
@@ -1783,6 +1814,18 @@ fn descend(
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
                 continue; // undecodable (or zero-length): stop this path
             };
+            // Finish direct paths first. A longer default path can branch
+            // past the guard, invalidating the dispatch and forcing a retry
+            // of the entire image. Revisit just the bctr on an empty queue.
+            if toc.is_some() && !insn_queue.is_empty()
+                && cap.ops().last().is_some_and(|op| op.opcode == OpCode::CPUI_BRANCHIND)
+                && toc.as_ref().zip(pool.as_ref()).is_some_and(|(toc, p)| {
+                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries).is_some()
+                })
+            {
+                toc_jumps.push_back((vma, mode));
+                continue;
+            }
             // Bytes under `$d` are data. An interior walk stops there; reaching
             // them other than past a call, it was decoding data.
             if interior.is_some() && under_data(markers.as_deref().unwrap_or_default(), vma, u64::from(len)) {
@@ -2075,16 +2118,36 @@ fn descend(
                             &reach,
                             thumb_tables.as_ref(),
                         );
-                        if let (Some(gap), Some(branch)) = (read.gap, branch) {
-                            if read.cases.is_empty() && read.stated.is_none() {
-                                waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
+                        let dispatch = if toc.is_some() && read.cases.is_empty()
+                            && excluded.is_some_and(|set| !set.contains(&vma))
+                        {
+                            toc.as_ref().and_then(|toc| {
+                                // A user focus can seed a walk, but it is
+                                // not evidence of an incoming ABI argument.
+                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
+                                if !st.straight(&site) { return None; }
+                                let file = view.object()?;
+                                let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
+                                let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
+                                Some((site, cases))
+                            })
+                        } else { None };
+                        if let Some((site, targets)) = dispatch {
+                            cases = targets;
+                            stated = Some(site.count);
+                            toc_dispatches.push(site);
+                        } else {
+                            if let (Some(gap), Some(branch)) = (read.gap, branch) {
+                                if read.cases.is_empty() && read.stated.is_none() {
+                                    waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
+                                }
                             }
+                            if let Some(branch) = branch.filter(|_| read.deferred || read.revalue) {
+                                deferred.push_back((vma, mode, branch.clone(), read.revalue));
+                            }
+                            (cases, stated) = (read.cases, read.stated);
+                            unbounded = read.unbounded;
                         }
-                        if let Some(branch) = branch.filter(|_| read.deferred || read.revalue) {
-                            deferred.push_back((vma, mode, branch.clone(), read.revalue));
-                        }
-                        (cases, stated) = (read.cases, read.stated);
-                        unbounded = read.unbounded;
                     }
                     // A dispatch that names no address rendered nothing above,
                     // and a row whose instruction column is blank does not say
@@ -2175,6 +2238,9 @@ fn descend(
                     falls: c.fall_through.is_some() || c.branches().contains(&end),
                     branches: !c.branches().is_empty(),
                 };
+                if flow.falls && extent_entries.contains(&end) {
+                    toc_fallthroughs.insert(end);
+                }
                 toc_body.push(kuna_ppc64toc::summarize(toc, vma, flow, &c.flows, cap.ops()));
                 toc_joins.extend(c.branches().iter().filter(|&&to| to != end));
             }
@@ -2281,7 +2347,14 @@ fn descend(
     }
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
     if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
-        for (vma, to, kind) in toc_rows.finish(toc, &st.funcs, file) {
+        let rows = toc_rows.finish(toc, &st.funcs, file);
+        let rejected: HashSet<u64> = toc_dispatches.iter()
+            .filter(|site| !st.straight(site) || rows.binary_search(&site.source).is_err()
+                || (site.inferred && toc_fallthroughs.contains(&site.first)))
+            .map(|site| site.jump)
+            .collect();
+        if !rejected.is_empty() { return Err(rejected); }
+        for (vma, to, kind) in rows {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
@@ -2362,7 +2435,7 @@ fn descend(
             _ => index.called_spans.push(span),
         }
     }
-    index
+    Ok(index)
 }
 
 /// Ghidra's `MINIMUM_FUNCTION_COUNT`, mirrored here so the partition is not even
@@ -2706,6 +2779,17 @@ impl Unread {
 }
 
 impl State {
+    fn straight(&self, site: &kuna_ppc64switch::Dispatch) -> bool {
+        // A local-entry call may start at the compare. A jump there
+        // cannot establish that the incoming argument was extended.
+        (site.first..=site.jump).step_by(4).all(|at| {
+            self.decoded.contains(&at)
+                && (at == site.first || at == site.guard || !self.funcs.contains(&at))
+                && ((at == site.first && !site.inferred)
+                    || matches!(self.entries.at(at), kuna_switchflow::Entry::Unentered))
+        })
+    }
+
     fn new(seeds: &BTreeSet<u64>, keep_flow: bool) -> Self {
         Self {
             refs: Vec::new(),
