@@ -228,8 +228,8 @@ no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
 The TriCore entry includes the exact flags and saturation of its sums and
-differences. `slacomp` reproduced the previous digest on the unmodified sources
-and generated the replacement.
+differences, and its full-width products. `slacomp` reproduced the previous
+digest on the unmodified sources and generated the replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
