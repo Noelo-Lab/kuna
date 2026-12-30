@@ -66,6 +66,164 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((report.changed, report.blocking), (0, False))
 
 
+class JvmTests(unittest.TestCase):
+    @staticmethod
+    def method(name, code, descriptor="()V", owner="C", line=1, path="C.java", error=None):
+        return {"address_hex": None, "class": owner, "method": name, "descriptor": descriptor,
+                "path": path, "line": line, "language": "kotlin" if path.endswith(".kt") else "java",
+                "code": code, "error": error}
+
+    def compare(self, before, after):
+        def index(rows):
+            return aritydiff.functions(json.dumps({"functions": rows}))
+
+        return aritydiff.compare("test.jar", index(before), index(after))
+
+    def sites(self, code, path="C.kt"):
+        doc = {"functions": [self.method("f", code, path=path)]}
+        return next(iter(aritydiff.functions(json.dumps(doc)).values()))["calls"]
+
+    def test_java_assertion_and_abstract_method(self):
+        self.assertEqual(self.sites("void f() { assert v.equals(key); }", "C.java"), [("v.equals", 1)])
+        self.assertEqual(self.sites("byte[] finish();", "C.java"), [])
+
+    def test_generic_type_arguments_and_relational_operators(self):
+        code = "void f() { check(x instanceof Map<?, ?>); check(a < b, c > (d)); }"
+        self.assertEqual(self.sites(code, "C.java"), [("check", 1), ("check", 2)])
+
+    def test_java_shifts_leave_the_enclosing_argument_list_intact(self):
+        self.assertEqual(self.sites("void f() { emit(v << 1, extra); }", "C.java"), [("emit", 2)])
+
+    def test_java_switch_patterns_and_guards(self):
+        code = """int f(Object o) {
+    return switch (o) {
+        case Shape.Box(String s) when s.startsWith(prefix) -> s.length();
+        default -> 0;
+    };
+}"""
+        self.assertEqual(self.sites(code, "C.java"), [("s.startsWith", 1), ("s.length", 0)])
+
+    def test_labels_and_line_breaks_in_kotlin_call_syntax(self):
+        self.assertEqual(self.sites("fun f() { run label17@{ repeat(n) label32@{ tick() } } }"),
+                         [("run", 1), ("repeat", 2), ("tick", 0)])
+        self.assertEqual(self.sites("fun f() { val x = make()\n (x as Continuation).resumeWith(v) }"),
+                         [("make", 0), ("resumeWith", 1)])
+
+    def test_local_variable_does_not_start_an_accessor(self):
+        self.assertEqual(self.sites("fun f() { val x = 1; get(x) { consume() } }"),
+                         [("get", 2), ("consume", 0)])
+
+    def test_nested_annotations_and_supertype_list(self):
+        self.assertEqual(self.sites('@Deprecated("old", replaceWith = ReplaceWith("f()")) fun f() = real()'),
+                         [("real", 0)])
+        self.assertEqual(self.sites("fun f() = object : Base(x), Marker { fun g() = h() }"),
+                         [("Base", 1), ("h", 0)])
+
+    def test_delegation_and_object_body_are_not_trailing_lambdas(self):
+        self.assertEqual(self.sites("constructor(x: Any) : this() { initFrom(x) }"),
+                         [("this", 0), ("initFrom", 1)])
+        self.assertEqual(self.sites("fun f() = object : Base(x) { fun g() = h() }"),
+                         [("Base", 1), ("h", 0)])
+
+    def test_labeled_receiver_and_function_value(self):
+        self.assertEqual(self.sites("fun f(): suspend (Int) -> Unit { return pump_1@{ x -> "
+                                    "this@pump_1.emit(src.next()) } }"),
+                         [("this@pump_1.emit", 1), ("src.next", 0)])
+        self.assertEqual(self.sites("fun f() = ((adder::add as KFunction) as Function2)(1, 2)"),
+                         [("(*)", 2)])
+
+    def test_kotlin_contextual_words_and_trailing_lambdas(self):
+        self.assertEqual(self.sites("fun constructor() = synchronized(lock) { emit(1) }"),
+                         [("synchronized", 2), ("emit", 1)])
+        self.assertEqual(self.sites("fun f() = xs.map { x -> run { x ?: run { fallback() } } }"),
+                         [("xs.map", 1), ("run", 1), ("run", 1), ("fallback", 0)])
+        self.assertEqual(self.sites("fun f() = get(1) == null"), [("get", 1)])
+        self.assertEqual(self.sites("fun f() = get(1) { it }"), [("get", 2)])
+        self.assertEqual(self.sites("fun init() { x.init(1) }"), [("x.init", 1)])
+
+    def test_reordered_overloads_retain_the_lost_argument(self):
+        stable = self.method("f", "void f(int x) { h(x); }", "(I)V", line=4)
+        old = self.method("f", "void f() { g(1); }")
+        report = self.compare([old, stable], [stable, dict(old, code="void f() { g(); }")])
+        self.assertEqual((report.functions, report.changed, report.calls_before), (2, 1, 2))
+        self.assertTrue(report.blocking)
+        self.assertEqual([(c.callee, c.before, c.after) for c in report.lost], [("g", 1, 0)])
+        self.assertIn("()V", report.lost[0].function)
+
+
+    def test_descriptor_boundaries_and_per_method_failures(self):
+        a = self.method("a", "void a() { g(1); }", "()LX()LY;")
+        b = self.method("a()LX", "void b() {}", "()LY;", line=2)
+        failed = dict(b, error="budget", code=None)
+        report = self.compare([a, b], [failed])
+        self.assertEqual((report.functions, report.vanished, report.errored),
+                         (2, ["C.a ()LX()LY;"], ["C.a()LX ()LY;: budget"]))
+        self.assertTrue(report.blocking)
+
+    def test_nested_method_owns_its_calls_even_after_dedenting(self):
+        def methods(call):
+            nested = "@Override\npublic void run() {\n   " + call + "\n}"
+            outer = ("void f() {\n   new Runnable() {\n      " + nested.replace("\n", "\n      ")
+                     + "\n   };\n   g(1); g(1);\n}")
+            return [self.method("f", outer, line=10),
+                    self.method("run", nested, owner="C$1", line=12)]
+
+        report = self.compare(methods("g(1);"), methods("g();")[::-1])
+        self.assertEqual((report.functions, report.calls_before, report.calls_after), (2, 4, 4))
+        self.assertEqual([(c.function, c.callee) for c in report.lost], [("C$1.run ()V", "g")])
+        self.assertTrue(report.blocking)
+
+    def test_shared_property_counts_each_position_once_across_paths(self):
+        def methods(second):
+            code = ("var x: Int\n   get() = read(1)\n   set(value) { write(1); " + second + " }")
+            return [self.method("getX", code, "()I", path="C.kt"),
+                    self.method("setX", code, "(I)V", path="C.kt"),
+                    self.method("getX", "val x: Int\n   get() = read(1)", "()I", owner="D", path="D.kt")]
+
+        report = self.compare(methods("write(1);"), methods("write();")[::-1])
+        self.assertEqual((report.functions, report.calls_before, report.calls_after), (3, 4, 4))
+        self.assertEqual([(c.function, c.callee) for c in report.lost], [("C.setX (I)V", "write")])
+        self.assertTrue(report.blocking)
+
+    def test_kotlin_template_expressions_and_escaped_dollars(self):
+        code = r'''fun f(i: Int) = wrap("literal(x), \${skip(1)} ${i.toString(16)}",
+            """raw ${outer("} ${g(2)}", 3)}""", "escaped \" text()")'''
+        old = self.method("f", code, path="C.kt")
+        for name, old_call, new_call in [("i.toString", "toString(16)", "toString()"), ("g", "g(2)", "g()")]:
+            with self.subTest(name=name):
+                report = self.compare([old], [dict(old, code=code.replace(old_call, new_call))])
+                self.assertEqual((report.calls_before, report.calls_after), (4, 4))
+                self.assertEqual([(c.callee, c.before, c.after) for c in report.lost], [(name, 1, 0)])
+                self.assertTrue(report.blocking)
+
+    def test_declarations_comments_and_control_flow_are_not_calls(self):
+        java = self.method("f", '@Mark("g()") public void f() { if (p()) h("blank()", 1); /* k() */ }')
+        kt = self.method("map", "fun map(x: Int) { fun inner() = one()\n"
+                         "  /* a() /* b() */ c() */ xs.map { it.trim() } }", path="F.kt")
+        report = self.compare([java, kt], [java, kt])
+        self.assertEqual(report.calls_before, 5)
+        self.assertFalse(report.blocking)
+
+    def test_generic_function_return_type_and_anonymous_object_are_not_calls(self):
+        code = """inline fun <T> byLength(f: (T) -> String): Comparator<T> {
+    return object : Comparator {
+        override fun compare(x: T, y: T): Int {
+            return f(x).length - f(y).length
+        }
+    }
+}"""
+        row = self.method("byLength", code, path="C.kt")
+        self.assertEqual(self.compare([row], [row]).calls_before, 2)
+
+    def test_one_method_can_be_printed_in_two_distinct_places(self):
+        one = self.method("compare", "fun compare() = f(1)", path="C.kt", line=11)
+        two = dict(one, line=19)
+        after = dict(one, code="fun compare() = f()")
+        report = self.compare([one, two], [two, after])
+        self.assertEqual((report.functions, report.calls_before, len(report.lost)), (1, 2, 1))
+        self.assertTrue(report.blocking)
+
+
 class BatchTests(unittest.TestCase):
     def test_chunk_boundaries_and_projection(self):
         class Chunks(io.StringIO):
@@ -105,22 +263,6 @@ class BatchTests(unittest.TestCase):
         doc = {"count": 12345, "functions": [row], "other": {"functions": [], "flag": False}}
         self.assertEqual(aritydiff.functions(json.dumps(doc)), {"0x1": row})
         self.assertEqual(aritydiff.functions(json.dumps(doc, ensure_ascii=False, indent=2)), {"0x1": row})
-
-    def test_null_addresses_keep_the_existing_address_index(self):
-        # The JVM renderer can emit overlapping source for an enclosing
-        # method and its nested method. Streaming must not count it twice.
-        def index(call):
-            rows = [
-                {"class": "C", "method": "f", "descriptor": "()V", "address_hex": None,
-                 "code": "{ new Runnable() { public void run() { " + call + " } }; }"},
-                {"class": "C$1", "method": "run", "descriptor": "()V", "address_hex": None,
-                 "code": "{ " + call + " }"},
-            ]
-            return aritydiff.functions(json.dumps({"functions": rows}))
-
-        before, after = index("g(1);"), index("g();")
-        report = aritydiff.compare("C.class", before, after)
-        self.assertEqual((report.calls_before, len(report.lost)), (1, 1))
 
     def test_class_bodies_are_discarded_one_at_a_time(self):
         data = json.dumps({"functions": [], "classes": [{"code": "x" * 5000}] * 200})
