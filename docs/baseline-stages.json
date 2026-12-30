@@ -4710,6 +4710,8 @@
     "data:Thumb-2 logical carry #1: f branches on the bit the shift moved into C",
     "data:Thumb-2 logical carry #2: no branch reads an undefined carry",
     "data:Thumb-2 logical carry #3: g's cleared carry folds its branch away",
+    "data:TriCore arithmetic #1: SUBX hands its carry to SUBC",
+    "data:TriCore arithmetic #2: ADDS.U saturates the carry out of the sum",
     "data:UCOMISS unordered #10: setnp and setb are the ordered x < y",
     "data:UCOMISS unordered #11: setp beside an exact seta stays",
     "data:UCOMISS unordered #12: setnp beside an exact setb through a pointer stays",
