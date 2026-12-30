@@ -33,7 +33,9 @@
 //!   word a load-time fixup the loader did not apply writes;
 //! * a slot known to hold more than [`MAX_TARGETS`] functions;
 //! * a slot none of whose functions counts (below), as a `.bss` hook only a setter fills;
-//! * a known function with a variadic prototype, or two with no register in common.
+//! * a known function whose declaration is variadic, or places a parameter itself or where
+//!   the model has no place, since what it takes is then not read, or two known functions
+//!   with no register in common.
 //!
 //! # Who can write the slot
 //!
@@ -60,10 +62,11 @@
 //!   [`MAX_CUT_BYTES`], or the walks decode more than [`MAX_PROGRAM_INSNS`].
 //!
 //! Then only the functions with a declared prototype count (a library's, debug information's
-//! or the user's), so that the answer does not depend on which bodies were decompiled
-//! before. The argument is then possible, not certain: C lets a program store a pointer to a
-//! function of another type and convert it back. jansson's `do_free`, which starts as `free`
-//! and which `json_set_alloc_funcs` replaces, is such a slot.
+//! or the user's), not one a decompile parked (`protoorder lock`, `callbacktype`), so that
+//! the answer does not depend on which bodies were decompiled before. The argument is then
+//! possible, not certain: C lets a program store a pointer to a function of another type and
+//! convert it back. jansson's `do_free`, which starts as `free` and which
+//! `json_set_alloc_funcs` replaces, is such a slot.
 //!
 //! A store loaded from an import's GOT slot names that import, as does a table word
 //! an absolute relocation fills with an undefined function plus zero (`R_X86_64_64
@@ -97,8 +100,10 @@ use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::ImportWord;
 
 use crate::architecture::Architecture;
+use crate::fspec::PrototypePieces;
 use crate::funcdata::Funcdata;
 
 /// The most entries of an indexed slot taken as its extent.
@@ -994,19 +999,42 @@ fn data_points_into(prog: &ProgramFacts, arch: &Architecture, space: &Rc<AddrSpa
     words.get(at).is_some_and(|&w| w < hi)
 }
 
-/// The registers the import `name` takes, by its declaration: on the import's PLT stub or
-/// GOT slot, or beside the symbols when nothing but data names it. `None` without one.
-fn import_takes(arch: &Architecture, space: &Rc<AddrSpace>, name: &str) -> Option<Vec<(Address, int4)>> {
+/// The prototype parked on the function at `at`, one that a decompile found only with `recovered`.
+fn parked<'a>(arch: &'a Architecture, at: &Address, recovered: bool) -> Option<&'a PrototypePieces> {
+    let db = &arch.symboltab;
+    if recovered { db.function_proto_pieces_across_scopes(at) } else { db.declared_prototype(at) }
+}
+
+/// The registers `import` takes, by the prototype [`parked`] on it. `None` without one: a
+/// built-in signature describes no other library's function of that name.
+fn import_takes(
+    arch: &Architecture,
+    space: &Rc<AddrSpace>,
+    import: &ImportWord,
+    recovered: bool,
+) -> Option<Vec<(Address, int4)>> {
+    let declared = import_declaration(arch, space, &import.name, recovered)?;
+    (import.proven || !declared.kuna_library_table).then(|| declared_takes(arch, declared))
+}
+
+/// The prototype [`parked`] on the import `name`: on its PLT stub or GOT slot, or beside the
+/// symbols when nothing but data names it.
+fn import_declaration<'a>(
+    arch: &'a Architecture,
+    space: &Rc<AddrSpace>,
+    name: &str,
+    recovered: bool,
+) -> Option<&'a PrototypePieces> {
     let db = &arch.symboltab;
     let g = db.get_global_scope()?;
     let Some(sid) = db.query_function_by_name(g, name) else {
-        return declared_takes(arch, arch.unplaced_prototypes.get(name)?);
+        return arch.unplaced_prototypes.get(name);
     };
     let entry = db.entry(g, *db.symbol(sid).mapentry.first()?).addr.get_offset();
     let at = Address::new(Rc::clone(space), entry);
     let bound = arch.function_import_slots.contains(&(space.get_index(), entry))
         || arch.translate().loader_rc().try_borrow().ok()?.is_elf_import_entry(&at);
-    declared_takes(arch, db.function_proto_pieces_across_scopes(&at).filter(|_| bound)?)
+    parked(arch, &at, recovered).filter(|_| bound)
 }
 
 /// The object a slot lies in: the smallest data symbol that covers its first
@@ -1035,24 +1063,22 @@ fn read_word(arch: &Architecture, addr: &Address, size: u32) -> Option<u64> {
     Some(v)
 }
 
-/// The registers the declaration `p` takes, none for a variadic one; `None` when it
-/// states its own parameter storage, which `model_storage` would replace with the model's.
-fn declared_takes(arch: &Architecture, p: &crate::fspec::PrototypePieces) -> Option<Vec<(Address, int4)>> {
-    if p.first_var_arg_slot != -1 {
-        return Some(Vec::new());
+/// The registers the declaration `p` takes. None, which refuses the slot, where they are not
+/// read from it: a variadic one, one that states its own parameter storage (`model_storage`
+/// would replace it with the model's), and one the model has no place for.
+fn declared_takes(arch: &Architecture, p: &PrototypePieces) -> Vec<(Address, int4)> {
+    if p.first_var_arg_slot != -1 || !p.input_storage.is_empty() {
+        return Vec::new();
     }
-    if !p.input_storage.is_empty() {
-        return None;
-    }
-    let storage = crate::kuna_protoorder::model_storage(p, arch)?;
-    Some(storage.into_iter().take_while(|(a, _)| super::is_register(a)).collect())
+    let storage = crate::kuna_protoorder::model_storage(p, arch).unwrap_or_default();
+    storage.into_iter().take_while(|(a, _)| super::is_register(a)).collect()
 }
 
-/// The registers function `target` takes by its declaration, or with `recovered` by its own
-/// body too; `None` when neither says.
+/// The registers function `target` takes by its declaration, or with `recovered` by what a
+/// decompile found too; `None` when neither says.
 fn target_takes(arch: &Architecture, target: &Address, recovered: bool) -> Option<Vec<(Address, int4)>> {
-    if let Some(p) = arch.symboltab.function_proto_pieces_across_scopes(target) {
-        return declared_takes(arch, p);
+    if let Some(p) = parked(arch, target, recovered) {
+        return Some(declared_takes(arch, p));
     }
     if !recovered {
         return None;
@@ -1088,7 +1114,7 @@ fn visible(arch: &Architecture, space: &Rc<AddrSpace>, a: u64, writable: bool) -
 struct Held {
     /// The functions, by address, and the imports only a relocation names.
     targets: BTreeSet<u64>,
-    imports: BTreeSet<String>,
+    imports: BTreeSet<ImportWord>,
     /// Every store the walks saw into the words writes a function listed here.
     known: bool,
     /// The functions that store a parameter of their own into the words.
@@ -1178,8 +1204,8 @@ fn held(
 }
 
 /// The registers the functions `slot` is known to hold take, or `None` when nothing says.
-/// Once another writer is possible only declared functions count: what a body's recovery
-/// says depends on which functions were decompiled before.
+/// Once another writer is possible only declared functions count: what a decompile finds
+/// depends on which functions were decompiled before.
 fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Option<IndirectCall> {
     let words = slot.words()?;
     let stride = slot.size as u64;
@@ -1217,7 +1243,7 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
     let takes = held
         .imports
         .iter()
-        .map(|name| import_takes(arch, space, name))
+        .map(|import| import_takes(arch, space, import, known))
         .chain(
             held.targets
                 .iter()

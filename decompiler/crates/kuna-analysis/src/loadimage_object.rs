@@ -2884,8 +2884,10 @@ impl LoadImage for ObjectLoadImage {
         self.metadata.clone()
     }
 
-    fn kuna_import_word(&self, addr: u64) -> Option<String> {
-        self.import_words.get(&addr).cloned()
+    fn kuna_import_word(&self, addr: u64) -> Option<kuna_sleigh::loadimage::ImportWord> {
+        let name = self.import_words.get(&addr)?.clone();
+        let proven = !self.elf_functions.unproven_imports.contains(&addr);
+        Some(kuna_sleigh::loadimage::ImportWord { name, proven })
     }
 
     fn is_interposable_function(&self, entry: &Address) -> bool {
@@ -4275,7 +4277,8 @@ mod tests {
         img.attach_to_space(Rc::clone(manager().get_default_code_space().unwrap()));
         img.adjust_vma(0x1000);
         assert_eq!(img.kuna_import_word(0x3770), None);
-        assert_eq!(img.kuna_import_word(0x4770).as_deref(), Some("free"));
+        let free = kuna_sleigh::loadimage::ImportWord { name: "free".into(), proven: true };
+        assert_eq!(img.kuna_import_word(0x4770), Some(free));
         let kuna_sleigh::loadimage::FixupCoverage::Complete(words) = img.fixup_coverage() else {
             panic!("every relocation table is read")
         };

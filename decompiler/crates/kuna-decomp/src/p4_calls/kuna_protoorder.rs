@@ -2073,7 +2073,7 @@ pub fn park_recovered(
         Some(_) => {}
     }
     pieces.output_storage = crate::kuna_vfpvariadic::parked_output(data.get_arch(), &pieces);
-    arch.set_function_prototype_pieces_at(entry, pieces.clone());
+    arch.park_found_prototype(entry, pieces.clone());
     Ok(Recovered { pieces, trimmed })
 }
 

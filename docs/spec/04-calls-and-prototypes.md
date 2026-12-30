@@ -9963,7 +9963,9 @@ pass it. The slot is refused, and the call keeps no argument, when:
 recovered one, and a target with neither, or whose prototype declares its own parameter
 storage (not read), refuses the slot. **When one is not**, only a target with a declared
 prototype counts (a library's, debug information's or the user's), so that the answer
-does not depend on which functions were decompiled before. The argument is then possible,
+does not depend on which functions were decompiled before: one that a decompile found and
+parked (`protoorder lock`, `callbacktype`) is no declaration. A declaration that is not read
+still refuses the slot. The argument is then possible,
 not certain, because C lets a program store a pointer to a function of another type.
 jansson's `do_free`, which starts as `free` and which
 `json_set_alloc_funcs` replaces, is such a slot. A writer is not known when:
@@ -10004,7 +10006,9 @@ undefined, non-weak dynamic symbol plus zero (`R_X86_64_64 free+0`), the value
 the loader stores exactly: the target is the image's bound import stub of that
 name, or its GOT slot (code built with `-fno-plt`), or, when only data names the import,
 the library prototype kept by its name (`Architecture::unplaced_prototypes`). An import
-nothing declares, or a data object, is a target without a prototype. The slot is refused
+nothing declares, or a data object, is a target without a prototype. So is an import that
+only a built-in signature declares and whose symbol version does not tie it to a library
+those signatures describe (`ImportWord::proven`), as for its PLT stub. The slot is refused
 when the addend is not zero, when the symbol is weak or defined in the image (a preemptible local), and for every other unapplied
 relocation.
 

@@ -4183,6 +4183,13 @@ impl Architecture {
         }
     }
 
+    /// (kuna) [`Self::set_function_prototype_pieces_at`] for a prototype that a decompile
+    /// found: it is parked only where that function was decompiled before.
+    pub fn park_found_prototype(&mut self, addr: &Address, pieces: crate::fspec::PrototypePieces) {
+        self.set_function_prototype_pieces_at(addr, pieces);
+        self.symboltab.mark_prototype_found(addr);
+    }
+
     /// (kuna `entrymainproto`) Park the prototype the platform states for the
     /// function it calls at `addr` (`main(argc, argv, envp)`). It says what the
     /// registers hold, not that the body uses them, so the function's own

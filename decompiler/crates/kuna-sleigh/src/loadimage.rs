@@ -87,6 +87,15 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
 }
 
+/// The import a load-time relocation fills a word of the image with.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ImportWord {
+    pub name: String,
+    /// The file ties it to a library that the built-in signatures describe. Without that,
+    /// its name alone states nothing.
+    pub proven: bool,
+}
+
 /// What an image's loader says about the modules it can run with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClosedWorld {
@@ -134,11 +143,11 @@ pub trait LoadImage {
     /// reports no image facts is `Open`.
     fn closed_world(&self) -> ClosedWorld { ClosedWorld::Open("the loader reports no image facts".into()) }
 
-    /// (kuna `passthrough`) The name of the undefined symbol a load-time relocation
-    /// fills the word at `addr` with exactly (an absolute relocation, addend zero),
-    /// whatever the symbol's kind (a function, an object or untyped). Whether it is a
-    /// function the image can call is the consumer's check.
-    fn kuna_import_word(&self, _addr: u64) -> Option<String> { None }
+    /// (kuna `passthrough`) The undefined symbol a load-time relocation fills the word at
+    /// `addr` with exactly (an absolute relocation, addend zero), whatever the symbol's
+    /// kind (a function, an object or untyped). Whether it is a function the image can
+    /// call is the consumer's check.
+    fn kuna_import_word(&self, _addr: u64) -> Option<ImportWord> { None }
 
     /// (kuna `passthrough`) `(vma, size)` of each range the loader's parsed structure
     /// (program headers and the dynamic section's tables) says is metadata, not program
