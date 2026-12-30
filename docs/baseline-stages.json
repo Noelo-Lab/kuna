@@ -2044,6 +2044,7 @@
     "data:HEXMISSING #1: neither function stops as unimplemented",
     "data:HEXMISSING #2: a byte sum has all sixteen terms",
     "data:HEXMISSING #3: the product is stored",
+    "data:HEXMISSING #4: a copy has one byte more than its register",
     "data:HEXOPERANDS #1: the normalizing shift is one less than the sign bits",
     "data:HEXOPERANDS #2: a scaled sum has its addend and scale",
     "data:HEXOPERANDS #3: a complex product does not read its result",
