@@ -1,12 +1,17 @@
+import contextlib
 import hashlib
 import io
+import json
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 import zipfile
 from pathlib import Path
 
-from scripts.prepr import aritydiff, corpus
+from scripts.prepr import aritydiff, batch, corpus
 
 
 def record(address, code, error=None, name=None):
@@ -60,12 +65,146 @@ class CompareTests(unittest.TestCase):
         report = aritydiff.compare("x.exe", before, dict(before))
         self.assertEqual((report.changed, report.blocking), (0, False))
 
+
+class BatchTests(unittest.TestCase):
+    def test_chunk_boundaries_and_projection(self):
+        class Chunks(io.StringIO):
+            def read(self, size=-1):
+                if size <= 0 or size > 128 * 1024:
+                    raise AssertionError(f"unexpected read size {size}")
+                return super().read(min(size, 17))
+
+        data = Chunks('{"functions":[{"address_hex":"0x1","name":"f","code":"{ g(); }",'
+                      '"error":null,"variables":[{"name":"unused"}]},'
+                      '{"address_hex":"0x2","name":"g","code":null,"error":"budget"}]}')
+        expected = record("0x1", "{ g(); }", name="f") | record("0x2", None, "budget", "g")
+        self.assertEqual(aritydiff.functions(data), expected)
+
+    def test_a_function_is_delivered_before_reading_the_next_one(self):
+        class Pipe:
+            def __init__(self):
+                self.chunks = iter(['{"functions":[{"address_hex":"0x1"}',
+                                    ',{"address_hex":"0x2"}]}', ""])
+                self.allowed = 1
+
+            def read(self, size):
+                if not self.allowed:
+                    raise AssertionError("read past the first function")
+                self.allowed -= 1
+                return next(self.chunks)
+
+        source = Pipe()
+        rows = batch.functions(source)
+        self.assertEqual(next(rows), {"address_hex": "0x1"})
+        source.allowed = 2
+        self.assertEqual(list(rows), [{"address_hex": "0x2"}])
+
+    def test_large_function_and_escaped_delimiters(self):
+        code = 'void f() { log("}, ] \\" ü"); }' + " " * 600000
+        row = record("0x1", code)["0x1"]
+        doc = {"count": 12345, "functions": [row], "other": {"functions": [], "flag": False}}
+        self.assertEqual(aritydiff.functions(json.dumps(doc)), {"0x1": row})
+        self.assertEqual(aritydiff.functions(json.dumps(doc, ensure_ascii=False, indent=2)), {"0x1": row})
+
+    def test_null_addresses_keep_the_existing_address_index(self):
+        # The JVM renderer can emit overlapping source for an enclosing
+        # method and its nested method. Streaming must not count it twice.
+        def index(call):
+            rows = [
+                {"class": "C", "method": "f", "descriptor": "()V", "address_hex": None,
+                 "code": "{ new Runnable() { public void run() { " + call + " } }; }"},
+                {"class": "C$1", "method": "run", "descriptor": "()V", "address_hex": None,
+                 "code": "{ " + call + " }"},
+            ]
+            return aritydiff.functions(json.dumps({"functions": rows}))
+
+        before, after = index("g(1);"), index("g();")
+        report = aritydiff.compare("C.class", before, after)
+        self.assertEqual((report.calls_before, len(report.lost)), (1, 1))
+
+    def test_class_bodies_are_discarded_one_at_a_time(self):
+        data = json.dumps({"functions": [], "classes": [{"code": "x" * 5000}] * 200})
+        decode = json.JSONDecoder.raw_decode
+
+        def bounded_decode(decoder, text, pos):
+            self.assertLess(len(text) - pos, 256 * 1024)
+            return decode(decoder, text, pos)
+
+        with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", bounded_decode):
+            self.assertEqual(aritydiff.functions(data), {})
+        with self.assertRaises(ValueError):
+            aritydiff.functions('{"functions":[], "classes":[{},]}')
+
+    def test_invalid_documents_do_not_return_a_partial_index(self):
+        for doc in ('{}', '{"functions":{}}', '{"functions":[null]}', '{"functions":[{}]}',
+                    '{"functions":[{"address_hex":null}]}',
+                    '{"functions":[{"address_hex":"1"},', '{"functions":[],}',
+                    '{"functions":[],"functions":[]}', '{"functions":[]}garbage'):
+            with self.subTest(doc=doc), self.assertRaises(ValueError):
+                aritydiff.functions(doc)
+
+    def test_a_bad_record_does_not_buffer_the_rest_of_the_document(self):
+        data = io.StringIO('{"functions":[{"invalid": !' + ' ' * 1000000)
+        with self.assertRaises(ValueError):
+            aritydiff.functions(data)
+        self.assertLess(data.tell(), 1000000)
+
+
+class ProcessTests(unittest.TestCase):
+    def cli(self, script):
+        # Exercise real OS pipes with a small, deterministic producer.
+        popen = subprocess.Popen
+
+        def run(command, **kwargs):
+            child = popen([sys.executable, "-c", script, *command[1:]], **kwargs)
+            # A regression in either pipe drain must fail instead of hanging CI.
+            timer = threading.Timer(15, child.kill)
+            self.addCleanup(timer.cancel)
+            timer.start()
+            return child
+
+        return unittest.mock.patch("subprocess.Popen", side_effect=run)
+
     def test_each_build_finds_its_own_specs(self):
-        done = unittest.mock.Mock(returncode=0, stdout='{"functions": []}', stderr="")
         with unittest.mock.patch.dict("os.environ", clear=True), \
-                unittest.mock.patch("subprocess.run", return_value=done) as run:
+                self.cli("""print('{"functions":[]}')""") as run:
             aritydiff.decompile("kuna", Path("x.exe"), [], 30)
         self.assertNotIn("KUNA_SPECS", run.call_args.kwargs.get("env") or {})
+
+    def test_comparison_preserves_normal_variable_recovery_and_head_options(self):
+        # The CLI consults variables when choosing whether to replace a body.
+        with self.cli("""print('{"functions":[]}')""") as run, contextlib.redirect_stdout(io.StringIO()):
+            status = aritydiff.main(["base", "head", "x", "--max-fn-seconds", "42", "--option", "example", "on"])
+        self.assertEqual(status, 0)
+        args = ["decompile-all", "x", "--json", "--max-fn-seconds", "42"]
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["base", *args], ["head", *args, "--option", "example", "on"]])
+
+    def test_large_diagnostics_cannot_block_the_output_pipe(self):
+        script = """
+import sys
+sys.stderr.write('warning' * 100000)
+print('{"functions":[]}')
+"""
+        with self.cli(script), unittest.mock.patch("tempfile.TemporaryFile", side_effect=PermissionError):
+            self.assertEqual(aritydiff.decompile("kuna", Path("x"), [], 30), {})
+
+    def test_failed_process_keeps_its_diagnostic_even_with_incomplete_json(self):
+        for stdout in ('{"functions":[]}', '{"functions":[', '!' * 10, ''):
+            script = f"""
+import sys
+sys.stdout.write({stdout!r} + ' ' * 500000)
+sys.exit('decompilation failed')
+"""
+            with self.subTest(stdout=stdout), self.cli(script) as run:
+                with self.assertRaisesRegex(RuntimeError, "decompilation failed"):
+                    aritydiff.decompile("kuna", Path("x"), [], 30)
+                self.assertEqual(run.call_count, 1)
+
+    def test_success_with_truncated_json_fails(self):
+        with self.cli("""import sys; print("note: example", file=sys.stderr); print('{"functions":[')"""):
+            with self.assertRaisesRegex(RuntimeError, "decompile-all x failed: .*JSON"):
+                aritydiff.decompile("kuna", Path("x"), [], 30)
 
 
 class CorpusTests(unittest.TestCase):

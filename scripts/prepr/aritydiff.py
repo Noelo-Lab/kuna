@@ -16,15 +16,17 @@ measured before it ships.
 """
 import argparse
 import collections
+import io
 import json
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO, Union
 
-from scripts.prepr import corpus
+from scripts.prepr import batch, corpus
 
 NOT_CALLS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else",
              "void", "char", "short", "int", "long", "float", "double", "unsigned", "signed", "bool", "code"}
@@ -115,12 +117,26 @@ class BinaryReport:
         return bool(self.lost or self.vanished or self.errored or self.calls_after < self.calls_before)
 
 
-def functions(output: str) -> dict[str, dict]:
-    """The `decompile-all --json` records, keyed by entry address."""
-    return {f["address_hex"]: f for f in json.loads(output).get("functions", [])}
+FunctionIndex = dict[Optional[str], dict]
 
 
-def compare(binary: str, before: dict[str, dict], after: dict[str, dict]) -> BinaryReport:
+def functions(output: Union[str, TextIO]) -> FunctionIndex:
+    """Index only the fields used by the comparison."""
+    stream = io.StringIO(output) if isinstance(output, str) else output
+    result: FunctionIndex = {}
+    for row in batch.functions(stream):
+        address = row.get("address_hex")
+        # Preserve the original address index, including JVM null addresses.
+        if address is None:
+            if "address_hex" not in row or not all(row.get(k) for k in ("class", "method", "descriptor")):
+                raise ValueError("missing function address")
+        elif not isinstance(address, str) or not address:
+            raise ValueError("invalid function address")
+        result[address] = {key: row[key] for key in ("address_hex", "name", "code", "error") if key in row}
+    return result
+
+
+def compare(binary: str, before: FunctionIndex, after: FunctionIndex) -> BinaryReport:
     report = BinaryReport(binary, functions=len(before))
     for address, old in before.items():
         new = after.get(address)
@@ -158,14 +174,43 @@ def compare(binary: str, before: dict[str, dict], after: dict[str, dict]) -> Bin
     return report
 
 
-def decompile(kuna: str, binary: Path, options: list[str], max_fn_seconds: int) -> dict[str, dict]:
-    result = subprocess.run(
-        [kuna, "decompile-all", str(binary), "--json", "--max-fn-seconds", str(max_fn_seconds), *options],
-        capture_output=True, text=True, errors="replace",
-    )
-    if result.returncode != 0 or not result.stdout.strip():
-        raise RuntimeError(f"{kuna} decompile-all {binary} failed: {result.stderr.strip()[:400]}")
-    return functions(result.stdout)
+def _diagnostic(stream: TextIO) -> str:
+    """Drain stderr concurrently with stdout and retain only the first message."""
+    message = ""
+    while chunk := stream.read(65536):
+        if not message:
+            chunk = chunk.lstrip()
+        if len(message) < 400:
+            message += chunk[:400 - len(message)]
+    return message.rstrip()
+
+
+def decompile(kuna: str, binary: Path, options: list[str], max_fn_seconds: int) -> FunctionIndex:
+    command = [kuna, "decompile-all", str(binary), "--json", "--max-fn-seconds", str(max_fn_seconds), *options]
+    with ThreadPoolExecutor(max_workers=1) as reader, \
+            subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, encoding="utf-8", errors="replace") as proc:
+        diagnostic = reader.submit(_diagnostic, proc.stderr)
+        problem = ""
+        try:
+            records = functions(proc.stdout)
+        except (ValueError, RecursionError) as exc:
+            problem = f"invalid JSON: {exc}"
+            # Drain the pipe so we still get the child's real exit status.
+            while proc.stdout.read(65536):
+                pass
+        status = proc.wait()
+        message = diagnostic.result()
+        if not status and not problem:
+            return records
+    reason = (message or f"exit {status}") if status else problem
+    raise RuntimeError(f"{kuna} decompile-all {binary} failed: {reason}")
+
+
+def _compare_binary(args, binary, head_options):
+    before = decompile(args.base, binary, [], args.max_fn_seconds)
+    after = decompile(args.head, binary, head_options, args.max_fn_seconds)
+    return compare(binary.name, before, after)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -187,11 +232,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.error("no binaries: name a --corpus or pass binaries")
     head_options = [token for name, value in args.option for token in ("--option", name, value)]
 
-    reports = []
-    for binary in binaries:
-        before = decompile(args.base, binary, [], args.max_fn_seconds)
-        after = decompile(args.head, binary, head_options, args.max_fn_seconds)
-        reports.append(compare(binary.name, before, after))
+    reports = [_compare_binary(args, binary, head_options) for binary in binaries]
 
     if args.json:
         print(json.dumps([report.__dict__ | {"blocking": report.blocking} for report in reports],
