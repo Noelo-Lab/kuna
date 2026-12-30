@@ -447,6 +447,10 @@ exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CA
 `CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
 `SUBC` set C when there is no borrow.
 
+TriCore `SH.H` and `SHA.H` take a signed five-bit count for both halves, and `SHA`
+sets C when it shifts a one out. `BMERGE` and `BSPLIT` are opaque, but their result is
+the output of the operation.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

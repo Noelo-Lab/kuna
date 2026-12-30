@@ -386,6 +386,7 @@ define token instr (16)
 
 define token instr2 (16)
   op1617=(0, 1)
+  op1717=(1, 1)
   op1620=(0, 4)
   sop1620=(0, 4) signed
   op1621=(0, 5)
@@ -687,6 +688,20 @@ macro result32s(res, exact) {
 	local w:8 = exact;
 	exactflags(w);
 	ssat32(res, w);
+}
+
+# Shift left by a six-bit count, or arithmetically right when it is negative.
+# Only a left shift overflows, when shifting back does not give the operand.
+# Both directions are computed, so each count stays within 0 to 31; the second
+# step of the right shift reaches 32.
+macro arithshift(r, n, v, count) {
+	n = sext(count[0,6]);
+	n = (n << (32 - 6)) s>> (32 - 6);
+	local right = n s< 0;
+	local left = v << (n & 31);
+	r = (left * zext(!right)) | (((v s>> (~n & 31)) s>> 1) * zext(right));
+	$(PSW_V) = !right && ((left s>> (n & 31)) != v);
+	stickyflags(r);
 }
 
 @if defined(TRICORE_VERBOSE)
@@ -1353,7 +1368,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADDSC.AT A[c], A[b], D[a] (RR)
 :addsc.at Ra2831,Ra1215,Rd0811 is PCPMode=0 & Ra1215 & Rd0811 & op0007=0x1 ; Ra2831 & op1627=0x620
 {
-	Ra2831 = (Ra1215 + (Rd0811 >> 3)) & 0xFFFFFFFC;
+	Ra2831 = (Ra1215 + (Rd0811 s>> 3)) & 0xFFFFFFFC;
 }
 @endif
 
@@ -1616,7 +1631,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	Rd2831[1,1] = Rd0811[0,1];
 	Rd2831[0,1] = Rd1215[0,1];
 @else
-	bmerge(Rd2831,Rd0811,Rd1215);
+	Rd2831 = bmerge(Rd0811, Rd1215);
 @endif
 }
 @endif
@@ -1662,7 +1677,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	Re2831[1,1] = Rd0811[2,1];
 	Re2831[0,1] = Rd0811[0,1];
 @else
-	bsplit(Re2831,Rd0811);
+	Re2831 = bsplit(Rd0811);
 @endif
 }
 @endif
@@ -7454,14 +7469,14 @@ macro multiply_u_u(mres0, rega, regb, n) {
 }
 
 # SHD[c], D[a], const9 (RC)
-:sh Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x0 & op2020=1) & const1220S
+:sh Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x0 & op1717=1 ) & const1220S
 {
 	local tmp = -const1220S;
 	Rd2831 = Rd0811 >> tmp[0,6];
 }
 
 # SHD[c], D[a], const9 (RC)
-:sh Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x0 & op2020=0 ) & const1220S
+:sh Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x0 & op1717=0 ) & const1220S
 {
 	Rd2831 = Rd0811 << const1220S[0,6];
 }
@@ -7523,25 +7538,27 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SH.H D[c], D[a], D[b] (RR)
 :sh.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xf ; Rd2831 & op1627=0x400
 {
-	local res1:2;
-	local res0:2;
-	local shift_count:4 = sext(Rd1215[0,5]);
-	shift_count = (shift_count << (16 - 5)) s>> (16 - 5);
-	ternary(res1, (shift_count s>= 0), Rd0811[16,16] << shift_count, Rd0811[16,16] >> -shift_count);
-	ternary(res0, (shift_count s>= 0), Rd0811[0,16] << shift_count, Rd0811[0,16] >> -shift_count);
-	Rd2831 = zext(res1 << 16) | zext(res0);
+	local n:4 = (Rd1215 << 27) s>> 27;
+	local r1:4;
+	local r0:4;
+	local h1:4 = zext(Rd0811[16,16]);
+	local h0:4 = zext(Rd0811[0,16]);
+	ternary(r1, n s>= 0, h1 << (n & 31), h1 >> (-n & 31));
+	ternary(r0, n s>= 0, h0 << (n & 31), h0 >> (-n & 31));
+	Rd2831 = (r1 << 16) | (r0 & 0xffff);
 }
 
 # SH.H D[c], D[a], const9 (RC)
 :sh.h Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x40 ) & const1220S
 {
-	local res1:2;
-	local res0:2;
-	local shift_count = sext(const1220S[0,5]);
-	shift_count = (shift_count << (16 - 5)) s>> (16 - 5);
-	ternary(res1, (shift_count s>= 0), Rd0811[16,16] << shift_count, Rd0811[16,16] >> -shift_count);
-	ternary(res0, (shift_count s>= 0), Rd0811[0,16] << shift_count, Rd0811[0,16] >> -shift_count);
-	Rd2831 = zext(res1 << 16) | zext(res0);
+	local n:4 = (const1220S << 27) s>> 27;
+	local r1:4;
+	local r0:4;
+	local h1:4 = zext(Rd0811[16,16]);
+	local h0:4 = zext(Rd0811[0,16]);
+	ternary(r1, n s>= 0, h1 << (n & 31), h1 >> (-n & 31));
+	ternary(r0, n s>= 0, h0 << (n & 31), h0 >> (-n & 31));
+	Rd2831 = (r1 << 16) | (r0 & 0xffff);
 }
 
 # SH.LT D[c], D[a], D[b] (RR)
@@ -7638,104 +7655,81 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SHA D[a], const4 (SRC)
 :sha Rd0811,const1215S is PCPMode=0 & Rd0811 & const1215S & op0007=0x86
 {
-	local shift_count:4 = sext(const1215S[0,4]);
-	shift_count = (shift_count << (32 - 4)) s>> (32 - 4);
-	local res:4 = Rd0811;
-	local shift_dir:1 = shift_count s< 0;
-	res = (Rd0811 << shift_count) * zext(shift_dir == 0) | (Rd0811 s>> (-shift_count)) * zext(shift_dir == 1);
-	overflowflags(res);
-	Rd0811 = res;
+	local n:4;
+	local v:4 = Rd0811;
+	local r:4;
+	arithshift(r, n, v, const1215S);
+	$(PSW_C) = ((n s< 0) && ((v & (0xffffffff >> (n & 31))) != 0)) || ((n s>= 0) && (((v >> (~n & 31)) >> 1) != 0));
+	Rd0811 = r;
 }
 @endif
 
 # SHA D[c], D[a], D[b] (RR)
 :sha Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xf ; Rd2831 & op1627=0x10
 {
-	local shift_count:4 = sext(Rd1215[0,6]);
-	shift_count = (shift_count << (32 - 6)) s>> (32 - 6);
-	local res:4 = Rd0811;
-	local shift_dir:1 = shift_count s< 0;
-	res = (Rd0811 << shift_count) * zext(shift_dir == 0) | (Rd0811 s>> (-shift_count)) * zext(shift_dir == 1);
-	overflowflags(res);
-	Rd2831 = res;
+	local n:4;
+	local v:4 = Rd0811;
+	local r:4;
+	arithshift(r, n, v, Rd1215);
+	$(PSW_C) = ((n s< 0) && ((v & (0xffffffff >> (n & 31))) != 0)) || ((n s>= 0) && (((v >> (~n & 31)) >> 1) != 0));
+	Rd2831 = r;
 }
 
 # SHA D[c], D[a], const9 (RC)
 :sha Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x1 ) & const1220S
 {
-	local shift_count:4 = sext(const1220S[0,6]);
-	shift_count = (shift_count << (32 - 6)) s>> (32 - 6);
-	local res:4 = Rd0811;
-	local shift_dir:1 = shift_count s< 0;
-	res = (Rd0811 << shift_count) * zext(shift_dir == 0) | (Rd0811 s>> (-shift_count)) * zext(shift_dir == 1);
-	overflowflags(res);
-	Rd2831 = res;
+	local n:4;
+	local v:4 = Rd0811;
+	local r:4;
+	arithshift(r, n, v, const1220S);
+	$(PSW_C) = ((n s< 0) && ((v & (0xffffffff >> (n & 31))) != 0)) || ((n s>= 0) && (((v >> (~n & 31)) >> 1) != 0));
+	Rd2831 = r;
 }
 
 # SHA.H D[c], D[a], D[b] (RR)
 :sha.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xf ; Rd2831 & op1627=0x410
 {
-	local shift_count:4 = sext(Rd1215[0,5]);
-	local res1:4 = sext(Rd0811[16,16]);
-	local res0:4 = sext(Rd0811[0,16]);
-	if (shift_count s> 0) goto <shift_left>;
-	if (shift_count == 0) goto <shift_exit>;
-	shift_count = 0 - shift_count;
-	local msk:4;
-	ternary(msk, Rd0811[31,1] != 0, (((1 << shift_count) - 1) << (16 - shift_count)), 0);
-	res1 = msk | sext(Rd0811[16,16] s>> shift_count);
-	res0 = msk | sext(Rd0811[0,16] s>> shift_count);
-	goto <shift_exit>;
-    <shift_left>
-	res1 = sext(Rd0811[16,16] << shift_count);
-	res0 = sext(Rd0811[0,16] << shift_count);
-    <shift_exit>
-	Rd2831 = zext(res1[0,16] << 16) | zext(res0[0,16]);
+	local n:4 = (Rd1215 << 27) s>> 27;
+	local r1:4;
+	local r0:4;
+	local h1:4 = sext(Rd0811[16,16]);
+	local h0:4 = sext(Rd0811[0,16]);
+	ternary(r1, n s>= 0, h1 << (n & 31), h1 s>> (-n & 31));
+	ternary(r0, n s>= 0, h0 << (n & 31), h0 s>> (-n & 31));
+	Rd2831 = (r1 << 16) | (r0 & 0xffff);
 }
 
 # SHA.H D[c], D[a], const9 (RC)
 :sha.h Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x41 ) & const1220S
 {
-	local shift_count:4 = sext(const1220S[0,5]);
-	local res1:4 = sext(Rd0811[16,16]);
-	local res0:4 = sext(Rd0811[0,16]);
-	if (shift_count s> 0) goto <shift_left>;
-	if (shift_count == 0) goto <shift_exit>;
-	shift_count = 0 - shift_count;
-	local msk:4;
-	ternary(msk, Rd0811[31,1] != 0, (((1 << shift_count) - 1) << (16 - shift_count)), 0);
-	res1 = msk | sext(Rd0811[16,16] s>> shift_count);
-	res0 = msk | sext(Rd0811[0,16] s>> shift_count);
-	goto <shift_exit>;
-    <shift_left>
-	res1 = sext(Rd0811[16,16] << shift_count);
-	res0 = sext(Rd0811[0,16] << shift_count);
-    <shift_exit>
-	Rd2831 = (zext(res1[0,16]) << 16) | zext(res0[0,16]);
+	local n:4 = (const1220S << 27) s>> 27;
+	local r1:4;
+	local r0:4;
+	local h1:4 = sext(Rd0811[16,16]);
+	local h0:4 = sext(Rd0811[0,16]);
+	ternary(r1, n s>= 0, h1 << (n & 31), h1 s>> (-n & 31));
+	ternary(r0, n s>= 0, h0 << (n & 31), h0 s>> (-n & 31));
+	Rd2831 = (r1 << 16) | (r0 & 0xffff);
 }
 
 # SHAS D[c], D[a], D[b] (RR)
 :shas Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xf ; Rd2831 & op1627=0x20
 {
-	local shift_count:4 = sext(Rd1215[0,6]);
-	shift_count = (shift_count << (32 - 6)) s>> (32 - 6);
-	local res:4 = Rd0811;
-	local shift_dir:1 = shift_count s< 0;
-	res = (Rd0811 << shift_count) * zext(shift_dir == 0) | (Rd0811 s>> (-shift_count)) * zext(shift_dir == 1);
-	overflowflags(res);
-	ssov(Rd2831, res, 32);
+	local n:4;
+	local v:4 = Rd0811;
+	local r:4;
+	arithshift(r, n, v, Rd1215);
+	ternary(Rd2831, $(PSW_V), (v s>> 31) ^ 0x7fffffff, r);
 }
 
 # SHAS D[c], D[a], const9 (RC)
 :shas Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8f ; Rd2831 & op2127=0x2 ) & const1220S
 {
-	local shift_count:4 = sext(const1220S[0,6]);
-	shift_count = (shift_count << (32 - 6)) s>> (32 - 6);
-	local res:4 = Rd0811;
-	local shift_dir:1 = shift_count s< 0;
-	res = (Rd0811 << shift_count) * zext(shift_dir == 0) | (Rd0811 s>> (-shift_count)) * zext(shift_dir == 1);
-	overflowflags(res);
-	ssov(Rd2831, res, 32);
+	local n:4;
+	local v:4 = Rd0811;
+	local r:4;
+	arithshift(r, n, v, const1220S);
+	ternary(Rd2831, $(PSW_V), (v s>> 31) ^ 0x7fffffff, r);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
