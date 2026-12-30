@@ -228,8 +228,9 @@ no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
 The TriCore entry includes the `DVSTEP.U` destination pair and unsigned
-comparison corrections. `slacomp` reproduced the previous digest on the
-unmodified sources and generated the replacement.
+comparison corrections and the `DVADJ` adjustment as the manual writes it.
+`slacomp` reproduced the previous digest on the unmodified sources and generated
+the replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
