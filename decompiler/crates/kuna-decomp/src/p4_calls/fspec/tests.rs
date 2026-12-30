@@ -1913,6 +1913,41 @@ fn func_call_specs_deindirect_keeps_a_shared_address_out_of_the_override() {
 }
 
 #[test]
+fn func_call_specs_keep_nothing_by_address_for_two_resolved_calls() {
+    // Both calls of one instruction resolve, one after the other, and then both
+    // get a prototype too late to fit.
+    let mgr = fcs_manager();
+    let mut fd = fcs_fd();
+    let ram = fcs_ram(&fd);
+    for _ in 0..2 {
+        let call = fcs_new_op(&mut fd, 1, 0x1010, OpCode::CPUI_CALLIND);
+        fd.push_call_specs(fcs_with_std_model(&mgr, call));
+    }
+    let site = Address::new(Rc::clone(&ram), 0x1010);
+    let mut other = ProtoModel::new(&mgr);
+    other.build_param_list("register").unwrap();
+    let mut proto = FuncProto::new();
+    proto.set_internal(Rc::new(other), Rc::new(Datatype::new(1, type_metatype::TYPE_VOID)));
+
+    let mut log = RestartLog::new();
+    for i in 0..2 {
+        let mut fc = fd.replace_call_specs(i);
+        let entry = Address::new(Rc::clone(&ram), 0x2000 + 0x100 * i as u64);
+        fc.deindirect(&mut fd, entry, "callee", &proto, false, false, &mut log).unwrap();
+        assert_eq!(fd.obank().get(fc.get_op()).unwrap().code(), OpCode::CPUI_CALL);
+        fd.restore_call_specs_at(i, fc);
+    }
+    for i in 0..2 {
+        let mut fc = fd.replace_call_specs(i);
+        fc.force_set(&mut fd, &proto, &mut log).unwrap();
+        assert!(fc.proto().is_input_locked());
+        fd.restore_call_specs_at(i, fc);
+    }
+    assert_eq!(fd.get_override().find_indirect_override(&site), None);
+    assert!(!fd.has_restart_pending() && log.is_empty_for(&fd));
+}
+
+#[test]
 fn func_call_specs_deindirect_override_short_circuits() {
     let mgr = fcs_manager();
     let mut fd = fcs_fd();

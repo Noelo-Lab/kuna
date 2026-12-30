@@ -2705,6 +2705,7 @@ impl Funcdata {
             // A failed re-entry must preserve its followed singleton. An ordinary
             // restart uses the guarded targets established by the late model.
             if self.get_override().multistage_targets(&addr)
+                .filter(|_| !self.shares_transfer_address(op))
                 .is_some_and(|targets| jt.kuna_adopt_multistage_targets(targets, recovered.is_err())) {
                 Ok(())
             } else {

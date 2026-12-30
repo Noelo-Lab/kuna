@@ -1299,8 +1299,10 @@ SSA over a function whose blocks are not built yet — it gets them on a clone.
 A recovered table belongs to one BRANCHIND and is found by that operation
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (find_jump_table_index)`).
 The address alone finds it only where the instruction has no other computed jump or
-call. What a restart remembers by address, a second recovery stage or the callee a
-computed call resolved to, is not recorded for an instruction with several.
+call. What a restart remembers by address, a second recovery stage, the callee a
+computed call resolved to or the prototype it was given, is not recorded for an
+instruction with several. Where such a prototype cannot be applied without the
+restart, the output has a warning.
 
 The same machinery serves the restart loop: when a late pass requests a
 restart, `decompile_drive.rs (run_pipeline)` re-follows flow on the cleared
