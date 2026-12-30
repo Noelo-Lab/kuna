@@ -130,6 +130,9 @@ mod arm_isa_cli;
 #[path = "arm_variadic_returns.rs"]
 mod arm_variadic_returns;
 
+#[path = "cut_division_cli.rs"]
+mod cut_division_cli;
+
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
 
@@ -160,8 +163,14 @@ mod test_selection_cli;
 #[path = "broken_pipe.rs"]
 mod broken_pipe;
 
+#[path = "tail_variables_cli.rs"]
+mod tail_variables_cli;
+
 #[path = "forloop_visible_read.rs"]
 mod forloop_visible_read;
+
+#[path = "collected_terms_cli.rs"]
+mod collected_terms_cli;
 
 #[path = "buildstamp_cli.rs"]
 mod buildstamp_cli;
@@ -238,6 +247,9 @@ mod ctypes_per_arch;
 
 #[path = "decompile_budget_cli.rs"]
 mod decompile_budget_cli;
+
+#[path = "new_reader_cli.rs"]
+mod new_reader_cli;
 
 #[path = "dos_dgroup_cli.rs"]
 mod dos_dgroup_cli;
@@ -328,6 +340,9 @@ mod entry_ret_dispatch_cli;
 
 #[path = "entry_selectors.rs"]
 mod entry_selectors;
+
+#[path = "pool_number_cli.rs"]
+mod pool_number_cli;
 #[path = "selection_files_cli.rs"]
 mod selection_files_cli;
 #[path = "rva_selection_cli.rs"]
@@ -475,6 +490,9 @@ mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+
+#[path = "sign_field_cli.rs"]
+mod sign_field_cli;
 #[path = "ptrptr_round_trip.rs"]
 mod ptrptr_round_trip;
 
@@ -644,6 +662,9 @@ mod spilled_stack_stores;
 
 #[path = "split_struct_params.rs"]
 mod split_struct_params;
+
+#[path = "stack_store_halves_cli.rs"]
+mod stack_store_halves_cli;
 
 #[path = "sse_minss_cli.rs"]
 mod sse_minss_cli;
@@ -821,6 +842,9 @@ mod zext_pair_returns;
 
 #[path = "common_allocation_cli.rs"]
 mod common_allocation_cli;
+
+#[path = "thumb_entry_it_cli.rs"]
+mod thumb_entry_it_cli;
 
 #[path = "call_outparam_snapshot.rs"]
 mod call_outparam_snapshot;
@@ -1202,5 +1226,10 @@ mod memstated_round_trip;
 mod guardwin_round_trip;
 #[path = "varhomes_cli.rs"]
 mod varhomes_cli;
+#[path = "dwarf_frame_base.rs"]
+mod dwarf_frame_base;
+
+#[path = "aarch64_addv_cli.rs"]
+mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;

@@ -24,7 +24,9 @@
     stores of rsi..r9 to the register save area, so its loop read an array
     nothing wrote.  Discovery now follows a stack pointer through the slot
     it is spilled to, so the three st functions keep the if and its body
-    (#1, #2) and vsum its five stores (#4).  p[n] has no bound, and its
+    (#1, #2) and vsum its five stores (#4; vsum's prologue is not folded,
+    so it prints `vsum(int4 a0,...)` and the stores read the unnamed
+    registers as locals).  p[n] has no bound, and its
     guard stops below p's own slot, so p does not survive as a variable
     (#3).
 -->
@@ -74,5 +76,5 @@ ffffff3b851cffffff7ca1488b8548ffffffc9c3
 <stringmatch name="SPILLPTR-LOADGUARD #1: the three st functions keep the if" min="3" max="3">if \(6 &lt;= a0\)</stringmatch>
 <stringmatch name="SPILLPTR-LOADGUARD #2: the three st functions keep the store the indexed read sees" min="3" max="3">v[0-9]+\[1\] \|= 0x78;</stringmatch>
 <stringmatch name="SPILLPTR-LOADGUARD #3: no local holds the reloaded pointer" min="0" max="0">\*v[0-9]+; // rax \| stack - 0x18</stringmatch>
-<stringmatch name="SPILLPTR-LOADGUARD #4: vsum keeps the register save area va_arg reads" min="5" max="5">v[0-9]+\[[1-5]\] = a[0-9]+;</stringmatch>
+<stringmatch name="SPILLPTR-LOADGUARD #4: vsum keeps the register save area va_arg reads" min="5" max="5">v[0-9]+\[[1-5]\] = v[0-9]+;</stringmatch>
 </decompilertest>

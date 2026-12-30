@@ -13,7 +13,11 @@
     (build notes in ftolsig_pe_i386.s). sub_401150 is VC8 /O2 output calling
     __ftol2_sse twice, sub_401033 calls __ftol, and sub_401042 calls a helper
     with the same contract that no signature knows: it stays argument-less
-    until `function bounds ... as _ftol2` names it.
+    until `function bounds ... as _ftol2` names it. It returns the helper's
+    EDX:EAX either way (#6): the `fadd` that leaves ST0 for the call wrote a
+    register only the return value holds, which was read as the SysV
+    vector-register count, so the call counted as variadic and its result
+    was not handed back. A float register is no such count.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -45,6 +49,6 @@ c3
 <stringmatch name="MSVCFTOLSIG #3: the first __ftol2_sse operand survives as a 32-bit conversion" min="1" max="1">\*a3 = \(int4\)\(\(float10\)a0\[2\] \* \(float10\)a1\[1\] \+ \(\(float10\)a0\[1\] \* \(float10\)\*a1 \+ \(float10\)a2 \* \(float10\)\*a0\)\);</stringmatch>
 <stringmatch name="MSVCFTOLSIG #4: the second __ftol2_sse operand survives and EDX stays out of the return" min="1" max="1">^int4 sub_401150\(float4 \*a0,float4 \*a1,float4 a2,int4 \*a3\)</stringmatch>
 <stringmatch name="MSVCFTOLSIG #5: the __ftol operand survives" min="1" max="1">return \(int8\)\(\(float10\)\*a0 \* \(float10\)a0\[1\]\);</stringmatch>
-<stringmatch name="MSVCFTOLSIG #6: an unrecognized helper stays argument-less" min="1" max="1">^  sub_401060\(\);</stringmatch>
+<stringmatch name="MSVCFTOLSIG #6: an unrecognized helper stays argument-less" min="1" max="1">^  return sub_401060\(\);</stringmatch>
 <stringmatch name="MSVCFTOLSIG #7: declaring its name installs the fixup" min="1" max="1">return \(int8\)\(\(float10\)\(\(float4 \*\)a0\)\[2\] \+ \(float10\)\(\(float4 \*\)a0\)\[3\]\);</stringmatch>
 </decompilertest>

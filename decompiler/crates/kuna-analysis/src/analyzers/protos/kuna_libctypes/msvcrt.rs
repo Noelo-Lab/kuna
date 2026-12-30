@@ -204,7 +204,7 @@ pub(crate) fn stream_prototype(
     if slots.iter().any(|&s| !matches!(at(s), Some(Ty::VoidPtr))) {
         return None;
     }
-    let mut pieces = build_pieces(name, sig, types, word_size, Layout::Off).ok()?;
+    let mut pieces = build_pieces(name, &kuna_libcsigs::windows_result(*sig), types, word_size, Layout::Off).ok()?;
     let ptr = types.get_type_pointer(types.get_size_of_pointer(), Rc::clone(file), word_size).ok()?;
     for &s in slots.iter() {
         if s < 0 {

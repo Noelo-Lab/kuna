@@ -72,17 +72,28 @@ use crate::kuna_namesource::NameSource;
 /// thunk entry a direct `call` targets), plus the PE exports.  Empty when the
 /// input is not a PE, has no import directory, or the layout is unparsable.
 pub(crate) fn resolve_pe_imports(file: &object::File, bytes: &[u8]) -> Vec<ImportSym> {
+    resolve_from_dlls(file, bytes, |_| true)
+}
+
+/// The IAT slots and thunk veneers of the functions a PE imports from Winsock.
+pub(crate) fn winsock_imports(file: &object::File, bytes: &[u8]) -> HashSet<u64> {
+    let imports = resolve_from_dlls(file, bytes, is_winsock_dll).into_iter();
+    imports.filter(|sym| sym.kind == ImportSymKind::Import).map(|sym| sym.addr).collect()
+}
+
+/// [`resolve_pe_imports`] for the imports of the DLLs `from` takes, by name.
+fn resolve_from_dlls(file: &object::File, bytes: &[u8], from: fn(&[u8]) -> bool) -> Vec<ImportSym> {
     // Branch on the concrete PE width: the typed parsers (`PeFile32`/`PeFile64`)
     // expose the Import Directory + thunk widths the neutral `object::File` view
     // does not.  A `FileKind` we do not recognize (or a parse failure) yields an
     // empty result — never an error.
     match FileKind::parse(bytes) {
         Ok(FileKind::Pe64) => match PeFile64::parse(bytes) {
-            Ok(pe) => collect::<ImageNtHeaders64>(file, &pe, bytes, 8),
+            Ok(pe) => collect::<ImageNtHeaders64>(file, &pe, bytes, 8, from),
             Err(_) => Vec::new(),
         },
         Ok(FileKind::Pe32) => match PeFile32::parse(bytes) {
-            Ok(pe) => collect::<ImageNtHeaders32>(file, &pe, bytes, 4),
+            Ok(pe) => collect::<ImageNtHeaders32>(file, &pe, bytes, 4, from),
             Err(_) => Vec::new(),
         },
         _ => Vec::new(),
@@ -200,6 +211,50 @@ fn is_c_runtime_dll(dll: &[u8]) -> bool {
         || dll == b"crtdll.dll"
 }
 
+/// The `jmp [slot]` stubs of a 32-bit PE that reach a delay-loaded import, each with
+/// whether its DLL is a C runtime, whose exports are `__cdecl`. A Delphi package is left
+/// out. Empty for any other file, or a table that cannot be read. The table's addresses
+/// are RVAs, or absolute where the low bit of its first word is clear (Delphi before XE2).
+pub(crate) fn delayed_import_stubs(file: &object::File, bytes: &[u8]) -> Vec<(u64, bool)> {
+    let Ok(pe) = PeFile32::parse(bytes) else { return Vec::new() };
+    let Some(table) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) else { return Vec::new() };
+    let image_base = pe.relative_address_base();
+    let sections: Vec<_> = file.sections().filter_map(|s| Some((s.address(), s.data().ok()?))).collect();
+    let data = |at: u64| {
+        sections.iter().find_map(|&(start, data)| data.get(usize::try_from(at.checked_sub(start)?).ok()?..))
+    };
+    let word = |at: u64| {
+        let word = data(at)?.first_chunk::<4>()?;
+        Some(u64::from(u32::from_le_bytes(*word)))
+    };
+    let mut slot_to_dll = HashMap::new();
+    let mut budget = 1u32 << 16;
+    let mut entry = image_base + u64::from(table.virtual_address.get(LE));
+    while let (Some(attributes), Some(dll @ 1..), Some(slots), Some(names)) =
+        (word(entry), word(entry + 4), word(entry + 12), word(entry + 16))
+    {
+        let base = if attributes & 1 == 0 { 0 } else { image_base };
+        let dll = data(base + dll).unwrap_or(b"").iter().take(260).take_while(|&&b| b != 0);
+        let dll: Vec<u8> = dll.map(u8::to_ascii_lowercase).collect();
+        let mut offset = 0;
+        while let (1.., Some(1..)) = (budget, word(base + names + offset)) {
+            if !dll.ends_with(b".bpl") {
+                slot_to_dll.insert(base + slots + offset, (dll.clone(), NameSource::SymbolTable));
+            }
+            offset += 4;
+            budget -= 1;
+        }
+        entry += 32;
+    }
+    let mut stubs = Vec::new();
+    decode_iat_thunks(file, &[], &slot_to_dll, &mut stubs);
+    stubs.iter().map(|stub| (stub.addr, is_c_runtime_dll(&stub.name))).collect()
+}
+
+fn is_winsock_dll(dll: &[u8]) -> bool {
+    dll.eq_ignore_ascii_case(b"ws2_32.dll") || dll.eq_ignore_ascii_case(b"wsock32.dll")
+}
+
 /// [`resolve_pe_import_slots`] over a typed `PeFile`: reuse the INT/IAT lockstep
 /// walk purely for its slot-VA side table, then widen each slot to its pointer.
 fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)> {
@@ -210,6 +265,7 @@ fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)>
             &it,
             pe.relative_address_base(),
             ptr,
+            |_| true,
             &mut discard,
             &mut slot_to_name,
         );
@@ -221,12 +277,14 @@ fn slot_ranges<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, ptr: u64) -> Vec<(u64, u64)>
 
 /// Walk the Import Directory of a typed `PeFile`, pairing the INT (names) and IAT
 /// (slot addresses) in lockstep, then decode the `FF 25` thunk veneers and append
-/// the exports.  `ptr` is the IAT slot width (8 for PE32+, 4 for PE32).
+/// the exports.  `ptr` is the IAT slot width (8 for PE32+, 4 for PE32), and `from`
+/// picks the DLLs whose imports are read.
 fn collect<Pe: ImageNtHeaders>(
     neutral: &object::File,
     pe: &PeFile<Pe>,
     bytes: &[u8],
     ptr: u64,
+    from: fn(&[u8]) -> bool,
 ) -> Vec<ImportSym> {
     let mut out: Vec<ImportSym> = Vec::new();
 
@@ -236,7 +294,7 @@ fn collect<Pe: ImageNtHeaders>(
     let mut slot_to_name: std::collections::HashMap<u64, (Vec<u8>, NameSource)> = std::collections::HashMap::new();
 
     if let Ok(Some(it)) = pe.import_table() {
-        walk_import_table::<Pe>(&it, image_base, ptr, &mut out, &mut slot_to_name);
+        walk_import_table::<Pe>(&it, image_base, ptr, from, &mut out, &mut slot_to_name);
     }
 
     // Thunk veneers: a direct `call thunk` to a `jmp [rip+disp]` (`FF 25 …`)
@@ -294,12 +352,13 @@ pub fn data_exports(file: &object::File) -> Vec<(u64, Vec<u8>)> {
         .collect()
 }
 
-/// Walk one import table, emitting an [`ImportSym`] per IAT slot and recording the
-/// slot-VA → name map (for the thunk-veneer decode).
+/// Walk one import table, emitting an [`ImportSym`] per IAT slot of the DLLs `from`
+/// takes and recording the slot-VA → name map (for the thunk-veneer decode).
 fn walk_import_table<Pe: ImageNtHeaders>(
     it: &ImportTable<'_>,
     image_base: u64,
     ptr: u64,
+    from: fn(&[u8]) -> bool,
     out: &mut Vec<ImportSym>,
     slot_to_name: &mut std::collections::HashMap<u64, (Vec<u8>, NameSource)>,
 ) {
@@ -310,6 +369,9 @@ fn walk_import_table<Pe: ImageNtHeaders>(
     while let Ok(Some(desc)) = descs.next() {
         // The DLL name (for ordinal synthesis); best-effort.
         let dll = it.name(desc.name.get(LE)).unwrap_or(b"");
+        if !from(dll) {
+            continue;
+        }
 
         // The INT (`original_first_thunk`) carries the *names*; the IAT
         // (`first_thunk`) is the slot table.  A bound import may have a zero INT,
@@ -507,6 +569,38 @@ mod tests {
     //! (both widths) and the ordinal-name synthesis.
     use super::*;
     use std::collections::HashMap;
+
+    /// A delay-loaded import's stubs, from a table of RVAs and from one of absolute
+    /// addresses, as Delphi wrote it before XE2. A table that points outside the image
+    /// gives none.
+    #[test]
+    fn delayed_import_stubs_take_both_address_forms() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/delphi_register_pe_i386.exe");
+        let sample = std::fs::read(path).expect("read the sample");
+        let stubs = |dll: &[u8], attributes: u32, base: u32| {
+            let mut image = sample.clone();
+            let mut put = |at: usize, bytes: &[u8]| image[at..at + bytes.len()].copy_from_slice(bytes);
+            // Free space, in sections grown to their size in the file: code at 0x4010c0 and
+            // data at 0x402080. Then the delay-import directory.
+            for section in 0..2 {
+                put(0x78 + 24 + 224 + section * 40 + 8, &0x200u32.to_le_bytes());
+            }
+            put(0x4c0, &[0xff, 0x25, 0xf0, 0x20, 0x40, 0]);
+            put(0x78 + 24 + 96 + 13 * 8, &[0x2080u32.to_le_bytes(), 64u32.to_le_bytes()].concat());
+            let table = [attributes, base + 0x20e0, 0, base + 0x20f0, base + 0x20c0];
+            put(0x680, &table.map(u32::to_le_bytes).concat());
+            put(0x6c0, &(base + 0x20d0).to_le_bytes());
+            put(0x6e0, dll);
+            delayed_import_stubs(&object::File::parse(&*image).expect("parse the image"), &image)
+        };
+        assert_eq!(stubs(b"uxtheme.dll", 1, 0), [(0x4010c0, false)]);
+        assert_eq!(stubs(b"MSVCRT.dll", 0, 0x40_0000), [(0x4010c0, true)]);
+        assert!(stubs(b"vcl140.bpl", 1, 0).is_empty());
+        assert!(stubs(b"uxtheme.dll", 1, 0x40_0000).is_empty());
+        assert!(stubs(b"uxtheme.dll", 0, 0xffff_0000).is_empty());
+        let file = object::File::parse(&*sample).expect("parse the sample");
+        assert!(delayed_import_stubs(&file, &sample).is_empty());
+    }
 
     /// x64 `FF 25 <disp32>` (`jmp [rip+disp]`) resolves to `rip+disp` where
     /// `rip` is the byte after the 6-byte instruction; the thunk entry is named.

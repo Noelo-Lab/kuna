@@ -77,7 +77,16 @@ fn image(kind: &str) -> Vec<u8> {
     if kind == "indirect" {
         words[wrapper + 1] = 0xe12fff33;
     }
-    let mut object = Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
+    object_of(Architecture::Arm, words, symbols)
+}
+
+/// An object whose `.text` is `words`, with a function symbol per `(name, first word, words)`.
+fn object_of(
+    architecture: Architecture,
+    words: Vec<u32>,
+    symbols: Vec<(String, usize, usize)>,
+) -> Vec<u8> {
+    let mut object = Object::new(BinaryFormat::Elf, architecture, Endianness::Little);
     let text = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     object.append_section_data(text, &bytes, 4);
@@ -473,5 +482,62 @@ fn mips_wrappers_hand_back_their_callee_result() {
         );
         let off = decompile(&mips_image(big), "elf", false, None);
         assert!(function(&off, "wrapper").contains("return provider("), "{off}");
+    }
+}
+
+/// Functions whose first argument and result share `x0`, and a caller. Each of the first three
+/// after `key` leaves by a tail call or returns `x0` as it found it.
+fn aarch64_image() -> Vec<u8> {
+    let functions: [(&str, &[u32]); 8] = [
+        // add x0,x0,#1; ret
+        ("key", &[0x91000400, 0xd65f03c0]),
+        // cbz x0,1f; b key; 1: ret
+        ("tests_first", &[0xb4000040, 0x17fffffd, 0xd65f03c0]),
+        // cbz x1,1f; b key; 1: ret
+        ("tests_second", &[0xb4000041, 0x17fffffa, 0xd65f03c0]),
+        // cbz x0,1f; b key; 1: ret
+        ("unread", &[0xb4000040, 0x17fffff7, 0xd65f03c0]),
+        // str xzr,[x1]; ret
+        ("untouched", &[0xf900003f, 0xd65f03c0]),
+        // Calls the four with x0 and x1 as it got them, and loads through x0 after each but `unread`.
+        (
+            "consumer",
+            &[
+                0xa9be7bfd, 0xa90153f3, 0xaa0003f3, 0xaa0103f4, 0x97fffff1, 0x39400c03, 0x39000283,
+                0xaa1303e0, 0xaa1403e1, 0x97ffffef, 0x39401003, 0x39000683, 0xaa1303e0, 0x97ffffee,
+                0xaa1303e0, 0xaa1403e1, 0x97ffffee, 0x39401403, 0x39000a83, 0xa94153f3, 0xa8c27bfd,
+                0xd65f03c0,
+            ],
+        ),
+        // cbz x0,1f; b key; 1: ret
+        ("release", &[0xb4000040, 0x17ffffdc, 0xd65f03c0]),
+        // stp x29,x30,[sp,#-16]!; cbz x1,1f; bl release; b 2f; 1: mov x0,#5
+        // 2: ldp x29,x30,[sp],#16; ret
+        (
+            "leaves_it",
+            &[0xa9bf7bfd, 0xb4000061, 0x97fffffb, 0x14000002, 0xd28000a0, 0xa8c17bfd, 0xd65f03c0],
+        ),
+    ];
+    let mut words = Vec::new();
+    let mut symbols = Vec::new();
+    for (name, code) in functions {
+        symbols.push((name.to_string(), words.len(), code.len()));
+        words.extend_from_slice(code);
+    }
+    object_of(Architecture::Aarch64, words, symbols)
+}
+
+#[test]
+fn a_path_that_leaves_the_argument_in_place_returns_it_beside_a_tail_call() {
+    let text = decompile(&aarch64_image(), "o", true, None);
+    for (name, kept) in [("tests_first", "return 0;"), ("tests_second", "return a0;")] {
+        let body = function(&text, name);
+        assert!(!body.contains(&format!("void {name}(")), "{text}");
+        assert!(body.contains("return key(a0);") && body.contains(kept), "{text}");
+    }
+    // No caller reads the first, and the second sets `x0` on no path.
+    // `if (p) free(p);` is `release` too, and its one caller only hands the register back.
+    for name in ["unread", "untouched", "release"] {
+        assert!(function(&text, name).contains(&format!("void {name}(")), "{text}");
     }
 }

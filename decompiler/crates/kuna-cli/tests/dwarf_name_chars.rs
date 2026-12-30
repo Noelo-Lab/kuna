@@ -106,3 +106,30 @@ fn dwarf_names_cannot_restructure_the_document() {
     assert_eq!(decompile(&plain, "safe"), decompile(&plain, "off"), "ordinary names must not change");
     let _ = (std::fs::remove_file(input), std::fs::remove_file(plain), std::fs::remove_file(hostile));
 }
+
+/// `symbolnamechars ident` gives each function a C identifier, also one named `2`:
+/// an ELF symbol table's `2@LIB` is such a name.
+#[test]
+fn an_ident_name_begins_with_no_digit() {
+    use object::write::{Object, Symbol, SymbolSection};
+    use object::{Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
+    let mut object = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let text = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+    // lea 0x2(%rdi),%rax; ret
+    object.append_section_data(text, &[0x48, 0x8d, 0x47, 0x02, 0xc3], 1);
+    object.add_symbol(Symbol {
+        name: b"2".to_vec(),
+        value: 0,
+        size: 5,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: SymbolSection::Section(text),
+        flags: SymbolFlags::None,
+    });
+    let path = common::scratch_file("digit-name", "o");
+    std::fs::write(&path, object.write().unwrap()).unwrap();
+    let text = decompile(&path, "ident");
+    assert!(text.contains(" _2(long a0)"), "{text}");
+    let _ = std::fs::remove_file(path);
+}

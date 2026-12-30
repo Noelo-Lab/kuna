@@ -11,9 +11,9 @@
  *
  *   compare_g (gcc -O0), compare_c (clang -O2 -fno-inline): parked
  *   `int (void *, void *)`; search_g/search_c keep `struct_N *`.
- *   compare_z (clang -O0): search_z's call also passes the remainder `idiv`
- *   leaves in `rdx`, three arguments against the declaration's two, so it is
- *   refused and the three-argument call stands.
+ *   compare_z (clang -O0): search_z's call leaves the remainder `idiv`
+ *   leaves in `rdx`, which compare_z never reads, so it is no argument; the
+ *   call passes two and compare_z is parked `int (void *, void *)`.
  *
  * `by_name_*` reads only the first word through each parameter and hands it to
  * `strcmp`, and prints `void`. `ent_before_*` forwards its own two pointers

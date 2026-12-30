@@ -2965,6 +2965,11 @@ impl Translate for Sleigh {
     ) -> KunaResult<i32> {
         self.one_instruction_with_map(pcode, baseaddr, None, Some(assembly), Some(context))
     }
+    fn one_instruction_keyed(
+        &self, pcode: &mut dyn PcodeEmit, baseaddr: &Address, context: &mut Option<Vec<u32>>,
+    ) -> KunaResult<i32> {
+        self.one_instruction_with_map(pcode, baseaddr, None, None, Some(context))
+    }
 
     fn matches_decode_context(&self, addr: &Address, context: &[u32]) -> bool {
         self.cache.borrow().effective_context(self.context_db.borrow().get_context(addr))

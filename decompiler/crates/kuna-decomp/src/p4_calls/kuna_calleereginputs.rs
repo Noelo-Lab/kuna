@@ -101,13 +101,7 @@ pub(crate) fn model_name(inputs: u8) -> Option<&'static str> {
 /// option `calleereginputs` is on and the language is x86-32 Windows under a
 /// default model that leaves extrapop unknown.
 pub fn virtual_this(arch: &Architecture) -> Option<(Rc<ProtoModel>, Address, int4, Address)> {
-    if !arch.callee_reginputs
-        || !arch.archid.starts_with("x86:LE:32:")
-        || !crate::kuna_fastfailnoreturn::archid_is_windows(&arch.archid)
-    {
-        return None;
-    }
-    if arch.default_fp().map(|m| m.get_extra_pop()) != Some(EXTRAPOP_UNKNOWN) {
+    if !arch.callee_reginputs || !custom_target(arch) {
         return None;
     }
     let ecx = arch.translate().get_register_data("ECX").ok()?;
@@ -373,10 +367,13 @@ pub fn resolve_auto(arch: &mut Architecture) {
     }
 }
 
-/// x86-32 Windows under a default model whose extrapop is unknown.
+/// x86-32 Windows under a default model whose extrapop is unknown, but not Delphi's: its
+/// compiler spec already passes EAX, EDX and ECX, so a register a callee reads selects no
+/// other model.
 fn custom_target(arch: &Architecture) -> bool {
     arch.archid.starts_with("x86:LE:32:")
         && crate::kuna_fastfailnoreturn::archid_is_windows(&arch.archid)
+        && !arch.archid.ends_with(":borlanddelphi")
         && arch.default_fp().map(|m| m.get_extra_pop()) == Some(EXTRAPOP_UNKNOWN)
 }
 
@@ -1144,13 +1141,7 @@ pub fn argument_registers(arch: &Architecture, entry: &Address) -> u8 {
 /// The tracked registers the callee at `entry` reads before writing, as bits
 /// in [`REGISTERS`] order.
 pub fn callee_register_inputs(arch: &Architecture, entry: &Address) -> Option<u8> {
-    if !arch.archid.starts_with("x86:LE:32:")
-        || !crate::kuna_fastfailnoreturn::archid_is_windows(&arch.archid)
-        || entry.is_invalid()
-    {
-        return None;
-    }
-    if arch.default_fp().map(|m| m.get_extra_pop()) != Some(EXTRAPOP_UNKNOWN) {
+    if entry.is_invalid() || !custom_target(arch) {
         return None;
     }
     if is_import(arch, entry) {

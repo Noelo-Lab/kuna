@@ -1,5 +1,6 @@
 //! Unit tests for the named libc aggregate table.
 
+use super::super::kuna_libcsigs::LibcPlatform;
 use super::*;
 use kuna_decomp::dtype::TypeFactoryImpl;
 
@@ -371,7 +372,7 @@ fn the_declared_lookup_follows_the_gate() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let types = factory();
     kuna_decomp::kuna_libctypes::set_libctypes_env_layout(kuna_decomp::kuna_libctypes::LibcTypesLayout::Off);
-    let off = super::super::declared_libc_prototype("fopen", &types, 1, Layout::Opaque)
+    let off = super::super::declared_libc_prototype("fopen", &types, 1, Layout::Opaque, LibcPlatform::Glibc)
         .expect("fopen off");
     let off_base = off.outtype.as_ref().and_then(|t| t.get_ptr_to());
     assert_eq!(
@@ -380,7 +381,7 @@ fn the_declared_lookup_follows_the_gate() {
         "off: the shipped void * signature"
     );
     kuna_decomp::kuna_libctypes::set_libctypes_env_layout(kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque);
-    let on = super::super::declared_libc_prototype("fopen", &types, 1, Layout::Opaque)
+    let on = super::super::declared_libc_prototype("fopen", &types, 1, Layout::Opaque, LibcPlatform::Glibc)
         .expect("fopen on");
     let on_base = on.outtype.as_ref().and_then(|t| t.get_ptr_to());
     assert_eq!(
@@ -406,7 +407,7 @@ fn a_declined_aggregate_degrades_to_the_width_stable_signature() {
         .set_fields_struct_raw(&shell, vec![field], Vec::new(), 24, 8, 0)
         .expect("a 24-byte `stat` of the program's own");
     assert!(named_aggregate("stat", &types, 1, Layout::Opaque).is_err(), "the fixture declines the named form");
-    let pieces = super::super::declared_libc_prototype("stat", &types, 1, Layout::Opaque)
+    let pieces = super::super::declared_libc_prototype("stat", &types, 1, Layout::Opaque, LibcPlatform::Glibc)
         .expect("still answered, from the void * tables");
     assert_eq!(pieces.intypes.len(), 2, "the shipped arity survives");
     let p1 = pieces.intypes[1].get_ptr_to().expect("a pointer slot");
@@ -649,7 +650,7 @@ fn a_refused_target_cannot_reach_the_glibc_layouts() {
     set_libctypes_env_layout(LibcTypesLayout::Glibc);
     let refused = factory();
     named_aggregate("stat", &refused, 1, Layout::Glibc).expect("a laid-out `stat`");
-    let shelled = super::super::declared_libc_prototype("fopen", &refused, 1, Layout::Opaque)
+    let shelled = super::super::declared_libc_prototype("fopen", &refused, 1, Layout::Opaque, LibcPlatform::Glibc)
         .expect("fopen");
     let shell = shelled.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("FILE *");
     assert_eq!(shell.get_name(), "FILE", "the name is still the table's");
@@ -661,7 +662,7 @@ fn a_refused_target_cannot_reach_the_glibc_layouts() {
 
     // The gate passed: the same call mints the published layout.
     let accepted = factory();
-    let pieces = super::super::declared_libc_prototype("fopen", &accepted, 1, Layout::Glibc)
+    let pieces = super::super::declared_libc_prototype("fopen", &accepted, 1, Layout::Glibc, LibcPlatform::Glibc)
         .expect("fopen");
     let file = pieces.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("FILE *");
     assert_eq!(file.get_name(), "FILE");
@@ -671,7 +672,7 @@ fn a_refused_target_cannot_reach_the_glibc_layouts() {
     // The option value alone can no longer reach the layouts from here: it is
     // necessary (the pass reads it before the target gate) and not sufficient.
     set_libctypes_env_layout(LibcTypesLayout::Opaque);
-    let still = super::super::declared_libc_prototype("fopen", &factory(), 1, Layout::Opaque)
+    let still = super::super::declared_libc_prototype("fopen", &factory(), 1, Layout::Opaque, LibcPlatform::Glibc)
         .expect("fopen");
     let shell = still.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("FILE *");
     assert!(shell.is_incomplete(), "`opaque` mints the fieldless shell");
@@ -893,7 +894,7 @@ fn a_refused_target_is_off_whatever_was_asked() {
     }
     std::env::remove_var(LIBCTYPES_ENV);
     let types = factory();
-    let pieces = super::super::declared_libc_prototype("fopen", &types, 1, LibcNaming::Off).expect("fopen");
+    let pieces = super::super::declared_libc_prototype("fopen", &types, 1, LibcNaming::Off, LibcPlatform::Glibc).expect("fopen");
     let pointee = pieces.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("a pointer result");
     assert_eq!(pointee.get_metatype(), kuna_decomp::dtype::type_metatype::TYPE_VOID, "`void *`, not `FILE *`");
     assert!(types.find_by_name("FILE").expect("lookup").is_none(), "and no shell is minted");

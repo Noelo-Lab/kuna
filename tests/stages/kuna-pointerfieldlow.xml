@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Half of a pointer field, read out of a structure a call returned (gcc 14 -O2;
+    six clang 14 -O2):
+
+      four  struct datum v = get(s); return s - (int)(long)v.data;
+      five  struct datum v = get(s); return v.size - (long)v.data;
+      six   struct datum v = get(s); return s - (int)((unsigned long)v.data >> 32);
+
+    Stage: P9 emission (p9_emit/kuna_fieldextract.rs, always on). four printed
+    `s - get(s).data`, which C refuses: it subtracts no pointer from an integer.
+-->
+<bytechunk space="ram" offset="0x1000">
+5389fbe8f80f00004889c289d85b29d0c366662e0f1f8400000000000f1f4000
+4883ec08e8d70f00004883c4084889c14889d04829c8c3
+</bytechunk>
+<bytechunk space="ram" offset="0x1040">5389fbe8b80f000048c1e82029c389d85bc3</bytechunk>
+<bytechunk space="ram" offset="0x2000">c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="four"/>
+<symbol space="ram" offset="0x1020" name="five"/>
+<symbol space="ram" offset="0x1040" name="six"/>
+<symbol space="ram" offset="0x2000" name="get"/>
+</binaryimage>
+<script>
+  <com>parse line struct datum { uint1 *data; uint8 size; };</com>
+  <com>parse line extern struct datum get(int4 a);</com>
+  <com>parse line extern int4 four(int4 s);</com>
+  <com>parse line extern int8 five(int4 s);</com>
+  <com>parse line extern int4 six(int4 s);</com>
+  <com>lo fu four</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu five</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu six</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the low bytes of a pointer field are cast to an integer" min="1" max="1">^  return s - \(int4\)get\(s\)\.data;</stringmatch>
+<stringmatch name="the high bytes of a pointer field are shifted as an integer" min="1" max="1">^  return s - \(int4\)\(\(uint8\)get\(s\)\.data &gt;&gt; 0x20\);</stringmatch>
+</decompilertest>

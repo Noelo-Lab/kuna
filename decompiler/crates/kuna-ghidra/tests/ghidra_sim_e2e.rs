@@ -654,7 +654,11 @@ const PIN_FAILLOG_VARDECL_UNRESOLVED: [usize; 3] = [0, 0, 0];
 // 1048 -> 1049, with every rendered pin above it unchanged. A callee whose own
 // walk stopped at a returning call has its call tree read, past those calls,
 // until a body writes the return storage: one instruction no earlier probe read.
-const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2388;
+// (kuna `passthrough`) RAISED the total 2388 -> 2389 and left the DISTINCT count
+// at 1049, with every rendered pin above it unchanged. The callee walk keeps the
+// flag value each side of a conditional branch assumes, so an instruction two
+// paths reach with different flags is decoded once for each.
+const PIN_FAILLOG_GETPCODE_TOTAL: u64 = 2389;
 const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // Whole-session getMappedSymbols traffic: Phase 2 pinned this at 0 (the
 // providers did not exist); Phase 3 pins the real query-through traffic —

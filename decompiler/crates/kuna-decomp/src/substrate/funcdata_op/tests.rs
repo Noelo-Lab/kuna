@@ -847,6 +847,25 @@ fn cse_eliminate_list_collapses_same_block_match() {
 }
 
 #[test]
+fn cse_eliminate_list_leaves_an_op_listed_twice() {
+    // `x s>> x`: a walk of x's readers lists the one op twice.
+    let mut fd = build_fd();
+    let bl = mk_block(&mut fd);
+    let x = mk_input(&mut fd, 0x10);
+    let op = mk_op_flags(&mut fd, 2, 0x100, OpCode::CPUI_INT_SRIGHT, pcodeop_flags::binary);
+    fd.op_set_input(op, x, 0).unwrap();
+    fd.op_set_input(op, x, 1).unwrap();
+    give_out(&mut fd, op, 0x40);
+    fd.op_insert(op, bl, None);
+    let hash = crate::op::get_cse_hash(fd.obank().get(op).unwrap(), fd.vbank());
+    assert_ne!(hash, 0);
+    let mut outlist: Vec<VarnodeId> = Vec::new();
+    fd.cse_eliminate_list(&mut [(hash, op), (hash, op)], &mut outlist, |_, _| true).unwrap();
+    assert!(outlist.is_empty(), "no change to report");
+    assert!(!fd.obank().get(op).unwrap().is_dead());
+}
+
+#[test]
 fn cse_eliminate_list_respects_heritaged_predicate() {
     // Same two matching ops, but the heritaged predicate is false -> no elimination.
     let mut fd = build_fd();

@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_vacopy_aarch64.so",
+    "binary_sha256": "01f182bb5fe8d05b3809f6d14c3021f64a375ace5ecd3239fe69423c2b063d1e",
+    "binary_size": 2624,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_vacopy_aarch64.so",
+    "selector": "err_set",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void err_set\\(long a0,unsigned int a1,char \\*a2,\\.\\.\\.\\)",
+      "// stack - 0x8\\b",
+      "err_record\\(a0,s,a1\\);"
+    ],
+    "stdout_absent": [
+      "va_start\\(",
+      "err_set\\(double a0"
+    ]
+  },
+  "notes": "gcc's shape of jansson's AArch64 error_set copies its va_list through q0 and q1 for vsnprintf. The model kills q0 but not q1, so the q1 past the call reaches err_record's trial, no proof says err_record ignores it, and the fold is refused; the prototype is still the named three and ..., not eight doubles first.",
+  "probe_id": "p-a7956c12543d"
+}

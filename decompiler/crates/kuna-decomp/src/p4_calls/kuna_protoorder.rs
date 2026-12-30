@@ -193,6 +193,24 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// The registers in [`Self::inputs`] the finished function only copies into
+    /// its own frame, as a variadic's register-save prologue does
+    /// ([`crate::p4_calls::kuna_passthrough::spilled_inputs`]). Recorded only
+    /// when `option passthrough` is on; empty otherwise.
+    pub spilled: Vec<Address>,
+    /// The incoming registers some op of the finished function still uses
+    /// ([`crate::kuna_entryreads::live_inputs`]); `None` where it was not
+    /// recorded.
+    pub live: Option<Vec<(Address, int4)>>,
+    /// The part of [`Self::live`] the finished function itself computes with
+    /// ([`crate::kuna_entryreads::used_inputs`]).
+    pub used: Vec<(Address, int4)>,
+    /// Flow stopped inside the callee's body
+    /// ([`crate::kuna_entryreads::cut_short`]), so what the body does not show
+    /// proves nothing. `passthrough` then only forwards registers to it, and
+    /// binds no argument by this list
+    /// ([`crate::substrate::funcdata::Funcdata::kuna_binding_statement`]).
+    pub cut_short: bool,
     /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
     /// that is a headless record had before the record: what the callee states
     /// to a caller that refuses the record.
@@ -341,10 +359,27 @@ pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc
 }
 
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
-    let stated = data.kuna_protoorder_types(fc.get_entry_address())?;
     let index = (slot - 1) as usize;
     let (addr, size) = fc.final_input_storage().get(index)?;
-    stated.param_type_at(index, addr, *size)
+    match data.kuna_protoorder_types(fc.get_entry_address()) {
+        // The slot a variadic prologue saves an unnamed general register in
+        // has the type `va_arg` reads some other argument by.
+        Some(stated)
+            if stated.spilled.contains(addr)
+                && crate::p4_calls::kuna_passthrough::vector_file(fc.proto(), addr, *size) != Some(true)
+                && crate::p4_calls::kuna_passthrough::spills_registers(fc.proto(), stated) =>
+        {
+            None
+        }
+        Some(stated) => stated.param_type_at(index, addr, *size),
+        // A variadic callee's named parameters, at the same position and storage.
+        None => data
+            .kuna_protoorder_variadic(fc.get_entry_address())?
+            .params
+            .get(index)
+            .filter(|(a, s, _)| a == addr && s == size)
+            .map(|(_, _, ct)| ct),
+    }
 }
 
 /// Is `vn` computed from the stack pointer -- the address of something in the
@@ -1936,10 +1971,28 @@ pub fn park_recovered(
     }
     let (mut pieces, mut storage) = match recovered_pieces(proto, name) {
         Ok(found) => found,
-        Err(why) => return Err(declined(arch, entry, mode, why)),
+        Err(why) => {
+            if matches!(why, Decline::Variadic) && mode.states_types_only() {
+                state_variadic(arch, entry, data, proto);
+            }
+            return Err(declined(arch, entry, mode, why));
+        }
     };
     if mode.states_types_only() {
-        let arity_sound = arch.pass_through && arity_claim_sound(arch, entry, &pieces, &storage);
+        // A body cut short proves nothing by what it does not show: the callee
+        // states its list, and no call is bound by it.
+        let cut_short = crate::kuna_entryreads::cut_short(data);
+        let binds = arch.pass_through && !cut_short;
+        let spilled = if binds {
+            crate::p4_calls::kuna_passthrough::spilled_inputs(data, &storage)
+        } else {
+            Vec::new()
+        };
+        let live = binds.then(|| crate::kuna_entryreads::live_inputs(data));
+        let used = if binds { crate::kuna_entryreads::used_inputs(data) } else { Vec::new() };
+        let arity_sound = arch.pass_through
+            && !crate::p4_calls::kuna_passthrough::states_save_area(proto, storage.iter().map(|(a, n)| (a, *n)), &spilled)
+            && arity_claim_sound(arch, entry, &pieces, &storage);
         // Only a PLT stub bound to this definition reads the two proofs, which walk
         // the body and its callees; a definition it is not bound to needs only to
         // say that a tail call to it reads no stack argument of its caller's.
@@ -1978,8 +2031,7 @@ pub fn park_recovered(
                 data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
             })
             .collect();
-        let stated =
-            Stated {
+        let stated = Stated {
             priors,
             made,
             arity_sound,
@@ -1991,6 +2043,10 @@ pub fn park_recovered(
             vararg_tail,
             reads,
             passes,
+            spilled,
+            live,
+            used,
+            cut_short,
         };
         return state_recovered_types(arch, entry, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
     }
@@ -2118,6 +2174,10 @@ struct Stated {
     vararg_tail: Vec<Address>,
     reads: Vec<(Address, int4)>,
     passes: Vec<(Address, int4)>,
+    spilled: Vec<Address>,
+    live: Option<Vec<(Address, int4)>>,
+    used: Vec<(Address, int4)>,
+    cut_short: bool,
 }
 
 /// The storage of `proto`'s recovered return value, or `None` for `void`.
@@ -2186,8 +2246,23 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { priors, made, arity_sound, takes_nothing, takes_nothing_else, no_stack_argument, output, result, vararg_tail, reads, passes } =
-        stated;
+    let Stated {
+        priors,
+        made,
+        arity_sound,
+        takes_nothing,
+        takes_nothing_else,
+        no_stack_argument,
+        output,
+        result,
+        vararg_tail,
+        reads,
+        passes,
+        spilled,
+        live,
+        used,
+        cut_short,
+    } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2214,11 +2289,70 @@ fn state_recovered_types(
                 vararg_tail,
                 reads,
                 passes,
+                spilled,
+                live,
+                used,
+                cut_short,
                 priors,
                 made,
             }),
         );
+    // (kuna `passthrough`) A fixed list is no variadic one an earlier
+    // decompile of the function filed.
+    arch.kuna_protoorder_variadic.remove(&key);
     Ok(Recovered { pieces, trimmed: 0 })
+}
+
+/// The named parameters of a variadic callee's recovered prototype: storage, size
+/// and type, in order, and what its register-save prologue leaves unproven about
+/// them ([`state_variadic`]).
+#[derive(Debug, Clone)]
+pub struct NamedParams {
+    /// Each named parameter's storage, size and type.
+    pub params: Vec<(Address, int4, Rc<Datatype>)>,
+    /// How many general registers hold named parameters, as the function's
+    /// register-save prologue proves it; `None` where it proves nothing (that
+    /// file has no save area). The list may lack some of them, which its body
+    /// never reads.
+    pub named_general: Option<u32>,
+    /// The same for the float and vector registers.
+    pub named_vector: Option<u32>,
+    /// A named argument lies on the stack, which the list does not hold.
+    pub stack_named: bool,
+    /// What it returns ([`RecoveredTypes::output`]).
+    pub output: Option<(Address, int4, Rc<Datatype>)>,
+}
+
+/// File the named parameters' storage of the variadic prototype `proto` under
+/// `entry`: a variadic callee states no types (its list is open), but a call to
+/// it binds its first arguments to the named parameters by position, and
+/// [`crate::p4_calls::kuna_passthrough::bind_to_statement`] puts them there, in
+/// front of the variadic ones. The statement also says what the prologue proves
+/// about the whole named list (a named argument on the stack, and how many
+/// registers of each file are named), so a call refuses the arguments it cannot
+/// place rather than binding them as variadic ones. A list holding a parameter that
+/// is not one whole register or stack slot is not filed.
+fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcdata::Funcdata, proto: &FuncProto) {
+    let Some(key) = stated_key(entry) else { return };
+    // What an earlier decompile filed describes a body the run no longer
+    // prints, whether or not this list can be filed.
+    arch.kuna_protoorder_variadic.remove(&key);
+    if crate::kuna_entryreads::cut_short(data) {
+        return;
+    }
+    let mut named = Vec::new();
+    for i in 0..proto.num_params() {
+        let Some(param) = proto.get_param(i) else { return };
+        if param.is_hidden_return() || param.is_indirect_storage() || param.is_this_pointer() {
+            return;
+        }
+        let Some(ct) = param.get_type() else { return };
+        named.push((param.get_address(), param.get_size(), Rc::clone(ct)));
+    }
+    let (named_general, named_vector) = crate::kuna_varargsave::named_counts(data);
+    let output = if arch.pass_through { recovered_output(proto, data) } else { None };
+    let stated = NamedParams { params: named, named_general, named_vector, stack_named: data.kuna_vararg_incomplete, output };
+    arch.kuna_protoorder_variadic.insert(key, Rc::new(stated));
 }
 
 /// The key a function's statement is filed under in
@@ -2249,7 +2383,8 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<Reco
 /// What a decompile of one function states about that function, for the
 /// decompiles and the rounds after it: every row the tables on
 /// [`Architecture`] keep under its own key ([`stated_key`]). They are its
-/// recovered prototype ([`park_recovered`]), what it returns
+/// recovered prototype ([`park_recovered`]) or a variadic one's named
+/// parameters ([`state_variadic`]), what it returns
 /// (`kuna_callrettype`), the narrow value it returns zero-extended
 /// (`kuna_narrowret`), its `kuna_voidret` rows ([`crate::kuna_voidret::OwnRows`]),
 /// its indexed buffers (`kuna_elemptr`), whether a tail call to it loses nothing
@@ -2277,6 +2412,7 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<Reco
 pub struct Statements {
     key: Option<(int4, uintb)>,
     parked: Option<Rc<RecoveredTypes>>,
+    named: Option<Rc<NamedParams>>,
     returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
     narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
     voidret: crate::kuna_voidret::OwnRows,
@@ -2340,6 +2476,7 @@ impl Statements {
         Statements {
             key,
             parked: key.and_then(|k| statement(arch, k)),
+            named: key.and_then(|k| arch.kuna_protoorder_variadic.get(&k).cloned()),
             returned: key.and_then(|k| crate::kuna_callrettype::statement(arch, k)),
             narrow: key.and_then(|k| crate::kuna_narrowret::statement(arch, k)),
             voidret: key.map(|k| crate::kuna_voidret::own_rows(arch, k)).unwrap_or_default(),
@@ -2358,6 +2495,7 @@ impl Statements {
     pub fn restore(&self, arch: &mut Architecture) {
         let Some(k) = self.key else { return };
         restore(arch, k, self.parked.clone());
+        put_back!(arch.kuna_protoorder_variadic, k, self.named.clone());
         crate::kuna_callrettype::restore(arch, k, self.returned.clone());
         crate::kuna_narrowret::restore(arch, k, self.narrow.clone());
         crate::kuna_voidret::restore_rows(arch, k, &self.voidret);
@@ -2400,24 +2538,64 @@ fn declined(arch: &mut Architecture, entry: &Address, mode: ProtoOrderMode, why:
     if mode.states_types_only() {
         if let Some(key) = stated_key(entry) {
             arch.kuna_protoorder_types.remove(&key);
+            if !matches!(why, Decline::Variadic) {
+                arch.kuna_protoorder_variadic.remove(&key);
+            }
         }
     }
     why
 }
 
-/// Forget every statement with a parameter type that names one of `names`,
-/// through any depth of pointer.
+/// Take every type that names one of `names`, through any depth of pointer, out
+/// of the statements: the parameter keeps its storage and size and has no type.
 ///
 /// The `structsynth` convergence sweep calls this with the superseded structures
-/// before it decompiles anything again.  Such a statement was made before the
+/// before it decompiles anything again.  Such a type was stated before the
 /// survivor existed, and a redo that read it would type an argument with the
-/// structure the redo exists to replace.  A callee the sweep redoes states again.
+/// structure the redo exists to replace.  Which registers the callee takes was
+/// read off its body, and stands until the callee states again: a caller redone
+/// before its callee (mujs `jsV_tointeger`, in one cycle with `jsV_tonumber`)
+/// passes what it passed the first time.
 pub fn forget_statements_naming(arch: &mut Architecture, names: &[String]) {
     if names.is_empty() {
         return;
     }
-    arch.kuna_protoorder_types
-        .retain(|_, stated| !stated.inputs.iter().any(|(_, _, ct)| names_type(ct, names)));
+    let mut statements = std::mem::take(&mut arch.kuna_protoorder_types);
+    let mut variadic = std::mem::take(&mut arch.kuna_protoorder_variadic);
+    let stale = |ct: &Rc<Datatype>| names_type(ct, names);
+    let untype = |list: &mut [(Address, int4, Rc<Datatype>)]| {
+        list.iter_mut().filter(|(_, _, ct)| stale(ct)).all(|(_, size, ct)| {
+            let unknown = arch.types().get_base(*size, type_metatype::TYPE_UNKNOWN).ok();
+            unknown.map(|unknown| *ct = unknown).is_some()
+        })
+    };
+    variadic.retain(|_, stated| {
+        if !stated.params.iter().chain(&stated.output).any(|(_, _, ct)| stale(ct)) {
+            return true;
+        }
+        let mut kept = NamedParams::clone(stated);
+        if !untype(&mut kept.params) {
+            return false;
+        }
+        kept.output = kept.output.filter(|(_, _, ct)| !stale(ct));
+        *stated = Rc::new(kept);
+        true
+    });
+    statements.retain(|_, stated| {
+        if !stated.inputs.iter().any(|(_, _, ct)| stale(ct)) {
+            return true;
+        }
+        let mut kept = RecoveredTypes::clone(stated);
+        if !untype(&mut kept.inputs) {
+            return false;
+        }
+        kept.priors.retain(|(_, _, ct)| !stale(ct));
+        kept.output = kept.output.filter(|(_, _, ct)| !stale(ct));
+        *stated = Rc::new(kept);
+        true
+    });
+    arch.kuna_protoorder_types = statements;
+    arch.kuna_protoorder_variadic = variadic;
 }
 
 /// Is `ct`, or what it points at at any depth, named one of `names`?
@@ -2453,7 +2631,7 @@ pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::f
     // statement whole where it is proven; mark it here, where the binding is
     // still in view, before `ActionDefaultParams` reads it.
     crate::kuna_gottailcall::mark_bound_tail(arch, data);
-    if arch.kuna_protoorder_types.is_empty() {
+    if arch.kuna_protoorder_types.is_empty() && arch.kuna_protoorder_variadic.is_empty() {
         return;
     }
     let own = stated_key(data.get_address());
@@ -2472,6 +2650,9 @@ pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::f
         }
         if let Some(stated) = arch.kuna_protoorder_types.get(&key) {
             data.kuna_set_protoorder_types(&e, Rc::clone(stated));
+        }
+        if let Some(named) = arch.kuna_protoorder_variadic.get(&key) {
+            data.kuna_set_protoorder_variadic(&e, Rc::clone(named));
         }
     }
 }

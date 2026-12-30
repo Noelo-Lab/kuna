@@ -90,7 +90,7 @@ use crate::dtype::type_metatype;
 use crate::funcdata::Funcdata;
 use crate::op::pcodeop_addlflags;
 use crate::options::on_or_off;
-use crate::p8_structure::kuna_iteregion::{leaf_bblock, printed_ops, same_storage};
+use crate::p8_structure::kuna_iteregion::{leaf_bblock, printed_ops, same_high};
 
 use kuna_base::marshal::ElementId;
 
@@ -115,7 +115,7 @@ pub struct IteBoolMatch {
     pub cbranch: OpId,
     /// The `COPY` of the **true** clause; the statement's markup anchor.
     pub assign_op: OpId,
-    /// The assignment target (`assign_op`'s output; storage-equal to the else arm's).
+    /// The assignment target (`assign_op`'s output; the else arm's is of the same high variable).
     pub dest: VarnodeId,
     /// The true clause writes `0` (and the else clause `1`), so the rendered form
     /// is `dest = !( cond );`.
@@ -250,7 +250,7 @@ pub fn match_ite_boolean(data: &Funcdata, n: BlockId) -> Option<IteBoolMatch> {
     // The two arms must write the SAME variable and DIFFERENT constants, so the
     // assignment has one well-defined destination and the condition's own truth
     // value is exactly what is stored.
-    if !same_storage(data, dest_true, dest_else) || val_true == val_else {
+    if !same_high(data, dest_true, dest_else) || val_true == val_else {
         return None;
     }
     // A pointer/float/aggregate destination would lose the constant's own rendering

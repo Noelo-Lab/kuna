@@ -58,6 +58,11 @@ the non-annulled register branches). They were regenerated with the recorded
 C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
 
+The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
+instructions with a 32-bit general destination, the scale of the half-precision
+fixed-point conversions and the bit copy of the half-precision `FMOV`. It was
+regenerated with `slacomp`, which reproduces the previous digest on the previous sources.
+
 The x86 entries include the width-specific x87 integer-conversion operations,
 the control-word writes of `FXRSTOR` and `XRSTOR`/`XRSTORS`, and the signed
 BOUND operand loads and bounds-check user-ops.
@@ -197,6 +202,10 @@ with the Rust compiler on the updated spec.
 The X-register CASP constructor changes the AArch64 entry for register-pair
 order and XZR handling. The native compiler reproduces the prior digest
 on the base and agrees with the Rust compiler on the corrected spec.
+
+The `addv` constructors into a byte register change the AArch64 entry again: the rest
+of the vector register is cleared. The digest was regenerated with `slacomp`, which
+reproduces the previous AArch64 digest on the previous sources.
 
 The RISC-V entry includes the Zcmp/Zcmt constructors (`riscv.zc.sinc`), the
 `Zcmp` context bit and the `c.fsdsp` guard on it. Its digest was regenerated

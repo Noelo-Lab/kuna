@@ -423,14 +423,21 @@ impl CalleeReturnWrites {
             return false;
         }
         let Some(sp) = addr.get_space() else { return false };
-        let (idx, off, end) = (sp.get_index(), addr.get_offset(), addr.get_offset() + size as u64);
+        // (kuna) A range that passes the top of its space -- a stack slot's
+        // offset sits just below it -- is no range this summary measures: it
+        // proves nothing, where `offset + size` overflowed (a debug build's
+        // panic, a release build's wrapped range). A recorded write whose end
+        // would pass the top counts as reaching everything above its start.
+        let (idx, off) = (sp.get_index(), addr.get_offset());
+        let Some(end) = u64::try_from(size).ok().filter(|&n| n > 0).and_then(|n| off.checked_add(n)) else {
+            return false;
+        };
         if self.store_spaces.contains(&idx) {
             return false;
         }
-        !self
-            .writes
-            .iter()
-            .any(|&(widx, woff, wsz)| widx == idx && woff < end && off < woff + wsz as u64)
+        !self.writes.iter().any(|&(widx, woff, wsz)| {
+            widx == idx && woff < end && u64::try_from(wsz).ok().and_then(|n| woff.checked_add(n)).is_none_or(|wend| off < wend)
+        })
     }
 
     /// [`Self::proves_untouched`] for a call whose convention is `model`.

@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_structfloats_aarch64.so",
+    "binary_sha256": "2a6e4362e46c8461194feecea7bf5cb11f37ed26cd55186efe0137aed8bd1c53",
+    "binary_size": 2912,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_structfloats_aarch64.so",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_104d8\\(v1,v2,v3,v4,a0,a1,a2,a3\\)",
+      "sub_103d0\\(a0,a1,a2,5\\)",
+      "sub_10460\\(a0,\"%\\.16g\",a1->field_0x8\\)",
+      "sub_10460\\(a0,\"%s: %\\.3f\",\\(unsigned long\\)a0,a1->field_0x10\\)"
+    ],
+    "stdout_absent": [
+      "not printed"
+    ]
+  },
+  "notes": "box2d b2CreateCircleShape: the four floats an earlier call returns go on to the next call in front of its integers, which printed the first float alone. The variadic calls lost the double their format names.",
+  "probe_id": "p-8230b8502c19"
+}

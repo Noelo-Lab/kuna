@@ -38,6 +38,9 @@ pub(crate) fn parse(prog: &ConsoleProgram, decl: &str) -> Result<PrototypePieces
     let (mut pieces, model) =
         crate::grammar::parse_protopieces_with_model(&text, prog.arch().types(), org, &models)
             .map_err(|e| e.explain().to_string())?;
+    if crate::kuna_openparams::states_no_parameters(&pieces) {
+        return Err("a call-site prototype states what the call passes: write its parameters, or `void` for none".into());
+    }
     let arch = prog.arch();
     let is_default = |name: &str| {
         arch.default_fp().is_some_and(|d| {

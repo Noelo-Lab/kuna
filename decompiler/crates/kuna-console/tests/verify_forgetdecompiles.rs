@@ -15,6 +15,10 @@
 //! * Decided first, `twice` takes an integer: only its own body types it.
 //! * Decided after `forward`, it takes `take`'s structure.
 //! * After the forget, it states what it stated first.
+//! * A function a VM protects (`devirt_interp_x86_64`) prints its recovered body
+//!   each time it is asked for, whichever options and requests came between, and
+//!   its interpreter with deobfuscation off. After the forget its instructions
+//!   are read from the image again.
 //! * `forward` decided again with its first structure hidden mints another one
 //!   of the same layout, and the first stays defined.
 
@@ -29,7 +33,11 @@ fn repo_root() -> PathBuf {
 }
 
 fn bootstrap() -> ConsoleProgram {
-    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/request_order_x86_64");
+    load("request_order_x86_64")
+}
+
+fn load(fixture: &str) -> ConsoleProgram {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture);
     let specs = vec![repo_root().join("specs").to_str().unwrap().to_string()];
     let mut prog = bootstrap_from_object(bin.to_str().unwrap(), "", &specs)
         .expect("bootstrap fixture with built processor specs");
@@ -101,4 +109,37 @@ fn a_hidden_structure_types_no_later_decompile() {
         prog.arch().types().find_by_name(&minted).ok().flatten().is_some(),
         "the hidden structure stays defined"
     );
+}
+
+#[test]
+fn a_recovered_body_is_answered_the_same_after_other_requests() {
+    let mut prog = load("devirt_interp_x86_64");
+    let entry = prog
+        .function_entries_executable()
+        .into_iter()
+        .find(|entry| entry.name == "sw_writable")
+        .expect("the protected function");
+    let vma = entry.addr.get_offset();
+    let before = prog.arch().kuna_before_decompiles();
+    let code = |prog: &mut ConsoleProgram| {
+        let result = decompile_export_targets(prog, vec![entry.clone()]).pop().expect("one result");
+        result.code.unwrap_or_else(|| panic!("no code: {:?}", result.error))
+    };
+    let flow: Vec<_> = (0..16).map(|at| prog.insn_flow(vma + at)).collect();
+
+    let recovered = code(&mut prog);
+    assert!(recovered.contains("devirtualize: VM-protected function recovered"), "{recovered}");
+    assert_eq!(code(&mut prog), recovered, "asked again");
+    prog.arch_mut().set_kuna_option("deobfuscate", "off").expect("off");
+    let interpreter = code(&mut prog);
+    assert!(interpreter.contains("switch") && !interpreter.contains("devirtualize:"), "{interpreter}");
+    prog.arch_mut().set_kuna_option("deobfuscate", "auto").expect("auto");
+    assert_eq!(code(&mut prog), recovered, "asked again after off");
+
+    prog.arch_mut().kuna_forget_decompiles(&before);
+    assert_eq!((0..16).map(|at| prog.insn_flow(vma + at)).collect::<Vec<_>>(), flow, "the image's instructions");
+    assert_eq!(code(&mut prog), recovered, "asked again after the forget");
+    prog.arch_mut().set_kuna_option("deobfuscate", "off").expect("off");
+    prog.arch_mut().kuna_forget_decompiles(&before);
+    assert_eq!(code(&mut prog), interpreter, "off after the forget");
 }

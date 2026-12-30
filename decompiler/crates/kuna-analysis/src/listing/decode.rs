@@ -223,6 +223,20 @@ pub(crate) fn decode_flow(
     Ok((d.len, d.ops.finish(vma, d.len)))
 }
 
+/// [`decode_flow`], with the decode context that certifies a context-free
+/// decode in `key`.
+pub(super) fn decode_flow_keyed(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+    key: &mut Option<Vec<u32>>,
+) -> KunaResult<(u32, Classified)> {
+    let mut cap = OpCapture::<FlowCapture>::default();
+    let len = translate.one_instruction_keyed(&mut cap, &Address::new(Rc::clone(code_space), vma), key)?;
+    let len = len.max(0) as u32;
+    Ok((len, cap.ops.finish(vma, len)))
+}
+
 /// Decode for the Listing walker, interning mnemonic text in the serial store
 /// or current parallel lane as soon as the assembly callback provides it.
 ///

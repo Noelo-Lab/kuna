@@ -1546,7 +1546,7 @@ collapse-based structurer *cloned* a shared continuation into both arms of an
 both), and the win is merging them back. *Pattern:* a 3-component `BlockIf`
 whose arms begin (prefix) or end (suffix) with runs of *leaf* blocks that
 emit **identical C** — same printed-op sequence, constants matched by value,
-named storage by location, call targets by resolved callee. *Transform:*
+named storage by location and variable, call targets by resolved callee. *Transform:*
 hoist the shared run out of the `if` — a prefix before it (unconditionally
 sound: both arms executed it first regardless of the condition), a suffix
 after it, the latter only when each arm's divergent middle provably falls
@@ -1556,6 +1556,14 @@ would change control flow), ≤ `kuna_dedupitetail.rs (MAX_HOISTED_LEAVES)` = 8
 leaves and ≤ `(MAX_LEAF_OPS)` = 64 ops per equivalence check, exact-or-decline
 on any mismatch, and a leaf carrying a label/goto is never hoisted. Flipped
 on by DIV-14.
+
+Storage alone does not decide, because `v5 >> 4` and `v6 >> 4` may both read `eax`
+(`kuna_dedupitetail.rs (input_equiv)`). An operand that the leaf computed matches the one
+its counterpart computed. Any other operand has to be the same C variable, also in the
+`unique` space, or the same expression if it prints as one. The variable a leaf assigns has
+to be the same in both arms unless only that leaf reads it (`(output_equiv)`): a prefix moved
+in front of the `if` keeps the first arm's name, and the rest of the other arm would read its
+own. `kuna-cli/tests/tail_variables_cli.rs` pins it.
 
 The hoist frees tree nodes: each dropped else-arm copy, and any arm list that
 is left with one component and unwrapped to it. A goto, switch case or
@@ -1817,7 +1825,7 @@ only (`tests/stages/kuna-testjoin-entry.xml`).
 (ActionIteRegion)`. *Pattern:* the assignment diamond a source ternary
 compiles to — a 3-component `BlockIf` with no goto, whose condition leaf's
 only printed op is the `CBRANCH` and whose two arms are each a single `COPY`
-to the same storage. *Transform:* **print-only** — set the `kuna_iteregion`
+to the same variable. *Transform:* **print-only** — set the `kuna_iteregion`
 addl-flag on the matched CBRANCH; the S9 printer
 (`decompiler/crates/kuna-decomp/src/p9_emit/printc.rs`, via
 `kuna_iteregion.rs (match_ite_assignment)`) re-derives the match and emits
@@ -1825,10 +1833,11 @@ addl-flag on the matched CBRANCH; the S9 printer
 genuinely new piece (upstream printc has no ternary operator). No p-code is
 touched; the arm COPYs stay live so later uses render unchanged. *Failure:*
 declines any deviation — multi-statement arms, different destinations, a
-side effect riding the condition. The two arms must assign one variable: the
-same storage, or two storages of one high variable, which the printer names as
-one variable (an optimizing compiler often builds the value in `eax` in one arm
-and `ebx` in the other, joined by a register copy). **`iteexpr` (option,
+side effect riding the condition. The two arms must assign one high variable
+(`kuna_iteregion.rs (same_high)`), whatever its storage: an optimizing compiler
+often builds the value in `eax` in one arm and `ebx` in the other, joined by a
+register copy, and `if (c) a = x; else b = y;` can build both values in `eax`
+(`tests/stages/kuna-iteregion-twovariables.xml`). **`iteexpr` (option,
 default on)** broadens
 `single_assign_arm` from a plain `COPY` arm to any single **computed** pure-value
 op (`v = *p`, `v = b + 5` — a `LOAD`/`INT_*`/`PTR*`/`CAST`/`SUBPIECE`, whose
@@ -1857,7 +1866,7 @@ guess with what the binary records (see *iteregion auto* below).
 (ActionIteBoolean)`. *Pattern:* the boolean **materialization** diamond a source
 `x = a && b;` compiles to at `-O0` — a 3-component `BlockIf` with no goto whose
 two arms are each a single `COPY` of the constants `1` and `0` (in either order)
-to the same integral storage, and whose condition component is either a clean
+to one integral variable, and whose condition component is either a clean
 `CBRANCH` leaf or the folded short-circuit `BlockCondition` chain. *Transform:*
 **print-only** — set the `kuna_iteboolean` addl-flag on the condition's terminal
 `CBRANCH`; the S9 printer (via `kuna_iteboolean.rs (match_ite_boolean)`)
@@ -2400,8 +2409,12 @@ An implied expression of the condition that computes a latch input again --
 the same pure ops over the same varnodes, reading no memory, such as `&v2[1]`
 beside `v1 = &v2[1]` -- has that input's value, so it prints as the carried
 variable while the condition is printed, and the entry test reads that
-variable's entry value in its place. A leaf that the body assigns without a
-header MULTIEQUAL carrying it (the body never reads the old value) may also
+variable's entry value in its place. An address the condition reads through (the
+pointer of a LOAD, PTRSUB or PTRADD) is not replaced: `&q->k` has the value of
+`p` when `k` is the first field, but not its type, and the printed access
+carries the dereference. So `do { ...; q = &p[1]; p = &p[1]; } while (q->k)`
+keeps its bottom test instead of testing the pointer (`while (p)`). A leaf that
+the body assigns without a header MULTIEQUAL carrying it (the body never reads the old value) may also
 print at the top when the guard in front of the loop tests that same variable:
 `v2 = l->n; if (0 < v2) { i = 0; do { ...; v2 = l->n; i++; } while (i < v2); }
 use(v2);` prints `v2 = l->n; i = 0; while (i < v2) { ...; v2 = l->n; i++; }`

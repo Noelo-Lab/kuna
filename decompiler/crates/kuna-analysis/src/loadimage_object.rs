@@ -713,6 +713,9 @@ pub struct ElfFunctionProvenance {
     pub imports: HashSet<u64>,
     /// Defined functions visible to callers outside the linked image.
     exports: HashSet<u64>,
+    /// The part of [`Self::exports`] a shared library exports with default
+    /// visibility, which another object can interpose ([`elf_shared_library`]).
+    interposable: HashSet<u64>,
     bound_import_stubs: HashSet<u64>,
     bound_import_slots: HashSet<u64>,
     /// Import stubs whose GOT destinations do not identify a single function.
@@ -721,6 +724,9 @@ pub struct ElfFunctionProvenance {
     pub glibc_imports: std::collections::HashMap<u64, String>,
     /// The Thumb entry in front of an ARM PLT stub, to the stub.
     pub stub_entries: std::collections::HashMap<u64, u64>,
+    /// The import stubs and slots whose import the file ties to no library that the
+    /// built-in signatures describe ([`crate::loader::elf_plt::unproven_imports`]).
+    pub unproven_imports: HashSet<u64>,
 }
 
 /// One **data** symbol: a defined `.symtab`/`.dynsym` `STT_OBJECT` entry (the BFD
@@ -913,6 +919,9 @@ pub struct ObjectLoadImage {
     ///
     /// Empty for a non-ELF linked image, and with both gates off.
     dynreloc_const: Vec<(u64, u64)>,
+    /// (kuna) The slots of a linked image that a load-time fixup fills with a value
+    /// the image does not hold ([`crate::loader::kuna_dynrelocs::DynRelocs::unresolved`]).
+    unresolved_fixups: std::collections::BTreeSet<u64>,
     /// (kuna) The image's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words a run-time loader fills with a
     /// resolved import address. [`Self::funcsyms`] carries a `FunctionSymbol` at
@@ -939,6 +948,9 @@ pub struct ObjectLoadImage {
     /// Each code import's `GLOB_DAT` GOT slot, listed once at load
     /// ([`crate::loader::kuna_elfgotimports::function_slots`]).
     got_function_slots: Vec<(u64, Vec<u8>)>,
+    /// The load-time fixups this loader read: the words it did not apply when the
+    /// list is complete, else why the bytes are no run-time value.
+    fixups: kuna_sleigh::loadimage::FixupCoverage,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
     /// The address space the file bytes map to (C++ `spaceid`, null until
@@ -1397,6 +1409,38 @@ fn patch_segments(segments: &mut [Segment], vma: u64, value: u64, width: usize, 
     false
 }
 
+/// The fixup words whose run-time value the image bytes do not hold, as
+/// [`kuna_sleigh::loadimage::FixupCoverage`]: `Complete` only when every relocation
+/// table was read. `written` is the words the loader already applied.
+fn fixup_coverage_of(file: &object::File, bytes: &[u8], written: &HashSet<u64>) -> kuna_sleigh::loadimage::FixupCoverage {
+    use crate::loader::kuna_dataptrs::Coverage;
+    use crate::loader::kuna_dynrelocs::FixupKind;
+    use kuna_sleigh::loadimage::FixupCoverage;
+    let sites = crate::loader::kuna_dynrelocs::fixup_sites(file, bytes);
+    match sites.coverage {
+        Coverage::Complete(_) => FixupCoverage::Complete(std::sync::Arc::new(
+            sites
+                .sites
+                .iter()
+                .filter(|f| match f.kind {
+                    // A rebase with a known target holds it (written, or an SHT_RELR / REL addend in place).
+                    FixupKind::Rebase => f.target.is_none() && !written.contains(&f.vma),
+                    // A bind to an import holds 0 (a Mach-O bind is written as 0); an IFUNC bind is skipped.
+                    FixupKind::Bind => f.target.is_none() || !written.contains(&f.vma),
+                    FixupKind::Relocation => true,
+                })
+                .map(|f| (f.vma, f.width))
+                .collect::<std::collections::BTreeMap<u64, u8>>(),
+        )),
+        Coverage::Partial(_) => {
+            FixupCoverage::Partial(sites.reason.unwrap_or_else(|| "some relocation tables were not read".into()))
+        }
+        Coverage::None | Coverage::Unsupported => {
+            FixupCoverage::Unknown("the image keeps no relocation metadata kuna reads".into())
+        }
+    }
+}
+
 fn runtime_code_relocation(file: &object::File<'_>) -> bool {
     let pe_directories = match file {
         object::File::Pe32(pe) => Some(pe.data_directories()),
@@ -1716,6 +1760,7 @@ impl ObjectLoadImage {
         elf_functions.ambiguous_mips_stubs = crate::loader::kuna_mipsabi::ambiguous_imports(&file).destinations;
         let mut split_candidates: Vec<(u64, Vec<u8>)> = Vec::new();
         let is_elf = file.format() == object::BinaryFormat::Elf;
+        let library = is_elf && elf_shared_library(&file);
         let is_macho = file.format() == object::BinaryFormat::MachO;
         // The data half of the same two symbol tables (`STT_OBJECT`), collected in
         // the same walks and deduped on its own address set.  See [`DataSym`].
@@ -1844,6 +1889,8 @@ impl ObjectLoadImage {
                 .then(|| crate::loader::elf_dynseg::bindings(&file, bytes));
             let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes, bindings.as_ref());
             segment_stubs = from_segments;
+            elf_functions.unproven_imports = crate::loader::elf_plt::unproven_imports(&file, &stubs).into_iter()
+                .map(|addr| if arm32_decoder { addr & !1 } else { addr }).collect();
             if let Some(linkage) = &mips_linkage {
                 elf_functions.bound_import_stubs.extend(linkage.stub_entries());
             } else {
@@ -1951,6 +1998,9 @@ impl ObjectLoadImage {
             if let object::SymbolFlags::Elf { st_info, st_other } = sym.flags() {
                 if crate::loader::elf_plt::undefined::exported_function(st_info, st_other) {
                     elf_functions.exports.insert(code);
+                    if library && st_other & 3 == object::elf::STV_DEFAULT {
+                        elf_functions.interposable.insert(code);
+                    }
                 }
             }
             let symbol = FuncSym::read(addr, name, sym.size(), Some(crate::kuna_namesource::symbol_binding(&sym)), namechars);
@@ -2050,6 +2100,7 @@ impl ObjectLoadImage {
         }
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
+        let fixups = fixup_coverage_of(&file, bytes, &dynrelocs.writes.iter().map(|w| w.vma).collect());
 
         let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
             &file,
@@ -2057,6 +2108,7 @@ impl ObjectLoadImage {
         );
         Ok(ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
+            fixups,
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2093,6 +2145,7 @@ impl ObjectLoadImage {
             flash_objects,
             const_ranges,
             dynreloc_const,
+            unresolved_fixups: dynrelocs.unresolved,
             import_slots,
             import_stubs,
             import_slot_names,
@@ -2274,6 +2327,7 @@ impl ObjectLoadImage {
 
         Ok(ObjectLoadImage {
             runtime_code_relocation: true,
+            fixups: kuna_sleigh::loadimage::FixupCoverage::Unknown("a relocatable object links into other modules".into()),
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2321,6 +2375,8 @@ impl ObjectLoadImage {
                 .into_iter()
                 .chain(got_range.into_iter().flat_map(|range| outside(range, &import_slots)))
                 .collect(),
+            // The layout pass gives an undefined symbol an address of its own.
+            unresolved_fixups: Default::default(),
             // A pre-link object has no Import Address Table: its external calls
             // are relocations, resolved by the layout pass. A MIPS object's
             // undefined weak symbols keep GOT entries the run-time loader fills.
@@ -2767,12 +2823,26 @@ impl LoadImage for ObjectLoadImage {
         self.in_code_space(entry) && self.elf_functions.exports.contains(&entry.get_offset())
     }
 
+    fn is_interposable_function(&self, entry: &Address) -> bool {
+        self.in_code_space(entry) && self.elf_functions.interposable.contains(&entry.get_offset())
+    }
+
     fn is_elf_import_entry(&self, entry: &Address) -> bool {
         self.in_code_space(entry) && self.elf_functions.bound_import_stubs.contains(&entry.get_offset())
     }
 
     fn is_elf_import_slot(&self, entry: &Address) -> bool {
         self.in_code_space(entry) && self.elf_functions.bound_import_slots.contains(&entry.get_offset())
+    }
+
+    fn fixup_coverage(&self) -> kuna_sleigh::loadimage::FixupCoverage {
+        self.fixups.clone()
+    }
+
+    fn is_unresolved_fixup(&self, addr: &Address, size: u32) -> bool {
+        let start = addr.get_offset();
+        self.in_code_space(addr)
+            && self.unresolved_fixups.range(start..start.saturating_add(u64::from(size))).next().is_some()
     }
 
     fn arm_vfp_args(&self) -> bool { self.arm_vfp_args }
@@ -2965,7 +3035,11 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.imports = self.elf_functions.imports.drain()
             .map(|addr| addr.wadd(badjust)).collect();
-        for set in [&mut self.elf_functions.bound_import_stubs, &mut self.elf_functions.bound_import_slots] {
+        for set in [
+            &mut self.elf_functions.bound_import_stubs,
+            &mut self.elf_functions.bound_import_slots,
+            &mut self.elf_functions.unproven_imports,
+        ] {
             *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
         }
         self.elf_functions.ambiguous_mips_stubs = self.elf_functions.ambiguous_mips_stubs.drain()
@@ -3008,6 +3082,7 @@ impl LoadImage for ObjectLoadImage {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
         }
+        self.unresolved_fixups = self.unresolved_fixups.iter().map(|slot| slot.wadd(badjust)).collect();
         for r in &mut self.nullable_relocations {
             r.field = r.field.wadd(badjust);
             r.symbol = r.symbol.wadd(badjust);
@@ -3039,6 +3114,10 @@ impl LoadImage for ObjectLoadImage {
         // which never re-sorts).
     }
 }
+
+/// The compiler id of `x86delphi.cspec`: Delphi's own functions pass their first
+/// arguments in EAX, EDX and ECX.
+const DELPHI: &str = "borlanddelphi";
 
 /// Resolve the SLEIGH **language id** for an object (the `getArchType` payload).
 /// This is the kuna substitution for the Ghidra Java-side BFD-name -> language
@@ -3100,7 +3179,11 @@ fn language_id_for(
     // The format's default-ABI compiler model for this arch.  For ELF this is
     // `gcc` (x86/RISCV) / `default` (everything else), reproducing the old
     // hard-coded id strings exactly.
-    let model = fmt.compiler_model(arch);
+    let model = if arch == Architecture::I386 && crate::loader::kuna_delphiprogram::is_delphi_program(file) {
+        Some(DELPHI)
+    } else {
+        fmt.compiler_model(arch)
+    };
     // (kuna `goabi`) A Go image takes the vendored golang compiler spec on the
     // three architectures that ship one: Go's register ABI is not the platform
     // C ABI (RAX/RBX/… carry arguments and multiple returns on x86-64), so
@@ -3478,7 +3561,7 @@ pub fn format_language_ids(
 /// kuna ships a `.sla` for): x86 (LE only), ARM/AArch64 (LE only on Windows).
 pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
     use crate::loader::format::pe::PeFormat;
-    format_language_ids(
+    let mut ids = format_language_ids(
         &PeFormat,
         &[
             (Architecture::X86_64, &["LE"]),
@@ -3486,7 +3569,11 @@ pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
             (Architecture::Aarch64, &["LE"]),
             (Architecture::Arm, &["LE"]),
         ],
-    )
+    );
+    // (kuna) The id of a Delphi program, with the same fallback.
+    let delphi = compose_language_id(Architecture::I386, "LE", Some(DELPHI));
+    ids.extend(delphi.map(|id| (id, compose_language_id(Architecture::I386, "LE", None))));
+    ids
 }
 
 /// The arch/endian set a **Mach-O** image realistically carries: x86-64 (LE) and
@@ -3516,6 +3603,32 @@ pub fn coff_language_ids() -> Vec<(String, Option<String>)> {
             (Architecture::Arm, &["LE"]),
         ],
     )
+}
+
+/// (kuna `passthrough`) Is `file` a shared library: an ELF `ET_DYN` image with no
+/// `PT_INTERP` and no `DF_1_PIE`? A position-independent executable is `ET_DYN`
+/// too, but the dynamic linker looks a symbol up in the executable first, so no
+/// other object interposes its functions.
+fn elf_shared_library(file: &object::File) -> bool {
+    fn interp<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> bool
+    where
+        Elf: object::read::elf::FileHeader,
+        R: object::ReadRef<'data>,
+    {
+        use object::read::elf::ProgramHeader;
+        let endian = elf.endian();
+        elf.elf_program_headers().iter().any(|ph| ph.p_type(endian) == object::elf::PT_INTERP)
+    }
+    let has_interp = match file {
+        object::File::Elf32(elf) => interp(elf),
+        object::File::Elf64(elf) => interp(elf),
+        _ => return false,
+    };
+    file.kind() == object::ObjectKind::Dynamic
+        && !has_interp
+        && !crate::loader::kuna_dynrelocs::dynamic_entries(file)
+            .iter()
+            .any(|&(tag, val)| tag == 0x6fff_fffb && val & 0x0800_0000 != 0)
 }
 
 #[cfg(test)]
@@ -4960,6 +5073,9 @@ mod tests {
         assert_eq!(read_u64(&mut img, 0x4008), 0x4008, ".data RELATIVE slot");
         // The undefined GLOB_DAT / JUMP_SLOT imports keep the linker's bytes.
         assert_eq!(read_u64(&mut img, 0x3fd8), 0, "__libc_start_main GLOB_DAT untouched");
+        let unresolved = |vma: u64| img.is_unresolved_fixup(&Address::new(Rc::clone(&ram), vma), 8);
+        assert!(unresolved(0x3fd8), "the import's address is not in the image");
+        assert!(!unresolved(0x3d78) && !unresolved(0x4008), "an applied RELATIVE slot holds its value");
 
         assert_eq!(
             img.dynreloc_const_ranges(),

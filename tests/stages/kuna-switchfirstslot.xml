@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A switch in a loop whose first index is a constant.
+
+    A state machine is entered with its first state in a register. Until flow has
+    decoded a case that leads back to the dispatch, one path reaches the
+    BRANCHIND: the index folds to 0, the bounds check goes with it, and the
+    destination is `table + *(int4 *)table`, computed from one word of `.rodata`.
+    zlib's `inflateBack` is one, and lost 4,799 of its 5,088 bytes.
+
+    Fixed: the first slot is followed, its case leads back to the dispatch, and
+    the whole table is recovered from there.
+    Before: `(*(... *)((long)dat_1000120 + 0x1000120))(); // jump-as-call`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/switch_first_slot_x86_64</com>
+  <com>read symbols</com>
+  <com>load function state</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHFIRSTSLOT #1: the dispatch is a switch" min="1" max="1">switch\(</stringmatch>
+<stringmatch name="SWITCHFIRSTSLOT #2: the dispatch is not a call" min="0" max="0">jump-as-call|Treating indirect jump as call</stringmatch>
+<stringmatch name="SWITCHFIRSTSLOT #3: each of the four states is a case" min="4" max="4">case 0x3f(3f|40|41|42):</stringmatch>
+<stringmatch name="SWITCHFIRSTSLOT #4: the last case's body is there" min="1" max="1"> \^= </stringmatch>
+</decompilertest>

@@ -1,0 +1,182 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:borlanddelphi">
+<!--
+    kuna issue testcase: what Delphi's code does with the stack and ECX around its
+    `register` calls (always on, only under `x86delphi.cspec`).
+
+    Issue:      a call took a value its caller had just popped for a third argument,
+                a nested routine lost its parent's frame, arguments pushed after a
+                loop that clears locals or after a method call landed on locals, a call
+                through a class's table lost its object, or the argument pushed for it
+                where a `finally` follows, and a nested routine that is hard to read passed
+                its parent's frame on to the next call or lost its register argument.
+    Stage:      `kuna_delphiregister.rs (settle_pops, argument_pops, last_push_round, removed_end)`,
+                and `fspec.rs (ParamEntry::get_type)` for the object.
+    P0 assert:  none (a correctness fix).
+
+    Clean-room asm in the shape Delphi compiles; the Delphi headers:
+      0x401000 function Nested(N: Integer): Integer, inside Outer: its parent's EBP
+               comes on the stack and its caller removes it (push ebp / call / pop ecx)
+      0x401010 function Mul(A, B: Integer): Integer
+      0x401020 function Outer(X, Y: Integer): Integer
+      0x401050 procedure Four(A, B, C, D: Integer), ret 4
+      0x401070 procedure Locals: a loop of pushes clears eight locals; one goes to Clear,
+               then Four(1, 2, 3, 9), then the local is read
+      0x4010b0 procedure Clear(var P: Integer)
+      0x4010c0 procedure TThing.Seek(At: Int64): a virtual call in try .. finally, ret 8
+      0x401120 function Twice(T: TThing; At: Integer): Integer: At lives in a stack slot
+               under the two Int64 arguments of Seek
+      0x401150 procedure Show(T: TThing): two virtual calls
+      0x401170 procedure Notify: RaiseException through a pointer, EAX and ECX kept
+      0x4011e0 constructor TThing.Create(C: Integer; const O: TSmall): a try whose code
+               calls a routine that clears two pages of stack
+      0x401250 function Make(K: Integer): TThing: constructs one, then reads a local
+      0x401280 procedure Plain(var R: Integer; A, B: Integer)
+      0x401290 procedure Store(var R: Integer; A, B, C: Integer), ret 4: calls Visit
+      0x4012b0 procedure Assign(var R: Integer; const S: string): a runtime helper that
+               moves its return address down to pass Store a stack argument, and jumps to it
+      0x4012d0 procedure TThing.Save(S: string): a virtual call with a stack argument, then
+               Assign, in try .. finally, so the pops of both are open
+      0x401350 procedure Visit(P: Pointer): calls through EBP between push ebp and pop ebp
+      0x401360 function Inner: Integer, inside Both: calls Visit, then reads its parent's
+               frame; 0x40136b, in its middle, is taken for a function
+      0x401370 function Last(A, B: Integer): Integer, whose caller removes B
+      0x401380 function Both(T: TThing; V: Integer): Integer: pushes the B of Last before
+               it calls Inner
+      0x4013b0 procedure Halt: reports the address it was called from
+      0x4013d0 function Find(T: TThing; I: Integer): Integer: pops its own return address
+               and jumps to Halt when it finds nothing
+      0x4013f0 procedure Keep(T: TThing): saves EAX on the stack around the call of Find
+      0x401420 function Note(S: Integer): Integer, inside Ask
+      0x401440 function Ask(T: TThing): Integer: hands Note the result of a virtual call
+      0x401460 procedure Again(T: TThing): a virtual call in a try, and one after its finally
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5589e58b55080342fc5dc38d742600900fafc2c38db426000000008d74260090
+5589e5515389d38945fc55b805000000e8cbffffff5989dae8d3ffffff5b595d
+c38db426000000008db42600000000905589e501d001c8034508a3003000005d
+c204008db426000000008db6000000005589e5b9040000006a006a004975f98d
+45f4e8290000006a09b903000000ba02000000b801000000e8b3ffffff8b45f4
+a30030400089ec5dc38db42600000000c70000000000c38db426000000006690
+5589e55389c331c05568fb10400064ff30648920ff750cff750889d831d28b08
+ff511831c05a59596489106802114000b804300000e8b6ffffffc3e910000000
+ebee5b5dc208008db426000000006690ebfe8db426000000008db42600000000
+535189c38914246a006a4089d8e88effffff8b14246a005289d8e881ffffff8b
+04245a5bc38db426000000008d7426005389c38b13ff521089d88b10ff52145b
+c38db426000000008db42600000000905051546a016a0068e1faed0eff151030
+40005958c3cccccccccccccccccccccc52515384d27c03ff50f431d28d4c2410
+648b1a891989690889410c64890a5b595ac3cccccccccccccccccccccccccccc
+b80200000081c404f0ffff504875f689042481c400200000c3cccccccccccccc
+5589e56a00535684d2740883c4f0e89dffffff89d389c631c055682f12400064
+ff30648920894e048b550c8956088b550889560ce8a7ffffff31c05a59596489
+1068361240008d45fce882feffffc3e9dcfeffffebf089f084db740a648f0500
+00000083c40c89f05e5b595dc20800cc5383c4f889c3890424546a00b9070000
+00b201a120304000e873ffffff8b1424895018595a5bc3cccccccccccccccccc
+01ca8910c3cccccccccccccccccccccc5589e501ca0355088910e8b10000005d
+c20400cccccccccccccccccccccccccc31c985d2740a8b4afc66837af6027502
+ebbe870c24510fb74af4874c2404ebc05589e583c4f8535689c389d631c05568
+3813400064ff306489206a0889f1ba0300000089d88b18ff531c8d45fc5089f0
+b9ffffff7fba01000000e881ffffff8b55fc89f0e897ffffff31c05a59596489
+10683f13400089f0ba01000000b902000000e849ffffffc3e9d3fdffffebe75e
+5b59595dc3cccccccccccccccccccccc5589c5ff55005dc3cccccccccccccccc
+5589e5e8e8ffffff8b45088b40fc5dc35589e50345085dc3cccccccccccccccc
+5589e551538955fc89c38b4304505589d8e8caffffff59e8d4ffffff595b595d
+c3cccccccccccccccccccccccccccccc5589e58b5504891540304000e88fffff
+ff5dc3cccccccccccccccccccccccccc5389d3e83800000085c089d85b750359
+ebcec3cccccccccccccccccccccccccc5389c38b43045089d8ba05000000e8cd
+ffffff89c2588950105bc3cccccccccc0fafc2c3cccccccccccccccccccccccc
+5589e55389c38b5508895af88b43045b5dc3cccccccccccccccccccccccccccc
+5589e583c4f85389c35589d88b10ff5234e8caffffff598b45f85b59595dc3cc
+5589e55389c331c055689214400064ff306489206a0889d88b10ff521c31c05a
+5959648910689914400089d8e8bffeffffc3e919ffffffebf16a0989d88b10ff
+52205b5dc3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="nested"/>
+<symbol space="ram" offset="0x401010" name="mul"/>
+<symbol space="ram" offset="0x401020" name="outer"/>
+<symbol space="ram" offset="0x401050" name="four"/>
+<symbol space="ram" offset="0x401070" name="locals"/>
+<symbol space="ram" offset="0x4010b0" name="clear"/>
+<symbol space="ram" offset="0x4010c0" name="seek"/>
+<symbol space="ram" offset="0x401120" name="twice"/>
+<symbol space="ram" offset="0x401150" name="show"/>
+<symbol space="ram" offset="0x401170" name="notify"/>
+<symbol space="ram" offset="0x4011e0" name="ctor"/>
+<symbol space="ram" offset="0x401250" name="make"/>
+<symbol space="ram" offset="0x401280" name="plain"/>
+<symbol space="ram" offset="0x401290" name="store"/>
+<symbol space="ram" offset="0x4012b0" name="assign"/>
+<symbol space="ram" offset="0x4012d0" name="save"/>
+<symbol space="ram" offset="0x401350" name="visit"/>
+<symbol space="ram" offset="0x401360" name="inner"/>
+<symbol space="ram" offset="0x40136b" name="middle"/>
+<symbol space="ram" offset="0x401370" name="last"/>
+<symbol space="ram" offset="0x401380" name="both"/>
+<symbol space="ram" offset="0x4013b0" name="halt"/>
+<symbol space="ram" offset="0x4013d0" name="find"/>
+<symbol space="ram" offset="0x4013f0" name="keep"/>
+<symbol space="ram" offset="0x401420" name="note"/>
+<symbol space="ram" offset="0x401440" name="ask"/>
+<symbol space="ram" offset="0x401460" name="again"/>
+</binaryimage>
+<script>
+  <com>mode fast</com>
+  <com>load function outer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function locals</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function show</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function notify</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function make</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function again</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option protoorder cycles</com>
+  <com>load function note</com>
+  <com>decompile</com>
+  <com>load function ask</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-DELPHISTACK #1: the nested routine has its parent's frame, the next call no third argument" min="1" max="1">mul\(nested\(5,[^,()]+\),a1\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #2: an argument pushed after a loop that clears locals is not one of them" min="1" max="1">clear\(v2\);
+  four\(1,2,3,9\);
+  .* = v2\[0\];</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #3: the first call pushes a constant" min="1" max="1">seek\(a0,0x40,0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #4: the slot under the pushes keeps its value" min="1" max="1">seek\(a0,a1,0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #5: a call through the class's table passes the object" min="2" max="2">\)\)\(\*a0 \+ 0x1[04]\)\)\(a0\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #6: what a function saves around a call through a pointer comes back" min="1" max="1">v2 = a0;
+  .*\(0xeedfae1,0,1,&amp;v1\);
+  return v2;</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #7: a constructor with a try releases both its stack arguments" min="1" max="1">ctor\(.*,7,0,v2\);
+  .* = v2\[0\];</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #8: a call through the class's table keeps its stack argument before a finally" min="1" max="1">\(\*a0 \+ 0x1c\)\)\(a0,3,a1,8\);
+  store\(a1,1,0x7fffffff,&amp;v2\);
+  assign\(a1,v2\);
+  \*v3 = v1;</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #9: a nested routine that calls through EBP has its parent's frame, the next call its own argument" min="1" max="1">last\(inner\(a0,&amp;[^,()]+\),v1\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #10: a value saved around a call that can pop its return address is no argument" min="1" max="1">= find\(a0,5\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #12: a virtual call in a try keeps its argument when one follows the finally" min="1" max="1">\+ 0x1c\)\)\(a0,8\);</stringmatch>
+<stringmatch name="KUNA-DELPHISTACK #11: a nested routine whose stated list ends on the stack keeps its register argument" min="1" max="1">note\(\(\*v1\)\(.*\),.*\);</stringmatch>
+</decompilertest>

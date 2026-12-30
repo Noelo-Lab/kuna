@@ -3,7 +3,7 @@
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
 use kuna_decomp::database::{symbol_category, SymbolId};
-use kuna_decomp::dtype::Datatype;
+use kuna_decomp::dtype::{type_metatype, Datatype};
 use kuna_decomp::fspec::{parameter_pieces_flags, ParameterPieces};
 use kuna_decomp::funcdata::Funcdata;
 use kuna_decomp::varmap::ScopeLocal;
@@ -49,7 +49,13 @@ pub(crate) fn prepare(
         pieces: ParameterPieces {
             addr: address,
             type_: retype.cloned().or_else(|| parameter.get_type().cloned()),
-            flags: parameter.get_flags(),
+            // A type the caller states is more than a size, so a restart keeps it.
+            flags: match retype {
+                Some(ty) if ty.get_metatype() != type_metatype::TYPE_UNKNOWN => {
+                    parameter.get_flags() & !parameter_pieces_flags::SIZELOCK
+                }
+                _ => parameter.get_flags(),
+            },
         },
     }))
 }

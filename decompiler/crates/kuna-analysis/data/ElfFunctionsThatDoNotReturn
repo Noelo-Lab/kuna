@@ -45,6 +45,11 @@ assert_perror_fail
 chk_fail
 libc_fatal
 #
+# (kuna divergence) `__cxa_rethrow` (`throw;`) and `__cxa_end_cleanup` (the end of
+# an ARM EHABI cleanup pad, which resumes the unwind) never come back by the C++ ABI.
+cxa_rethrow
+cxa_end_cleanup
+#
 # (kuna divergence, DIV-78) The libstdc++ std::__throw_* exception-throw helpers
 # (<bits/functexcept.h>, plus __throw_regex_error from <bits/regex_error.h>).
 # Every one is declared __attribute__((__noreturn__)) upstream and every body ends

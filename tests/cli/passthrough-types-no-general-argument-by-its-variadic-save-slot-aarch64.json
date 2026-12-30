@@ -1,0 +1,39 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_savedslot_aarch64",
+    "binary_sha256": "a8ad892c7f34ec16103ebcea232659cb9f979e8a33ea52fd7066ff194fac6e04",
+    "binary_size": 1384,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_savedslot_aarch64",
+    "selector": "check",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "sub_2101b0\\(a0,\"ii\",0x7e5,\\(unsigned int\\)\\(a1 \\+ 7\\)\\)",
+      "sub_2101b0\\(4,\"id\",0x803,0x4004000000000000\\)"
+    ],
+    "stdout_absent": [
+      "e-32\\d"
+    ]
+  },
+  "notes": "take(k, f, ...) saves x2-x7, and va_arg reads the slot of x2 as a double or an int. The call typed the 2021 in x2 by that slot: sub_2101b0(a0,\"ii\",9.98506670245159e-321,...).",
+  "probe_id": "p-1f8842f555b8"
+}

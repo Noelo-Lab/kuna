@@ -82,6 +82,9 @@ fn bootstrap(on: bool) -> kuna_console::engine::ConsoleProgram {
     prog.arch_mut()
         .set_kuna_option("tailcallentry", if on { "on" } else { "off" })
         .expect("tailcallentry flips");
+    // `helper` ends in the endless loop SPIN, so the reach rule states that it does
+    // not return and `_start` ends at its call, before the tail call under test.
+    prog.arch_mut().set_kuna_option("noreturn_reach", "off").expect("noreturn_reach flips off");
     prog.commit_pending_analysis().expect("analysis commit succeeds");
     prog
 }

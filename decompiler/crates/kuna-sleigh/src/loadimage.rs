@@ -87,6 +87,20 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
 }
 
+/// Which load-time fixups a loader lists, so a reader knows whether the bytes of a
+/// word can stand for its run-time value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixupCoverage {
+    /// Every fixup the image carries was read. The words listed (`vma -> width`) are
+    /// written at load time with a value the image bytes do not hold; every other
+    /// word holds its run-time value in the image.
+    Complete(std::sync::Arc<std::collections::BTreeMap<u64, u8>>),
+    /// Some fixup tables could not be read, for this reason: no word's bytes are proven.
+    Partial(String),
+    /// The loader does not say, for this reason.
+    Unknown(String),
+}
+
 /// Read bytes by loaded address and expose initial image metadata.
 ///
 /// Symbols, sections and other metadata populate the decompiler's database
@@ -95,11 +109,29 @@ pub trait LoadImage {
     /// Whether this code entry is exported by the linked ELF dynamic symbol table.
     fn is_elf_exported_function(&self, _entry: &Address) -> bool { false }
 
+    /// The load-time fixups the loader lists. A loader that does not list them is
+    /// [`FixupCoverage::Unknown`]: its bytes are not a run-time value.
+    fn fixup_coverage(&self) -> FixupCoverage { FixupCoverage::Unknown("the loader lists no fixups".into()) }
+
+    /// (kuna `passthrough`) Whether a call that reaches this code entry through the
+    /// dynamic linker (a PLT stub, a GOT slot) may run another object's body: a
+    /// shared library's function exported with default visibility, which the
+    /// first definition in the process's lookup order interposes. A protected or
+    /// hidden one, and any function of an executable, binds here. A loader that
+    /// cannot say answers `false`, as it has no definition to read either.
+    fn is_interposable_function(&self, _entry: &Address) -> bool { false }
+
     /// Whether a direct call at this address targets a loader-identified ELF import stub.
     fn is_elf_import_entry(&self, _entry: &Address) -> bool { false }
 
     /// Whether the linked ELF binds this literal slot to an undefined function symbol.
     fn is_elf_import_slot(&self, _entry: &Address) -> bool { false }
+
+    /// (kuna) Whether a load-time fixup fills a word that starts in the `size` bytes
+    /// at `addr` with a value this image does not hold, such as an import's address.
+    /// The bytes read there are then not the run-time value. `false` also where the
+    /// loader lists no fixups.
+    fn is_unresolved_fixup(&self, _addr: &Address, _size: u32) -> bool { false }
 
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }

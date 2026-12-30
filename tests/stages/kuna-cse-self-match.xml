@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    kuna issue testcase: a signed shift of a value by itself.
+
+    Stage:      P3 dataflow - common subexpressions
+                (`substrate/funcdata_op.rs (cse_eliminate_list)`).
+    Once the count's `and 0xff` is known to do nothing, both inputs of the shift
+    are one value, whose readers list the shift twice. The rule merged the shift
+    with itself, counted that as a change and ran until the time limit.
+
+      uxtb r0, r0; asrs r0, r0; bx lr
+-->
+<bytechunk space="ram" offset="0x8000" readonly="true">
+c0b200417047
+</bytechunk>
+<symbol space="ram" offset="0x8000" name="shift_self"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x8000] [ram,0x8005]</com>
+  <com>load function shift_self</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-CSE-SELF-MATCH #1: the shift prints" min="1" max="1">return .*a0.* &gt;&gt; .*a0</stringmatch>
+</decompilertest>

@@ -1,0 +1,62 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna issue testcase: a 32-bit Delphi program is read under Delphi's own
+    compiler spec, `x86delphi.cspec` (always on).
+
+    Issue:      the loader gave every 32-bit PE `x86win.cspec`, whose functions
+                pass everything on the stack. Delphi passes the first three
+                arguments that fit in EAX, EDX and ECX, so its calls lost them
+                and the callee read registers nothing had set.
+    Stage:      the loader, `loadimage_object.rs (language_id_for)` with
+                `loader/kuna_delphiprogram.rs (is_delphi_program)`, and the imports'
+                convention, `protos/mod.rs (delphi_import_models)`.
+    P0 assert:  none (a correctness fix).
+
+    delphi_register_pe_i386.exe (clean-room asm, build notes and every function's
+    Delphi header in delphi_register_pe_i386.s): 0x401010 takes three registers,
+    0x401020 returns an Int64, 0x401030 takes a register and a Double on the stack
+    and returns a Double, 0x401040 is stdcall, and 0x4010a0 passes CloseHandle its
+    argument on the stack while EAX holds 5.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/delphi_register_pe_i386.exe</com>
+  <com>mode fast</com>
+  <com>read symbols</com>
+  <com>load function sub_401010</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401020</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401040</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_401080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sub_4010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-DELPHIREGISTER #1: three register parameters" min="1" max="1">return a0 \* a1 - a2;</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #2: an Int64 result in EDX:EAX" min="1" max="1">return \([a-z0-9 ]+\)a0 \* a1;</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #3: a register and a stack parameter, and a result in ST0" min="1" max="1">return \([a-z0-9 ]+\)\*a0 \* \([a-z0-9 ]+\)a1;</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #4: a stdcall function takes no register" min="1" max="1">sub_401040\([a-z0-9 ]+ a0,[a-z0-9 ]+ a1\)</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #5: a call passes its register arguments" min="1" max="1">sub_401020\(sub_401010\(a0,a1,7\),a1\);</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #6: a call passes a register and two stack words" min="1" max="1">sub_401030\((&amp;dat_403000|0x403000),0,0x40080000\)</stringmatch>
+<stringmatch name="KUNA-DELPHIREGISTER #7: a call of a stdcall function and of an import passes the stack alone" min="1" max="1">CloseHandle\(\(HANDLE\)sub_401040\(a0,a1\)\);</stringmatch>
+</decompilertest>

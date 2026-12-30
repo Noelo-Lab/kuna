@@ -19,7 +19,13 @@
 //!   it: no path reads it before writing it, and none leaves for code the walk
 //!   did not read (a call, a `CALLOTHER`, an indirect branch) with it still
 //!   unwritten. A RETURN needs no write first, since `x8` is not a
-//!   source-level argument a stub could be ignoring;
+//!   source-level argument a stub could be ignoring. A path may also hand it
+//!   unwritten to a direct call, where the walk continued through that call's
+//!   target and every target it reaches shows no read of it, and the callee's
+//!   own stated list does not take it: musl's `__copy_tls` reaches `memcpy`
+//!   with the syscall number its caller left in `x8`. That second proof is
+//!   never taken at a callee another object can interpose
+//!   ([`crate::p4_calls::kuna_passthrough`]'s `callee_never_reads`);
 //! * a callee that reads `x8` (a struct return storing through it, a hand
 //!   written helper looping on it) or reaches a system call with it unwritten
 //!   (`helper: svc #0; ret`, whose kernel reads the caller's syscall number)
@@ -253,7 +259,7 @@ fn not_a_result_buffer(
 ) -> bool {
     let entry = call.get_entry_address();
     if let Some(d) = (!entry.is_invalid()).then(|| data.kuna_callee_entry_dead(entry)).flatten() {
-        if d.never_takes(addr, size) {
+        if d.never_takes(addr, size) || crate::p4_calls::kuna_passthrough::callee_never_reads(data, call, addr, size) {
             return true;
         }
         if d.proves_read(addr, size) || d.traps_unwritten(addr, size) {

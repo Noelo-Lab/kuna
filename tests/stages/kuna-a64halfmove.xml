@@ -1,0 +1,36 @@
+<decompilertest>
+<!--
+    FMOV between a half-precision register and a general one copies the 16 bits
+    and clears the rest of the destination.  Each form was once a conversion:
+    `(float)a0` into w0, `(double)a0` into x0, and a narrowing back into h0.
+    GNU as, armv8.2-a+fp16:
+      hw: fmov w0,h0; ret     hx: fmov x0,h0; ret
+      wh: fmov h0,w0; ret     xh: fmov h0,x0; ret
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0000e61ec0035fd60000e69ec0035fd60000e71ec0035fd60000e79ec0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="hw"/>
+<symbol space="ram" offset="0x100008" name="hx"/>
+<symbol space="ram" offset="0x100010" name="wh"/>
+<symbol space="ram" offset="0x100018" name="xh"/>
+</binaryimage>
+<script>
+<com>lo fu hw</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu hx</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wh</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu xh</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="A move of a half-precision register copies its bits" min="4" max="4">^  return a0;</stringmatch>
+<stringmatch name="A move of a half-precision register converts nothing" min="0" max="0">\((float|double|undefined2)\)</stringmatch>
+</decompilertest>

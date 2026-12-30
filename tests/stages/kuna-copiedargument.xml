@@ -1,0 +1,104 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A 384-byte structure passed by value on the stack: gcc 14 -O2 and clang 22 -O2 copy it
+    to the stack pointer with `rep movsq` (p3_dataflow/kuna_repframecopy/by_value.rs,
+    always on). The clang builds are the names with clang_.
+
+    Stage: P3 dataflow, right after the first heritage pass.
+
+      one     if (fill(&amp;r)) print_record(r);        a local, one copy
+      many    while (fill(&amp;r)) print_record(r);     the same in a loop
+      given   print_record(*p); return fill(p);     the structure at a pointer
+      passed  print_record(r); return 1;            the caller's own argument
+      plain   other(*p); return fill(p);            a callee with no locked prototype
+
+    Before, the copy went to `&amp;Stackfffffffffffffcf8`, a name nothing
+    declares, and the call took a variable that no statement wrote, with the return address of
+    the call of fill among its bytes. plain keeps the copy: nothing says what other takes.
+-->
+<bytechunk space="ram" offset="0x1000">
+534881ec800100004889e7e80010000085c0750c4881c4800100005bc30f1f00
+4889e34881ec80010000b9300000004889e74889def348a5e8c30f00004889dc
+4881c4800100005bc30f1f8000000000534881ec800100004889e3eb240f1f00
+4881ec80010000b9300000004889de4889e7f348a5e8860f00004881c4800100
+004889dfe8870f000085c075d34881c4800100005bc3662e0f1f840000000000
+534889fbb9300000004889de4881ec800100004889e7f348a5e8420f00004881
+c4800100004889df5be9420f000066904881ec88010000b9300000004889e748
+8db42490010000f348a5e8110f0000b8010000004881c488010000c30f1f4000
+534889fbb9300000004889de4881ec800100004889e7f348a5e8020f00004881
+c4800100004889df5be9e20e0000
+</bytechunk>
+<bytechunk space="ram" offset="0x2000">c3</bytechunk>
+<bytechunk space="ram" offset="0x2010">c3</bytechunk>
+<bytechunk space="ram" offset="0x2020">c3</bytechunk>
+<bytechunk space="ram" offset="0x3000">
+4881ec08030000488dbc2488010000e8fcefffff85c07418488db42488010000
+b9300000004889e7f348a5e8d0efffff4881c408030000c30f1f840000000000
+534881ec00030000488dbc2480010000e8bbefffff85c07436488d9c24800100
+006666666666662e0f1f840000000000b9300000004889e74889def348a5e87d
+efffff4889dfe885efffff85c075e14881c4000300005bc30f1f840000000000
+534881ec800100004889fbb9300000004889e74889def348a5e842efffff4889
+df4881c4800100005be942efffff66904881ec88010000488db42490010000b9
+300000004889e7f348a5e811efffffb8010000004881c488010000c30f1f4000
+534881ec800100004889fbb9300000004889e74889def348a5e802efffff4889
+df4881c4800100005be9e2eeffff
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="one"/>
+<symbol space="ram" offset="0x1050" name="many"/>
+<symbol space="ram" offset="0x10a0" name="given"/>
+<symbol space="ram" offset="0x10d0" name="passed"/>
+<symbol space="ram" offset="0x1100" name="plain"/>
+<symbol space="ram" offset="0x3000" name="clang_one"/>
+<symbol space="ram" offset="0x3040" name="clang_many"/>
+<symbol space="ram" offset="0x30a0" name="clang_given"/>
+<symbol space="ram" offset="0x30d0" name="clang_passed"/>
+<symbol space="ram" offset="0x3100" name="clang_plain"/>
+<symbol space="ram" offset="0x2000" name="print_record"/>
+<symbol space="ram" offset="0x2010" name="fill"/>
+<symbol space="ram" offset="0x2020" name="other"/>
+</binaryimage>
+<script>
+  <com>parse line struct record { int8 id; char name[40]; int4 tail[84]; };</com>
+  <com>parse line extern void print_record(struct record r);</com>
+  <com>parse line extern int4 fill(struct record *r);</com>
+  <com>parse line extern int4 passed(struct record r);</com>
+  <com>parse line extern int4 clang_passed(struct record r);</com>
+  <com>lo fu one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu many</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu given</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clang_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clang_many</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clang_given</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clang_passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clang_plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="a structure copied to the stack for a call is its argument, once and in a loop" min="4" max="4">^ +print_record\(v1\);</stringmatch>
+<stringmatch name="a structure copied from a pointer is passed as what it points to" min="2" max="2">^  print_record\(\*a0\);</stringmatch>
+<stringmatch name="a structure argument copied for a call is passed on" min="2" max="2">^  print_record\(r\);</stringmatch>
+<stringmatch name="a copied structure leaves no undeclared stack name and no other bytes" min="0" max="0">&amp;Stackf|SUB376|0x1010;|0x1089;</stringmatch>
+<stringmatch name="a copy for a callee with no locked prototype is not its argument" min="2" max="2">^  builtin_memcpy\(v1,a0,0x180\);</stringmatch>
+</decompilertest>
