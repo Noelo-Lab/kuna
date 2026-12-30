@@ -4330,6 +4330,8 @@ impl Architecture {
         ctx.retsysreg_cop_userops = ids(crate::kuna_retsysreg::COP_USEROP_NAMES);
         ctx.context_restore_userops = ids(crate::p4_calls::kuna_restoredreturn::RESTORE_USEROP_NAMES);
         ctx.context_save_userops = ids(crate::p4_calls::kuna_restoredreturn::SAVE_USEROP_NAMES);
+        ctx.context_load_userops = ids(crate::p4_calls::kuna_restoredreturn::LOAD_USEROP_NAMES);
+        ctx.context_store_userops = ids(crate::p4_calls::kuna_restoredreturn::STORE_USEROP_NAMES);
         ctx.exception_return_userops = ids(crate::p4_calls::kuna_restoredreturn::EXCEPTION_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;

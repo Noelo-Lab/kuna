@@ -48,7 +48,10 @@ separate areas, and an interrupt handler that ends in `rslcx; rfe` returns nothi
 both halves on every returning path, and that a D3 used as scratch is no high half.
 
 `kuna-tricore-context-arguments.xml` checks that a call after `rslcx` passes only the registers its
-callee reads.
+callee takes, and that saving the upper context keeps no argument or result.
+
+`kuna-tricore-context-external.xml` checks the same call where the callee is unknown: it passes what
+it would without the save and the restore.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2

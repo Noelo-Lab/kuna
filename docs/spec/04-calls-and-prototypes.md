@@ -7224,8 +7224,11 @@ counts only if it covers the low half too or leaves a value nothing reads, becau
 have been scratch. A register written after the reload stays.
 
 The same reload fills the argument registers, so a call after it would seem to pass them all.
-`restored_argument` drops such a trial unless the callee's body reads the register or the
-function set it before the save.
+`reloaded_argument` scores such a trial as usual where the function set the register before the
+save, or the callee takes it. It drops the trial where the callee's body, followed on every
+path, never takes the register. Where nothing is known about the callee, the register counts
+for no more than an incoming one that the function never touched. A save counts only for the
+reload of its own kind: `SVLCX` for `RSLCX`, `STLCX` for `LDLCX`.
 
 #### (kuna) A register set for a system register is not a high word (`kuna_retsysreg.rs`)
 

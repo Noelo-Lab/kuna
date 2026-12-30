@@ -23,7 +23,7 @@
 //! At an exception return the value belongs to the interrupted code, and
 //! [`drop_restored`] makes every restored register inactive.
 //!
-//! The same reload is no argument setup for a call that follows ([`restored_argument`]).
+//! The same reload is no argument setup for a call that follows ([`reloaded_argument`]).
 //! `_sync_on_halt` ends in `ldlcx ; dsync ; isync ; j _sync_on_halt_end` and passed all
 //! eight argument registers to a function that reads none.
 //!
@@ -39,11 +39,15 @@ use crate::context::{OpId, VarnodeId};
 use crate::fspec::ParamActive;
 use crate::funcdata::Funcdata;
 
-/// User ops of the instructions that reload a whole context.
-pub const RESTORE_USEROP_NAMES: &[&[u8]] = &[b"restoreLowerContext", b"load_lower_context", b"load_upper_context"];
+/// The user op that reloads the lower context from the area last saved, and the one that
+/// saves it there. The argument and return registers are all in the lower context, so the
+/// instructions for the upper one do not matter here.
+pub const RESTORE_USEROP_NAMES: &[&[u8]] = &[b"restoreLowerContext"];
+pub const SAVE_USEROP_NAMES: &[&[u8]] = &[b"saveLowerContext"];
 
-/// User ops of the instructions that save a whole context.
-pub const SAVE_USEROP_NAMES: &[&[u8]] = &[b"saveLowerContext", b"store_lower_context", b"store_upper_context"];
+/// The same for an area that the instruction names.
+pub const LOAD_USEROP_NAMES: &[&[u8]] = &[b"load_lower_context"];
+pub const STORE_USEROP_NAMES: &[&[u8]] = &[b"store_lower_context"];
 
 /// User ops that mark a return to interrupted code.
 pub const EXCEPTION_USEROP_NAMES: &[&[u8]] = &[b"returnFromException"];
@@ -58,22 +62,23 @@ pub fn drop_unwritten(data: &Funcdata, active: &mut ParamActive, return_ops: &[O
     for i in 0..active.get_num_trials() {
         let t = active.get_trial(i);
         let high = beside_another(active, i);
-        if restored_at_all(data, &rets, t.get_slot()) && !written_before_save(data, t.get_address(), t.get_size(), high) {
+        let Some(saves) = restored_at_all(data, &rets, t.get_slot()) else { continue };
+        if !written_before_save(data, saves, t.get_address(), t.get_size(), high) {
             active.get_trial_mut(i).mark_no_use();
         }
     }
 }
 
-/// Can a write of the range reach an instruction that saves a context? The
+/// Can a write of the range reach one of the instructions `saves`? The
 /// restoring instructions' own writes do not count, nor do the ops that carry a
 /// register past a call or a join. For the high half of a pair, only a write that
 /// also covers the low half counts, or one whose value nothing reads.
-fn written_before_save(data: &Funcdata, addr: &Address, size: i32, high: bool) -> bool {
+fn written_before_save(data: &Funcdata, saves: &[u32], addr: &Address, size: i32, high: bool) -> bool {
     let at = |op: OpId| data.obank().get(op).and_then(|o| Some((o.get_parent()?, o.get_seq_num().get_order())));
     let saves: Vec<_> = data
         .obank()
         .iter_code(OpCode::CPUI_CALLOTHER)
-        .filter(|&op| is_userop(data, op, &data.get_arch().context_save_userops))
+        .filter(|&op| is_userop(data, op, saves))
         .filter_map(at)
         .collect();
     let writes = |op: OpId| {
@@ -86,6 +91,7 @@ fn written_before_save(data: &Funcdata, addr: &Address, size: i32, high: bool) -
                     && (!high || v.get_addr().get_offset() < addr.get_offset() || unread(data, v))
             })
             && !beside(data, op, &data.get_arch().context_restore_userops)
+            && !beside(data, op, &data.get_arch().context_load_userops)
     };
     let graph = data.bblocks_ref();
     let mut seen = HashSet::new();
@@ -134,21 +140,51 @@ fn live(data: &Funcdata, return_ops: &[OpId]) -> Vec<OpId> {
         .collect()
 }
 
-fn restored_at_all(data: &Funcdata, rets: &[OpId], slot: i32) -> bool {
-    !rets.is_empty()
-        && rets
-            .iter()
-            .all(|&r| data.obank().get(r).and_then(|o| o.get_in(slot)).is_some_and(|vn| is_restored(data, vn)))
+/// The instructions that saved what every RETURN reads in `slot`, where all of them read a
+/// register that a context instruction reloaded.
+fn restored_at_all<'a>(data: &'a Funcdata, rets: &[OpId], slot: i32) -> Option<&'a [u32]> {
+    let mut found = None;
+    for &r in rets {
+        let saves = restored(data, data.obank().get(r)?.get_in(slot)?)?;
+        if found.is_some_and(|f: &[u32]| f != saves) {
+            return None;
+        }
+        found = Some(saves);
+    }
+    found
 }
 
-/// Is `vn`, which the call to `entry` finds in `[addr, addr+size)`, there only because an
-/// instruction reloaded the whole context? It is an argument all the same where the
-/// callee's body reads it, or where the function set it before the save.
-pub fn restored_argument(data: &Funcdata, entry: &Address, vn: VarnodeId, addr: &Address, size: i32) -> bool {
-    !data.get_arch().context_restore_userops.is_empty()
-        && is_restored(data, vn)
-        && !crate::kuna_entryreads::body_reads(data, entry, addr, size, false)
-        && !written_before_save(data, addr, size, false)
+/// What a call finds in a register that a context instruction reloaded.
+pub enum Reloaded {
+    /// Something the function set, or that the callee may well read: score it as usual.
+    Value,
+    /// What the function's own caller left there, and nothing says whether the callee takes
+    /// it. It counts for no more than an incoming register the function never touched.
+    Incoming,
+    /// The callee's body, followed on every path, neither reads the register nor leaves it
+    /// to other code.
+    Untaken,
+}
+
+/// Score `vn`, which the call to `entry` finds in `[addr, addr+size)`.
+pub fn reloaded_argument(data: &Funcdata, entry: &Address, vn: VarnodeId, addr: &Address, size: i32) -> Reloaded {
+    let arch = data.get_arch();
+    if arch.context_restore_userops.is_empty() {
+        return Reloaded::Value;
+    }
+    let Some(saves) = restored(data, vn) else { return Reloaded::Value };
+    if written_before_save(data, saves, addr, size, false) {
+        return Reloaded::Value;
+    }
+    if !entry.is_invalid() {
+        if data.kuna_callee_entry_dead(entry).is_some_and(|d| d.answers() && d.never_takes(addr, size)) {
+            return Reloaded::Untaken;
+        }
+        if crate::kuna_entryreads::callee_takes(data, entry, addr, size, false) {
+            return Reloaded::Value;
+        }
+    }
+    Reloaded::Incoming
 }
 
 /// Runs once `ActionReturnRecovery` has scored every trial for the last time.
@@ -165,7 +201,7 @@ pub fn drop_restored(data: &Funcdata, active: &mut ParamActive, return_ops: &[Op
         if !active.get_trial(i).is_active() {
             continue;
         }
-        if restored_at_all(data, &rets, active.get_trial(i).get_slot()) {
+        if restored_at_all(data, &rets, active.get_trial(i).get_slot()).is_some() {
             active.get_trial_mut(i).mark_inactive();
         }
     }
@@ -180,18 +216,27 @@ fn beside_another(active: &ParamActive, i: i32) -> bool {
     })
 }
 
-/// Does every value `vn` merges come straight from a restoring instruction?
-fn is_restored(data: &Funcdata, vn: VarnodeId) -> bool {
-    crate::kuna_retcallhalf::roots(data, vn).is_some_and(|roots| {
-        !roots.is_empty()
-            && roots.into_iter().all(|root| {
-                let def = data.vbank().get(root).and_then(|v| v.get_def());
-                def.is_some_and(|d| {
-                    data.obank().get(d).is_some_and(|o| matches!(o.code(), OpCode::CPUI_LOAD | OpCode::CPUI_COPY))
-                        && beside(data, d, &data.get_arch().context_restore_userops)
-                })
+/// The user ops that save what `vn` holds, where every value it merges comes straight from
+/// one kind of reloading instruction. A load from a named area counts only in a function
+/// that also stores one: without that, the area holds data of someone else's making.
+fn restored(data: &Funcdata, vn: VarnodeId) -> Option<&[u32]> {
+    let arch = data.get_arch();
+    let roots = crate::kuna_retcallhalf::roots(data, vn).filter(|r| !r.is_empty())?;
+    let from = |ids: &[u32]| {
+        roots.iter().all(|&root| {
+            data.vbank().get(root).and_then(|v| v.get_def()).is_some_and(|d| {
+                data.obank().get(d).is_some_and(|o| matches!(o.code(), OpCode::CPUI_LOAD | OpCode::CPUI_COPY))
+                    && beside(data, d, ids)
             })
-    })
+        })
+    };
+    if from(&arch.context_restore_userops) {
+        return Some(&arch.context_save_userops);
+    }
+    let stores = || {
+        data.obank().iter_code(OpCode::CPUI_CALLOTHER).any(|op| is_userop(data, op, &arch.context_store_userops))
+    };
+    (from(&arch.context_load_userops) && stores()).then_some(&arch.context_store_userops[..])
 }
 
 /// Does the instruction of `op` also hold a user op of `ids`?
