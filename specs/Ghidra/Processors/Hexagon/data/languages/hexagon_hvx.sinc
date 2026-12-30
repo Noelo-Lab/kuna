@@ -87,13 +87,13 @@ Vd5: vd5  is cond=0 & vd5 & vd5_ & SetVNRegVd5 {
 }
 
 # Vector .cur unconditional write (read by the whole packet and kept)
-Vd5cur: vd5^".cur"  is cond=0 & vd5 & vd5_{
+Vd5cur: vd5^".cur"  is cond=0 & vd5 & vd5_ & SetVNRegVd5 {
    export vd5_; # must be updated unconditionally
  <<FORWARD>>
    vd5 = vd5_;
 }
 # Vector .cur conditional write (read by the whole packet and kept)
-Vd5cur: vd5^".cur"  is cond=1 & vd5 & vd5_ {
+Vd5cur: vd5^".cur"  is cond=1 & vd5 & vd5_ & SetVNRegVd5 {
    export vd5_;
  <<FORWARD>>
    if (ConditionReg == 0) goto <noforward>;
@@ -564,7 +564,7 @@ define pcodeop vshuffe_QwQw;
 
 define pcodeop vcombine;
 
-:vcombine^VPuCond0506_S21n vdd5,Vu_0812,Vv_1620 EndPacket  is iclass=0x1 & op2227=0x29 & VPuCond0506_S21n & vdd5 & vdd5_ & SetNRegRd5 & Vu_0812 & Vv_1620 & $(END_PACKET) {
+:vcombine^VPuCond0506_S21n vdd5,Vu_0812,Vv_1620 EndPacket  is iclass=0x1 & op2227=0x29 & VPuCond0506_S21n & vdd5 & vdd5_ & SetVNRegVd5 & Vu_0812 & Vv_1620 & $(END_PACKET) {
 	build VPuCond0506_S21n;
 	build EndPacket;
  <<EXEC_VECTOR>>

@@ -871,15 +871,15 @@ GetVNAltReg: is nregSlot=2 & packetOffset=3 & nreg2	                        [ nr
 # and return appropriate vnreg (V0.new - V31.new).  The nregSlot must refer to a previous 
 # instruction slot within the same execute packet.
 #
-# NOTE: Since the non-shadow register location is returned (while .new is displayed) is is assumed
-# that the location will not be read until the <<COMMIT>> phase or later
+# NOTE: The shadow register is returned. The register itself does not keep a .tmp, whose old value is
+# back before the <<COMMIT>> phase. The store must read it in that phase or later.
 
 # The lsb of 3-bit Os8 field indicates an alternate register.  It appears to have two cases:
 # 1) register pair: if '1' .new corresponds to the other register in the aligned pair (GetVNAltReg)
 # 2) dual independent registers: Vx(0), Vy(1) use case (not yet supported)
 
-VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
-VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
+VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
+VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
 
 #
 # General Instruction Set parse and execute packet and crossbuild constructors
