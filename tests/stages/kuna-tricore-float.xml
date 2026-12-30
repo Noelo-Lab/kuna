@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: FTOIZ applied a float floor to its integer result, and the unsigned
+     conversions and UNPACK had no effect at all. -->
+<bytechunk space="ram" offset="0x0">4b0431210090</bytechunk>
+<bytechunk space="ram" offset="0x20">4b0471210090</bytechunk>
+<bytechunk space="ram" offset="0x40">4b0401210090</bytechunk>
+<bytechunk space="ram" offset="0x60">4b0461210090</bytechunk>
+<bytechunk space="ram" offset="0x80">4b0480200090</bytechunk>
+<symbol space="ram" offset="0x0" name="toint"/>
+<symbol space="ram" offset="0x20" name="touns"/>
+<symbol space="ram" offset="0x40" name="nearest"/>
+<symbol space="ram" offset="0x60" name="fromuns"/>
+<symbol space="ram" offset="0x80" name="apart"/>
+</binaryimage>
+<script>
+  <com>lo fu toint</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu touns</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu nearest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fromuns</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore float conversions #1: FTOIZ returns its result" min="1" max="1">^  return ftoiz\(a0\);</stringmatch>
+<stringmatch name="TriCore float conversions #2: FTOUZ returns its result" min="1" max="1">^  return ftouz\(a0\);</stringmatch>
+<stringmatch name="TriCore float conversions #3: FTOI rounds, so it is not a cast" min="1" max="1">^  return ftoi\(a0\);</stringmatch>
+<stringmatch name="TriCore float conversions #4: UTOF converts an unsigned int" min="1" max="1">^  return \(float4\)a0;</stringmatch>
+<stringmatch name="TriCore float conversions #5: UNPACK returns its pair" min="1" max="1">^  return unpack\(a0\);</stringmatch>
+</decompilertest>

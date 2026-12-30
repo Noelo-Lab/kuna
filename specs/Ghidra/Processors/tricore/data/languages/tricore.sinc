@@ -513,6 +513,18 @@ define pcodeop wait;
 
 @if defined(TRICORE_VERBOSE)
 @else
+# Conversions that no p-code operation matches. Those from a float to a number give
+# 0 for a NaN and limit a value out of range, where a cast in C is undefined. FTOI
+# and FTOU round as PSW.RM says.
+define pcodeop ftoi;
+define pcodeop ftoiz;
+define pcodeop ftou;
+define pcodeop ftouz;
+define pcodeop ftoq31;
+define pcodeop ftoq31z;
+define pcodeop q31tof;
+define pcodeop pack;
+define pcodeop unpack;
 define pcodeop bmerge;
 define pcodeop bsplit;
 define pcodeop load_lower_context;
@@ -2465,7 +2477,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
-	Rd2831 = trunc(Rd0811);
+	Rd2831 = ftoi(Rd0811);
 }
 @endif
 
@@ -2475,8 +2487,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
-	#TODO  round
-	Rd2831 = floor(trunc(Rd0811));
+	Rd2831 = ftoiz(Rd0811);
 }
 @endif
 
@@ -2486,6 +2497,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
+	Rd2831 = ftoq31(Rd0811, Rd1215);
 }
 @endif
 
@@ -2495,7 +2507,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
-	#TODO  round
+	Rd2831 = ftoq31z(Rd0811, Rd1215);
 }
 @endif
 
@@ -2505,7 +2517,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
-	#TODO  unsigned
+	Rd2831 = ftou(Rd0811);
 }
 @endif
 
@@ -2515,8 +2527,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 {
 	#TODO  float
 	#TODO  flags
-	#TODO  unsigned
-	#TODO  round
+	Rd2831 = ftouz(Rd0811);
 }
 @endif
 
@@ -7007,7 +7018,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # PACK D[c], E[d], D[a] (RRR)
 :pack Rd2831,Ree2427/Reo2427,Rd0811 is PCPMode=0 & Rd0811 & op0007=0x6b & op1215=0x0 ; Rd2831 & Ree2427 & Reo2427 & op1623=0x0
 {
-	#TODO  o=exp e=mantissa D[a][31]=sign
+	Rd2831 = pack(Ree2427, Reo2427, Rd0811, $(PSW_C));
+
 	# int_exp = E[d][63:32];
 	# int_mant = E[d][31:0];
 	# flag_rnd = int_mant[7] AND (int_mant[8] OR int_mant[6:0] OR PSW.C);
@@ -7062,6 +7074,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 {
 	#TODO  float
 	#TODO  flags
+	Rd2831 = q31tof(Rd0811, Rd1215);
 }
 @endif
 
@@ -8367,8 +8380,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # UNPACK E[c], D[a] (RR)
 :unpack Re2831,Rd0811 is PCPMode=0 & Rd0811 & op0007=0x4b & op1215=0x0 ; Re2831 & op1627=0x80
 {
-	#TODO
-	#TODO  float En+1 = exp and En = mantissa
+	Re2831 = unpack(Rd0811);
 }
 @endif
 
@@ -8392,8 +8404,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 {
 	#TODO  float
 	#TODO  flags
-	#TODO  unsigned
-	# Rd2831 = int2float(Rd0811);
+	local w:8 = zext(Rd0811);
+	Rd2831 = int2float(w);
 }
 @endif
 
