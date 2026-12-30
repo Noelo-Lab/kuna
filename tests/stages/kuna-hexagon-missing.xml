@@ -1,12 +1,15 @@
 <decompilertest>
 <binaryimage arch="Hexagon:LE:32:default">
 <!-- 1000: { r1:0 += vraddub(r3:2,r5:4) }                        { jumpr r31 }
-     1008: { v1:0.w = vmpy(v2.h,v3.h) } { vmem(r0+#1):nt = v0 }  { jumpr r31 } -->
+     1008: { v1:0.w = vmpy(v2.h,v3.h) } { vmem(r0+#1):nt = v0 }  { jumpr r31 }
+     1014: { m0 = r2 } { memcpy(r0,r1,m0) }                     { jumpr r31 } -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 20c442ea 00c09f52 e0c2031c 00c16028 00c09f52
+06c02262 40c10092 00c09f52
 </bytechunk>
 <symbol space="ram" offset="0x1000" name="sum_bytes"/>
 <symbol space="ram" offset="0x1008" name="store_product"/>
+<symbol space="ram" offset="0x1014" name="copy_bytes"/>
 </binaryimage>
 <script>
   <com>load function sum_bytes</com>
@@ -15,8 +18,12 @@
   <com>load function store_product</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function copy_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="HEXMISSING #1: neither function stops as unimplemented" min="0" max="0">halt_|WARNING|warn:</stringmatch>
 <stringmatch name="HEXMISSING #2: a byte sum has all sixteen terms" min="1" max="1">(&gt;&gt; 0x18.*){4}</stringmatch>
 <stringmatch name="HEXMISSING #3: the product is stored" min="1" max="1">vmpy_VhVh\(</stringmatch>
+<stringmatch name="HEXMISSING #4: a copy has one byte more than its register" min="1" max="1">memcpy\(a0,a1,a2 \+ 1\)</stringmatch>
 </decompilertest>

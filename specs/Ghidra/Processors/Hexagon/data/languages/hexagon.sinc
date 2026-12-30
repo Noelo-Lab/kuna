@@ -7072,9 +7072,10 @@ define pcodeop maskGenerate;
 define pcodeop memcpy;
 
 :memcpy rs5,rt5,mu EndPacket	is iclass=9 & op2127=0x10 & op0007=0x40 & rs5 & rt5 & mu & $(END_PACKET) {
+	length:4 = mu + 1; # Mu is one less than the count of bytes
 	build EndPacket;
  <<COMMIT>>
-	memcpy(rs5, rt5, mu);
+	memcpy(rs5, rt5, length);
 }
 
 # (v2,13) max  --  "Rd32 = max ( Rs32 , Rt32 )"

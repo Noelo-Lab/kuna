@@ -17,6 +17,7 @@ use std::{path::PathBuf, rc::Rc};
 struct Out {
     text: String,
     branches: Vec<u64>,
+    memory: Vec<OpCode>,
 }
 impl AssemblyEmit for Out {
     fn dump(&mut self, _: &Address, mnemonic: &str, body: &str) {
@@ -28,26 +29,29 @@ impl PcodeEmit for Out {
         if op == OpCode::CPUI_BRANCH {
             self.branches.push(vars[0].offset);
         }
+        if matches!(op, OpCode::CPUI_LOAD | OpCode::CPUI_STORE) {
+            self.memory.push(op);
+        }
     }
+}
+
+/// An engine with `words` at address 0.
+fn engine(words: &[u32]) -> (Sleigh, Address) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let sla = std::fs::read(root.join("specs/Ghidra/Processors/Hexagon/data/languages/hexagon.sla")).unwrap();
+    let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut sleigh = Sleigh::new(Box::new(RawLoadImage::from_bytes("words", bytes)), Box::new(ContextInternal::new()));
+    sleigh.initialize_from_sla(&sla).unwrap();
+    let ram = Rc::clone(sleigh.base().manager().get_space_by_name("ram").unwrap());
+    (sleigh, Address::new(ram, 0))
 }
 
 /// The text of one word, and what lifting it gives.
 fn decode(word: u32) -> (KunaResult<String>, KunaResult<Vec<u64>>) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let sla = std::fs::read(root.join("specs/Ghidra/Processors/Hexagon/data/languages/hexagon.sla")).unwrap();
-    let engine = |word: u32| {
-        let mut sleigh = Sleigh::new(
-            Box::new(RawLoadImage::from_bytes("word", word.to_le_bytes().to_vec())),
-            Box::new(ContextInternal::new()),
-        );
-        sleigh.initialize_from_sla(&sla).unwrap();
-        let ram = Rc::clone(sleigh.base().manager().get_space_by_name("ram").unwrap());
-        (sleigh, Address::new(ram, 0))
-    };
     let mut out = Out::default();
-    let (sleigh, at) = engine(word);
+    let (sleigh, at) = engine(&[word]);
     let text = sleigh.print_assembly(&mut out, &at).map(|_| out.text.clone());
-    let (sleigh, at) = engine(word);
+    let (sleigh, at) = engine(&[word]);
     let ops = sleigh.one_instruction(&mut out, &at).map(|_| out.branches);
     (text, ops)
 }
@@ -116,5 +120,18 @@ fn vector_products_z_register_and_nontemporal_stores_are_lifted() {
         let (actual, ops) = decode(word);
         assert_eq!(actual.unwrap(), text, "{word:#x}");
         assert_eq!(ops.unwrap(), [], "{word:#x}");
+    }
+}
+
+#[test]
+fn a_conditional_load_of_z_reads_memory_before_the_store_of_its_packet() {
+    for (load, text) in [(0x2c004000, "z = vmem(r0)"), (0x2c804800, "if (p1) z = vmem(r0)")] {
+        // The store is vmem(r2) = v3.
+        let (sleigh, at) = engine(&[load, 0x2822c003]);
+        let mut out = Out::default();
+        for word in 0..2 {
+            sleigh.one_instruction(&mut out, &(&at + 4 * word)).unwrap();
+        }
+        assert_eq!(out.memory, [OpCode::CPUI_LOAD, OpCode::CPUI_STORE], "{text}");
     }
 }

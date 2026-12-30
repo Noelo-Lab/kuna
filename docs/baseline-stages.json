@@ -2040,6 +2040,7 @@
     "data:HEXMISSING #1: neither function stops as unimplemented",
     "data:HEXMISSING #2: a byte sum has all sixteen terms",
     "data:HEXMISSING #3: the product is stored",
+    "data:HEXMISSING #4: a copy has one byte more than its register",
     "data:HEXPRODUCTS #1: a doubled product uses both operands",
     "data:HEXPRODUCTS #2: rounding does not drop the low half",
     "data:HEXPRODUCTS #3: the whole sum is subtracted",
