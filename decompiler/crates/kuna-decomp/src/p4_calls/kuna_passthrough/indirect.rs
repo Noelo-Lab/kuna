@@ -47,10 +47,10 @@
 //!   or is named by a cut function's bytes;
 //! * the data symbol that holds the slot (the slot itself, without one) has an address the
 //!   program hands to a call or tail jump, stores as a value or returns, adds an unbounded
-//!   term to, or loses at a join of two paths (a store through it is one no walk sees), or
-//!   one a data word of the image points into (the ranges the loader's program headers and
-//!   dynamic section name as metadata aside, never a section by its name; a region that
-//!   cannot be read counts as one that does);
+//!   term to, or loses at a join of two paths, in a select or in an operation the walk does
+//!   not follow (a store through it is one no walk sees), or one a data word of the image
+//!   points into (the ranges the loader's program headers and dynamic section name as metadata
+//!   aside, never a section by its name; a region that cannot be read counts as one that does);
 //! * another module can write it: a shared library exports it, or an executable whose
 //!   loader checks do not pass ([`ClosedWorld::Closed`]: no dynamic-loading entry point in
 //!   its symbol tables, and either no `PT_INTERP` and no `PT_DYNAMIC` or every `DT_NEEDED`
@@ -77,7 +77,7 @@
 //! A function whose walk is cut (an undecodable instruction, an indirect jump,
 //! the instruction budget) may store into any slot and call any function from the
 //! part no walk decoded. The walk itself keeps every register that holds a slot's
-//! address at an indirect jump as an escape. [`sweep`] reads the constants of an
+//! address where it is cut as an escape. [`sweep`] reads the constants of an
 //! instruction starting at every byte of the extent (up to the next function the walks
 //! know) that lies outside the instructions the walk decoded, whose constants the walk
 //! recorded. It runs only for a slot with no other unknown writer, over at most
@@ -379,6 +379,28 @@ fn compute(op: &Raw, st: &State, code_idx: int4) -> Option<Val> {
     }
 }
 
+/// The addresses that go into `op` and that its result `computed` no longer names, though it
+/// may hold them: a store through that result is one the walk cannot place. A number below the
+/// address, as a comparison or a small mask gives, holds none, and neither does what a load
+/// reads or the subtracted side of a difference.
+fn lost_addresses(op: &Raw, st: &State, computed: Option<Val>) -> Vec<u64> {
+    let most = match (op.opc, computed) {
+        (OpCode::CPUI_LOAD, _) | (_, Some(Val::Const(_))) => return Vec::new(),
+        (_, Some(Val::Idx(m))) => m,
+        (OpCode::CPUI_CALLOTHER, _) => u64::MAX,
+        _ => op.out.as_ref().map_or(u64::MAX, |out| mask(out.size)),
+    };
+    let kept = computed.as_ref().and_then(addr_of);
+    let pointers = if op.opc == OpCode::CPUI_INT_SUB { 1 } else { op.ins.len() };
+    let mut lost = Vec::new();
+    for v in op.ins.iter().take(pointers) {
+        let Some(read) = key(v) else { continue };
+        let held = st.iter().filter(|(k, _)| overlaps(k, &read)).filter_map(|(_, v)| addr_of(v));
+        lost.extend(held.filter(|&c| c <= most.min(mask(v.size)) && Some(c) != kept));
+    }
+    lost
+}
+
 /// The function a stored value names: a constant address, or the GOT slot of an
 /// import it was loaded from, whose symbol carries the import's library prototype.
 fn stored_target(cx: &Cx, v: Option<Val>) -> Stored {
@@ -402,7 +424,7 @@ fn site_args(cx: &Cx, st: &State) -> Vec<(u64, u32, u64)> {
         .collect()
 }
 
-/// The slot-object addresses the state holds at an indirect jump, in any register or
+/// The slot-object addresses the state holds where the walk ends early, in any register or
 /// temporary: the part the walk cannot follow may store through any of them.
 fn jump_escapes(st: &State) -> BTreeSet<u64> {
     st.values().filter_map(addr_of).collect()
@@ -498,6 +520,7 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
         visited.insert(off, st.clone());
         if budget == 0 {
             complete = false;
+            cands.extend(todo.iter().map(|(_, st)| st).chain([&st]).flat_map(jump_escapes));
             break;
         }
         budget -= 1;
@@ -508,12 +531,14 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
             Ok(n) if n > 0 => n,
             _ => {
                 complete = false;
+                cands.extend(jump_escapes(&st));
                 continue;
             }
         };
         lens.push((off, len as u32));
         let next = off.wrapping_add(len as u64);
         let mut written: Vec<Key> = Vec::new();
+        let mut replaced: Vec<u64> = Vec::new();
         let mut targets: Vec<(Address, State)> = Vec::new();
         let mut ends = false;
         for op in &emit.ops {
@@ -623,9 +648,10 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                 }
                 _ => {}
             }
+            let computed = compute(op, &st, cx.code_idx);
+            cands.extend(lost_addresses(op, &st, computed));
             let Some(out) = op.out.as_ref() else { continue };
             if out.space.as_ref().is_some_and(|s| s.get_index() == cx.code_idx) {
-                let computed = compute(op, &st, cx.code_idx);
                 if let Some(c) = computed.as_ref().and_then(addr_of) {
                     if c != next {
                         cands.insert(c);
@@ -636,15 +662,19 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                 continue;
             }
             let Some(k) = key(out) else { continue };
-            let computed = compute(op, &st, cx.code_idx);
             taken.extend(functions_named(cx, entry, next, computed));
+            replaced.extend(st.iter().filter(|(o, _)| overlaps(o, &k)).filter_map(|(_, v)| addr_of(v)));
+            replaced.extend(computed.as_ref().and_then(addr_of));
             st.retain(|o, _| !overlaps(o, &k));
             written.push(k);
             if let Some(v) = computed {
                 st.insert(k, v);
             }
         }
+        // A select (`csel`): which of the values a register gets is not known, so each
+        // address among them escapes, as at a join.
         if emit.internal_flow {
+            cands.extend(replaced);
             for k in &written {
                 st.remove(k);
             }

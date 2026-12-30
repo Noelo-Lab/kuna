@@ -3522,6 +3522,15 @@ x86_64-linux-gnu.2.38 -shared -nostdlib -Wl,-S -Wl,-z,now`), 1816 bytes, SHA-256
 %rax,%xmm0`, `movapd %xmm1,%xmm0`), each calling a local `ly(double,int)`. Used by
 `tests/cli/passthrough-takes-a-float-slot-in-a-written-register.json`.
 
+### `passthrough_lostslot_x86_64`, `passthrough_lostslot_aarch64` — hooks written through a lost address
+
+`passthrough_lostslot.c` built by the command in it (musl-cross GCC 14.2.0), 13816 and 67312 bytes,
+SHA-256 `3e410c291b6bd40410b2174b9d9429855ff56f3c0e91a3e2c9f9a78405621769` and
+`068398363b3daa23119deb218b2bbd2a23ed2ef706f3cf19036254821d2c376f`: setters whose walk loses the
+address of a hook in a select, at the limit of 8,000 instructions and in a mask, and `look`, which
+only compares the address of `hook_kept` and takes its low byte. Used by
+`tests/cli/passthrough-lost-slot-address-x86-64.json` and its `-aarch64` twin.
+
 ### `passthrough_floattail_x86_64.so` — a `double` a callee hands to a variadic tail
 
 `passthrough_floattail.c` built as `passthrough_regfiles`, 2672 bytes, SHA-256

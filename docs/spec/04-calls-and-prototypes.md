@@ -9978,7 +9978,9 @@ jansson's `do_free`, which starts as `free` and which
   Otherwise the constants its calls and tail jumps pass are the word's targets;
 * the program hands the address of the object holding it to a call or tail jump,
   stores it as a value, returns it, adds an unbounded term to it and stores
-  through the sum, or drops it from a register at a join of two paths; the check covers
+  through the sum, or drops it from a register at a join of two paths, in a select
+  (`csel`) or in an operation the walk does not follow, such as a mask that keeps an
+  address (a comparison or a small mask holds none); the check covers
   the data symbol that holds the slot, and the slot alone when the image names none (a
   stripped image does not see an enclosing object whose address a call is handed, a known
   limit);
@@ -10032,8 +10034,8 @@ next function the walks know) are read, and a slot whose object, or a setter of 
 one of them names has a writer that is not known. The read happens only for a slot
 with no other such writer, and covers at most 2 MiB of cut extents in all; past that,
 when a cut function's extent is unknown or above 1 MiB, or when the walks decode more
-than four million instructions in all, every slot of the image has one. A walk cut at an
-indirect jump keeps every register that holds a slot's address as an escape, so a
+than four million instructions in all, every slot of the image has one. A cut walk
+keeps every register that holds a slot's address there as an escape, so a
 switch case that stores through such a register is a writer that is not known. A cut that
 decoded no instruction is swept over its whole extent. The walks and what is taken
 over them are rebuilt when a function symbol or alias is added. The call of
