@@ -14007,15 +14007,12 @@ define pcodeop trace;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  1  0  1  0  0  0  0  +  +  +  +  +  +  P  P  -  i  i  i  i  i  -  -  -  i  i  i  -  -  
 
-define pcodeop getTrap0Vector;
+define pcodeop trap0; # (cause); the handler defines what it reads and returns
 
 :trap0 Uimm8_0812_0204 EndPacket 	is iclass=5 & op2127=0x20 & op1620=0 & op13=0 & op0507=0 & op0001=0 & Uimm8_0812_0204 & $(END_PACKET) {
-	dest:4 = getTrap0Vector();
 	build EndPacket;
  <<FLOW>>
-	$(CAUSE) = Uimm8_0812_0204;
-	# $(ELR) = ReturnAddr;
-	call [dest];
+	trap0(Uimm8_0812_0204);
 }
 
 # (v2,5) trap1  --  "trap1 ( Rx32, #u8 )"
@@ -14024,25 +14021,18 @@ define pcodeop getTrap0Vector;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  1  0  1  0  0  1  0  -  x  x  x  x  x  P  P  -  i  i  i  i  i  -  -  -  i  i  i  -  -  
 
-define pcodeop getTrap1Vector;
+define pcodeop trap1; # (cause) or (register, cause)
 
 :trap1 rx5, Uimm8_0812_0204 EndPacket 	is iclass=5 & op2127=0x24 & rx5 & op13=0 & op0507=0 & op0001=0 & Uimm8_0812_0204 & $(END_PACKET) {
-	# TODO: Instruction manual does not specify the behavior of the Rx register in this instruction
-	dest:4 = getTrap1Vector();
 	build EndPacket;
  <<FLOW>>
-	$(CAUSE) = Uimm8_0812_0204;
-	# $(ELR) = ReturnAddr;
-	call [dest];
+	trap1(rx5, Uimm8_0812_0204);
 }
 
 :trap1 Uimm8_0812_0204 EndPacket 	is iclass=5 & op2127=0x24 & op1620=0 & op13=0 & op0507=0 & op0001=0 & Uimm8_0812_0204 & $(END_PACKET) {
-	dest:4 = getTrap1Vector();
 	build EndPacket;
  <<FLOW>>
-	$(CAUSE) = Uimm8_0812_0204;
-	# $(ELR) = ReturnAddr;
-	call [dest];
+	trap1(Uimm8_0812_0204);
 }
 
 # (v2,8) tstbit  --  "Pd4 = tstbit ( Rs32 , #u5 )"

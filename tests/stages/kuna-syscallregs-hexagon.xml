@@ -1,0 +1,69 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!--
+    Hexagon's `trap0` lifted to an indirect call through `getTrap0Vector()`. The call
+    showed no system call number, and `S6 = 1;` stood for the cause.
+
+    Stage / sub-stage: P2 flow-classification.
+    P0 assertion:      option syscallregs off|auto|on  (default auto).
+
+    Source (clang 21.1.8 -O2, the .text bytes verbatim below):
+
+        long pair(long a, long b) {
+          register long r0 asm("r0") = b; register long r1 asm("r1") = a;
+          register long r6 asm("r6") = 64;
+          asm volatile("trap0(#1)" : "+r"(r0) : "r"(r1), "r"(r6) : "memory");
+          return r0;
+        }
+        long after(long x) {
+          register long r0 asm("r0"); register long r6 asm("r6") = 172;
+          asm volatile("trap0(#1)" : "=r"(r0) : "r"(r6) : "memory");
+          if (r0 < 0) return -1;
+          return r0 + x;
+        }
+        long kept(long x) { asm volatile("trap0(#9)" ::: "memory"); return x + 1; }
+
+    Pass 1 (option syscallregs on) reads the number from R6 and the arguments
+    from R0 on, and takes the result from R0. kept is the control: Linux serves
+    cause 1 only, so cause 9 leaves its registers alone in both passes. Pass 2
+    (option syscallregs off) reads nothing and writes nothing.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0240617006c8007800c200f504c0005400c09f520040007f0040007f00c0007f
+8655007801c0607004c00054e07f607500409f52006100fbe0ff8f7e00c0007f
+04c10054c03f0051
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="pair"/>
+<symbol space="ram" offset="0x100020" name="after"/>
+<symbol space="ram" offset="0x100040" name="kept"/>
+</binaryimage>
+<script>
+  <com>option syscallregs on</com>
+  <com>load function pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option syscallregs off</com>
+  <com>load function pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Hexagon trap: the call reads number and arguments and returns" min="1" max="1">return trap0\(1,0x40,a1,a0</stringmatch>
+<stringmatch name="Hexagon trap: the test reads the result" min="1" max="1">v[0-9]+ = trap0\(1,0xac\);</stringmatch>
+<stringmatch name="Hexagon trap: the sum adds the result" min="1" max="1">return v[0-9]+ \+ a0;</stringmatch>
+<stringmatch name="Hexagon trap: another cause keeps the argument" min="2" max="2">return a0 \+ 1;</stringmatch>
+<stringmatch name="Hexagon trap: off reads nothing" min="2" max="2">^  trap0\(1\);</stringmatch>
+<stringmatch name="Hexagon trap: no vector and no status write" min="0" max="0">getTrap|S6 =</stringmatch>
+</decompilertest>

@@ -1,12 +1,12 @@
 //! (kuna `syscallregs`) Give the system-call instruction of ARM, AArch64,
-//! RISC-V, MIPS and PowerPC the registers it reads and writes.
+//! RISC-V, MIPS, PowerPC and Hexagon the registers it reads and writes.
 //!
 //! # The defect
 //!
 //! The SLEIGH specs lower `svc` (ARM, AArch64), `ecall` (RISC-V), `syscall`
-//! (MIPS) and `sc` (PowerPC) to a `CALLOTHER` with no register inputs and no
+//! (MIPS), `sc` (PowerPC) and `trap0` (Hexagon) to a `CALLOTHER` with no register inputs and no
 //! output. The Linux and BSD kernels these instructions trap into return their
-//! result in a register (`r0`, `x0`, `a0`, `v0`, `r3`), but kuna is told nothing
+//! result in a register (`r0`, `x0`, `a0`, `v0`, `r3`, `R0`), but kuna is told nothing
 //! changes, so whatever the function put in that register to set the call up is
 //! still there afterwards:
 //!
@@ -172,6 +172,7 @@ pub enum SyscallFamily {
     RiscV,
     Mips,
     PowerPc,
+    Hexagon,
 }
 
 impl SyscallFamily {
@@ -183,6 +184,7 @@ impl SyscallFamily {
             "RISCV" => Some(SyscallFamily::RiscV),
             "MIPS" => Some(SyscallFamily::Mips),
             "PowerPC" => Some(SyscallFamily::PowerPc),
+            "Hexagon" => Some(SyscallFamily::Hexagon),
             _ => None,
         }
     }
@@ -194,6 +196,7 @@ impl SyscallFamily {
             SyscallFamily::AArch64 => "CallSupervisor",
             SyscallFamily::RiscV => "ecall",
             SyscallFamily::Mips | SyscallFamily::PowerPc => "syscall",
+            SyscallFamily::Hexagon => "trap0",
         }
     }
 
@@ -205,6 +208,7 @@ impl SyscallFamily {
             SyscallFamily::RiscV => "a0",
             SyscallFamily::Mips => "v0",
             SyscallFamily::PowerPc => "r3",
+            SyscallFamily::Hexagon => "R0",
         }
     }
 
@@ -228,6 +232,7 @@ impl SyscallFamily {
             SyscallFamily::Mips if wide => &["v0", "a0", "a1", "a2", "a3", "t0", "t1"],
             SyscallFamily::Mips => &["v0", "a0", "a1", "a2", "a3"],
             SyscallFamily::PowerPc => &["r0", "r3", "r4", "r5", "r6", "r7", "r8"],
+            SyscallFamily::Hexagon => &["R6", "R0", "R1", "R2", "R3", "R4", "R5"],
         }
     }
 }
@@ -274,7 +279,10 @@ fn is_syscall(data: &Funcdata, op: OpId) -> bool {
     else {
         return false;
     };
+    // Hexagon's kernel serves cause 1; other causes belong to other monitors.
+    let cause = || oth.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant()).map(|v| v.get_offset());
     u32::try_from(index).is_ok_and(|i| data.get_arch().syscall_regs_userops.contains(&i))
+        && (data.get_arch().syscall_regs_family != Some(SyscallFamily::Hexagon) || cause() == Some(1))
 }
 
 /// Is `op` the `syscall_error()` this pass placed after a system call?
