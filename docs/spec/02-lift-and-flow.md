@@ -442,6 +442,10 @@ This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
 
+TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit index in
+32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
+old word in the register that held the new one.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand
