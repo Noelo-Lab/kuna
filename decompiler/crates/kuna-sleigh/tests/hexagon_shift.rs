@@ -258,6 +258,26 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0x6be2c100], 0x9566778811223344, 0x81f13c3e),
         // p1 = and(p3,!p1)
         (&[0x6b61c301], 0x9566778811223344, 0x81f1815a),
+        // r1:0 = vavgh(r3:2,r5:4):crnd
+        (&[0xd342c480], 0xaf48e2730078b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4)
+        (&[0xd362c400], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4)
+        (&[0xd362c460], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4):rnd
+        (&[0xd362c480], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4)
+        (&[0xd342c4a0], 0xaf48e2738077b16a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4):rnd
+        (&[0xd342c4c0], 0xaf48e2738078b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4)
+        (&[0xd342c400], 0xaec8e1f37ff7b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4):rnd
+        (&[0xd342c420], 0xafc8e2f380f8b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):rnd
+        (&[0xd362c420], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):crnd
+        (&[0xd362c440], 0xaf48e2730078316a, 0x81f13c5a),
     ]);
 }
 
