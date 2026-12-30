@@ -4715,6 +4715,7 @@
     "data:TriCore float conversions #3: FTOI rounds, so it is not a cast",
     "data:TriCore float conversions #4: UTOF converts an unsigned int",
     "data:TriCore float conversions #5: UNPACK returns its pair",
+    "data:TriCore float conversions #6: QSEED.F is an estimate, not a quotient",
     "data:UCOMISS unordered #10: setnp and setb are the ordered x < y",
     "data:UCOMISS unordered #11: setp beside an exact seta stays",
     "data:UCOMISS unordered #12: setnp beside an exact setb through a pointer stays",

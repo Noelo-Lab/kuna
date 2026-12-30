@@ -523,6 +523,8 @@ define pcodeop ftouz;
 define pcodeop ftoq31;
 define pcodeop ftoq31z;
 define pcodeop q31tof;
+# QSEED.F gives a first estimate of 1/sqrt(x), which a program then refines.
+define pcodeop qseed;
 define pcodeop pack;
 define pcodeop unpack;
 define pcodeop bmerge;
@@ -7084,7 +7086,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 {
 	#TODO  float
 	#TODO  flags
-	Rd2831 = 1 f/ sqrt(Rd0811);
+	Rd2831 = qseed(Rd0811);
 }
 @endif
 
