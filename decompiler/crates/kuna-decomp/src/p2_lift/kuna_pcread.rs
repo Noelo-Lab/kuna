@@ -194,14 +194,15 @@ struct State {
     cells: BTreeMap<Place, Cell>,
     /// The marked bytes of the stack.
     stack: BTreeSet<i64>,
-    /// A callee has seen the address, so what it leaves behind may be marked.
+    /// A callee may have seen the address. Then it may be in all memory, the caller's
+    /// stack included, and in the registers that a call does not preserve.
     loose: bool,
 }
 
 impl State {
     fn cell(&self, facts: &Facts, at: Place) -> Cell {
         self.cells.get(&at).copied()
-            .unwrap_or_else(|| (Byte::Unknown, self.loose && at.0 == facts.sp.0 .0 && !facts.keeps(at)))
+            .unwrap_or_else(|| (Byte::Unknown, self.loose && !facts.keeps(at)))
     }
 
     fn merge(&mut self, facts: &Facts, other: &State) {
@@ -295,15 +296,19 @@ impl Proof<'_> {
 
     /// A callee returns to the instruction behind its call.
     fn call(&mut self, state: &mut State) {
-        let extra = self.extra(state);
-        self.used |= extra;
-        state.loose |= extra || !state.stack.is_empty();
+        // The call has set the link register to its own return address by now.
+        let seen = state.cells.iter().any(|(at, cell)| cell.1 && at.0 == self.facts.sp.0 .0);
+        self.used |= seen;
+        state.loose |= seen || !state.stack.is_empty();
         state.cells.retain(|&at, _| self.facts.keeps(at));
     }
 
-    /// Is the address in a register that the call itself did not set?
-    fn extra(&self, state: &State) -> bool {
-        state.cells.iter().any(|(at, cell)| cell.1 && at.0 == self.facts.sp.0 .0 && !self.held.contains(at))
+    /// Does a return leave the address behind in a register other than the link? Where
+    /// the call sets several registers to it, which one is the link is not known.
+    fn left_behind(&self, state: &State) -> bool {
+        let link = self.held.first().zip(self.held.last())
+            .is_some_and(|(first, last)| last.1 - first.1 < self.facts.sp.1);
+        state.cells.iter().any(|(at, cell)| cell.1 && at.0 == self.facts.sp.0 .0 && !(link && self.held.contains(at)))
     }
 
     /// Evaluate one instruction. `exits` gets every way out of it but a return.
@@ -339,7 +344,7 @@ impl Proof<'_> {
                         return Err(TAKEN);
                     }
                     self.returns = true;
-                    self.used |= self.extra(&state);
+                    self.used |= self.left_behind(&state);
                     falls = false;
                 }
                 CPUI_CALL => self.call(&mut state),
@@ -374,8 +379,8 @@ impl Proof<'_> {
                     let size = out.size as usize; // cast: a few bytes
                     let marked = match self.slot(input(0)?, &pointer, size) {
                         Some(slot) => state.stack.range(slot).next().is_some(),
-                        None => !state.stack.is_empty() || state.loose,
-                    };
+                        None => !state.stack.is_empty(),
+                    } || state.loose;
                     self.write(&mut state, out, vec![(Byte::Unknown, marked); size])?;
                 }
                 _ => {
@@ -440,6 +445,16 @@ impl Proof<'_> {
                 for at in (0..u64::from(out.size)).map(|i| (space, start + i)) {
                     self.held.insert(at);
                     state.cells.insert(at, (state.cell(self.facts, at).0, true));
+                }
+            }
+        }
+        // An earlier word of the packet may have computed the address too. What it hands
+        // over to this one is not known here.
+        for out in head.iter().filter_map(|op| op.out.as_ref()) {
+            let Some((space, start)) = place(out).filter(|at| at.0 == self.facts.sp.0 .0) else { continue };
+            if number(&self.read(&state, out)).is_none() {
+                for at in (0..u64::from(out.size)).map(|i| (space, start + i)) {
+                    state.cells.insert(at, (Byte::Unknown, true));
                 }
             }
         }
@@ -585,5 +600,7 @@ mod tests {
         assert!(state.cell(&facts, (REGISTER, 0)).1);
         assert!(!state.cell(&facts, (REGISTER, 0x41)).1);
         assert!(!state.cell(&facts, (REGISTER, 0x12)).1);
+        // Memory at a fixed address, in another space.
+        assert!(state.cell(&facts, (3, 0x1000)).1);
     }
 }

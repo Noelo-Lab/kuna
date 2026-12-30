@@ -103,6 +103,17 @@ fn a_table_after_the_code_is_read_through_the_address() {
 }
 
 #[test]
+fn position_independent_code_of_gcc_for_tricore_is_one_function() {
+    // `void *lab(void) { __label__ h; h: return &&h; }` with -O2 -mcode-pic.
+    let image = Image::new((TRICORE.0, 0x8000_007c), "",
+        "40bf 7b0000f8 5d000200 80be 1b6f08f0 91000028 a2fe d9223c10 012e0026 40fb 0090");
+    let code = image.code(&[]);
+    assert!(code.contains("return sub_8000007c;"), "{code}");
+    assert_eq!(code.matches(NOTE).count(), 1, "{code}");
+    assert_eq!(image.entries(&[]), [0x8000_007c]);
+}
+
+#[test]
 fn a_restored_return_address_leaves_only_control_flow() {
     // The frame holds the caller's address, so the return goes there and the code
     // after the call runs once.
@@ -145,6 +156,12 @@ fn an_address_that_cannot_be_followed_keeps_the_call() {
         (A64, "e9031eaa 01000094 e0031eaa 20011fd6", 8),
         // Given to a callee, whose result is returned through.
         (A64, "f3031eaa 01000094 e0031eaa 03000094 fe0300aa c0035fd6 c0035fd6", 8),
+        // A callee writes it to the caller's stack slot, which is returned through.
+        (A64, "ff4300d1 fe0300f9 01000094 e0030091 e1031eaa 04000094 fe0340f9 ff430091 c0035fd6 010000f9 c0035fd6", 12),
+        // The same through memory at a fixed address.
+        (A64, "42010010 5e0000f9 01000094 e1031eaa 03000094 be000058 c0035fd6 62000010 410000f9 c0035fd6 0000000000000000", 12),
+        // The packet of the call sets a second register to it, which a callee stores.
+        (HEXAGON, "01c09da0 00df9da1 0144496a 04c0005a 00c01db0 06c0005a 1fc09d91 00c09f52 00c180a1 00c09f52", 16),
         // A conditional call leaves the link alone when it is not taken.
         (HEXAGON, "02407f70 00c0007f 0440005d a1c00078 00c07f70 1fc06270 00c09f52", 16),
     ] {

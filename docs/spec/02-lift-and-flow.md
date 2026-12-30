@@ -203,8 +203,10 @@ registers and stack words. At least one return must be reached, and none may tak
 marked value. The call stays as it is behind a computed jump, a marked value that is
 stored outside the stack, passed to a user operation or called, code that does not
 decode, a backward branch inside one instruction, and more than 512 instructions.
-After a nested call the registers that the prototype preserves keep their values;
-the others may hold the address if the callee could have seen it.
+When a nested call may have seen the address, any memory, the caller's stack
+included, may hold it afterwards, and so may every register that the prototype
+does not preserve. In a packet, a register that the call's instruction sets from
+an earlier word may hold it too.
 
 When the address is used for more than control flow, the C carries one warning: the
 number is an address in the original image and is not relocated. A call whose
