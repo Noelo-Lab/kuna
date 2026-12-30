@@ -47,6 +47,9 @@ separate areas, and an interrupt handler that ends in `rslcx; rfe` returns nothi
 `kuna-tricore-context-pairs.xml` checks that an eight-byte result computed before `svlcx` keeps
 both halves on every returning path, and that a D3 used as scratch is no high half.
 
+`kuna-tricore-context-arguments.xml` checks that a call after `rslcx` passes only the registers its
+callee reads.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:

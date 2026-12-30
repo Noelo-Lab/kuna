@@ -353,6 +353,15 @@ pub fn check_input_trial_use(
             crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if {
+            // (kuna) A register that a context restore gives back is no argument setup.
+            let fc = data.get_call_specs(idx);
+            let t = fc.active_input().get_trial(i);
+            crate::p4_calls::kuna_restoredreturn::restored_argument(
+                data, fc.get_entry_address(), vn, t.get_address(), t.get_size(),
+            )
+        } {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();

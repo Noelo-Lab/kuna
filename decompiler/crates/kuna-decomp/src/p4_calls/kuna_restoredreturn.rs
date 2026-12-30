@@ -23,6 +23,10 @@
 //! At an exception return the value belongs to the interrupted code, and
 //! [`drop_restored`] makes every restored register inactive.
 //!
+//! The same reload is no argument setup for a call that follows ([`restored_argument`]).
+//! `_sync_on_halt` ends in `ldlcx ; dsync ; isync ; j _sync_on_halt_end` and passed all
+//! eight argument registers to a function that reads none.
+//!
 //! A register that the function writes after the restore is never one of these,
 //! nor is a handler's own D2, which answers a system call.
 
@@ -135,6 +139,16 @@ fn restored_at_all(data: &Funcdata, rets: &[OpId], slot: i32) -> bool {
         && rets
             .iter()
             .all(|&r| data.obank().get(r).and_then(|o| o.get_in(slot)).is_some_and(|vn| is_restored(data, vn)))
+}
+
+/// Is `vn`, which the call to `entry` finds in `[addr, addr+size)`, there only because an
+/// instruction reloaded the whole context? It is an argument all the same where the
+/// callee's body reads it, or where the function set it before the save.
+pub fn restored_argument(data: &Funcdata, entry: &Address, vn: VarnodeId, addr: &Address, size: i32) -> bool {
+    !data.get_arch().context_restore_userops.is_empty()
+        && is_restored(data, vn)
+        && !crate::kuna_entryreads::body_reads(data, entry, addr, size, false)
+        && !written_before_save(data, addr, size, false)
 }
 
 /// Runs once `ActionReturnRecovery` has scored every trial for the last time.

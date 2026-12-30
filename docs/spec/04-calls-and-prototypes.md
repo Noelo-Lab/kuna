@@ -7223,6 +7223,10 @@ since it still holds what the caller left there. For the high half of a pair suc
 counts only if it covers the low half too or leaves a value nothing reads, because D3 may
 have been scratch. A register written after the reload stays.
 
+The same reload fills the argument registers, so a call after it would seem to pass them all.
+`restored_argument` drops such a trial unless the callee's body reads the register or the
+function set it before the save.
+
 #### (kuna) A register set for a system register is not a high word (`kuna_retsysreg.rs`)
 
 `int f(void) { int r = g(); __asm volatile("vmsr fpscr, %0" :: "r"(0x3000000));
