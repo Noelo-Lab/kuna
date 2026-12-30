@@ -1023,6 +1023,9 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) One half of a value the call took whole, split because the callee
+    /// states the two registers apart.
+    pub const VALUE_HALF: uint4 = 0x40000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1210,6 +1213,9 @@ impl ParamTrial {
         self.flags |= param_trial_flags::COPIED_CONST;
         self.copied_into = Some(into);
     }
+    /// (kuna) One half of a value the callee takes in two registers.
+    pub fn set_value_half(&mut self) { self.flags |= param_trial_flags::VALUE_HALF; }
+    pub fn is_value_half(&self) -> bool { self.flags & param_trial_flags::VALUE_HALF != 0 }
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
@@ -1732,6 +1738,16 @@ impl ParamActive {
         self.trial = newtrials;
     }
 
+    /// [`Self::split_trial`] for a call that still holds its stack placeholder,
+    /// which moves by one slot when it follows the trial.
+    fn split_trial_before_placeholder(&mut self, i: int4, sz: int4) -> KunaResult<()> {
+        let placeholder = std::mem::replace(&mut self.stackplaceholder, -1);
+        let moved = placeholder > self.trial[i as usize].get_slot();
+        let split = self.split_trial(i, sz);
+        self.stackplaceholder = placeholder + moved as int4;
+        split
+    }
+
     /// Split the trial at index `i` into two, the first piece having size `sz`
     /// (C++ `splitTrial`).
     pub fn split_trial(&mut self, i: int4, sz: int4) -> KunaResult<()> {
@@ -1801,6 +1817,19 @@ impl ParamActive {
         self.slotbase -= 1;
         self.trial = newtrials;
         Ok(())
+    }
+
+    /// Widen trial `first` to `sz` bytes over trial `second`, which leaves the
+    /// list, and give back the input slot the caller removes.
+    fn absorb_trial(&mut self, first: int4, second: int4, sz: int4) -> int4 {
+        self.trial[first as usize].size = sz;
+        let gone = self.trial.remove(second as usize).get_slot();
+        for t in self.trial.iter_mut().filter(|t| t.get_slot() > gone) {
+            t.set_slot(t.get_slot() - 1);
+        }
+        self.stackplaceholder -= (self.stackplaceholder > gone) as int4;
+        self.slotbase -= 1;
+        gone
     }
 
     /// Get number of trials marked as formal parameters (assumes sorted) (C++
@@ -7529,6 +7558,25 @@ impl FuncCallSpecs {
     /// `getStackPlaceholderSlot`).
     pub fn get_stack_placeholder_slot(&self) -> int4 {
         self.stack_placeholder_slot
+    }
+
+    /// Split register trial `i` after `sz` bytes. The caller inserts the second
+    /// input behind the trial's slot.
+    pub(crate) fn split_register_trial(&mut self, i: int4, sz: int4) -> KunaResult<()> {
+        let slot = self.activeinput.get_trial(i).get_slot();
+        self.activeinput.split_trial_before_placeholder(i, sz)?;
+        if self.stack_placeholder_slot > slot {
+            self.stack_placeholder_slot += 1;
+        }
+        Ok(())
+    }
+
+    /// Make register trials `first` and `second`, the halves of a pair of `sz`
+    /// bytes, one trial. Gives back the input slot the caller removes.
+    pub(crate) fn join_register_trials(&mut self, first: int4, second: int4, sz: int4) -> int4 {
+        let gone = self.activeinput.absorb_trial(first, second, sz);
+        self.stack_placeholder_slot -= (self.stack_placeholder_slot > gone) as int4;
+        gone
     }
 
     /// Set the slot of the stack-pointer placeholder (C++ inline

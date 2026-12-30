@@ -4817,9 +4817,31 @@ impl RuleDoubleOut {
         1
     }
 
+    /// (kuna) Does `op` take the pair `whole` as one value: an arithmetic,
+    /// floating or processor-specific operation on it, or a call of a function
+    /// whose recovered parameter in that position is as wide? A copy, a store
+    /// or a return moves two separate values as well.
+    fn takes_whole(data: &Funcdata, op: OpId, whole: VarnodeId) -> bool {
+        let Some(o) = data.obank().get(op) else { return false };
+        match o.code() {
+            OpCode::CPUI_CALLOTHER => o.get_slot(whole) > 0,
+            OpCode::CPUI_CALL => {
+                let slot = o.get_slot(whole);
+                let size = vn_get_size(data, whole);
+                slot > 0
+                    && data.get_call_specs_index(op).is_some_and(|i| {
+                        data.kuna_protoorder_types(data.get_call_specs(i).get_entry_address())
+                            .and_then(|stated| stated.inputs.get(slot as usize - 1))
+                            .is_some_and(|(_, width, _)| *width == size)
+                    })
+            }
+            _ => op_is_arith_or_float(data, op),
+        }
+    }
+
     /// (kuna) Join two argument registers the compiler specification splits
     /// (`<prefersplit>`) when the pair is itself a parameter, Hexagon R1:R0, and
-    /// an arithmetic or floating operation reads them as one value. Readers of
+    /// an operation takes them as one value ([`Self::takes_whole`]). Readers of
     /// one half take it from the whole.
     fn join_argument(&self, data: &mut Funcdata, vnhi: VarnodeId, vnlo: VarnodeId, piece_op: OpId) -> int4 {
         let (hi, lo) = (vn_get_addr(data, vnhi), vn_get_addr(data, vnlo));
@@ -4841,7 +4863,7 @@ impl RuleDoubleOut {
             return 0;
         }
         let whole = op_get_out(data, piece_op).expect("doubleout: piece out");
-        if !descend_ops(data, whole).into_iter().any(|op| op_is_arith_or_float(data, op)) {
+        if !descend_ops(data, whole).into_iter().any(|op| Self::takes_whole(data, op, whole)) {
             return 0;
         }
         combine_input_varnodes_checked(data, vnhi, vnlo) as int4
