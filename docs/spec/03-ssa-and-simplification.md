@@ -5223,7 +5223,11 @@ and `dfmpyhh`. A `float` quotient starts from `sfrecipa`, `sffixupn` and
 operation becomes `FLOAT_MULT` or `FLOAT_DIV` of the original operands, and the
 named operations that nothing reads any more are deleted. *Bounds:* every
 operation, its operands and their order must match, with one freedom: either
-`dfmpylh` may come first. No intermediate value may be read elsewhere. The
+`dfmpylh` may come first. No intermediate value may be read elsewhere. Each sum
+with a product in the quotient must be one `sfmpy` instruction with `:lib`, which
+the specification lifts as `multiplyAddLib` or `multiplySubtractLib`. A separate
+`sfmpy` and `sfadd`, or the forms without `:lib`, round differently and stay
+`FLOAT_MULT` with `FLOAT_ADD` or `FLOAT_SUB`. The
 shorter division of `-ffast-math` keeps its operations, because its result is
 not correctly rounded. As for the other floating operations, the sticky status
 bits in `USR` are not modeled. Not settable: each sequence returns the IEEE

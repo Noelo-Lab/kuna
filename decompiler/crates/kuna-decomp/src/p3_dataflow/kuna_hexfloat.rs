@@ -25,6 +25,11 @@
 //! rewritten. The faster division `-ffast-math` permits is not correctly rounded
 //! and keeps its operations, as does a sequence with an intermediate value read
 //! elsewhere or with a scale from another `sfrecipa`.
+//!
+//! Each sum with a product above is one `Rx+=sfmpy(Rs,Rt):lib` or `Rx-=`, which
+//! rounds once and to nearest. The specification names these two. `sfmpy` followed
+//! by `sfadd`, and the forms without `:lib`, stay plain p-code and do not match:
+//! they do not always give the quotient.
 
 use kuna_base::types::{int4, uint4};
 use kuna_num::opcodes::OpCode::{self, *};
@@ -35,7 +40,7 @@ use crate::funcdata::Funcdata;
 use crate::op::PcodeOp;
 
 /// The partial operations, in the order of [`Part`].
-pub const USEROP_NAMES: [&[u8]; 9] = [
+pub const USEROP_NAMES: [&[u8]; 11] = [
     b"dfmpyfix",
     b"dfmpyll",
     b"dfmpylh",
@@ -45,6 +50,8 @@ pub const USEROP_NAMES: [&[u8]; 9] = [
     b"sffixupn",
     b"sffixupd",
     b"multiplyAddScale",
+    b"multiplyAddLib",
+    b"multiplySubtractLib",
 ];
 
 #[derive(Clone, Copy)]
@@ -58,10 +65,15 @@ enum Part {
     Numerator,
     Denominator,
     Scale,
+    Add,
+    Subtract,
 }
 
 const ONE: u64 = 0x3f80_0000;
 const SIGN: u64 = 0x8000_0000;
+
+/// The most copies followed from one value to its source.
+const COPIES: usize = 32;
 
 /// Rewrite the last operation of either sequence (see the module docs).
 pub struct RuleHexFloat {
@@ -104,9 +116,8 @@ impl Rule for RuleHexFloat {
             data.op_remove_input(op, 2);
         }
         data.op_set_opcode_code(op, code);
-        if data.op_set_input(op, a, 0).is_err() || data.op_set_input(op, b, 1).is_err() {
-            return 0;
-        }
+        data.op_set_input(op, a, 0).expect("RuleHexFloat: opSetInput");
+        data.op_set_input(op, b, 1).expect("RuleHexFloat: opSetInput");
         // A named operation is kept even when nothing reads it.
         loop {
             let unread = parts.iter().copied().find(|&p| {
@@ -146,7 +157,7 @@ impl<'a> Matcher<'a> {
 
     /// The operation that defines `v`, past copies.
     fn def(&mut self, mut v: VarnodeId) -> Option<OpId> {
-        loop {
+        for _ in 0..=COPIES {
             let op = self.data.vbank().get(v)?.get_def()?;
             if !self.parts.contains(&op) {
                 self.parts.push(op);
@@ -157,6 +168,7 @@ impl<'a> Matcher<'a> {
             }
             v = o.get_in(0)?;
         }
+        None
     }
 
     /// The operands of the named operation `part` that defines `v`.
@@ -167,11 +179,15 @@ impl<'a> Matcher<'a> {
 
     /// `v` past the copies that define it.
     fn source(&self, mut v: VarnodeId) -> VarnodeId {
-        while let Some(from) = self.data.vbank().get(v).and_then(|n| n.get_def()).and_then(|d| {
-            let o = self.data.obank().get(d)?;
-            (o.code() == CPUI_COPY).then(|| o.get_in(0))?
-        }) {
-            v = from;
+        for _ in 0..COPIES {
+            let from = self.data.vbank().get(v).and_then(|n| n.get_def()).and_then(|d| {
+                let o = self.data.obank().get(d)?;
+                (o.code() == CPUI_COPY).then(|| o.get_in(0))?
+            });
+            match from {
+                Some(from) => v = from,
+                None => break,
+            }
         }
         v
     }
@@ -256,17 +272,15 @@ impl<'a> Matcher<'a> {
         let (r0, _) = self.refined(r1, n, d, true)?;
         let estimate = self.named(r0, Part::Reciprocal)?;
         // q1 = (n & sign) + n * r1
-        let sum = self.def(q1)?;
-        let first = self.operands(sum, CPUI_FLOAT_ADD)?;
-        let started = [(first.0, first.1), (first.1, first.0)].into_iter().any(|(zero, main)| {
-            self.is_product(main, n, r1) && self.is_signed_zero(zero, n)
-        });
+        let first = self.named(q1, Part::Add)?;
+        let (zero, x, y) = (first.get_in(1)?, first.get_in(2)?, first.get_in(3)?);
+        let started = self.is_signed_zero(zero, n)
+            && ((self.same(x, n) && self.same(y, r1)) || (self.same(x, r1) && self.same(y, n)));
         if !started || !self.same(r, r2) || !self.reads(estimate, 1, &[a, b]) {
             return None;
         }
-        // Collect the two operands of q1 as parts.
-        self.def(first.0)?;
-        self.def(first.1)?;
+        // Collect the zero as a part.
+        self.def(zero)?;
         Some((a, b))
     }
 
@@ -282,10 +296,8 @@ impl<'a> Matcher<'a> {
 
     /// `(n, d)` when `v` is `n - q * d`.
     fn residue(&mut self, v: VarnodeId, q: VarnodeId) -> Option<(VarnodeId, VarnodeId)> {
-        let op = self.def(v)?;
-        let (n, product) = self.operands(op, CPUI_FLOAT_SUB)?;
-        let op = self.def(product)?;
-        let (a, b) = self.operands(op, CPUI_FLOAT_MULT)?;
+        let o = self.named(v, Part::Subtract)?;
+        let (n, a, b) = (o.get_in(1)?, o.get_in(2)?, o.get_in(3)?);
         if self.same(a, q) {
             Some((n, b))
         } else {
@@ -296,38 +308,23 @@ impl<'a> Matcher<'a> {
     /// `(from, by)` when `v` is `from + (target - d * from) * by`. The target is
     /// `n` for a quotient; for a reciprocal it is one, and `by` is `from`.
     fn refined(&mut self, v: VarnodeId, n: VarnodeId, d: VarnodeId, reciprocal: bool) -> Option<(VarnodeId, VarnodeId)> {
-        let op = self.def(v)?;
-        let (left, right) = self.operands(op, CPUI_FLOAT_ADD)?;
-        for (from, change) in [(left, right), (right, left)] {
+        let o = self.named(v, Part::Add)?;
+        let (from, x, y) = (o.get_in(1)?, o.get_in(2)?, o.get_in(3)?);
+        for (error, by) in [(x, y), (y, x)] {
             let mark = self.parts.len();
-            let Some(op) = self.def(change) else { continue };
-            let Some((x, y)) = self.operands(op, CPUI_FLOAT_MULT) else {
-                self.parts.truncate(mark);
-                continue;
-            };
-            for (error, by) in [(x, y), (y, x)] {
-                let inner = self.parts.len();
-                if let Some((target, divisor)) = self.residue(error, from) {
-                    let wanted = if reciprocal {
-                        self.is_number(target, ONE) && self.same(by, from)
-                    } else {
-                        self.same(target, n)
-                    };
-                    if wanted && self.same(divisor, d) {
-                        return Some((from, by));
-                    }
+            if let Some((target, divisor)) = self.residue(error, from) {
+                let wanted = if reciprocal {
+                    self.is_number(target, ONE) && self.same(by, from)
+                } else {
+                    self.same(target, n)
+                };
+                if wanted && self.same(divisor, d) {
+                    return Some((from, by));
                 }
-                self.parts.truncate(inner);
             }
             self.parts.truncate(mark);
         }
         None
-    }
-
-    fn is_product(&self, v: VarnodeId, a: VarnodeId, b: VarnodeId) -> bool {
-        let Some(op) = self.data.vbank().get(self.source(v)).and_then(|n| n.get_def()) else { return false };
-        self.operands(op, CPUI_FLOAT_MULT)
-            .is_some_and(|(x, y)| (self.same(x, a) && self.same(y, b)) || (self.same(x, b) && self.same(y, a)))
     }
 
     /// Is `v` the zero with the sign of `n`?

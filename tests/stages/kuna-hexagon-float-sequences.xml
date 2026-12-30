@@ -25,11 +25,49 @@ e64203ef 03c1c0eb c2c206ef 004342eb 00c09f52
 <bytechunk space="ram" offset="0x1180" readonly="true">
 644240e8 66c042e8 60c6a4e8 60c604ea 60c604ea 604684ea 00c09f52
 </bytechunk>
+<!-- quotient written in C with intrinsics, clang 21 -mv68 -O2: once with the
+     multiply-add instructions without :lib, and once with a separate sfmpy and
+     sfadd or sfsub. On QEMU 470 and 2,362 of 20,000 results differ from a / b
+     rounded to nearest. -->
+<bytechunk space="ram" offset="0x1200" readonly="true">
+82c1e0eb 2341c0eb 0141c0eb 0040f803 04c00078 0040f803 05c00078 a44203ef
+00400008 00400176 06c06170 82c204ef 804201ef a5c203ef a64003ef 82c205ef
+80c206ef a1c003ef 80c261ef 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1280" readonly="true">
+82c1e0eb 2341c0eb 0141c0eb 0040f803 04c00078 064243eb 00400008 05c00176
+20c604eb 00c240eb 00c002eb 024041eb 06c043eb 024205eb 24c604eb 044044eb
+05c243eb 044400eb 25c501eb 00c445eb 00c002eb 02c043eb 21c201eb 80c461ef
+00c09f52
+</bytechunk>
+<!-- The :lib sequence, and the same with one word changed, the first of a packet
+     whose other word is an unrelated :lib instruction: without :lib, and with
+     Rx+= for Rx-=. -->
+<bytechunk space="ram" offset="0x1300" readonly="true">
+82c1e0eb 2341c0eb 0141c0eb 0040f803 04c00078 0040f803 05c00078 e44203ef
+00400008 00400176 06c06170 c2c204ef c04201ef e5c203ef e64003ef c2c205ef
+c0c206ef e1c003ef 80c261ef 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1380" readonly="true">
+82c1e0eb 2341c0eb 0141c0eb 0040f803 04c00078 0040f803 05c00078 e44203ef
+00400008 00400176 06c06170 c2c204ef c04201ef e5c203ef a64003ef c2c205ef
+c0c206ef e1c003ef 80c261ef 00c09f52
+</bytechunk>
+<bytechunk space="ram" offset="0x1400" readonly="true">
+82c1e0eb 2341c0eb 0141c0eb 0040f803 04c00078 0040f803 05c00078 e44203ef
+00400008 00400176 06c06170 c2c204ef c04201ef e5c203ef c64003ef c2c205ef
+c0c206ef e1c003ef 80c261ef 00c09f52
+</bytechunk>
 <symbol space="ram" offset="0x1000" name="mul"/>
 <symbol space="ram" offset="0x1040" name="mac"/>
 <symbol space="ram" offset="0x1080" name="quotient"/>
 <symbol space="ram" offset="0x1100" name="fast"/>
 <symbol space="ram" offset="0x1180" name="unbalanced"/>
+<symbol space="ram" offset="0x1200" name="plain"/>
+<symbol space="ram" offset="0x1280" name="separate"/>
+<symbol space="ram" offset="0x1300" name="library"/>
+<symbol space="ram" offset="0x1380" name="mixed"/>
+<symbol space="ram" offset="0x1400" name="flipped"/>
 </binaryimage>
 <script>
   <com>lo fu mul</com>
@@ -47,11 +85,27 @@ e64203ef 03c1c0eb c2c206ef 004342eb 00c09f52
   <com>lo fu unbalanced</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu separate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu library</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu flipped</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="HEXFLOAT #1: a double product" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* a2;</stringmatch>
 <stringmatch name="HEXFLOAT #2: a product and a sum" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* .*CONCAT44\(a3,a2\) \}\)\.to \+ a4;</stringmatch>
-<stringmatch name="HEXFLOAT #3: a float quotient" min="1" max="1">return a0 / a1;</stringmatch>
-<stringmatch name="HEXFLOAT #4: the fast division keeps its estimate" min="1" max="1">reciprocal\(</stringmatch>
+<stringmatch name="HEXFLOAT #3: a float quotient" min="2" max="2">return a0 / a1;</stringmatch>
+<stringmatch name="HEXFLOAT #4: the fast division and four near misses keep their estimate" min="5" max="5">reciprocal\(</stringmatch>
 <stringmatch name="HEXFLOAT #5: other middle products are no multiplication" min="1" max="1">dfmpyhh\(</stringmatch>
+<stringmatch name="HEXFLOAT #6: only the two :lib sequences are quotients" min="2" max="2">\w / \w</stringmatch>
 </decompilertest>
