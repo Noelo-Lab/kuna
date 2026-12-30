@@ -14,6 +14,9 @@ mod combined_decode;
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "hexagon_vhist.rs"]
+mod hexagon_vhist;
+
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
 
