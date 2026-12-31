@@ -433,7 +433,7 @@ impl FixedRefs {
     ///
     /// A read is harvested in the two shapes SLEIGH spells one in: a `LOAD`
     /// whose address input is a constant (`ldr r3,[0x8458]`) and a direct memory
-    /// varnode in the default data space (`mov eax,[0x404018]`). The width is
+    /// varnode in the listed space (`mov eax,[0x404018]`). The width is
     /// the width of the ACCESS — a `LOAD`'s address varnode is pointer-sized
     /// whatever the access is, so `ldrh r0,[0x1003c]` must not read as a
     /// pointer-sized one. The `in0` slot of `LOAD`/`STORE`/`CALLOTHER` and of
@@ -484,11 +484,22 @@ impl FixedRefs {
                 if target_slot {
                     continue;
                 }
-                let names_an_address = in_data_space(vn)
-                    || (i == 1 && op.opcode == OpCode::CPUI_LOAD && is_constant(vn));
-                if !names_an_address {
+                let offset = if i == 1 && op.opcode == OpCode::CPUI_LOAD && is_constant(vn) {
+                    // The space id selects the memory and the pointer counts
+                    // its words. Direct storage offsets already count bytes.
+                    let Some(space) = data_space else { continue };
+                    if op.ins[0].offset != space.get_index() as u64 {
+                        continue;
+                    }
+                    let Some(byte) = vn.offset.checked_mul(u64::from(space.get_word_size())) else {
+                        continue;
+                    };
+                    byte
+                } else if in_data_space(vn) {
+                    vn.offset
+                } else {
                     continue;
-                }
+                };
                 // The width of the ACCESS, which for a `LOAD` is its output and
                 // NOT its address varnode -- SLEIGH gives `ldrh r0,[0x1003c]` a
                 // pointer-sized `ram` address and a 2-byte output, and reading
@@ -499,7 +510,7 @@ impl FixedRefs {
                     _ => Some(vn.size),
                 };
                 if let Some(width) = width {
-                    reads.push((vn.offset, width));
+                    reads.push((offset, width));
                 }
             }
         }
@@ -8954,7 +8965,7 @@ mod tests {
         let load = op(
             OpCode::CPUI_LOAD,
             Some(vn(&cst, 0x100, 4)),
-            vec![vn(&cst, 0x1b, 8), vn(&cst, 0x8458, 4)],
+            vec![vn(&cst, ram.get_index() as u64, 8), vn(&cst, 0x8458, 4)],
         );
         assert_eq!(harvest(&ram, 0x8440, vec![load]).reads, vec![(0x8458, 4)]);
 
@@ -8971,6 +8982,20 @@ mod tests {
             vec![vn(&cst, 0x1b, 8), vn(&ram, 0x1003c, 4)],
         );
         assert_eq!(harvest(&ram, 0x10034, vec![narrow]).reads, vec![(0x1003c, 2)]);
+    }
+
+    #[test]
+    fn a_pool_read_uses_the_listed_memory_and_its_word_size() {
+        let (_, cst) = spaces();
+        let code = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "code", false, 2, 2, 1, 0, 1, 1));
+        let load = |id, word| op(
+            OpCode::CPUI_LOAD,
+            Some(vn(&cst, 0, 2)),
+            vec![vn(&cst, id, 8), vn(&cst, word, 2)],
+        );
+        let direct = op(OpCode::CPUI_COPY, None, vec![vn(&code, 0x302, 2)]);
+        let refs = harvest(&code, 0x200, vec![load(2, 0x180), load(1, 0x180), direct]);
+        assert_eq!(refs.reads, [(0x300, 2), (0x302, 2)]);
     }
 
     /// The `in0` of a `LOAD`/`STORE`/`CALLOTHER` is a space id, and of a flow op

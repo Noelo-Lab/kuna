@@ -104,6 +104,22 @@ fn entry(offset: u64, name: &str) -> LoadEntry {
     LoadEntry::new(FLASH + offset + 1).named(name)
 }
 
+#[test]
+fn zcmt_reads_the_jump_vector_csr_not_a_word_in_the_listing() {
+    let map = LoadMap::new()
+        .entry(LoadEntry::new(0))
+        .region(LoadRegion::bytes(0, [2, 0xa0, 0x82, 0xa0]).executable(true));
+    for target in ["RISCV:LE:32:Zcmp", "RISCV:LE:64:Zcmp"] {
+        let prog = Bootstrap::new(&specs()).target(target).memory_map("jump", &map).unwrap();
+        for (at, mnemonic) in [(0, "cm.jt"), (2, "cm.jalt")] {
+            assert_eq!(prog.disassemble_at(at).unwrap().1, mnemonic);
+            let mut refs = kuna_console::engine::FixedRefs::default();
+            prog.add_fixed_refs_at(at, &mut refs);
+            assert!(refs.reads.is_empty(), "{target} {mnemonic}: {:?}", refs.reads);
+        }
+    }
+}
+
 fn firmware_map() -> LoadMap {
     LoadMap::new()
         .region(LoadRegion::bytes(FLASH, flash()).executable(true))

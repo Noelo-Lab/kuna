@@ -1150,6 +1150,7 @@ struct ResolvedCtx {
 /// C++ `SleighBuilder : PcodeBuilder`: walks the parse tree and prepares data
 /// for final p-code emission (through the `PcodeCacher`).
 struct SleighBuilder<'a> {
+    only_direct_calls: bool,
     /// C++ `PcodeBuilder::labelbase`.
     labelbase: u32,
     /// C++ `PcodeBuilder::labelcount`.
@@ -1343,6 +1344,9 @@ impl PcodeBuilder for SleighBuilder<'_> {
 
     /// C++ `SleighBuilder::dump(OpTpl *op)`.
     fn dump(&mut self, op: &OpTpl) -> KunaResult<()> {
+        if self.only_direct_calls && op.fixed_non_call() {
+            return Ok(());
+        }
         let isize = op.num_input();
         let invars = self.cache.pool.len();
         for i in 0..isize {
@@ -2976,6 +2980,9 @@ impl Sleigh {
         // walker over the main context, baseState
         let mut builder = SleighBuilder {
             uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
+
+            // Delayed-call rewrites inspect neighboring operations.
+            only_direct_calls: contexts.len() == 1 && emit.only_direct_calls(),
             labelbase: 0,
             labelcount: 0,
             cur: WalkCursor::new(),
