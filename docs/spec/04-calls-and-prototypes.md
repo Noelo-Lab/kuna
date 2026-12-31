@@ -12974,7 +12974,10 @@ finds it, and now returns its `int`.
 `ActionReturnRecovery` then marks a
 trial on that storage active (`kuna_voidret.rs (score_forced)`) only when the
 value is the return value at EVERY live RETURN: `AncestorRealistic` accepts it,
-and `ancestor_op_use` finds it used only on its way to the RETURN, with two
+and `ancestor_op_use` finds it used only on its way to the RETURN. In this
+caller-driven walk, up to 32 merges cost no recursion level:
+five nested branches can otherwise exhaust the search before it sees even
+one of the writes. The use check itself has two
 changes. A call's result (or its INDIRECT creation) that nothing else uses
 counts, where upstream refuses it outright
 (`Funcdata::kuna_forced_scoring`). And the value may have any of the uses a
