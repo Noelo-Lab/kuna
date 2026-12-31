@@ -3710,6 +3710,14 @@ the recipe is its first comment. `report(error, lex, code, fmt, ...)` passes its
 and keep their integers. Used by
 `tests/cli/passthrough-keeps-the-arguments-an-unproven-list-names-aarch64.json`.
 
+### `leftover_pe_x86_64.exe` — a register still holding something from before a call
+
+`leftover_pe_x86_64.s`, 5847 bytes, SHA-256
+`52ba8b4e10bfb8258dc0bb94b43b525b9890e43fe598e864468b55c295eeabc9`:
+the recipe is its first comment. `leftover_arg`, `plain_text`, `writable_text` and `unset_return` leave
+a register as an earlier instruction set it; `rewritten_arg`, `parameter_arg`, `writable_value` and
+`zero_return` write it on one path or on all. Used by `tests/stages/kuna-leftover.xml`.
+
 ### `callargs_slots_pe_x86_64.exe` — one Windows x64 slot, two registers
 
 `callargs_slots_pe_x86_64.c`, 3584 bytes, SHA-256

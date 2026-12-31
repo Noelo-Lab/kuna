@@ -2232,7 +2232,7 @@ pub(super) fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Optio
 /// Could a parameter arrive in `node`'s storage?  Its entry value is then an
 /// argument (`mov rax, rdi` returns one); otherwise it is whatever the caller
 /// left there.
-fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
+pub(super) fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
     let proto = data.get_func_proto();
     proto.has_model()
         && proto
