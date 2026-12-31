@@ -5966,9 +5966,10 @@ int main(void) {
 /// that clang -O2 passes to one `fprintf` through the register a string also
 /// takes.  The printed functions are compiled with the option off and on, with
 /// gcc and clang, and each build must print what the fixture binary prints.
-/// `ops_run` is checked by spelling only, its call through the field cast to the
-/// call's type in either arm (`calltargettype`): the field is `long` with the
-/// option off and `void *`, kuna's spelling of a code pointer, with it on.
+/// `ops_run` is checked by spelling only: its call through the field is cast to
+/// the call's type with the option off, where the field is `long`, and is bare
+/// with it on, where the field is a code pointer declared with that type
+/// (`calltargettype`).
 /// `cell_val` is left out of the
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
@@ -6029,7 +6030,7 @@ int main(void) {
     const CELL: &str = "cell 4 -12 2.5\n";
     const PCTX: &str = " 42| 99|  7|path| 2a|z|(none) NULL(none) 0\n";
     const WANT: &str = "buf 1054690 4 1  fie\nent 10 -1 13 -2\nrange 1600 1 0\ncell 4 -12 2.5\n 42| 99|  7|path| 2a|z|(none) NULL(none) 0\nslot 10\n";
-    let changed: [(&str, &str); 5] = [
+    let changed: [(&str, &str); 7] = [
         ("    long field_0x0;\n    long field_0x8;", "    void *field_0x0;\n    long field_0x8;"),
         (
             "memmove((void *)a0->field_0x0,(void *)(a0->field_0x0 + (a0->field_0x8 - a0->field_0x10)),a0->field_0x10);",
@@ -6038,11 +6039,9 @@ int main(void) {
         ("len = strlen((char *)a0->field_0x10);", "len = strlen(a0->field_0x10);"),
         ("    long field_0x10;\n    long field_0x18;", "    long *field_0x10;\n    long *field_0x18;"),
         ("a0->field_0x0 = a0->field_0x0 + 8;", "a0->field_0x0 = &a0->field_0x0[1];"),
+        ("v1 = (*(long (*)(unsigned long))a0->field_0x8)(a0->field_0x10);", "v1 = (*a0->field_0x8)(a0->field_0x10);"),
+        ("    long field_0x8;\n    unsigned long field_0x10;", "    long (*field_0x8)(unsigned long);\n    unsigned long field_0x10;"),
     ];
-    // (kuna `calltargettype`) `ops_run` calls through its record's field: one
-    // function's call does not declare a field of a synthesized record, so the
-    // call is cast to its own type with the field a pointer or a number.
-    let ops_call = "v1 = (*(long (*)(unsigned long))a0->field_0x8)(a0->field_0x10);";
     let index_stays_a_number = "    int field_0x0;\n    char field_0x4[4];\n    long field_0x8;";
     let number_stays_a_number = "    long field_0x0;\n    char *field_0x8;\n    unsigned int field_0x10;";
     let sp = specs();
@@ -6087,7 +6086,6 @@ int main(void) {
                     let want = if opt == "on" { on } else { off };
                     assert!(all.contains(want), "{fixture} option {opt} does not print `{want}`:\n{all}");
                 }
-                assert!(all.contains(ops_call), "{fixture} option {opt} does not print `{ops_call}`:\n{all}");
             }
             if !clang {
                 assert!(
