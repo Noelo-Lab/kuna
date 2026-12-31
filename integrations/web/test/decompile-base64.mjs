@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { decodeBase64, pastedName } from '../decompile/base64.js';
+import { decodeBase64, isIntelHex, pastedName } from '../decompile/base64.js';
 
 const ok = (msg) => console.log(`\x1b[32mOK\x1b[0m   ${msg}`);
 
@@ -37,4 +37,10 @@ assert.equal(pastedName(Uint8Array.of(0x4d, 0x5a, 0x90, 0)), 'pasted.exe');
 assert.equal(pastedName(Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe)), 'pasted.macho');
 assert.equal(pastedName(Uint8Array.of(1, 2, 3)), 'pasted.bin');
 assert.equal(pastedName(new Uint8Array(0)), 'pasted.bin');
+const hex = new TextEncoder().encode(':00000001FF\n');
+assert.equal(pastedName(hex), 'pasted.hex');
+for (const [lead, is] of [[[], true], [[0x20, 9, 10, 12, 13], true], [[11], false], [[0x78], false]]) {
+  assert.equal(isIntelHex(Uint8Array.of(...lead, ...hex)), is, `white space ${lead}`);
+}
+assert.equal(isIntelHex(elf), false);
 ok('the pasted program is named after its format');

@@ -6,6 +6,8 @@ use kuna_base::address::Address;
 use kuna_base::types::{int4, uintm};
 use std::rc::Rc;
 
+use crate::p6_variables::kuna_storereach::{pointer_walk, unfollowed_walk, PointerWalk, StoreWalks};
+
 pub(super) fn enabled(
     fd: &crate::funcdata::Funcdata,
     addr: &Address,
@@ -83,6 +85,9 @@ pub(super) type StoreBounds = std::collections::HashMap<crate::context::OpId, St
 #[derive(Clone, Debug, Default)]
 pub(super) struct StoreReach {
     bound: Option<(u64, u64)>,
+    /// Where the pointer starts and by what it moves, where every start is known. Only
+    /// asked for once the analysis without it has given a guard up.
+    walk: Option<PointerWalk>,
     slots: Vec<u64>,
 }
 
@@ -91,10 +96,20 @@ fn store_bound<'a>(
     guard: &super::heritage::LoadGuard,
     bounds: &'a mut StoreBounds,
 ) -> &'a StoreReach {
-    bounds.entry(guard.op).or_insert_with(|| StoreReach {
-        bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
-            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
-        slots: index_slots(fd, guard.op, &guard.spc),
+    bounds.entry(guard.op).or_insert_with(|| {
+        let pointer = fd
+            .obank()
+            .get(guard.op)
+            .and_then(|op| op.get_in(1))
+            .zip(fd.find_spacebase_input(&guard.spc));
+        StoreReach {
+            bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
+                .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
+            walk: pointer
+                .filter(|_| fd.stack_store_walks() != StoreWalks::Off)
+                .and_then(|(pointer, base)| pointer_walk(fd, pointer, base, &guard.spc)),
+            slots: index_slots(fd, guard.op, &guard.spc),
+        }
     })
 }
 
@@ -242,11 +257,38 @@ fn overlaps(
     size: int4,
 ) -> bool {
     let (bound, slots) = (reach.bound, reach.slots.as_slice());
-    let narrow = fd.stack_store_guard_narrow();
-    if !window_overlaps(guard, store_size, bound, lo, size, narrow, slots) {
+    // The guard's own base is the address on the one path discovery took. For a pointer
+    // that moves by a choice of steps that may be `start + 1`, or 0 where it came through
+    // `sp + i`. The walk knows every start, and the stride: each start opens a window.
+    let walk = reach.walk.as_ref().filter(|_| guard.analysis_state == 1);
+    if walk.is_some_and(|walk| !walk.touches(store_size, signed_offset(&guard.spc, lo), size)) {
         return false;
     }
-    if !narrow && !window_overlaps(guard, store_size, bound, lo, size, true, slots) {
+    let started = |&entry: &i64| {
+        let entry = guard.spc.wrap_offset(entry as u64);
+        let mut started = guard.clone();
+        started.pointer_base = entry;
+        started.minimum_offset = entry;
+        if started.maximum_offset < entry {
+            started.maximum_offset = guard.spc.get_highest();
+        }
+        started
+    };
+    let within = |narrow: bool| match walk {
+        Some(walk) => {
+            walk.steps_into(store_size, signed_offset(&guard.spc, lo), size)
+                || walk
+                    .entries
+                    .iter()
+                    .any(|entry| window_overlaps(&started(entry), store_size, bound, lo, size, narrow, slots))
+        }
+        None => window_overlaps(guard, store_size, bound, lo, size, narrow, slots),
+    };
+    let narrow = fd.stack_store_guard_narrow();
+    if !within(narrow) {
+        return false;
+    }
+    if !narrow && !within(true) {
         fd.note_stack_store_guard_widened();
     }
     true
@@ -290,6 +332,37 @@ pub(super) fn indexed_stores(
     out
 }
 
+/// May a STORE whose window leaves `[lo, lo + size)` out still write there, because the
+/// window starts at the wrong address? Its pointer is one `pointer_pieces` cannot follow.
+fn walk_reaches(
+    fd: &crate::funcdata::Funcdata,
+    guard: &super::heritage::LoadGuard,
+    store_size: int4,
+    lo: u64,
+    size: int4,
+) -> bool {
+    guard.analysis_state == 1
+        && !guard.dynamic_stack
+        && fd
+            .obank()
+            .get(guard.op)
+            .and_then(|op| op.get_in(1))
+            .zip(fd.find_spacebase_input(&guard.spc))
+            .and_then(|(pointer, base)| unfollowed_walk(fd, pointer, base, &guard.spc))
+            .is_some_and(|walk| {
+                let lo = signed_offset(&guard.spc, lo);
+                let window = WIDE_ELEMENTS as i64 * store_size.max(1) as i64;
+                walk.touches(store_size, lo, size)
+                    && (walk.steps_into(store_size, lo, size)
+                        || walk.entries.iter().any(|&start| start <= lo && lo < start + window))
+            })
+}
+
+/// An offset into `spc` as the signed distance it is from the frame's base.
+fn signed_offset(spc: &kuna_base::space::AddrSpace, offset: u64) -> i64 {
+    kuna_base::address::sign_extend(offset as i64, 63 - spc.get_highest().leading_zeros() as int4)
+}
+
 /// Remove each `(INDIRECT, STORE)` guard whose STORE's analyzed window turned
 /// out not to reach the INDIRECT's range.
 pub(super) fn prune_indexed(
@@ -329,6 +402,9 @@ pub(super) fn prune_indexed(
         let reach = store_bound(fd, guard, bounds);
         if overlaps(fd, guard, store_size, reach, lo, size) {
             continue;
+        }
+        if fd.stack_store_walks() == StoreWalks::Off && walk_reaches(fd, guard, store_size, lo, size) {
+            fd.note_unfollowed_store();
         }
         fd.total_replace(output, input).expect("remove indexed store guard");
         fd.op_destroy(indirect);

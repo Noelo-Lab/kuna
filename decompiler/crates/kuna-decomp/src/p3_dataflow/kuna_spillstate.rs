@@ -1,5 +1,5 @@
-//! (kuna) What a stack slot holds when stack pointers are spilled to it in
-//! more than one state.
+//! (kuna) What a stack slot or a phi holds when stack pointers reach it in more
+//! than one state.
 //!
 //! `Heritage::discover_indexed_stack_pointers` follows a stack pointer through
 //! a slot it is spilled to before the stack is in SSA form, so it cannot tell
@@ -11,12 +11,24 @@
 //! Here every state a slot is written with is joined, to the lowest offset and
 //! the union of the traversals, and the walk is repeated while a slot was
 //! walked with less than its join.
+//!
+//! A phi has the same trouble: the walk goes through it once, with the state of
+//! the path it took first. After `if (a) p++; if (b) p++;` that may be the
+//! highest place, and a STORE through `p` then left the first slot unguarded.
 
 use crate::kuna_fasthash::FxHashMap;
 use kuna_base::types::{int4, uint4, uintb};
 
-/// A slot: (offset, size).
-type Slot = (uintb, int4);
+use crate::context::VarnodeId;
+
+/// Where pointers meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Meeting {
+    /// The stack slot (offset, size) they are spilled to.
+    Slot(uintb, int4),
+    /// The phi that writes the Varnode.
+    Phi(VarnodeId),
+}
 /// A pointer state: (offset from the stack pointer, traversal flags).
 type State = (uintb, uint4);
 
@@ -24,12 +36,12 @@ fn join(a: State, b: State) -> State {
     (if (b.0 as i64) < (a.0 as i64) { b.0 } else { a.0 }, a.1 | b.1)
 }
 
-/// The spill states of one discovery.
+/// The states of the meetings of one discovery.
 #[derive(Default)]
 pub(crate) struct SpillStates {
-    known: FxHashMap<Slot, State>,
-    met: FxHashMap<Slot, State>,
-    walked: FxHashMap<Slot, State>,
+    known: FxHashMap<Meeting, State>,
+    met: FxHashMap<Meeting, State>,
+    walked: FxHashMap<Meeting, State>,
     rounds: u32,
 }
 
@@ -37,30 +49,30 @@ pub(crate) struct SpillStates {
 const MAX_ROUNDS: u32 = 8;
 
 impl SpillStates {
-    /// A pointer in `state` is written to `slot`.
-    pub(crate) fn meet(&mut self, slot: Slot, state: State) {
-        self.met.entry(slot).and_modify(|s| *s = join(*s, state)).or_insert(state);
+    /// A pointer in `state` comes to `at`.
+    pub(crate) fn meet(&mut self, at: Meeting, state: State) {
+        self.met.entry(at).and_modify(|s| *s = join(*s, state)).or_insert(state);
     }
 
-    /// The state to walk the reads of `slot` with, when the write that
-    /// queued it holds `state`.
-    pub(crate) fn walk(&mut self, slot: Slot, state: State) -> State {
-        let state = self.known.get(&slot).map_or(state, |&k| join(k, state));
-        self.walked.insert(slot, state);
+    /// The state to walk the reads of `at` with, when the walk came there in
+    /// `state`.
+    pub(crate) fn walk(&mut self, at: Meeting, state: State) -> State {
+        let state = self.known.get(&at).map_or(state, |&k| join(k, state));
+        self.walked.insert(at, state);
         state
     }
 
-    /// The walk is over: was a slot walked with less than what was written
-    /// to it?  Then the next walk starts from the joins.
+    /// The walk is over: was a meeting walked with less than what came to
+    /// it?  Then the next walk starts from the joins.
     pub(crate) fn repeat(&mut self) -> bool {
         self.rounds += 1;
         let mut stale = false;
-        for (slot, used) in self.walked.drain() {
-            let Some(&met) = self.met.get(&slot) else { continue };
+        for (at, used) in self.walked.drain() {
+            let Some(&met) = self.met.get(&at) else { continue };
             let all = join(used, met);
             if all != used {
                 stale = true;
-                self.known.insert(slot, all);
+                self.known.insert(at, all);
             }
         }
         self.met.clear();
@@ -72,7 +84,7 @@ impl SpillStates {
 mod tests {
     use super::*;
 
-    const SLOT: Slot = (0xffff_ffff_ffff_2060, 8);
+    const SLOT: Meeting = Meeting::Slot(0xffff_ffff_ffff_2060, 8);
 
     #[test]
     fn a_slot_written_in_one_state_is_walked_once() {

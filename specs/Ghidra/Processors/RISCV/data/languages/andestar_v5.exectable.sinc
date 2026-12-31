@@ -1,0 +1,160 @@
+#
+# CoDense (EXEC.IT, NEXEC.IT) with a known instruction table.
+#
+# "AndeStar V5 Instruction Extension Specification" 1.5.8, 3.2.1 and 3.3.1: the
+# instruction executes the 32-bit word at (uitb.ADDR + imm[11:2]) << 2 as if it
+# stood here, two bytes long. A processor spec that sets xtable=1 and uitb (the
+# table address >> 2) reads the word from the image. With xtable=0 the table is
+# unknown and exec.it goes to the ExecTable overlay (andestar_v5.instr.sinc).
+#
+# The word is in context, not in the instruction stream, so the ordinary 32-bit
+# rows cannot match it. These rows cover what the Andes linker moves to the
+# table by default. Any other word, such as a floating-point instruction, is
+# unimplemented, and shown.
+#
+
+attach variables [ xt0711r xt1519r xt2024r ]
+	[ zero ra sp gp tp t0 t1 t2 s0 s1 a0  a1  a2 a3 a4 a5
+	  a6   a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6 ];
+
+xrd: xt0711r is xt0711r { export xt0711r; }
+xrd: zero is xt0711r=0 & zero { local tmp:4 = 0; export tmp; }
+xrs1: xt1519r is xt1519r { export xt1519r; }
+xrs1: zero is xt1519=0 & zero { export 0:4; }
+xrs2: xt2024r is xt2024r { export xt2024r; }
+xrs2: zero is xt2024=0 & zero { export 0:4; }
+
+ximmI: xts2031 is xts2031 { export *[const]:4 xts2031; }
+ximmS: val is xts2531 & xt0711 [ val = (xts2531<<5) | xt0711; ] { export *[const]:4 val; }
+
+attach names [ xt2023 xt2427 ]
+	[ "0" "w" "r" "rw" "o" "ow" "or" "orw" "i" "iw" "ir" "irw" "io" "iow" "ior" "iorw" ];
+
+xcsr: reg is xt2031 [ reg = $(CSR_REG_START) + xt2031; ] { export *[csreg]:4 reg; }
+xcsri: "i" is xt1414=1 { }
+xcsri: "" is xt1414=0 { }
+xcsrs: xt1519 is xt1414=1 & xt1519 { export *[const]:4 xt1519; }
+xcsrs: xrs1 is xt1414=0 & xrs1 { export xrs1; }
+
+# JAL in the table is not PC-relative: PC = concat(PC[31:21], imm[20:1], 0)
+xjal: dest is xt3131 & xt2130 & xt2020 & xt1219
+  [ dest = (inst_start & 0xffe00000) | (xt3131<<20) | (xt1219<<12) | (xt2020<<11) | (xt2130<<1); ] {
+	export *[ram]:4 dest;
+}
+
+# gp-relative offsets, scrambled as in andestar_v5.instr.sinc
+xgpb: val is xts3131 & xt1516 & xt1719 & xt2020 & xt2130 & xt1414 [ val = (xts3131<<17) | (xt1516<<15) | (xt1719<<12) | (xt2020<<11) | (xt2130<<1) | xt1414; ] { export *[const]:4 val; }
+xgph: val is xts3131 & xt1516 & xt1719 & xt2020 & xt2130 [ val = (xts3131<<17) | (xt1516<<15) | (xt1719<<12) | (xt2020<<11) | (xt2130<<1); ] { export *[const]:4 val; }
+xgpw: val is xts3131 & xt2121 & xt1516 & xt1719 & xt2020 & xt2230 [ val = (xts3131<<18) | (xt2121<<17) | (xt1516<<15) | (xt1719<<12) | (xt2020<<11) | (xt2230<<2); ] { export *[const]:4 val; }
+xgpsb: val is xts3131 & xt1516 & xt1719 & xt0707 & xt2530 & xt0811 & xt1414 [ val = (xts3131<<17) | (xt1516<<15) | (xt1719<<12) | (xt0707<<11) | (xt2530<<5) | (xt0811<<1) | xt1414; ] { export *[const]:4 val; }
+xgpsh: val is xts3131 & xt1516 & xt1719 & xt0707 & xt2530 & xt0811 [ val = (xts3131<<17) | (xt1516<<15) | (xt1719<<12) | (xt0707<<11) | (xt2530<<5) | (xt0811<<1); ] { export *[const]:4 val; }
+xgpsw: val is xts3131 & xt0808 & xt1516 & xt1719 & xt0707 & xt2530 & xt0911 [ val = (xts3131<<18) | (xt0808<<17) | (xt1516<<15) | (xt1719<<12) | (xt0707<<11) | (xt2530<<5) | (xt0911<<2); ] { export *[const]:4 val; }
+
+# BFOS and BFOZ: shift the field to the top, then down to its place
+xbfl: n is xt2630 & xt2024 [ n = 31 - xt2630; ] { export *[const]:4 n; }
+xbfl: n is (xt2630 < xt2024) & (xt2630 != 0) [ n = 31 - xt2024 + xt2630; ] { export *[const]:4 n; }
+xbfl: 31 is xt2630=0 { export 31:4; }
+xbfr: n is xt2630 & xt2024 [ n = 31 - xt2630 + xt2024; ] { export *[const]:4 n; }
+xbfr: n is (xt2630 < xt2024) & (xt2630 != 0) [ n = 31 - xt2024; ] { export *[const]:4 n; }
+xbfr: n is xt2630=0 & xt2024 [ n = 31 - xt2024; ] { export *[const]:4 n; }
+
+# The register and immediate forms of an operation differ in bit 5
+@define XALU "xtpresent=1 & xt0004=0x13 & xt0606=0"
+@define XARI "$(XALU) & (xt0505=0 | xt2531=0)"
+xi: "i" is xt0505=0 { }
+xi: "" is xt0505=1 { }
+xsrc: ximmI is xt0505=0 & ximmI { export ximmI; }
+xsrc: xrs2 is xt0505=1 & xrs2 { export xrs2; }
+xshift: xt2024 is xt0505=0 & xt2024 { export *[const]:4 xt2024; }
+xshift: xrs2 is xt0505=1 & xrs2 { local tmp:4 = xrs2 & 31; export tmp; }
+
+xinsn: "?" is xtpresent=0 unimpl
+xinsn: ".word "^xtword is xtpresent=1 & xtword unimpl
+
+xinsn: "add"^xi xrd,xrs1,xsrc is $(XARI) & xt1214=0 & xi & xrd & xrs1 & xsrc { xrd = xrs1 + xsrc; }
+xinsn: "mv" xrd,xrs1 is $(XALU) & xt0505=0 & xt1214=0 & xts2031=0 & xrd & xrs1 { xrd = xrs1; }
+xinsn: "li" xrd,ximmI is $(XALU) & xt0505=0 & xt1214=0 & xt1519=0 & xrd & ximmI { xrd = ximmI; }
+xinsn: "mv" xrd,xrs1 is $(XALU) & xt0505=0 & xt1214=0 & xt1531=0 & xrd & xrs1 { xrd = xrs1; }
+xinsn: "not" xrd,xrs1 is $(XALU) & xt0505=0 & xt1214=4 & xt2031=0xfff & xrd & xrs1 { xrd = ~xrs1; }
+xinsn: "neg" xrd,xrs2 is $(XALU) & xt0505=1 & xt1214=0 & xt2531=0x20 & xt1519=0 & xrd & xrs2 { xrd = -xrs2; }
+xinsn: "sub" xrd,xrs1,xrs2 is $(XALU) & xt0505=1 & xt1214=0 & xt2531=0x20 & xrd & xrs1 & xrs2 { xrd = xrs1 - xrs2; }
+xinsn: "sll"^xi xrd,xrs1,xshift is $(XALU) & xt1214=1 & xt2531=0 & xi & xrd & xrs1 & xshift { xrd = xrs1 << xshift; }
+xinsn: "slt"^xi xrd,xrs1,xsrc is $(XARI) & xt1214=2 & xi & xrd & xrs1 & xsrc { xrd = zext(xrs1 s< xsrc); }
+xinsn: "slt"^xi^"u" xrd,xrs1,xsrc is $(XARI) & xt1214=3 & xi & xrd & xrs1 & xsrc { xrd = zext(xrs1 < xsrc); }
+xinsn: "xor"^xi xrd,xrs1,xsrc is $(XARI) & xt1214=4 & xi & xrd & xrs1 & xsrc { xrd = xrs1 ^ xsrc; }
+xinsn: "srl"^xi xrd,xrs1,xshift is $(XALU) & xt1214=5 & xt2531=0 & xi & xrd & xrs1 & xshift { xrd = xrs1 >> xshift; }
+xinsn: "sra"^xi xrd,xrs1,xshift is $(XALU) & xt1214=5 & xt2531=0x20 & xi & xrd & xrs1 & xshift { xrd = xrs1 s>> xshift; }
+xinsn: "or"^xi xrd,xrs1,xsrc is $(XARI) & xt1214=6 & xi & xrd & xrs1 & xsrc { xrd = xrs1 | xsrc; }
+xinsn: "and"^xi xrd,xrs1,xsrc is $(XARI) & xt1214=7 & xi & xrd & xrs1 & xsrc { xrd = xrs1 & xsrc; }
+
+@define XMUL "xtpresent=1 & xt0006=0x33 & xt2531=1"
+xinsn: "mul" xrd,xrs1,xrs2 is $(XMUL) & xt1214=0 & xrd & xrs1 & xrs2 { xrd = xrs1 * xrs2; }
+xinsn: "mulh" xrd,xrs1,xrs2 is $(XMUL) & xt1214=1 & xrd & xrs1 & xrs2 { local a:8 = sext(xrs1); local b:8 = sext(xrs2); a = a * b; xrd = a(4); }
+xinsn: "mulhsu" xrd,xrs1,xrs2 is $(XMUL) & xt1214=2 & xrd & xrs1 & xrs2 { local a:8 = sext(xrs1); local b:8 = zext(xrs2); a = a * b; xrd = a(4); }
+xinsn: "mulhu" xrd,xrs1,xrs2 is $(XMUL) & xt1214=3 & xrd & xrs1 & xrs2 { local a:8 = zext(xrs1); local b:8 = zext(xrs2); a = a * b; xrd = a(4); }
+xinsn: "div" xrd,xrs1,xrs2 is $(XMUL) & xt1214=4 & xrd & xrs1 & xrs2 { xrd = xrs1 s/ xrs2; }
+xinsn: "divu" xrd,xrs1,xrs2 is $(XMUL) & xt1214=5 & xrd & xrs1 & xrs2 { xrd = xrs1 / xrs2; }
+xinsn: "rem" xrd,xrs1,xrs2 is $(XMUL) & xt1214=6 & xrd & xrs1 & xrs2 { xrd = xrs1 s% xrs2; }
+xinsn: "remu" xrd,xrs1,xrs2 is $(XMUL) & xt1214=7 & xrd & xrs1 & xrs2 { xrd = xrs1 % xrs2; }
+
+@define XLOAD "xtpresent=1 & xt0006=0x03"
+xinsn: "lb" xrd,ximmI(xrs1) is $(XLOAD) & xt1214=0 & xrd & ximmI & xrs1 { local ea:4 = xrs1 + ximmI; xrd = sext(*[ram]:1 ea); }
+xinsn: "lh" xrd,ximmI(xrs1) is $(XLOAD) & xt1214=1 & xrd & ximmI & xrs1 { local ea:4 = xrs1 + ximmI; xrd = sext(*[ram]:2 ea); }
+xinsn: "lw" xrd,ximmI(xrs1) is $(XLOAD) & xt1214=2 & xrd & ximmI & xrs1 { local ea:4 = xrs1 + ximmI; xrd = *[ram]:4 ea; }
+xinsn: "lbu" xrd,ximmI(xrs1) is $(XLOAD) & xt1214=4 & xrd & ximmI & xrs1 { local ea:4 = xrs1 + ximmI; xrd = zext(*[ram]:1 ea); }
+xinsn: "lhu" xrd,ximmI(xrs1) is $(XLOAD) & xt1214=5 & xrd & ximmI & xrs1 { local ea:4 = xrs1 + ximmI; xrd = zext(*[ram]:2 ea); }
+
+@define XSTORE "xtpresent=1 & xt0006=0x23"
+xinsn: "sb" xrs2,ximmS(xrs1) is $(XSTORE) & xt1214=0 & xrs2 & ximmS & xrs1 { local ea:4 = xrs1 + ximmS; *[ram]:1 ea = xrs2:1; }
+xinsn: "sh" xrs2,ximmS(xrs1) is $(XSTORE) & xt1214=1 & xrs2 & ximmS & xrs1 { local ea:4 = xrs1 + ximmS; *[ram]:2 ea = xrs2:2; }
+xinsn: "sw" xrs2,ximmS(xrs1) is $(XSTORE) & xt1214=2 & xrs2 & ximmS & xrs1 { local ea:4 = xrs1 + ximmS; *[ram]:4 ea = xrs2; }
+
+xinsn: "lui" xrd,xt1231 is xtpresent=1 & xt0006=0x37 & xrd & xt1231 { xrd = xt1231 << 12; }
+xinsn: "auipc" xrd,xt1231 is xtpresent=1 & xt0006=0x17 & xrd & xt1231 { xrd = inst_start + (xt1231 << 12); }
+
+xinsn: "jal" xrd,xjal is xtpresent=1 & xt0006=0x6f & xrd & xjal { xrd = inst_next; goto xjal; }
+xinsn: "jal" xrd,xjal is xtpresent=1 & xt0006=0x6f & (xt0711=1 | xt0711=5) & xrd & xjal { xrd = inst_next; call xjal; }
+xinsn: "j" xjal is xtpresent=1 & xt0006=0x6f & xt0711=0 & xjal { goto xjal; }
+
+xinsn: "fence" xt2427,xt2023 is xtpresent=1 & xt0006=0x0f & xt0711=0 & xt1214=0 & xt1519=0 & xt2831=0 & xt2427 & xt2023 { fence(); }
+
+@define XCSR "xtpresent=1 & xt0006=0x73"
+xinsn: "csrrw"^xcsri xrd,xcsr,xcsrs is $(XCSR) & xt1213=1 & xcsri & xrd & xcsr & xcsrs { local new:4 = xcsrs; local old:4 = xcsr; xcsr = new; xrd = old; }
+xinsn: "csrrs"^xcsri xrd,xcsr,xcsrs is $(XCSR) & xt1213=2 & xcsri & xrd & xcsr & xcsrs { local new:4 = xcsrs; local old:4 = xcsr; xcsr = old | new; xrd = old; }
+xinsn: "csrrc"^xcsri xrd,xcsr,xcsrs is $(XCSR) & xt1213=3 & xcsri & xrd & xcsr & xcsrs { local new:4 = xcsrs; local old:4 = xcsr; xcsr = old & ~new; xrd = old; }
+xinsn: "csrr" xrd,xcsr is $(XCSR) & xt1214=2 & xt1519=0 & xrd & xcsr { xrd = xcsr; }
+# The floating-point control registers (0 to 3) have their own storage: no row
+xinsn: ".word "^xtword is $(XCSR) & xt1213=1 & xt2231=0 & xtword unimpl
+xinsn: ".word "^xtword is $(XCSR) & xt1213=2 & xt2231=0 & xtword unimpl
+xinsn: ".word "^xtword is $(XCSR) & xt1213=3 & xt2231=0 & xtword unimpl
+xinsn: ".word "^xtword is $(XCSR) & xt1214=2 & xt1519=0 & xt2231=0 & xtword unimpl
+
+@define XGP0 "xtpresent=1 & xt0006=0x0b"
+xinsn: "lbgp" xrd,"["^xgpb^"]" is $(XGP0) & xt1213=0 & xrd & xgpb { local ea:4 = gp + xgpb; xrd = sext(*[ram]:1 ea); }
+xinsn: "addigp" xrd,xgpb is $(XGP0) & xt1213=1 & xrd & xgpb { xrd = gp + xgpb; }
+xinsn: "lbugp" xrd,"["^xgpb^"]" is $(XGP0) & xt1213=2 & xrd & xgpb { local ea:4 = gp + xgpb; xrd = zext(*[ram]:1 ea); }
+xinsn: "sbgp" xrs2,"["^xgpsb^"]" is $(XGP0) & xt1213=3 & xrs2 & xgpsb { local ea:4 = gp + xgpsb; *[ram]:1 ea = xrs2:1; }
+
+@define XGP1 "xtpresent=1 & xt0006=0x2b"
+xinsn: "shgp" xrs2,"["^xgpsh^"]" is $(XGP1) & xt1214=0 & xrs2 & xgpsh { local ea:4 = gp + xgpsh; *[ram]:2 ea = xrs2:2; }
+xinsn: "lhgp" xrd,"["^xgph^"]" is $(XGP1) & xt1214=1 & xrd & xgph { local ea:4 = gp + xgph; xrd = sext(*[ram]:2 ea); }
+xinsn: "lwgp" xrd,"["^xgpw^"]" is $(XGP1) & xt1214=2 & xrd & xgpw { local ea:4 = gp + xgpw; xrd = *[ram]:4 ea; }
+xinsn: "swgp" xrs2,"["^xgpsw^"]" is $(XGP1) & xt1214=4 & xrs2 & xgpsw { local ea:4 = gp + xgpsw; *[ram]:4 ea = xrs2; }
+xinsn: "lhugp" xrd,"["^xgph^"]" is $(XGP1) & xt1214=5 & xrd & xgph { local ea:4 = gp + xgph; xrd = zext(*[ram]:2 ea); }
+
+@define XPERF "xtpresent=1 & xt0006=0x5b"
+xinsn: "lea.h" xrd,xrs1,xrs2 is $(XPERF) & xt1214=0 & xt2531=5 & xrd & xrs1 & xrs2 { xrd = xrs1 + xrs2 * 2; }
+xinsn: "lea.w" xrd,xrs1,xrs2 is $(XPERF) & xt1214=0 & xt2531=6 & xrd & xrs1 & xrs2 { xrd = xrs1 + xrs2 * 4; }
+xinsn: "lea.d" xrd,xrs1,xrs2 is $(XPERF) & xt1214=0 & xt2531=7 & xrd & xrs1 & xrs2 { xrd = xrs1 + xrs2 * 8; }
+xinsn: "bfoz" xrd,xrs1,xt2630,xt2024 is $(XPERF) & xt1214=2 & xt3131=0 & xt2525=0 & xrd & xrs1 & xt2630 & xt2024 & xbfl & xbfr { xrd = (xrs1 << xbfl) >> xbfr; }
+xinsn: "bfos" xrd,xrs1,xt2630,xt2024 is $(XPERF) & xt1214=3 & xt3131=0 & xt2525=0 & xrd & xrs1 & xt2630 & xt2024 & xbfl & xbfr { xrd = (xrs1 << xbfl) s>> xbfr; }
+
+:exec.it xinsn is ecdv=0 & xtable=1 & uitb & cop1315=4 & cop1212 & cop1011 & cop0909 & cop0808 & cop0707=0 & cop0506 & cop0404 & cop0303 & cop0202 & cop0001=0 & xinsn
+  [ fetch((uitb<<2) + ((cop0808<<11)|(cop1212<<10)|(cop0303<<9)|(cop0909<<8)|(cop0506<<6)|(cop0202<<5)|(cop1011<<3)|(cop0404<<2)), xtpresent, xtword); ] {
+	build xinsn;
+}
+
+:nexec.it xinsn is ecdv=1 & xtable=1 & uitb & cop1315=4 & cop1212=1 & cop1011 & cop0909 & cop0808 & cop0707 & cop0506 & cop0404 & cop0303 & cop0202 & cop0001=0 & xinsn
+  [ fetch((uitb<<2) + ((cop0808<<11)|(cop0707<<10)|(cop0303<<9)|(cop0909<<8)|(cop0506<<6)|(cop0202<<5)|(cop1011<<3)|(cop0404<<2)), xtpresent, xtword); ] {
+	build xinsn;
+}

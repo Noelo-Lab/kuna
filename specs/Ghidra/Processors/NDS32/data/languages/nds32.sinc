@@ -40,16 +40,16 @@ define register offset=0x1000 size=8
   fd24 fd25 fd26 fd27 fd28 fd29 fd30 fd31
 ];
 
-define csreg offset=0x0a9 size=4
-[
-	ipc
-];
+define csreg offset=0x0a9 size=4 [ ipc ];
 
+@ifdef EX9_TABLE
+@include "nds32_ex9_fields.sinc"
+@else
+@define I32     "(OpSz=0)"
+@define I16     "(opsz=1)"
 define register offset=0x300 size=8   contextreg;
-define context contextreg
-	counter		= (22,26)
-	regNum		= (27,31)	# register for load/store multiple instructions
-;
+define context contextreg counter=(22,26) regNum=(27,31);	# regNum: register for load/store multiple instructions
+
 
 define token instr32(32)
     OpSz        = (31, 31)
@@ -158,7 +158,7 @@ define token instr32(32)
     LsmwM = (2, 2)
     LsmwSub = (0, 1)
 ;
-
+@endif
 attach variables [Rt Rs Ra Rb Rd LsmwRa LsmwRb LsmwRe] [
     a0 a1 a2 a3 a4 a5 s0 s1 s2 s3 s4 s5 s6 s7 s8 ta t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 p0 p1 fp gp lp sp
 ];
@@ -197,7 +197,7 @@ attach variables [ Fdt Fda Fdb ]
   fd24 fd25 fd26 fd27 fd28 fd29 fd30 fd31
 ];
 
-@define I32     "(OpSz=0)"
+
 @define LBGP    "(Opc=0b010111)"
 @define LWC     "(Opc=0b011000)"
 @define SWC     "(Opc=0b011001)"
@@ -1048,7 +1048,7 @@ attach variables [re2] [
 ];
 
 
-@define I16     "(opsz=1)"
+
 @define BFMI333 "(opc6=0b001011)"
 @define XWI37   "(opc4=0b0111)"
 @define XWI37SP "(opc4=0b1110)"

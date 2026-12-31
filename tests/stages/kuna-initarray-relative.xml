@@ -3,8 +3,10 @@
      this AArch64 PIE zero, so the constructor and destructor were dropped as
      null pointers and `load function _INIT_0` failed. Fixture provenance:
      decompiler/crates/kuna-analysis/tests/fixtures/README.md
-     (initarray_aarch64_lld). The image is not run. -->
-<decompilertest>
+     (initarray_aarch64_lld). The image is not run.
+     An address-only load shows the primary name. With FID enabled,
+     each slot and its signature select the same body. -->
+<decompilertest fid_db="tests/fixtures/fid/initarray.fid">
 <binaryimage arch="AARCH64:LE:64:v8A:default">
 <bytechunk space="ram" offset="0x100000" readonly="true">c0035fd6</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -13,15 +15,46 @@
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/initarray_aarch64_lld</com>
   <com>read symbols</com>
+  <com>load addr 0x10278</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1028c</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>load function _INIT_0</com>
   <com>decompile</com>
   <com>print C</com>
   <com>load function _FINI_0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/initarray_aarch64_lld</com>
+  <com>option listing on</com>
+  <com>option fid strict</com>
+  <com>read symbols</com>
+  <com>load addr 0x10278</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1028c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _INIT_0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _FINI_0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_down</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
-<stringmatch name="The constructor is found through its relocation" min="1" max="1">void _INIT_0\(void\)</stringmatch>
-<stringmatch name="The constructor's body" min="1" max="1">\+= 1;</stringmatch>
-<stringmatch name="The destructor is found through its relocation" min="1" max="1">void _FINI_0\(void\)</stringmatch>
-<stringmatch name="The destructor's body" min="1" max="1">-= 1;</stringmatch>
+<stringmatch name="The constructor is found through its relocation" min="3" max="3">void _INIT_0\(void\)</stringmatch>
+<stringmatch name="The constructor's body" min="5" max="5">\+= 1;</stringmatch>
+<stringmatch name="The destructor is found through its relocation" min="3" max="3">void _FINI_0\(void\)</stringmatch>
+<stringmatch name="The destructor's body" min="5" max="5">-= 1;</stringmatch>
+<stringmatch name="The constructor is selectable by signature" min="2" max="2">void count_up\(void\)</stringmatch>
+<stringmatch name="The destructor is selectable by signature" min="2" max="2">void count_down\(void\)</stringmatch>
 </decompilertest>

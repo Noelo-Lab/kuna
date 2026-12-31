@@ -6,12 +6,18 @@ use kuna_base::{
 };
 use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
 use kuna_sleigh::{
+    emulate::{BreakTableCallBack, Emulate, EmulatePcodeCache},
     globalcontext::ContextInternal,
     loadimage::LoadImage,
+    memstate::{MemoryHashOverlay, MemoryState},
     sleigh::Sleigh,
     translate::{AssemblyEmit, PcodeEmit, Translate},
 };
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 
 const BASE: u64 = 0x1000;
 struct Bytes {
@@ -174,13 +180,8 @@ fn packet_end_requires_the_entire_referenced_word() {
     assert!(ops.0.is_empty());
 }
 
-fn execute_packet(words: &[u32], inputs: &[(&str, u64)], expected: &[(&str, u64)]) -> u64 {
-    use kuna_sleigh::{
-        emulate::{BreakTableCallBack, Emulate, EmulatePcodeCache},
-        memstate::{MemoryHashOverlay, MemoryState},
-    };
-    use std::cell::RefCell;
-
+/// A machine at the first of `words`, and its registers.
+fn hexagon_machine(words: &[u32], inputs: &[(&str, u64)]) -> (EmulatePcodeCache, Rc<RefCell<MemoryState>>) {
     // The emulator fetches the next instruction after the last step.
     let bytes: Vec<_> = words.iter().copied().chain([0x529fc000]).flat_map(u32::to_le_bytes).collect();
     let (sleigh, _) = engine(HEXAGON, &bytes, &[]);
@@ -201,6 +202,11 @@ fn execute_packet(words: &[u32], inputs: &[(&str, u64)], expected: &[(&str, u64)
     let breaks = Rc::new(RefCell::new(BreakTableCallBack::new(Rc::clone(&trans))));
     let mut emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks);
     emulator.set_execute_address(&start).unwrap();
+    (emulator, state)
+}
+
+fn execute_packet(words: &[u32], inputs: &[(&str, u64)], expected: &[(&str, u64)]) -> u64 {
+    let (mut emulator, state) = hexagon_machine(words, inputs);
     for (i, _) in words.iter().enumerate() {
         emulator.execute_instruction().unwrap();
         if i + 1 < words.len() {
@@ -213,6 +219,90 @@ fn execute_packet(words: &[u32], inputs: &[(&str, u64)], expected: &[(&str, u64)
         assert_eq!(state.borrow().get_value_by_name(name).unwrap(), value, "{name}");
     }
     emulator.get_execute_address().get_offset()
+}
+
+/// Run until control passes the last word.
+fn execute_loop(words: &[u32], expected: &[(&str, u64)]) {
+    let (mut emulator, state) = hexagon_machine(words, &[("USR", 0), ("P3", 0)]);
+    let end = BASE + 4 * words.len() as u64;
+    let mut steps = 0;
+    while emulator.get_execute_address().get_offset() != end {
+        emulator.execute_instruction().unwrap();
+        steps += 1;
+        assert!(steps < 200, "the loop does not end");
+    }
+    for &(name, value) in expected {
+        assert_eq!(state.borrow().get_value_by_name(name).unwrap(), value, "{name}");
+    }
+}
+
+#[test]
+fn a_shared_loop_end_repeats_the_outer_loop_when_the_inner_one_is_done() {
+    // { r0 = #0; r2 = #0 } { loop1(1f,#3) }
+    // 1: { r2 = add(r2,#1); loop0(2f,#2) }
+    // 2: { r0 = add(r0,#1); nop }:endloop0:endloop1
+    execute_loop(
+        &[0x28002802, 0x6920c00b, 0x69004012, 0xb002c022, 0xb0008020, 0x7f008000, 0x7f00c000],
+        &[("R0", 6), ("R2", 3), ("LC0", 1), ("LC1", 1)],
+    );
+    // The same with loop1(1f,#4) and loop0(2f,#1).
+    execute_loop(
+        &[0x28002802, 0x6920c028, 0x69004011, 0xb002c022, 0xb0008020, 0x7f008000, 0x7f00c000],
+        &[("R0", 4), ("R2", 4), ("LC0", 1), ("LC1", 1)],
+    );
+}
+
+#[test]
+fn a_pipelined_loop_sets_all_of_p3_after_its_prologue() {
+    // { r0 = #0 } { p3 = spNloop0(1f,#4) }
+    // 1: { r1 = p3 } { r0 = asl(r0,#8) } { r0 = or(r0,r1); nop }:endloop0
+    // { r3 = p3 }
+    for (setup, passes) in [(0x69a0c028, 0x00ffffff), (0x69c0c028, 0x0000ffff), (0x69e0c028, 0x000000ff)] {
+        execute_loop(
+            &[0x7800c000, setup, 0x8943c001, 0x8c00c840, 0xf1208100, 0x7f00c000, 0x8943c003],
+            &[("R0", passes), ("R3", 0xff)],
+        );
+    }
+    // { loop1(3f,#1) } between the setup and the body keeps the count of loop 0.
+    execute_loop(
+        &[0x7800c000, 0x69c0c030, 0x6920c109, 0x8943c001, 0x8c00c840, 0xf1208100, 0x7f00c000, 0x8943c003],
+        &[("R0", 0x0000ffff), ("R3", 0xff)],
+    );
+}
+
+#[test]
+fn a_pipelined_loop_end_keeps_what_its_packet_writes_to_p3() {
+    // { r2 = #0; r4 = #0 } { p3 = spNloop0(1f,#1) } 1: { ...; r2 = add(r2,#1) }:endloop0 { r0 = p3 }
+    // The compare and the end of the prologue are ANDed.
+    for setup in [0x69a0c009, 0x69c0c009] {
+        for (body, p3) in [
+            // p3 = cmp.eq(r2,#77)
+            (&[0x750289a3, 0xb002c022][..], 0),
+            // p3 = cmp.eq(r2,#0)
+            (&[0x75028003, 0xb002c022], 0xff),
+            // p3 = cmp.eq(r2,#77); p3 = cmp.eq(r4,#0)
+            (&[0x750289a3, 0x75044003, 0xb002c022], 0),
+            // p3 = and(p0,p0); p0 = cmp.eq(r2,#77)
+            (&[0x6b008003, 0x750249a0, 0xb002c022], 0),
+        ] {
+            let words = [&[0x28022804, setup], body, &[0x8943c000]].concat();
+            execute_loop(&words, &[("R0", p3)]);
+        }
+    }
+}
+
+#[test]
+fn an_extended_loop_start_is_added_to_the_packet_address() {
+    // { r0 = #0 } { jump 3f }
+    // 1: { r0 = add(r0,#1); nop }:endloop0
+    // { jump 4f } 3: { loop0(##1b,#5) } { jump 1b } 4: { nop }
+    execute_loop(
+        &[
+            0x7800c000, 0x5800c008, 0xb0008020, 0x7f00c000, 0x5800c008, 0x0fff7fff, 0x6900cd21, 0x59fffff6,
+            0x7f00c000,
+        ],
+        &[("R0", 5)],
+    );
 }
 
 #[test]
@@ -372,6 +462,53 @@ fn variable_length_x86_text_and_flow_match() {
         &[0, 3, 8],
     );
     assert_eq!((old, new), (6, 3));
+}
+
+#[test]
+fn call_sweep_keeps_targets_and_does_not_affect_the_next_full_lift() {
+    #[derive(Default)]
+    struct Targets(Vec<u64>);
+    impl PcodeEmit for Targets {
+        fn only_direct_calls(&self) -> bool {
+            true
+        }
+
+        fn dump(&mut self, _: &Address, op: OpCode, _: Option<&VarnodeData>, vars: &[VarnodeData]) {
+            if op == OpCode::CPUI_CALL && !vars[0].get_addr().is_constant() {
+                self.0.push(vars[0].offset);
+            }
+        }
+    }
+
+    // A call with restore in its slot, then a position-independent branch
+    // spelled as a call. Only the former is a function-discovery seed.
+    let bytes = [0x40, 0, 0, 5, 0x81, 0xe8, 0, 0, 0x40, 0, 0, 2, 1, 0, 0, 0];
+    let (sparc, _) = engine("Sparc/data/languages/SparcV9_32.sla", &bytes, &[]);
+    let mut calls = Targets::default();
+    for offset in [0, 8] {
+        assert_eq!(sparc.one_instruction(&mut calls, &addr(&sparc, offset)).unwrap(), 8);
+    }
+    assert_eq!(calls.0, [BASE + 20]);
+
+    // A register add, a relative call, an indirect call, and REP MOVSB
+    // with internal branches. An invalid opcode precedes the first lift.
+    let bytes = [0x48, 0x01, 0xfe, 0xe8, 8, 0, 0, 0, 0xff, 0xd0, 0xf3, 0xa4, 0x06];
+    let context = &[("addrsize", 2), ("opsize", 1), ("longMode", 1)];
+    let (x86, _) = engine("x86/data/languages/x86-64.sla", &bytes, context);
+    let (reference, _) = engine("x86/data/languages/x86-64.sla", &bytes, context);
+    let mut calls = Targets::default();
+    let invalid = x86.one_instruction(&mut calls, &addr(&x86, 12)).unwrap_err();
+    let normal = reference.one_instruction(&mut Ops::default(), &addr(&reference, 12)).unwrap_err();
+    assert_eq!(format!("{invalid:?}"), format!("{normal:?}"));
+    for offset in [0, 3, 8, 10] {
+        let mut full = Ops::default();
+        let mut after = Ops::default();
+        let length = reference.one_instruction(&mut full, &addr(&reference, offset)).unwrap();
+        assert_eq!(x86.one_instruction(&mut calls, &addr(&x86, offset)).unwrap(), length);
+        x86.one_instruction(&mut after, &addr(&x86, offset)).unwrap();
+        assert_eq!(after, full);
+    }
+    assert_eq!(calls.0, [BASE + 16]);
 }
 
 #[test]
