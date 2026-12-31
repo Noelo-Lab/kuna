@@ -46,6 +46,16 @@ half only. The assembly recipe is in the same fixtures directory.
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
 
+`kuna-slotbarrier-x64.xml`, `-aarch64.xml` and `-riscv.xml` check option
+`slotbarrier` (default `poll`) on a local whose address was handed out. A loop
+that waits for it behind a `dmb` or `fence` keeps its test by default and with
+`sync`, and the failure path of a compare-and-swap on it, `lock cmpxchg` or
+`lr.w`/`sc.w`, keeps its call. A loop with no barrier keeps its test only by
+default. `off` prints the loops endless and drops the call. An AES instruction or
+a counter read between a store and a read changes nothing, and neither does an
+atomic add beside a local whose address never escapes, or is only kept in
+another local.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
