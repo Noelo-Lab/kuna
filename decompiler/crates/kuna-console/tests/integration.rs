@@ -438,6 +438,9 @@ mod verify_ppclocalentry;
 #[path = "verify_predjump.rs"]
 mod verify_predjump;
 
+#[path = "verify_protoclear.rs"]
+mod verify_protoclear;
+
 #[path = "verify_ptrarray_declarators.rs"]
 mod verify_ptrarray_declarators;
 
