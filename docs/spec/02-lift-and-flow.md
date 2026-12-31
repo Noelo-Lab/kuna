@@ -4964,6 +4964,19 @@ and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
 
+### PowerPC indexed loads and stores (kuna #2464)
+
+`lhbrx` and `lwbrx` reverse the bytes relative to the language's byte order: the
+byte at the address is the least significant one on a big-endian language and
+the most significant one on a little-endian language. In the ISA languages
+(`ppc_isa.sinc`), `lbarx`, `lharx` and the cache-inhibited `lbzcix`, `lhzcix`,
+`lwzcix`, `ldcix`, `stbcix`, `sthcix`, `stwcix` and `stdcix` access the number of
+bytes in their mnemonic. A load zero-extends, a store writes the low bytes of
+`rS`, `rA` keeps its value, and an `rA` field of 0 means a base of 0, not `r0`.
+Exercised by `tests/stages/kuna-ppc-byte-reverse-le.xml`,
+`tests/stages/kuna-ppc-indexed-access.xml` and
+`kuna-sleigh/tests/ppc_indexed_load_store.rs`.
+
 ### RISC-V moves and conversions from FP to integer registers (GH-831)
 
 `fmv.x.d` copies the 64-bit pattern of its FP source into the integer
