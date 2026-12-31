@@ -241,19 +241,22 @@ zero. Chapter 05 types the four user ops as floats. `FRINT32Z` and
 `FRINT64X` the same of `FLOAT_RINT(x)`: exact while the rounded value fits
 the integer, except that a result of zero is +0.0 even for a negative input;
 like the other scalar and 64-bit vector writes they now zero the bits of the
-vector register above the result. Unsigned conversions keep the signed
-`TRUNC` of the destination width, exact when the rounded value is at least
-zero and below 2^31 (2^63 for a 64-bit destination); a negative one, which
-the instruction saturates to zero, converts as a signed value. The only
-unsigned spelling p-code has, a wider `TRUNC` narrowed to the destination,
-prints `(long)x & 0xffffffff` and widens every variable that holds the
-result. The SVE forms stay user ops. Subtables beside the mnemonic tables
+vector register above the result. An unsigned conversion of a single or a
+double to 32 bits is the low half of a 64-bit `TRUNC`, exact when the rounded
+value is at least zero and below 2^32: p-code has no unsigned conversion, and
+the signed `TRUNC` to 32 bits was wrong from 2^31 up. It prints
+`(unsigned int)(long)x`, or `(long)x & 0xffffffff` where the whole register is
+used. Outside that range the instruction saturates, to 0 for a negative value
+and NaN and to 2^32 - 1 above, and the lifted value is the low 32 bits of the
+64-bit one instead. The other unsigned conversions, those to 64 bits, of a
+half, over lanes, and to a fixed-point number within a vector register, keep
+the signed `TRUNC` of the destination width, exact below half of the unsigned
+range. The SVE forms stay user ops. Subtables beside the mnemonic tables
 decode the mode (`fcvt_srnd`, `fcvt_vrnd`, `fcvt_vlanes`, `frint_s` and
 `frint_vlanes` in
 `specs/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc`); every
-encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
-to the same p-code. This is a SLEIGH correctness repair, without an inference
-option.
+encoding decodes and disassembles as before, and `FCVTZS` lifts to the same
+p-code. This is a SLEIGH correctness repair, without an inference option.
 
 AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
 vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
