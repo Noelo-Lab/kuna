@@ -157,6 +157,9 @@ mod thumbswitch_guards;
 #[path = "asserted_enum_layout.rs"]
 mod asserted_enum_layout;
 
+#[path = "asserted_short_join.rs"]
+mod asserted_short_join;
+
 #[path = "assert_format_isolate.rs"]
 mod assert_format_isolate;
 
