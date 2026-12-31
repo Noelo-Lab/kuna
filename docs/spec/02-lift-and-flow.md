@@ -3316,13 +3316,13 @@ the case targets.
    variable below may be chosen (`jumptable.rs
    (JumpBasicModel::labels_reach_sign_bit)`, labels from `jumptable.rs
    (JumpBasicModel::backup_value)`). A byte map holding 0xf0 that the switch
-   dispatches therefore keeps its table over `mode`. The rows this search
-   emulates read the load image through its 512-byte staging window, and a
-   read whose first byte is unmapped succeeds only inside that window, so a
-   stray row past the image could read as zero or fail depending on the reads
-   before it. The search saves the window first and puts it back when it is
-   done (`LoadImage::read_window`, `LoadImage::restore_read_window`), so the
-   table built afterwards reads exactly what it would have read without it.
+   dispatches therefore keeps its table over `mode`. If a rejected map
+   value would read outside the image, the original index range can still
+   be used: `JumpBasicModel::exclude_guarded_rows` proves each rejected
+   value branches away using only the index, constants and immutable data.
+   It keeps the exact indices, including those following a hole. A missing
+   word that the code can read still prevents recovery. A mapped zero is a
+   different case: it can end the table at the sanity check below.
 4. **Accept or rescue.** If the chosen range exceeds `max_jumptable_size`
    (1024, `architecture.rs (reset_defaults_internal)`; settable per run as the
    catalogued `option jumptablemax <n>`: upstream's `OptionJumpTableMax`, parsed
@@ -3354,10 +3354,15 @@ the case targets.
    emulator (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_emulatefunction.rs
    (EmulateFunction::emulate_path)`), masking each result by the architecture's
    function-pointer alignment; with `option jumpload` the table LOADs are also
-   recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
+   recorded as `jumptable.rs (LoadTable)` entries. Emulated image loads
+   (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
+   read exactly the operand's bytes in the addressed space's byte order. A
+   complete entry can end at a gap. When the loader reports coverage, no part
+   of an entry may come from instruction-fetch padding. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
    null target or far target (> 0xffff from the first) with no loaded data
-   behind it, or (kuna) at the first one whose segment is not executable
+   behind it (its first byte decides, so a one-byte `ret` may end the image), or
+   (kuna) at the first one whose segment is not executable
    (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
    table, as the small numbers of a dynamic section do behind an interpreter's
    labels. Only a table that no guard bounds ends there (`unguarded`): a row that

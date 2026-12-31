@@ -435,7 +435,7 @@ impl JumpModel for JumpModelConstSelect {
             return Ok(false);
         }
         for a in addresstable.iter() {
-            if fd.get_arch().get_load_image_value(a, 4).is_err() {
+            if fd.get_arch().get_load_image_value(a, 1).is_err() {
                 return Ok(false);
             }
         }
