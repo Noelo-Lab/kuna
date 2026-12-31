@@ -475,6 +475,11 @@ TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit 
 32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
 old word in the register that held the new one.
 
+TriCore additions, subtractions and absolute values set PSW.V and saturate from the
+exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CADDN`,
+`CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
+`SUBC` set C when there is no borrow.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

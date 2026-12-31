@@ -4756,6 +4756,8 @@
     "data:TriCore DVSTEP.U #2: the remainder loses the divisor when it fits",
     "data:TriCore DVSTEP.U #3: d2 stores the quotient",
     "data:TriCore DVSTEP.U #4: d3 stores the remainder",
+    "data:TriCore arithmetic #1: SUBX hands its carry to SUBC",
+    "data:TriCore arithmetic #2: ADDS.U saturates the carry out of the sum",
     "data:TriCore circular addressing #1: a negative step is signed",
     "data:TriCore circular addressing #2: SWAPMSK.W returns the old word",
     "data:TriCore circular addressing #3: SWAPMSK.W stores through its mask",

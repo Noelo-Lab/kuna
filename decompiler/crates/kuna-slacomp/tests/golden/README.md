@@ -238,6 +238,8 @@ overflow flags of `DIV` and `DIV.U`. `slacomp` reproduced the previous digest on
 the unmodified sources and generated the replacement.
 The TriCore entry includes the signed circular step and the result of
 `SWAPMSK.W`. `slacomp` reproduced the previous digest on the unmodified sources
+The TriCore entry includes the exact flags and saturation of its sums and
+differences. `slacomp` reproduced the previous digest on the unmodified sources
 and generated the replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
