@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!-- P4 return recovery: `bfi x0,x1,#0,#32` replaces the low half of the first argument. The
+     function never writes the high half, but it is not undefined: it came in with x0. -->
+<bytechunk space="ram" offset="0x1000">207c40b3c0035fd6</bytechunk>
+<symbol space="ram" offset="0x1000" name="insert_low"/>
+</binaryimage>
+<script>
+  <com>lo fu insert_low</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Pair leftover a64 #1: the argument's high half is returned" min="1" max="1">^u?int8 insert_low\(|^xunknown8 insert_low\(</stringmatch>
+</decompilertest>

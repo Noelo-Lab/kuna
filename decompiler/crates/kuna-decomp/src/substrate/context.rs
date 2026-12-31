@@ -1141,6 +1141,9 @@ pub struct ArchContext {
     /// (kuna) `cachereturn`: a return register holding one memory cell's value
     /// on every path is returned.  Read by [`crate::p4_calls::kuna_cachereturn`].
     pub cache_return: bool,
+    /// (kuna) `pairleftover`: a pair whose upper word is a leftover returns its
+    /// lower register.  Read by [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) `armfloatreturn` is on and the image states the ARM VFP calling
     /// convention.  Read by [`crate::p4_calls::kuna_armfloatreturn`].
     pub arm_float_return: bool,
@@ -2060,6 +2063,7 @@ impl ArchContext {
             vcall_this: true, // (kuna) option vcallthis (default on)
             pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
+            pair_leftover: true,
             cache_return: true, // (kuna) option cachereturn (default on)
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
             persist_calls: Some(crate::p3_dataflow::heritage::PERSIST_CROSS_PRODUCT),

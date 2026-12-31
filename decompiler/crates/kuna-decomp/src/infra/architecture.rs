@@ -1078,6 +1078,9 @@ pub struct Architecture {
     /// read that value (option `narrowret`).  See
     /// [`crate::p4_calls::kuna_narrowret`].
     pub narrow_ret: bool,
+    /// (kuna) Return only the lower register of a pair whose upper word is a leftover
+    /// (option `pairleftover`).  See [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) Also narrow a register-local web whose values are all sign
     /// extensions of a narrower part (option `regsigned`).  See
     /// [`crate::p3_dataflow::kuna_regnarrow`].
@@ -3087,6 +3090,7 @@ impl Architecture {
             narrow_args_callers: true,
             narrow_locals: true,
             narrow_ret: true,
+            pair_leftover: true,
             narrow_signed: false,
             flag_width: true,
             vararg_shared_float: false,
@@ -3511,6 +3515,7 @@ impl Architecture {
         self.narrow_signed = false; // (kuna) option regsigned default-off: rebuilding a sign-extended register-local web at its low 1, 2 or 4 bytes moves decbench type_match by +0 to +4 perfect functions and adds casts elsewhere
         self.narrow_locals = true; // (kuna) option regnarrow default-on: a register-local web whose values the nonzero-bit analysis proves fit a low 1, 2 or 4 bytes, entered only through zero extensions, masks, constants and copies, is rebuilt at that width
         self.flag_width = true; // (kuna) option flagwidth default-on: a 0/1 flag kept in a byte-addressable register and tested at 32 bits or wider is not rebuilt as a one-bit bool
+        self.pair_leftover = true; // (kuna) option pairleftover default-on
         self.narrow_ret = true; // (kuna) option narrowret default-on: a call to a callee that returns a narrow value zero-extended reads that value
         self.vararg_shared_float = false; // (kuna) default-off: the register-choice reading holds only for -O0 code (post-RA scheduling defeats it at -O1+)
         self.call_overlap = crate::kuna_calloverlap::LEVEL_AUTO;
@@ -4479,6 +4484,7 @@ impl Architecture {
         ctx.kuna_custom_reg_models = Rc::clone(&self.kuna_custom_reg_models);
         ctx.narrow_args = self.narrow_args; // narrowargs
         ctx.narrow_locals = self.narrow_locals; // regnarrow
+        ctx.pair_leftover = self.pair_leftover;
         ctx.narrow_ret = self.narrow_ret; // narrowret
         ctx.narrow_signed = self.narrow_signed; // regsigned
         ctx.flag_width = self.flag_width; // flagwidth

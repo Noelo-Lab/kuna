@@ -2251,7 +2251,7 @@ impl Funcdata {
     /// branch/load/store/non-matching-call/persistent-output use means the
     /// Varnode is *not* exclusively a parameter (returns `false`).  Uses the
     /// Varnode mark bit to bound cycles (set on entry, cleared on exit).
-    fn only_op_use(
+    pub(crate) fn only_op_use(
         &mut self,
         invn: VarnodeId,
         opmatch: OpId,
