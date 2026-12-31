@@ -71,7 +71,10 @@ become gotos — so it is transcribed in exactly the upstream order:
 7. `rule_block_inf_loop` — a single-out block falling into itself.
 8. `rule_block_switch` — a switch-out head whose cases share a determinable
    exit block (a loop-back, multi-in, or multi-out successor, else the common
-   successor of all single-out cases), with no goto touching the exit;
+   successor of all single-out cases), with no goto touching the exit. The top
+   of a loop that holds more than the switch is the exit and never a case, also
+   when gotos took its other entries: inside the switch it would hide the
+   loop's only back edge, and the trace for likely gotos would never end;
    `blockaction.rs (CollapseStructure::check_switch_skips)` first converts a
    non-default case edge that jumps straight to the exit into a goto when a
    default exists elsewhere (the `case N: goto done;` skip shape).

@@ -1173,6 +1173,10 @@ instead of a `switch` with only a `default` arm.
 The conditions around a one-destination jump, and the code behind them, are still
 printed (#4, #5).
 
+`kuna-switchlooptop.xml` checks that the top of a loop does not become a case of the
+switch at the loop's bottom when a goto took the loop's other entry. Before, the
+decompiler ran until memory ran out.
+
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
 and callees, covering zero extension, sign extension, signedness and store canaries.
