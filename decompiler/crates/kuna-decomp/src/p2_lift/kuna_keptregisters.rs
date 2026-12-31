@@ -133,6 +133,8 @@ struct Body<'a> {
     sp: Loc,
     /// Index of the space `sp` points into.
     memory: u64,
+    /// Go on behind an operation that can change anything, with nothing known.
+    forget: bool,
 }
 
 impl Body<'_> {
@@ -243,6 +245,7 @@ impl Body<'_> {
                 let bytes = i64::try_from(count.filter(|n| n % 8 == 0 && *n < 64)? / 8).ok()?;
                 Some(moved(&a, width, if op.code() == OpCode::CPUI_INT_LEFT { bytes } else { -bytes }))
             }
+            (OpCode::CPUI_BOOL_AND, Some((b, _))) if a[0] == Byte::Known(0) || b[0] == Byte::Known(0) => Some(literal(0)),
             (code @ (OpCode::CPUI_INT_AND | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR), Some((b, _))) => {
                 Some(std::array::from_fn(|i| bitwise(code, a[i], b[i])))
             }
@@ -289,7 +292,12 @@ impl Body<'_> {
         match op.code() {
             OpCode::CPUI_CALLOTHER => {
                 let (id, n) = self.value(state, op.get_in(0)?)?;
-                return (op.get_out().is_none() && self.stops.contains(number(&id, n))).then_some(());
+                if op.get_out().is_none() && self.stops.contains(number(&id, n)) { return Some(()); }
+                if !self.forget { return None; }
+                state.storage = (0..TRACKED).map(|at| ((self.sp.0, at), Byte::Other)).collect();
+                state.memory.clear();
+                state.stale = true;
+                return Some(());
             }
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                 let kept = if self.settled(state, &self.heads) { self.calls.get(&id).map_or(0, |held| held.kept) } else { 0 };
@@ -465,7 +473,7 @@ impl<L: FnMut(&Address, u32) -> Option<Funcdata>> Callees<'_, L> {
         let Some(body) = (self.lift)(at, INSTRUCTIONS).filter(returns) else { return nothing };
         let calls = body.call_specs().iter().map(|fc| (fc.get_op(), self.held(fc.get_entry_address()))).collect();
         let (operands, stops, heads, sp, memory) = (self.operands, self.stops, self.heads, self.sp, self.memory);
-        let Some((kept, result, _)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory }.follow()
+        let Some((kept, result, _)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory, forget: false }.follow()
             .filter(|(_, _, stores)| *stores || works(&body)) else { return nothing };
         let (read, _) = demand(&body, self.captured, sp.0, |id| calls.get(&id).copied().unwrap_or_default());
         let held = Held { kept, read, result };
@@ -556,11 +564,51 @@ pub(super) fn left_alone(
     }
     if !found.is_empty() {
         let calls = BTreeMap::new();
-        let body = Body { data, operands, calls: &calls, stops, heads, sp, memory };
+        let body = Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false };
         let settled = if jumps_known(data) { body.settled_calls() } else { None }.unwrap_or_default();
         found.retain(|call, _| settled.contains(call));
     }
     found
+}
+
+/// The bytes of both operands that do not matter to an operation of the raw body `data`,
+/// whatever way leads there: all if the result is a constant, and for an AND those where the
+/// other operand is zero. So a sum that cannot saturate does not depend on the test for it.
+/// That depends on the register `mode`: only a body that writes it is followed.
+pub(super) fn idle_operands(
+    data: &Funcdata, operands: &Operands, groups: &Groups, stops: Stops, mode: Loc,
+) -> BTreeMap<OpId, [u8; 2]> {
+    let writes = |id| data.obank().get(id).and_then(|op| location(data, op.get_out()?)).is_some_and(|at| at.overlaps(mode));
+    if !data.obank().iter_alive().any(writes) || !jumps_known(data) {
+        return BTreeMap::new();
+    }
+    let base = || {
+        let stack = data.get_arch().manage().get_stack_space()?;
+        let sp = stack.get_spacebase(0).ok()?;
+        Some((Loc(sp.space.as_ref()?.get_index(), sp.offset, sp.size as i32), stack.get_contain()?.get_index() as u64))
+    };
+    let Some((sp, memory)) = base() else { return BTreeMap::new() };
+    let calls = BTreeMap::new();
+    let body = Body { data, operands, calls: &calls, stops, heads: HEADS.map(|i| groups[i].count_location()), sp, memory, forget: true };
+    let first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: true, at: None };
+    let mut idle = BTreeMap::new();
+    let done = body.walk(first, |id, code, state| {
+        // A later visit knows less, so it replaces what an earlier one found.
+        idle.remove(&id);
+        let Some(op) = data.obank().get(id) else { return };
+        let size = op.get_out().and_then(|vn| data.vbank().get(vn)).map_or(0, |v| v.get_size() as usize);
+        if (1..=8).contains(&size) && body.compute(state, id, size).is_some_and(|word| number(&word, size).is_some()) {
+            idle.insert(id, [0xff; 2]);
+            return;
+        }
+        if code != OpCode::CPUI_INT_AND { return; }
+        let zero = [1, 0].map(|slot| {
+            let Some((word, size)) = op.get_in(slot).and_then(|vn| body.value(state, vn)) else { return 0 };
+            (0..size).filter(|&i| word[i] == Byte::Known(0)).fold(0, |bytes, i| bytes | 1 << i)
+        });
+        if zero != [0; 2] { idle.insert(id, zero); }
+    });
+    if done.is_some() { idle } else { BTreeMap::new() }
 }
 
 /// The bytes that each direct call of `data` leaves as they were, of the registers
@@ -585,7 +633,7 @@ pub(super) fn find(
     // the call. Here the write only changes the word it names.
     if data.call_specs().iter().any(|fc| !settled.contains(&fc.get_op())) && jumps_known(data) {
         let calls = BTreeMap::new();
-        settled.extend(Body { data, operands, calls: &calls, stops, heads, sp, memory }.settled_calls().unwrap_or_default());
+        settled.extend(Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false }.settled_calls().unwrap_or_default());
     }
     let mut known = BTreeMap::from([(data.get_address().get_offset(), Held::default())]);
     let direct: Vec<_> = data.call_specs().iter().filter(|fc| {

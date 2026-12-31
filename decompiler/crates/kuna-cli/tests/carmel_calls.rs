@@ -2474,24 +2474,45 @@ fn a_register_that_only_a_pending_write_lets_through_is_no_argument() {
     assert!(function(&c, "sub_60").contains("entryR5()"), "{c}");
 }
 
+/// A test of bit 15 reads one byte of the accumulator, so it asks for no guard byte.
+#[test]
+fn a_bit_test_asks_for_no_guard_byte_of_its_accumulator() {
+    // call 0x60; *(r0+5) = a0l; return
+    let mut code = [&call(0x20)[..], &[0x900005, 0xc36082], &RETURN].concat();
+    code.resize(0x20, N);
+    // testbit(a0,0xf); if (eq1) skip a0l = 7; return
+    code.extend([0x30f01e, N, 0x281c18, N]);
+    code.extend([SEVEN, [N, N]].concat());
+    code.extend(RETURN);
+    code.extend([N; 8]);
+    let file = write("bit-test", &raw(&code));
+    let (c, h, _) = export(&file, &RAW);
+    std::fs::remove_file(file).unwrap();
+    assert!(!c.contains("entryGuard") && !c.contains("resultGuard"), "{h}\n{c}");
+}
+
 /// A sum of 40 bits also sets flags and extends the sign of its operands, but its low word
 /// depends on their guard bytes only if it saturates. A product with an unsigned factor
-/// never does. A signed one does where `ecfg` says so, and that is not known here.
+/// never does, and a signed one does not in a mode that the function itself sets to 0.
 #[test]
 fn a_sum_asks_for_a_guard_byte_only_where_it_can_saturate() {
-    for (product, asks) in [(0xaa89a1, false), (0xa889a1, true)] {
+    const SIGNED: u32 = 0xa889a1;
+    const UNSIGNED: u32 = 0xaa89a1;
+    for (product, mode, asks) in [(UNSIGNED, None, false), (SIGNED, None, true), (SIGNED, Some(4), true), (SIGNED, Some(0), false)] {
         // call 0x60; *(r0+5) = a0l; return
         let mut code = [&call(0x20)[..], &[0x900005, 0xc36082], &RETURN].concat();
         code.resize(0x20, N);
-        // a1l = 0x4d6; a1 += a0l * 0xf; a0l = a1l; cmp(a2l,4); if (eq1) skip a0l = 7; return
-        code.extend([0x8004d6, 0xc64244, N, N, 0x8f000f, product, N, N, 0x31aa02, N, 0x8f0004, 0xc2424a, 0x281c18, N]);
+        // ecfg = mode; a1l = 0x4d6; a1 += a0l * 0xf; a0l = a1l; cmp(a2l,4); if (eq1) skip a0l = 7; return
+        code.extend(mode.map_or([N, N], |mode| [0x800000 | mode, 0xc64300]));
+        code.extend([N, N, N, N, 0x8004d6, 0xc64244, N, N, 0x8f000f, product, N, N]);
+        code.extend([0x31aa02, N, 0x8f0004, 0xc2424a, 0x281c18, N]);
         code.extend([SEVEN, [N, N]].concat());
         code.extend(RETURN);
         code.extend([N; 8]);
-        let file = write(&format!("sum-{product:x}"), &raw(&code));
+        let file = write(&format!("sum-{product:x}-{mode:?}"), &raw(&code));
         let (c, h, _) = export(&file, &RAW);
         std::fs::remove_file(file).unwrap();
-        assert_eq!(c.contains("entryGuard1"), asks, "{product:x}: {h}\n{c}");
-        assert!(!c.contains("resultGuard"), "{product:x}: {h}\n{c}");
+        assert_eq!(c.contains("entryGuard1"), asks, "{product:x} {mode:?}: {h}\n{c}");
+        assert!(!c.contains("resultGuard"), "{product:x} {mode:?}: {h}\n{c}");
     }
 }

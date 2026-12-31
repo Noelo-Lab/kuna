@@ -5830,8 +5830,10 @@ entered with reads the variable itself. `kuna_callguards.rs (due)` decompiles a 
 its callee turns out to read a byte that it did not set. Which bytes a function reads is
 first estimated from its raw p-code (`kuna_guarddemand.rs`). The low word of a sum depends on
 the guard bytes of its operands only if the sum can saturate. That of a product with an
-unsigned factor never does, so its p-code has no limiter. For any other product the estimate
-asks for the byte, whatever `ecfg` is.
+unsigned factor never does, so its p-code has no limiter. No other sum does either where the
+function itself turns saturation off in `ecfg` (`kuna_keptregisters.rs (idle_operands)`). In
+an unknown mode the estimate asks for the byte, also if a value is stated for the entry: that
+holds for the function's own C, and its callers do not rely on it.
 
 Another call leaves no known byte in these registers; the C then has an `entry-guard` warning at the call and no assignment. An
 indirect call, and a caller or callee outside the run, are not covered: a linked program has

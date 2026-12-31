@@ -9,10 +9,12 @@ macro bitFlags(value, shift) { arFlags(0:1, 0:1, 0:1, value == 0, 0:1, 0:1, 8:2,
 @define BIT_MEMORY "($(BIT_INDEXED) | $(BIT_STEPPED))"
 @define BIT_CHANGES "(word12to12=0 | word13to13=0)"
 
+# As a constant it says which bytes of the accumulator a test does not read.
+BitWideMask: bitWideMask is bitNumber [ bitWideMask = 1 << bitNumber; ] { export *[const]:5 bitWideMask; }
 BitWideOp: "" is bitName=0 & bitNumber & Wide { <<COMMIT>> Wide = Wide & ~(1:5 << bitNumber); }
 BitWideOp: "" is bitName=1 & bitNumber & Wide { <<COMMIT>> Wide = Wide | (1:5 << bitNumber); }
 BitWideOp: "" is bitName=2 & bitNumber & Wide { <<COMMIT>> Wide = Wide ^ (1:5 << bitNumber); }
-BitWideOp: "" is bitName=3 & bitNumber & Wide { <<COMMIT>> Wide = Wide & (1:5 << bitNumber); }
+BitWideOp: "" is bitName=3 & BitWideMask & Wide { <<COMMIT>> Wide = Wide & BitWideMask; }
 BitWordOp: "" is bitName=0 & modeBit & Input & Result { <<COMMIT>> Result = Input & ~(1:2 << modeBit); }
 BitWordOp: "" is bitName=1 & modeBit & Input & Result { <<COMMIT>> Result = Input | (1:2 << modeBit); }
 BitWordOp: "" is bitName=2 & modeBit & Input & Result { <<COMMIT>> Result = Input ^ (1:2 << modeBit); }
@@ -113,7 +115,8 @@ FullBitWordOp: "" is fullBitName=0 & fullBitNumber { leftResult = leftInput & (1
 FullBitWordOp: "" is fullBitName=1 & fullBitNumber { leftResult = leftInput | (1:2 << fullBitNumber); }
 FullBitWordOp: "" is fullBitName=2 & fullBitNumber { leftResult = leftInput ^ (1:2 << fullBitNumber); }
 FullBitWordOp: "" is fullBitName=3 & fullBitNumber { leftResult = leftInput & ~(1:2 << fullBitNumber); }
-FullBitWideOp: "" is fullBitName=0 & fullBitNumber { leftWide = leftWide & (1:5 << fullBitNumber); }
+FullBitWideMask: bitWideMask is fullBitNumber [ bitWideMask = 1 << fullBitNumber; ] { export *[const]:5 bitWideMask; }
+FullBitWideOp: "" is fullBitName=0 & FullBitWideMask { leftWide = leftWide & FullBitWideMask; }
 FullBitWideOp: "" is fullBitName=1 & fullBitNumber { leftWide = leftWide | (1:5 << fullBitNumber); }
 FullBitWideOp: "" is fullBitName=2 & fullBitNumber { leftWide = leftWide ^ (1:5 << fullBitNumber); }
 FullBitWideOp: "" is fullBitName=3 & fullBitNumber { leftWide = leftWide & ~(1:5 << fullBitNumber); }

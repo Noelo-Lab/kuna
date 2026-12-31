@@ -73,6 +73,9 @@ struct Follower<'a> {
     /// function is decompiled.
     flags: Place,
     calculations: Vec<uintb>,
+    /// The bytes of both operands that do not matter to the result, as in the test whether a sum
+    /// saturates in a mode where none does.
+    idle: BTreeMap<OpId, [u8; 2]>,
     /// The guard bytes that a call leaves as they were, so what reads them behind it reads
     /// what was there before.
     kept: &'a BTreeMap<OpId, Guards>,
@@ -181,7 +184,11 @@ impl Follower<'_> {
         }
         for slot in 0..op.num_input() {
             let Some(((space, offset), size)) = op.get_in(slot).and_then(place) else { continue };
+            let idle = self.idle.get(&id).and_then(|idle| idle.get(slot as usize)).copied().unwrap_or(0);
             for i in 0..size {
+                if i < 8 && idle >> i & 1 != 0 {
+                    continue;
+                }
                 let of = match self.goes_to(op, slot, i) {
                     Some((from, to)) => (from.max(0)..to.saturating_add(1).min(needed.len() as int4))
                         .fold(0, |all, n| all | needed[n as usize]),
@@ -316,7 +323,7 @@ impl Flow {
             .filter(|space| space.get_type() == spacetype::IPTR_INTERNAL)
             .map(|space| space.get_index())
             .collect();
-        let target: BTreeMap<_, Key> = data
+        let target: BTreeMap<OpId, Key> = data
             .call_specs()
             .iter()
             .filter_map(|fc| {
@@ -347,7 +354,18 @@ impl Flow {
             }
         }
         calculations.sort_unstable();
-        let follower = Follower { data, guards, in_flight, temporaries, callees, flags, calculations, kept };
+        let mut follower = Follower { data, guards, in_flight, temporaries, callees, flags, calculations, idle: BTreeMap::new(), kept };
+        let flow = Self::follow(&follower, &target)?;
+        if flow.entry.iter().chain(flow.calls.iter().flat_map(|(_, behind)| behind)).all(|needed| needed & ALWAYS == 0) {
+            return Some(flow);
+        }
+        follower.idle = crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::idle_operands(arch, data);
+        if follower.idle.is_empty() { Some(flow) } else { Self::follow(&follower, &target) }
+    }
+
+    /// Follow each use back until nothing changes. `target` has the callees of direct calls.
+    fn follow(follower: &Follower, target: &BTreeMap<OpId, Key>) -> Option<Flow> {
+        let data = follower.data;
         let mut calls = BTreeMap::new();
         let mut before: BTreeMap<BlockId, Live> = BTreeMap::new();
         let mut work: VecDeque<BlockId> = (0..data.bblocks_get_size()).rev().map(|i| data.bblocks_get_block(i)).collect();

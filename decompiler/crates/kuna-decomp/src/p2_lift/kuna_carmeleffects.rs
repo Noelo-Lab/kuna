@@ -57,6 +57,17 @@ pub(crate) fn guards_left_alone(
     found.into_iter().map(|(call, kept)| (call, std::array::from_fn(|n| whole(kept, n)))).collect()
 }
 
+/// The bytes of operands that do not matter to the raw body `data` in the mode that it sets
+/// itself in `ecfg` ([`kuna_keptregisters::idle_operands`]). A value stated for its entry does
+/// not count: its callers learn only what holds without.
+pub(crate) fn idle_operands(arch: &Architecture, data: &Funcdata) -> BTreeMap<OpId, [u8; 2]> {
+    let (Some(groups), Some(operands)) = (groups(arch), Operands::new(arch)) else { return BTreeMap::new() };
+    let mode = arch.translate().get_register_data("ecfg").ok()
+        .and_then(|r| Some(Loc(r.space.as_ref()?.get_index(), r.offset, i32::try_from(r.size).ok()?)));
+    let Some(mode) = mode else { return BTreeMap::new() };
+    kuna_keptregisters::idle_operands(data, &operands, &groups, Stops::new(arch), mode)
+}
+
 /// The bytes of what can be in flight where a function returns or calls another one. The
 /// copies of the accumulators that every issue makes for the next one are left out.
 pub(crate) fn in_flight(arch: &Architecture) -> Option<std::collections::BTreeSet<(i32, u64)>> {
