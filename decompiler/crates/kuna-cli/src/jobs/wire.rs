@@ -15,7 +15,7 @@ use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC4";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES23";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES24";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
