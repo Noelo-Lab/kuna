@@ -381,7 +381,10 @@ LOAD/STORE convert between pointer and pointee (`propagate_to_pointer` /
 yields field pointers. A variable index keeps a record pointer when its
 scale in addresses spans a whole number of records. For instance, a scale
 of four 16-bit words steps over one eight-byte record, so its second
-four-byte field at word two still reads `p[i].y`. A word address in padding
+four-byte field at word two still reads `p[i].y`. Even if one record spans
+a fractional word count, a scaled displacement may reach another record:
+three 16-bit words span two three-byte records. Keep the declared pointer
+type there, but don't round a record into an index. A word address in padding
 or a field starting partway through a word keeps the arithmetic instead of
 naming a missing or misaligned member. XOR/AND propagate only enums and float
 sign-manipulation idioms, OR only enums; PIECE/SUBPIECE map between a composite

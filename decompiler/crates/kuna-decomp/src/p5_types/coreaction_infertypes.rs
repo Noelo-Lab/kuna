@@ -1563,7 +1563,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4, unit: 
                                 // Multiplying by -1: assume a pointer difference.
                                 return (2, 0);
                             }
-                            if !whole_elements(mult, sz, unit) {
+                            if !whole_displacement(mult, sz, unit) {
                                 return (2, 0);
                             }
                         }
@@ -1589,6 +1589,21 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4, unit: 
 /// Divide the size rather than multiplying a possibly full-width scale.
 fn whole_elements(scale: uintb, bytes: int4, unit: u32) -> bool {
     unit != 0 && (bytes == 0 || (bytes as u32 % unit == 0 && scale % uintb::from(bytes as u32 / unit) == 0))
+}
+
+/// INT_MULT may span several records even if one record isn't addressable
+/// as a PTRADD step. Reduce `bytes | scale * unit` before testing the scale
+/// so even a full-width multiplier cannot overflow.
+fn whole_displacement(scale: uintb, bytes: int4, unit: u32) -> bool {
+    if unit == 0 || bytes == 0 {
+        return unit != 0;
+    }
+    let size = bytes as u32;
+    let (mut a, mut b) = (unit, size % unit);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    scale % uintb::from(size / a) == 0
 }
 
 /// C++ `TypeOpIntAdd::propagateAddIn2Out` (typeop.cc:1217): propagate a pointer
@@ -2213,6 +2228,18 @@ mod propagate_type_tests {
         f.set_default_alignment_map();
         f.set_max_basetype_size(8);
         f
+    }
+
+    #[test]
+    fn scaled_address_can_span_multiple_fractional_records() {
+        assert!(!whole_elements(3, 3, 2));
+        for (scale, expected) in [(2, false), (3, true), (4, false), (uintb::MAX - 1, false), (uintb::MAX, true)] {
+            assert_eq!(whole_displacement(scale, 3, 2), expected);
+        }
+        assert!(whole_displacement(3, 6, 4));
+        assert!(!whole_displacement(2, 6, 4));
+        assert!(whole_displacement(1, 0, 2));
+        assert!(!whole_displacement(1, 3, 0));
     }
 
     #[test]
