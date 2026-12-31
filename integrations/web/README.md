@@ -9,7 +9,7 @@ server, no backend, no upload. One static bundle, split into the two sites at de
 |---|---|
 | `/` | **Landing** — what kuna is, a side-by-side compare section, the three project goals. Inert: no wasm, no network. |
 | `/dev-viz/` | **Development record** — phase activity, what each phase holds and the order its passes run in, commit cadence, option provenance, DecBench evidence, and the autonomous improvement loop. Generated from tracked repository evidence at build time. |
-| `/decompile/` | **The decompiler** — full screen, in plain words, in the site's Noelo palette (dark by default, light on a toggle) with its own app type: open an ELF/PE/Mach-O (the *Open file* button, or drop it anywhere) and read one function as its code (C or Rust), assembly, bytes and stack frame linked line by line, double-click a global to see its data, an Explain panel for whatever is selected, renames/retypes/prototypes/notes and byte patches the engine applies, a patched-program download, and a changes file the CLI replays. *Show hints* (off by default; `?student=true` turns it on) adds the teaching notes and the hover cards that explain what the pointer rests on. *Collaborate* starts a live session with no server: up to 8 people on one program, each other's edits, pointers and pings, the program sent to whoever joins (invite link, reply link; tabs of one browser need only the invite), on one network or, with *Connect across the internet* ticked, across it through Cloudflare's STUN server. |
+| `/decompile/` | **The decompiler** — full screen, in plain words, in the site's Noelo palette (dark by default, light on a toggle) with its own app type: open an ELF/PE/Mach-O, or the Intel HEX file of an AVR microcontroller (the page asks which processor it is for), with the *Open file* button or by dropping it anywhere, and read one function as its code (C or Rust), assembly, bytes and stack frame linked line by line, double-click a global to see its data, an Explain panel for whatever is selected, renames/retypes/prototypes/notes and byte patches the engine applies, a patched-program download, and a changes file the CLI replays. *Show hints* (off by default; `?student=true` turns it on) adds the teaching notes and the hover cards that explain what the pointer rests on. *Collaborate* starts a live session with no server: up to 8 people on one program, each other's edits, pointers and pings, the program sent to whoever joins (invite link, reply link; tabs of one browser need only the invite), on one network or, with *Connect across the internet* ticked, across it through Cloudflare's STUN server. |
 
 The engine (Ghidra's decompiler, ported to Rust) compiles to `wasm32-wasip1` and runs in
 the page under a pure-JS WASI shim; the SLEIGH specs and the binary you decompile live in
@@ -173,6 +173,7 @@ node integrations/web/test/decompile-learn.mjs
 node integrations/web/test/decompile-groups.mjs
 node integrations/web/test/decompile-strings.mjs
 node integrations/web/test/decompile-data.mjs
+node integrations/web/test/decompile-words.mjs
 node integrations/web/test/decompile-base64.mjs
 node integrations/web/test/decompile-collab.mjs
 node integrations/web/test/decompile-collab-cases.mjs
@@ -188,6 +189,7 @@ node integrations/web/test/decompile-worker.mjs
 # I. The decompiler page in headless Chrome over the DevTools protocol (skips without Chrome).
 node integrations/web/test/decompile-browser.mjs
 node integrations/web/test/decompile-data-browser.mjs [--shots DIR]
+node integrations/web/test/decompile-hex-browser.mjs [--shots DIR]
 
 # J. Live sessions: tabs of one Chrome, then two Chrome processes over WebRTC.
 node integrations/web/test/decompile-collab-browser.mjs [--shots DIR]   # COLLAB_TRACE=1 traces links on a failure
@@ -230,6 +232,12 @@ node integrations/web/test/decompile-collab-rtc.mjs [--late 60]
   prints for `fixtures/globals.elf` and its stripped twin: values decoded by type
   (integers, text, pointers, arrays and structs), bytes that start as zeros, unlabelled
   bytes, who uses an item, escaping.
+- **`decompile-words.mjs`** pins programs whose addresses count words (AVR): places in
+  the code and in data memory, byte rows, links, directives, and data the file does not
+  hold.
+- **`decompile-hex-browser.mjs`** opens an Intel HEX file of AVR flash by picking,
+  dropping and pasting it: the processor question, a damaged file, calls, data memory,
+  text in flash and the gap between its parts.
 - **`decompile-render/session/bytes/learn/groups.mjs`** pin the decompiler page's pure
   modules from the source tree: the shared highlighter (`highlight*` output byte for
   byte), the token stream and its per-line fallback, the index and the assembly rows (as

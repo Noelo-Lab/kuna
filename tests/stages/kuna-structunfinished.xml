@@ -1,0 +1,55 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A structuring that stopped half way is not printed.
+
+    No loop is left here, no edge looks like a goto, and still some blocks do not
+    fold. The error was dropped and the unfinished tree printed: the tests of blocks 8
+    and 9 stood alone as statements. Every jump is now a goto instead.
+
+    Blocks of 0x30 bytes from 0x1000. Each stores its number and then goes on; `in`
+    are globals at 0x3100.
+      1: switch (in[0] & 1)  6, 8
+      2: switch (in[1] & 1)  5, 2
+      3: if (in[2] == 0) go to 12
+      4: if (in[3] == 0) go to 11
+      5: if (in[4] == 0) go to 12
+      6: if (in[5] == 0) go to 8
+      7: if (in[6] == 0) go to 9
+      8: if (in[7] == 0) go to 4
+      9: if (in[8] == 0) go to 3
+     10: switch (in[9] & 3)  5, 3, 6, 7
+     11: if (in[10] == 0) go to 8
+     12: if (in[11] == 0) go to 11
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+c7050030000001000000a10031000083e001ff2485002000009090909090909090909090909090909090909090909090
+c7050430000002000000a10431000083e001ff2485082000009090909090909090909090909090909090909090909090
+c7050830000003000000a10831000085c00f8499010000e9140000009090909090909090909090909090909090909090
+c7050c30000004000000a10c31000085c00f8439010000e9140000009090909090909090909090909090909090909090
+c7051030000005000000a11031000085c00f8439010000e9140000009090909090909090909090909090909090909090
+c7051430000006000000a11431000085c00f8449000000e9140000009090909090909090909090909090909090909090
+c7051830000007000000a11831000085c00f8449000000e9140000009090909090909090909090909090909090909090
+c7051c30000008000000a11c31000085c00f8429ffffffe9140000009090909090909090909090909090909090909090
+c7052030000009000000a12031000085c00f84c9feffffe9140000009090909090909090909090909090909090909090
+c705243000000a000000a12431000083e003ff2485102000009090909090909090909090909090909090909090909090
+c705283000000b000000a12831000085c00f8459ffffffe9140000009090909090909090909090909090909090909090
+c7052c3000000c000000a12c31000085c00f84b9ffffffe9140000009090909090909090909090909090909090909090
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">
+f010000050110000c010000030100000c010000060100000f010000020110000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="f"/>
+</binaryimage>
+<script>
+  <com>load function f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STRUCTUNFINISHED #1: no test stands alone as a statement" min="0" max="0">^ *\(!?dat_31[0-9a-f]+\);</stringmatch>
+<stringmatch name="STRUCTUNFINISHED #2: the test of block 8 has its if" min="1" max="1">^ *if \(!?dat_311c\)</stringmatch>
+<stringmatch name="STRUCTUNFINISHED #3: the test of block 9 has its if" min="1" max="1">^ *if \(!?dat_3120\)</stringmatch>
+<stringmatch name="STRUCTUNFINISHED #4: every block but the unused 2 is printed once" min="11" max="11">^ *dat_30[0-9a-f]+ = </stringmatch>
+</decompilertest>

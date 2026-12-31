@@ -109,6 +109,16 @@ fn w10_loadimage_value_big_endian_shifts_high_bytes_down() {
 }
 
 #[test]
+fn final_jump_table_entry_needs_no_bytes_from_the_next_region() {
+    for (big, value) in [(false, 0x563412), (true, 0x123456)] {
+        let (arch, ram) = arch_with_image(big, 0x200, vec![0x12, 0x34, 0x56]);
+        let addr = Address::new(ram, 0x200);
+        assert_eq!(arch.get_load_image_value(&addr, 3).unwrap(), value);
+        assert!(arch.get_load_image_value(&addr, 4).is_err());
+    }
+}
+
+#[test]
 fn w10_loadimage_value_out_of_image_propagates_dataunavail() {
     let (arch, ram) = arch_with_image(false, 0x1000, vec![0u8; 8]);
     let addr = Address::new(Rc::clone(&ram), 0x2000); // outside the window

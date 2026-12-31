@@ -227,6 +227,27 @@ fn word_addressed_targets_scale_base_and_entries_to_byte_offsets() {
 }
 
 #[test]
+fn image_labels_do_not_resolve_to_same_offset_peripherals() {
+    let fixture = RawFixture::new("avr-labels", &[0x08, 0x95]);
+    let mut program = bootstrap_from_raw(
+        &fixture.0.to_string_lossy(), "avr8:LE:16:default", 0x10, &[0x10], None, &specs(),
+    ).unwrap();
+    program.commit_pending_analysis().unwrap();
+    program.set_assertions(vec![Directive {
+        raw: "data 0x10 int table".into(),
+        body: Body::Data { addr: 0x10, space: None, decl: "int table".into() },
+    }]);
+    assertions::apply_program_scoped(&mut program);
+    // Code word 0x10 and PINF in mem both have byte offset 0x20.
+    let image = program.global_data_symbols();
+    assert!(image.iter().any(|(n, v, _)| n == "table" && *v == 0x20));
+    assert!(!image.iter().any(|(n, _, _)| n == "PINF"));
+    assert!(program.global_data_symbol_addresses().iter().any(|(n, a, _)| {
+        n == "PINF" && a.get_offset() == 0x20 && program.read_bytes_at(a, 1).is_none()
+    }));
+}
+
+#[test]
 fn raw_console_reports_word_addresses_in_target_units() {
     let fixture = RawFixture::new("raw-word-report", &[0, 0, 0x08, 0x95]);
     let roots = specs();
