@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: 64-bit subtraction and unsigned saturation. SUBX and SUBC took their
+     carry from terms that cancel, and ADDS.U limited the already wrapped sum. -->
+<bytechunk space="ram" offset="0x0">0b64c0200b75d0300090</bytechunk>
+<bytechunk space="ram" offset="0x20">0b5430200090</bytechunk>
+<symbol space="ram" offset="0x0" name="sub64"/>
+<symbol space="ram" offset="0x20" name="addsat"/>
+</binaryimage>
+<script>
+  <com>lo fu sub64</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu addsat</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore arithmetic #1: SUBX hands its carry to SUBC" min="1" max="1">^  return CONCAT44\(a1 \+ ~a3 \+ \(uint4\)\(\(uint1\)\(v1 &gt;&gt; 0x20\) &amp; 1\),\(int4\)v1\);</stringmatch>
+<stringmatch name="TriCore arithmetic #2: ADDS.U saturates the carry out of the sum" min="1" max="1">^  return \(uint4\)\(\(uint8\)a0 \+ a1\) \| -\(uint4\)\(uint1\)\(\(uint8\)a0 \+ a1 &gt;&gt; 0x20\);</stringmatch>
+</decompilertest>

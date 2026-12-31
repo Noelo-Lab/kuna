@@ -1,0 +1,25 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+480fbec748c1e80809c6c1ee048931c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="sign_or"/>
+<bytechunk space="ram" offset="0x1100" readonly="true">
+554889e56689f8668945fe0fb745fe2500ff0000668945fc480fbf45fc48c1e8208845fb0fb645fbc1f8030fb6c05dc3
+</bytechunk>
+<symbol space="ram" offset="0x1100" name="high_byte"/>
+</binaryimage>
+<script>
+<com>parse line extern void sign_or(int1 a,uint8 b,uint8 c,uint4 *out);</com>
+<com>parse line extern uint1 high_byte(uint2 x);</com>
+<com>lo fu sign_or</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu high_byte</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="signform width #1: the sign bits of a byte fill the wider word they are ored into" min="1" max="1">^  \*out = \(\(uint4\)b \| \(int4\)\(a &gt;&gt; 7\)\) &gt;&gt; 4;</stringmatch>
+<stringmatch name="signform width #2: the sign bits of a short are still there after a truncation to a byte" min="1" max="1">^  return \(int4\)\(uint1\)\(\(int2\)x &gt;&gt; 0xf\) &gt;&gt; 3;</stringmatch>
+</decompilertest>
