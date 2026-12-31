@@ -66,8 +66,9 @@ sources; `slacomp` produces the same digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
 instructions with a 32-bit general destination, the scale of the half-precision
-fixed-point conversions and the bit copy of the half-precision `FMOV`. It was
-regenerated with `slacomp`, which reproduces the previous digest on the previous sources.
+fixed-point conversions, the bit copy of the half-precision `FMOV` and the unsigned
+conversions of a single or a double to 32 bits. It was regenerated with `slacomp`, which
+reproduces the previous digest on the previous sources.
 
 The x86 entries include the width-specific x87 integer-conversion operations,
 the control-word writes of `FXRSTOR` and `XRSTOR`/`XRSTORS`, and the signed
@@ -232,6 +233,11 @@ The ARM entry includes the carry of the VFP compares (`FloatVectorCompare` in
 macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
+
+The Hexagon entry includes the `vhist` constructors and the bit 27 that the
+set-and-jump compounds require to be clear. The pinned C++ compiler reproduces
+the previous digest on the previous sources and matches the Rust compiler on
+the updated ones.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both

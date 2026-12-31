@@ -2537,6 +2537,10 @@ group):
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_7.rs` | signed div/mod idioms, segments, pointer flow, predication, float compares | `RuleSignDiv2`, `RuleSignMod2nOpt`, `RuleModOpt`, `RuleSegment`, `RulePtrFlow`, `RuleConditionalMove` (group `conditionalexe`), `RuleFloatCast`, `RuleIgnoreNan` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_8.rs` | int↔float conversion recovery, bit-counting booleans, float sign ops, compare splitting | `RuleUnsigned2Float`, `RuleThreeWayCompare`, `RulePopcountBoolXor`, `RuleLzcountShiftBool`, `RuleFloatSign`, `RuleOrCompare`, `RuleFuncPtrEncoding`, `RulePiecePathology` (group `protorecovery`), cleanup-pool `RuleExpandLoad` |
 
+`RuleSborrow` always folds the signed overflow bit of `x - x` to false
+when both inputs are the same SSA value. Two reads of the same register
+separated by a write need not be the same value.
+
 `RulePiecePathology` keeps a function from returning bits a call left
 undefined. A call whose prototype declares an output narrower than its register
 writes only that output; the convention's `killedbycall` clobber of the rest
@@ -3955,6 +3959,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+Splitting a STORE of a loaded value frees the pointer computation of the LOAD and
+then the STORE's. When both read the same pointer (`*p = *p`), freeing the first
+also frees where the second starts, so `RootPointer::free_pointer_chain` moves the
+STORE's start past each Varnode it frees; upstream continues from the freed one.
 A constant for a register stays whole where its type is text: the string analysis takes a
 number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
 constant to memory is split, because `strcpy(buf, "null")` compiles to that.
