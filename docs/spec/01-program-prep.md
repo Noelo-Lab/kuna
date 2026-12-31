@@ -13518,6 +13518,15 @@ are named as a serial run names them whatever the order, and on musl `libc.so`
 (and its stripped copy) and `libstdc++.so` for ARM the output is byte-identical
 with and without the chain.
 
+(kuna) **Relative skips** (always on). Hexagon `if (p0) jump` lifts to a p-code
+relative `CBRANCH` past its own `BRANCH`, to the end of the instruction. That is
+a way on to the next instruction although the last op is a `BRANCH`, so
+`classify` gives the jump a target and a fall-through, as any conditional branch
+has. Without the fall-through, a function whose return is behind such a jump
+looked like an endless loop, was taken for no-return, and its callers lost all
+the code after the call. A skip over a `RETURN` or `BRANCHIND` is one of the
+instruction's flows, in the form of ARM's `bxne lr`.
+
 (kuna) **Condition skips** (always on). SLEIGH lifts a predicated instruction (`ldrne`,
 `moveq`, `popeq {..,pc}`, `bxne r3`, an instruction in a Thumb `it` block) to a
 `CBRANCH` to the next instruction ahead of its own ops: the path where the

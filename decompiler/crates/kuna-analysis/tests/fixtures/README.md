@@ -4483,6 +4483,18 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 Its two variadic functions hand their named parameters and a `va_list` on to a function that
 takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
 
+## `conditional_jump_hexagon.elf`: a return behind a conditional jump
+
+```
+clang --target=hexagon-unknown-elf -mv60 -O2 -mno-packets -fno-align-functions \
+  -fno-unroll-loops -c conditional_jump_hexagon.c -o conditional_jump_hexagon.o
+ld.lld -Ttext=0x20000 -e caller conditional_jump_hexagon.o -o conditional_jump_hexagon.elf
+```
+
+clang and LLD 23.1.7; 66,156 bytes, SHA-256
+`70b1020ccd5ffb366964b977aba4601f3f57d5f43fc294cc7770f00a58b50e9c`. Used by
+`kuna-cli/tests/hexagon_conditional_jump.rs`.
+
 ## `object_hexagon.o`, `object_pic_hexagon.o`: references in an object file
 
 ```
