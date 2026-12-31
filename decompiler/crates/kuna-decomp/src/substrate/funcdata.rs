@@ -2079,8 +2079,17 @@ impl Funcdata {
         stated: std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     ) {
         if let Some(sp) = entry.get_space() {
-            self.kuna_protoorder_types.insert((sp.get_index(), entry.get_offset()), stated);
+            self.kuna_set_protoorder_types_by((sp.get_index(), entry.get_offset()), stated);
         }
+    }
+
+    /// (kuna `protoorder types`) The same by the key that `Architecture` files it under.
+    pub fn kuna_set_protoorder_types_by(
+        &mut self,
+        key: (int4, kuna_base::types::uintb),
+        stated: std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
+    ) {
+        self.kuna_protoorder_types.insert(key, stated);
     }
 
     /// (kuna `callrettype`) Record what the callee filed under `key` returns.

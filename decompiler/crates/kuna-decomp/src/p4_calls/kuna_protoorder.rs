@@ -365,6 +365,35 @@ pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc
     stated_argument_type(data, fc, slot).cloned()
 }
 
+/// (kuna `carmelc tasking`) Does the finished definition of the callee lack a parameter at
+/// `at`? Its C cannot read an argument there, and its compiler refuses a call that has one.
+pub(crate) fn untaken_in_tasking_c(data: &Funcdata, call: &FuncCallSpecs, at: &Address, size: int4) -> bool {
+    if !data.get_arch().tasking_c { return false; }
+    let Some(stated) = data.kuna_protoorder_types(call.get_entry_address()).filter(|stated| !stated.cut_short)
+    else { return false };
+    lacks_parameter(stated, at, size)
+}
+
+/// Does no parameter that the callee states overlap `[at, at + size)`?
+pub(crate) fn lacks_parameter(stated: &RecoveredTypes, at: &Address, size: int4) -> bool {
+    !stated.inputs.iter().chain(&stated.arguments).any(|(to, n, _)| {
+        to.get_space().zip(at.get_space()).is_some_and(|(a, b)| a.get_index() == b.get_index())
+            && to.get_offset() < at.get_offset() + size as u64 && at.get_offset() < to.get_offset() + *n as u64
+    })
+}
+
+/// (kuna `carmelc tasking`) The callee's pointer type for an argument of the pointer type `held`,
+/// where one of the two points to a struct that the other does not. ISO C has no such
+/// conversion without a cast, and `ccarm` refuses the call.
+pub(crate) fn record_cast_in_tasking_c(data: &Funcdata, op: OpId, slot: int4, held: &Datatype) -> Option<Rc<Datatype>> {
+    if !data.get_arch().tasking_c || slot < 1 { return None; }
+    let stated = stated_type_at(data, op, slot)?;
+    let (to, from) = (&stated.get_ptr_to()?, &held.get_ptr_to()?);
+    let void = |ct: &Rc<Datatype>| ct.get_metatype() == type_metatype::TYPE_VOID;
+    let record = |ct: &Rc<Datatype>| ct.get_metatype() == type_metatype::TYPE_STRUCT;
+    ((record(to) || record(from)) && !void(to) && !void(from) && to.get_name() != from.get_name()).then_some(stated)
+}
+
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
     let index = (slot - 1) as usize;
     let (addr, size) = fc.final_input_storage().get(index)?;
@@ -2001,6 +2030,10 @@ pub fn park_recovered(
     }
     let (mut pieces, mut storage) = match recovered_pieces(proto, name) {
         Ok(found) => found,
+        // The compiler of TASKING C refuses a call with an argument that the definition lacks.
+        Err(Decline::VoidVoid) if arch.tasking_c && mode.states_types_only() => {
+            (PrototypePieces { name: name.to_string(), ..PrototypePieces::default() }, Vec::new())
+        }
         Err(why) => {
             if matches!(why, Decline::Variadic) && mode.states_types_only() {
                 state_variadic(arch, entry, data, proto);
@@ -2319,7 +2352,7 @@ fn state_recovered_types(
         .zip(pieces.intypes.iter())
         .map(|((addr, size), ct)| (addr.clone(), *size, Rc::clone(ct)))
         .collect();
-    if inputs.is_empty() && output.is_none() && !says_nothing_taken {
+    if inputs.is_empty() && output.is_none() && !says_nothing_taken && !arch.tasking_c {
         return Err(Decline::VoidVoid);
     }
     let long = |size| arch.types().get_base(size, type_metatype::TYPE_UNKNOWN).ok();
@@ -2701,9 +2734,11 @@ pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::f
     }
     let own = stated_key(data.get_address());
     let mut entries: Vec<Address> = Vec::new();
+    let mut computed = false;
     for i in 0..data.num_calls() {
         let e = data.get_call_specs(i).get_entry_address().clone();
         if e.is_invalid() {
+            computed = true;
             continue;
         }
         entries.push(e);
@@ -2718,6 +2753,13 @@ pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::f
         }
         if let Some(named) = arch.kuna_protoorder_variadic.get(&key) {
             data.kuna_set_protoorder_variadic(&e, Rc::clone(named));
+        }
+    }
+    // The analysis can find that a computed call has one target, too late to come back here. In TASKING
+    // C its arguments have to fit the definition as well.
+    if computed && data.get_arch().tasking_c {
+        for (&key, stated) in &arch.kuna_protoorder_types {
+            if Some(key) != own { data.kuna_set_protoorder_types_by(key, Rc::clone(stated)); }
         }
     }
 }

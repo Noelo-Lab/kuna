@@ -110,16 +110,16 @@ fn argument(data: &Funcdata, space: &Rc<AddrSpace>) -> Option<Argument> {
     })
 }
 
-/// Where the convention puts a value of `size` bytes behind the parameters that
+/// Where the convention puts a value of `size` bytes, found at `at`, behind the other parameters that
 /// `active` has. `None` where it does not put those where they are: then their list is
 /// not the function's, and says nothing about the next one.
-fn next_storage(data: &Funcdata, active: &ParamActive, size: int4) -> Option<Address> {
+fn next_storage(data: &Funcdata, active: &ParamActive, at: &Address, size: int4) -> Option<Address> {
     let arch = data.get_arch();
     let types = arch.types()?;
     let model = data.get_func_proto().model();
     let entries = model.input_opt().filter(|list| list.is_positional())?.get_entry();
     let mut known: Vec<(u64, Address, Rc<Datatype>)> = Vec::new();
-    for trial in (0..active.get_num_trials()).map(|i| active.get_trial(i)).filter(|t| t.is_used()) {
+    for trial in (0..active.get_num_trials()).map(|i| active.get_trial(i)).filter(|t| t.is_used() && t.get_address() != at) {
         let (addr, width) = (trial.get_address().clone(), trial.get_size());
         let space = addr.get_space()?;
         let order = match space.get_type() {
@@ -176,12 +176,39 @@ fn is_register_space(space: &Rc<AddrSpace>) -> bool {
     space.get_type() == spacetype::IPTR_PROCESSOR && space.get_name() == "register"
 }
 
-/// Give `active` a trial for the stack parameter that only joined addresses read.
-/// Returns whether unnamed arguments follow it.
+/// The last named argument of a variadic function that the body reads as an ordinary word of the
+/// stack. Input recovery has a trial for it then, and only the address behind it is to be found.
+fn read_directly(data: &Funcdata, active: &ParamActive, space: &Rc<AddrSpace>) -> Option<Argument> {
+    let mut on_stack = (0..active.get_num_trials()).map(|i| active.get_trial(i)).filter(|t| {
+        t.is_used() && t.get_address().get_space().is_some_and(|s| s.get_index() == space.get_index())
+    });
+    let (last, None) = (on_stack.next()?, on_stack.next()) else { return None };
+    let (at, size) = (last.get_address().clone(), last.get_size());
+    let end = at.get_offset().checked_add(size as u64)?;
+    let mut behind = false;
+    for (offset, address) in addresses(data, space) {
+        if !data.get_func_proto().possible_input_param(&Address::new(Rc::clone(space), offset), 1) || uses(data, address).is_empty() {
+            continue;
+        }
+        let mut word = Word::default();
+        note(data, address, &mut word)?;
+        match offset {
+            _ if offset == end && word.taken && word.loaded.is_none() => behind = true,
+            _ if (at.get_offset()..end).contains(&offset) => {}
+            _ => return None,
+        }
+    }
+    behind.then_some(Argument { at, size, behind })
+}
+
+/// Give `active` a trial for the stack parameter that only joined addresses read, unless it has
+/// one. Returns whether unnamed arguments follow it.
 pub(crate) fn fill_own(data: &Funcdata, active: &mut ParamActive) -> bool {
     let Some(space) = data.get_arch().manage().get_stack_space() else { return false };
-    let Some(Argument { at, size, behind }) = argument(data, space) else { return false };
-    let Some(place) = next_storage(data, active, size) else { return false };
+    let direct = read_directly(data, active, space);
+    let known = direct.is_some();
+    let Some(Argument { at, size, behind }) = direct.or_else(|| argument(data, space)) else { return false };
+    let Some(place) = next_storage(data, active, &at, size) else { return false };
     // Behind a value that no register can hold, another argument can follow.
     let proven = if behind { in_registers(data.get_arch().manage(), &place) } else { place == at };
     if !proven {
@@ -191,6 +218,9 @@ pub(crate) fn fill_own(data: &Funcdata, active: &mut ParamActive) -> bool {
     let Some(entry) = entries.find_entry(&at, size, true) else { return false };
     if behind && entries.get_entry()[entry].get_base() != at.get_offset() {
         return false;
+    }
+    if known {
+        return true;
     }
     let slot = active.get_num_trials();
     active.register_trial(&at, size);

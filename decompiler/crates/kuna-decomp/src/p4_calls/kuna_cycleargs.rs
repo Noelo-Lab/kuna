@@ -24,7 +24,7 @@ use kuna_base::types::{int4, uintb};
 
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
-use crate::kuna_protoorder::{stated_key, RecoveredTypes};
+use crate::kuna_protoorder::{lacks_parameter, stated_key, RecoveredTypes};
 
 type Key = (int4, uintb);
 
@@ -97,6 +97,8 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         return;
     }
     let Some(own) = stated_key(entry) else { return };
+    // The compiler of TASKING C refuses any argument that the definition lacks.
+    let tasking = arch.tasking_c;
     let mut passed = Passed::new();
     let mut saw: BTreeMap<Key, (usize, Vec<(Address, int4)>)> = BTreeMap::new();
     for i in 0..data.num_calls() {
@@ -115,6 +117,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             saw.insert(callee, (known, registers));
         }
         let slots = fc.final_input_storage().iter().filter(|(addr, size)| {
+            if tasking { return !seen.is_some_and(|stated| lacks_parameter(stated, addr, *size)); }
             (crate::p4_calls::kuna_sharedslots::is_slot(fc.proto(), addr, *size)
                 || crate::p4_calls::kuna_pointerslots::is_slot(fc.proto(), addr, *size)
                 || on_stack(addr))
@@ -154,6 +157,7 @@ fn file(ledger: &mut Ledger, own: Key, passed: Passed) {
 /// a register that the list now has. A body
 /// that was cut short, a variadic list and a declared one bind none.
 pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
+    let refuses = if arch.tasking_c { lacks_parameter } else { left_out };
     let ledger = &mut arch.kuna_cycleargs;
     let mut out = BTreeSet::new();
     for callee in std::mem::take(&mut ledger.settled) {
@@ -170,7 +174,7 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
                 }
             }
             let slots = ledger.passed.get(&caller).and_then(|passed| passed.get(&callee));
-            if !slots.is_some_and(|slots| slots.iter().any(|(addr, size)| left_out(stated, addr, *size))) {
+            if !slots.is_some_and(|slots| slots.iter().any(|(addr, size)| refuses(stated, addr, *size))) {
                 continue;
             }
             let last = ledger.redone.entry((caller, callee)).or_insert(usize::MAX);

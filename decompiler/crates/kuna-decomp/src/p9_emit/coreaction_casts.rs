@@ -418,6 +418,9 @@ fn get_input_cast_op(
                         .then(|| crate::p6_variables::kuna_libcslot::stated_record_cast(data, op, slot, &curtype))
                         .flatten()
                 })
+                .or_else(|| {
+                    call.then(|| crate::kuna_protoorder::record_cast_in_tasking_c(data, op, slot, &curtype)).flatten()
+                })
         }
     }
 }

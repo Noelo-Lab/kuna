@@ -61,6 +61,23 @@ pub struct PendingCallFixup {
     pub import_arg: Option<crate::p4_calls::kuna_importtestedarg::PendingImportArg>,
 }
 
+/// (kuna `carmelc tasking`) Is the word `vn` on the stack a register that the function saves: what
+/// its caller had there, and no parameter? `push` extends the guard byte of an accumulator.
+fn saves_register(data: &Funcdata, mut vn: VarnodeId) -> bool {
+    for _ in 0..4 {
+        let Some(v) = data.vbank().get(vn) else { return false };
+        if v.is_input() {
+            return v.get_space().get_type() == spacetype::IPTR_PROCESSOR && !v.is_persist()
+                && !data.get_func_proto().possible_input_param(v.get_addr(), v.get_size());
+        }
+        let def = v.get_def().and_then(|def| data.obank().get(def));
+        let Some(def) = def.filter(|def| matches!(def.code(), OpCode::CPUI_COPY | OpCode::CPUI_INT_SEXT | OpCode::CPUI_SUBPIECE)) else { return false };
+        let Some(from) = def.get_in(0) else { return false };
+        vn = from;
+    }
+    false
+}
+
 /// C++ `FuncCallSpecs::checkInputTrialUse` (`fspec.cc:5592`).
 ///
 /// Run through each input trial and decide whether it is \e active (a write
@@ -164,7 +181,16 @@ pub fn check_input_trial_use(
             let start = t.get_address().get_offset() as i64;
             (start, start + t.get_size() as i64)
         };
-        if is_spacebase
+        if {
+            let t = data.get_call_specs(idx).active_input().get_trial(i);
+            crate::kuna_protoorder::untaken_in_tasking_c(data, data.get_call_specs(idx), t.get_address(), t.get_size())
+        } {
+            // A register between two that the callee takes still has its place.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if is_spacebase { trial.mark_no_use() } else { trial.mark_inactive() }
+        } else if is_spacebase && data.get_arch().tasking_c && saves_register(data, vn) {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if is_spacebase
             && arg_bound.is_some_and(|bound| trial_start >= bound)
             && !crate::p4_calls::kuna_calleestackargs::contested(data, idx, vn, held)
         {
@@ -564,6 +590,11 @@ pub fn build_input_from_trials(
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();
     for i in 0..num_trials {
+        // A call whose target became known after its arguments were scored.
+        let trial = fc.active_input().get_trial(i);
+        if trial.is_used() && crate::kuna_protoorder::untaken_in_tasking_c(data, fc, trial.get_address(), trial.get_size()) {
+            fc.get_active_input().get_trial_mut(i).mark_no_use();
+        }
         if !fc.get_active_input().get_trial(i).is_used() {
             let (slot, held) = {
                 let t = fc.get_active_input().get_trial(i);
