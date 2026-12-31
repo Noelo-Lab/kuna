@@ -2461,3 +2461,18 @@ bytes is stepped by 8 bytes in C too, not by one record.
 the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
 `kuna-choicestore.xml` checks that a value is read behind a store that may change it,
 where two choices in a row move the store's pointer.
+`kuna-zero-shift.xml` checks on x86-64 that functions with a declared prototype
+return 0 for zero shifted left, right or arithmetically right by an unknown count,
+and that one shifted by the same count keeps its shift.
+
+`kuna-zero-shift-effects.xml` checks that a call and a volatile read stay when the
+count they made is no longer used, and that a zero stored through a declared
+`int4 *` keeps that type.
+
+`kuna-zero-shift-prototype.xml` checks that a shift of zero stays when it shows an
+undeclared prototype: its count is a parameter, directly, derived or spilled to the
+frame, or its result reaches the return through a merge, a copy, the frame or an
+op that would fold with it. One that shows neither folds, also when the return
+reads it through an op that stays.
+`kuna-zero-shift-sub.xml` checks on MIPS, where `$zero` is a constant from the start,
+that one subtracted from the returned value stays too.
