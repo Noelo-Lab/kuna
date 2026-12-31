@@ -97,7 +97,7 @@
 <stringmatch name="importtestedarg #5: on, it passes the field" min="1" max="1">^    ext1\(\(\(int8 \*\)a0\)\[1\]\); // tail-call</stringmatch>
 <stringmatch name="importtestedarg #6: a value also stored, returned, reaching another call, or the caller's own rdi is no argument" min="8" max="8">^    ext0\(\);</stringmatch>
 <stringmatch name="importtestedarg #7: and ext0 gains none" min="0" max="0">ext0\(\w</stringmatch>
-<stringmatch name="importtestedarg #8: other's second import gains no argument either" min="2" max="2">return ext1\(\); // tail-call</stringmatch>
+<stringmatch name="importtestedarg #8: other's second import gains no argument either" min="2" max="2">^  ext1\(\); // tail-call</stringmatch>
 <stringmatch name="importtestedarg #9: a tested rsi behind the caller's own rdi is no argument" min="2" max="2">^    ext2\(\);</stringmatch>
 <stringmatch name="importtestedarg #10: and ext2 gains none" min="0" max="0">ext2\(\w</stringmatch>
 </decompilertest>

@@ -90,13 +90,16 @@ function qualifyRaw(text, qualifier) {
   return m && qualifier ? `${m[1]} ${qualifier}::${m[2]}${m[3]}` : text;
 }
 
+/** A global's place as `data` takes it: `mem:0x200` → `[mem,0x200]`. */
+const dataLocation = (addr) => addr.replace(/^([^:]+):(.+)$/, '[$1,$2]');
+
 function recordDirective(rec, qualifier) {
   switch (rec.kind) {
     case 'var': return varDirective(rec, qualifier);
     case 'comment': return `comment ${qualifier ? `${qualifier}::` : ''}${rec.addr} ${rec.text}`;
     case 'proto': return `prototype ${rec.addr} ${rec.decl}`;
     case 'fn': return `function ${rec.addr}=${rec.name}`;
-    case 'data': return `data ${rec.addr} ${cDeclare(rec.type, rec.name)}`;
+    case 'data': return `data ${dataLocation(rec.addr)} ${cDeclare(rec.type, rec.name)}`;
     case 'typedef': return `typedef ${rec.decl}`;
     case 'raw': return rec.func ? qualifyRaw(rec.text, qualifier) : rec.text;
     default: throw new Error(`unknown record kind ${rec.kind}`);
@@ -488,16 +491,21 @@ export class Session {
 
   // ── the .kuna file ───────────────────────────────────────────────────────
 
-  /** The session as an `@FILE` for `kuna ... --assert @file`. */
-  toFileText({ binary = 'binary', hash = '', time = new Date(), target = 'main', nameOf = (a) => a } = {}) {
+  /**
+   * The session as an `@FILE` for `kuna ... --assert @file`. `processor` is
+   * the one chosen for an Intel HEX file, which the command line cannot open.
+   */
+  toFileText({ binary = 'binary', hash = '', time = new Date(), target = 'main', nameOf = (a) => a, processor = null } = {}) {
     const file = `${binary}.kuna`;
     const head = [
       '# kuna study-view session (one --assert directive per line)',
       `# binary: ${binary}`,
       hash ? `# hash: ${hash}` : null,
       `# saved: ${time.toISOString()}`,
-      `# replay: ${cliCommand(binary, target, file)}`,
-      `#     or: kuna decompile-all ${shellQuote(binary)} --assert @${shellQuote(file)}`,
+      ...(processor ? [`# processor: ${processor}`] : [
+        `# replay: ${cliCommand(binary, target, file)}`,
+        `#     or: kuna decompile-all ${shellQuote(binary)} --assert @${shellQuote(file)}`,
+      ]),
     ].filter(Boolean);
     const refused = this.entries(nameOf).filter((e) => e.status === 'refused')
       .map((e) => `# refused by the engine, not replayed: ${e.text}`);
@@ -507,14 +515,15 @@ export class Session {
   /**
    * Read a `.kuna` file back into records. `resolveFunc(name)` maps a
    * qualifier to a function address; `bindTo` receives unqualified
-   * function-scoped directives. Returns `{added, raw, unbound}` counts.
+   * function-scoped directives. `words`: the program's addresses count words,
+   * so a `bytes` directive stays as written. Returns `{added, raw, unbound}` counts.
    */
-  importText(text, { resolveFunc = () => null, bindTo = null } = {}) {
+  importText(text, { resolveFunc = () => null, bindTo = null, words = false } = {}) {
     let added = 0, raw = 0, unbound = 0;
     for (const line of text.split(/\r?\n/)) {
       const d = stripComment(line);
       if (!d) continue;
-      const kind = this.#importOne(d, resolveFunc, bindTo);
+      const kind = this.#importOne(d, resolveFunc, bindTo, words);
       if (kind === 'raw') raw++;
       if (kind === 'unbound') unbound++;
       added++;
@@ -522,7 +531,7 @@ export class Session {
     return { added, raw, unbound };
   }
 
-  #importOne(d, resolveFunc, bindTo) {
+  #importOne(d, resolveFunc, bindTo, words) {
     const [keyword] = d.split(/\s+/, 1);
     const rest = d.slice(keyword.length).trim();
     const scope = (tok) => {
@@ -545,7 +554,7 @@ export class Session {
       this.setTypedef(tag, rest);
       return 'typedef';
     }
-    if (keyword === 'bytes' && (m = /^(0x[0-9a-f]+|[0-9a-f]+)\s+(?:0x)?([0-9a-f]+)$/i.exec(rest)) && m[2].length % 2 === 0) {
+    if (keyword === 'bytes' && !words && (m = /^(0x[0-9a-f]+|[0-9a-f]+)\s+(?:0x)?([0-9a-f]+)$/i.exec(rest)) && m[2].length % 2 === 0) {
       const base = BigInt('0x' + m[1].replace(/^0x/i, ''));
       for (let i = 0; i < m[2].length / 2; i++) this.bytes.set(base + BigInt(i), parseInt(m[2].slice(i * 2, i * 2 + 2), 16));
       return 'bytes';
@@ -573,10 +582,11 @@ export class Session {
         return 'comment';
       }
     }
-    if (keyword === 'data' && (m = /^(0x[0-9a-f]+|[0-9a-f]+)\s+(.+)$/i.exec(rest))) {
-      const decl = parseParam(m[2]);
+    if (keyword === 'data' && (m = /^(?:\[([\w.]+),((?:0x)?[0-9a-f]+)\]|((?:0x)?[0-9a-f]+))\s+(.+)$/i.exec(rest))) {
+      const decl = parseParam(m[4]);
       if (decl.name) {
-        this.setData('0x' + BigInt('0x' + m[1].replace(/^0x/i, '')).toString(16), decl.type, decl.name);
+        const addr = '0x' + BigInt('0x' + (m[2] || m[3]).replace(/^0x/i, '')).toString(16);
+        this.setData(m[1] ? `${m[1]}:${addr}` : addr, decl.type, decl.name);
         return 'data';
       }
     }

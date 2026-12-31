@@ -26,7 +26,7 @@
     },
     "stdout_matches": [
       "int main\\(int argc,char \\*\\*argv\\)",
-      "sub_100000560\\(\\(unsigned int\\)argc,argv\\)"
+      "sub_100000560\\(\\(unsigned int\\)argc,\\(struct_\\d+ \\*\\)argv\\)"
     ],
     "stdout_absent": [
       "main\\(void\\)"

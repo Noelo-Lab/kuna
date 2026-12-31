@@ -243,6 +243,9 @@ destREG: "1"		is d=1 & f7=0x02			{ export PCL; } # PCL (special behavior reqd)
 D: "w"		is d=0										{ }
 D: "f"		is d=1										{ }
 
+# The hardware stack holds a word address, not the byte offset of inst_next in p-code.
+returnWord: nextWord is epsilon [ nextWord = inst_next + 0; ] { export *[const]:2 nextWord; }
+
 # Absolute address generated from k11 and PCLATH<4:3>
 absAddr11: k11	is k11									{
 	addr:2 = ((zext(PCLATH) & 0x18) << 8) | k11;
@@ -625,17 +628,17 @@ trisREG: "7"	is l5=7												{ local trl:2 = 0x10E; export *[DATA]:1 trl; } #
    SkipNext = ($(Z) != 0);
 }
 
-:CALL absAddr11			is op3=0x4 & absAddr11							{
+:CALL absAddr11			is op3=0x4 & absAddr11 & returnWord				{
 	#  --10 0kkk kkkk kkkk
 	#  0010 0001 0010 0011	->	CALL 0x123
 	#  0010 0000 0001 0000	->	CALL 0x10
-	push(&:2 inst_next);
+	push(returnWord);
 	call [absAddr11];
 }
 
-:CALLW					is op14=0x000a						{
+:CALLW					is op14=0x000a & returnWord						{
 	#  --00 0000 0000 1010
-	push(&:2 inst_next);
+	push(returnWord);
 	call [W];
 }
 	

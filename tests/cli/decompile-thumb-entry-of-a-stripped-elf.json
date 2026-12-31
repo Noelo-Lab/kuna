@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "0x3dc"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/entrymain_arm",
+    "binary_sha256": "be4dc366af6654e549df97a4033409ba80e883e0a424429ecd87c2700f7ed2ed",
+    "binary_size": 5528,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/entrymain_arm",
+    "selector": "0x3dc",
+    "selector_kind": "addr"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "__libc_start_main\\(0x4d9,"
+    ],
+    "stdout_absent": [
+      "halt_baddata"
+    ]
+  },
+  "notes": "The stripped image states its Thumb _start only by the odd e_entry (0x3dd). Decoded as A32 it printed unrelated instructions that end in halt_baddata()."
+}
