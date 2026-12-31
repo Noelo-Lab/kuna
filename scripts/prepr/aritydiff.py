@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, TextIO, Union
 
-from scripts.prepr import batch, corpus
+from scripts.prepr import batch, corpus, jvm_calls
 
 NOT_CALLS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else",
              "void", "char", "short", "int", "long", "float", "double", "unsigned", "signed", "bool", "code"}
@@ -117,43 +117,51 @@ class BinaryReport:
         return bool(self.lost or self.vanished or self.errored or self.calls_after < self.calls_before)
 
 
-FunctionIndex = dict[Optional[str], dict]
+FunctionIndex = dict[Union[str, jvm_calls.Method], dict]
 
 
 def functions(output: Union[str, TextIO]) -> FunctionIndex:
     """Index only the fields used by the comparison."""
     stream = io.StringIO(output) if isinstance(output, str) else output
     result: FunctionIndex = {}
+    methods = []
     for row in batch.functions(stream):
         address = row.get("address_hex")
-        # Preserve the original address index, including JVM null addresses.
         if address is None:
-            if "address_hex" not in row or not all(row.get(k) for k in ("class", "method", "descriptor")):
-                raise ValueError("missing function address")
-        elif not isinstance(address, str) or not address:
+            methods.append(jvm_calls.record(row))
+            continue
+        if not isinstance(address, str) or not address:
             raise ValueError("invalid function address")
         result[address] = {key: row[key] for key in ("address_hex", "name", "code", "error") if key in row}
+    if methods:
+        result.update(jvm_calls.index(methods))
     return result
+
+
+def _calls(row):
+    return row["calls"] if "calls" in row else calls(row.get("code") or "")
 
 
 def compare(binary: str, before: FunctionIndex, after: FunctionIndex) -> BinaryReport:
     report = BinaryReport(binary, functions=len(before))
-    for address, old in before.items():
-        new = after.get(address)
-        old_calls = calls(old.get("code") or "")
+    for key, old in before.items():
+        new = after.get(key)
+        native = isinstance(key, str)
+        address = key if native else f"{key[0]}.{key[1]} {key[2]}"
+        old_calls = _calls(old)
         report.calls_before += len(old_calls)
         if new is None:
             report.vanished.append(address)
             report.changed += 1
             continue
-        new_calls = calls(new.get("code") or "")
+        new_calls = _calls(new)
         report.calls_after += len(new_calls)
         if new.get("error") and not old.get("error"):
             report.errored.append(f"{address}: {new['error']}")
-        if old.get("code") == new.get("code"):
+        if old.get("code") == new.get("code") and old_calls == new_calls:
             continue
         report.changed += 1
-        label = f"{old.get('name')} @ {address}"
+        label = f"{old.get('name')} @ {address}" if native else address
         by_callee_old, by_callee_new = collections.defaultdict(list), collections.defaultdict(list)
         for name, count in old_calls:
             by_callee_old[name].append(count)
@@ -168,9 +176,9 @@ def compare(binary: str, before: FunctionIndex, after: FunctionIndex) -> BinaryR
                     report.gained.append(Change(label, name, x, y))
                 elif y < x:
                     report.lost.append(Change(label, name, x, y))
-    for address, new in after.items():
-        if address not in before:
-            report.calls_after += len(calls(new.get("code") or ""))
+    for key, new in after.items():
+        if key not in before:
+            report.calls_after += len(_calls(new))
     return report
 
 

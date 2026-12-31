@@ -43,13 +43,18 @@ the same tree. `--option` applies to the head only, so a default-off option can
 be measured.
 
 The checker reads each build's JSON output one function at a time.
-It keeps the address, name, printed code and error for each function
-so the builds can list functions in different orders. Matching still
-uses entry addresses. JVM methods share a null address, so only the
-last method in each batch is compared.
+It matches native functions by entry address and JVM methods by class,
+method name and descriptor. The order of the records can differ.
 The CLI still extracts variables because it can use them to decide
 which function body to keep. A failed command or incomplete JSON stops
 the comparison.
+
+For Java and Kotlin, a nested method can also appear in its enclosing
+method's source. The checker uses the source path, line and column to
+count each printed call once. A property's getter and setter keep their
+own identities even when they share a declaration. The checker looks
+inside Kotlin string templates and counts a trailing lambda as an argument.
+It compares printed calls and does not infer implicit bytecode calls.
 
 The run fails when a call loses an argument, a function stops decompiling, or
 a binary prints fewer calls. A failure is not a verdict: classify every lost
