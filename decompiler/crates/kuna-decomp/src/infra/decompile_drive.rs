@@ -2654,22 +2654,38 @@ pub fn decompile_func_full_with_objects(
     purpose: DrivePurpose,
 ) -> KunaResult<Funcdata> {
     let _drive = arch.kuna_drive_scope();
-    decompile_func_full_with_objects_inner(
-        arch,
-        name,
-        funcaddr,
-        size,
-        mapped_symbols,
-        usepoint_symbols,
-        dynamic_symbols,
-        pending_proto,
-        flow_overrides,
-        proto_overrides,
-        mapped_params,
-        prefollowed,
-        object_assertions,
-        purpose,
-    )
+    let drive = |arch: &mut Architecture, prefollowed: Option<Funcdata>| {
+        decompile_func_full_with_objects_inner(
+            arch,
+            name,
+            funcaddr.clone(),
+            size,
+            mapped_symbols,
+            usepoint_symbols,
+            dynamic_symbols,
+            pending_proto,
+            flow_overrides,
+            proto_overrides,
+            mapped_params,
+            prefollowed,
+            object_assertions,
+            purpose,
+        )
+    };
+    if !arch.simplifies_mba() {
+        return drive(arch, prefollowed);
+    }
+    let staged = (
+        arch.kuna_pending_name_recs.clone(),
+        arch.kuna_pending_dyn_recs.clone(),
+        arch.kuna_pending_proto_model.clone(),
+    );
+    let before = crate::kuna_mba::Before::take(arch, &funcaddr);
+    let first = drive(arch, prefollowed)?;
+    crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
+        (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();
+        drive(arch, None)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
