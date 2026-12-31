@@ -2083,6 +2083,40 @@ fn raw_project_preserves_byte_addressed_data_coordinates() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// AVR code word 0x100 and data byte 0x100 are different storage. The image
+/// holds only the first, so neither label may take the other's name or bytes.
+#[test]
+fn raw_project_separates_code_and_data_at_one_coordinate() {
+    let path = common::scratch_file("raw-avr-coincident", "bin");
+    let mut image = vec![0u8; 0x202];
+    image[..6].copy_from_slice(&[0x80, 0x91, 0x00, 0x01, 0x08, 0x95]); // lds r24,0x100; ret
+    image[0x100] = 0xa5;
+    image[0x200..].copy_from_slice(&[0x34, 0x12]);
+    std::fs::write(&path, image).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = specs();
+    let out_dir = common::scratch_file("raw-avr-coincident-project", "dir");
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-project", &binary, "-o", out_dir.to_str().unwrap(), "--raw-image",
+        "--target", "avr8:LE:16:default", "--base", "0", "--entry", "0",
+        "--assert", "data 0x100 unsigned short foo", "--sleighpath", &sp,
+    ]);
+    assert!(ok, "coincident raw project failed: {stderr}\n{stdout}");
+    let asm_path = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "asm"))
+        .expect("project asm file");
+    let asm = std::fs::read_to_string(asm_path).unwrap();
+    let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
+    assert!(data_tail.contains("\nfoo:  ; 0x100\n  00000100: 34 12 "), "{data_tail}");
+    assert!(data_tail.contains("\ndat_100:  ; 0x100\n  00000100: ??"), "{data_tail}");
+    // A named I/O register does not read the code at its number either.
+    assert!(data_tail.contains("\nPINF:  ; 0x20\n  00000020: ??"), "{data_tail}");
+    std::fs::remove_dir_all(out_dir).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn raw_address_directives_use_target_units() {
     let sp = specs();
@@ -8468,6 +8502,8 @@ int main(void) {
                     "s = (a0) ? after_colon(a0) : fallback_name();",
                 ),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
+                // The table is a record once `table_of` returns one, and `lookup` takes a `long *`.
+                ("    a1 = lookup(*a0,a1);", "    a1 = lookup((long *)*a0,a1);"),
             ],
             &[
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
@@ -8475,7 +8511,6 @@ int main(void) {
                 "  mark(a0);\n",
                 "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",

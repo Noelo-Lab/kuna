@@ -272,6 +272,9 @@ fn rename_result(
             *declaration = text(declaration)?;
         }
     }
+    for name in &mut out.viewed_records {
+        *name = text(name)?;
+    }
     Some(out)
 }
 

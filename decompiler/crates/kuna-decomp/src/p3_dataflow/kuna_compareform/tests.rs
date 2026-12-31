@@ -380,3 +380,26 @@ fn clone_filtered_by_group() {
     assert!(action.clone_filtered(&in_list).is_some());
     assert!(action.clone_filtered(&out_list).is_none());
 }
+
+#[test]
+fn a_reversed_pointer_limit_stays_numeric_in_both_forms() {
+    for slot in [0, 1] {
+        let mut fd = build_fd();
+        let v = mk_var(&mut fd, 0x100, 4);
+        let c = fd.new_constant(4, 5);
+        fd.vbank_mut().get_mut(c).unwrap().update_type(Rc::new(Datatype::new(4, type_metatype::TYPE_PTR)));
+        let op = mk_op(&mut fd, 0x108, 2, OpCode::CPUI_INT_LESSEQUAL);
+        wire(&mut fd, v, op, 1 - slot);
+        wire(&mut fd, c, op, slot);
+        let out = fd.new_unique(1, Some(unk(1)));
+        let _ = set_def(&mut fd, out, op);
+        assert!(fd.replace_lessequal(op).unwrap());
+        for restore in [false, true] {
+            assert_eq!(run_action(&mut fd, restore), i32::from(restore));
+            let bound = fd.vbank().get(op_in(&fd, op, slot).unwrap()).unwrap();
+            assert_eq!(bound.get_offset(), if restore { 5 } else if slot == 0 { 4 } else { 6 });
+            assert_eq!(bound.get_type().get_metatype(), type_metatype::TYPE_PTR);
+            assert!(bound.is_synthetic_literal());
+        }
+    }
+}

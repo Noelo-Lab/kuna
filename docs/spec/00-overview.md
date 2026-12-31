@@ -1271,6 +1271,16 @@ or writing an expression such as `fld + 0`, compiles
 (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (build_constructor_pattern)`,
 `decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (gen_min_pattern)`).
 
+A context assignment runs while the instruction is still being parsed, before
+its length is known, so it cannot use `inst_next` or `inst_next2`. The compiler
+follows the definitions of the operands an assignment names, so
+`[ tgt = inst_next + simm; mode = tgt; ]` is rejected like
+`[ mode = inst_next; ]`. An operand that only prints such an address, or names
+the target of a `globalset`, is still accepted: both are evaluated after the
+parse. If a malformed `.sla` file contains such an assignment, decoding returns
+an error (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (validate_context_expression)`,
+`decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (address_value)`).
+
 The consistency checker rejects a temporary that is read exactly once and
 written exactly once in the same semantic section when the read precedes or
 occurs in the write operation. This fatal error propagates through constructor
@@ -2802,6 +2812,7 @@ lowering) and applied by
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
+| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -2851,6 +2862,19 @@ overflows when scaled cannot name a definition. Exactly one match binds; none or
 several rejects the directive. A key after a directive
 that recorded a retype that is not a unit retype (`retypes_as_unit`), which
 can split or merge variables in the next decompile, is rejected.
+
+A processor's `<data_space>` selects the default space for C data pointers
+before the compiler model is built. Its address size and addressable unit
+apply even when the program counter is wider or counts larger words. On an
+ATmega256, for example, an array of data pointers has two-byte elements
+in `mem`, not three-byte elements sized like the PC. Without this declaration
+the code space remains the default for data.
+An indirect call or jump identifies its target as a code pointer. A link
+saved by a call on a separate hardware stack is not a data pointer: on
+PIC16F, for instance, the saved return offset can coincide with a peripheral.
+Flat image listings use code-space labels, not a peripheral at the same byte
+offset. The project data listing retains both spaces, but a raw CODE image
+cannot supply the bytes of a separate data space.
 
 A data assertion with `[space,addr]` resolves the named processor space and
 scales the hexadecimal address by that space's word size before inserting the
@@ -4014,7 +4038,8 @@ against the target address space: at most 1024 non-empty regions that do not
 overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
-though an entry the caller places in one is still decoded, reading zeros);
+though an entry the caller places in one is still decoded, reading zeros,
+unless a context assignment reads its tokens: the map does not supply those bytes);
 at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
 to the default code space (unified-space targets; Harvard architectures with
 separate data spaces are not modeled). Addresses arrive in target address units
@@ -4699,6 +4724,24 @@ entry's snapshot at this copy rather than written into the track base at load, s
 live track base already pins at the entry keeps the user's value while the other
 seeds are added.
 
+(kuna) `entry-register` values (`decompiler/crates/kuna-console/src/kuna_entryregister.rs`)
+are kept apart from both, in `Architecture::stated_entry_registers`, because the analyses
+of other functions read the track base. They join the snapshot of the one entry they name,
+in a drive no other drive contains, so a callee recovered for its caller's sake is recovered
+without them. A run of several functions decompiles the named one without the values first,
+and records for the others what that drive found
+(`decompiler/crates/kuna-console/src/project.rs (record_for_others)`). A stated value replaces the tracked bytes it
+covers and goes first, which is the entry `tracked_value` returns and the one whose COPY
+`ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
+stands for what the storage already holds and is not printed
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+the function that recovers where an indirect jump goes keeps the register it returns through
+as an input (`returned_through`): a return is recognized by that input, not by its value.
+For the same reason `returnbranch` does not read a RETURN whose register still holds, or
+holds again, the value stated for it as a jump to a known address
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (forget_entry_values)`).
+
 Two of those snapshots — the global-symbol query and the callee-prototype list —
 are whole-database derivations, so re-deriving them once per function dominates
 per-function cost as soon as the symbol table is large. On an 18 MB Windows PE
@@ -5133,6 +5176,13 @@ the first name lookup scans the high variables. Further lookups share a name
 index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
+
+### Emulating byte ranges
+
+`MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
+word. They transfer just that byte range in the address space’s byte order.
+A write keeps the bytes outside the range, including at both ends when it
+crosses a word or a page.
 
 ### Raw p-code query
 

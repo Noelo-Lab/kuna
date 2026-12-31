@@ -2209,6 +2209,11 @@ impl Funcdata {
 
         if fc.is_input_active() {
             let curtrial = fc.active_input().get_trial_for_input_varnode(j);
+            // (kuna) The other half of the same value, for a callee that states
+            // the registers of the pair apart.
+            if op == opmatch && trial.is_value_half() && curtrial.is_value_half() {
+                return true;
+            }
             // (kuna `calleereginputs`) A register the other callee reads is that
             // call's own argument, so this use is not explained away by it.
             if crate::p4_calls::kuna_calleereginputs::reads_register(fc, curtrial.get_address(), curtrial.get_size()) {
@@ -2251,7 +2256,7 @@ impl Funcdata {
     /// branch/load/store/non-matching-call/persistent-output use means the
     /// Varnode is *not* exclusively a parameter (returns `false`).  Uses the
     /// Varnode mark bit to bound cycles (set on entry, cleared on exit).
-    fn only_op_use(
+    pub(crate) fn only_op_use(
         &mut self,
         invn: VarnodeId,
         opmatch: OpId,
@@ -2428,6 +2433,12 @@ impl Funcdata {
                         if self.obank().get(opmatch).map(|m| m.code()) == Some(OpCode::CPUI_RETURN) {
                             // Different RETURN at the same slot is not a use.
                             if o.get_in(trial.get_slot()) == Some(vn) {
+                                continue;
+                            }
+                            if op == opmatch
+                                && self.kuna_return_scratch
+                                && crate::p4_calls::kuna_returnscratch::is_leftover(o, trial, vn, base_flags)
+                            {
                                 continue;
                             }
                         } else if active_output
@@ -3304,6 +3315,7 @@ impl AncestorRealistic {
                     if self.trial_killed_by_call
                         && !self.reader.is_some_and(|reader| {
                             crate::p4_calls::kuna_calleepreserves::preserved_for_reader(fd, op, reader)
+                                || crate::p4_calls::kuna_argkeep::kept_for_return(fd, op, reader)
                         })
                     {
                         return AncestorCmd::PopFail;

@@ -228,7 +228,7 @@ impl BooleanMatch {
             }
             let b1_1mcs = b1.get_in(1 - constslot).expect("sameOpComplement: null in");
             let b2_constslot = b2.get_in(constslot).expect("sameOpComplement: null in");
-            if !Self::varnode_same(b1_1mcs, b2_constslot, vbank) {
+            if !Self::varnode_same(b1_1mcs, b2_constslot, vbank, obank) {
                 return false;
             }
             let mut val1: uintb = vbank.get(b1_constslot).expect("sameOpComplement: stale vn").get_offset();
@@ -258,7 +258,7 @@ impl BooleanMatch {
 
     /// Do the given Varnodes hold the same value, possibly as constants (C++
     /// `BooleanMatch::varnodeSame`, `expression.cc:94-101`).
-    fn varnode_same(a: VarnodeId, b: VarnodeId, vbank: &VarnodeBank) -> bool {
+    fn varnode_same(a: VarnodeId, b: VarnodeId, vbank: &VarnodeBank, obank: &PcodeOpBank) -> bool {
         if a == b {
             return true;
         }
@@ -267,7 +267,22 @@ impl BooleanMatch {
         if va.is_constant() && vb.is_constant() {
             return va.get_offset() == vb.get_offset();
         }
-        false
+        // Repeated bit tests may rebuild the AND. Prove only that one level:
+        // the inputs must be identical SSA values or equal constants.
+        let Some(mask) = va.get_def().and_then(|id| obank.get(id)) else { return false };
+        if mask.code() != OpCode::CPUI_INT_AND || !functional_equality(a, b, vbank, obank) {
+            return false;
+        }
+        // Separate reads of a fixed address can share one input varnode
+        // (e.g. a polling loop). Nor does a marker guarantee one sample
+        // across iterations. Check both operands, including a runtime mask.
+        (0..2).all(|slot| {
+            let input = vbank.get(mask.get_in(slot).expect("AND input")).expect("stale AND input");
+            !input.is_addr_tied()
+                && !input.is_persist()
+                && !input.is_volatile()
+                && !input.get_def().and_then(|id| obank.get(id)).is_some_and(|op| op.is_marker())
+        })
     }
 
     /// Determine if two boolean Varnodes hold related values (same, complementary,
@@ -384,7 +399,7 @@ impl BooleanMatch {
                 for i in 0..num_inputs {
                     let a = obank.get(op1).expect("evaluate").get_in(i).expect("evaluate: null in");
                     let b = obank.get(op2).expect("evaluate").get_in(i).expect("evaluate: null in");
-                    if !Self::varnode_same(a, b, vbank) {
+                    if !Self::varnode_same(a, b, vbank, obank) {
                         same_op = false;
                         break;
                     }
@@ -409,12 +424,12 @@ impl BooleanMatch {
             }
             let o1_slot1 = obank.get(op1).expect("evaluate").get_in(slot1).expect("evaluate: null in");
             let o2_slot2 = obank.get(op2).expect("evaluate").get_in(slot2).expect("evaluate: null in");
-            if !Self::varnode_same(o1_slot1, o2_slot2, vbank) {
+            if !Self::varnode_same(o1_slot1, o2_slot2, vbank, obank) {
                 return uncorrelated;
             }
             let o1_1mslot1 = obank.get(op1).expect("evaluate").get_in(1 - slot1).expect("evaluate: null in");
             let o2_1mslot2 = obank.get(op2).expect("evaluate").get_in(1 - slot2).expect("evaluate: null in");
-            if !Self::varnode_same(o1_1mslot1, o2_1mslot2, vbank) {
+            if !Self::varnode_same(o1_1mslot1, o2_1mslot2, vbank, obank) {
                 return uncorrelated;
             }
             return complementary;

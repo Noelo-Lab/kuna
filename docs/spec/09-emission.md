@@ -357,6 +357,13 @@ visible with cosmetic cast suppression. Rust uses the corresponding unsigned
 word casts with `from_bits` or `to_bits`. Other pointer widths and addressable
 unit sizes do not enter this path.
 
+`CONCAT44(hi,lo)` and the other pair helpers stand for unsigned values, whatever
+type the pair's readers gave it. `coreaction_casts.rs (get_output_token_piece)`
+therefore gives a `PIECE` an unsigned type, and an operation that depends on the
+sign casts it: `int v = a << 16 | b; return v >> 5;` prints
+`(int)CONCAT22(a0,a1) >> 5` on i386, where the shift without the cast is a
+logical one. An assignment, a logical shift or a sum needs no cast.
+
 The x87 integer conversions (`x87_float_to_int16/32/64`, chapter 02) produce
 signed integer bits of their own width (`coreaction_infertypes.rs
 (output_type_local)`), even when the memory they store to is later read as a
@@ -2711,6 +2718,10 @@ one byte) asks the cast question of the element, so it prints `(int)b[0]`
 where it printed the functional `ZEXT14(b[0])`
 (`printc.rs (sext_zext_facing_types)`).
 
+(kuna) The sign extension of a value of 3, 5, 6 or 7 bytes prints as shifts, `(int)(x << 8) >> 8`
+(`printc.rs (odd_sign_extension)`). C has no such integer: `undefined3` is an `unsigned int`, and
+`(int)CONCAT12(a,b)` lost the sign. `kuna-cli/tests/odd_sign_extension_cli.rs` pins it.
+
 **Which symbols enter the partial walk.** Upstream routes *every* partial cover
 of a mapped Symbol through that walk — the walk itself decides, per type, what
 token describes the access — and kuna does the same: STRUCT, UNION and ARRAY
@@ -2937,7 +2948,10 @@ the translator's register-name shortcut disabled. Copy propagation can merge
 the input stack pointer with register and unique-space members; printing each
 member's own address would otherwise make one value appear under unrelated,
 undeclared names such as `RAX` and `Unique10000064`. This spelling change does
-not synthesize the definition that may be absent after the merge.
+not synthesize the definition that may be absent after the merge. At a join,
+P6 first copies an incoming entry stack pointer on its edge (§6.4). The
+variable that changes after the join has its own name, so only the read of
+the stack pointer uses this spelling.
 
 The same leaf serves the **spacebase** arm of `printc.rs
 (PrintC::op_ptrsub_ir)`. A `PTRSUB(sp, off)` is a reference into the stack (or
@@ -3229,11 +3243,15 @@ the spelled-out upstream form, so `for (...; i = i + 1)` is unchanged;
 `option inplaceops off` restores everything, exercised by
 `tests/stages/kuna-cnorm-compoundassign.xml`), and
 the (kuna, DIV-6) `realtypes` relabel: residual `TYPE_UNKNOWN` values render
-as size-correct real C types (`char`/`unsigned short`/`unsigned
-int`/`unsigned long`) at the declarator/cast chokepoints, without touching
+as size-correct C types at declarations and casts. The compiler model picks
+the rank: a four-byte return uses `unsigned long` on 16-bit x86 and
+`unsigned int` on 32-bit x86. CR16C's default 16-bit `int` model also
+needs a four-byte `long`: `R1R0` carries a doubleword. Its two-byte
+`short` and four-byte `long` follow the [CR16 GCC data layout](https://github.com/gcc-mirror/gcc/blob/releases/gcc-10/gcc/config/cr16/cr16.h#L121-L135).
+The relabel changes the spelling without touching
 the actual data-type lattice — `option realtypes off` restores
 `undefined<N>`. The **same** size table applies to a `TYPE_UNKNOWN`
-*pointee*, so `undefined8 *` reads `unsigned long *` and `undefined4 *`
+*pointee*, so on LP64 `undefined8 *` reads `unsigned long *` and `undefined4 *`
 reads `unsigned int *`: the relabel is presentation only, and the index and
 cast expressions the walk builds elsewhere are still scaled by the original
 pointee size, so a declaration that shrank its pointee would contradict its
@@ -3242,8 +3260,9 @@ compilable C, and a store cast down to `*(void *)` loses its width
 entirely). `void` is therefore only the **fallback** under a pointer, for
 the residual sizes with no natural single C type (0, 3, 5, 6, 7, …); as a
 scalar those sizes keep `undefined<N>` (DIV-48,
-`printc.rs (realtype_unknown_base)`, exercised by
-`tests/stages/ghdec-realtypes-pointee.xml`). A genuine `TYPE_VOID` pointee
+`kuna_langc.rs (unknown_base)`, exercised by
+`tests/stages/ghdec-realtypes-pointee.xml`, `tests/stages/kuna-realtypes-int16.xml`
+and `tests/stages/kuna-realtypes-cr16.xml`). A genuine `TYPE_VOID` pointee
 is not a residual unknown and never enters the relabel, so the opaque
 `void *` of `free`/`malloc`/`memcpy` is unaffected. Per-symbol format assertions
 (`map convert`, `force varnode`, `force constant`, `force datatype`) override
@@ -3615,7 +3634,13 @@ representative, and that is not a parameter, declares that Symbol type instead
 representative at a weaker type, such as `void *` for a gcc `-O0` DWARF
 function-pointer local, which makes the indirect call through it invalid C.
 `declared_variable_type` reports the same type, so the storage-transfer casts
-agree with the declaration. A local that coalescing left with the Symbol's type
+agree with the declaration. Before it checks any use, `ActionSetCasts` gives the
+variable's values that type too
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_casts.rs
+(Funcdata::settle_declared_types)`), unless one of them is locked already. A
+`struct record *p` that code moves by 8 bytes merges as a `long *`; its step fits
+that pointer and would print as `p[1]`, which is one whole record under the printed
+declaration. A local that coalescing left with the Symbol's type
 but no Symbol binding keeps that type only when one of its members is
 type-locked to exactly that type and none is an input, persistent, global or
 `&symbol` reference view; a recovered type with no locked member never imposes

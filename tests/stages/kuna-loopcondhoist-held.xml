@@ -1,0 +1,51 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop condition must keep its jump when the structuring runs out of edges to
+    turn into gotos.  Source: fixtures/loopcondhoist-held.s.
+
+      step(1);
+      two:   step(2);
+      three: if (!step(3)) goto two;
+      four:  if (step(4)) { step(5); return 104; }
+      six:   step(6);
+      seven: if (!step(7)) goto four;
+             if (!step(8)) goto six;
+             if (!step(9)) goto three; else goto seven;
+
+    The test of step(4) is the condition of the loop from seven back to four.
+    CollapseStructure holds a condition back while a loop inside its loop is not
+    one block yet.  The jumps back of the inner loops became gotos, so they never
+    become one block, and the run stopped with both exits of the test unassigned:
+    it printed as the statement `(!step(4));`, and step(5) and the return behind
+    an endless loop.
+-->
+<bytechunk space="ram" offset="0x100000">
+53bf01000000e86d000000bf02000000e863000000bf03000000e85900000085c074e8bf04000000e84b00000085c07411bf05000000e83d000000b8680000005bc3bf06000000e82c000000bf070000
+00e82200000085c074c9bf08000000e81400000085c074dabf09000000e80600000085c075d6eb9d6bc71fc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="held"/>
+<symbol space="ram" offset="0x100078" name="step"/>
+</binaryimage>
+<script>
+  <com>lo fu held</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="HELDCOND #1: the loop condition guards the loop" min="1" max="1">
+^  if \(!step\(4\)\) \{$
+^    while\( true \) \{$
+^      step\(6\);$
+^      while\( true \) \{$
+^        if \(!step\(7\)\) goto \w+;$
+^        if \(!step\(8\)\) break;$
+^        if \(!step\(9\)\) goto \w+;$
+^      \}$
+^    \}$
+^  \}$
+^  step\(5\);$
+^  return 0x68;$
+</stringmatch>
+<stringmatch name="HELDCOND #2: no test is printed as a statement" min="0" max="0">^\s*\(.*\);$</stringmatch>
+</decompilertest>

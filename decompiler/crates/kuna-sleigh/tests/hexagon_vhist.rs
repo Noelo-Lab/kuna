@@ -40,9 +40,12 @@ fn engine(words: &[u32]) -> (Sleigh, Address) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let sla = std::fs::read(root.join("specs/Ghidra/Processors/Hexagon/data/languages/hexagon.sla")).unwrap();
     let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut sleigh = Sleigh::new(Box::new(RawLoadImage::from_bytes("words", bytes)), Box::new(ContextInternal::new()));
+    let mut sleigh = Sleigh::new(Box::new(RawLoadImage::from_bytes("", Vec::new())), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(&sla).unwrap();
     let ram = Rc::clone(sleigh.base().manager().get_space_by_name("ram").unwrap());
+    let mut image = RawLoadImage::from_bytes("words", bytes);
+    image.attach_to_space(Rc::clone(&ram));
+    sleigh.set_loader(Box::new(image));
     (sleigh, Address::new(ram, 0))
 }
 
