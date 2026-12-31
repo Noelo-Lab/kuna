@@ -59,6 +59,6 @@ c212009073546a200d00000282220d004002c21300900b5400200f54c0300d00
 </script>
 <stringmatch name="Context pairs #1: every function that sets a pair returns eight bytes" min="5" max="5">^(u?int8|(unsigned )?long long) pr_</stringmatch>
 <stringmatch name="Context pairs #2: a restored pair is read whole, on each returning path" min="6" max="6">return \*\((u?int8|(unsigned )?long long) \*\)\(restoreLowerContext\(\) \+ 0x18\);</stringmatch>
-<stringmatch name="Context pairs #3: the path without a save returns the product" min="1" max="1">return a0 \* a1;</stringmatch>
+<stringmatch name="Context pairs #3: the path without a save returns the product" min="1" max="1">return (\((int8|long long)\))?a0 \* a1;</stringmatch>
 <stringmatch name="Context pairs #4: a scratch or unwritten D3 is no high half" min="2" max="2">^unsigned int ct_</stringmatch>
 </decompilertest>

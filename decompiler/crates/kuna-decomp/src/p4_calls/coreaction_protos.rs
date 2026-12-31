@@ -1902,13 +1902,18 @@ impl Action for ActionReturnRecovery {
         }
         Some(Box::new(ActionReturnRecovery { base: self.base.clone() }))
     }
-    fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+    fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:1954 — ActionReturnRecovery::apply.  Gather the active
         // output trials at each RETURN, run ancestor-realism, and (once fully
         // checked) rewrite the RETURN ops to carry the recovered return value.
         let mut active = match data.take_active_output() {
             Some(a) => a,
-            None => return 0,
+            None => {
+                if crate::p4_calls::kuna_leftover::drop_unset_return(data) {
+                    self.base.count += 1;
+                }
+                return 0;
+            }
         };
         let maxancestor = data.get_arch().trim_recurse_max;
         let remembering = crate::p4_calls::kuna_condexeret::remembering(&active);
@@ -2006,12 +2011,18 @@ impl Action for ActionReturnRecovery {
         }
 
         if active.is_fully_checked() {
+            crate::p4_calls::kuna_returnscratch::score(data, &mut active, &return_ops, maxancestor);
             crate::p4_calls::kuna_zerocallregs::drop_epilogue_zeros(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::kuna_retcallhalf::drop_stray_second(data, &mut active, &return_ops);
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
             crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
+            if let Err(error) = crate::p4_calls::kuna_pairleftover::narrow_returns(data, &mut active, &return_ops) {
+                data.restore_active_output(active);
+                ctx.error = Some(error);
+                return -1;
+            }
             crate::kuna_retsysreg::drop_set_aside(data, &mut active, &return_ops);
             crate::p4_calls::kuna_restoredreturn::drop_restored(data, &mut active, &return_ops);
             crate::p4_calls::kuna_x87emptyreturn::drop_empty(data, &mut active, &return_ops);

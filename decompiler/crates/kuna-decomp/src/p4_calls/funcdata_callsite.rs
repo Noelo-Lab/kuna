@@ -543,6 +543,8 @@ pub fn build_input_from_trials(
     // sibling the additive rule above could read really passed one at that
     // storage.  Inert with the option off.  See [`crate::p4_calls::kuna_argclobber`].
     crate::p4_calls::kuna_argclobber::drop_clobber_tail_arg(fc, data);
+    crate::p4_calls::kuna_leftover::drop_leftover_arguments(fc, data);
+    crate::p4_calls::kuna_leftover::drop_unformatted_arguments(fc, data);
 
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();
@@ -780,8 +782,17 @@ pub fn build_output_from_trials(
         return; // Nothing is a formal output
     }
 
+    // (kuna) The callee writes the first register of the pair and leaves the second
+    // alone: it returns the first by itself, and what the caller reads in the second
+    // is older than the call.
+    let single = n == 1 || crate::kuna_rustabi::returns_first_alone(
+        data,
+        crate::kuna_rustabi::call_model(fc.proto()),
+        &finalvn,
+        fc.get_entry_address(),
+    );
     let mut deletedops: Vec<OpId> = Vec::new();
-    if n == 1 {
+    if single {
         // A single, properly justified output: move it to the CALL's output.
         let finaloutvn = finalvn[0];
         if let Some(indop) = data.vbank().get(finaloutvn).and_then(|v| v.get_def()) {

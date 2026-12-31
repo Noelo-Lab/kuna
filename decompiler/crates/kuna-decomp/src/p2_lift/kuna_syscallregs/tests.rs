@@ -24,6 +24,10 @@ fn families_follow_the_processor_field() {
         SyscallFamily::from_archid("PowerPC:BE:32:default"),
         Some(SyscallFamily::PowerPc)
     );
+    assert_eq!(
+        SyscallFamily::from_archid("Hexagon:LE:32:default"),
+        Some(SyscallFamily::Hexagon)
+    );
     assert_eq!(SyscallFamily::from_archid("x86:LE:64:default:gcc"), None);
     assert_eq!(SyscallFamily::from_archid("sparc:BE:32:default"), None);
 }
@@ -31,7 +35,7 @@ fn families_follow_the_processor_field() {
 #[test]
 fn the_result_register_is_a_candidate_input() {
     use SyscallFamily::*;
-    for f in [Arm, AArch64, RiscV, PowerPc] {
+    for f in [Arm, AArch64, RiscV, PowerPc, Hexagon] {
         assert!(f.inputs(false).contains(&f.result()), "{f:?}");
     }
     assert_eq!(SyscallFamily::Mips.result(), "v0");
@@ -51,6 +55,7 @@ fn the_number_register_comes_first() {
     assert_eq!(SyscallFamily::AArch64.inputs(false)[0], "x8");
     assert_eq!(SyscallFamily::RiscV.inputs(false)[0], "a7");
     assert_eq!(SyscallFamily::PowerPc.inputs(false)[0], "r0");
+    assert_eq!(SyscallFamily::Hexagon.inputs(false)[0], "R6");
 }
 
 #[test]

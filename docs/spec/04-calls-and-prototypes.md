@@ -650,7 +650,13 @@ parameter, `ParamListStandard::assign_address` tries each decoded `ModelRule`
 in order — first non-fail response wins — and only when every rule fails falls
 back to the classic algorithm: map the type's metatype to a storage class and
 take the first unconsumed entry of that class (or a general one) that fits
-(`assign_address_fallback`). A too-big return value degrades to the
+(`assign_address_fallback`). When a declared value uses only part of a
+joined entry, its storage names just those bytes after justification
+(`ParamEntry::get_addr_by_slot_justify`). A six-byte result in two four-byte
+registers uses the low register and the low two bytes of the high register:
+at offset zero on little-endian machines, two on big-endian machines.
+An implied floating-point extension still uses the entire physical register.
+A too-big return value degrades to the
 **hidden-return** protocol: the output is rewritten as return-by-pointer
 (`INDIRECTSTORAGE`) and a synthetic pointer parameter is prepended to the input
 list, drawn from the dedicated hidden-return class or the normal pointer slots
@@ -1499,6 +1505,46 @@ classification, and the two `bash` `xrealloc` drops it no longer takes: there th
 callee reaches `call sbrk@plt` with `rdx` unwritten and kuna has no signature for
 `sbrk`, so the import answers nothing and a correct drop is given up.
 
+A call through a pointer has no callee to ask, so the same option judges it on
+the caller alone (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_leftover.rs
+(drop_leftover_arguments)`). Every byte of the trailing register argument is
+followed back through copies, joins, pieces and stack saves, and each value it can
+come from has to be one the caller did not place for this call:
+
+* what an earlier call left in that same register, in a convention that never
+  returns anything there. `rdx` on System V may be the second half of the earlier
+  call's result, so it is kept;
+* a constant that an earlier call, on every path to this one, took in the same
+  register;
+* the remainder of a division.
+
+One of them must be what a call through a pointer left. A compiler cannot know
+which registers an unknown callee keeps, so on that path the argument would have no
+value at all. What a direct call left does not count for this, because gcc's
+`-fipa-ra` keeps a value in a register across a callee it has seen. A value written
+on any path (another constant, a load, a parameter, a call's result) keeps the
+argument, and at least one argument remains. A handler recovered from a virtual
+machine shows the difference to compiled code: the machine saves every register
+around a call and loads it again, which looks like a value moved into the
+argument register, so `(*close)(p)` printed `(*close)(p,v5)` with `v5` either the
+1 an earlier call took or an `rdx` nothing assigned.
+
+A declared `...` callee whose format converts nothing takes no register argument
+past its named ones (`kuna_leftover.rs (drop_unformatted_arguments)`). A call that
+also has a trailing stack argument is left as it is: a slot one call gives up is
+offered to the next, and `tests/stages/kuna-formatstring-static.xml` shows three
+calls of gnulib's `version_etc` gaining the slots a fourth lost. The callee must be a
+`printf` by name, or name its last parameter `fmt` or `format`, as for the format
+of a variadic tail above; `scanf` is excluded. The format must be a constant
+pointer to text in which every `%` is doubled. Where the text is read-only and the
+callee is a `printf` by name, that settles it. Text in writable memory may be
+different at run time, and a parameter named `format` need not hold `%` conversions
+(`PyArg_ParseTuple(args,"ii",&a,&b)`), so in both cases each argument must also be, on
+some path, what an earlier call left in its register. An
+empty string in writable memory is taken for a buffer and proves nothing.
+Both are pinned by `tests/stages/kuna-leftover.xml`, and the format without a `%` by
+`tests/stages/kuna-leftover-packformat.xml`.
+
 The `Register` (unordered) variant skips all ordering logic: every active
 trial that lands justified in an entry is a parameter
 (`fillin_map_register`). The output variant first lets the model rules claim
@@ -1569,7 +1615,21 @@ signature and re-derived it from data flow. Applying it to the function itself i
 the difference between `undefined16 main(uint4 a0, void *a1)` and
 `int main(int argc, char **argv)` on any `-g` binary. Storage assignment that
 hits an unported seam degrades gracefully — the prototype is dropped and the
-function decompiles unlocked, exactly as before.
+function decompiles unlocked, exactly as before. A library caller that parked a
+prototype with `Architecture::set_function_prototype_pieces_at` (or wants to
+withdraw a parked DWARF, library-table, or stated-entry prototype) takes it back
+with `Architecture::clear_function_prototype_pieces_at`
+(`Database::clear_function_proto_pieces`) using the function's canonical entry
+byte-offset `Address`. Clearing removes the parked pieces, any stated
+`PrototypeSource`, `stated_entries` marks on the symbol's mapped entries,
+attached prototype metadata (such as Go string-input and pointer-receiver
+metadata), and cached callee forward/purge summaries, so both the function's own
+decompile and its callers' `ActionDefaultParams` treat the entry as unparked;
+calling-convention model tables (`declared_proto_models*`,
+`explicit_proto_models_at`, `loader_proto_models`), prototype-bearing
+`Symbol::dtype` values, and prior decompile-learned side tables stay intact
+(pair with `Architecture::kuna_forget_decompiles` when discarding earlier drive
+history).
 
 Locking the output is also what collapses the bogus wide return described under
 `ActionReturnRecovery` below: with no locked output, return recovery registers a
@@ -3381,7 +3441,10 @@ classified:
   real result buffer at a later one it reaches through a phi. The record is
   cleared with the Varnodes on a restart. Second, a value whose every leaf is a constant below `0x1000` is in
   a page no operating system maps for a program, so it cannot be a result
-  buffer. That answers for callees the walk cannot cover, such as an import or
+  buffer. Neither can a negative number that small, in four bytes or in eight
+  (`is_small`): gcc sets up a `va_list`'s `__vr_offs` with `mov w8,#-128`, and
+  the call that hands the list on printed `vsink(0xffffff80,a0,a1,v2)`
+  (`tests/stages/kuna-hiddenret-negative-a64.xml`). That answers for callees the walk cannot cover, such as an import or
   a glibc helper that reaches an `ldaxr`/`stxr` pair before it writes `x8`. It
   is also what keeps glibc `getcwd`'s syscall number off `__assert_fail`, whose
   body the walk cannot cover. A larger constant, such as the address of a
@@ -7006,8 +7069,8 @@ once the `passthrough` claim has settled. When exactly two trials are active, of
 one width, in little-endian registers, and the model returns one of them alone
 and not the other, the first's value at every live RETURN is a call's result (its
 output, its INDIRECT creation, or a phi of those) and the second's is not, the
-second is dropped only when, at every RETURN, it is the unused word of a
-widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
+second is dropped only in two cases. In the first, at every RETURN, it is the unused
+word of a widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
 into a product twice its width and writes another register the function reads,
 and nothing but a RETURN reads the word. `bl g32s; smull r1,r3,r2,r4; ...; pop
 {r4,pc}` then returns `g32s`'s result alone, not `CONCAT44(junk,g32s(a0))`. Any
@@ -7017,6 +7080,12 @@ r2,r1,[r1]; pop {r3,pc}` and AArch64's `ldp x3,x1,[x1]` return
 `CONCAT44(hi,g())`. A zero stays: `bl g; mov r1,#0` is a zero extension as well,
 and by then dead code has removed the rest of a `-fzero-call-used-regs` scrub
 that would tell the two apart.
+
+In the second case, at every RETURN, some bytes of the second register are what a callee
+left alone (`keeps_leftover`): they come from the INDIRECT creation of a call whose
+decoded body never writes that register. i386 `call g32; movb gc1,%dl; ret` sets one byte
+of `%edx`, and the other three are older than the call, so the function returns `g32`'s
+result alone.
 
 `tests/stages/kuna-retcallhalf.xml` pins the ARM callers and the controls in
 single-function mode: the dummy pop and the `svc` argument stay `void`, and the
@@ -7704,6 +7773,13 @@ standing for "the callee wrote something here" — with two `SUBPIECE`s of a val
 the CALL now produces, so no statement is removed that was not a read of an
 undefined local, and no call can lose an argument. Set it off to restore the stub.
 
+**(kuna) A callee that returns only the first register** (`returns_first_alone`,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_rustabi.rs`). The caller reads both
+registers after the call, and the veto shows that the callee never writes the second.
+There is no pair then, but the callee still returns the first register, if it does not
+leave that one alone as well. The call gets it as its output. The second register keeps
+its INDIRECT creation: what the caller reads there is older than the call.
+
 **A caller that reads only the second register.** `unsigned hib(unsigned a) {
 return (unsigned char)(full(a) >> 32); }` compiles on 32-bit ARM to `bl full;
 uxtb r0,r1`: `r0` is overwritten unread, so its output trial finds no Varnode,
@@ -8132,8 +8208,10 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   budget. Scalar merges are unconstrained index leaves, like scalar inputs.
   Unknown index operations or an exhausted expression budget do not
   establish the absence of a whole-element access and cannot activate the
-  mutable-byte-cursor refusal. Arithmetic narrower than an address includes its
-  wraparound in the stride. An access
+  refusal for a mutable cursor that steps one address at a time. Offsets and
+  strides count bytes after conversion by the word size of the accessed space.
+  Accesses through spaces with different word sizes refuse the vote.
+  Arithmetic narrower than an address includes its wraparound in the stride. An access
   outside a composite pointee refuses the vote, and so does an address the
   caller derives outside it: a callee's `struct_N` is only the part of the
   object that callee touched, and a caller that reads offset 0x19c of it printed
@@ -12170,7 +12248,16 @@ zero at the same instruction.
 In `ActionReturnRecovery`, once the trials are fully checked and before the
 output fill-in, `drop_zero_fill` marks inactive each active trial in the upper
 doubleword of such an entry whose value at every normal RETURN is a marked COPY
-of zero, directly or through MULTIEQUALs. The low lane is then the return
+of zero, directly or through MULTIEQUALs. Beside at least one such path, another
+may hand on what a call returned, as in `if (!a) return 0; return exp(a);`: both
+halves of the register are then what that one call left, and nothing says what is
+above its `d0`. One path must then make a `double` in the instruction that has the fill
+(`makes_double`): a constant (`movi d0,#0`, `fmov d0,#1.0`) or the result of a floating-point
+operation. A load (`ldr d0,[x0]`) or a move (`fmov d0,x0`) also starts a 16-byte vector whose
+upper half is zero, and `return load_slow(p, n);` beside it would lose that half. For such a
+vector gcc and clang load a constant as `q0`, and gcc puts `fmov d0,d0` behind an operation. A callee
+that states or is seen to return more than 8 bytes refuses (`returns_wide`), and so does a path
+that computes on the call's result with no fill of its own. The low lane is then the return
 value: `double scale(int a0)`, `return 0.0`, and a caller in a `decompile-all`
 reads a `double` without a cast. A complex double or an aggregate of two doubles
 whose second member the function computes in `d1` now matches the
@@ -12208,19 +12295,24 @@ incoming `d1`, cannot be told apart from that, nor can `z * z`, whose NaN path
 returns what `__muldc3` left. Retiring only `q0`'s fill would print the first
 member of what may be a pair as the whole return, so every fill stays. A
 declared or DWARF output is never touched, and a trial whose value is anything
-but a marked fill on some path keeps its score.
+but a marked fill, or what a call left beside one that makes a `double`, on some path
+keeps its score.
 
 The binary cannot tell everything apart. A 128-bit vector whose upper half a
 64-bit write zeroed has the same p-code as a returned `double` and now returns
 8 bytes: gcc -O2 builds `(float64x2_t){x, 0}` with `fmov d0,d0`,
 `(uint64x2_t){x, 0}` with `fmov d0,x0`, and `vcombine_u32(vld1_u32(p),
-vdup_n_u32(0))` with `ldr d0,[x0]`. In the other direction, a `d1` the function
+vdup_n_u32(0))` with `ldr d0,[x0]`. Beside a call's result the first two forms and the
+load keep 16 bytes (above); one computed as a 64-bit vector of a `double`
+(`vcombine_f64(vadd_f64(a, b), vdup_n_f64(0))`, clang's `fadd d0,d0,d1`) does not.
+In the other direction, a `d1` the function
 computes and only hands to the RETURN is joined even where the source returns a
 single `double` and leaves that value unused (an asm-forced evaluation, as in
 `k(x, y) { math_force_eval(y * y); return x * 3; }`). No other compiler spec has
 a floating output entry that a narrow write fills, so the rule changes nothing
 elsewhere. The stage test
-`tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code.
+`tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code, and
+`tests/stages/kuna-zerofillbesidecall.xml` what stands beside a call's result.
 
 ### (kuna) A constant word returned in the 64-bit return register (`kuna_wordreturn.rs`)
 
@@ -12416,6 +12508,29 @@ builds of those (one lane at a time through the frame, or `pand`) keep their 8
 bytes. The stage tests `tests/stages/kuna-floatlane.xml`
 and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
+### (kuna) Scratch left in a later result register (`kuna_returnscratch.rs`)
+
+A RETURN reads every register a result may come back in, and each is scored by
+`funcdata_varnode.rs (Funcdata::only_op_use)`: a value read elsewhere is not a
+result. A value computed from it can end up in a later result register of the
+same RETURN. gcc computes a CRC step on x86-64 as `eax ^= -(eax & 1) & poly`
+with the mask in EDX, and EDX still holds it at `ret`. The walk from EAX followed
+the mask to that RETURN and counted another use, the walk from EDX found EAX, and
+neither was returned. Dead-code removal then left `void crc(void)` with an empty
+loop.
+
+The rule (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_returnscratch.rs
+(score)`) runs when every trial has been checked and none was accepted. It scores
+them again in order and lets the walk pass when it reaches the same RETURN
+through later slots only, with a value some operation changed on the way. The
+first trial that is then the result at every live RETURN is accepted. The scored
+value itself in a second register is still a use, and so is a result in an
+earlier register, so EDX above stays scratch. A function that already returns
+something is not scored again: a byte in EAX that a loop adds to XMM0 is an
+operand of the result, not the result. Nor is one that needed the retry pass of
+`kuna_condexeret.rs`, whose verdict stands. `tests/stages/kuna-return-scratch.xml`
+covers the CRC loop.
+
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
 x86 `div` and `idiv` write the quotient to `eax`/`rax` and the remainder to
@@ -12475,6 +12590,42 @@ b; }` built with `gcc -m32 -O2` still prints `return a0 / a1;`. A divide that
 writes one register (AArch64 `sdiv` and `msub`) leaves no quotient beside the
 remainder, so those targets are unchanged too. The stage test
 `tests/stages/gh1883-quotientreturn-x64.xml` covers the shapes above.
+
+### (kuna) The upper word a wide result leaves behind (`kuna_pairleftover.rs`)
+
+TriCore `mul e2,d4,d2; sh d15,d3,-4; ...; ld.w d2,[a4]; ret` takes a quotient from the
+upper word of a product and returns the `d2` it loads last. Heritage keeps the pair `e2`
+whole here, and the later write of `d2` becomes a PIECE of the old `d3` and the new `d2`.
+Nothing but the RETURN reads that PIECE, so `ActionReturnRecovery` accepted all eight bytes
+and the function printed `return CONCAT44(v1,*(unsigned int *)(...));`.
+
+`narrow_returns` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_pairleftover.rs`, option
+`pairleftover`, default **on**) runs once the trials are fully checked. It narrows an active
+register trial to its lower half when the output model can return that half alone and the
+values merged into the RETURNs show either of these:
+
+- Every value that can reach the upper word is left over from a wide result. Something else
+  read each one while it stood in a pair that the returned lower word is not computed from.
+  The other read alone proves nothing: `r = a * b; if (r >> 32) g = 1; return r | 1;` keeps
+  both words. A read on one path does not vouch for a pair made on another, though a read
+  after the two merge vouches for both.
+- On one path the lower word is written while the upper half of the return register itself is
+  never written, and no argument arrives in that register. The caller would get an undefined
+  word, so no path returns a pair, even one that computes both words. `mov rax,rdi` is no such path: it moves a whole argument,
+  even where heritage has split `rdi` because `edi` is also read.
+
+An argument's upper half on any path keeps the pair whatever the other paths do. So does an
+upper word that a call may have written, and any value the bounded walk cannot follow. Unless
+another path leaves the word undefined, so does an upper word that was written on its own,
+since `g = q; return (u64)q << 32 | a % 7;` compiles to the same shape, and a lower word
+computed from either half. The lower half is then scored like any other register, which leaves a `void`
+function `void` if that word was used elsewhere too. A declared output is never touched.
+
+One case cannot be decided from the function alone: `g = r >> 32; return (r & ~0xffffffffull)
+| h;` can compile to the same code as `g = r >> 32; return h;`, and both print the 32-bit
+return. `option pairleftover off` returns both registers there. The stage tests are
+`tests/stages/kuna-pairleftover.xml` and `tests/stages/kuna-pairleftover-a64.xml`, where the
+return register is also an argument.
 
 ### (kuna) A trial under heritage's lane joins (`kuna_laneglue.rs`)
 
@@ -12894,8 +13045,9 @@ wrapper wider forces it again at that width, and one that reads another
 register withdraws it: it returns nothing again, as before. Settling after
 every function does not walk every callee's claims each time: `due` looks only
 at the callees left unsettled since its last look, those whose claims, recovered
-return, return storage, forced storage or withdrawal changed, and those it last
-forced or withdrew. A callee's verdict reads nothing else, and one that acts
+return, return storage, forced storage or withdrawal changed, those it last
+forced or withdrew, and those it forced before a caller computed with their
+result, once one does. A callee's verdict reads nothing else, and one that acts
 leaves nothing to do the next time, so every other callee would come out empty.
 
 Callers that read a register pair and callers that read only its least
@@ -12965,6 +13117,15 @@ with gcc's `-fipa-ra` may be reading its own value past the call. It stays `void
 too where a caller only returns the value or passes it on, since `void f(T *p) {
 if (p) free(p); }` is the same code: libksba's `ksba_free` leaves in `x0` what
 callers with a result of their own hand back on another path.
+The argument is followed through copies and joins of that register alone
+(`kuna_voidret.rs (left_in_place)`), since every ARM `bx lr` copies `r0` onto
+itself. A function forced before any caller computed with its result is
+decompiled again when one does (`Ledger::forced_before_use`), so a first caller
+that only passes the result on does not decide. A single-function decompile takes
+the read its callers' machine code gives (`callerreads`, below) for such a
+computation. Pinned by `tests/stages/kuna-keptarg.xml`,
+`tests/stages/kuna-keptarg-arm.xml` and
+`decompiler/crates/kuna-cli/tests/kept_argument_returns.rs`.
 Where paths meet before the RETURN, heritage refines a planted range wider
 than every write at the narrower name the function uses and merges each piece
 on its own, which no rule joins again; a trial returned whole is then refused
@@ -12980,7 +13141,10 @@ finds it, and now returns its `int`.
 `ActionReturnRecovery` then marks a
 trial on that storage active (`kuna_voidret.rs (score_forced)`) only when the
 value is the return value at EVERY live RETURN: `AncestorRealistic` accepts it,
-and `ancestor_op_use` finds it used only on its way to the RETURN, with two
+and `ancestor_op_use` finds it used only on its way to the RETURN. In this
+caller-driven walk, up to 32 merges cost no recursion level:
+five nested branches can otherwise exhaust the search before it sees even
+one of the writes. The use check itself has two
 changes. A call's result (or its INDIRECT creation) that nothing else uses
 counts, where upstream refuses it outright
 (`Funcdata::kuna_forced_scoring`). And the value may have any of the uses a
@@ -13034,6 +13198,10 @@ function's entry value of a register no parameter arrives in, and the part of a
 call's possible result outside the callee's declared or stated return storage
 (`kuna_voidret.rs (returned_by_the_call)`: the rest of `xmm0` beside a `float`)
 set nothing, and the least significant bytes every path sets bound the width.
+For a `SUBPIECE`, count from the byte it selects, carrying that offset through
+copies, merges and extensions. On x86-64 a function can set `bh`, copy `rbx`
+to `rax`, then return `ah` in `al`. The untouched `bl` does not contribute to
+that result. A slice whose first byte is unset still has no defined width.
 A narrower width returns a `SUBPIECE` of the value in the narrower register
 (`kuna_voidret.rs (narrow)`), which the subvariable rules pull back through the
 joins to the calls, so the wrapper returns `int` and the value its calls
@@ -13333,6 +13501,30 @@ global; e2fsck's `ext2fs_iblk_set` and `set_undo_io_backup_file`
 goes from `char` to `unsigned long`, its reader only renumbered; and dash's
 `hashvar` and bash -O0's `pshash_getbucket`, which compute a pointer in 32 bits,
 return 64-bit values (a `char *` for bash).
+
+### A return register one path leaves as it was (`kuna_leftover.rs`)
+
+`void f(T *p) { if (p) g(p); }` leaves `g`'s result in `rax` on one path and its
+caller's `rax` on the other. Code that saves the register and loads it again, as
+the exit of a virtual machine does, passes return recovery as a value moved into
+the return register, and the function printed `return v1;` with a `v1` nothing
+assigned on the second path. So does clang's `push rax; call g; pop rax; ret`, which
+aligns the stack and returns with the `rax` it was entered with.
+
+Once return recovery has settled its trials, each later pass of the main loop looks
+again, because a register saved on the stack shows its source only after the stack
+is resolved. The RETURN value is dropped when, at every live RETURN, each byte
+comes only from two sources: the entry value of that same register, or what a call
+left in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_leftover.rs (drop_unset_return)`).
+At least one path must bring the entry value. A function written to return
+something has a value there on every path, so the register is a leftover. The
+register must not be one a parameter can arrive in, and the convention must pass
+parameters in registers: a static function of 32-bit gcc takes its first argument
+in `eax` under a convention that names only the stack. A path that writes the
+register, a zero included, keeps the return, and so does a caller that reads the
+result (`Ledger::forced`, above). A result every path takes from a call stays:
+`void f(void) { g(); }` and `T f(void) { return g(); }` are the same code. Pinned
+by `tests/stages/kuna-leftover.xml`.
 
 ### Raw caller reads prove a return outside callee-first settling (`kuna_callerreads.rs`)
 
