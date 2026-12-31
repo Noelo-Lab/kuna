@@ -1203,39 +1203,61 @@ fn unfollowed_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<Addr
 /// Every stack address from which `ptr` is computed by copies, merges and additions, in
 /// order, and by what it moves from there. `None` when some way to it starts anywhere
 /// else, or when both sides of an addition come from the stack.
+///
+/// A constant added on the way belongs to the address: `(c ? &a : &b) - 1` starts one
+/// below each. Only where two ways to one value add different constants, as around a loop,
+/// is their difference a step. Such a pointer may come back to where it started, so
+/// those addresses are entries as well.
 fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<PointerWalk> {
     let bits = space.get_addr_size() as int4 * 8 - 1;
     // Pointer arithmetic counts the space's words, a stack offset bytes.
     let word = space.get_word_size();
     let at = |off: uintb| sign_extend(space.wrap_offset(AddrSpace::address_to_byte(off, word)) as intb, bits);
-    let mut entries = BTreeSet::new();
+    let (mut entries, mut starts) = (BTreeSet::new(), BTreeSet::new());
     let mut stride: uintb = 0;
     let (mut back, mut forward): (intb, Option<intb>) = (0, None);
-    let mut seen = Vec::new();
-    let mut work = vec![ptr];
-    while let Some(vn) = work.pop() {
-        if seen.contains(&vn) {
-            continue;
-        }
-        if seen.len() >= MAX_WALK {
+    // Each value with what the way from it to `ptr` adds, and whether that is all of it.
+    let mut seen: Vec<(VarnodeId, intb, bool)> = Vec::new();
+    let mut work: Vec<(VarnodeId, intb, bool)> = vec![(ptr, 0, true)];
+    while let Some((vn, added, all)) = work.pop() {
+        if let Some((_, before, all_before)) = seen.iter_mut().find(|known| known.0 == vn) {
+            let step = added.wrapping_sub(*before);
+            stride = gcd(stride, step.unsigned_abs());
+            // A step by a run-time amount tells no direction. The first way with
+            // constants alone is followed again, as its own steps do.
+            if !all {
+                continue;
+            }
+            if *all_before {
+                if step > 0 {
+                    forward = Some(forward.map_or(step, |known| known.min(step)));
+                } else {
+                    back = back.max(-step);
+                }
+                continue;
+            }
+            (*before, *all_before) = (added, true);
+        } else if seen.len() >= MAX_WALK {
             return None;
+        } else {
+            seen.push((vn, added, all));
         }
-        seen.push(vn);
         if let Some(off) = frame_constant(fd, vn, sb) {
-            entries.insert(at(off));
+            starts.insert(at(off));
+            entries.insert(at(off.wrapping_add(added as uintb)));
             continue;
         }
         let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
         let (from, moved) = match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
-                work.push(op.get_in(0)?);
+                work.push((op.get_in(0)?, added, all));
                 continue;
             }
             // The stack pointer itself, moved by pushes: it walks no array.
             OpCode::CPUI_MULTIEQUAL if fd.vbank().get(vn)?.get_addr() == fd.vbank().get(sb)?.get_addr() => return None,
             OpCode::CPUI_MULTIEQUAL => {
                 for k in 0..op.num_input() {
-                    work.push(op.get_in(k)?);
+                    work.push((op.get_in(k)?, added, all));
                 }
                 continue;
             }
@@ -1258,19 +1280,15 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
         match frame_constant(fd, from, sb) {
             // `sp + (c - n)`: the constant names the address.
             Some(off) => {
-                entries.insert(at(off.wrapping_add(moved.constant as uintb)));
+                let start = off.wrapping_add(moved.constant as uintb);
+                starts.insert(at(start));
+                entries.insert(at(start.wrapping_add(added as uintb)));
             }
-            None => {
-                stride = gcd(stride, moved.constant.unsigned_abs());
-                // A step by a run-time amount tells no direction.
-                if moved.multiple == 0 && moved.constant > 0 {
-                    forward = Some(forward.map_or(moved.constant, |known| known.min(moved.constant)));
-                } else if moved.multiple == 0 {
-                    back = back.max(-moved.constant);
-                }
-                work.push(from);
-            }
+            None => work.push((from, added.wrapping_add(moved.constant), all && moved.multiple == 0)),
         }
+    }
+    if stride != 0 {
+        entries.append(&mut starts);
     }
     let stride = AddrSpace::address_to_byte(stride, word);
     let down = back > 0 && forward.is_none_or(|step| back <= step);
@@ -1293,7 +1311,8 @@ fn walk_extent(fd: &Funcdata, ptr: VarnodeId, at: BlockId, sb: VarnodeId) -> Opt
     let phi = fd.vbank().get(head)?.get_def()?;
     let lp = walk_loop(fd, phi, sb)?;
     if let Some((lo, hi)) = walked_range(fd, sb, phi) {
-        return Some((lo, hi - lp.step.abs()));
+        let field = off.rem_euclid(lp.step.abs());
+        return Some((lo + field, hi - lp.step.abs() + field));
     }
     let rounds = super::kuna_counterbound::loop_visits(fd, fd.obank().get(phi)?.get_parent()?, at)?;
     let first = lp.start.checked_add(off)?;

@@ -325,6 +325,24 @@ fn a_read_wider_or_narrower_than_the_step_is_not_a_walk() {
     assert!(do_while(START, START + 8, 2, 1, false, not_equal).fx.walks().is_empty());
 }
 
+/// A store at offset 4 of each 8 bytes writes from the first element's to the last one's,
+/// whatever an address counts.
+#[test]
+fn a_store_inside_the_element_reaches_that_of_the_last_one() {
+    for word in [1, 2] {
+        let units = |bytes: i64| bytes / i64::from(word);
+        let mut store = None;
+        let dw = do_while_in(word, units(START), units(START + 32), units(8), 8, false, |fx, bl, p, p1, e| {
+            let (space, field, value) = (fx.konst(0), fx.add(bl, p, units(4)), fx.fd.new_constant(4, 7));
+            store = Some(fx.emit(bl, OpCode::CPUI_STORE, &[space, field, value], None).0);
+            not_equal(fx, bl, p, p1, e)
+        });
+        let walk = crate::p6_variables::kuna_storereach::store_walk(&dw.fx.fd, store.unwrap(), dw.fx.sp, &dw.fx.stack()).unwrap();
+        assert_eq!(walk.extent, Some((START + 4, START + 28)), "{word} bytes per address");
+        assert_eq!((walk.entries, walk.stride), (vec![START, START + 4], 8), "{word} bytes per address");
+    }
+}
+
 #[test]
 fn a_walk_down_to_one_step_before_the_buffer_is_found() {
     let dw = do_while(END - 2, START - 2, -2, 2, false, not_equal);

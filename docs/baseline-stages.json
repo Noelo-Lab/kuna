@@ -5236,6 +5236,8 @@
     "data:Variadic double #7: show3 takes d0 whole",
     "data:Variadic double #8: the double's words print as its bits, not as SUB84",
     "data:Variadic double #9: only the armfloatargs off pass keeps the three words",
+    "data:WALKOFFSET #1: the elements the loop writes are read after it",
+    "data:WALKOFFSET #2: so is the last one",
     "data:WALKSTOREGUARD #10: wrap reads the array after the loop",
     "data:WALKSTOREGUARD #1: ring and beside read the first element after the loop",
     "data:WALKSTOREGUARD #2: ring and beside read the last element after the loop",

@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop stores at a fixed offset from its pointer. The offset is part of the address,
+    not a step of the pointer.
+
+    gcc 16.2.1 -O2 -fno-stack-protector -fcf-protection=none -fno-tree-vectorize
+    -fno-tree-slp-vectorize, .text at 0x100000:
+
+        void behind(unsigned long n, unsigned long m, int in, int *out) {
+            int t[8], *p = t + 5; t[1] = 5; t[2] = 6; t[3] = 7;
+            for (int i = 0; i < 3; i++) {
+                int *q = p + 1;
+                if (m > 1 && q == t + 8) q -= (n & 1) + 1;
+                p[-4] = in + i; p = q; }
+            out[0] = t[1]; out[1] = t[2]; out[2] = t[3]; }
+
+    The loop writes t[1] to t[3], which lie below every address its pointer holds. The C
+    returned their initial values (`a3->field_0x8 = 7;`).
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`stackstoreguard`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4883fe014989c9448d420348b80600000007000000410f97c283e70148894424
+e0488d4c24ec488d04bd0000000048c7c6fcffffff488d7c24f8c74424dc0500
+00004829c6488d4104488d7434f84839f875074584d2480f45c68951f083c201
+4439c2741c4889c1488d7c24f8488d41044839f874dd8951f083c2014439c275
+e4488b4424dc4989018b4424e441894108c30f1f0066662e0f1f840000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="behind"/>
+</binaryimage>
+<script>
+  <com>lo fu behind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WALKOFFSET #1: the elements the loop writes are read after it" min="1" max="1">^\s*a3->field_0x0 = CONCAT44\(v[0-9]+\[1\],v[0-9]+\[0\]\);$</stringmatch>
+<stringmatch name="WALKOFFSET #2: so is the last one" min="1" max="1">^\s*a3->field_0x8 = v[0-9]+\[2\];$</stringmatch>
+</decompilertest>
