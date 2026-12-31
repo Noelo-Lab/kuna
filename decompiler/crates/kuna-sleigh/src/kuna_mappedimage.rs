@@ -197,6 +197,18 @@ impl MappedBytes {
             .get(index)
             .filter(|region| region.contains(addr))
     }
+
+    /// Do regions that satisfy `accept` hold every byte in `[lo, hi)`?
+    fn covers(&self, lo: u64, hi: u64, accept: impl Fn(&MappedRegion) -> bool) -> bool {
+        let mut at = lo;
+        while at < hi {
+            match self.region_at(at) {
+                Some(region) if accept(region) => at = region.end(),
+                _ => return false,
+            }
+        }
+        true
+    }
 }
 
 impl ImageBytes for MappedBytes {
@@ -246,14 +258,12 @@ impl ImageBytes for MappedBytes {
     }
 
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
-        let mut at = lo;
-        while at < hi {
-            match self.region_at(at) {
-                Some(region) => at = region.end(),
-                None => return false,
-            }
-        }
-        true
+        self.covers(lo, hi, |_| true)
+    }
+
+    /// Byte-backed regions only: the map states no value for zero-filled memory.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        self.covers(lo, hi, |region| region.as_bytes().is_some())
     }
 }
 
@@ -312,6 +322,12 @@ impl MappedLoadImage {
 impl LoadImage for MappedLoadImage {
     fn get_file_name(&self) -> &str {
         &self.label
+    }
+
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        crate::loadimage::supplied_span(self.spaceid.as_ref(), addr, size, |lo, hi| {
+            self.bytes.supplied_covers(lo, hi)
+        })
     }
 
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {

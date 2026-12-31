@@ -48,3 +48,13 @@ fn an_apcs_image_keeps_the_layout_that_ignores_the_bitfield_type() {
     let c = decompile_all("apcs_armv7_ios.o", "apcs.h", &["--isa", "thumb"]);
     assert_eq!(c.matches("return p->b;").count(), 2, "{c}");
 }
+
+#[test]
+fn a_member_after_two_bitfields_stays_after_them_in_the_definition() {
+    let c = decompile_all("apcs_armv7_ios.o", "apcs.h", &["--isa", "thumb", "--option", "structdefs", "on"]);
+    let body = c.split_once("struct S {").unwrap().1.split_once('}').unwrap().0;
+    let a = body.find(" a : 7;").unwrap();
+    let b = body.find(" b : 2;").unwrap();
+    let tail = body.find(" c;").unwrap();
+    assert!(a < b && b < tail, "{c}");
+}

@@ -556,3 +556,82 @@ fn bitfield_convention_follows_the_cspec_and_the_compiler_id() {
     arch.refresh_bitfield_convention();
     assert_eq!(arch.types.bitfield_convention(), Sysv);
 }
+
+/// `Architecture::clear_function_prototype_pieces_at` clears parked pieces,
+/// stated sources, and `stated_entries` in nested scopes and across aliases
+/// without disturbing distinct functions at the same byte offset in another
+/// address space (Harvard / `wordsize > 1` big-endian) or bumping
+/// `kuna_generation` on misses.
+#[test]
+fn clear_function_prototype_pieces_at_handles_nested_scopes_and_multispace_isolation() {
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
+    use crate::database::PrototypeSource;
+    use crate::dtype::{type_metatype, Datatype};
+    use crate::fspec::PrototypePieces;
+
+    let mut arch = Architecture::new("test:LE:32", bare_sleigh());
+    let mut m = AddrSpaceManager::new();
+    m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    m.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+    let code = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "code", false, 4, 1, 2, addrspace_flags::hasphysical, 1, 1,
+    ));
+    let rom = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "rom", true, 4, 2, 3, addrspace_flags::hasphysical, 1, 1,
+    ));
+    m.insert_space(Rc::clone(&code)).unwrap();
+    m.insert_space(Rc::clone(&rom)).unwrap();
+    m.set_default_code_space(2).unwrap();
+
+    let dt1 = Rc::new(Datatype::new(1, type_metatype::TYPE_UNKNOWN));
+    arch.symboltab = crate::database::Database::new(true);
+    let g = arch.symboltab.find_create_scope(0, "", None, m.num_spaces()).unwrap();
+    let ns = arch.symboltab.find_create_scope(0x77, "ns", Some(g), m.num_spaces()).unwrap();
+
+    // Two distinct functions at identical byte offset 0x2000 in two spaces:
+    // one in a nested scope (`code`, wordsize 1 LE) with an alias, and one in
+    // global scope (`rom`, wordsize 2 BE).
+    let code_addr = Address::new(Rc::clone(&code), 0x2000);
+    let code_alias = Address::new(Rc::clone(&code), 0x2400);
+    let rom_addr = Address::new(Rc::clone(&rom), 0x2000);
+    arch.symboltab.add_function(ns, &code_addr, "member", 1, Rc::clone(&dt1)).unwrap();
+    arch.symboltab.add_function_alias(&code_addr, &code_alias).unwrap();
+    arch.symboltab.add_function(g, &rom_addr, "rom_fn", 1, dt1).unwrap();
+
+    let pieces = PrototypePieces { name: "member".into(), ..Default::default() };
+    arch.set_stated_entry_prototype_at(&code_addr, pieces);
+    arch.symboltab.state_prototype_source(&code_addr, PrototypeSource::Declared);
+    arch.set_stated_entry_prototype_at(&rom_addr, PrototypePieces { name: "rom_fn".into(), ..Default::default() });
+    arch.symboltab.state_prototype_source(&rom_addr, PrototypeSource::DebugInfo);
+
+    // Misses do not bump kuna_generation or disturb either function.
+    let miss_addr = Address::new(Rc::clone(&code), 0x2004);
+    let gen_before_miss = arch.symboltab.kuna_generation();
+    arch.clear_function_prototype_pieces_at(&miss_addr);
+    arch.clear_function_prototype_pieces_at(&Address::new_invalid());
+    assert_eq!(arch.symboltab.kuna_generation(), gen_before_miss);
+
+    // Clearing the nested-scope function via its alias clears both the alias
+    // and primary entry's stated_entries mark, while leaving `rom@0x2000` untouched.
+    arch.clear_function_prototype_pieces_at(&code_alias);
+    assert!(arch.symboltab.kuna_generation() > gen_before_miss);
+    assert!(arch.symboltab.function_proto_pieces_across_scopes(&code_addr).is_none());
+    assert!(arch.symboltab.function_proto_pieces_across_scopes(&code_alias).is_none());
+    assert!(arch.symboltab.stated_prototype(&code_addr).is_none());
+    assert!(!arch.is_stated_entry(&code_addr));
+    assert!(!arch.is_stated_entry(&code_alias));
+
+    // Distinct function at the exact same offset in `rom` (wordsize=2 BE) survives.
+    assert!(arch.symboltab.function_proto_pieces_across_scopes(&rom_addr).is_some());
+    assert_eq!(
+        arch.symboltab.stated_prototype(&rom_addr).map(|(_, s)| s),
+        Some(PrototypeSource::DebugInfo),
+    );
+    assert!(arch.is_stated_entry(&rom_addr));
+
+    // Clearing `rom@0x2000` clears it too.
+    arch.clear_function_prototype_pieces_at(&rom_addr);
+    assert!(arch.symboltab.function_proto_pieces_across_scopes(&rom_addr).is_none());
+    assert!(arch.symboltab.stated_prototype(&rom_addr).is_none());
+    assert!(!arch.is_stated_entry(&rom_addr));
+}
