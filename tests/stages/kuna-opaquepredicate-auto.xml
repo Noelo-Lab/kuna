@@ -1,0 +1,25 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">f30f1efa554889e5897df88975f48b45f88b4df883c1010fafc183e00183f8007406837df40a7d0b8b45f483c0018945fceb098b45f483e8018945fc8b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="check"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern int check(int x, int y);</com>
+<com>lo fu check</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu check</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option opaquepredicate off</com>
+<com>lo fu check</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default on native code and an explicit off keep the test" min="2" max="2">x \* \(x \+ 1\) &amp; 1</stringmatch>
+<stringmatch name="the default on native code and an explicit off keep the dead arm" min="2" max="2">y \+ -1</stringmatch>
+<stringmatch name="naming mba returns the only reachable value" min="1" max="1">^  return y \+ 1;</stringmatch>
+</decompilertest>

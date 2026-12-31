@@ -7,6 +7,7 @@ pub mod heritage;
 pub(crate) mod kuna_memoryguard;
 pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
+pub mod kuna_entryregister; // (kuna) register values stated for one function's entry
 pub(crate) mod kuna_globalcallranges;
 pub(crate) mod kuna_loadguardreads;
 pub(crate) mod kuna_persistcalls;
@@ -42,6 +43,7 @@ pub mod kuna_floatquiet;
 pub mod kuna_mulblob; // (kuna) keep a widened multiply operand a value, not an aggregate
 pub mod kuna_gostringpiece; // (kuna) a Go string argument built from two words stays one value
 pub mod kuna_booleanmask;
+pub(crate) mod kuna_zeroshift;
 pub mod kuna_ovlesssimplify;
 pub mod kuna_flagcompare;
 pub mod kuna_arraystride;
@@ -65,6 +67,7 @@ pub(crate) mod kuna_repframecopy;
 pub mod kuna_unoptimized;
 pub(crate) mod kuna_spillstate;
 pub(crate) mod kuna_stackalloc;
+pub(crate) mod kuna_mergedframestore;
 pub(crate) mod kuna_spillstoreguard;
 pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;
@@ -80,6 +83,7 @@ pub mod kuna_x87truncate;
 pub(crate) mod kuna_sdivpow2;
 pub(crate) mod kuna_smodpow2;
 pub mod kuna_opaquepredicate;
+pub(crate) mod kuna_rangepredicate;
 pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
 pub(crate) mod kuna_divnarrow;
@@ -93,6 +97,7 @@ pub mod kuna_strmerge;
 pub mod kuna_repstring;
 pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
+pub(crate) mod kuna_registerdata;
 pub mod kuna_regnarrow;
 pub mod kuna_flagwidth;
 pub(crate) mod kuna_volatileload;
@@ -107,4 +112,5 @@ pub(crate) mod kuna_revisitrefine;
 pub(crate) mod kuna_revisitcalls;
 pub(crate) mod kuna_wrapsplit;
 pub(crate) mod kuna_latereaddelay;
+pub(crate) mod kuna_rulemasks;
 pub(crate) mod kuna_signform;

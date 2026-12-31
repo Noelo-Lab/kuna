@@ -141,3 +141,13 @@ fn the_zero_is_kept() {
     assert_eq!(status, 0, "{stderr}");
     assert!(output.contains(" = 0;"), "{output}");
 }
+
+#[test]
+fn a_table_base_at_a_low_address_is_no_value() {
+    // The table is at 0x5998 and its address stays in rax, of which the function returns the low byte.
+    let specs = common::repo_root().join("specs");
+    let binary = common::fixture("rust_fmt_io_promoted_x86_64");
+    let (output, stderr, status) = common::run_kuna(&["decompile", &binary, "0x44820", "--sleighpath", specs.to_str().unwrap()]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(output.contains("0x5929") && !output.contains("CONCAT"), "{output}");
+}

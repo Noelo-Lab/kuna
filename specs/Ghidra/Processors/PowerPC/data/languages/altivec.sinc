@@ -443,151 +443,140 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 
 :vcmpbfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=966
 {   # TODO definition
-	# TODO change CR6
 	vrD = vectorCompareBoundsFloatingPoint(vrA,vrB);
+	cr6boundsFlags(vrD);
 }
 
 :vcmpeqfp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=198
 {   # TODO definition
-    # TODO change CR6
 	vrD = vectorCompareEqualToFloatingPoint(vrA,vrB);
 }
 
 :vcmpeqfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=198
 {   # TODO definition
 	vrD = vectorCompareEqualToFloatingPoint(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpequb vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=6
 {   # TODO definition
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedByte(vrA,vrB);
 }
 
 :vcmpequb. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=6
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedByte(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpequh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=70
 {   # TODO definition 
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedHalfWord(vrA,vrB);
 }
 
 :vcmpequh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=70
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedHalfWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpequw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=134
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedWord(vrA,vrB);
 }
 
 :vcmpequw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=134
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareEqualToUnsignedWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgefp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=454
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanOrEqualToFloatingPoint(vrA,vrB);
 }
 
 :vcmpgefp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=454
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanOrEqualToFloatingPoint(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtfp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=710
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanFloatingPoint(vrA,vrB);
 }
 
 :vcmpgtfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=710
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanFloatingPoint(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtsb vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=774
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanSignedByte(vrA,vrB);
 }
 
 :vcmpgtsb. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=774
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanSignedByte(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtsh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=838
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanConditionRegisterSignedHalfWord(vrA,vrB);
 }
 
 :vcmpgtsh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=838
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanConditionRegisterSignedHalfWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtsw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=902
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanSignedWord(vrA,vrB);
 }
 
 :vcmpgtsw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=902
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanSignedWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtub vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=518
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedByte(vrA,vrB);
 }
 
 :vcmpgtub. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=518
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedByte(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtuh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=582
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedHalfWord(vrA,vrB);
 }
 
 :vcmpgtuh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=582
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedHalfWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtuw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=646
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedWord(vrA,vrB);
 }
 
 :vcmpgtuw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=646
 {	# TODO definition
-	# TODO change CR6
 	vrD = vectorCompareGreaterThanUnsignedWord(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vctsxs vrD,vrB,A_BITS	is OP=4 & vrD & A_BITS & vrB & XOP_0_10=970
@@ -1365,6 +1354,7 @@ define pcodeop altv300_71;
 
 :vcmpequd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=199 {
 	vrD = altv207_14(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtsd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=967 {
@@ -1373,6 +1363,7 @@ define pcodeop altv300_71;
 
 :vcmpgtsd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=967 {
 	vrD = altv207_16(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpgtud vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=711 {
@@ -1381,6 +1372,7 @@ define pcodeop altv300_71;
 
 :vcmpgtud. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=711 {
 	vrD = altv207_18(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :veqv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1668 {
@@ -1640,6 +1632,7 @@ define pcodeop altv300_71;
 
 :vcmpneb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=7 {
 	vrD = altv300_21(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpneh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=71 {
@@ -1648,6 +1641,7 @@ define pcodeop altv300_71;
 
 :vcmpneh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=71 {
 	vrD = altv300_23(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpnew vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=135 {
@@ -1656,6 +1650,7 @@ define pcodeop altv300_71;
 
 :vcmpnew. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=135 {
 	vrD = altv300_25(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpnezb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=263 {
@@ -1664,6 +1659,7 @@ define pcodeop altv300_71;
 
 :vcmpnezb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=263 {
 	vrD = altv300_27(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpnezh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=327 {
@@ -1672,6 +1668,7 @@ define pcodeop altv300_71;
 
 :vcmpnezh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=327 {
 	vrD = altv300_29(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vcmpnezw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=391 {
@@ -1680,6 +1677,7 @@ define pcodeop altv300_71;
 
 :vcmpnezw. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=391 {
 	vrD = altv300_31(vrA,vrB);
+	cr6flags(vrD);
 }
 
 :vctzb vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=28 & XOP_0_10=1538 {

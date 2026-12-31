@@ -304,7 +304,8 @@ impl Action for ActionLaneDivide {
 
 /// Determine if a putative lane size is plausible for a Varnode by examining the
 /// local ops that read or write it, registering the candidate sizes (C++
-/// `ActionLaneDivide::collectLaneSizes`, coreaction.cc:524).
+/// `ActionLaneDivide::collectLaneSizes`, coreaction.cc:524). (kuna) A piece of a register that
+/// is also read whole is skipped where only an undecided argument reads it ([`is_only_a_trial`]).
 fn lane_divide_collect_lane_sizes(
     data: &Funcdata,
     vn: VarnodeId,
@@ -313,6 +314,7 @@ fn lane_divide_collect_lane_sizes(
 ) {
     // The C++ walks `beginDescend()` (step 0), then the defining op (step 1).
     let descend: Vec<OpId> = data.descend_snapshot(vn);
+    let read_whole = descend.iter().any(|&op| data.obank().get(op).is_some_and(|o| o.code() != OpCode::CPUI_SUBPIECE));
     // step 0: descendants
     for &op in descend.iter() {
         // A big register split into pieces.
@@ -322,6 +324,9 @@ fn lane_divide_collect_lane_sizes(
             continue;
         }
         let out = data.obank().get(op).expect("collect_lane_sizes: stale op").get_out().expect("out");
+        if read_whole && is_only_a_trial(data, out) {
+            continue;
+        }
         let cur_size = data.vbank().get(out).expect("collect_lane_sizes: stale out").get_size();
         if allowed_lanes.allowed_lane(cur_size) {
             check_lanes.add_lane_size(cur_size); // Register this possible size
@@ -347,6 +352,12 @@ fn lane_divide_collect_lane_sizes(
     if allowed_lanes.allowed_lane(cur_size) {
         check_lanes.add_lane_size(cur_size); // Register this possible size
     }
+}
+
+/// (kuna) Is `piece` read by nothing but calls whose arguments are not decided yet? Such a read
+/// says nothing about the lanes of a register: any call may read `xmm0` before it is settled.
+fn is_only_a_trial(data: &Funcdata, piece: VarnodeId) -> bool {
+    data.descend_snapshot(piece).iter().all(|&op| crate::kuna_bejoin::undecided_input(data, op))
 }
 
 /// Search for a likely lane size and try to divide a single Varnode into those
@@ -918,9 +929,9 @@ impl Action for ActionConstantPtr {
 
 /// C++ `ActionConstantPtr::searchForSpaceAttribute` (coreaction.cc:972): from a
 /// constant, walk forward through INT_ADD/COPY/INDIRECT/MULTIEQUAL (up to 3 hops)
-/// looking for the address operand of a LOAD or STORE, or a pointer data-type
-/// carrying a space attribute. Returns the discovered space or
-/// `None`.
+/// looking for a memory address or an explicit pointer space. On separate
+/// code and data spaces an indirect transfer's target is a code address,
+/// not a data pointer with the same numeric value.
 fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) -> Option<Rc<AddrSpace>> {
     for _ in 0..3 {
         // If the Varnode is explicitly a pointer carrying a space attribute, use it.
@@ -955,9 +966,13 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
                 }
                 return Some(space_from_const(data, access.get_in(0)?));
             }
+            OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND if data.obank().get(op)?.get_in(0) == Some(vn) => {
+                return data.get_arch().manage().get_default_code_space().cloned();
+            }
             _ => return None,
         }
     }
+    let mut code_target = false;
     for op in data.vbank().get(vn)?.descend_iter() {
         let access = data.obank().get(op)?;
         if matches!(access.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
@@ -965,6 +980,14 @@ fn search_for_space_attribute(data: &Funcdata, mut vn: VarnodeId, mut op: OpId) 
         {
             return Some(space_from_const(data, access.get_in(0)?));
         }
+        if matches!(access.code(), OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND)
+            && access.get_in(0) == Some(vn)
+        {
+            code_target = true;
+        }
+    }
+    if code_target {
+        return data.get_arch().manage().get_default_code_space().cloned();
     }
     None
 }
@@ -979,6 +1002,33 @@ fn space_from_const(data: &Funcdata, vn: VarnodeId) -> Rc<AddrSpace> {
             .get_space(idx)
             .expect("space_from_const: getSpaceFromConst out of range"),
     )
+}
+
+/// A CALL's implicit push to a separate hardware stack saves its continuation,
+/// not a pointer to a peripheral at the same offset. The link can be encoded
+/// in bytes even on a word-addressed target, so do not infer a pointer from it.
+fn saves_hardware_link(data: &Funcdata, vn: VarnodeId, op: OpId) -> bool {
+    let manage = data.get_arch().manage();
+    let Some(stack) = manage.get_stack_space() else { return false };
+    let Some(memory) = stack.get_contain() else { return false };
+    if [manage.get_default_data_space(), manage.get_default_code_space()]
+        .into_iter().flatten().any(|space| Rc::ptr_eq(space, memory))
+    {
+        return false;
+    }
+    let ops = data.obank();
+    let Some(write) = ops.get(op) else { return false };
+    let pushes = match write.code() {
+        OpCode::CPUI_COPY => write.get_out().and_then(|id| data.vbank().get(id))
+            .is_some_and(|out| out.get_space().get_index() == stack.get_index()),
+        OpCode::CPUI_STORE => write.get_in(2) == Some(vn)
+            && write.get_in(0).and_then(|id| data.vbank().get(id))
+                .is_some_and(|space| space.get_offset() == memory.get_index() as u64),
+        _ => false,
+    };
+    pushes && ops.iter_at(write.get_addr()).any(|(_, id)| {
+        ops.get(id).is_some_and(|call| matches!(call.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+    })
 }
 
 /// C++ `ActionConstantPtr::selectInferSpace` (coreaction.cc:1020): pick the
@@ -1009,6 +1059,9 @@ fn select_infer_space(data: &Funcdata, vn: VarnodeId, op: OpId) -> Option<Rc<Add
         }
         if res_space.is_some() {
             // Second match: disambiguate with the syntax tree.
+            if saves_hardware_link(data, vn, op) {
+                return None;
+            }
             if let Some(search_spc) = search_for_space_attribute(data, vn, op) {
                 res_space = Some(search_spc);
             }
@@ -1966,7 +2019,7 @@ fn dc_push_consumed(data: &mut Funcdata, val: u64, vn: VarnodeId, worklist: &mut
 /// C++ `ActionDeadCode::propagateConsumed` (coreaction.cc:3734): pop the top of
 /// the worklist and propagate its consumed mask backward to the inputs of its
 /// defining op.
-fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
+pub(crate) fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     let vn = worklist.pop().expect("propagateConsumed: empty worklist");
     let (outc, opid, vn_size) = {
         let v = data.vbank().get(vn).expect("propagateConsumed: stale vn");
@@ -2275,6 +2328,7 @@ fn dc_never_consumed(data: &mut Funcdata, vn: VarnodeId) -> bool {
         data.op_set_input(op, zero, slot).expect("neverConsumed: opSetInput");
     }
     let op = data.vbank().get(vn).expect("neverConsumed: stale vn").get_def().expect("def");
+    data.note_frame_write_removal(op);
     if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !dc_discardable_call(data, op) {
         data.op_unset_output(op);
     } else {
@@ -2705,6 +2759,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
             if !vacflag {
                 // Not even vacuously consumed -> remove the defining op.
                 let op = data.vbank().get(vn).expect("sweep: stale vn").get_def().expect("def");
+                data.note_frame_write_removal(op);
                 changecount += 1;
                 if data.obank().get(op).expect("sweep: stale op").is_call() && !dc_discardable_call(data, op) {
                     data.op_unset_output(op);

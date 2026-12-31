@@ -1700,7 +1700,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         android_calls: None,
         stack_objects: Vec::new(),
         globals: Vec::new(),
-        field_calls: Vec::new(),
+        viewed_records: Vec::new(),
         line_mappings: Vec::new(),
         aliases: t.aliases.clone(),
         object_location: t.object_location.clone(),
@@ -2238,19 +2238,9 @@ mod tests {
                 elem: true,
                 integer: true,
                 read_as: Vec::new(),
+                space: Some(kuna_decomp::kuna_dataspace::DataSpace { name: "mem".into(), unit: 2 }),
             }],
-            field_calls: vec![
-                kuna_decomp::kuna_calltargettype::FieldDecl {
-                    record: "struct_3".into(),
-                    field: "field_0x8".into(),
-                    declaration: Some("int (*field_0x8)(unsigned int,long)".into()),
-                },
-                kuna_decomp::kuna_calltargettype::FieldDecl {
-                    record: "struct_3".into(),
-                    field: "field_0x10".into(),
-                    declaration: None,
-                },
-            ],
+            viewed_records: vec!["struct_3".into()],
             line_mappings: vec![LineMapping { line_number: 3, addresses: vec![0x401004] }],
             aliases: vec!["_main".into()],
             object_location: Some(ObjectLocation {
@@ -2355,7 +2345,7 @@ mod tests {
             && a.callee_hints == b.callee_hints
             && a.ranges == b.ranges
             && a.flow == b.flow
-            && a.field_calls == b.field_calls
+            && a.viewed_records == b.viewed_records
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
             && a.input_locked == b.input_locked
@@ -2455,6 +2445,16 @@ mod tests {
                 storage: Some(0x5000),
                 declaration: Some("unsigned short mode".into()),
             }],
+            fields: [Some("void (*field_0x18)(long)".to_string()), None]
+                .into_iter()
+                .map(|declaration| kuna_decomp::kuna_pointerargs::FieldSite {
+                    record: "struct_3".into(),
+                    field: "field_0x18".into(),
+                    declaration,
+                    position: kuna_decomp::kuna_pointerargs::Position { line: 5, column: 4 },
+                    bare: false,
+                })
+                .collect(),
         });
         let warning = |address, text: &str, line| {
             kuna_decomp::kuna_functionwarnings::Warning { address, text: text.into(), line }
@@ -2481,7 +2481,7 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2523,7 +2523,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twenty_two_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_five_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2543,7 +2543,7 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2558,7 +2558,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES22\x01\x61\0\0\0".as_slice(),
+            b"KUNAJOBRES25\x01\x61\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2569,7 +2569,7 @@ mod tests {
             b"\0\0\0\0", // types
             b"\0\0\0\0", // stack objects
             b"\0\0\0\0", // globals
-            b"\0\0\0\0", // field calls
+            b"\0\0\0\0", // viewed records
             b"\0\0\0\0", // callee hints
             b"\0\0\0\0", // ranges
             b"\0", // flow graph
@@ -2640,6 +2640,7 @@ mod tests {
             })],
             calls: Vec::new(),
             names: Vec::new(),
+            fields: Vec::new(),
         };
         for (before, warnings, records) in [
             (None, vec![at.clone(), shell.clone()], [at_bytes.as_slice(), &shell_bytes]),
@@ -3137,7 +3138,7 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,

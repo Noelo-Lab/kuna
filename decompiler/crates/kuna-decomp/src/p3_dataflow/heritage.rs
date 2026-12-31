@@ -925,6 +925,15 @@ pub struct Heritage {
     /// List of STORE operations taking an indexed stack pointer (C++ `storeGuard`).
     store_guard: Vec<LoadGuard>,
     spill_stores: Vec<crate::context::OpId>,
+    /// (kuna) The loads of frame addresses that any pass left unresolved, and the
+    /// index of the stack space when the last pass left a new one.
+    frame_loads: std::collections::HashSet<crate::context::OpId>,
+    frame_load_wait: Option<int4>,
+    /// (kuna) The bytes of the frame whose write dead-code removal took in this run.
+    removed_frame_writes: super::kuna_latereaddelay::FrameBytes,
+
+    /// (kuna) STOREs through merged frame addresses, and their guards.
+    merged_frame_stores: super::kuna_mergedframestore::MergedFrameStores,
     spill_store_guards: Vec<(crate::context::OpId, crate::context::OpId)>,
     spill_store_bounds: std::collections::HashMap<crate::context::OpId, (u64, int4)>,
     spill_store_budget_ok: bool,
@@ -1046,6 +1055,11 @@ impl Heritage {
             load_guard: Vec::new(),
             store_guard: Vec::new(),
             spill_stores: Vec::new(),
+            frame_loads: std::collections::HashSet::new(),
+            frame_load_wait: None,
+            removed_frame_writes: Default::default(),
+
+            merged_frame_stores: Default::default(),
             spill_store_guards: Vec::new(),
             spill_store_bounds: std::collections::HashMap::new(),
             spill_store_budget_ok: true,
@@ -1200,7 +1214,7 @@ impl Heritage {
     /// Return true if it is safe to remove dead code in a space (C++
     /// `deadRemovalAllowed`, `heritage.cc:2833`).
     pub fn dead_removal_allowed(&self, spc: &Rc<AddrSpace>) -> bool {
-        self.pass > self.get_info(spc).deadcodedelay
+        self.pass > self.get_info(spc).deadcodedelay && !self.waits_for_frame_loads(spc)
     }
 
     /// (kuna) The first pass at which dead code may be removed in every
@@ -1212,13 +1226,40 @@ impl Heritage {
     /// Check dead-code removal safety and mark removal as happened (C++
     /// `deadRemovalAllowedSeen`, `heritage.cc:2847`).
     pub fn dead_removal_allowed_seen(&mut self, spc: &Rc<AddrSpace>) -> bool {
-        let pass = self.pass;
-        let info = self.get_info_mut(spc);
-        let res = pass > info.deadcodedelay;
+        let res = self.dead_removal_allowed(spc);
         if res {
-            info.deadremoved = 1;
+            self.get_info_mut(spc).deadremoved = 1;
         }
         res
+    }
+
+    /// (kuna) Did the last pass leave a load of a frame address in `spc` to wait for?
+    fn waits_for_frame_loads(&self, spc: &Rc<AddrSpace>) -> bool {
+        self.frame_load_wait == Some(spc.get_index())
+    }
+
+    /// (kuna) Note the write of the frame, if it is one, that removing `op` loses.
+    pub(crate) fn note_removed_frame_write(&mut self, bytes: Option<(u64, int4)>) {
+        if let Some((offset, size)) = bytes {
+            self.removed_frame_writes.add(offset, size);
+        }
+    }
+
+    /// (kuna) In a function that already had a late read of its frame, note after a
+    /// pass whether it left a load of a frame address to wait for
+    /// ([`super::kuna_latereaddelay::pending_frame_loads`]) that no earlier pass of
+    /// this run did. Each load is waited for once, so the waits end.
+    fn note_frame_loads(&mut self, fd: &crate::funcdata::Funcdata) {
+        self.frame_load_wait = None;
+        let Some(stack) = fd.get_arch().manage().get_stack_space() else { return };
+        if self.get_info(stack).deadcodedelay <= stack.get_deadcode_delay() {
+            return;
+        }
+        for load in super::kuna_latereaddelay::pending_frame_loads(fd) {
+            if self.frame_loads.insert(load) {
+                self.frame_load_wait = Some(stack.get_index());
+            }
+        }
     }
 
     /// Initialize the info list (C++ `buildInfoList`, `heritage.cc:2654`).
@@ -1782,6 +1823,9 @@ impl Heritage {
             if high_ptr_possible && !every_store && guard_stack_indexed && !stack_effects {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
             }
+            if high_ptr_possible && !every_store {
+                self.guard_merged_frame_stores(fd, addr, size, write, &mut guarded_stores);
+            }
             if high_ptr_possible {
                 if !every_store && self.spill_store_budget_ok {
                     super::kuna_spillstoreguard::build(
@@ -1920,6 +1964,7 @@ impl Heritage {
         } else {
             crate::p4_calls::kuna_msvcbyval::constructed_ranges(fd, &qlst, &spc)
         };
+        let declared_register = super::kuna_registerdata::is_declared(fd, addr, size, fl);
         for fc in qlst.iter_mut() {
             let op = fc.get_op();
             let own_output = fd
@@ -1940,6 +1985,9 @@ impl Heritage {
             }
             let trans_addr = Address::new(Rc::clone(&spc), off);
             if own_output {
+                if declared_register {
+                    super::kuna_registerdata::observe(fd, op, addr, size, &mut self.rename_reads);
+                }
                 if fc.is_input_active()
                     && tryregister
                     && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
@@ -1956,6 +2004,16 @@ impl Heritage {
             // heritage.cc:1468) because the output-active branch can promote it to
             // `killedbycall`.
             let mut effecttype = fc.proto().has_effect(&trans_addr, size);
+            // (kuna) What the convention alone assumes about a register the user
+            // declared as data gives way to that declaration, unless this callee is
+            // stated to have an effect, or its body confirms it below.
+            let mut assumed = declared_register;
+            if declared_register {
+                if let Some(stated) = super::kuna_registerdata::stated_effect(fd, fc, addr, size, effecttype) {
+                    effecttype = stated;
+                    assumed = false;
+                }
+            }
             if effecttype == effect_type::UNKNOWN_EFFECT {
                 if let Some(stated) = crate::kuna_body::call_effect(fd, addr, size) {
                     effecttype = stated;
@@ -2056,6 +2114,18 @@ impl Heritage {
                     size,
                 ) || crate::p4_calls::kuna_argkeep::keeps_for_reader(fd, fc, &trans_addr, size)
                     || msvc_cookie_return);
+            if assumed && effecttype == effect_type::UNAFFECTED {
+                preserved = crate::p4_calls::kuna_calleepreserves::callee_preserves_range(fd, fc, &trans_addr, size);
+            }
+            if declared_register {
+                let result = fc.proto().characterize_as_output(&trans_addr, size) != Containment::NoContainment;
+                if assumed && !preserved && !result {
+                    effecttype = effect_type::UNKNOWN_EFFECT;
+                }
+                if result || effecttype != effect_type::UNKNOWN_EFFECT {
+                    super::kuna_registerdata::observe(fd, op, addr, size, &mut self.rename_reads);
+                }
+            }
             // A locked-void prototype has no concrete output, so its model may
             // identify an 8-byte logical return inside a 16-byte heritaged XMM
             // range. Preserve only that exact slice. The flanking bytes remain
@@ -2098,8 +2168,17 @@ impl Heritage {
                     }
                 }
             }
+            // (kuna) The function reads the register after the call, and the callee leaves it
+            // alone: the value crosses the call as in a register the convention does not
+            // mention. See [`crate::p4_calls::kuna_argkeep::keeps_for_itself`].
+            let kept = !preserved
+                && (effecttype == effect_type::KILLEDBYCALL
+                    || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
+                && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
+            } else if kept {
+                effecttype = effect_type::UNKNOWN_EFFECT;
             }
             if effecttype == effect_type::UNKNOWN_EFFECT
                 && crate::p4_calls::kuna_msvcbyval::constructs(&constructed, op, &spc, addr.get_offset(), size)
@@ -2120,7 +2199,7 @@ impl Heritage {
             // tracks whether this range became a fresh output trial (controls the
             // `markIndirectCreation` in0 flag).
             let mut possibleoutput = false;
-            if !preserved && fc.is_output_active() && tryregister {
+            if !preserved && !kept && fc.is_output_active() && tryregister {
                 let output_character = fc.proto().characterize_as_output(&trans_addr, size);
                 if output_character != Containment::NoContainment {
                     if effecttype != effect_type::KILLEDBYCALL && fc.proto().is_auto_killed_by_call() {
@@ -3394,6 +3473,30 @@ impl Heritage {
         guarded
     }
 
+    /// (kuna) An `indirect_store` INDIRECT on a stack range at each STORE, not in
+    /// `guarded`, whose still merged pointer may lead to the range
+    /// (`kuna_mergedframestore.rs`).
+    fn guard_merged_frame_stores(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        size: int4,
+        write: &mut Vec<crate::context::VarnodeId>,
+        guarded: &mut Vec<crate::context::OpId>,
+    ) {
+        for (store, evidence) in self.merged_frame_stores.stores_over(fd, addr, size, guarded) {
+            let indop = super::kuna_renamereads::new_indirect(
+                fd, store, addr, size, crate::op::pcodeop_flags::indirect_store, &mut self.rename_reads, &mut self.guard_iops,
+            );
+            fd.obank_mut().get_mut(indop).expect("merged frame store guard").set_no_indirect_collapse();
+            let out = fd.obank().get(indop).and_then(|o| o.get_out()).expect("merged frame store guard output");
+            fd.vbank_mut().get_mut(out).expect("merged frame store guard output").set_active_heritage();
+            write.push(out);
+            guarded.push(store);
+            self.merged_frame_stores.record(indop, store, evidence);
+        }
+    }
+
     /// (kuna `stackstoreguard`) An `indirect_store` INDIRECT on a written stack
     /// range at each indexed stack STORE, of any width, that may write it and
     /// is not in `guarded` (`kuna_stackstoreguard.rs (indexed_stores)`).
@@ -3988,12 +4091,12 @@ impl Heritage {
         &self, fd: &crate::funcdata::Funcdata, addr: &Address, size: int4,
     ) -> Option<Vec<kuna_num::pcoderaw::VarnodeData>> {
         let proto = fd.get_func_proto();
-        if !proto.has_model()
-            || proto.is_input_locked() || proto.possible_input_param(addr, size)
-        { return None; }
-        let pieces = super::kuna_multiregargs::input_partition(
-            proto, fd.get_arch().manage(), addr, size,
-        )?;
+        if !proto.has_model() || proto.is_input_locked() { return None; }
+        let pieces = if proto.possible_input_param(addr, size) {
+            super::kuna_multiregargs::split_pair(fd, addr, size)?
+        } else {
+            super::kuna_multiregargs::input_partition(proto, fd.get_arch().manage(), addr, size)?
+        };
         if !pieces.iter().all(|p| proto.possible_input_param(&p.get_addr(), p.size as int4)) {
             return None;
         }
@@ -5389,7 +5492,7 @@ impl Heritage {
             } else if removevars.is_empty() && inputvars.is_empty() {
                 let cuts = super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars);
                 if !cuts.is_empty() {
-                    super::kuna_pushedroom::forget(fd, &memrange.addr, memrange.size, &readvars, &mut writevars);
+                    super::kuna_pushedroom::forget(fd, memrange.size, &mut writevars);
                 }
                 cuts
             } else {
@@ -5734,6 +5837,7 @@ impl Heritage {
         free_stores: &mut Vec<crate::context::OpId>,
         check_free_stores: bool,
     ) -> bool {
+        use super::kuna_spillstate::{Meeting, SpillStates};
         use kuna_num::opcodes::OpCode;
 
         /// One node of the DFS over stack-pointer descendants (C++
@@ -5753,8 +5857,9 @@ impl Heritage {
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
         let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
-        let mut states = super::kuna_spillstate::SpillStates::default();
+        let mut states = SpillStates::default();
         let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
+        let new_stores = self.store_guard.len();
 
         let num_sb = spc.num_spacebase();
         loop {
@@ -5784,7 +5889,7 @@ impl Heritage {
                                 continue;
                             }
                             self.pointer_spills.push((slot, size));
-                            let (offset, traversals) = states.walk((slot, size), (offset, traversals));
+                            let (offset, traversals) = states.walk(Meeting::Slot(slot, size), (offset, traversals));
                             let at = Address::new(Rc::clone(spc), slot);
                             let reads: Vec<crate::context::VarnodeId> = fd
                                 .vbank()
@@ -5808,13 +5913,18 @@ impl Heritage {
                     let cur_spilled = cur.spilled;
 
                     let out_vn = fd.obank().get(op).and_then(|o| o.get_out());
+                    let code = fd.obank().get(op).expect("discover: stale op").code();
                     if let Some(ov) = out_vn {
+                        // (kuna) A path that comes round through the phi itself is a step of a loop.
+                        if code == OpCode::CPUI_MULTIEQUAL && !path.iter().any(|node| node.vn == ov) {
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            states.meet(Meeting::Phi(ov), state);
+                        }
                         let marked = fd.vbank().get(ov).map(|v| v.is_mark()).unwrap_or(false);
                         if marked {
                             continue; // Don't revisit Varnodes
                         }
                     }
-                    let code = fd.obank().get(op).expect("discover: stale op").code();
 
                     // Helper to push the next node onto the path (or flag unknown
                     // stack storage if the output has no further descendants but
@@ -5841,7 +5951,7 @@ impl Heritage {
                                 unknown_stack_storage = true;
                                 if let Some(v) = fd.vbank().get(ov).filter(|v| Rc::ptr_eq(v.get_space(), spc)) {
                                     spills.push((v.get_offset(), v.get_size(), $newoff, $newtrav));
-                                    states.meet((v.get_offset(), v.get_size()), ($newoff, $newtrav));
+                                    states.meet(Meeting::Slot(v.get_offset(), v.get_size()), ($newoff, $newtrav));
                                     if !cur_spilled {
                                         self.direct_spills.push(v.get_offset());
                                     }
@@ -5928,7 +6038,9 @@ impl Heritage {
                                 Some(v) => v,
                                 None => continue,
                             };
-                            descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let (offset, traversals) = states.walk(Meeting::Phi(ov), state);
+                            descend_into!(ov, offset, traversals);
                         }
                         OpCode::CPUI_LOAD => {
                             // If ANY path had a traversal (non-constant ADD or MULTIEQUAL),
@@ -5974,7 +6086,8 @@ impl Heritage {
             if !states.repeat() {
                 break;
             }
-            for guard in self.load_guard.split_off(found.0) {
+            let stores = self.store_guard.split_off(new_stores);
+            for guard in self.load_guard.split_off(found.0).into_iter().chain(stores) {
                 fd.op_clear_spacebase_ptr(guard.op);
             }
             self.pointer_spills.truncate(found.1);
@@ -6441,6 +6554,11 @@ impl Heritage {
         );
         self.global_call_ranges.clear();
         self.spill_stores.clear();
+        self.frame_loads.clear();
+        self.frame_load_wait = None;
+        self.removed_frame_writes = Default::default();
+
+        self.merged_frame_stores.clear();
         self.spill_store_guards.clear();
         self.indexed_store_guards.clear();
         self.indexed_store_bounds.clear();
@@ -6468,6 +6586,7 @@ impl Heritage {
             self.splitmanage.split(fd);
         }
 
+        self.merged_frame_stores.begin_pass();
         let mut reprocess_stack_count = 0;
         let mut stack_space: Option<Rc<AddrSpace>> = None;
         let mut free_stores: Vec<crate::context::OpId> = Vec::new();
@@ -6618,6 +6737,7 @@ impl Heritage {
             self.reprocess_free_stores(fd, &spc, &mut free_stores);
         }
         super::kuna_spillstoreguard::prune(fd, &self.spill_store_guards);
+        self.merged_frame_stores.prune(fd);
         // The upstream ValueSet range refinement of new LOAD/STORE guards
         // (heritage.cc:2753-2754).
         self.analyze_new_load_guards(fd);
@@ -6636,6 +6756,7 @@ impl Heritage {
         if self.pass == 0 && !fd.get_arch().split_records.is_empty() {
             self.splitmanage.split_additional(fd);
         }
+        self.note_frame_loads(fd);
         self.pass += 1;
         Ok(())
     }
@@ -6693,7 +6814,8 @@ impl Heritage {
             return false;
         }
         let current = self.get_info(spc).deadcodedelay;
-        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+        let removed = &self.removed_frame_writes;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass, removed) else {
             return false;
         };
         fd.get_override_mut().insert_deadcode_delay(spc, delay);

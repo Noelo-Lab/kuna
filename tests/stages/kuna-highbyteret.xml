@@ -1,0 +1,26 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">69c7b979379e03050000000000c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="source"/>
+<bytechunk space="ram" offset="0x100010" readonly="true">50e8eaffffff0fb6c459c3</bytechunk>
+<symbol space="ram" offset="0x100010" name="returned"/>
+<bytechunk space="ram" offset="0x100020" readonly="true">534889f3e8d7ffffff88235bc3</bytechunk>
+<symbol space="ram" offset="0x100020" name="stored"/>
+<bytechunk space="ram" offset="0x100030" readonly="true">50e8caffffff0fb6c4ffc059c3</bytechunk>
+<symbol space="ram" offset="0x100030" name="added"/>
+</binaryimage>
+<script>
+  <com>lo fu returned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu added</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="a second byte of a call result is returned, stored and added" min="3" max="3">source\([^)]*\) >> 8</stringmatch>
+<stringmatch name="no second byte of a call result is read from an unassigned local" min="0" max="0">(return|\*a1 =) x?[a-z]Var[0-9]|(return|=) v[0-9]+( \+ 1)?;$</stringmatch>
+</decompilertest>

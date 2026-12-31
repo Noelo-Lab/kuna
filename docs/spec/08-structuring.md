@@ -71,7 +71,10 @@ become gotos — so it is transcribed in exactly the upstream order:
 7. `rule_block_inf_loop` — a single-out block falling into itself.
 8. `rule_block_switch` — a switch-out head whose cases share a determinable
    exit block (a loop-back, multi-in, or multi-out successor, else the common
-   successor of all single-out cases), with no goto touching the exit;
+   successor of all single-out cases), with no goto touching the exit. The top
+   of a loop that holds more than the switch is the exit and never a case, also
+   when gotos took its other entries: inside the switch it would hide the
+   loop's only back edge, and the trace for likely gotos would never end;
    `blockaction.rs (CollapseStructure::check_switch_skips)` first converts a
    non-default case edge that jumps straight to the exit into a goto when a
    default exists elsewhere (the `case N: goto done;` skip shape).
@@ -166,12 +169,16 @@ error(); }` stays an infinite loop. With a condition block known,
 `ruleBlockIfNoExit` scan skips it in a first pass over the other blocks; while
 its loop still holds an unstructured inner loop it skips it in the second pass
 too, so `select_goto` resolves the inner loop before the outer condition can be
-folded away. An inner loop taken apart by gotos never becomes one block, so in the
-structuring that is printed the wait ends when `select_goto` has nothing left to
-mark: the conditions are then folded like any other block. Each deferred scan marks the proper ancestors of live loops,
+folded away. Each deferred scan marks the proper ancestors of live loops,
 stopping at the first ancestor already marked. Conditions now in the same
 component share the protection if any one of their loops has a live inner
 loop. The marks expire after the scan because folding changes the components.
+An inner loop whose jumps back have all become gotos never folds into one
+block and stays live, so once `select_goto` has no edge left to cut, the
+protection ends for the whole graph (`blockaction.rs
+(release_loop_conditions)`) and the scan folds the conditions in component
+order. Stopping there would leave a condition with both its exits, and its
+test would print without a jump.
 The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
@@ -829,7 +836,8 @@ unfinished tree a two-way branch nothing has folded would print its test
 without a jump, so the last `ActionBlockStructure`, whose tree is printed,
 structures the function again with every edge but a switch's own as a goto
 (`kuna_foldentry.rs (mark_every_jump)`). If that fails too, "no change made" is
-reported and what it left is printed. The structurings before it keep the
+reported and what it left is printed, under a header warning from
+`ActionFinalStructure`. The structurings before it keep the
 unfinished tree, marked `BlockGraph::unfinished`: only the passes in between
 read it, and `ActionReturnSplit` gives each of its jumps to a shared return a
 `return` of its own. When no pass changed the function since, the last

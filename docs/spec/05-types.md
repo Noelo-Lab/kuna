@@ -1959,23 +1959,84 @@ does not hold. What receives the type then depends on the target:
   `(**(void (**)(void))&tbl[i])()`,
   `(*((void (**)(unsigned long,long))a0)[9])(...)`.
 - A target read from a record field prints as the member access `o->fn`, whose
-  C type is the field's whatever the value read is typed, so the field itself
-  has to have the type. A record `structsynth` minted is shared by every
-  function that took a pointer to it and never changes once minted, so no one
-  function can declare its field. Each call through such a field is recorded on
-  the `Funcdata` instead (`declare_field`, `FieldCall`), with the call's type,
-  or with none when the function's calls through the field disagree, and the
-  project export carries the records with each function's result
-  (`field_declarations`, `FuncResult::field_calls`, through a `--jobs` worker's
-  result frame and its structure renaming). The header then declares each field
-  every record agrees on with that type
-  (`decompiler/crates/kuna-console/src/project.rs (declare_called_fields)`):
-  `void (*field_0x10)(void);` where it printed `void *field_0x10;`, while the
-  body still reads `(*a0->field_0x10)();`. The decision depends on no function's
-  order, so a `--jobs` export writes the same header as a serial one. The
-  `structdefs` preamble declares the fields the function's own calls agree on
-  (`with_declared_fields`). A field the calls disagree about keeps `void *`, and
-  the field of a declared record keeps the type the declaration gives it.
+  C type is the field's whatever the value read is typed, so it is not retyped:
+  each call is cast to its own type at the call,
+  `(*(void (*)(void))a0->field_0x10)();`
+  (`decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
+  (bare_call)`), and one function's calls never declare the field. A record
+  `structsynth` minted is one type, shared by every function that took a
+  pointer to it, and nothing proves one type for its called field: a call
+  through a copy of the field's value (`v = o->f; v(x)`) types the local, not
+  the field, so it states nothing about the field; a function that failed to
+  decompile states none of its calls; and a record that stands for a library's
+  type can be called through by code outside the binary. So a function printed
+  alone -- its `structdefs` preamble and the JSON `types` array -- prints the
+  record as the factory holds it, `void *field_0x10;`. The field of a declared
+  record keeps the type the declaration gives it, and its calls are cast the
+  same way.
+- A buffered whole-program run (`decompile-project`, `decompile-all`,
+  `decompile-graph`) holds every call it prints, so it can compare them
+  (`decompiler/crates/kuna-console/src/kuna_calledfields.rs`). Each call
+  through a synthesized record's field is listed on the `Funcdata`
+  (`note_field_calls`), one whose type could not be built too, and the printer
+  records where each one's cast begins and the field declared with the cast's
+  type (`kuna_pointerargs::FieldSite`), once for each place a call printed at
+  two returns appears. The records reach the final batch with the
+  pointer arguments', through a `--jobs` worker's result frame and its structure
+  renaming. Where every call through a field, by the record's name and the
+  field's, states one declaration and its cast is where the render recorded it,
+  `reconcile` takes the casts out and every definition of the record declares
+  the field `void (*field_0x10)(void);`: the project header, and, with
+  `structdefs on`, each function's preamble and its JSON `types`. The call reads
+  `(*a0->field_0x10)();` and has the
+  type its cast gave it. No line is added or removed, and the token map follows
+  (`decompiler/crates/kuna-console/src/inspect.rs
+  (FuncDetail::follow_called_fields)`). Otherwise the field stays `void *` and
+  every call keeps its cast. So it does when the type names an enum or a typedef, which the
+  header can define after the record (`declarable_in_record`). What is compared
+  is the calls the run prints: a selection's are its own functions', and the
+  three cases above stay unseen, so the declaration says how the printed C calls
+  the field, not what the record's author declared. `decompile-project --stream`
+  writes each body before the last call is known, so it keeps the casts.
+  A declared type can name a record that a function printing the definition does
+  not itself use: libpng's `png_read_row` prints
+  `void (*field_0x110)(struct_29 *,struct_30 *,void *);` and no `struct_30`. The
+  preamble of the function whose call states the type defines it, as a declared
+  record's function-pointer member leaves its parameters' records to the
+  functions that use them (11 of 2,579 functions that name a synthesized
+  record, over the ten binaries below).
+
+  Before, the preamble declared the fields the function's own calls agreed on
+  and the header the fields its functions' calls agreed on, with every call
+  printed bare, so one record printed two ways in one process: libtiff's
+  `TIFFFlushData` declared its record's field 0x388 `unsigned long (*)(void)`
+  and `TIFFFlush`, which calls it through no field, `void *`. Over one
+  server's per-function units of the real-corpus images, 55 of 1,206 records
+  printed two definitions, in 206 of 5,120 units. The JSON `types` array
+  printed `void *` beside a preamble that declared the field, and a
+  whole-program header whose functions disagreed kept `void *` while their
+  bodies called the field bare: a call of a `void *`, which no C compiler
+  accepts.
+
+A constant target has no variable to declare, so its call is recorded alone and
+takes the cast below: `(*(int (*)(unsigned long))0x1230)(5)` for `call rax` with
+`rax` = 0x1230. The constant is printed as before, a Thumb mode bit included
+(`0x1231`). Where the image has a function at the address, `ActionDeindirect`
+(chapter 04) has made the call direct and there is nothing to cast.
+The type is withheld where an argument may be missing (`kuna_forwardedargs.rs`):
+for a call with no recovered argument, and for one whose next free argument
+register can still hold a value. That is either what the function's own caller put
+there or what the function computed. `f(a, b)` that returns `((T)0x1230)(a + 1)` leaves
+`b` in `rsi`, and no instruction says whether the target takes it. In `x - x % n` with
+`x = m + n`, recovery drops the `n` it passes to `__umodsi3`, since the sum reads it
+too. A copy counts whatever it copies, unless the call instruction makes it: a part of
+a function that is decompiled on its own passes on registers it never set.
+A tail jump leaves the function's own stack arguments for its target as well, so its
+type is withheld where one of them may be passed on and was not recovered. A prototype
+stated at the call settles every case, a declaration of the function
+without a parameter in that register the one of the caller's value.
+Calls through a variable are typed
+without this check.
 
 In C output, a target that keeps a pointer C cannot call -- its calls disagree,
 it meets a different function-pointer type, it is also used as data, or it is
@@ -1991,6 +2052,14 @@ local called with two arities. The cast changes no value: the call already
 passes every parameter in the storage the type lays it out in. A call whose
 type could not be built (a float held as an integer, an argument printed as a
 member of the union it points at) stays a call of a `void *`.
+
+A prototype stated at the call casts a target that is already a function pointer
+of another type, too: with a slot declared `void (*hook)(void)` and `callproto
+0x1009 int invoke(int)`, that call reads `(*(int (*)(int))hook)(0x11)`, while the
+slot and its other calls keep their type (`stated_target_cast`, asked first for
+slot 0 of a CALLIND). A target of the stated type takes no cast, and neither
+does a call whose argument count or storage the statement does not match
+(`tests/stages/kuna-callprotocast.xml`).
 
 The types a call states name records the way the variables passed to it do,
 and a record that points back at itself (`struct variable`, whose
@@ -2031,8 +2100,17 @@ before. Those figures predate the parameters, globals, record fields, DWARF
 types and casts at the call above. With them, on the -O2 decbench gzip, dash,
 diff and bash under `decompile-project --mode aggressive` and gcc 11, compared
 with the build before them, the `called object is not a function` errors fall
-from 63 to 0, and the casts of `decompile-all` from 17,288 to 16,687 (38 added,
+from 63 to 0, and the casts of `decompile-all`, counted while a call through a
+synthesized record's field still printed bare, from 17,288 to 16,687 (38 added,
 636 removed, most by the record identity; casts on a call's target 28 to 44).
+Where the calls through such a field disagree they are cast now. Over ten
+Ubuntu 24.04 amd64 binaries (libz, libpng16, libtiff, libexpat, libssl, libcurl,
+libjq, sort, grep, diff) `decompile-all` prints 260 calls through a synthesized
+record's field: 247 were bare, 73 of those though another call states another
+type, and 174 are now, each with the type its field is declared with. Compiled
+one by one under their `structdefs` preambles, the 2,579 functions that name such
+a record give 7 `called object is not a function` errors where they gave 82, none
+of the 7 at a call through a field.
 One statement gains an error: in bash's `rl_bind_key` a register variable that
 also holds a keymap entry's function is now typed as that function pointer and
 indexed. The cost is gcc's incompatible-pointer-type warnings, 247 to 312: a
@@ -2043,11 +2121,13 @@ by default. Exercised by `tests/stages/kuna-calltargettype.xml` (gcc -O1 and cla
 callback, a local called with two arities, a local that receives a function's
 address, a local handed to `qsort`, a float held in `xmm0` as an integer, and a
 `ctypes off` pass), by `kuna-calltargetstorage.xml` (a parameter, a global,
-the fields of a synthesized record declared from their calls, a declared
-`code *` field cast at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
+a synthesized record's field cast at its call, the local another field is
+read into typed with its call's `int` result, a declared `code *` field cast
+at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
 `kuna-calltargettype-armhf.xml` (a float call typed `float (*)(float)` in `s0`,
 an integer call, and a float held in `s0` as an integer, on AArch64 and ARMv7
-hard-float).
+hard-float), and by `kuna-calltargetconstant.xml` (constant targets, with a
+result in two registers and a float held as an integer left alone).
 
 **Constant pointers.** The other typerecovery action in `mainloop`,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
@@ -2249,7 +2329,14 @@ loop-carried `MULTIEQUAL` to its root reports offsets `{0, 1}` for
 string, so a base that reaches a phi at all declines — an induction variable is
 an array walk, a different hypothesis.
 
-Pointer-ness is the one fact the pass never invents: the base must already carry
+Under `locals`, a handle loaded through an unlocked pointer parameter can
+supply a local record view. For `p = *arg`, `p + k` alone cannot distinguish a
+pointer from an index. The `ptrfromuse` walk must establish that `p` is a
+memory base, and one of its fields must itself be loaded and dereferenced.
+The view belongs to that load, not every value ever read from `arg`.
+A return, tied storage or a merge with another value disqualifies the handle.
+
+For a parameter or call result the base must already carry
 `TYPE_PTR`, which is why a parameter the lattice still believes is an integer —
 `fmt`'s `get_line`, whose first parameter is the real `FILE *` — is left for a
 named-type pass. A pointee that is a *named* composite (DWARF, a parsed
@@ -2411,11 +2498,42 @@ its dereferences, but `unsigned char *` for the buffer FreeRTOS's
 `xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
-Partial views meet at calls. A function that hands its own record parameter
-whole to a callee whose parameter is another synthesized record, one of the two
-a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
-from the default arm of `coreaction_casts.rs`), since C converts neither record
-pointer to the other implicitly. Joining the two into one record was measured
+Partial views meet at calls. A function that hands a record to a callee
+recovered with another type of pointer casts the argument
+(`kuna_structheadless.rs (view_cast)`, from the default arm of
+`coreaction_casts.rs`), since C converts neither to the other implicitly:
+`leaf((struct_1 *)a0)` for two records, `leaf((int *)a0)` for a callee that reads
+only words. This does not depend on the option. No cast is made to or from
+`void *`, between pointers of which none points at a record, for a null pointer,
+or where the callee stated no type.
+
+The object is then accessed as two types. gcc and clang assume at -O2 that this
+does not happen and reorder the accesses once the call is inlined, so the
+project header marks the definition of both records, and of the records inside
+them, with `__attribute__((may_alias))` (`project.rs (mark_viewed_records)`, macro
+`KUNA_ALIASED`, empty for a compiler without it). On a forward `typedef` alone gcc
+ignores the attribute. `decompile` and `decompile-all` print no such header: a
+reader who compiles their output with the `structdefs` preamble has to add the
+attribute or build with `-fno-strict-aliasing`. Neither is a remedy for the other
+casts kuna prints, such as `*(long *)&v1`, which still need that flag.
+
+The attribute does not follow a plain pointer taken from a member. With `long
+*q = &a->field_0x0` in one function and `int *p = &b->field_0x0` in the other,
+both compilers still reorder. The cast is therefore made only where both types
+hold the same kind of value wherever both hold one (`views_agree`): scalars of one
+width at one offset, both integers of either sign, or the same type; a byte agrees
+with anything, as C lets a character type read any object. A plain pointee stands
+for an array of itself over the whole record. Two records that disagree keep the
+type error, which a compiler reports, unless one is a headless record, which was
+cast before.
+
+A callee that later takes the type its callers pass (`calleevote`, below) leaves
+a cast to its former type at those calls, so each such caller is decompiled once
+more after the rounds (`Ledger::viewers`). Its cast therefore does not keep the
+callee on its own record when the callers pass one of the C library's
+(`kuna_calleevote.rs (keep_own_records)`).
+
+Joining two such records into one was measured
 and not kept: a caller that took its callees' members into its own record
 removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
 grew superseded the callees' views, so the convergence sweep decompiled 85
@@ -4571,6 +4689,11 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+The pointer difference counts addressable units of the accessed space, not
+bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
+`INCR` between two post-increments skips a word and prevents fusion. A
+discarded big-endian prefix must end on a word boundary for the combined
+load to start there.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs

@@ -5,9 +5,9 @@
 
 use std::rc::Rc;
 
-use kuna_base::error::KunaResult;
+use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::xml::Element;
-use crate::kuna_loadmap::LoadMap;
+use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion};
 use kuna_decomp::kuna_loadoptions::{self, LoadOptions, LoadScope};
 
 use crate::engine::{
@@ -88,7 +88,8 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
 
     /// The SLEIGH language id to load as. Empty or `default` lets the input
     /// choose; any other id overrides the language the input names. An XML
-    /// input carries its own and ignores this.
+    /// input carries its own and ignores this. Intel HEX requires an id from
+    /// [`crate::kuna_avrhex::TARGETS`] because the records specify no processor.
     pub fn target(mut self, target: &'a str) -> Self {
         self.target = target;
         self
@@ -112,7 +113,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
-        self.load_object(ObjectInput::Disk(path, None))
+        self.load_object(ObjectInput::Disk(path))
     }
 
     /// Load an object-format binary from `bytes`, the contents of the file
@@ -139,7 +140,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     }
 
     /// Load a real image on disk, choosing the loader by its bytes: a UEFI
-    /// TE, a DOS `MZ`, or an object-format binary, as
+    /// TE, a DOS `MZ`, an Intel HEX file, or an object-format binary, as
     /// [`bootstrap_from_image`](crate::engine::bootstrap_from_image) does.
     pub fn image(&self, path: &str) -> KunaResult<ConsoleProgram> {
         self.image_with_source(path, None)
@@ -178,11 +179,17 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
             classify_file(path)?
         };
         match input {
+            FileInput::IntelHex(bytes) => self.intel_hex(path, &bytes),
             FileInput::Mz(bytes) => self.mz_bytes(path, &bytes),
             FileInput::Te(bytes) => self.te_bytes(path, &bytes),
             FileInput::Object => self.object(path),
             FileInput::Xml(root) => self.xml_root(&root),
         }
+    }
+
+    pub(crate) fn intel_hex(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
+        let image = crate::kuna_avrhex::Image::parse(bytes, self.target).map_err(KunaError::lowlevel)?;
+        image.load(path, *self)
     }
 
     /// Load a headerless byte image mapped at `base`, its functions found from
@@ -202,19 +209,51 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
         bootstrap_raw_image(path, self.target, base, None, isa, self.languages, None)
     }
 
-    /// Load a headerless image laid out by `map` into the target's default
-    /// code space: each byte-backed region loads its bytes at its address,
+    /// Load a headerless image laid out by `map` in the target's memories:
+    /// each byte-backed region loads its bytes at its address,
     /// each zero-filled region reads as unknown memory, and the map's entries
     /// and vector tables seed function discovery under their names. `label` is
     /// a display name for the loaded image and is never opened on disk. Needs
     /// a target, and an explicit ISA for a 32-bit ARM target unless `map`
-    /// declares Cortex-M vector tables (which imply Thumb mode). All regions
-    /// share the default code space (unified-space targets); addresses in
-    /// `map` are in target address units and scale to byte offsets on load.
+    /// declares Cortex-M vector tables (which imply Thumb mode). Entries,
+    /// vector tables and ordinary regions use the default code space.
+    /// [`LoadMap::data_region`] selects a separate non-executable memory.
+    /// Addresses scale to byte offsets using each space's own word size.
     pub fn memory_map(&self, label: &str, map: &LoadMap) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
-        bootstrap_memory_map(label, self.target, map, self.languages, isa)
+        bootstrap_memory_map(label, self.target, |_| std::borrow::Cow::Borrowed(map), self.languages, isa, false)
+    }
+
+    /// Load a primary code dump and additional regions named by their SLEIGH
+    /// space. Bases and entries are address units, not file offsets. Pass
+    /// `None` for byte and instruction queries without function discovery.
+    pub fn raw_regions(
+        &self,
+        label: &str,
+        primary: LoadRegion,
+        regions: Vec<(String, LoadRegion)>,
+        entries: Option<&[u64]>,
+    ) -> KunaResult<ConsoleProgram> {
+        let isa = self.resolved_isa()?;
+        let _load = self.enter();
+        let build = |code: &str| {
+            let mut map = LoadMap::new().region(primary);
+            for (space, region) in regions {
+                if space == code {
+                    map.regions.push(region);
+                } else {
+                    map = map.data_region(space, region);
+                }
+            }
+            if let Some(entries) = entries {
+                map.entries.extend(entries.iter().copied().map(LoadEntry::new));
+            }
+            std::borrow::Cow::Owned(map)
+        };
+        let mut prog = bootstrap_memory_map(label, self.target, build, self.languages, isa, entries.is_none())?;
+        prog.raw_dumps = true;
+        Ok(prog)
     }
 
     /// Load a UEFI TE image, as [`bootstrap_from_te`](crate::engine::bootstrap_from_te) does.

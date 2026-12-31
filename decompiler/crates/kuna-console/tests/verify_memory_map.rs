@@ -104,6 +104,22 @@ fn entry(offset: u64, name: &str) -> LoadEntry {
     LoadEntry::new(FLASH + offset + 1).named(name)
 }
 
+#[test]
+fn zcmt_reads_the_jump_vector_csr_not_a_word_in_the_listing() {
+    let map = LoadMap::new()
+        .entry(LoadEntry::new(0))
+        .region(LoadRegion::bytes(0, [2, 0xa0, 0x82, 0xa0]).executable(true));
+    for target in ["RISCV:LE:32:Zcmp", "RISCV:LE:64:Zcmp"] {
+        let prog = Bootstrap::new(&specs()).target(target).memory_map("jump", &map).unwrap();
+        for (at, mnemonic) in [(0, "cm.jt"), (2, "cm.jalt")] {
+            assert_eq!(prog.disassemble_at(at).unwrap().1, mnemonic);
+            let mut refs = kuna_console::engine::FixedRefs::default();
+            prog.add_fixed_refs_at(at, &mut refs);
+            assert!(refs.reads.is_empty(), "{target} {mnemonic}: {:?}", refs.reads);
+        }
+    }
+}
+
 fn firmware_map() -> LoadMap {
     LoadMap::new()
         .region(LoadRegion::bytes(FLASH, flash()).executable(true))
@@ -138,6 +154,87 @@ fn decompile(prog: &mut ConsoleProgram, func: &str) -> String {
         .result
         .expect("decompile succeeds");
     print_c(prog.arch_mut(), &fd)
+}
+
+#[test]
+fn avr_flash_and_data_at_the_same_byte_offset_are_independent() {
+    use kuna_base::address::Address;
+
+    // LDS r24,0x200; RET and LDS r24,0x202; RET, starting at flash word 0x100.
+    let flash = [0x80, 0x91, 0, 2, 8, 0x95, 0x80, 0x91, 2, 2, 8, 0x95];
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, flash).executable(true))
+        .entry(LoadEntry::new(0x100).named("read_byte"))
+        .entry(LoadEntry::new(0x103).named("read_device"))
+        .data_region("mem", LoadRegion::bytes(0x200, [0x2a]))
+        .data_region("mem", LoadRegion::zero_filled(0x202, 2).volatile(true));
+    let mut prog = Bootstrap::new(&specs())
+        .target("avr8:LE:16:atmega256")
+        .memory_map("avr", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    let mem = prog.arch().manage().get_space_by_name("mem").unwrap().clone();
+    let data = Address::new(mem, 0x200);
+    assert_eq!(prog.read_bytes(0x200, flash.len()).unwrap(), flash);
+    assert_eq!(prog.read_bytes_at(&data, 1).unwrap(), [0x2a]);
+    let view = prog.image_view().unwrap();
+    let refs = function_xrefs_in(&prog, &view, 0x200);
+    assert!(refs.callers.is_empty(), "{refs:?}");
+    let [load] = refs.data_refs.as_slice() else { panic!("{refs:?}") };
+    assert_eq!((load.space.as_deref(), load.address, load.kind), (Some("mem"), 0x200, "read"));
+    // A zero-filled device is memory too, though the image states no value for it.
+    let refs = function_xrefs_in(&prog, &view, 0x206);
+    let [load] = refs.data_refs.as_slice() else { panic!("{refs:?}") };
+    assert_eq!((load.space.as_deref(), load.address, load.kind), (Some("mem"), 0x202, "read"));
+    assert!(prog.read_bytes_at(&data, 2).is_none());
+    assert_eq!(prog.sections().len(), 1);
+    prog.arch_mut().readonlypropagate = false;
+    let c = decompile(&mut prog, "read_byte");
+    assert!(!c.contains("0x2a"), "data treated as a flash literal: {c}");
+    prog.arch_mut().readonlypropagate = true;
+    let c = decompile(&mut prog, "read_byte");
+    assert!(c.contains("0x2a"), "{c}");
+    assert_eq!(volatile_accesses(&mut prog, "read_device"), [(0x206, false, 0x202)]);
+}
+
+#[test]
+fn avr_elf_data_access_does_not_name_flash() {
+    // ELF32 ET_EXEC with a single RX segment at byte 0x200. No synthetic
+    // relocatable layout: the flash entry and the LDS operand must coincide.
+    let mut bytes = vec![0u8; 0x100];
+    bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    for (offset, value) in [(16, 2u16), (18, object::elf::EM_AVR), (40, 52), (42, 32), (44, 1)] {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (offset, value) in [(20, 1u32), (24, 0x200), (28, 52), (52, 1), (56, 0x100),
+        (60, 0x200), (64, 0x200), (68, 6), (72, 6), (76, 5), (80, 2)] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0x80, 0x91, 0, 2, 8, 0x95]); // LDS r24,0x200; RET
+    let file = object::File::parse(&*bytes).unwrap();
+    let prog = Bootstrap::new(&specs()).target("avr8:LE:16:atmega256").object_bytes("read.elf", &bytes).unwrap();
+    let arch = prog.arch();
+    let index = xrefs::build_in(&ObjectView::new(&file), arch, arch.translate(), &[0x200]);
+    assert!(index.is_decoded(0x200) && index.is_decoded(0x204));
+    assert!(index.refs_to(0x200).is_empty(), "{:?}", index.refs_to(0x200));
+}
+
+#[test]
+fn secondary_memory_cannot_hide_an_invalid_region_or_supply_code() {
+    let region = LoadRegion::bytes(0x200, [1, 2]);
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, [8, 0x95]).executable(true))
+        .entry(LoadEntry::new(0x100));
+    let roots = specs();
+    let boot = Bootstrap::new(&roots).target("avr8:LE:16:atmega256");
+    for space in ["missing", "code", "register"] {
+        let bad = map.clone().data_region(space, region.clone());
+        assert!(boot.memory_map("avr", &bad).err().unwrap().to_string().contains("not a separate memory"));
+    }
+    let overlap = map.clone().data_region("mem", region.clone()).data_region("mem", region.clone());
+    assert!(boot.memory_map("avr", &overlap).err().unwrap().to_string().contains("overlap"));
+    let exec = map.data_region("mem", region.executable(true));
+    assert!(boot.memory_map("avr", &exec).err().unwrap().to_string().contains("executable region"));
 }
 
 /// The firmware with `get_msg` and its string, `get_msg` an entry.
@@ -644,6 +741,94 @@ fn top_of_32_bit_address_space_regions_load_as_volatile_and_readonly() {
     assert!(c.contains("0xdeadbeef"), "readonly region at u32::MAX did not fold:\n{c}");
 }
 
+const DISPATCH: u64 = 0x1000;
+/// Where row 2 of `dispatch` jumps, too far for a table to keep it unchecked.
+const DISTANT: u64 = 0x2_101c;
+
+/// `switch (w0)` over four rows and a fallback that returns 99. Rows 0, 1 and
+/// 3 return 10, 11 and 13; row 2 jumps to `DISTANT`. `table` holds the rows,
+/// or is elsewhere if `adr`, the instruction that finds it, says so.
+fn dispatch(adr: u32, region: Option<LoadRegion>) -> String {
+    let mut code: Vec<u8> = [
+        0x7100_0c1fu32, 0x5400_01c8, adr, 0x1000_008a, // cmp w0,#3; b.hi; adr x9,table; adr x10,first
+        0x7860_592b, 0x8b0b_094a, 0xd61f_0140, // ldrh w11,[x9,w0,uxtw #1]; add x10,x10,x11,lsl #2; br x10
+        0x5280_0140, 0xd65f_03c0, 0x5280_0160, 0xd65f_03c0, // first: return 10; return 11
+        0x5280_0180, 0xd65f_03c0, 0x5280_01a0, 0xd65f_03c0, // return 12, unused; return 13
+        0x5280_0c60, 0xd65f_03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    code.extend([0u16, 2, 0x8000, 6].into_iter().flat_map(u16::to_le_bytes));
+    decompile(&mut a64_program(code, region), "dispatch")
+}
+
+fn a64_program(code: Vec<u8>, region: Option<LoadRegion>) -> ConsoleProgram {
+    let mut map = LoadMap::new()
+        .region(LoadRegion::bytes(DISPATCH, code).executable(true))
+        .entry(LoadEntry::new(DISPATCH).named("dispatch"));
+    if let Some(region) = region {
+        map = map.region(region);
+    }
+    let mut prog = Bootstrap::new(&specs())
+        .target("AARCH64:LE:64:v8A:default")
+        .memory_map("dispatch", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    prog
+}
+
+#[test]
+fn a_distant_switch_row_needs_memory_but_not_file_bytes() {
+    const NEAR_TABLE: u32 = 0x1000_01e9;
+    let ret: Vec<u8> = [0x5280_0280u32, 0xd65f_03c0].into_iter().flat_map(u32::to_le_bytes).collect();
+    // mov w0,#20; ret at the very end of its region.
+    let c = dispatch(NEAR_TABLE, Some(LoadRegion::bytes(DISTANT, ret.clone()).executable(true)));
+    assert!(["10", "0xb", "0x14", "0xd"].iter().all(|v| c.contains(&format!("return {v};"))), "{c}");
+    // RAM that receives code at run time, and an instruction cut short: the
+    // rows stay, and only the path into row 2 is without a known body.
+    for region in [
+        LoadRegion::zero_filled(DISTANT & !0xfff, 0x1000).executable(true),
+        LoadRegion::bytes(DISTANT, ret[..2].to_vec()).executable(true),
+    ] {
+        let c = dispatch(NEAR_TABLE, Some(region));
+        assert!(["10", "0xb", "0xd"].iter().all(|v| c.contains(&format!("return {v};"))), "{c}");
+        assert!(!c.contains("return 0x14;"), "{c}");
+    }
+    // Nothing is mapped at the target, or only memory next to it.
+    for region in [None, Some(LoadRegion::zero_filled(DISTANT + 4, 0x100).executable(true))] {
+        let c = dispatch(NEAR_TABLE, region);
+        assert!(c.contains("return 0xb;") && !c.contains("return 0xd;"), "{c}");
+    }
+}
+
+#[test]
+fn a_constant_jump_destination_needs_memory_but_not_file_bytes() {
+    use kuna_decomp::kuna_constselectjump::ConstSelectMode;
+    // cmp w0,#0; adr x9,first; adr x10,0x3000; csel x9,x9,x10,eq; br x9
+    // first: mov w0,#10; ret
+    let code: Vec<u8> = [
+        0x7100_001fu32, 0x1000_0089, 0x1000_ffca, 0x9a8a_0129, 0xd61f_0120, 0x5280_0140, 0xd65f_03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    for ram in [true, false] {
+        let region = ram.then(|| LoadRegion::zero_filled(0x3000, 0x100).executable(true));
+        let mut prog = a64_program(code.clone(), region);
+        prog.arch_mut().const_select_jump = ConstSelectMode::On;
+        let c = decompile(&mut prog, "dispatch");
+        assert_eq!(c.contains("return 10;"), ram, "{c}");
+    }
+}
+
+#[test]
+fn zero_filled_memory_does_not_supply_switch_rows() {
+    // adr x9, 0x3000
+    let c = dispatch(0x1000_ffc9, Some(LoadRegion::zero_filled(0x3000, 0x100)));
+    assert!(!c.contains("switch") && !c.contains("return 10;"), "{c}");
+}
+
 #[test]
 fn large_executable_zero_filled_region_is_not_swept_by_raw_discovery() {
     const SDRAM: u64 = 0x2000_0000;
@@ -754,4 +939,65 @@ fn real_elf_through_non_object_image_view_matches_object_walks() {
             .collect();
         assert_eq!(view_refs, obj_refs, "entry 0x{entry:x}");
     }
+}
+
+#[test]
+fn raw_views_resolve_code_banks_and_data_in_their_own_units() {
+    use kuna_base::address::Address;
+    use kuna_decomp::varnode::varnode_flags;
+    for (target, code, data) in [
+        ("avr8:LE:16:default:gcc", "code", "mem"),
+        ("PIC-16:LE:16:PIC-16", "CODE", "DATA"),
+    ] {
+        let primary = LoadRegion::bytes(0x100, [0x12, 0x34]).executable(true);
+        let regions = vec![
+            (code.to_owned(), LoadRegion::bytes(0x300, [0xab, 0xcd]).executable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x200, [0xaa, 0xbb]).writable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x100, [0xcc, 0xdd])),
+        ];
+        let prog = Bootstrap::new(&specs()).target(target)
+            .raw_regions("banks", primary, regions, None).unwrap();
+        let addr = |name, offset| {
+            Address::new(prog.arch().manage().get_space_by_name(name).unwrap().clone(), offset)
+        };
+        assert_eq!(prog.read_bytes(0x200, 2).unwrap(), [0x12, 0x34]);
+        assert_eq!(prog.read_bytes(0x600, 2).unwrap(), [0xab, 0xcd]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x200), 2).unwrap(), [0xaa, 0xbb]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x100), 2).unwrap(), [0xcc, 0xdd]);
+        assert!(prog.read_bytes(0x100, 2).is_none());
+        assert!(prog.read_bytes_at(&addr(data, 0x400), 2).is_none());
+        assert_eq!(prog.sections().len(), 2);
+        let flags = |name, offset| prog.arch().symboltab.get_property(&addr(name, offset));
+        assert_ne!(flags(code, 0x200) & varnode_flags::readonly, 0);
+        assert_eq!(flags(data, 0x200) & varnode_flags::readonly, 0);
+        assert_ne!(flags(data, 0x100) & varnode_flags::readonly, 0);
+    }
+}
+
+/// A range is divided at the edges of the regions, in the map of its own space:
+/// CODE at the same offsets lends no byte, and neither does decoder padding. The
+/// zeros of a zero-filled region are readable but come from no file.
+#[test]
+fn byte_runs_keep_the_part_a_memory_holds() {
+    use kuna_base::address::Address;
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, [0x5a; 0x20]).executable(true))
+        .region(LoadRegion::bytes(0x110, [0x5b; 2]))
+        .entry(LoadEntry::new(0x100))
+        .data_region("mem", LoadRegion::bytes(0x202, [1, 2]).writable(true))
+        .data_region("mem", LoadRegion::bytes(0x204, [3]))
+        .data_region("mem", LoadRegion::zero_filled(0x208, 4));
+    let prog = Bootstrap::new(&specs()).target("avr8:LE:16:default:gcc").memory_map("avr", &map).unwrap();
+    let runs = |space: &str, at, size, backed| -> Vec<(usize, usize, Option<Vec<u8>>)> {
+        let space = prog.arch().manage().get_space_by_name(space).unwrap().clone();
+        prog.byte_runs(&Address::new(space, at), size, backed).into_iter().map(|r| (r.start, r.size, r.bytes)).collect()
+    };
+    let held = vec![(0, 2, None), (2, 3, Some(vec![1, 2, 3])), (5, 3, None)];
+    assert_eq!(runs("mem", 0x200, 8, true), held);
+    assert_eq!(runs("mem", 0x200, 8, false), held);
+    assert_eq!(runs("mem", 0x202, 3, true), [(0, 3, Some(vec![1, 2, 3]))]);
+    assert_eq!(runs("mem", 0x208, 4, true), [(0, 4, None)]);
+    assert_eq!(runs("mem", 0x208, 4, false), [(0, 4, Some(vec![0; 4]))]);
+    assert_eq!(runs("mem", 0xfffe, 2, true), [(0, 2, None)]);
+    assert_eq!(runs("code", 0x21e, 8, false), [(0, 4, Some(vec![0x5a, 0x5a, 0x5b, 0x5b])), (4, 4, None)]);
 }

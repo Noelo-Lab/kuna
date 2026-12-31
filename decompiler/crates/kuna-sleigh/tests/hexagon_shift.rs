@@ -15,10 +15,14 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 fn execute(sla: &[u8], words: &[u32], inputs: &[(&str, u64)], wanted: &[&str]) -> KunaResult<Vec<u64>> {
     // The emulator fetches the next instruction after the last step.
     let bytes = words.iter().copied().chain([0x7f00c000]).flat_map(u32::to_le_bytes).collect();
-    let mut sleigh = Sleigh::new(Box::new(RawLoadImage::from_bytes("words", bytes)), Box::new(ContextInternal::new()));
+    let mut sleigh = Sleigh::new(Box::new(RawLoadImage::from_bytes("", Vec::new())), Box::new(ContextInternal::new()));
     sleigh.initialize_from_sla(sla)?;
     let manager = sleigh.base().manager_rc();
-    let start = Address::new(Rc::clone(manager.get_space_by_name("ram").unwrap()), 0);
+    let ram = Rc::clone(manager.get_space_by_name("ram").unwrap());
+    let mut image = RawLoadImage::from_bytes("words", bytes);
+    image.attach_to_space(Rc::clone(&ram));
+    sleigh.set_loader(Box::new(image));
+    let start = Address::new(ram, 0);
     let trans: Rc<dyn Translate> = Rc::new(sleigh);
     let mut state = MemoryState::new(Rc::clone(&trans));
     for name in ["ram", "register", "unique"] {

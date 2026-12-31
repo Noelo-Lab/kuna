@@ -1,0 +1,17 @@
+<decompilertest>
+<!-- clang -mv68 -O2: int idp(int a, double b, int c) { return a + c + (int)b; }
+     takes a in R0, b in R3:R2 and c in R4. The unused R1 keeps its place. -->
+<binaryimage arch="Hexagon:LE:32:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+21c0e288 21c004ef c03f1050
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="idp"/>
+</binaryimage>
+<script>
+  <com>lo fu idp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PAIRARGS #2: Hexagon keeps the argument behind a double" min="1" max="1">^int4 idp\(int4 a0,unsigned int a1,float8 a2,int4 a3\)$</stringmatch>
+</decompilertest>
