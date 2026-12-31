@@ -17,7 +17,8 @@ const STATUS: [(&str, u64); 5] = [("C", 1 << 31), ("V", 1 << 30), ("SV", 1 << 29
 pub type Values = &'static [(&'static str, u64)];
 
 /// An instruction, its encoding, the registers before and after it, and the
-/// status flags before and after it.
+/// status flags before and after it. A name such as `0xd00000c0` in the values
+/// after it is a word of memory.
 pub type Case = (&'static str, &'static [u8], Values, Values, &'static str, &'static str);
 
 fn status(names: &str) -> u64 {
@@ -50,11 +51,14 @@ pub fn check(cases: &[Case], memory: &[u32]) {
         let state = Rc::new(RefCell::new(state));
         let breaks = Rc::new(RefCell::new(BreakTableCallBack::new(Rc::clone(&trans))));
         let mut cpu = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks);
-        cpu.set_execute_address(&Address::new(ram, 0)).unwrap();
+        cpu.set_execute_address(&Address::new(Rc::clone(&ram), 0)).unwrap();
         cpu.execute_instruction().unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let state = state.borrow();
         for (register, value) in after {
-            let found = state.get_value_by_name(register).unwrap();
+            let found = match register.strip_prefix("0x") {
+                Some(at) => state.get_value(&ram, u64::from_str_radix(at, 16).unwrap(), 4).unwrap(),
+                None => state.get_value_by_name(register).unwrap(),
+            };
             assert_eq!(found, *value, "{name} {before:x?}: {register} = {found:#x}, not {value:#x}");
         }
         let flags = state.get_value_by_name("PSW").unwrap();
