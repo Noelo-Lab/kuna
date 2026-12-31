@@ -349,3 +349,21 @@ fn a_value_for_every_function_is_rejected_where_it_cannot_hold() {
     }
     assert_eq!(state(&["entry-register * R12 7", "entry-register * r12 0x7"]).2, 0);
 }
+
+/// The callee reads the shared register and does not write it: what was written
+/// for it stays written, and is still there afterwards.
+#[test]
+fn a_write_that_only_the_callee_reads_is_kept() {
+    // At 0x1000 mov [rdi],r11; ret, at 0x1010 mov r11d,4; call 0x1000; mov rax,r11; xor r11d,r11d; ret
+    let code = b"\x4c\x89\x1f\xc3\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\
+\x41\xbb\x04\x00\x00\x00\xe8\xe5\xff\xff\xff\x4c\x89\xd8\x45\x31\xdb\xc3";
+    let args = ["--entry", "0x1000", "--define-function", "0x1000-0x1004=reader",
+        "--define-function", "0x1010-0x1022=sets", "--assert-strict",
+        "--assert", "data [register,0x98] unsigned long state", "--assert", "entry-register * R11 0"];
+    let (c, stderr, status) = run("decompile-all", X64, code, &args);
+    assert_eq!(status, 0, "{stderr}");
+    let sets = body(&c, "sets");
+    let at = |text: &str| sets.find(text).unwrap_or_else(|| panic!("no {text}: {c}"));
+    assert!(at("state = 4;") < at("reader(") && at("reader(") < at("state = 0;"), "{c}");
+    assert!(sets.contains("return 4;"), "{c}");
+}

@@ -1777,6 +1777,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // The call-guard seam's view of the callee's writes; shares rustabi's
     // cache, so this is a map lookup.
     crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_entryregister::seed(arch, fd);
     crate::kuna_calleememory::seed(arch, fd);
 }
 
@@ -3024,6 +3025,7 @@ fn decompile_func_full_with_objects_inner(
         // The call-guard seam's view of the same decode: the registers the
         // callee is proven NOT to write.
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
+        crate::kuna_entryregister::seed(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

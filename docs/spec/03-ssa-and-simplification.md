@@ -5419,6 +5419,20 @@ stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
 
+**entryacrosscall** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(RuleEntryAcrossCall)`, oppool1, fires on INDIRECT and MULTIEQUAL, and only for a
+register that an `entry-register` directive names. A read of the register behind a
+call gets the constant that the register had before it if every path gives the same
+one and each call on the way leaves the register alone. That needs the code of all
+that the call runs: a direct call to a local body, followed to its returns, with
+the direct calls in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(read_register_tree)`, at most 16 bodies). A body met again adds nothing, so recursion
+ends. An indirect call or jump, an import, a user operation or a longer tree proves
+nothing, and the read stays. The INDIRECT stays too: the callee may read what
+this function wrote to the register, so that write is live. A register the convention
+kills gets an INDIRECT that carries its value, not a creation, on the same proof.
+
 **trivialshift** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleTrivialShift)`, oppool1. A constant shift by zero is its operand, and a
