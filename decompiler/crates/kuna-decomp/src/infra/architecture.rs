@@ -1141,6 +1141,9 @@ pub struct Architecture {
     /// (kuna) Collapse an inline `repnz scasb` string length into `strlen`
     /// (option `strlenscan`).  See [`crate::p3_dataflow::kuna_strlenscan`].
     pub strlen_scan: bool,
+    /// (kuna) Collapse TriCore divide-step instructions into the division they
+    /// compute (option `divsteps`).  See [`crate::p3_dataflow::kuna_divsteps`].
+    pub div_steps: int4,
     /// (kuna) Print glibc's inlined `putc_unlocked`/`getc_unlocked` fast paths
     /// as the call (option `stdiomacro`).  See
     /// [`crate::p3_dataflow::kuna_stdiomacro`].
@@ -3100,6 +3103,7 @@ impl Architecture {
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
+            div_steps: 0, // (kuna) option divsteps; reset_defaults sets the shipped default
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
@@ -3604,6 +3608,7 @@ impl Architecture {
         self.decl_order = crate::kuna_declorder::DeclOrder::Natural; // (kuna) option declorder default `natural`: locals declare v1, v2, ..., v10; only the order of declaration lines moves, 0/675 datatest assertions
         self.stdio_macro = true; // (kuna) option stdiomacro default-on: glibc's inlined putc_unlocked/getc_unlocked fast paths print as the call
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
+        self.div_steps = crate::kuna_divsteps::DIV_STEPS_ON; // (kuna) option divsteps default-on: only TriCore lifts divide steps as loops
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
         self.string_calls = crate::kuna_stringcalls::StringCalls::Auto; // (kuna) option stringcalls default `auto`: the Windows compiler models only; byte-identical on every other target
@@ -4170,6 +4175,46 @@ impl Architecture {
         }
     }
 
+    /// (kuna) Take back the prototype parked on the FunctionSymbol at `addr`, in
+    /// whatever scope it lives, along with any stated
+    /// [`crate::database::PrototypeSource`], stated-entry mark on the symbol's
+    /// mapped entries, attached prototype metadata (such as Go string-input and
+    /// pointer-receiver metadata), and cached callee forward/purge summaries:
+    /// the undo of [`Self::set_function_prototype_pieces_at`], so callers and
+    /// the function itself decompile as if none had been parked.
+    ///
+    /// `addr` must be the exact entry byte-offset [`Address`] of the
+    /// FunctionSymbol (engine byte units on `wordsize > 1` spaces; canonical
+    /// normalized entry with the mode LSB cleared on ARM Thumb and on LSB-set
+    /// MIPS16/microMIPS symbols). Leaves calling-convention models
+    /// (`declared_proto_models*`, `explicit_proto_models_at`,
+    /// `loader_proto_models`; use [`Self::set_explicit_prototype_model_at`] with
+    /// `None` for an explicit override), prototype-bearing `Symbol::dtype`
+    /// values, and prior decompile-learned side tables intact (pair with
+    /// [`Self::kuna_forget_decompiles`] when discarding earlier drive history).
+    /// A silent no-op (without bumping [`Database::kuna_generation`]) when no
+    /// FunctionSymbol starts at `addr`.
+    pub fn clear_function_prototype_pieces_at(&mut self, addr: &Address) {
+        if let Some((sid, _)) = self.symboltab.find_function_across_scopes(addr) {
+            if !self.stated_entries.is_empty() {
+                let sym = self.symboltab.symbol(sid);
+                let sym_scope = sym.scope;
+                let stated = Rc::make_mut(&mut self.stated_entries);
+                if let Some(key) = entry_key(addr) {
+                    stated.remove(&key);
+                }
+                for &eref in &sym.mapentry {
+                    if let Some(key) = entry_key(self.symboltab.entry(sym_scope, eref).get_addr()) {
+                        stated.remove(&key);
+                    }
+                }
+            }
+            self.kuna_callee_forward_cache.clear();
+            self.kuna_callee_purge.get_mut().forget_walks();
+            self.symboltab.clear_function_proto_pieces(sid);
+        }
+    }
+
     /// (kuna `entrymainproto`) Park the prototype the platform states for the
     /// function it calls at `addr` (`main(argc, argv, envp)`). It says what the
     /// registers hold, not that the body uses them, so the function's own
@@ -4402,6 +4447,11 @@ impl Architecture {
             .filter(|u| u.get_inject_id().is_none())
             .map(|u| u.get_index() as kuna_base::types::uint4)
             .collect();
+        ctx.hexagon_float_userops = crate::kuna_hexfloat::USEROP_NAMES
+            .iter()
+            .map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         ctx.x87_integer_userops = crate::kuna_x87truncate::USEROP_NAMES
             .iter()
             .zip([2, 4, 8])
@@ -4501,6 +4551,7 @@ impl Architecture {
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan
+        ctx.div_steps = self.div_steps; // divsteps
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.rep_string_frame = self.rep_string_frame; // repstring frame
@@ -6573,6 +6624,17 @@ impl Architecture {
         }
 
         self.translate.translate_base_mut().section_instruction_stride = section_stride;
+
+        // C data pointers use the address width and unit of the processor's
+        // data space, which need not match those of an instruction address.
+        if let Some(data) = find_child(&pspec, "data_space") {
+            let name = attr_str(&data, "space")
+                .ok_or_else(|| KunaError::lowlevel("<data_space> has no space"))?;
+            let index = self.manage().get_space_by_name(&name)
+                .ok_or_else(|| KunaError::lowlevel(format!("data space \"{name}\" not found")))?
+                .get_index();
+            self.translate.manager_mut().set_default_data_space(index)?;
+        }
 
         // C++ parseProcessorConfig dispatch — ELEM_REGISTER_DATA branch
         // (architecture.cc:1202 -> decodeRegisterData).  Seed the lanerecords

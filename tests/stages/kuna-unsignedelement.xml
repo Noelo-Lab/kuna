@@ -1,0 +1,56 @@
+<decompilertest>
+<!--
+A shift, a division and a remainder of elements whose array prints as signed (GCC -O0, x86-64).
+
+  long shift(long a)  { unsigned long r[4]; fill(r, 32); r[2] &gt;&gt;= 3; see(r); SUM; }
+  long divide(long a) { unsigned long r[4]; fill(r, 32); r[2] /= 7; r[1] %= 5; see(r); SUM; }
+  long keeps(long a)  { long r[4]; fill(r, 32); r[2] &gt;&gt;= 3; r[1] /= 7; see(r); SUM; }
+  SUM: long s = a; for (int i = 0; i &lt; 4; i += 1) s = s * 31 + (long)r[i]; return s;
+
+The loop gives the array the type of a signed word. `v1[2] &gt;&gt;= 3` then shifted in the sign, where
+the machine code shifts in zeros.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e54883ec4048897dc8488d45d0be200000004889c7e8bb010000488b45
+e048c1e803488945e0488d45d04889c7e8c6010000488b45c8488945f8c745f4
+00000000eb26488b55f84889d048c1e0054829d04889c18b45f44898488b44c5
+d04801c8488945f88345f401837df4037ed4488b45f8c9c3554889e54883ec40
+48897dc8488d45d0be200000004889c7e843010000488b4de048ba9324499224
+4992244889c848f7e24889c84829d048d1e84801d048c1e802488945e0488b4d
+d848bacdcccccccccccccc4889c848f7e248c1ea024889d048c1e0024801d048
+29c14889ca488955d8488d45d04889c7e806010000488b45c8488945f8c745f4
+00000000eb26488b55f84889d048c1e0054829d04889c18b45f44898488b44c5
+d04801c8488945f88345f401837df4037ed4488b45f8c9c3554889e54883ec40
+48897dc8488d45d0be200000004889c7e883000000488b45e048c1f803488945
+e0488b4dd848ba25499224499224494889c848f7ea4889d048d1f848c1f93f48
+89ca4829d0488945d8488d45d04889c7e866000000488b45c8488945f8c745f4
+00000000eb26488b55f84889d048c1e0054829d04889c18b45f44898488b44c5
+d04801c8488945f88345f401837df4037ed4488b45f8c9c3554889e548897de8
+488975e0488b45e8488945f8488b45e089c2488b45f88810905dc3554889e548
+897de8488b45e8488945f8488b45f8c60001905dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="shift"/>
+<symbol space="ram" offset="0x100078" name="divide"/>
+<symbol space="ram" offset="0x100138" name="keeps"/>
+<symbol space="ram" offset="0x1001d8" name="fill"/>
+<symbol space="ram" offset="0x1001fb" name="see"/>
+</binaryimage>
+<script>
+  <com>lo fu shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu divide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu keeps</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="UNSIGNEDELEMENT #1: an unsigned shift keeps its cast" min="1" max="1">^  v1\[2\] = \(uint8\)v1\[2\] &gt;&gt; 3;$</stringmatch>
+<stringmatch name="UNSIGNEDELEMENT #2: so does an unsigned division" min="1" max="1">^  v1\[2\] = \(uint8\)v1\[2\] / 7;$</stringmatch>
+<stringmatch name="UNSIGNEDELEMENT #3: and an unsigned remainder" min="1" max="1">^  v1\[1\] = \(uint8\)v1\[1\] % 5;$</stringmatch>
+<stringmatch name="UNSIGNEDELEMENT #4: the signed operators stay compound" min="1" max="1">^  v1\[2\] &gt;&gt;= 3;$
+^  v1\[1\] /= 7;$</stringmatch>
+</decompilertest>

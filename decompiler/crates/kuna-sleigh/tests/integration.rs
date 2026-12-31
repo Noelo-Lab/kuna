@@ -1,4 +1,7 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "andes_instruction_table.rs"]
+mod andes_instruction_table;
+
 #[path = "arm_coprocessor_selectors.rs"]
 mod arm_coprocessor_selectors;
 
@@ -14,6 +17,9 @@ mod combined_decode;
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "hexagon_shift.rs"]
+mod hexagon_shift;
+
 #[path = "hexagon_vhist.rs"]
 mod hexagon_vhist;
 
@@ -22,6 +28,9 @@ mod instruction_mask;
 
 #[path = "macro_symbol.rs"]
 mod macro_symbol;
+
+#[path = "ppc_indexed_load_store.rs"]
+mod ppc_indexed_load_store;
 
 #[path = "ppc_lwarx_reservation.rs"]
 mod ppc_lwarx_reservation;
@@ -37,6 +46,13 @@ mod sparc_delay_slot_condition;
 
 #[path = "sparc_float_to_integer.rs"]
 mod sparc_float_to_integer;
+
+#[path = "tricore_dvstep.rs"]
+mod tricore_dvstep;
+#[path = "tricore_circular.rs"]
+mod tricore_circular;
+#[path = "tricore_arithmetic.rs"]
+mod tricore_arithmetic;
 
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;
