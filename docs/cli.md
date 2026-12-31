@@ -2305,6 +2305,22 @@ the local variable. It also applies to filtered selections, `--jobs`, and
 from the output supplies no declaration for this conversion. Standalone and
 streamed output do not perform this batch reconciliation.
 
+The same three commands compare the calls made through a field of a structure
+kuna recovered. Where every call in the output states one type, the field is
+declared with it and the calls print without a cast; where they do not, the field
+stays `void *` and each call is cast:
+
+```c
+    void (*field_0x18)(long);      (*a0->field_0x18)(a0->field_0x28 + 3);
+    void *field_0x20;              (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);
+```
+
+The declaration is in the `decompile-project` header and, with
+`--option structdefs on`, in each function's definitions and its `types`. A
+selection compares only the functions it prints. `kuna decompile`, which sees one
+function, and `decompile-project --stream`, which writes each function as it
+finishes, keep `void *` and every cast.
+
 An import's stub, whose jump kuna cannot follow, is defined as
 `unsigned long strfry(KUNA_ANY_ARGS)`: kuna does not know what the import takes,
 and `(void)` would say it takes nothing. The header of a `decompile-project`
@@ -2999,7 +3015,8 @@ numbers in the units of the record's `address`:
 The tokens come from the markup render that `line_mappings` also comes from,
 with `code` rendered as without the flag, so `code` and every other key are
 the same with and without it. The map is checked against `code` while the list
-is built, after the batch's pointer-argument casts, which it follows. A record
+is built, after the batch's pointer-argument casts and called fields, which it
+follows. A record
 whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
 failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
 its workers, and they follow the structures the parent renames to the serial

@@ -1456,8 +1456,9 @@ The default arm has one more fallback, for the target of an indirect call. A
 pointer to the prototype-less `code`, or to `void`, needs no cast under
 `cast_standard`, which never casts to or from either, but C cannot call it.
 When `calltargettype` recorded the type the call states for a target it could
-not give that type -- its uses disagree, or a declaration fixes another type --
-and the target is still such a pointer,
+not give that type -- its uses disagree, a declaration fixes another type, or
+it is read from a record's field, whose type is the record's -- and the target
+is still such a pointer,
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
 (uncallable_target_cast)` returns that type and the target is cast to it at the
 call (chapter [05](05-types.md)), in C output only. The other way round, a
@@ -1555,8 +1556,11 @@ serial output with `--option protoorder off` on both.
 (`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** A project
 export's batch, the one whose header declares the globals, reconciles a named
 global its functions print at two scalar types just before it reconciles
-calls (`project.rs (reconcile_export)`); `decompile-all` and
-`decompile-graph`, which print no header, keep each function's own spelling.
+calls (`project.rs (reconcile_export)`), after the calls through a synthesized
+record's field lose the casts they all agree on (`calltargettype`, chapter
+[05](05-types.md)). `decompile-all` and
+`decompile-graph`, which print no header, drop those casts too
+(`reconcile_document`) but keep each function's own spelling of its globals.
 libtiff's `tiffcp` reads `compression` as `short` in one function and
 `unsigned short` in another; libtiff reads `Fltsize` as a `float` in one
 function and as the `unsigned int` of its bits in another, and
@@ -5687,7 +5691,14 @@ function that never names it.
 with, so a preamble line and a header line for one type are the same line: the
 forward-declaration block first, then bodies, an incomplete struct printing as
 `typedef struct FILE FILE; /* opaque */`, a padding gap as `undefined1
-_pad<hexoff>[N];`. It is emitted as whole lines rather than tokens, before
+_pad<hexoff>[N];`. Each record is the factory's, which is also what the JSON
+`types` array lists: what the function's own calls through a field state is
+cast at those calls (`calltargettype`, chapter [05](05-types.md)) and never
+declared by the render. A project export's header declares such a field where all
+the calls the export prints agree, and so do the preambles and `types` of a
+buffered `decompile-all` or `decompile-graph`, once its batch is final. The
+preamble is
+emitted as whole lines rather than tokens, before
 `begin_function`, because a type definition has no `PcodeOp` or `Varnode` for
 the markup back-end to bind to. A `kuna decompile-project` export therefore
 *suppresses* the preamble in its bodies

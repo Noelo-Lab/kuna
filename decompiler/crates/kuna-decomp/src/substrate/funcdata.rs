@@ -4432,7 +4432,7 @@ impl Funcdata {
     pub fn kuna_view_casts(&self) -> impl Iterator<Item = &[Rc<crate::dtype::Datatype>; 2]> {
         self.kuna_headless.iter().flat_map(|h| h.view_casts.iter().map(|(_, _, types)| types))
     }
-    /// (kuna `calltargettype`) Forget every recorded call target type.
+    /// (kuna `calltargettype`) Forget every recorded call target type and field call.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
         self.kuna_field_calls.clear();
