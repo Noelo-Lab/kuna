@@ -15,7 +15,7 @@ use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC4";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES22";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES23";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -439,6 +439,10 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
             None => body.push(0),
         }
     }
+    put_u32(&mut body, r.viewed_records.len() as u32);
+    for name in &r.viewed_records {
+        put_str(&mut body, name);
+    }
     put_u64s(&mut body, &r.callee_hints);
     put_u32(&mut body, r.ranges.len() as u32);
     for &(start, end) in &r.ranges {
@@ -724,6 +728,11 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         };
         field_calls.push(kuna_decomp::kuna_calltargettype::FieldDecl { record, field, declaration });
     }
+    let nv = r.u32()? as usize;
+    let mut viewed_records = r.sized(nv);
+    for _ in 0..nv {
+        viewed_records.push(r.string()?);
+    }
     let callee_hints = r.u64s()?;
     let nr = r.u32()? as usize;
     let mut ranges = r.sized(nr);
@@ -801,6 +810,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         types,
         globals,
         field_calls,
+        viewed_records,
         line_mappings,
         aliases,
         object_location,

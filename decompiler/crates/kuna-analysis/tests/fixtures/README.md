@@ -4554,3 +4554,7 @@ gcc -O2 -ffreestanding -nostdlib -static -fno-asynchronous-unwind-tables -fcf-pr
 gcc 16.2.1; 1,136 bytes, SHA-256
 `6410733bf65f752f6edc4eb327cc864ab8f495ea8c06108be1c29731ca29bce4`. Used by
 `kuna-cli/tests/leftover_second_return.rs`.
+`viewcast_x86_64` is built from `viewcast_x86_64.c` by the gcc command in its first line (gcc 15.2.0,
+SHA-256 `6f6db374eb2d84f98bd0262296bca834b94dc1180218c9fec39ade11c5b688d4`). Its functions touch
+different members of one record, so each takes it as another type. Used by
+`kuna-cli/tests/view_casts.rs`.

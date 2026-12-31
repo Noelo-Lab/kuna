@@ -1272,3 +1272,5 @@ mod hexagon_object;
 mod context_bytes;
 #[path = "hexagon_packet_start.rs"]
 mod hexagon_packet_start;
+#[path = "view_casts.rs"]
+mod view_casts;
