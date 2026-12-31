@@ -411,6 +411,21 @@ impl ImageBytes for SegmentBytes {
         }
         true
     }
+
+    /// The file data only: a zero-filled tail is mapped but not supplied.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        let mut at = lo;
+        while at < hi {
+            let Some((index, _)) = self.find_section(at) else { return false };
+            let segment = &self.segments[index];
+            let size = segment.data.len() as u64; // cast: segment byte count
+            if at.checked_sub(segment.vma).is_none_or(|offset| offset >= size) {
+                return false;
+            }
+            at = segment.vma + size;
+        }
+        true
+    }
 }
 
 /// (kuna) The access a load segment's format states for it.
@@ -2875,14 +2890,16 @@ impl LoadImage for ObjectLoadImage {
         windowed_load_fill(&*self.bytes, &self.buffer, &self.bufoffset, ptr, addr)
     }
 
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        let start = addr.get_offset();
+        Some(self.in_code_space(addr) && start.checked_add(u64::from(size))
+            .is_some_and(|end| self.bytes.mapped_covers(start, end)))
+    }
+
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
-        let supplied = self.in_code_space(addr) && (0..u64::from(size)).all(|i| {
-            let Some(at) = addr.get_offset().checked_add(i) else { return false };
-            let Some((index, _)) = self.bytes.find_section(at) else { return false };
-            let segment = &self.bytes.segments[index];
-            at.checked_sub(segment.vma).is_some_and(|offset| offset < segment.data.len() as u64)
-        });
-        Some(supplied)
+        let start = addr.get_offset();
+        Some(self.in_code_space(addr) && start.checked_add(u64::from(size))
+            .is_some_and(|end| self.bytes.supplied_covers(start, end)))
     }
 
     fn backing_segment_flags(&self, offset: u64) -> Option<u32> {
@@ -3115,6 +3132,10 @@ impl LoadImage for ObjectLoadImage {
     }
 }
 
+/// The compiler id of `x86delphi.cspec`: Delphi's own functions pass their first
+/// arguments in EAX, EDX and ECX.
+const DELPHI: &str = "borlanddelphi";
+
 /// Resolve the SLEIGH **language id** for an object (the `getArchType` payload).
 /// This is the kuna substitution for the Ghidra Java-side BFD-name -> language
 /// map: it reads the machine + endianness + class directly and returns the id
@@ -3153,6 +3174,9 @@ fn language_id_for(
     if let Some(id) = crate::loader::kuna_ppc64elfv2target::language_id(file) {
         return Ok(id.into_bytes());
     }
+    if let Some(id) = crate::loader::kuna_tricoretarget::language_id(file) {
+        return Ok(id.into_bytes());
+    }
     if let Some(id) = crate::loader::kuna_mipstarget::language_id(file)? {
         return Ok(id.into_bytes());
     }
@@ -3175,7 +3199,11 @@ fn language_id_for(
     // The format's default-ABI compiler model for this arch.  For ELF this is
     // `gcc` (x86/RISCV) / `default` (everything else), reproducing the old
     // hard-coded id strings exactly.
-    let model = fmt.compiler_model(arch);
+    let model = if arch == Architecture::I386 && crate::loader::kuna_delphiprogram::is_delphi_program(file) {
+        Some(DELPHI)
+    } else {
+        fmt.compiler_model(arch)
+    };
     // (kuna `goabi`) A Go image takes the vendored golang compiler spec on the
     // three architectures that ship one: Go's register ABI is not the platform
     // C ABI (RAX/RBX/… carry arguments and multiple returns on x86-64), so
@@ -3358,14 +3386,40 @@ pub fn arm_isa_hint(file: &object::File, bytes: &[u8]) -> Option<bool> {
 }
 
 /// The normalized entry of a PE image whose machine word leaves the mode to the
-/// entry bit and whose `AddressOfEntryPoint` carries it: the seed for the
-/// `entrythumbflow` walk. `None` for every other image.
+/// entry bit and whose `AddressOfEntryPoint` carries it, or of a bare ELF
+/// ([`elf_bare_thumb_entry`]): the seed for the `entrythumbflow` walk. `None`
+/// for every other image.
 pub fn arm_entry_thumb_hint(file: &object::File, bytes: &[u8]) -> Option<u64> {
+    if file.format() == object::BinaryFormat::Elf {
+        return elf_bare_thumb_entry(file);
+    }
     if pe_arm_mode_policy(container_machine(file, bytes)?, false)? != ArmModePolicy::EntryBit {
         return None;
     }
     let (entry, thumb) = crate::analyzers::entry::image_code_entry(file, bytes)?;
     thumb.then_some(entry)
+}
+
+/// The even entry of a linked 32-bit ARM ELF whose `e_entry` has bit 0 set,
+/// which states a Thumb entry (AAELF32, "ELF Header"), where no function or
+/// mapping symbol states an instruction set, as in a stripped image. An image
+/// that is Thumb throughout (its build attributes, or a Cortex-M vector table)
+/// is left to its own paints, which the walk's seed would split, and so is one
+/// whose Thumb `main` lies before the entry: the paint from `main` on already
+/// covers the entry and the code after it.
+fn elf_bare_thumb_entry(file: &object::File) -> Option<u64> {
+    let entry = file.entry();
+    let bare = |sym: object::Symbol| {
+        !(sym.kind() == SymbolKind::Text && sym.is_definition())
+            && !sym.name().is_ok_and(|name| matches!(name.get(..2), Some("$a" | "$t" | "$d")))
+    };
+    (file.architecture() == Architecture::Arm
+        && entry & 1 == 1
+        && file.symbols().chain(file.dynamic_symbols()).all(bare)
+        && !crate::loader::kuna_armfloatabi::thumb_only(file)
+        && crate::analyzers::entry::cortexm_vector_table(file, true).is_none()
+        && crate::analyzers::entry::thumb_entry_paints(file).iter().all(|paint| paint.addr > entry))
+    .then_some(entry & !1)
 }
 
 fn container_machine(file: &object::File, bytes: &[u8]) -> Option<u16> {
@@ -3435,6 +3489,7 @@ pub(crate) fn compose_language_id(arch: Architecture, endian: &str, model: Optio
         }
         Architecture::Sparc64 => format!("sparc:{endian}:64:default:{}", model.unwrap_or("default")),
         Architecture::Bpf => format!("eBPF:{endian}:64:default:{}", model.unwrap_or("default")),
+        Architecture::Hexagon if endian == "LE" => format!("Hexagon:LE:32:default:{}", model.unwrap_or("default")),
         _ => return None,
     })
 }
@@ -3489,6 +3544,7 @@ pub fn elf_language_ids() -> Vec<String> {
         (Architecture::Sparc, &["BE"]),
         (Architecture::Sparc64, &["BE"]),
         (Architecture::Bpf, &["LE", "BE"]),
+        (Architecture::Hexagon, &["LE"]),
     ];
     let mut out = Vec::new();
     for &(arch, endians) in arches {
@@ -3509,6 +3565,7 @@ pub fn elf_language_ids() -> Vec<String> {
     out.extend(crate::loader::kuna_ppcaputarget::language_ids());
     out.extend(crate::loader::kuna_ppc64elfv2target::language_ids());
     out.extend(crate::loader::kuna_mipstarget::language_ids());
+    out.extend(crate::loader::kuna_tricoretarget::language_ids());
     out.extend(crate::loader::kuna_mipsocteon::language_ids());
     out.extend(crate::loader::kuna_riscvzc::language_ids());
     out.sort();
@@ -3553,7 +3610,7 @@ pub fn format_language_ids(
 /// kuna ships a `.sla` for): x86 (LE only), ARM/AArch64 (LE only on Windows).
 pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
     use crate::loader::format::pe::PeFormat;
-    format_language_ids(
+    let mut ids = format_language_ids(
         &PeFormat,
         &[
             (Architecture::X86_64, &["LE"]),
@@ -3561,7 +3618,11 @@ pub fn pe_language_ids() -> Vec<(String, Option<String>)> {
             (Architecture::Aarch64, &["LE"]),
             (Architecture::Arm, &["LE"]),
         ],
-    )
+    );
+    // (kuna) The id of a Delphi program, with the same fallback.
+    let delphi = compose_language_id(Architecture::I386, "LE", Some(DELPHI));
+    ids.extend(delphi.map(|id| (id, compose_language_id(Architecture::I386, "LE", None))));
+    ids
 }
 
 /// The arch/endian set a **Mach-O** image realistically carries: x86-64 (LE) and
@@ -3808,7 +3869,9 @@ mod tests {
     #[test]
     fn shared_reader_matches_owner_and_blocks_late_overlays() {
         let payload: Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
-        let object = build_elf64(0x1000, &payload, None);
+        let mut object = build_elf64(0x1000, &payload, None);
+        object[68..72].copy_from_slice(&(object::elf::PF_R | object::elf::PF_W).to_le_bytes());
+        object[104..112].copy_from_slice(&800u64.to_le_bytes()); // p_memsz: 100 zero-filled bytes
         let mut owner = ObjectLoadImage::from_bytes("synthetic", &object).unwrap();
         let ram = Rc::clone(manager().get_default_code_space().unwrap());
         owner.attach_to_space(Rc::clone(&ram));
@@ -3818,8 +3881,27 @@ mod tests {
             .expect("object images publish immutable bytes");
         assert!(shared.mapped_covers(0x1000, 0x1000 + payload.len() as u64));
         assert!(!shared.mapped_covers(0x0fff, 0x1001));
-        let mut reader = kuna_sleigh::kuna_sharedbytes::SharedBytesImage::new("synthetic", shared);
+        let mut reader = kuna_sleigh::kuna_sharedbytes::SharedBytesImage::new("synthetic", Arc::clone(&shared));
         reader.attach_to_space(Rc::clone(&ram));
+
+        // [0x1000, 0x12bc) is file data, [0x12bc, 0x1320) the zero-filled tail.
+        for (off, len, mapped, supplied) in [
+            (0x1000, 700, true, true),
+            (0x12bb, 1, true, true),
+            (0x12bb, 2, true, false),
+            (0x12bc, 4, true, false),
+            (0x131f, 2, false, false),
+            (0x0fff, 2, false, false),
+        ] {
+            let addr = Address::new(Rc::clone(&ram), off);
+            let end = off + u64::from(len);
+            assert_eq!(shared.mapped_covers(off, end), mapped, "{off:#x}+{len}");
+            assert_eq!(shared.supplied_covers(off, end), supplied, "{off:#x}+{len}");
+            assert_eq!(owner.mapped_bytes(&addr, len), Some(mapped), "{off:#x}+{len}");
+            assert_eq!(reader.mapped_bytes(&addr, len), Some(mapped), "{off:#x}+{len}");
+            assert_eq!(owner.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
+            assert_eq!(reader.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
+        }
 
         for (off, len) in [(0x1000, 8), (0x1004, 17), (0x11f8, 40), (0x1000, 600)] {
             let addr = Address::new(Rc::clone(&ram), off);
@@ -4222,6 +4304,42 @@ mod tests {
         let image = ObjectLoadImage::from_bytes("arm-machine.exe", &bytes).expect("loads without a target");
         assert_eq!(image.arch_id(), b"ARM:LE:32:v8:windows");
         assert_eq!(image.image_entry(), Some(0x401000), "the retained entry is a code address");
+    }
+
+    /// Makes the `.symtab` header of the little-endian ELF32 `bytes` an unused one.
+    fn hide_symtab(bytes: &mut [u8]) {
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let count = word(48) & 0xffff;
+        let header = (0..count).map(|i| word(32) + 40 * i).find(|&at| word(at + 4) == 2).expect("a .symtab");
+        bytes[header + 4..header + 8].fill(0);
+    }
+
+    /// An ELF's odd `e_entry` seeds the walk only where nothing else states an
+    /// instruction set: `entrymain_arm` holds no function or mapping symbol,
+    /// `arm_thumb_linked_le32` holds both, the entry of `armpoolgrid_le32` is
+    /// even, and `cortexm_ccm_vectors_le32` holds a Cortex-M vector table. The
+    /// Thumb `main` of `armfloat_libm_hard` lies before its entry, so a copy
+    /// without the symbol table takes no seed either.
+    #[test]
+    fn a_bare_elf_s_thumb_entry_seeds_the_entry_walk() {
+        for (name, seed) in [
+            ("entrymain_arm", Some(0x3dc)),
+            ("arm_thumb_linked_le32", None),
+            ("armpoolgrid_le32", None),
+            ("cortexm_ccm_vectors_le32", None),
+        ] {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("read the fixture");
+            let file = object::File::parse(bytes.as_slice()).expect("parse the fixture");
+            assert_eq!(arm_entry_thumb_hint(&file, &bytes), seed, "{name}");
+        }
+
+        let path = format!("{}/tests/fixtures/armfloat_libm_hard", env!("CARGO_MANIFEST_DIR"));
+        let mut bytes = std::fs::read(&path).expect("read the fixture");
+        hide_symtab(&mut bytes);
+        let file = object::File::parse(bytes.as_slice()).expect("parse the fixture");
+        assert!(file.symbols().next().is_none() && file.entry() & 1 == 1);
+        assert_eq!(arm_entry_thumb_hint(&file, &bytes), None);
     }
 
     #[test]

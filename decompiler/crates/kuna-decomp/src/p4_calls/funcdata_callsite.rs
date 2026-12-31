@@ -66,12 +66,14 @@ pub struct PendingCallFixup {
 /// definitely-unused trial has its dataflow freed (`opSetInput` with a zero
 /// constant).  The `aliascheck` is the deferred-gather local alias checker
 /// (`AliasChecker::gather(..., defer=true)`), supplied by the caller, and
-/// `held` the (kuna `calleeargs`) bound guard's index for this pass.
+/// `held` the (kuna `calleeargs`) bound guard's index for this pass. (kuna) `removals` is
+/// [`crate::p4_calls::kuna_delphiregister::argument_removals`].
 pub fn check_input_trial_use(
     idx: int4,
     data: &mut Funcdata,
     aliascheck: &mut AliasChecker,
     held: &mut crate::p4_calls::kuna_calleestackargs::Contenders,
+    removals: &[std::ops::Range<u64>],
 ) {
     // INDEX-BASED (CORRECTION-7 #3): the call spec stays in `data.qlst` so the
     // ancestor walk (`ancestor_op_use` -> `only_op_use` -> `check_call_double_use`)
@@ -109,6 +111,11 @@ pub fn check_input_trial_use(
     let stack_args = stack_args.filter(|_| !(0..data.num_calls()).any(|j| data.get_call_specs(j).callee_moves_stack()));
     let arg_bound = stack_args.map(|a| (4 + a.bound as i64).max(if callee_pop { expop as i64 } else { 0 }));
     let read_end = stack_args.map(|a| 4 + a.read as i64);
+    // (kuna) What a Delphi callee releases is its argument, though the slot was a `try` frame
+    // whose address escaped. See [`crate::p4_calls::kuna_delphiregister`].
+    let released = (callee_pop && data.get_arch().delphi_register).then_some(expop as i64);
+    let read_end = read_end.max(released);
+    let removed_end = crate::p4_calls::kuna_delphiregister::removed_end(data.get_call_specs(idx));
 
     // (kuna) The registers a variadic call's caller counts as filled (`al`, CR6).
     let counted =
@@ -143,6 +150,11 @@ pub fn check_input_trial_use(
                 v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
         };
+        let reloaded = {
+            let fc = data.get_call_specs(idx);
+            let t = fc.active_input().get_trial(i);
+            crate::p4_calls::kuna_restoredreturn::reloaded_argument(data, fc, vn, t.get_address(), t.get_size())
+        };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
 
         let (trial_start, trial_end) = {
@@ -155,9 +167,20 @@ pub fn check_input_trial_use(
             && !crate::p4_calls::kuna_calleestackargs::contested(data, idx, vn, held)
         {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if let Some(end) = removed_end.filter(|_| is_spacebase) {
+            // (kuna) The callee reads the words that the caller removes, and none above them.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if trial_end <= end {
+                trial.set_ancestor_realistic();
+                trial.set_ancestor_solid();
+                trial.mark_active();
+            } else {
+                trial.mark_no_use();
+            }
         } else if is_spacebase {
             // hasLocalAlias(vn): build the alias info lazily on first use.
-            let has_alias = !read_end.is_some_and(|end| trial_end <= end) && {
+            let own_push = crate::p4_calls::kuna_calleestackargs::takes_own_push(data, idx, trial_end);
+            let has_alias = !own_push && !read_end.is_some_and(|end| trial_end <= end) && {
                 let mut access = data.alias_gather_access();
                 aliascheck.has_local_alias(Some((vn_space.clone(), vn_offset)), &mut access)
             } && crate::p4_calls::kuna_directalias::aliases(data, aliascheck, vn_offset, vn_size);
@@ -209,7 +232,7 @@ pub fn check_input_trial_use(
                     // mutated trial back afterward.
                     let mut trial =
                         data.get_call_specs(idx).active_input().get_trial(i).clone();
-                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0);
+                    let only = data.ancestor_op_use(maxancestor, vn, op, &mut trial, 0, 0) || own_push;
                     *data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i) = trial;
                     if only {
                         data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
@@ -247,6 +270,8 @@ pub fn check_input_trial_use(
             let t = data.get_call_specs(idx).active_input().get_trial(i);
             data.get_call_specs(idx).carries_jump_target(t.get_address(), t.get_size())
         } {
+            data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if crate::p4_calls::kuna_delphiregister::holds_removed_argument(data, removals, vn) {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
         } else if {
             // (kuna) `passthrough`: a trial on a range the pass claimed is left
@@ -333,6 +358,14 @@ pub fn check_input_trial_use(
             crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if !matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Value) {
+            // (kuna) A register that a context restore gives back is no argument setup.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Untaken) {
+                trial.mark_no_use();
+            } else {
+                trial.mark_inactive();
+            }
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();
@@ -510,6 +543,8 @@ pub fn build_input_from_trials(
     // sibling the additive rule above could read really passed one at that
     // storage.  Inert with the option off.  See [`crate::p4_calls::kuna_argclobber`].
     crate::p4_calls::kuna_argclobber::drop_clobber_tail_arg(fc, data);
+    crate::p4_calls::kuna_leftover::drop_leftover_arguments(fc, data);
+    crate::p4_calls::kuna_leftover::drop_unformatted_arguments(fc, data);
 
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();
@@ -747,8 +782,17 @@ pub fn build_output_from_trials(
         return; // Nothing is a formal output
     }
 
+    // (kuna) The callee writes the first register of the pair and leaves the second
+    // alone: it returns the first by itself, and what the caller reads in the second
+    // is older than the call.
+    let single = n == 1 || crate::kuna_rustabi::returns_first_alone(
+        data,
+        crate::kuna_rustabi::call_model(fc.proto()),
+        &finalvn,
+        fc.get_entry_address(),
+    );
     let mut deletedops: Vec<OpId> = Vec::new();
-    if n == 1 {
+    if single {
         // A single, properly justified output: move it to the CALL's output.
         let finaloutvn = finalvn[0];
         if let Some(indop) = data.vbank().get(finaloutvn).and_then(|v| v.get_def()) {

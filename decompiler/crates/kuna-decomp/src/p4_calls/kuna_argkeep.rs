@@ -77,6 +77,16 @@
 //! ([`release_carried`]), from the end of its argument list only, so no
 //! argument after it moves.
 //!
+//! # The function itself as the reader
+//!
+//! Every call gives up the second register of a returned pair (x86-64 `RDX`, PowerPC `r4`)
+//! and the scratch registers that pass no argument (i386 `ECX` and `EDX`), so a value kept there was lost for the function too: `mix(mix(a,b),c)`
+//! compiles to `call mix; mov %rdx,%rsi; call mix`, and the `mov` read a register that
+//! nothing set. If the function reads the register before anything writes it, and the
+//! callee [`leaves_alone`] it, the value crosses the call ([`keeps_for_itself`]). It does
+//! so through an INDIRECT, like the registers the convention does not mention, so a later
+//! call still takes it as an argument only by the evidence above.
+//!
 //! The trees are read before the pipeline runs, when the callee bytes can be
 //! decoded ([`seed`]), and only for the registers a later call could take:
 //! a register no op writes on some path from the call to a later direct call
@@ -90,7 +100,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
 use crate::context::{OpId, VarnodeId};
-use crate::fspec::FuncCallSpecs;
+use crate::fspec::{effect_type, FuncCallSpecs};
 use crate::funcdata::Funcdata;
 
 /// A call tree's key: the callee entry `(space index, offset)` and the
@@ -118,17 +128,51 @@ fn argument_registers(model: &crate::fspec::ProtoModel) -> Vec<(int4, u64, int4)
         .collect()
 }
 
+/// The argument registers of `model`, how many they are, and behind them the other
+/// registers it says every call gives up. i386 passes nothing in `ECX` and `EDX`, but gcc
+/// keeps values there across a call as well: `call r; mov %eax,%edx; call r; or %edx,%eax`.
+/// The register a value is returned in, like `EAX`, is the last.
+fn given_up_registers(model: &crate::fspec::ProtoModel) -> (Vec<(int4, u64, int4)>, usize) {
+    let mut regs = argument_registers(model);
+    let arguments = regs.len();
+    for killed in model.effect_list().iter().filter(|e| e.get_type() == effect_type::KILLEDBYCALL) {
+        let (addr, size) = (killed.get_address(), killed.get_size());
+        let Some(space) = addr.get_space().filter(|sp| sp.get_type() == spacetype::IPTR_PROCESSOR) else { continue };
+        let (idx, off) = (space.get_index(), addr.get_offset());
+        if regs.first().is_none_or(|r| r.0 == idx)
+            && !regs.iter().any(|r| r.1 < off + size as u64 && off < r.1 + r.2 as u64)
+            && !crate::kuna_rustabi::returned_alone(Some(model), &addr, size)
+        {
+            regs.push((idx, off, size));
+        }
+    }
+    for returned in model.output_list().into_iter().flat_map(|list| list.get_entry()) {
+        let (idx, off, size) = (returned.get_space().get_index(), returned.get_base(), returned.get_size());
+        if returned.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+            && returned.is_first_in_class()
+            && returned.get_join_record().is_none()
+            && returned.get_space().get_type() == spacetype::IPTR_PROCESSOR
+            && regs.first().is_none_or(|r| r.0 == idx)
+            && !regs.iter().any(|r| r.1 < off + size as u64 && off < r.1 + r.2 as u64)
+        {
+            regs.push((idx, off, size));
+        }
+    }
+    (regs, arguments)
+}
+
 /// The convention a call is read under: its own model, or the default the
 /// call guard gives a call that has none yet.
 fn model_of<'a>(data: &'a Funcdata, fc: &'a FuncCallSpecs) -> Option<&'a crate::fspec::ProtoModel> {
     crate::kuna_rustabi::call_model(fc.proto()).or_else(|| data.get_arch().eval_fp_current().map(|m| m.as_ref()))
 }
 
-/// The argument register of `fc`'s convention that holds `[addr, addr+size)`.
+/// The register of `fc`'s convention ([`given_up_registers`]) that holds `[addr, addr+size)`.
 fn register_holding(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<(int4, u64, int4)> {
     let sp = addr.get_space()?;
     let (idx, off) = (sp.get_index(), addr.get_offset());
-    argument_registers(model_of(data, fc)?)
+    given_up_registers(model_of(data, fc)?)
+        .0
         .into_iter()
         .find(|&(ridx, roff, rsz)| ridx == idx && roff <= off && off + size.max(0) as u64 <= roff + rsz as u64)
 }
@@ -141,7 +185,7 @@ fn local_callee(fc: &FuncCallSpecs) -> Option<&Address> {
 }
 
 /// Read, for every direct call of `data` whose callee's own walk stopped at a
-/// returning call, the call tree of that callee for each argument register a
+/// returning call or at its bounds, the call tree of that callee for each argument register a
 /// later call may take across it ([`scan_forward`]), and record it on `data`.
 pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let userops = crate::kuna_rustabi::probe_user_ops(arch);
@@ -149,21 +193,21 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let mut carried: Vec<(OpId, Vec<((int4, u64, int4), OpId)>)> = Vec::new();
     let mut untaken: Vec<(Address, (int4, u64, int4))> = Vec::new();
     let mut reads = crate::kuna_fasthash::FxHashMap::default();
-    let mut models: Vec<(&crate::fspec::ProtoModel, Vec<(int4, u64, int4)>)> = Vec::new();
+    let mut models: Vec<(&crate::fspec::ProtoModel, (Vec<(int4, u64, int4)>, usize))> = Vec::new();
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         let Some(entry) = local_callee(fc) else { continue };
         let Some(w) = data.kuna_callee_ret_writes(entry) else { continue };
-        if !w.is_complete() && !w.stopped_at_call() {
+        if !w.is_complete() && !w.stopped_short() {
             continue;
         }
         let Some(model) = model_of(data, fc) else { continue };
         if !models.iter().any(|(m, _)| std::ptr::eq(*m, model)) {
-            models.push((model, argument_registers(model)));
+            models.push((model, given_up_registers(model)));
         }
-        let Some((_, regs)) = models.iter().find(|(m, _)| std::ptr::eq(*m, model)) else { continue };
-        let regs = regs.clone();
-        let found = scan_forward(data, fc.get_op(), &regs, &mut reads);
+        let Some((_, (regs, arguments))) = models.iter().find(|(m, _)| std::ptr::eq(*m, model)) else { continue };
+        let (regs, arguments) = (regs.clone(), *arguments);
+        let found = scan_forward(data, fc.get_op(), &regs, arguments, &mut reads);
         if found.is_empty() {
             continue;
         }
@@ -172,18 +216,25 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
                 untaken.push((e.clone(), r));
             }
         };
-        for &(r, reader) in &found {
+        for &(r, reader) in found.iter().filter(|&&(_, reader)| reader != fc.get_op()) {
             ask(entry, r);
             let later = data.get_call_specs_index(reader).map(|k| data.get_call_specs(k)).and_then(local_callee);
             if let (Some(e2), Some(k)) = (later, regs.iter().position(|&x| x == r)) {
-                for &r2 in &regs[k + 1..] {
+                for &r2 in &regs[k + 1..arguments] {
                     ask(e2, r2);
                 }
             }
         }
         if !w.is_complete() {
             for &(r, _) in &found {
-                if !wanted.iter().any(|(e, x)| e == entry && *x == r) {
+                // Most calls return a value that is read. Reading every callee's tree for that
+                // register would cost much and prove little.
+                let returned = !regs[..arguments].contains(&r)
+                    && data.get_arch().manage().get_space(r.0).is_some_and(|space| {
+                        let addr = Address::new(std::rc::Rc::clone(space), r.1);
+                        crate::kuna_rustabi::returned_alone(Some(model), &addr, r.2)
+                    });
+                if !returned && !wanted.iter().any(|(e, x)| e == entry && *x == r) {
                     wanted.push((entry.clone(), r));
                 }
             }
@@ -191,7 +242,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         carried.push((fc.get_op(), found));
     }
     for (op, regs) in carried {
-        for &(_, reader) in &regs {
+        for &(_, reader) in regs.iter().filter(|&&(_, reader)| reader != op) {
             data.kuna_add_argkeep_reader(reader);
         }
         data.kuna_set_argkeep_carried(op, regs);
@@ -260,8 +311,9 @@ fn tree_never_takes(
     handed.iter().all(|t| tree_never_takes(arch, t, (idx, off, size), depth + 1, seen))
 }
 
-/// The argument registers of `regs` that some path from the call `call` carries,
-/// unwritten by any op of this function, to a later direct call whose callee
+/// The registers of `regs` that some path from the call `call` carries, unwritten by any
+/// op of this function, to an op of this function that reads them, each with `call`
+/// itself, and the first `arguments` of them also to a later direct call whose callee
 /// reads them ([`reader_reads`]), each with that call. A path goes on past a
 /// call that reads the register, since the value may cross it to the next one,
 /// and ends past [`MAX_SCAN_CALLS`] calls. The raw p-code is read before heritage: the
@@ -272,6 +324,7 @@ fn scan_forward(
     data: &Funcdata,
     call: OpId,
     regs: &[(int4, u64, int4)],
+    arguments: usize,
     reads: &mut crate::kuna_fasthash::FxHashMap<(OpId, usize), bool>,
 ) -> Vec<((int4, u64, int4), OpId)> {
     let mut found: Vec<((int4, u64, int4), OpId)> = Vec::new();
@@ -293,7 +346,7 @@ fn scan_forward(
             match o.code() {
                 OpCode::CPUI_CALL => {
                     if let Some(fc) = data.get_call_specs_index(op).map(|i| data.get_call_specs(i)) {
-                        for k in 0..regs.len().min(32) {
+                        for k in 0..arguments.min(32) {
                             if live & (1 << k) == 0 {
                                 continue;
                             }
@@ -317,7 +370,13 @@ fn scan_forward(
                     live = 0;
                     break;
                 }
-                _ => {}
+                _ => {
+                    for (k, &reg) in regs.iter().enumerate().take(32) {
+                        if live & (1 << k) != 0 && uses(data, op, reg) && !found.contains(&(reg, call)) {
+                            found.push((reg, call));
+                        }
+                    }
+                }
             }
             if let Some(out) = o.get_out().and_then(|v| data.vbank().get(v)) {
                 if out.get_space().get_index() == reg_space {
@@ -350,6 +409,26 @@ fn scan_forward(
         }
     }
     found
+}
+
+/// Does the op `op` read a byte of the register `(idx, off, size)` for a result that
+/// depends on it? `xor %edx,%edx` does not.
+fn uses(data: &Funcdata, op: OpId, (idx, off, size): (int4, u64, int4)) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    let input = |i: int4| o.get_in(i).and_then(|v| data.vbank().get(v));
+    let same = |a: &crate::varnode::Varnode, b: &crate::varnode::Varnode| {
+        a.get_size() == b.get_size() && a.get_addr() == b.get_addr()
+    };
+    if matches!(o.code(), OpCode::CPUI_INT_XOR | OpCode::CPUI_INT_SUB)
+        && input(0).zip(input(1)).is_some_and(|(a, b)| same(a, b))
+    {
+        return false;
+    }
+    (0..o.num_input()).filter_map(input).any(|v| {
+        v.get_space().get_index() == idx
+            && v.get_offset() < off + size as u64
+            && off < v.get_offset() + v.get_size().max(0) as u64
+    })
 }
 
 /// The op after `op` in its basic block, `None` at the block's end.
@@ -390,9 +469,41 @@ pub fn leaves_alone(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
 /// here the reader is shown.
 pub fn keeps_for_reader(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
     let Some(reg) = register_holding(data, fc, addr, size) else { return false };
-    data.kuna_argkeep_carried(fc.get_op()).iter().any(|(r, _)| *r == reg)
+    data.kuna_argkeep_carried(fc.get_op()).iter().any(|&(r, reader)| r == reg && reader != fc.get_op())
         && !crate::p4_calls::kuna_callkeep::is_tail_call(data, fc)
         && leaves_alone(data, fc, addr, size)
+}
+
+/// Does the direct call `fc` keep `[addr, addr+size)`, which the convention says it
+/// kills, for this function: a path from `fc` reads the register before writing it
+/// ([`seed`]), and `fc`'s callee [`leaves_alone`] it? A register that both passes the first
+/// argument and returns a value by itself, like `X0`, still holds the call's result: a
+/// callee that leaves it alone may return its argument. In i386 `EAX` it returns nothing.
+pub fn keeps_for_itself(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    let Some(reg) = register_holding(data, fc, addr, size) else { return false };
+    data.kuna_argkeep_carried(fc.get_op()).contains(&(reg, fc.get_op()))
+        && !model_of(data, fc).is_some_and(|model| {
+            crate::kuna_rustabi::returned_alone(Some(model), addr, size) && argument_registers(model).contains(&reg)
+        })
+        && !crate::p4_calls::kuna_callkeep::is_tail_call(data, fc)
+        && leaves_alone(data, fc, addr, size)
+}
+
+/// Does the INDIRECT `indop` carry a value to the RETURN `reader` past a call that
+/// [`keeps_for_itself`] its register? `mov $2,%eax; call get_pc_thunk; ret` returns 2.
+pub fn kept_for_return(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    if data.obank().get(reader).is_none_or(|o| o.code() != OpCode::CPUI_RETURN) {
+        return false;
+    }
+    let Some((out, iop)) = data.obank().get(indop).and_then(|o| Some((o.get_out()?, o.get_in(1)?))) else {
+        return false;
+    };
+    let Some(iop) = data.vbank().get(iop).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP) else {
+        return false;
+    };
+    let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
+    data.vbank().get(out).is_some_and(|v| keeps_for_itself(data, fc, &v.get_addr(), v.get_size()))
 }
 
 /// Did the pre-pipeline scan find the call `reader` reading the argument
@@ -459,7 +570,7 @@ pub fn carried(
     }
     let reg = data.get_call_specs_index(call).and_then(|i| register_holding(data, data.get_call_specs(i), addr, size))?;
     let fc = data.get_call_specs(data.get_call_specs_index(call)?);
-    data.kuna_argkeep_carried(call).iter().find_map(|&(r, later)| {
+    data.kuna_argkeep_carried(call).iter().filter(|&&(_, later)| later != call).find_map(|&(r, later)| {
         let reads_vn = data.obank().get(later).is_some_and(|o| o.get_slot(vn) >= 1);
         let fc2 = data.get_call_specs_index(later).map(|i| data.get_call_specs(i))?;
         (r == reg

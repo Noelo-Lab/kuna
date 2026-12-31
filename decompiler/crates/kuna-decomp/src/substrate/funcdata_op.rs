@@ -1107,7 +1107,21 @@ impl Funcdata {
 
         let res = val.wrapping_add(diff as u64) & kuna_base::address::calc_mask(size);
         let newvn = self.new_constant(size, res);
-        // newvn->copySymbol(vn);  -- STUB(W4): type/symbol propagation (see op_set_input).
+        // newvn->copySymbol(vn);  -- pointer types only: a flip after inference would
+        // otherwise leave `0x10000 <= p`. A relative pointer's offset would be stale.
+        let pointer = self
+            .vbank()
+            .get(vn)
+            .filter(|v| {
+                v.get_type().get_metatype() == crate::dtype::type_metatype::TYPE_PTR && !v.get_type().is_pointer_rel()
+            })
+            .map(|v| (Rc::clone(v.get_type()), v.get_flags()));
+        if let Some((ty, flags)) = pointer {
+            let limit = self.vbank_mut().get_mut(newvn).expect("replace_lessequal: new constant");
+            limit.copy_symbol_fields(ty, flags);
+            // Do not look up a string or global at the adjusted limit.
+            limit.set_synthetic_literal(true);
+        }
         // opSetInput(op,newvn,i);
         self.op_set_input(op, newvn, i)?;
         // (kuna) provenance recorder.
@@ -2510,6 +2524,9 @@ impl Funcdata {
     /// `type_` is the [`flow_type`](crate::overrides::flow_type) constant
     /// (BRANCH/CALL/CALL_RETURN/RETURN).  Errors `"Could not apply flowoverride"`
     /// when no matching primary branch exists (or it is not dead), matching the C++.
+    ///
+    /// (kuna) RETURN at a return, which the C++ refuses, holds as it is: the caller
+    /// states that no rule may read that return as a jump.
     pub fn override_flow(&mut self, addr: &kuna_base::address::Address, type_: uint4) -> KunaResult<()> {
         use crate::overrides::flow_type;
         let ops: Vec<OpId> = self.obank().iter_at(addr).map(|(_, id)| id).collect();
@@ -2517,10 +2534,8 @@ impl Funcdata {
             self.find_primary_branch(&ops, false, true, true)
         } else if type_ == flow_type::CALL {
             self.find_primary_branch(&ops, true, false, true)
-        } else if type_ == flow_type::CALL_RETURN {
+        } else if type_ == flow_type::CALL_RETURN || type_ == flow_type::RETURN {
             self.find_primary_branch(&ops, true, true, true)
-        } else if type_ == flow_type::RETURN {
-            self.find_primary_branch(&ops, true, true, false)
         } else {
             None
         };

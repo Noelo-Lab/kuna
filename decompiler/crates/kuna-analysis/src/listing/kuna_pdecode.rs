@@ -250,7 +250,7 @@ impl WalkPlan {
             plan.declined = Some(Refusal::ContextCommits);
             return plan;
         }
-        if sleigh.base().max_delay_slot_bytes() != 0 {
+        if sleigh.base().has_delay_slots() {
             plan.declined = Some(Refusal::DelaySlots);
             return plan;
         }
@@ -1202,6 +1202,8 @@ fn reconcile(
             refs,
             funcs,
             stack_callback_refs: evidence.into_refs(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
         },
         shard_bytes,

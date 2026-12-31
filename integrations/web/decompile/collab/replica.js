@@ -32,6 +32,8 @@ export const newer = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1]);
 export const oldestClock = (peer) => [1, peer];
 
 const HEX = '0x[0-9a-f]{1,16}';
+/** A global's place: an address, in a named memory when it is not the code's. */
+const PLACE = `(?:[A-Za-z0-9_.]{1,64}:)?${HEX}`;
 const SYM = '[A-Za-z_][A-Za-z0-9_]{0,199}';
 const PEER = '[a-z0-9]{1,16}';
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,199}$/;
@@ -43,8 +45,8 @@ const KINDS = [
   [new RegExp(`^var:${HEX}:${SYM}:type$`), decl(TEXT_LIMITS.type)],
   [new RegExp(`^fn:${HEX}$`), (v) => IDENT.test(v)],
   [new RegExp(`^proto:${HEX}$`), decl(TEXT_LIMITS.decl)],
-  [new RegExp(`^data:${HEX}:type$`), decl(TEXT_LIMITS.type)],
-  [new RegExp(`^data:${HEX}:name$`), (v) => IDENT.test(v)],
+  [new RegExp(`^data:${PLACE}:type$`), decl(TEXT_LIMITS.type)],
+  [new RegExp(`^data:${PLACE}:name$`), (v) => IDENT.test(v)],
   [new RegExp(`^typedef:${SYM}$`), decl(TEXT_LIMITS.typedef)],
   [new RegExp(`^comment:${HEX}:${HEX}$`), text(TEXT_LIMITS.comment)],
   [new RegExp(`^byte:${HEX}$`), (v) => /^[0-9a-f]{2}$/.test(v)],
@@ -296,7 +298,7 @@ export function recordKeyOf(register) {
   const p = register.split(':');
   switch (p[0]) {
     case 'var': return `var:${p[1]}:${p[2]}`;
-    case 'data': return `data:${p[1]}`;
+    case 'data': return p.slice(0, -1).join(':');
     case 'raw': return `raw:${p[1]}:${p[2]}`;
     case 'rawf': return `raw:${p[2]}:${p[3]}`;
     case 'byte': return 'bytes';
@@ -339,7 +341,7 @@ export function applyRegisters(session, replica, keys) {
       case 'fn': if ((rec(key)?.name ?? null) !== (v || null)) session.setFunctionName(parts[1], v); break;
       case 'proto': if ((rec(key)?.decl ?? null) !== (v || null)) session.setProto(parts[1], v); break;
       case 'data': {
-        const addr = parts[1];
+        const addr = parts.slice(1, -1).join(':');
         const id = `data:${addr}`;
         if (done.has(id)) break;
         done.add(id);
@@ -416,7 +418,10 @@ export function describeRegister(key, value, prev = null, nameOf = (a) => a) {
       return value ? `changed the type of ${p[2]} to ${value}` : `put back the type of ${p[2]}`;
     case 'fn': return value ? `renamed ${prev || nameOf(p[1])} to ${value}` : `put back the name of ${nameOf(p[1])}`;
     case 'proto': return `changed the signature of ${nameOf(p[1])}`;
-    case 'data': return p[2] === 'name' && value ? `named the global at ${p[1]} ${value}` : `changed the global at ${p[1]}`;
+    case 'data': {
+      const at = p.slice(1, -1).join(':');
+      return p.at(-1) === 'name' && value ? `named the global at ${at} ${value}` : `changed the global at ${at}`;
+    }
     case 'typedef': return value ? `changed the type ${p[1]}` : `removed the type ${p[1]}`;
     case 'comment': return value ? `changed the note at ${p[2]}` : `removed the note at ${p[2]}`;
     case 'byte': return value ? `changed the byte at ${p[1]}` : `put back the byte at ${p[1]}`;

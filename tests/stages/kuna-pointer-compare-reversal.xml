@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    int first(const char *name) {
+      int r;
+      if (name <= (const char *)0xffff) r = 0; else r = *name;
+      return r;
+    }
+    int next(unsigned long id) {
+      int r;
+      if (id <= 0xffff) r = 0; else r = (int)id + 1;
+      return r;
+    }
+    gcc 9.4 -O0 -fno-pic -fcf-protection=none
+
+    A name below 64 KiB is a number, as in Windows' IS_INTRESOURCE. Structuring
+    prints the longer arm first and reverses the test after the types are known.
+    The new limit in `first` is an address like the one it replaces. In `next`
+    both sides are numbers.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+554889e548897de848817de8ffff00007709c745fc00000000eb0d488b45e80fb6000fbec08945fc8b45fc5dc3
+554889e548897de848817de8ffff00007709c745fc00000000eb0a488b45e883c0018945fc8b45fc5dc3
+</bytechunk>
+<!-- An unrelated string at the adjusted limit must not replace it. -->
+<bytechunk space="ram" offset="0x10000" readonly="true">756e72656c6174656400</bytechunk>
+<symbol space="ram" offset="0x1000" name="first"/>
+<symbol space="ram" offset="0x102d" name="next"/>
+</binaryimage>
+<script>
+  <com>lo fu first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Pointer compare reversal: the limit of a pointer stays a pointer" min="1" max="1">if \(\(char \*\)0x10000 &lt;= \w+\)</stringmatch>
+<stringmatch name="Pointer compare reversal: the limit of a number stays a number" min="1" max="1">if \(0x10000 &lt;= \w+\)</stringmatch>
+</decompilertest>

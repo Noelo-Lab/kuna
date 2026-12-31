@@ -309,6 +309,11 @@ pub struct Architecture {
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
 
+    /// (kuna) Register values stated for a function's entry, which only that function's
+    /// own decompile reads ([`crate::kuna_entryregister`]).
+    pub stated_entry_registers:
+        std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
     pub loader_mips_t9: Option<(kuna_num::pcoderaw::VarnodeData, Rc<dyn Fn(&Address) -> Option<u64>>)>,
@@ -1078,6 +1083,9 @@ pub struct Architecture {
     /// read that value (option `narrowret`).  See
     /// [`crate::p4_calls::kuna_narrowret`].
     pub narrow_ret: bool,
+    /// (kuna) Return only the lower register of a pair whose upper word is a leftover
+    /// (option `pairleftover`).  See [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) Also narrow a register-local web whose values are all sign
     /// extensions of a narrower part (option `regsigned`).  See
     /// [`crate::p3_dataflow::kuna_regnarrow`].
@@ -1141,6 +1149,9 @@ pub struct Architecture {
     /// (kuna) Collapse an inline `repnz scasb` string length into `strlen`
     /// (option `strlenscan`).  See [`crate::p3_dataflow::kuna_strlenscan`].
     pub strlen_scan: bool,
+    /// (kuna) Collapse TriCore divide-step instructions into the division they
+    /// compute (option `divsteps`).  See [`crate::p3_dataflow::kuna_divsteps`].
+    pub div_steps: int4,
     /// (kuna) Print glibc's inlined `putc_unlocked`/`getc_unlocked` fast paths
     /// as the call (option `stdiomacro`).  See
     /// [`crate::p3_dataflow::kuna_stdiomacro`].
@@ -2870,6 +2881,7 @@ impl Architecture {
             input_arm_isa_override: false,
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
+            stated_entry_registers: std::collections::BTreeMap::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -3087,6 +3099,7 @@ impl Architecture {
             narrow_args_callers: true,
             narrow_locals: true,
             narrow_ret: true,
+            pair_leftover: true,
             narrow_signed: false,
             flag_width: true,
             vararg_shared_float: false,
@@ -3100,6 +3113,7 @@ impl Architecture {
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
+            div_steps: 0, // (kuna) option divsteps; reset_defaults sets the shipped default
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
@@ -3511,6 +3525,7 @@ impl Architecture {
         self.narrow_signed = false; // (kuna) option regsigned default-off: rebuilding a sign-extended register-local web at its low 1, 2 or 4 bytes moves decbench type_match by +0 to +4 perfect functions and adds casts elsewhere
         self.narrow_locals = true; // (kuna) option regnarrow default-on: a register-local web whose values the nonzero-bit analysis proves fit a low 1, 2 or 4 bytes, entered only through zero extensions, masks, constants and copies, is rebuilt at that width
         self.flag_width = true; // (kuna) option flagwidth default-on: a 0/1 flag kept in a byte-addressable register and tested at 32 bits or wider is not rebuilt as a one-bit bool
+        self.pair_leftover = true; // (kuna) option pairleftover default-on
         self.narrow_ret = true; // (kuna) option narrowret default-on: a call to a callee that returns a narrow value zero-extended reads that value
         self.vararg_shared_float = false; // (kuna) default-off: the register-choice reading holds only for -O0 code (post-RA scheduling defeats it at -O1+)
         self.call_overlap = crate::kuna_calloverlap::LEVEL_AUTO;
@@ -3604,6 +3619,7 @@ impl Architecture {
         self.decl_order = crate::kuna_declorder::DeclOrder::Natural; // (kuna) option declorder default `natural`: locals declare v1, v2, ..., v10; only the order of declaration lines moves, 0/675 datatest assertions
         self.stdio_macro = true; // (kuna) option stdiomacro default-on: glibc's inlined putc_unlocked/getc_unlocked fast paths print as the call
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
+        self.div_steps = crate::kuna_divsteps::DIV_STEPS_ON; // (kuna) option divsteps default-on: only TriCore lifts divide steps as loops
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
         self.string_calls = crate::kuna_stringcalls::StringCalls::Auto; // (kuna) option stringcalls default `auto`: the Windows compiler models only; byte-identical on every other target
@@ -4170,6 +4186,46 @@ impl Architecture {
         }
     }
 
+    /// (kuna) Take back the prototype parked on the FunctionSymbol at `addr`, in
+    /// whatever scope it lives, along with any stated
+    /// [`crate::database::PrototypeSource`], stated-entry mark on the symbol's
+    /// mapped entries, attached prototype metadata (such as Go string-input and
+    /// pointer-receiver metadata), and cached callee forward/purge summaries:
+    /// the undo of [`Self::set_function_prototype_pieces_at`], so callers and
+    /// the function itself decompile as if none had been parked.
+    ///
+    /// `addr` must be the exact entry byte-offset [`Address`] of the
+    /// FunctionSymbol (engine byte units on `wordsize > 1` spaces; canonical
+    /// normalized entry with the mode LSB cleared on ARM Thumb and on LSB-set
+    /// MIPS16/microMIPS symbols). Leaves calling-convention models
+    /// (`declared_proto_models*`, `explicit_proto_models_at`,
+    /// `loader_proto_models`; use [`Self::set_explicit_prototype_model_at`] with
+    /// `None` for an explicit override), prototype-bearing `Symbol::dtype`
+    /// values, and prior decompile-learned side tables intact (pair with
+    /// [`Self::kuna_forget_decompiles`] when discarding earlier drive history).
+    /// A silent no-op (without bumping [`Database::kuna_generation`]) when no
+    /// FunctionSymbol starts at `addr`.
+    pub fn clear_function_prototype_pieces_at(&mut self, addr: &Address) {
+        if let Some((sid, _)) = self.symboltab.find_function_across_scopes(addr) {
+            if !self.stated_entries.is_empty() {
+                let sym = self.symboltab.symbol(sid);
+                let sym_scope = sym.scope;
+                let stated = Rc::make_mut(&mut self.stated_entries);
+                if let Some(key) = entry_key(addr) {
+                    stated.remove(&key);
+                }
+                for &eref in &sym.mapentry {
+                    if let Some(key) = entry_key(self.symboltab.entry(sym_scope, eref).get_addr()) {
+                        stated.remove(&key);
+                    }
+                }
+            }
+            self.kuna_callee_forward_cache.clear();
+            self.kuna_callee_purge.get_mut().forget_walks();
+            self.symboltab.clear_function_proto_pieces(sid);
+        }
+    }
+
     /// (kuna `entrymainproto`) Park the prototype the platform states for the
     /// function it calls at `addr` (`main(argc, argv, envp)`). It says what the
     /// registers hold, not that the body uses them, so the function's own
@@ -4249,6 +4305,11 @@ impl Architecture {
         // split XMM/ZMM vector lanes.
         ctx.lanerecords = self.lanerecords.clone();
         ctx.split_records = self.split_records.clone();
+        if !self.split_records.is_empty() {
+            let mut names = Vec::new();
+            self.translate.get_user_op_names(&mut names);
+            ctx.lane_userops = (0..).zip(&names).filter(|(_, n)| n.starts_with('v')).map(|(i, _)| i).collect();
+        }
         // Share the engine's OpBehavior emulation table with `glb` (the C++
         // `Architecture` owns the `TypeOp`s, so `glb->inst[opc]->getBehavior()`
         // reaches them directly).  The `Rc<dyn OpBehavior>` entries are cheap
@@ -4328,6 +4389,11 @@ impl Architecture {
         ctx.x87_empty_storage = crate::p4_calls::kuna_x87emptyreturn::storage(self);
         ctx.retsysreg_userops = ids(crate::kuna_retsysreg::STATE_USEROP_NAMES);
         ctx.retsysreg_cop_userops = ids(crate::kuna_retsysreg::COP_USEROP_NAMES);
+        ctx.context_restore_userops = ids(crate::p4_calls::kuna_restoredreturn::RESTORE_USEROP_NAMES);
+        ctx.context_save_userops = ids(crate::p4_calls::kuna_restoredreturn::SAVE_USEROP_NAMES);
+        ctx.context_load_userops = ids(crate::p4_calls::kuna_restoredreturn::LOAD_USEROP_NAMES);
+        ctx.context_store_userops = ids(crate::p4_calls::kuna_restoredreturn::STORE_USEROP_NAMES);
+        ctx.exception_return_userops = ids(crate::p4_calls::kuna_restoredreturn::EXCEPTION_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
@@ -4402,6 +4468,11 @@ impl Architecture {
             .filter(|u| u.get_inject_id().is_none())
             .map(|u| u.get_index() as kuna_base::types::uint4)
             .collect();
+        ctx.hexagon_float_userops = crate::kuna_hexfloat::USEROP_NAMES
+            .iter()
+            .map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         ctx.x87_integer_userops = crate::kuna_x87truncate::USEROP_NAMES
             .iter()
             .zip([2, 4, 8])
@@ -4479,6 +4550,7 @@ impl Architecture {
         ctx.kuna_custom_reg_models = Rc::clone(&self.kuna_custom_reg_models);
         ctx.narrow_args = self.narrow_args; // narrowargs
         ctx.narrow_locals = self.narrow_locals; // regnarrow
+        ctx.pair_leftover = self.pair_leftover;
         ctx.narrow_ret = self.narrow_ret; // narrowret
         ctx.narrow_signed = self.narrow_signed; // regsigned
         ctx.flag_width = self.flag_width; // flagwidth
@@ -4501,6 +4573,7 @@ impl Architecture {
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan
+        ctx.div_steps = self.div_steps; // divsteps
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.rep_string_frame = self.rep_string_frame; // repstring frame
@@ -4734,6 +4807,7 @@ impl Architecture {
         ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
+        ctx.delphi_register = crate::p4_calls::kuna_delphiregister::applies(self);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);
         // Carry the constant-pointer-inference config (C++ `glb->infer_pointers`)
         // and the ordered inferable-pointer spaces (C++ `glb->inferPtrSpaces`,
@@ -4769,6 +4843,19 @@ impl Architecture {
                     let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                     *ctx.tracked_sets.clear_range(entry, &end) = track;
                 }
+            }
+        }
+        // A nested drive recovers a callee for its caller, so it does not read them.
+        let stated = entry.filter(|_| self.kuna_drive_publishes())
+            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        if let Some((entry, stated)) = stated {
+            let mut track = ctx.tracked_sets.get_value(entry).clone();
+            crate::kuna_entryregister::merge(&mut track, stated);
+            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            if let Some(stop) = entry.get_offset().checked_add(1) {
+                let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
+                *ctx.tracked_sets.clear_range(entry, &end) = track;
+                ctx.entry_registers = stated.clone();
             }
         }
         Rc::new(ctx)
@@ -6572,6 +6659,17 @@ impl Architecture {
         }
 
         self.translate.translate_base_mut().section_instruction_stride = section_stride;
+
+        // C data pointers use the address width and unit of the processor's
+        // data space, which need not match those of an instruction address.
+        if let Some(data) = find_child(&pspec, "data_space") {
+            let name = attr_str(&data, "space")
+                .ok_or_else(|| KunaError::lowlevel("<data_space> has no space"))?;
+            let index = self.manage().get_space_by_name(&name)
+                .ok_or_else(|| KunaError::lowlevel(format!("data space \"{name}\" not found")))?
+                .get_index();
+            self.translate.manager_mut().set_default_data_space(index)?;
+        }
 
         // C++ parseProcessorConfig dispatch — ELEM_REGISTER_DATA branch
         // (architecture.cc:1202 -> decodeRegisterData).  Seed the lanerecords

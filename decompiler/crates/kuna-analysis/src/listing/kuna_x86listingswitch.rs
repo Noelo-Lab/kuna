@@ -993,6 +993,8 @@ mod tests {
             refs: Vec::new(),
             funcs: BTreeMap::new(),
             stack_callback_refs: BTreeMap::new(),
+            pushed_code: BTreeMap::new(),
+            past_pushes: BTreeSet::new(),
             mode_runs: Vec::new(),
         }
     }

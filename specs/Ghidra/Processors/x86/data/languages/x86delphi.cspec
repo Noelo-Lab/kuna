@@ -1,60 +1,113 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <compiler_spec>
+  <data_organization>
+	<absolute_max_alignment value="0" /> <!-- no maximum alignment -->
+	<machine_alignment value="8" />
+	<default_alignment value="1" />
+	<default_pointer_alignment value="4" />
+	<pointer_size value="4" />
+	<wchar_size value="2" />
+	<short_size value="2" />
+	<integer_size value="4" />
+	<long_size value="4" />
+	<long_long_size value="8" />
+	<float_size value="4" />
+	<double_size value="8" />
+	<long_double_size value="10" />
+	<size_alignment_map>
+		<entry size="1" alignment="1" />
+		<entry size="2" alignment="2" />
+		<entry size="4" alignment="4" />
+		<entry size="8" alignment="8" />
+	</size_alignment_map>
+	<bitfield_packing>
+     	<use_MS_convention value="true"/>
+    </bitfield_packing>
+  </data_organization>
+  
   <global>
     <range space="ram"/>
+    <register name="MXCSR"/>
   </global>
-  <data_organization>
-     <pointer_size value="4"/>
-     <integer_size value="4"/>
-     <long_size value="4"/>
-     <long_long_size value="8"/>
-  </data_organization>
   <stackpointer register="ESP" space="ram"/>
+  <returnaddress>
+    <varnode space="stack" offset="0" size="4"/>
+  </returnaddress>
   <default_proto>
+    <!-- Delphi's own convention. The first three parameters that fit a register take EAX, EDX
+         and ECX; a floating-point or 64-bit integer one goes on the stack and leaves the
+         registers to those after it. Delphi passes a record of more than 4 bytes by its
+         address, in a register; the rules below put one that is declared by value on the
+         stack. So the registers are a class of their own: arguments on the stack do not mean
+         that the registers are taken. -->
     <prototype name="__register" extrapop="unknown" stackshift="4">
       <input>
-        <pentry minsize="1" maxsize="4">
+        <pentry minsize="1" maxsize="4" storage="class1">
           <register name="EAX"/>
         </pentry>
-        <pentry minsize="1" maxsize="4">
+        <pentry minsize="1" maxsize="4" storage="class1">
           <register name="EDX"/>
         </pentry>
-        <pentry minsize="1" maxsize="4">
+        <pentry minsize="1" maxsize="4" storage="class1">
           <register name="ECX"/>
         </pentry>
-        <pentry minsize="1" maxsize="500" align="4">
+        <pentry minsize="1" maxsize="500" align="4" stackalign="false">
           <addr offset="4" space="stack"/>
         </pentry>
+        <rule>
+          <datatype name="float"/>
+          <goto_stack/>
+        </rule>
+        <rule>
+          <datatype name="any" maxsize="4"/>
+          <consume storage="class1"/>
+        </rule>
       </input>
-      <output>
+      <output killedbycall="true">
+        <pentry minsize="4" maxsize="10" metatype="float" extension="float">
+          <register name="ST0"/>
+        </pentry>
         <pentry minsize="1" maxsize="4">
           <register name="EAX"/>
+        </pentry>
+        <pentry minsize="5" maxsize="8">
+          <addr space="join" piece1="EDX" piece2="EAX"/>
         </pentry>
       </output>
       <unaffected>
+        <varnode space="ram" offset="0" size="4"/>
         <register name="ESP"/>
         <register name="EBP"/>
         <register name="ESI"/>
         <register name="EDI"/>
         <register name="EBX"/>
+        <register name="DF"/>
+        <register name="FS_OFFSET"/>
       </unaffected>
       <killedbycall>
         <register name="ECX"/>
         <register name="EDX"/>
+        <register name="ST0"/>
+        <register name="ST1"/>
       </killedbycall>
     </prototype>
   </default_proto>
-  <!--there is also a "pascal" calling convention, which is the same as stdcall except that arguments are pushed left-to-right-->
   <prototype name="__stdcall" extrapop="unknown" stackshift="4">
     <input>
-      <pentry minsize="1" maxsize="500" align="4">
+      <pentry minsize="1" maxsize="500" align="4" stackalign="false">
         <addr offset="4" space="stack"/>
       </pentry>
     </input>
-    <output>
+    <output killedbycall="true">
+      <pentry minsize="4" maxsize="10" metatype="float" extension="float">
+        <register name="ST0"/>
+      </pentry>
       <pentry minsize="1" maxsize="4">
         <register name="EAX"/>
+      </pentry>
+      <pentry minsize="5" maxsize="8">
+        <addr space="join" piece1="EDX" piece2="EAX"/>
       </pentry>
     </output>
     <unaffected>
@@ -65,10 +118,13 @@
       <register name="EDI"/>
       <register name="EBX"/>
       <register name="DF"/>
+      <register name="FS_OFFSET"/>
     </unaffected>
     <killedbycall>
       <register name="ECX"/>
-  	<register name="EDX"/>
+      <register name="EDX"/>
+      <register name="ST0"/>
+      <register name="ST1"/>
     </killedbycall>
     <likelytrash>
       <register name="ECX"/>
@@ -76,13 +132,19 @@
   </prototype>
   <prototype name="__cdecl" extrapop="4" stackshift="4">
     <input>
-      <pentry minsize="1" maxsize="500" align="4">
+      <pentry minsize="1" maxsize="500" align="4" stackalign="false">
         <addr offset="4" space="stack"/>
       </pentry>
     </input>
-    <output>
+    <output killedbycall="true">
+      <pentry minsize="4" maxsize="10" metatype="float" extension="float">
+        <register name="ST0"/>
+      </pentry>
       <pentry minsize="1" maxsize="4">
         <register name="EAX"/>
+      </pentry>
+      <pentry minsize="5" maxsize="8">
+        <addr space="join" piece1="EDX" piece2="EAX"/>
       </pentry>
     </output>
     <unaffected>
@@ -93,13 +155,22 @@
       <register name="EDI"/>
       <register name="EBX"/>
       <register name="DF"/>
+      <register name="FS_OFFSET"/>
     </unaffected>
     <killedbycall>
       <register name="ECX"/>
       <register name="EDX"/>
+      <register name="ST0"/>
+      <register name="ST1"/>
     </killedbycall>
     <likelytrash>
       <register name="ECX"/>
     </likelytrash>
   </prototype>
+  <!-- What a function's own code shows: only stack parameters, or registers too. -->
+  <resolveprototype name="__stdcall/__register">
+    <model name="__stdcall"/>
+    <model name="__register"/>
+  </resolveprototype>
+  <eval_current_prototype name="__stdcall/__register"/>
 </compiler_spec>

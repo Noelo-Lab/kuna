@@ -33,6 +33,7 @@
 pub mod arm_markers;
 pub(crate) mod kuna_ppcaputarget;
 pub(crate) mod kuna_ppc64elfv2target;
+pub(crate) mod kuna_tricoretarget;
 #[cfg(test)]
 mod powerpc_apu_tests;
 pub(crate) mod kuna_mipstarget;
@@ -104,6 +105,7 @@ pub mod format;
 // (kuna) PE/Mach-O import-slot call binding (`peimportcall`): `externref` over
 // typed import-pointer slots + upstream's strictly PE-only no-return API names.
 pub mod kuna_peimportcall;
+pub(crate) mod kuna_delphiprogram;
 pub mod kuna_authptrcall;
 // (kuna) `stubbinds`: a stripped stub is named from the chained bind on its slot.
 pub mod kuna_stubbinds;
