@@ -275,6 +275,8 @@ program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) t
 (`decompiler/crates/kuna-analysis/src/loader/kuna_tricoretarget.rs`). Its derivatives
 (`tc29x`, `tc172x`, `tc176x`) share the decoder and differ in peripheral memory, which
 the header does not name, so they need `--target`.
+A little-endian `EM_HEXAGON` (164) ELF takes
+`Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
