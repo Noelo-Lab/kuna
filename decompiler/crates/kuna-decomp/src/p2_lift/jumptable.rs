@@ -2174,7 +2174,7 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Opt
     Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
 }
 
-const MAX_DETERMINING_PATHS: usize = 1 << 14;
+const MAX_DETERMINING_PATHS: usize = 1 << 20;
 
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
