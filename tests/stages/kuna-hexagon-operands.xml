@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- each before { jumpr r31 }:
+     { r0 = normamt(r0) }
+     { p1 = r3 } { r0 += sfmpy(r1,r2,p1):scale }
+     { r0 = cmpyiwh(r3:2,r4):<<1:rnd:sat }
+     { p0 = dfclass(r1:0,#2) } { r0 = p0 } -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+e0c0008c 00c09f52
+01c04385 a0c261ef 00c09f52
+80c402c5 00c09f52
+50c080dc 00c04089 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="shift_amount"/>
+<symbol space="ram" offset="0x1008" name="scaled"/>
+<symbol space="ram" offset="0x1014" name="complex_part"/>
+<symbol space="ram" offset="0x101c" name="is_zero"/>
+</binaryimage>
+<script>
+  <com>load function shift_amount</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function complex_part</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function is_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXOPERANDS #1: the normalizing shift is one less than the sign bits" min="1" max="1">countLeadingBits\(a0\) (- 1|\+ -1)</stringmatch>
+<stringmatch name="HEXOPERANDS #2: a scaled sum has its addend and scale" min="1" max="1">multiplyAddScale\(a0,a1,a2,.*a3\)</stringmatch>
+<stringmatch name="HEXOPERANDS #3: a complex product does not read its result" min="0" max="0">X2RndSat\([^,()]*,[^,]*,[^,]*\)</stringmatch>
+<stringmatch name="HEXOPERANDS #4: a class test sets the whole predicate" min="1" max="1">-\(.*isClassifiedFloat|0xff.*isClassifiedFloat|isClassifiedFloat.*0xff</stringmatch>
+</decompilertest>
