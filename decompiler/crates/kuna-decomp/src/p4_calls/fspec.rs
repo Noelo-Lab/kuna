@@ -1028,12 +1028,12 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
-    /// (kuna) `spillargtrial sibling`: only a store of the value into the
-    /// caller's frame refused the trial.
-    pub const SPILLED: uint4 = 0x40000;
     /// (kuna) One half of a value the call took whole, split because the callee
     /// states the two registers apart.
     pub const VALUE_HALF: uint4 = 0x80000;
+    /// (kuna) `spillargtrial sibling`: only a store of the value into the
+    /// caller's frame refused the trial.
+    pub const SPILLED: uint4 = 0x100000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
