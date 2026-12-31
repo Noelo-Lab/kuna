@@ -277,6 +277,12 @@ impl<'a> AddTreeState<'a> {
                 _ => (false, 0),
             };
         }
+        if self.base_type.get_metatype() == type_metatype::TYPE_SPACEBASE {
+            // (kuna `--assert`) A local the user resized is what an index from it is into.
+            if let Some(within) = crate::kuna_resizedlocal::offset_within(self.data, off) {
+                return (true, within);
+            }
+        }
         let (type_before, off_before, el_size_before) = self.base_nearest_backward(off, 128);
         let (type_after, off_after, el_size_after) = self.base_nearest_forward(off, 128);
         if type_before < 0 && type_after < 0 {

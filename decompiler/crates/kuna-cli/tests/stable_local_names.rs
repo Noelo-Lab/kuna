@@ -832,11 +832,65 @@ fn a_scalar_over_an_array_walked_to_its_end_is_refused() {
     let (code, rows) = outcomes("resizewalk_i386", "bytesloop", &["type v4 unsigned long long"]);
     let (status, detail) = &rows[0];
     assert_eq!(status, "rejected", "{rows:?}");
-    assert!(detail.as_deref().is_some_and(|detail| detail.contains("walks `v4` to its end")), "{rows:?}");
+    assert!(detail.as_deref().is_some_and(|detail| detail.contains("walks this array to its end")), "{rows:?}");
     assert_eq!(code.trim_end(), plain.trim_end());
     let (code, rows) = outcomes("resizewalk_i386", "bytesloop", &["type v4 unsigned char[8]"]);
     assert_eq!(rows[0].0, "applied", "{rows:?}");
     assert!(code.contains("unsigned char v4 [8]; // stack - 0xc") && code.contains("&v4[8]"), "{code}");
+}
+
+/// An array that ends where the next local starts takes a scalar though that local's address is
+/// passed: no pointer walks the array there. An index into it stays an index into the scalar,
+/// where the array after it would otherwise be indexed from eight bytes before.
+#[test]
+fn a_scalar_over_an_array_before_another_local_applies() {
+    let plain = outcomes("resizenext_x86_64", "next", &[]).0;
+    assert!(plain.contains("int v1 [2]; // stack - 0x18") && plain.contains("fill(&v2,8)"), "{plain}");
+    let (code, rows) = outcomes("resizenext_x86_64", "next", &["type v1 unsigned long long"]);
+    assert_eq!(rows[0].0, "applied", "{rows:?}");
+    for line in ["unsigned long v1; // stack - 0x18", "*(int *)&v1 = a0;", "fill(&v1,4);", "fill(&v2,8);"] {
+        assert!(code.contains(line), "`{line}`:\n{code}");
+    }
+    let (code, rows) = outcomes("resizenext_x86_64", "before", &["type v1 unsigned long long"]);
+    assert_eq!(rows[0].0, "applied", "{rows:?}");
+    assert!(code.contains("((char *)&v1)[v4] = ") && !code.contains("v2[v4"), "{code}");
+}
+
+/// The halfword that starts a structure is declared as one, though eight-byte stores clear it: a
+/// type of the declared width is no resize, and one of another width still is.
+#[test]
+fn a_type_of_the_declared_width_is_no_resize() {
+    let plain = outcomes("resizenext_x86_64", "family", &[]).0;
+    assert!(plain.contains("unsigned short v1; // stack - 0x78"), "{plain}");
+    for ty in ["unsigned short", "short"] {
+        let (code, rows) = outcomes("resizenext_x86_64", "family", &[&format!("type v1 {ty}")]);
+        assert_eq!(rows[0].0, "applied", "{ty}: {rows:?}");
+        for line in [&format!("  {ty} v1; // stack - 0x78"), "builtin_memset(&v1,0,0x68);", "  v1 = 1;", "fill(&v1,0x6e);"] {
+            assert!(code.contains(line), "{ty}: `{line}`:\n{code}");
+        }
+    }
+    let (code, rows) = outcomes("resizenext_x86_64", "family", &["type v1 unsigned char"]);
+    assert_eq!(rows[0].0, "rejected", "{rows:?}");
+    assert_eq!(code.trim_end(), plain.trim_end());
+}
+
+/// The slot a parameter is kept in has the parameter's name in the debug information and prints
+/// with a suffix. Widened, it is read and written in part, and each part printed as the
+/// parameter: `*(int *)&n = n;`, with nothing declared.
+#[test]
+fn a_resized_local_named_as_a_parameter_keeps_its_suffix() {
+    let plain = outcomes("resizeparam_x86_64", "count", &[]).0;
+    assert!(plain.contains("int n_1; // stack - 0x1c") && plain.contains("n_1 = n;"), "{plain}");
+    for directives in [&["type n_1 long"][..], &["type n_1 unsigned int[2]", "type n_1 long"]] {
+        let (code, rows) = outcomes("resizeparam_x86_64", "count", directives);
+        assert!(rows.iter().all(|(status, _)| status == "applied"), "{rows:?}");
+        for line in ["long n_1; // stack - 0x1c", "*(int *)&n_1 = n;"] {
+            assert!(code.contains(line), "`{line}`:\n{code}");
+        }
+    }
+    let (code, rows) = outcomes("resizeparam_x86_64", "count", &["name n_1 left", "type left long"]);
+    assert!(rows.iter().all(|(status, _)| status == "applied"), "{rows:?}");
+    assert!(code.contains("long left; // stack - 0x1c") && code.contains("*(int *)&left = n;"), "{code}");
 }
 
 /// A local cannot take a C keyword or a type's name: `name v6 int` used to

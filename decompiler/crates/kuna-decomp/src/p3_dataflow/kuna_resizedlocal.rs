@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -98,17 +99,119 @@ pub fn address_taken(fd: &Funcdata, addr: &Address, size: int4) -> bool {
         || frame_addresses(fd).any(|(_, at)| holds(addr, size, &at))
 }
 
-/// The array of `fd` whose end is `end`, where the function also forms the address of that end,
-/// as a pointer walk's limit does.
-pub fn array_walked_to(fd: &Funcdata, end: &Address) -> Option<String> {
+/// Why the C needs an array on the stack to name the address where it ends.
+pub enum ArrayEnd {
+    /// A pointer into the array is compared with it.
+    Walked,
+    /// The function forms it, and no local can start there.
+    Unnamed,
+}
+
+/// The array of `fd` that ends where the `size` stack bytes at `addr` do and starts among them,
+/// where only the array can name its end. An end that is formed as the next local's address needs
+/// no array.
+pub fn array_end(fd: &Funcdata, addr: &Address, size: int4) -> Option<(SymbolId, ArrayEnd)> {
     use crate::dtype::type_metatype::TYPE_ARRAY;
     let scope = fd.get_scope_local()?;
-    let (_, _, _, name) = scope.named_symbol_storage().into_iter().find(|(sym, start, width, _)| {
-        start + i64::from(*width) == *end
+    let end = addr + i64::from(size);
+    let storage = scope.named_symbol_storage();
+    let (array, ..) = storage.iter().find(|(sym, start, width, _)| {
+        holds(addr, size, start)
+            && start + i64::from(*width) == end
             && scope.database().symbol(*sym).dtype.as_ref().is_some_and(|dtype| dtype.get_metatype() == TYPE_ARRAY)
     })?;
-    let formed = scope.taken_addresses().contains(&end.get_offset()) || frame_addresses(fd).any(|(_, at)| at == *end);
-    formed.then_some(name)
+    let formed = scope.taken_addresses().contains(&end.get_offset()) || frame_addresses(fd).any(|(_, at)| at == end);
+    if walks_to(fd, addr, size, &end) {
+        return Some((*array, ArrayEnd::Walked));
+    }
+    let named = storage.iter().any(|(_, start, width, _)| holds(start, *width, &end));
+    (formed && !named && !scope.is_mapped_throughout(&end, 1)).then_some((*array, ArrayEnd::Unnamed))
+}
+
+/// Does `fd` compare a pointer that steps between the stack bytes `[addr, addr + size)` and their
+/// `end` with the other one?
+fn walks_to(fd: &Funcdata, addr: &Address, size: int4, end: &Address) -> bool {
+    fd.obank().iter_alive().filter_map(|op| fd.obank().get(op)).any(|op| {
+        let compares = matches!(
+            op.code(),
+            OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL | OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL
+        );
+        let Some((one, other)) = op.get_in(0).zip(op.get_in(1)).filter(|_| compares) else { return false };
+        let (one, other) = (bases(fd, one), bases(fd, other));
+        let reaches = |side: &Bases| side.at.contains(end);
+        let inside = |side: &Bases| side.at.iter().any(|at| holds(addr, size, at));
+        (one.stepped || other.stepped) && (inside(&one) && reaches(&other) || inside(&other) && reaches(&one))
+    })
+}
+
+/// The frame addresses a pointer is computed from.
+struct Bases {
+    at: BTreeSet<Address>,
+    /// It is not one of them, but steps from one.
+    stepped: bool,
+}
+
+/// The frame addresses `pointer` starts from, through the steps a loop takes it.
+fn bases(fd: &Funcdata, pointer: VarnodeId) -> Bases {
+    let mut found = Bases { at: BTreeSet::new(), stepped: false };
+    let mut left = vec![pointer];
+    let mut seen: BTreeSet<VarnodeId> = left.iter().copied().collect();
+    while let Some(value) = left.pop() {
+        if let Some(at) = frame_address(fd, value) {
+            found.at.insert(at);
+            continue;
+        }
+        let Some(def) = fd.vbank().get(value).and_then(|v| v.get_def()).and_then(|def| fd.obank().get(def)) else { continue };
+        let inputs = match def.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => 1,
+            OpCode::CPUI_MULTIEQUAL => def.num_input(),
+            OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB => {
+                found.stepped = true;
+                1
+            }
+            OpCode::CPUI_INT_ADD => {
+                found.stepped = true;
+                2
+            }
+            _ => continue,
+        };
+        left.extend((0..inputs).filter_map(|slot| def.get_in(slot)).filter(|&input| seen.insert(input)));
+    }
+    found
+}
+
+/// The frame address `value` is, where its own expression says so.
+fn frame_address(fd: &Funcdata, value: VarnodeId) -> Option<Address> {
+    let (mut value, mut offset) = (value, 0i64);
+    loop {
+        let def = fd.obank().get(fd.vbank().get(value)?.get_def()?)?;
+        let constant = |slot| fd.vbank().get(def.get_in(slot)?).filter(|v| v.is_constant()).map(|v| {
+            kuna_base::address::sign_extend(v.get_offset() as i64, v.get_size() * 8 - 1) // cast: a two's complement constant
+        });
+        match def.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => {}
+            OpCode::CPUI_PTRSUB => match fd.resolve_spacebase_ref_addr(def.get_in(1)?) {
+                Some(base) => return Some(&base + offset),
+                None => offset = offset.wrapping_add(constant(1)?),
+            },
+            OpCode::CPUI_PTRADD => offset = offset.wrapping_add(constant(1)?.wrapping_mul(constant(2)?)),
+            OpCode::CPUI_INT_ADD => offset = offset.wrapping_add(constant(1)?),
+            _ => return None,
+        }
+        value = def.get_in(0)?;
+    }
+}
+
+/// The offset into the resized local that holds the stack byte at `offset`, where one does. An
+/// index from there is into that local, not into the nearest array.
+pub fn offset_within(fd: &Funcdata, offset: i64) -> Option<i64> {
+    let resized = &fd.kuna_prior_names().resized;
+    let space = resized.first()?.0.get_space()?;
+    let word_size = space.get_word_size();
+    let byte = AddrSpace::address_to_byte(AddrSpace::byte_to_address(offset as u64, word_size), word_size); // cast: a two's complement offset
+    let at = Address::new(Rc::clone(space), space.wrap_offset(byte));
+    let (start, _) = resized.iter().find(|(start, size)| holds(start, *size, &at))?;
+    Some(at.get_offset().wrapping_sub(start.get_offset()) as i64) // cast: below the local's size
 }
 
 /// How an indexed frame address keeps a stack local from giving up bytes.

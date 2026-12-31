@@ -1582,7 +1582,9 @@ locals the code uses there. Heritage cuts the values that cross the new end
 store of the whole slot becomes one to each side, a read of it a `CONCAT`.
 Every variable that holds bytes of the resized local is declared with the
 local's type (`p3_dataflow/kuna_resizedlocal.rs (declared_type)`), not the
-width of the access, and the local keeps its number.
+width of the access, and the local keeps its number. One printed with a suffix,
+as the slot of a parameter `n` is (`n_1`), takes that name for its Symbol, so its
+parts do not print as the parameter.
 
 `kuna-console/src/kuna_resizelocal.rs (admit)` refuses, before anything
 changes, the widths the C could not show:
@@ -1598,9 +1600,18 @@ changes, the widths the C could not show:
   before the last decompile or the debug information states, or part of a local, that would leave the bytes a
   local may own (a saved register's slot, the return address, a call's stacked
   arguments), or that runs past the end of the stack;
-* a scalar that ends where an array does, where a pointer walks the array to its end
-  (`v2 != &v4[2]`): without the array nothing declares that address, and it printed as an
-  undeclared `&Stack00000000` or as the variable after it (`check_walk`).
+* a scalar that ends where an array does, where only the array names that address: a pointer
+  that steps through the array is compared with it (`v2 != &v4[2]`), or the function forms it
+  where no local can start. Without the array it printed as an undeclared `&Stack00000000` or as
+  the variable after it (`kuna_resizedlocal.rs (array_end)`). The address of the next local,
+  passed to a call, is the same number and no reason to refuse.
+
+A type of the width the C declares is no resize, whatever the widest access from there is: a
+halfword that starts a structure cleared by eight-byte stores is declared `unsigned short`, and
+`short` retypes it as any local (`kuna_hightarget.rs (declared_scalar_width)`). An index from
+inside a resized local is into that local (`offset_within`): the layout otherwise takes the
+nearest array for the base of an index, and `v1[v4]` over a `v1` stated to be eight bytes wide
+printed as `v2[v4 - 8]`.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is
 refused too (`check_covered`), as two declarations would own the same bytes. A

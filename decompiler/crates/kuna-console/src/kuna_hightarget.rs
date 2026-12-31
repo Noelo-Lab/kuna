@@ -334,11 +334,11 @@ fn batch_renames(fd: &Funcdata) -> Vec<(SymbolId, HighVariableId, String)> {
     out
 }
 
-/// The stack storage a local's Symbol covers, and the width the local is
-/// printed at: the widest of its storage, its type and, for a scalar, each
-/// local the Symbol names (a slot written whole and read in part prints at the
-/// whole width). `None` for a parameter or a Symbol off the stack.
-fn stack_storage(fd: &Funcdata, sym: SymbolId) -> Option<(Address, int4)> {
+/// The stack storage a local's Symbol covers, and the widths the local is
+/// accessed at: its storage, its type and, for a scalar, each local the Symbol
+/// names (a slot written whole and read in part prints at the whole width, the
+/// widest). `None` for a parameter or a Symbol off the stack.
+fn stack_storage(fd: &Funcdata, sym: SymbolId) -> Option<(Address, Vec<int4>)> {
     use kuna_decomp::dtype::type_metatype::{TYPE_ARRAY, TYPE_STRUCT, TYPE_UNION};
     let lm = fd.get_scope_local()?;
     if lm.symbol_category(sym) == symbol_category::FUNCTION_PARAMETER {
@@ -350,48 +350,66 @@ fn stack_storage(fd: &Funcdata, sym: SymbolId) -> Option<(Address, int4)> {
         .filter(|(s, addr, ..)| *s == sym && addr.get_space().is_some_and(|space| space.get_type() == IPTR_SPACEBASE))
         .map(|(_, addr, size, _)| (addr, size))
         .max_by_key(|(_, size)| *size)?;
-    let mut widest = size;
+    let mut widths = vec![size];
     let dtype = lm.database().symbol(sym).dtype.clone();
     if let Some(dtype) = &dtype {
-        widest = widest.max(dtype.get_size());
+        widths.push(dtype.get_size());
         if matches!(dtype.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION) {
-            return Some((addr, widest));
+            return Some((addr, widths));
         }
     }
     for (_, h) in fd.high_bank().iter().filter(|(_, h)| h.kuna_link_symbol() == Some(sym)) {
-        for v in (0..h.num_instances()).filter_map(|i| fd.vbank().get(h.get_instance(i))) {
-            widest = widest.max(v.get_size());
-        }
+        widths.extend((0..h.num_instances()).filter_map(|i| fd.vbank().get(h.get_instance(i)).map(|v| v.get_size())));
     }
-    Some((addr, widest))
+    Some((addr, widths))
 }
 
-/// Refuse a type a stack local printed at `size` bytes and stored from `addr`
+/// The width of the scalar a print of `fd` declares the local `sym` names as.
+fn declared_scalar_width(fd: &Funcdata, arch: &Architecture, sym: SymbolId) -> Option<int4> {
+    use kuna_decomp::dtype::type_metatype::{TYPE_ARRAY, TYPE_STRUCT, TYPE_UNION};
+    let print = kuna_decomp::printc::PrintC::declarations_of(arch, fd);
+    let declared = fd
+        .high_bank()
+        .iter()
+        .filter(|(_, h)| h.kuna_link_symbol() == Some(sym) || h.kuna_ref_symbol() == Some(sym))
+        .find_map(|(high, _)| print.declared_local(high)?.ty.clone())?;
+    (!matches!(declared.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION)).then(|| declared.get_size())
+}
+
+/// Refuse a type a stack local accessed at `widths` and stored from `addr`
 /// cannot take whole; `Ok(true)` when it is a scalar of another width, which
 /// changes the frame bytes the local owns ([`crate::kuna_resizelocal`]), or one
 /// in place of an array or a structure, whose uses are of its parts. A
 /// structure, union or array states the extent of the object at that address,
 /// so it may grow the local over the frame (a buffer the analysis saw only the
-/// start of) or narrow it, within the stack.
+/// start of) or narrow it, within the stack. A scalar of the width the C
+/// declares changes none of them, however wide an access from there is.
 fn check_stack_width(
     fd: &Funcdata,
+    arch: Option<&Architecture>,
     sym: SymbolId,
     addr: &Address,
-    size: int4,
+    widths: &[int4],
     ct: &Datatype,
 ) -> Result<bool, String> {
     use kuna_decomp::dtype::type_metatype::{TYPE_ARRAY, TYPE_STRUCT, TYPE_UNION};
+    let size = widths.iter().copied().max().unwrap_or(0);
     let composite = matches!(ct.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION);
     if !composite && ct.get_size() != size {
+        if widths.contains(&ct.get_size())
+            && arch.and_then(|arch| declared_scalar_width(fd, arch, sym)) == Some(ct.get_size())
+        {
+            return Ok(false);
+        }
         crate::kuna_resizelocal::admit(fd, sym, addr, size, ct.get_size())?;
-        crate::kuna_resizelocal::check_walk(fd, addr, ct.get_size())?;
+        crate::kuna_resizelocal::check_walk(fd, sym, addr, ct.get_size())?;
         return Ok(true);
     }
     if !composite {
         let declared = fd.get_scope_local().and_then(|lm| lm.database().symbol(sym).dtype.clone());
         let resized = declared.is_some_and(|dtype| matches!(dtype.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION));
         if resized {
-            crate::kuna_resizelocal::check_walk(fd, addr, size)?;
+            crate::kuna_resizelocal::check_walk(fd, sym, addr, size)?;
         }
         return Ok(resized);
     }
@@ -536,8 +554,8 @@ pub fn apply_local(
     }
     crate::kuna_resizelocal::check_covered(fd, sym)?;
     if let (None, Some(ct)) = (bound_size, retype.as_ref()) {
-        if let Some((addr, size)) = stack_storage(fd, sym) {
-            resized |= check_stack_width(fd, sym, &addr, size, ct)?;
+        if let Some((addr, widths)) = stack_storage(fd, sym) {
+            resized |= check_stack_width(fd, arch, sym, &addr, &widths, ct)?;
             check_stack_retype_overlap(fd, sym, &addr, ct.get_size())?;
         }
     }
@@ -547,6 +565,14 @@ pub fn apply_local(
     // input side of the prototype too (C++ `IfcRename`/`IfcRetype`).
     let lm = fd.get_scope_local().ok_or_else(|| "Function has no local scope".to_string())?;
     let current = lm.database().symbol(sym).name.clone();
+    // A name the printer had to suffix (`s_1` beside the parameter `s`) is the Symbol's from here:
+    // the parts of a resized local print under the Symbol's own.
+    let suffixed = resized
+        && newname.is_empty()
+        && name != current
+        && !lm.database().symbol(sym).is_name_undefined()
+        && !fd.kuna_directive_symbols().iter().any(|d| d.symbol == sym && d.printed != current);
+    let newname = if suffixed { name } else { newname };
     let aliased = fd.kuna_library_aliases().iter().any(|a| a.shown && a.number == current);
     if lm.symbol_category(sym) == symbol_category::FUNCTION_PARAMETER {
         fd.get_func_proto_mut().set_input_lock(true);

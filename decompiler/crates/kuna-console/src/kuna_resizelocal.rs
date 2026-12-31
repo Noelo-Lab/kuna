@@ -79,16 +79,22 @@ pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, st
     Ok(())
 }
 
-/// Refuse `stated` bytes of a scalar at `addr` where they end with an array the function walks to
-/// its end: only an array names the address past it.
-pub(crate) fn check_walk(fd: &Funcdata, addr: &Address, stated: int4) -> Result<(), String> {
-    match kuna_decomp::kuna_resizedlocal::array_walked_to(fd, &(addr + i64::from(stated))) {
-        None => Ok(()),
-        Some(name) => Err(format!(
-            "A pointer walks `{name}` to its end, an address only an array there can name; state the \
+/// Refuse `stated` bytes of a scalar at `addr`, for the local `sym`, where they end with an array
+/// and the C needs that array to name its end.
+pub(crate) fn check_walk(fd: &Funcdata, sym: SymbolId, addr: &Address, stated: int4) -> Result<(), String> {
+    use kuna_decomp::kuna_resizedlocal::ArrayEnd;
+    let Some((array, end)) = kuna_decomp::kuna_resizedlocal::array_end(fd, addr, stated) else { return Ok(()) };
+    let array = if array == sym { "this array" } else { "an array it would cover" };
+    Err(match end {
+        ArrayEnd::Walked => format!(
+            "A pointer walks {array} to its end, an address only an array there can name; state the \
              element type and count instead"
-        )),
-    }
+        ),
+        ArrayEnd::Unnamed => format!(
+            "The function uses the address where {array} ends, which no other local can name; state \
+             the element type and count instead"
+        ),
+    })
 }
 
 /// A frame address as the declarations' storage comments write it.
