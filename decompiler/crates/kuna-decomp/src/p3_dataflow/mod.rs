@@ -97,6 +97,7 @@ pub mod kuna_strmerge;
 pub mod kuna_repstring;
 pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
+pub(crate) mod kuna_registerdata;
 pub mod kuna_regnarrow;
 pub mod kuna_flagwidth;
 pub(crate) mod kuna_volatileload;

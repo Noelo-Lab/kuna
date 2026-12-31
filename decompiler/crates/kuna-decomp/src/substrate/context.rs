@@ -188,6 +188,8 @@ pub struct GlobalQuery {
     has_extra_pop: bool,
     /// Whether a host front-end built the entries (see [`GlobalQuery::from_host`]).
     host: bool,
+    /// The space, first and last offset of each register the user declared as data.
+    declared_registers: Vec<(int4, u64, u64)>,
 }
 
 /// Prototype evidence attached to an exact memory slot feeding a `CALLIND`.
@@ -322,7 +324,24 @@ impl GlobalQuery {
             name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
             host: false,
+            declared_registers: Vec::new(),
         }
+    }
+
+    /// Record the registers the user declared as data, as `(space index, first, last)`.
+    pub fn with_declared_registers(mut self, storage: Vec<(int4, u64, u64)>) -> Self {
+        self.declared_registers = storage;
+        self
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        let Some(last) = addr.get_offset().checked_add((size.max(1) - 1) as u64) else { return false };
+        addr.get_space().is_some_and(|space| {
+            self.declared_registers.iter().any(|&(index, first, end)| {
+                index == space.get_index() && first <= addr.get_offset() && last <= end
+            })
+        })
     }
 
     /// Mark a snapshot a host front-end built, whose import slots are external
@@ -2577,6 +2596,11 @@ impl ArchContext {
     ) -> Option<(String, int4, Option<std::rc::Rc<crate::dtype::Datatype>>)> {
         self.effective_global_query(addr)
             .and_then(|gq| gq.name_for_varnode(addr, size, usepoint))
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub(crate) fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        self.effective_global_query(addr).is_some_and(|gq| gq.is_declared_register(addr, size))
     }
 
     /// The first offset and size of the smallest global Symbol whose storage

@@ -604,6 +604,19 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
   delayed CALL output and SUBPIECEs/PIECEs it into the range
   (`heritage.rs (Heritage::try_output_stack_guard)`).
 
+(kuna) For a register the user declared as data of the whole program (`data [register,...]` or
+`map address`;
+`kuna_registerdata.rs`), reading and changing are judged apart. What the convention alone
+assumes, preserved or killed, gives way to the declaration: the call is an *unknown effect*,
+as on any other global. An effect stated for the callee, a decoded body that proves the
+register untouched, and the output handling below still decide the value after the call; the
+value before it is then read by an `addrforce`d COPY in front of the call, since none of
+them says that the callee does not read it. In `state = 0; f(); state = 1;` the first
+assignment stays in every case. This holds for a range wholly inside the declared
+register. A wider range, a volatile register, another processor space, and a register that is
+global by the compiler spec or the engine alone, such as a small-data base or Go's `g`, are
+left as they were.
+
 A persistent RAM range needs no
 call guard when the callee's complete memory-effect summary proves every read
 and write disjoint from it. The bounded `kuna_calleememory` walker and its cache

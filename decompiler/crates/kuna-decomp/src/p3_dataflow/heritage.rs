@@ -1964,6 +1964,7 @@ impl Heritage {
         } else {
             crate::p4_calls::kuna_msvcbyval::constructed_ranges(fd, &qlst, &spc)
         };
+        let declared_register = super::kuna_registerdata::is_declared(fd, addr, size, fl);
         for fc in qlst.iter_mut() {
             let op = fc.get_op();
             let own_output = fd
@@ -1984,6 +1985,9 @@ impl Heritage {
             }
             let trans_addr = Address::new(Rc::clone(&spc), off);
             if own_output {
+                if declared_register {
+                    super::kuna_registerdata::observe(fd, op, addr, size, &mut self.rename_reads);
+                }
                 if fc.is_input_active()
                     && tryregister
                     && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
@@ -2000,6 +2004,16 @@ impl Heritage {
             // heritage.cc:1468) because the output-active branch can promote it to
             // `killedbycall`.
             let mut effecttype = fc.proto().has_effect(&trans_addr, size);
+            // (kuna) What the convention alone assumes about a register the user
+            // declared as data gives way to that declaration, unless this callee is
+            // stated to have an effect, or its body confirms it below.
+            let mut assumed = declared_register;
+            if declared_register {
+                if let Some(stated) = super::kuna_registerdata::stated_effect(fd, fc, addr, size, effecttype) {
+                    effecttype = stated;
+                    assumed = false;
+                }
+            }
             if effecttype == effect_type::UNKNOWN_EFFECT {
                 if let Some(stated) = crate::kuna_body::call_effect(fd, addr, size) {
                     effecttype = stated;
@@ -2100,6 +2114,18 @@ impl Heritage {
                     size,
                 ) || crate::p4_calls::kuna_argkeep::keeps_for_reader(fd, fc, &trans_addr, size)
                     || msvc_cookie_return);
+            if assumed && effecttype == effect_type::UNAFFECTED {
+                preserved = crate::p4_calls::kuna_calleepreserves::callee_preserves_range(fd, fc, &trans_addr, size);
+            }
+            if declared_register {
+                let result = fc.proto().characterize_as_output(&trans_addr, size) != Containment::NoContainment;
+                if assumed && !preserved && !result {
+                    effecttype = effect_type::UNKNOWN_EFFECT;
+                }
+                if result || effecttype != effect_type::UNKNOWN_EFFECT {
+                    super::kuna_registerdata::observe(fd, op, addr, size, &mut self.rename_reads);
+                }
+            }
             // A locked-void prototype has no concrete output, so its model may
             // identify an 8-byte logical return inside a 16-byte heritaged XMM
             // range. Preserve only that exact slice. The flanking bytes remain

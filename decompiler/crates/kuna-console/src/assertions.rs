@@ -1092,6 +1092,7 @@ pub(crate) fn declare_global(
         .upsert_data_mapped(scope, &basename, ct, addr, &invalid)
         .map_err(|e| e.explain().to_string())?;
     arch.symboltab.set_attribute(sym, flags);
+    arch.symboltab.symbol_mut(sym).user_declared = true;
     // The declaration's name replaces one a `data-name` stated before it.
     crate::kuna_dataname::replaced(arch, addr);
     crate::kuna_dataname::forget_under(prog, addr, size.max(0) as u64, true);
