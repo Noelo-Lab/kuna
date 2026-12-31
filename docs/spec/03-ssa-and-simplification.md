@@ -4497,7 +4497,11 @@ satisfy the two-block merge condition
    provably identical or complementary —
    `decompiler/crates/kuna-decomp/src/substrate/expression.rs
    (BooleanExpressionMatch::verify_condition)` matches the boolean expressions
-   structurally (complement flips which path is "true");
+   structurally (complement flips which path is "true"). Two tests of
+   `flags & mask` can compute the AND separately if both inputs are the
+   same SSA values or equal constants. This does not extend to address-tied,
+   persistent or volatile inputs, or inputs defined by a marker such as
+   MULTIEQUAL. Two polls of the same address need not read the same value;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
