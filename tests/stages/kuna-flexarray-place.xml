@@ -1,0 +1,33 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A constant place in the array that ends a record without a length.
+
+        struct Block { int size, again; int data[]; };
+        int fifth(struct Block *b) { return b->data[5]; }
+        int *place(struct Block *b) { return &b->data[19]; }
+
+    gcc -O2: mov eax,[rdi+0x1c]; ret and lea rax,[rdi+0x54]; ret. The offsets are past the
+    end of the record, where only that array goes on, and printed as sums on a cast
+    pointer.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">8b471cc3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">488d4754c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="fifth"/>
+<symbol space="ram" offset="0x1010" name="place"/>
+</binaryimage>
+<script>
+  <com>parse line struct Block { int4 size; int4 again; int4 data[]; };</com>
+  <com>parse line extern int4 fifth(Block *b);</com>
+  <com>parse line extern int4 *place(Block *b);</com>
+  <com>lo fu fifth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu place</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="open array place #1: a constant element" min="1" max="1">return b-&gt;data\[5\];</stringmatch>
+<stringmatch name="open array place #2: the address of one" min="1" max="1">return &amp;b-&gt;data\[0x13\];</stringmatch>
+</decompilertest>
