@@ -1976,7 +1976,9 @@ register can still hold a value. That is either what the function's own caller p
 there or what the function computed. `f(a, b)` that returns `((T)0x1230)(a + 1)` leaves
 `b` in `rsi`, and no instruction says whether the target takes it. In `x - x % n` with
 `x = m + n`, recovery drops the `n` it passes to `__umodsi3`, since the sum reads it
-too. A prototype stated at the call settles every case, a declaration of the function
+too. A copy counts whatever it copies, unless the call instruction makes it: a part of
+a function that is decompiled on its own passes on registers it never set.
+A prototype stated at the call settles every case, a declaration of the function
 without a parameter in that register the one of the caller's value.
 Calls through a variable are typed
 without this check.

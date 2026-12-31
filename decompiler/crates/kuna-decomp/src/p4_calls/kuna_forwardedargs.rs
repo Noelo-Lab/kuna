@@ -16,7 +16,9 @@
 //! call that overwrites it. What a callee left in the register itself is no argument. Neither is the
 //! entry value of a register that carries no argument to the function (Xtensa's `a10`,
 //! which a windowed call hands over as `a2`). That call copies every register of the
-//! window, so a copy alone does not count as a write.
+//! window, so a copy the call instruction makes does not count as a write. One that
+//! another instruction makes does: `mov rsi, rbx` sets an argument even where `rbx` is
+//! its caller's, as in a part of a function that is decompiled on its own.
 //!
 //! [`may_be_missing`] asks for the next free register of each class, since the ones
 //! after it are taken only once it is. A call with no recovered argument always may. A
@@ -53,14 +55,20 @@ pub(crate) fn capture(data: &mut Funcdata) {
         return;
     }
     let own: Vec<_> = registers(data.get_func_proto()).map(storage).collect();
+    let calls: Vec<Address> = (0..data.num_calls())
+        .filter_map(|i| data.obank().get(data.get_call_specs(i).get_op()))
+        .map(|o| o.get_addr().clone())
+        .collect();
+    let mut written = None;
     let mut found = Vec::new();
     for i in 0..data.num_calls() {
         let op = data.get_call_specs(i).get_op();
         let Some(o) = data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_CALLIND) else { continue };
         let at = o.get_addr().clone();
+        let written = written.get_or_insert_with(|| storage_written(data, &calls));
         let held: Vec<_> = registers(data.get_call_specs(i).proto())
             .map(storage)
-            .filter_map(|(addr, size)| held(data, &own, op, &addr, size).map(|h| (addr, size, h)))
+            .filter_map(|(addr, size)| held(data, &own, &calls, written, op, &addr, size).map(|h| (addr, size, h)))
             .collect();
         found.push((at, held));
     }
@@ -76,8 +84,33 @@ pub enum Held {
     Entry,
 }
 
+/// The storage that instructions other than the calls at `calls` write.
+fn storage_written(data: &Funcdata, calls: &[Address]) -> Vec<(Address, int4)> {
+    let mut written: Vec<(Address, int4)> = Vec::new();
+    for v in data.vbank().iter_loc().filter_map(|id| data.vbank().get(id)) {
+        let Some(def) = v.get_def().and_then(|d| data.obank().get(d)) else { continue };
+        if v.get_space().get_type() != spacetype::IPTR_PROCESSOR
+            || matches!(def.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL)
+            || calls.contains(def.get_addr())
+            || written.last().is_some_and(|(a, n)| a == v.get_addr() && *n == v.get_size())
+        {
+            continue;
+        }
+        written.push((v.get_addr().clone(), v.get_size()));
+    }
+    written
+}
+
 /// `None` when every path to the call left the register to an earlier callee.
-fn held(data: &Funcdata, own: &[(Address, int4)], op: OpId, addr: &Address, size: int4) -> Option<Held> {
+fn held(
+    data: &Funcdata,
+    own: &[(Address, int4)],
+    calls: &[Address],
+    written: &[(Address, int4)],
+    op: OpId,
+    addr: &Address,
+    size: int4,
+) -> Option<Held> {
     let Some(o) = data.obank().get(op) else { return Some(Held::Written) };
     let here = [(addr.clone(), size)];
     let trials: Vec<VarnodeId> = (1..o.num_input())
@@ -85,9 +118,15 @@ fn held(data: &Funcdata, own: &[(Address, int4)], op: OpId, addr: &Address, size
         .filter(|&v| data.vbank().get(v).is_some_and(|v| overlaps(&here, v.get_addr(), v.get_size())))
         .collect();
     if trials.is_empty() {
+        // The call reads nothing there although the function sets it: what the call
+        // finds in the register is unknown.
+        if overlaps(written, addr, size) {
+            return Some(Held::Written);
+        }
         return (overlaps(own, addr, size) && !overwritten_by_a_call(data, op, addr, size)).then_some(Held::Entry);
     }
     let mut found = None;
+    let (mut moved, mut outside) = (false, false);
     let mut seen = trials;
     let mut next = 0;
     while let Some(&vn) = seen.get(next) {
@@ -102,11 +141,14 @@ fn held(data: &Funcdata, own: &[(Address, int4)], op: OpId, addr: &Address, size
                     return Some(Held::Written);
                 }
                 found = Some(Held::Entry);
+            } else {
+                outside = true;
             }
             continue;
         }
         // What nothing defines is a constant.
         let Some(def) = v.get_def().and_then(|d| data.obank().get(d)) else { return Some(Held::Written) };
+        moved |= def.code() == OpCode::CPUI_COPY && !calls.contains(def.get_addr());
         let through = match def.code() {
             // A callee's result is no leftover once it is moved to another register.
             OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
@@ -125,7 +167,7 @@ fn held(data: &Funcdata, own: &[(Address, int4)], op: OpId, addr: &Address, size
             }
         }
     }
-    found
+    if moved && outside { Some(Held::Written) } else { found }
 }
 
 /// Does a call on every path to `op` leave `[addr, addr+size)` to its callee?
