@@ -2772,16 +2772,25 @@ impl PrintC {
 
     /// Record where the cast `op` to `ct`, whose `(` and type were just printed,
     /// begins, when it casts the target of a call through a field of a
-    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)).
+    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)). A
+    /// call printed twice, in a duplicated return, has a site for each.
     fn record_field_cast(&mut self, fd: &Funcdata, op: OpId, ct: &std::rc::Rc<crate::dtype::Datatype>) {
         let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) else { return };
-        let call = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.lone_descend(out));
-        let Some(at) = fd.kuna_field_calls().iter().position(|c| Some(c.op) == call) else { return };
-        let Some(site) = record.fields.get_mut(at) else { return };
+        let Some(target) = fd.obank().get(op).and_then(|o| o.get_out()) else { return };
+        let Some(call) = fd.lone_descend(target) else { return };
+        if fd.obank().get(call).and_then(|o| o.get_in(0)) != Some(target) {
+            return;
+        }
+        let Some(mut at) = fd.kuna_field_calls().iter().position(|c| c.op == call) else { return };
         let mut position = emit.position();
         let printed = declaration_text(ct, "", self.rt_ctx.clone()).len() + 1;
         let Some(column) = position.column.checked_sub(printed) else { return };
         position.column = column;
+        if record.fields.get(at).is_some_and(|site| site.position.line != 0) {
+            record.fields.push(record.fields[at].clone());
+            at = record.fields.len() - 1;
+        }
+        let Some(site) = record.fields.get_mut(at) else { return };
         site.position = position;
         site.declaration = crate::kuna_calltargettype::declarable_in_record(ct)
             .then(|| declaration_text(ct, &site.field, self.rt_ctx.clone()));

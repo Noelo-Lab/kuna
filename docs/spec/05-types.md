@@ -1980,7 +1980,8 @@ does not hold. What receives the type then depends on the target:
   through a synthesized record's field is listed on the `Funcdata`
   (`note_field_calls`), one whose type could not be built too, and the printer
   records where each one's cast begins and the field declared with the cast's
-  type (`kuna_pointerargs::FieldSite`). The records reach the final batch with the
+  type (`kuna_pointerargs::FieldSite`), once for each place a call printed at
+  two returns appears. The records reach the final batch with the
   pointer arguments', through a `--jobs` worker's result frame and its structure
   renaming. Where every call through a field, by the record's name and the
   field's, states one declaration and its cast is where the render recorded it,

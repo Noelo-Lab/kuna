@@ -11251,3 +11251,27 @@ fn a_whole_binary_answer_declares_a_called_field_only_where_every_call_agrees() 
     check(&["--addr", "0x1440", "--addr", "0x14a0"], &selection);
     check(&["--addr", "0x1440", "--addr", "0x14a0", "--jobs", "2"], &selection);
 }
+
+/// (kuna `calltargettype`) The cast of an argument is not the cast of the call's
+/// target (`sized`), and a call printed at each of two returns states its type
+/// twice (`fetch`): neither keeps a field from its declaration, and no print of
+/// the call keeps a cast the others lost.
+#[test]
+fn a_cast_argument_and_a_duplicated_return_leave_a_called_field_declared() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_sites_x86_64.so");
+    let sp = specs();
+    let dir = common::scratch_file("calltarget_sites", "kuna");
+    let (bin, out) = (bin.to_str().unwrap(), dir.to_str().unwrap());
+    let (all, stderr, ok) = run_kuna(&["decompile-all", bin, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    let (_, stderr, ok) = run_kuna(&["decompile-project", bin, "-o", out, "--sleighpath", sp.as_str()]);
+    assert!(ok, "kuna decompile-project failed: {stderr}");
+    let read = |ext: &str| std::fs::read_to_string(dir.join(format!("calltarget_sites_x86_64.so.{ext}"))).unwrap();
+    for (surface, text) in [("decompile-all", all), ("decompile-project", read("h") + &read("c"))] {
+        assert!(text.contains("    void (*field_0x18)(long);\n"), "{surface} does not declare `notify`:\n{text}");
+        assert!(text.contains("  (*a0->field_0x18)((long)(8 - a0->field_0x14));\n"), "{surface}: sized\n{text}");
+        assert!(text.lines().any(|l| l.starts_with("    void (*field_0x20)(struct_")), "{surface} does not declare `post`:\n{text}");
+        assert_eq!(text.matches("(*a0->field_0x20)(a0,").count(), 2, "{surface}: fetch\n{text}");
+        assert!(!text.contains("))a0->field_"), "{surface} casts a call through a declared field:\n{text}");
+    }
+}
