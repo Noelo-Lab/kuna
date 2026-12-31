@@ -693,6 +693,12 @@ fn a_laid_out_record_does_not_replace_the_callees_own_struct() {
         !keep_own_records(&l, CALLEE, &mut uncast, &types, &mut |_, _| false),
         "dpkg secure_remove: a caller that spells no cast passes the record the vote states"
     );
+    for site in l.sites.get_mut(&CALLEE).unwrap() {
+        site.viewed = true;
+    }
+    let mut viewed = stated(vec![typed(&r, 0x38, &laid)]);
+    let mut spells = |callers: &[uintb], _: &str| !callers.is_empty();
+    assert!(!keep_own_records(&l, CALLEE, &mut viewed, &types, &mut spells), "a caller decompiled again drops its cast");
 }
 
 #[test]

@@ -572,7 +572,9 @@ pub fn decide(
 /// not compile: sulogin's `main` hands `sushell` its `passwd` as the `struct_2`
 /// `sushell` reads past its start. A caller that printed no cast (dpkg's
 /// `secure_remove`, decompiled before `secure_unlink_statted` had a type)
-/// passes the record the vote states.
+/// passes the record the vote states. Neither counts a caller whose cast is a
+/// recorded view of the argument, which the driver decompiles again
+/// ([`Ledger::viewers`]).
 fn keep_own_records(
     ledger: &Ledger,
     key: (int4, uintb),
@@ -581,8 +583,9 @@ fn keep_own_records(
     printed_by: &mut dyn FnMut(&[uintb], &str) -> bool,
 ) -> bool {
     let Some(own) = ledger.own.get(&key) else { return false };
-    let callers: Vec<uintb> =
-        ledger.sites.get(&key).map(|s| s.iter().map(|c| c.caller).filter(|&c| c != key.1).collect()).unwrap_or_default();
+    let viewers = ledger.viewers([&key]);
+    let sites = ledger.sites.get(&key).into_iter().flatten().map(|c| c.caller);
+    let callers: Vec<uintb> = sites.filter(|c| *c != key.1 && !viewers.contains(c)).collect();
     let before = stated.inputs.len();
     stated.inputs.retain(|t| {
         if t.by_class || !t.ct.get_ptr_to().is_some_and(|r| crate::kuna_libcfit::laid_out(&r, types)) {

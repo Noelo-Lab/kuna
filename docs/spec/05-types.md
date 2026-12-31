@@ -2421,7 +2421,9 @@ cast before.
 
 A callee that later takes the type its callers pass (`calleevote`, below) leaves
 a cast to its former type at those calls, so each such caller is decompiled once
-more after the rounds (`Ledger::viewers`).
+more after the rounds (`Ledger::viewers`). Its cast therefore does not keep the
+callee on its own record when the callers pass one of the C library's
+(`kuna_calleevote.rs (keep_own_records)`).
 
 Joining two such records into one was measured
 and not kept: a caller that took its callees' members into its own record
