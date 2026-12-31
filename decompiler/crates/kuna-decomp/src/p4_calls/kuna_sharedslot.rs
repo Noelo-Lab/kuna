@@ -90,7 +90,7 @@ pub fn untouched(data: &Funcdata, idx: int4) -> Vec<(Address, int4)> {
 /// trial there. A slot an active trial filled stays filled: the other trial is active in its
 /// place, so `forceInactiveChain` counts the slots behind it as before. So is a float trial
 /// whose value the caller wrote and was refused for using again, which `calleereadarg` answers
-/// for the general registers alone.
+/// for the general registers alone, if the callee's list has it ([`states`]).
 ///
 /// Nothing is marked for a locked or variadic prototype, a slot the callee may save for its
 /// `va_list` ([`saved_tail`]), or one of which the body reads both registers or neither. A read
@@ -122,34 +122,36 @@ pub fn settle(call: &mut FuncCallSpecs, data: &Funcdata) {
         let stores = |a: &Address, s: int4| {
             data.kuna_callee_entry_dead(&entry).is_some_and(|walk| walk.reads_low_byte(a, s, true, true))
         };
-        choices.extend(by(&|a, s| takes(data, &entry, a, s)).or_else(|| by(&stores)));
+        let choice = by(&|a, s| takes(data, &entry, a, s)).or_else(|| by(&stores));
+        choices.extend(choice.map(|(unread, read, is_float)| {
+            let t = trials.get_trial(read);
+            (unread, read, is_float && states(data, &entry, t.get_address(), t.get_size()))
+        }));
     }
-    if choices.is_empty() {
-        return;
-    }
-    for (unread, read, float) in choices {
+    let settled = !choices.is_empty();
+    for (unread, read, sure) in choices {
         let active = call.get_active_input();
         let t = active.get_trial(read);
         let written = t.has_ancestor_realistic() || t.has_ancestor_solid();
-        if (float && written) || active.get_trial(unread).is_active() {
+        if (sure && written) || active.get_trial(unread).is_active() {
             active.get_trial_mut(read).mark_active();
         }
         active.get_trial_mut(unread).mark_no_use();
     }
-    if states_stack_arguments(data, call, &entry) {
+    if settled && saved.is_empty() && states_stack_arguments(data, call, &entry) {
         call.get_active_input().confirm_forwarded_stack();
     }
 }
 
-/// Does the callee's recovered list, a sound claim of arity, hold every stack argument `call`
-/// has an active trial for, and is there one?
+/// Does the recovered list of a callee that saves no register for a `va_list` hold every stack
+/// argument `call` has an active trial for, and is there one?
 ///
 /// `forceInactiveChain` ends the list at a run of forwarded registers unless the caller is seen
 /// storing its first stack argument, and it does not see a store of a register:
 /// `noise_seed(x, y, z, wx, wy, wz, seed)` hands on its first four arguments and copies the
 /// last three through `eax`, `ecx` and `dl`.
 fn states_stack_arguments(data: &Funcdata, call: &FuncCallSpecs, entry: &Address) -> bool {
-    let Some(stated) = data.kuna_protoorder_types(entry).filter(|s| s.arity_sound) else { return false };
+    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
     let trials = call.active_input();
     let mut stacked = (0..trials.get_num_trials())
         .map(|i| trials.get_trial(i))
@@ -173,12 +175,29 @@ fn saved_tail(data: &Funcdata, call: &FuncCallSpecs, entry: &Address) -> Vec<Add
 }
 
 /// Does the callee at `entry` compute with `[addr, addr+size)` as it was entered with, or hand
-/// it to a callee of its own that does? A read on a path a walk had decoded when it gave up is
-/// one too.
-fn takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
+/// it to a callee of its own that does?
+fn computes(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
     crate::kuna_entryreads::body_reads(data, entry, addr, size, true)
         || crate::kuna_entryreads::overlaps(&crate::kuna_entryreads::callee_passes(data, entry), addr, size)
+}
+
+/// [`computes`], or a read on a path a walk had decoded when it gave up.
+fn takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
+    computes(data, entry, addr, size)
         || data
             .kuna_callee_entry_dead(entry)
             .is_some_and(|walk| !walk.is_complete() && walk.prefix_reads_low_byte(addr, size))
+}
+
+/// Does the recovered list of the callee at `entry` hold `[addr, addr+size)`, or its body compute
+/// with it where it stated none? A body that reads a register its list lacks (MSVC's `powf`
+/// shuffles an unset `xmm2`) takes no argument there.
+fn states(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
+    match data.kuna_protoorder_types(entry) {
+        Some(stated) => {
+            let list: Vec<(Address, int4)> = stated.inputs.iter().map(|(a, s, _)| (a.clone(), *s)).collect();
+            crate::kuna_entryreads::overlaps(&list, addr, size)
+        }
+        None => computes(data, entry, addr, size),
+    }
 }

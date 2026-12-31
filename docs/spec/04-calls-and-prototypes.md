@@ -3726,9 +3726,11 @@ classified:
   the trial in the other is marked no-use before `fillinMap` chooses. A read
   that only stores the register answers where no other read does. If the trial
   that loses was active, or the one that wins is a float register whose value
-  the caller wrote, the winner becomes active: the slot is filled, and the
-  arguments behind it are counted. Where the callee's sound list holds every
-  stack argument the call stores, those count behind a run of forwarded
+  the caller wrote and the callee's recovered list holds (its body computes
+  with, where it stated none), the winner becomes active: the slot is filled,
+  and the arguments behind it are counted. At a call settled this way, where
+  the recovered list of a callee that saves no register for a `va_list` holds
+  every stack argument the call stores, those count behind a run of forwarded
   registers too (`states_stack_arguments`): `stb_perlin_noise3_seed` forwards
   four and copies three more through `eax`, `ecx` and `dl`. A callee known to
   be variadic is left alone, and so is a slot its prologue may save for a
