@@ -32,16 +32,25 @@ ProductSource: productReg is productCode<16 & productReg & rightSide=1 & leftBus
 ProductSource: productReg is productCode<16 & productReg & rightSide=1 & leftBus=3 unimpl
 ProductSource: productReg is productCode<16 & productReg & rightSide=1 & frameBus=productGroup+1 unimpl
 
-# A product with an unsigned factor never saturates. The latch for a
-# discarded result still depends on the enabled limiting modes.
-macro productFlags(dst, total, c, v, signs, half, shift) {
+# The latch for a discarded result depends on the enabled limiting modes.
+macro productFlags(dst, total, c, v, half, shift) {
     local sum:5 = total;
     local overflow:1 = v;
     local ext:1 = sext(sum:4) != sum;
-    local clip:1 = (signs == 0) && ((ecfg & 4) != 0) && (((sum ^ (sum >> 1)) & 0x80000000) != 0);
+    local clip:1 = ((ecfg & 4) != 0) && (((sum ^ (sum >> 1)) & 0x80000000) != 0);
     local lost:1 = (overflow || (half && ext)) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
     arFlags(c, overflow, clip || lost, (sum >> (half << 4)) == 0, sum s< 0, ext, 0x3b:2, shift);
     limitWide(dst, sum, clip);
+}
+
+# A product with an unsigned factor never saturates, but it has the latch.
+macro productFree(dst, total, c, v, half, shift) {
+    local sum:5 = total;
+    local overflow:1 = v;
+    local ext:1 = sext(sum:4) != sum;
+    local lost:1 = (overflow || (half && ext)) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
+    arFlags(c, overflow, lost, (sum >> (half << 4)) == 0, sum s< 0, ext, 0x3b:2, shift);
+    dst = sum;
 }
 
 # Round a 40-bit sum. Its carry and its overflow are those of the exact sum,
@@ -58,6 +67,6 @@ macro roundProduct(dst, total, c, v, half, shift) {
     local carries:1 = c;
     local overflows:1 = v;
     roundSum(rounded, carries, overflows, 0x8000:5);
-    productFlags(dst, rounded, carries, overflows, 0:1, half, shift);
+    productFlags(dst, rounded, carries, overflows, half, shift);
     dst = dst & 0xffffff0000;
 }

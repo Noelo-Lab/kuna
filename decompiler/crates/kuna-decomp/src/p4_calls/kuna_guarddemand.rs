@@ -66,6 +66,13 @@ struct Follower<'a> {
     in_flight: &'a BTreeSet<Place>,
     temporaries: BTreeSet<int4>,
     callees: Vec<Key>,
+    /// The flag register, and the instructions that set it beside a result in an accumulator.
+    /// Bytes cannot tell which flags a later branch reads. A comparison is there for its
+    /// flags, but a calculation mostly is not, and asking for a guard byte without need gives
+    /// a function an argument that it does not have. What is missed here is found when the
+    /// function is decompiled.
+    flags: Place,
+    calculations: Vec<uintb>,
     /// The guard bytes that a call leaves as they were, so what reads them behind it reads
     /// what was there before.
     kept: &'a BTreeMap<OpId, Guards>,
@@ -144,6 +151,10 @@ impl Follower<'_> {
             (!v.is_constant()).then(|| ((v.get_space().get_index(), v.get_offset()), v.get_size()))
         };
         let out = op.get_out().and_then(place);
+        if out.is_some_and(|(at, _)| at == self.flags) && self.calculations.binary_search(&op.get_addr().get_offset()).is_ok() {
+            // The register stays needed: the flags that this does not set are those of before.
+            return;
+        }
         let needed: Vec<Needed> = match out {
             Some(((space, offset), size)) => (0..size as uintb)
                 .map(|i| {
@@ -253,7 +264,8 @@ impl Follower<'_> {
         let last = |slot| input(slot).is_some_and(|v| i + 1 == v.get_size());
         Some(match op.code() {
             CPUI_COPY | CPUI_INT_ZEXT | CPUI_INT_OR | CPUI_INT_XOR | CPUI_INT_NEGATE => (i, i),
-            CPUI_INT_SEXT if !last(0) => (i, i),
+            // The sign goes to every byte above, and to none below.
+            CPUI_INT_SEXT => (i, if last(0) { int4::MAX } else { i }),
             CPUI_PIECE if slot == 1 => (i, i),
             CPUI_PIECE => {
                 let at = i + input(1)?.get_size();
@@ -273,9 +285,9 @@ impl Follower<'_> {
                 let (n, part) = shift()?;
                 (i - n - part, i - n)
             }
-            CPUI_INT_SRIGHT if slot == 0 && !last(0) => {
+            CPUI_INT_SRIGHT if slot == 0 => {
                 let (n, part) = shift()?;
-                (i - n - part, i - n)
+                (i - n - part, if last(0) { int4::MAX } else { i - n })
             }
             CPUI_INT_AND => match constant(1 - slot) {
                 Some(mask) if i < 8 && (mask >> (8 * i)) & 0xff == 0 => NOWHERE,
@@ -313,7 +325,29 @@ impl Flow {
             })
             .collect();
         let callees: Vec<Key> = target.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
-        let follower = Follower { data, guards, in_flight, temporaries, callees, kept };
+        let est = arch.translate().get_register_data("est").ok()?;
+        let flags = (est.space?.get_index(), est.offset);
+        // The six accumulators, `gb0` in the first of them.
+        let first = guards[0].1 & !7;
+        let accumulators = first..first + 6 * (guards[1].1 - guards[0].1);
+        let mut calculations: Vec<uintb> = Vec::new();
+        let writes = data
+            .obank()
+            .iter_alive()
+            .filter_map(|id| data.obank().get(id))
+            .filter(|op| {
+                op.get_out().and_then(|vn| data.vbank().get(vn)).is_some_and(|v| {
+                    v.get_space().get_index() == flags.0 && accumulators.contains(&v.get_offset())
+                })
+            })
+            .map(|op| op.get_addr().get_offset());
+        for at in writes {
+            if calculations.last() != Some(&at) {
+                calculations.push(at);
+            }
+        }
+        calculations.sort_unstable();
+        let follower = Follower { data, guards, in_flight, temporaries, callees, flags, calculations, kept };
         let mut calls = BTreeMap::new();
         let mut before: BTreeMap<BlockId, Live> = BTreeMap::new();
         let mut work: VecDeque<BlockId> = (0..data.bblocks_get_size()).rev().map(|i| data.bblocks_get_block(i)).collect();

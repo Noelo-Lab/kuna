@@ -204,8 +204,6 @@ MulAddend: "" is $(MUL_FOUR) & $(MUL_DOWN) & mulKind5=2 & mulMode5=1 & mulAcc5 {
 MulAddend: "" is $(MUL_FOUR) & mulKind5=2 & (mulMode5=2 | mulMode5=3) & mulReg5 { leftWide = sext(mulReg5) << ((ecfg & 1) << 4); }
 MulAddend: "" is $(MUL_FOUR) & (mulKind5=0 | (mulKind5=2 & (mulMode5=4 | mulMode5=5))) { leftWide = leftWide << ((ecfg & 1) << 4); }
 
-MulSigned: "" is $(MUL_SS) { export 0:1; }
-MulSigned: "" is $(MUL_US) | $(MUL_SU) | $(MUL_UU) { export 1:1; }
 MulProduct: "" is $(MUL_SS) { leftAddend = sext(rightInput) * sext(rightOther); }
 MulProduct: "" is $(MUL_SU) { leftAddend = sext(rightInput) * zext(rightOther); }
 MulProduct: "" is $(MUL_US) { leftAddend = zext(rightInput) * sext(rightOther); }
@@ -222,13 +220,21 @@ MulTotal: "" is mulOp=1 & MulWidth {
     leftAddend = leftAddend << (ecfg & 1);
     roundProduct(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulWidth, 0:1);
 }
-MulTotal: "" is ($(MUL_PLUS) | $(MUL_DOWN)) & MulWidth & MulSigned {
+MulTotal: "" is ($(MUL_PLUS) | $(MUL_DOWN)) & MulWidth & $(MUL_SS) {
     leftAddend = leftAddend << (ecfg & 1);
-    productFlags(leftWide, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), MulSigned, MulWidth, 0:1);
+    productFlags(leftWide, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), MulWidth, 0:1);
 }
-MulTotal: "" is $(MUL_MINUS) & MulWidth & MulSigned {
+MulTotal: "" is ($(MUL_PLUS) | $(MUL_DOWN)) & MulWidth & ($(MUL_US) | $(MUL_SU) | $(MUL_UU)) {
     leftAddend = leftAddend << (ecfg & 1);
-    productFlags(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulSigned, MulWidth, 0:1);
+    productFree(leftWide, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), MulWidth, 0:1);
+}
+MulTotal: "" is $(MUL_MINUS) & MulWidth & $(MUL_SS) {
+    leftAddend = leftAddend << (ecfg & 1);
+    productFlags(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulWidth, 0:1);
+}
+MulTotal: "" is $(MUL_MINUS) & MulWidth & ($(MUL_US) | $(MUL_SU) | $(MUL_UU)) {
+    leftAddend = leftAddend << (ecfg & 1);
+    productFree(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulWidth, 0:1);
 }
 MulWrite: "" is $(MUL_ACC) & binAcc { binAcc = leftWide; }
 MulWrite: "" is $(MUL_HALF) & binHalf { local high:3 = leftWide(2); binHalf = high:2; }

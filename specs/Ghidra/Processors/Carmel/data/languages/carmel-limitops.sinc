@@ -7,7 +7,7 @@ macro roundNumber(value, scaled, high, shift) {
     local half:5 = 0x8000 << scaled;
     local tie:1 = ((ecfg & 2) != 0) && ((src & ((half << 2) - 1)) == half);
     local add:5 = half & -zext(!tie);
-    productFlags(value, (src + add) & -(half << 1), carry(src, add), scarry(src, add), 0:1, high, shift);
+    productFlags(value, (src + add) & -(half << 1), carry(src, add), scarry(src, add), high, shift);
     value = value & 0xffffff0000;
 }
 

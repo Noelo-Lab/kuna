@@ -256,8 +256,6 @@ ProductScale: "" is macHead=0xb & macMinus=0 & macSign=0 & prodLeft=1 & prodRigh
 }
 ProductHalf: "" is epsilon { export 0:1; }
 ProductHalf: "" is prodPlace=1 { export 1:1; }
-ProductUnsigned: "" is aluOp=0 { export 0:1; }
-ProductUnsigned: "" is (aluOp=1 | aluOp=2 | aluOp=3) { export 1:1; }
 
 # A product with an unsigned factor passes no limiter on its way to DATA.
 # SR1 halves it all the same.
@@ -276,9 +274,13 @@ macro storeRounded(dst, product, shift) {
     local total:5 = (sum + unit) & -(unit << 1);
     arMemory(dst, total, carry(sum, unit), 0:1, 1:1, shift);
 }
-ProductTotal: "" is productHead=4 & (prodPlace=0 | prodPlace=1) & ProductScale & ProductHalf & ProductUnsigned & Wide & Addend & FlagBank {
+ProductTotal: "" is productHead=4 & (prodPlace=0 | prodPlace=1) & ProductScale & ProductHalf & aluOp=0 & Wide & Addend & FlagBank {
  <<EVALUATE>>
-    productFlags(Wide, Addend, 0:1, 0:1, ProductUnsigned, ProductHalf, FlagBank);
+    productFlags(Wide, Addend, 0:1, 0:1, ProductHalf, FlagBank);
+}
+ProductTotal: "" is productHead=4 & (prodPlace=0 | prodPlace=1) & ProductScale & ProductHalf & (aluOp=1 | aluOp=2 | aluOp=3) & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFree(Wide, Addend, 0:1, 0:1, ProductHalf, FlagBank);
 }
 ProductTotal: "" is productHead=4 & prodPlace=3 & (aluOp=1 | aluOp=2 | aluOp=3) & ProductScale & Wide & Addend & FlagBank {
  <<EVALUATE>>
@@ -292,13 +294,21 @@ ProductTotal: "" is productHead=4 & prodPlace=3 & aluOp=0 & ProductScale & Wide 
     arMemory(out, Addend, 0:1, 0:1, 0:1, FlagBank);
     Wide = zext(out);
 }
-ProductTotal: "" is ((macHead=0xb & macMinus=0) | $(PM_DOWN)) & ProductScale & ProductUnsigned & Wide & Addend & FlagBank {
+ProductTotal: "" is ((macHead=0xb & macMinus=0) | $(PM_DOWN)) & ProductScale & aluOp=0 & Wide & Addend & FlagBank {
  <<EVALUATE>>
-    productFlags(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), ProductUnsigned, 0:1, FlagBank);
+    productFlags(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), 0:1, FlagBank);
 }
-ProductTotal: "" is macHead=0xb & macMinus=1 & ProductScale & ProductUnsigned & Wide & Addend & FlagBank {
+ProductTotal: "" is ((macHead=0xb & macMinus=0) | $(PM_DOWN)) & ProductScale & (aluOp=1 | aluOp=2 | aluOp=3) & Wide & Addend & FlagBank {
  <<EVALUATE>>
-    productFlags(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), ProductUnsigned, 0:1, FlagBank);
+    productFree(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), 0:1, FlagBank);
+}
+ProductTotal: "" is macHead=0xb & macMinus=1 & ProductScale & aluOp=0 & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFlags(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), 0:1, FlagBank);
+}
+ProductTotal: "" is macHead=0xb & macMinus=1 & ProductScale & (aluOp=1 | aluOp=2 | aluOp=3) & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFree(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), 0:1, FlagBank);
 }
 ProductTotal: "" is $(PM_NEAR) & (prodPlace=2 | prodPlace=4 | prodPlace=5) & Wide & Addend & FlagBank {
  <<EVALUATE>>

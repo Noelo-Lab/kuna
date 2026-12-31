@@ -187,8 +187,6 @@ CmRounding: "" is cmRound=1 & CmHalfUnit & CmTie {
 
 # A register gets the limited sum, a store also the scaling or the limit of
 # the store unit. A rounded result has no low word, even after a limit.
-CmFree: "" is epsilon { export 1:1; }
-CmFree: "" is cmSigns=0 { export 0:1; }
 CmKeep: "" is cmRound=0 { export 0xffffffffff:5; }
 CmKeep: "" is cmRound=1 { export 0xffffff0000:5; }
 macro cmStoreFree(dst, half, shift) {
@@ -214,16 +212,28 @@ CmStored: "" is cmDo<6 & (cmSigns=1 | cmSigns=2 | cmSigns=3) & CmHigh & FlagBank
 CmStored: "" is cmDo=6 & $(CM_COPY) { }
 CmStored: "" is cmDo=6 & $(CM_NAMED) & FlagBank { <<EVALUATE>> local out:5; cmStoreMove(out, FlagBank); cmSum = out; }
 CmFinish: "" is epsilon unimpl
-CmFinish: "" is cmOut=0 & ClOut & CmFree & CmKeep & FlagBank {
+CmFinish: "" is cmOut=0 & ClOut & cmSigns=0 & CmKeep & FlagBank {
  <<EVALUATE>>
     local out:5;
-    productFlags(out, cmSum, cmCarry, cmOver, CmFree, 0:1, FlagBank);
+    productFlags(out, cmSum, cmCarry, cmOver, 0:1, FlagBank);
     ClOut = out & CmKeep;
 }
-CmFinish: "" is cmOut=1 & ClOut & CmFree & FlagBank {
+CmFinish: "" is cmOut=0 & ClOut & (cmSigns=1 | cmSigns=2 | cmSigns=3) & CmKeep & FlagBank {
  <<EVALUATE>>
     local out:5;
-    productFlags(out, cmSum, cmCarry, cmOver, CmFree, 1:1, FlagBank);
+    productFree(out, cmSum, cmCarry, cmOver, 0:1, FlagBank);
+    ClOut = out & CmKeep;
+}
+CmFinish: "" is cmOut=1 & ClOut & cmSigns=0 & FlagBank {
+ <<EVALUATE>>
+    local out:5;
+    productFlags(out, cmSum, cmCarry, cmOver, 1:1, FlagBank);
+    ClOut = out s>> 16;
+}
+CmFinish: "" is cmOut=1 & ClOut & (cmSigns=1 | cmSigns=2 | cmSigns=3) & FlagBank {
+ <<EVALUATE>>
+    local out:5;
+    productFree(out, cmSum, cmCarry, cmOver, 1:1, FlagBank);
     ClOut = out s>> 16;
 }
 CmFinish: "" is cmOut=2 & ClOut & CmStored { <<EVALUATE>> build CmStored; ClOut = cmSum s>> 16; }
@@ -247,10 +257,20 @@ CmBesideStore: "" is (cmDo<6 | (cmDo>=7 & cmDo<13)) & cmSigns=0 & FlagBank { <<E
 CmBesideStore: "" is cmDo<6 & (cmSigns=1 | cmSigns=2 | cmSigns=3) { <<EVALUATE>> cmAddend = cmAddend s>> ((ecfg >> 5) & 1); watchHigh(cmAddend); }
 CmBesideStore: "" is cmDo=6 & $(CM_COPY) { <<EVALUATE>> cmAddend = cmSum; }
 CmBesideStore: "" is cmDo=6 & $(CM_NAMED) & FlagBank { <<EVALUATE>> local out:5; cmStoreMove(out, FlagBank); cmAddend = out; }
-CmBoth: "" is CmFree & CmHigh & CmKeep & FlagBank & CmBesideStore & ClOut {
+CmBoth: "" is cmSigns=0 & CmHigh & CmKeep & FlagBank & CmBesideStore & ClOut {
  <<EVALUATE>>
     local out:5;
-    productFlags(out, cmSum, cmCarry, cmOver, CmFree, CmHigh, FlagBank);
+    productFlags(out, cmSum, cmCarry, cmOver, CmHigh, FlagBank);
+    out = out & CmKeep;
+    ClOut = out;
+    cmAddend = out;
+    build CmBesideStore;
+    cmAddend = cmAddend & CmKeep;
+}
+CmBoth: "" is (cmSigns=1 | cmSigns=2 | cmSigns=3) & CmHigh & CmKeep & FlagBank & CmBesideStore & ClOut {
+ <<EVALUATE>>
+    local out:5;
+    productFree(out, cmSum, cmCarry, cmOver, CmHigh, FlagBank);
     out = out & CmKeep;
     ClOut = out;
     cmAddend = out;

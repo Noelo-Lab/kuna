@@ -5827,8 +5827,13 @@ says so. A caller that is decompiled in the same run does it: `kuna_callguards.r
 copies the byte to the variable ahead of the call in the raw p-code, so it is the value that
 reaches the call, whatever the sign of the argument. A caller that only passes on what it was
 entered with reads the variable itself. `kuna_callguards.rs (due)` decompiles a caller again if
-its callee turns out to read a byte that it did not set. Another call leaves no known byte in
-these registers; the C then has an `entry-guard` warning at the call and no assignment. An
+its callee turns out to read a byte that it did not set. Which bytes a function reads is
+first estimated from its raw p-code (`kuna_guarddemand.rs`). The low word of a sum depends on
+the guard bytes of its operands only if the sum can saturate. That of a product with an
+unsigned factor never does, so its p-code has no limiter. For any other product the estimate
+asks for the byte, whatever `ecfg` is.
+
+Another call leaves no known byte in these registers; the C then has an `entry-guard` warning at the call and no assignment. An
 indirect call, and a caller or callee outside the run, are not covered: a linked program has
 to add the assignment there.
 Missing definitions fail at link time; supplying a stale byte is not detected. A match of the function on its own says nothing about its callers.
