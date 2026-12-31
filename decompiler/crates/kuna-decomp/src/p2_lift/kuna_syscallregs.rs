@@ -60,6 +60,11 @@
 //! on the way from the entry or from its write ([`reaches_without_call`]), so
 //! no value from before a call is printed as an argument.
 //!
+//! On Horizon, the SVC immediate selects a register ABI instead. Slots may
+//! have holes where a wrapper saved an output pointer. Each `svc_result`
+//! reads the status of that same trap. On normal return the kernel clears
+//! non-output registers in x0..x17.
+//!
 //! # When it acts
 //!
 //! Not every handler returns a result. A bare-metal RTOS uses the same
@@ -78,7 +83,7 @@
 //!
 //! # What it does not model
 //!
-//! Outside MIPS, a wrapper that hands its own incoming arguments to the kernel
+//! Outside MIPS and Horizon, a wrapper that hands its incoming arguments to the kernel
 //! untouched shows only the leading registers it sets: nothing says how many
 //! of them the kernel reads, and taking all of them would give a zero-argument
 //! call phantom parameters. A MIPS call with no known number takes `a0`..`a3`
@@ -101,7 +106,7 @@ use crate::context::{BlockId, OpId};
 use crate::funcdata::Funcdata;
 use crate::kuna_x64syscall::overlaps;
 use crate::op::{pcodeop_flags, PcodeOpBank};
-use crate::userop::BUILTIN_SYSCALL_ERROR;
+use crate::userop::{BUILTIN_SVC_RESULT, BUILTIN_SYSCALL_ERROR};
 use crate::varnode::VarnodeBank;
 
 /// How many basic blocks one register's walk may visit before it gives up and
@@ -249,6 +254,26 @@ impl SyscallFamily {
     }
 }
 
+/// The NSO loader supplies the service ABI for the selected Horizon profile.
+pub type HorizonLookup = fn(u16) -> Option<HorizonSvc>;
+
+pub struct HorizonSvc {
+    /// Byte widths for x0..x7. Zero means the kernel does not read this slot.
+    pub inputs: [u8; 8],
+    /// Whether the service returns a value in x0.
+    pub result: bool,
+    /// Additional returned registers starting at x1.
+    pub extra: u8,
+    /// Exit and exception-return services do not resume after the trap.
+    pub noreturn: bool,
+}
+
+/// In register order, including scratch registers cleared on return.
+const HORIZON_REGISTERS: &[&str] = &[
+    "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+    "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+];
+
 /// The family's registers, resolved against the loaded language.
 struct SyscallStorage {
     family: SyscallFamily,
@@ -266,11 +291,12 @@ fn resolve(data: &Funcdata, family: SyscallFamily) -> Option<SyscallStorage> {
     };
     let result = reg(family.result())?;
     let wide = result.1 == 8;
-    let inputs = family
-        .inputs(wide)
-        .iter()
-        .map(|nm| reg(nm))
-        .collect::<Option<Vec<_>>>()?;
+    let names = if data.get_arch().horizon_svc.is_some() {
+        HORIZON_REGISTERS
+    } else {
+        family.inputs(wide)
+    };
+    let inputs = names.iter().map(|nm| reg(nm)).collect::<Option<Vec<_>>>()?;
     let error = family.error_flag().and_then(reg);
     Some(SyscallStorage { family, result, inputs, error })
 }
@@ -294,7 +320,7 @@ fn is_syscall(data: &Funcdata, op: OpId) -> bool {
     u32::try_from(index).is_ok_and(|i| data.get_arch().syscall_regs_userops.contains(&i))
 }
 
-/// Is `op` the `syscall_error()` this pass placed after a system call?
+/// A fresh secondary kernel result (error flag or Horizon output register).
 pub fn is_error_flag(data: &Funcdata, op: OpId) -> bool {
     is_error_flag_op(data.obank(), data.vbank(), op)
 }
@@ -305,7 +331,11 @@ pub fn is_error_flag_op(obank: &PcodeOpBank, vbank: &VarnodeBank, op: OpId) -> b
         o.code() == OpCode::CPUI_CALLOTHER
             && o.get_in(0)
                 .and_then(|v| vbank.get(v))
-                .is_some_and(|v| v.is_constant() && v.get_offset() == BUILTIN_SYSCALL_ERROR as u64)
+                .is_some_and(|v| {
+                    v.is_constant()
+                        && (v.get_offset() == BUILTIN_SYSCALL_ERROR as u64
+                            || v.get_offset() == BUILTIN_SVC_RESULT as u64)
+                })
     })
 }
 
@@ -592,8 +622,65 @@ fn read_set(data: &Funcdata, op: OpId, regs: &SyscallStorage) -> Vec<(Address, i
     std::iter::once(number).chain(&args[..count]).cloned().collect()
 }
 
+/// Horizon takes its number from the immediate, never from Linux's x8.
+fn rewrite_horizon(
+    data: &mut Funcdata,
+    op: OpId,
+    regs: &SyscallStorage,
+    lookup: HorizonLookup,
+) -> KunaResult<bool> {
+    let call = data.obank().get(op).expect("syscallregs: stale system call");
+    let Some(abi) = call
+        .get_in(1)
+        .and_then(|v| data.vbank().get(v))
+        .filter(|v| v.is_constant())
+        .and_then(|v| u16::try_from(v.get_offset()).ok())
+        .and_then(lookup)
+    else {
+        return Ok(false);
+    };
+    let pc = call.get_addr().clone();
+    let mut slot = 2;
+    for (width, (addr, _)) in abi.inputs.into_iter().zip(&regs.inputs) {
+        if width != 0 {
+            let vn = data.new_varnode(int4::from(width), addr, None);
+            data.op_insert_input(op, vn, slot)?;
+            slot += 1;
+        }
+    }
+    if abi.noreturn {
+        return Ok(slot != 2);
+    }
+    if abi.result {
+        data.new_varnode_out(regs.result.1, &regs.result.0, op)?;
+    }
+    let first = usize::from(abi.result);
+    for (index, (addr, size)) in regs.inputs.iter().enumerate().skip(first).rev() {
+        let output = if index < first + usize::from(abi.extra) {
+            let output = new_secondary(data, op, BUILTIN_SVC_RESULT, 3)?;
+            let status = data.new_varnode(regs.result.1, &regs.result.0, None);
+            data.op_set_input(output, status, 1)?;
+            let number = data.new_constant(4, index as u64);
+            data.op_set_input(output, number, 2)?;
+            output
+        } else {
+            let clear = data.new_op(1, pc.clone());
+            data.op_set_opcode_code(clear, OpCode::CPUI_COPY);
+            let zero = data.new_constant(*size, 0);
+            data.op_set_input(clear, zero, 0)?;
+            clear
+        };
+        data.new_varnode_out(*size, addr, output)?;
+        data.op_insert_after(output, op);
+    }
+    Ok(true)
+}
+
 /// Give one matched `CALLOTHER` its register effects.
-fn rewrite(data: &mut Funcdata, op: OpId, regs: &SyscallStorage) -> KunaResult<()> {
+fn rewrite(data: &mut Funcdata, op: OpId, regs: &SyscallStorage) -> KunaResult<bool> {
+    if let Some(lookup) = data.get_arch().horizon_svc {
+        return rewrite_horizon(data, op, regs, lookup);
+    }
     let reads = read_set(data, op, regs);
     let base = data.obank().get(op).map(|o| o.num_input()).unwrap_or(1);
     for (i, (addr, size)) in reads.iter().enumerate() {
@@ -604,28 +691,32 @@ fn rewrite(data: &mut Funcdata, op: OpId, regs: &SyscallStorage) -> KunaResult<(
     if let Some((addr, size)) = &regs.error {
         define_error_flag(data, op, addr, *size)?;
     }
+    Ok(true)
+}
+
+/// Write the MIPS or PowerPC failure flag immediately after the trap.
+fn define_error_flag(data: &mut Funcdata, op: OpId, addr: &Address, size: int4) -> KunaResult<()> {
+    let flag = new_secondary(data, op, BUILTIN_SYSCALL_ERROR, 1)?;
+    data.new_varnode_out(size, addr, flag)?;
+    data.op_insert_after(flag, op);
     Ok(())
 }
 
-/// Write the error-flag register right after the system call at `op` with an
-/// opaque `syscall_error()`. Without the call flag the op has no side effect,
-/// so it dies with its last reader.
-fn define_error_flag(data: &mut Funcdata, op: OpId, addr: &Address, size: int4) -> KunaResult<()> {
+/// A secondary result has no side effects and dies with its last reader.
+fn new_secondary(data: &mut Funcdata, op: OpId, builtin: uint4, inputs: int4) -> KunaResult<OpId> {
     let pc = data
         .obank()
         .get(op)
         .map(|o| o.get_addr().clone())
         .ok_or_else(|| KunaError::lowlevel("syscallregs: stale system call"))?;
-    let flag = data.new_op(1, pc);
-    data.op_set_opcode_code(flag, OpCode::CPUI_CALLOTHER);
-    if let Some(o) = data.obank_mut().get_mut(flag) {
+    let output = data.new_op(inputs, pc);
+    data.op_set_opcode_code(output, OpCode::CPUI_CALLOTHER);
+    if let Some(o) = data.obank_mut().get_mut(output) {
         o.clear_flag(pcodeop_flags::call);
     }
-    let id = data.new_constant(4, BUILTIN_SYSCALL_ERROR as u64);
-    data.op_set_input(flag, id, 0)?;
-    data.new_varnode_out(size, addr, flag)?;
-    data.op_insert_after(flag, op);
-    Ok(())
+    let id = data.new_constant(4, builtin as u64);
+    data.op_set_input(output, id, 0)?;
+    Ok(output)
 }
 
 /// (kuna) `ActionSyscallRegs`: give the ARM, AArch64, RISC-V, MIPS and PowerPC
@@ -679,7 +770,7 @@ impl Action for ActionSyscallRegs {
         };
         let mut changed = 0;
         for op in found {
-            if rewrite(data, op, &regs).is_ok() {
+            if let Ok(true) = rewrite(data, op, &regs) {
                 changed = 1;
             }
         }
@@ -718,7 +809,8 @@ pub fn reads_as_argument(data: &Funcdata, op: OpId, vn: crate::context::VarnodeI
     data.get_arch().syscall_regs
         && is_syscall(data, op)
         && data.obank().get(op).is_some_and(|o| {
-            o.get_out().is_some() && (1..o.num_input()).any(|i| o.get_in(i) == Some(vn))
+            (o.get_out().is_some() || (data.get_arch().horizon_svc.is_some() && o.num_input() > 2))
+                && (1..o.num_input()).any(|i| o.get_in(i) == Some(vn))
         })
 }
 

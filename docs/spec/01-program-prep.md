@@ -241,6 +241,13 @@ pointer and checks each frame against its index entry and preceding CIE.
 Only the validated record span is exposed to the ELF function-start scanner.
 Missing or invalid optional tables do not prevent segment loading.
 
+Only NSO text is eligible for Horizon SVC wrapper recognition. Existing
+symbol names win. Recognized wrappers with known declarations supply
+address-bound prototypes before user assertions. The default ABI is shared;
+`KUNA_HORIZON_PROFILE=switch2` additionally enables Switch 2 mappings.
+[NSO flag bit 6](https://switchbrew.org/wiki/NSO0#Flags) indicates execute-only
+memory, not a console generation.
+
 The Intel HEX reader (`decompiler/crates/kuna-analysis/src/loader/ihex.rs (read)`)
 validates record lengths, checksums, and EOF. A segment or linear extension
 replaces the base for later data addresses. Start records carry either CS:IP

@@ -1899,6 +1899,17 @@ names import stubs without loading other modules. It applies module-local
 RELA and packed RELR fixups, leaving external pointers unresolved. Stripped SDK routines
 without symbol or import evidence still need a matching FID or BSim library.
 
+Horizon SVC wrapper names and known prototypes apply automatically to NSO
+modules. For a known Switch 2 module, use
+`KUNA_HORIZON_PROFILE=switch2 kuna functions main --filter '^svc'`.
+NSO0 does not identify the console generation, so the default covers only
+the shared ABI. Unknown services keep their original names.
+
+Inside a recognized wrapper, `CallSupervisor` takes the service number
+and kernel inputs. `svc_result(status, 1)` denotes the value returned in
+`x1` by that call, not a second system call. Use `--option syscallregs off`
+to inspect the original instruction model.
+
 ### UEFI TE images
 
 UEFI TE images are recognized directly on `decompile`,

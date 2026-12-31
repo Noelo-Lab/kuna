@@ -17,7 +17,7 @@ from elftools.elf.elffile import ELFFile
 import lz4.block
 
 ROOT = Path(__file__).resolve().parent
-SOURCES = ['minimal.c', 'segments.c', 'dynamic.cpp', 'unwind.c']
+SOURCES = ['minimal.c', 'segments.c', 'dynamic.cpp', 'unwind.c', 'services.S']
 
 
 def build(source, tmp, flags=('-O2',), link_flags=()):

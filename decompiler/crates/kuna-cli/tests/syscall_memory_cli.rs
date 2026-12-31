@@ -228,6 +228,76 @@ fn decompile_image(function: &str, image: Vec<u8>, option: Option<&str>) -> Stri
     }
 }
 
+fn nso(words: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 0x100];
+    bytes[..4].copy_from_slice(b"NSO0");
+    bytes[0x10..0x14].copy_from_slice(&0x100u32.to_le_bytes());
+    bytes[0x18..0x1c].copy_from_slice(&(words.len() as u32 * 4).to_le_bytes());
+    bytes.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    bytes
+}
+
+#[test]
+fn horizon_saved_pointer_is_not_a_kernel_input_or_return_value() {
+    let image = nso(&[0xf81f0fe0, 0xd4000021, 0xf94003e2, 0xf9000041, 0x910043ff, 0xd65f03c0]);
+    let text = decompile_image("svcSetHeapSize", image.clone(), None);
+    assert!(text.contains("CallSupervisor(1,size)"), "{text}");
+    assert!(text.contains("*out =") && text.contains("svc_result("), "{text}");
+    assert!(!text.contains("return (unsigned int)out"), "{text}");
+    let off = decompile_image("svcSetHeapSize", image, Some("off"));
+    assert!(off.contains("CallSupervisor(1);") && !off.contains("svc_result("), "{off}");
+}
+
+#[test]
+fn horizon_query_memory_preserves_the_input_after_the_saved_pointer() {
+    let image = nso(&[0xf81f0fe1, 0xd40000c1, 0xf84107e2, 0xb9000041, 0xd65f03c0]);
+    let text = decompile_image("svcQueryMemory", image, None);
+    assert!(text.contains("CallSupervisor(6,info,addr)"), "{text}");
+    assert!(text.contains("*page =") && text.contains("svc_result("), "{text}");
+}
+
+#[test]
+fn horizon_outputs_are_distinct_and_share_one_trap() {
+    let image = nso(&[
+        0xa9bf07e0, 0xd40008a1, 0xf94003e3, 0xb9000061, 0xf94007e3,
+        0xb9000062, 0x910043ff, 0xd65f03c0,
+    ]);
+    let text = decompile_image("svcCreateEvent", image, None);
+    assert_eq!(text.matches("CallSupervisor(").count(), 1, "{text}");
+    assert_eq!(text.matches("svc_result(").count(), 2, "{text}");
+    assert!(text.contains(",1)") && text.contains(",2)"), "{text}");
+    assert!(text.contains("*server =") && text.contains("*client ="), "{text}");
+}
+
+#[test]
+fn horizon_direct_void_and_unknown_calls_do_not_read_linux_x8() {
+    let text = decompile_image("svcSleepThread", nso(&[0xd4000161, 0xd65f03c0]), None);
+    assert!(text.contains("CallSupervisor(0xb,ns);"), "{text}");
+    let text = decompile_image("svcCloseHandle", nso(&[0xd40002c1, 0xd65f03c0]), None);
+    assert!(text.contains("CallSupervisor(0x16,handle)") && !text.contains("return handle;"), "{text}");
+    let image = nso(&[0xd28007e8, 0xd41fffe1, 0xd65f03c0]);
+    let unknown = decompile_image("0x7100000000", image, Some("on"));
+    assert!(unknown.contains("CallSupervisor(0xffff);"), "{unknown}");
+}
+
+#[test]
+fn horizon_return_clears_non_output_registers_before_the_next_trap() {
+    // mov w0,#17; svc SleepThread; svc CloseHandle; ret
+    let image = nso(&[0x52800220, 0xd4000161, 0xd40002c1, 0xd65f03c0]);
+    let text = decompile_image("0x7100000000", image, None);
+    assert!(
+        text.contains("CallSupervisor(0xb,0x11)") || text.contains("CallSupervisor(0xb,17)"),
+        "{text}"
+    );
+    assert!(text.contains("CallSupervisor(0x16,0)"), "{text}");
+
+    // x17 is scratch, outside the service argument bank.
+    let image = nso(&[0xd2800231, 0xd40003c1, 0xaa1103e0, 0xd40002c1, 0xd65f03c0]);
+    let text = decompile_image("0x7100000000", image, None);
+    assert!(text.contains("CallSupervisor(0x1e)"), "{text}");
+    assert!(text.contains("CallSupervisor(0x16,0)"), "{text}");
+}
+
 #[test]
 fn system_call_reloads_the_memory_it_may_replace() {
     for text in [

@@ -1471,6 +1471,8 @@ pub struct ArchContext {
     /// its setup registers and write its result?  Read by
     /// [`ActionSyscallRegs`](crate::p2_lift::kuna_syscallregs::ActionSyscallRegs).
     pub syscall_regs: bool,
+    /// Horizon service lookup for an AArch64 NSO, keyed by the SVC immediate.
+    pub horizon_svc: Option<crate::kuna_syscallregs::HorizonLookup>,
     /// (kuna) The processor family of the loaded language, when `syscallregs`
     /// models it.
     pub syscall_regs_family: Option<crate::p2_lift::kuna_syscallregs::SyscallFamily>,
@@ -2174,6 +2176,7 @@ impl ArchContext {
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
             syscall_regs: false,
+            horizon_svc: None,
             syscall_regs_family: None,
             syscall_regs_userops: Vec::new(),
             peb_names: false,
