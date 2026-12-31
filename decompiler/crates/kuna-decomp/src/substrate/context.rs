@@ -1638,6 +1638,9 @@ pub struct ArchContext {
     /// drop its signaling-NaN quieting
     /// ([`crate::p3_dataflow::kuna_floatquiet`]); fixtures default to off.
     pub nan_ignore_compare: bool,
+    /// (kuna) A NaN test is an instruction of its own (MIPS `c.un`), never part of an
+    /// ordered comparison's lift, so `nanignore compare` keeps it.
+    pub nan_test_explicit: bool,
     /// The data-type factory (C++ `glb->types`), shared from the real
     /// [`crate::architecture::Architecture`] through `build_arch_handle`.
     /// `ActionInferTypes` reaches `getBase`/`getTypePointer`/`down_chain` through
@@ -2185,6 +2188,7 @@ impl ArchContext {
             // enabled state at registration, not this flag.
             nan_ignore_all: false,
             nan_ignore_compare: false,
+            nan_test_explicit: false,
             types: None,
             internal_strings: None,
             max_jumptable_size: 0,

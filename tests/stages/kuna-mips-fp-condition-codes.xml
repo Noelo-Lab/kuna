@@ -1,6 +1,6 @@
 <decompilertest>
 <binaryimage arch="MIPS:BE:64:default:default">
-<!-- gcc 12 -march=mips64r2 -Os (the last two are hand-written):
+<!-- gcc 12 -march=mips64r2 -Os (order, atleast and within are hand-written):
   double sel2(double a,double b,double c,double d){ double x=a<b?c:d; double y=c<=d?a:b; return x*y; }
   int cmp3(double a,double b){ return (a>b)-(a<b); }
   int f4(float a,float b,float c,float d){ return (a<b)+2*(b<c)+4*(c<d)+8*(d<a); }
@@ -8,7 +8,8 @@
   int clz32(unsigned x){ return __builtin_clz(x); }
   unsigned long rorv(unsigned long x,unsigned n){ n&=63; return (x>>n)|(x<<(-n&63)); }
   order: c.olt.d $fcc7,a,b ; c.olt.d $fcc0,b,a ; bc1t $fcc7 returns 3, bc1f $fcc0 returns 2, else 1
-  atleast: c.ult.d $fcc0,a,b ; bc1f returns 2, else 1 -->
+  atleast: c.ult.d $fcc0,a,b ; bc1f returns 2, else 1
+  within: c.un.d $fcc0,a,a ; c.ule.d $fcc1,a,b ; bc1t $fcc0 returns 1, bc1t $fcc1 returns 2, else 1 -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 462d603c 462f713e 46207806 45040002 46217011 46206346 03e00008 462d0002
 462c6e3c 462d633c 24030001 24020001 00181801 000c1001 03e00008 00621023
@@ -18,6 +19,7 @@
 03e00008 00a41056
 462d673c 462c683c 451d0007 00000000 45000003 00000000 03e00008 24020001 03e00008 24020002 03e00008 24020003
 462d6035 45000003 00000000 03e00008 24020001 03e00008 24020002
+462c6031 45010004 00000000 462d6137 45050003 00000000 03e00008 24020001 03e00008 24020002
 </bytechunk>
 <symbol space="ram" offset="0x1000" name="sel2"/>
 <symbol space="ram" offset="0x1020" name="cmp3"/>
@@ -27,6 +29,7 @@
 <symbol space="ram" offset="0x10a4" name="rorv"/>
 <symbol space="ram" offset="0x10ac" name="order"/>
 <symbol space="ram" offset="0x10dc" name="atleast"/>
+<symbol space="ram" offset="0x10f8" name="within"/>
 </binaryimage>
 <script>
 <com>option ctypes on</com>
@@ -38,6 +41,7 @@
 <com>parse line extern unsigned long rorv(unsigned long x,unsigned int n);</com>
 <com>parse line extern int order(double a,double b);</com>
 <com>parse line extern int atleast(double a,double b);</com>
+<com>parse line extern int within(double a,double b);</com>
 <com>lo fu sel2</com><com>decompile</com><com>print C</com>
 <com>lo fu cmp3</com><com>decompile</com><com>print C</com>
 <com>lo fu f4</com><com>decompile</com><com>print C</com>
@@ -46,6 +50,7 @@
 <com>lo fu rorv</com><com>decompile</com><com>print C</com>
 <com>lo fu order</com><com>decompile</com><com>print C</com>
 <com>lo fu atleast</com><com>decompile</com><com>print C</com>
+<com>lo fu within</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="Two compares on different condition codes each decide their own select" min="1" max="1">v1 = d;
@@ -65,6 +70,9 @@ if \(!\(b &lt; a\)\)
 return 2;
 return 1;</stringmatch>
 <stringmatch name="c.ult is false only when b is at most a" min="1" max="1">if \(b &lt;= a\)
+return 2;
+return 1;</stringmatch>
+<stringmatch name="A NaN test before c.ule stays" min="1" max="1">if \(\(!NAN\(a\)\) &amp;&amp; \(!\(b &lt; a\)\)\)
 return 2;
 return 1;</stringmatch>
 </decompilertest>

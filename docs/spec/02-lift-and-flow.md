@@ -5291,7 +5291,9 @@ The predicates that are true for a NaN have no NaN test. "Unordered or less" is
 equal" is `!(fs < ft || ft < fs)`. The equivalent `fs < ft || nan(fs) ||
 nan(ft)` loses its NaN case to `nanignore` (chapter 03) while the flag is packed
 into the FCSR, which printed `c.ueq` as `==`. Release 6 `cmp.ueq`, `cmp.ne` and
-their signalling forms use the same expressions.
+their signalling forms use the same expressions. A NaN test is then always an
+instruction the program contains, such as `c.un`, and `nanignore compare` keeps
+it on MIPS (chapter 03).
 
 On a 64-bit processor `clz` and `clo` count the low 32 bits of the register and
 sign-extend the count, and `drotrv` by s ORs the value shifted right by s with

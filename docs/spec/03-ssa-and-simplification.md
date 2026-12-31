@@ -2512,6 +2512,14 @@ and `Funcdata::clone_op`). Dropping it was harmless while both sides were
 approximated, because the two approximations cancelled; beside an exact
 comparison it changes the value for a NaN.
 
+On MIPS the comparison arm of `RuleIgnoreNan` does not run
+(`ArchContext::nan_test_explicit`, `decompiler/crates/kuna-decomp/src/substrate/context.rs`).
+The arm hides the parity test an x86 compiler adds to every `==`. A MIPS compare
+decides the unordered case by itself, so a `c.un` comes from the source:
+`isnan(x)`, `isfinite(x)` or `fpclassify`. Dropping it before
+`c.ule x,max` sent a NaN down the finite path. The guarded folds above still
+run, and `nanignore all` still removes every test.
+
 The upstream rule set is ported across eight files in C++ definition order —
 `ruleaction.cc` split at class boundaries. The map, by dominant theme (named
 rules are representative, not exhaustive; a rule's registration row in

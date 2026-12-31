@@ -4631,6 +4631,7 @@ impl Architecture {
         // `RuleIgnoreNan` reaches it via `glb`.
         ctx.nan_ignore_all = self.nan_ignore_all;
         ctx.nan_ignore_compare = self.nan_ignore_compare;
+        ctx.nan_test_explicit = self.archid.starts_with("MIPS:");
         // Share the populated data-type factory so `ActionInferTypes` (run via
         // `glb`) reaches the same interned core types this side cached.
         ctx.types = Some(self.types_rc());
