@@ -531,6 +531,13 @@ impl SubvariableFlow {
         (Some(res), inworklist)
     }
 
+    fn stands_for_itself(&self, vn: VarnodeId) -> bool {
+        self.varmap.get(&vn).is_some_and(|&id| {
+            let node = self.rv(id);
+            node.def.is_none() && node.replacement == Some(vn)
+        })
+    }
+
     // -------------------------------------------------------------------------
     // createOp / createOpDown (subflow.cc:159-197)
     // -------------------------------------------------------------------------
@@ -1053,7 +1060,10 @@ impl SubvariableFlow {
             let outvn = data.read_op(op).expect("stale op").get_out();
             let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark()
+                    && !is_call
+                    && !self.stands_for_itself(ov)
+                {
                     continue;
                 }
             }
@@ -1850,7 +1860,10 @@ impl SubvariableFlow {
             let outvn = data.read_op(op).expect("stale op").get_out();
             let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark()
+                    && !is_call
+                    && !self.stands_for_itself(ov)
+                {
                     continue;
                 }
             }
@@ -4510,6 +4523,96 @@ impl SplitDatatype {
         Ok(())
     }
 
+    // Follow exactly one field or array selection, in bytes. The preflight and
+    // the IR builder must choose the same path through nested components.
+    fn pointer_step(
+        &mut self,
+        tmp_type: &Rc<Datatype>,
+        cur_off: int8,
+        match_type: &Rc<Datatype>,
+        is_input: bool,
+    ) -> KunaResult<(Rc<Datatype>, Rc<Datatype>, int8)> {
+        let new_off: int8;
+        let new_type: Rc<Datatype>;
+        if cur_off < 0 || cur_off >= tmp_type.get_size() as int8 {
+            // An offset not within the data-type indicates an array.
+            new_type = Rc::clone(tmp_type);
+            // A zero-sized type (an empty C++ class, an unsized array) has no element
+            // stride to wrap by: Ghidra's `%` is undefined here, ours panicked
+            // ("remainder with a divisor of zero"). Give up on this split instead.
+            let stride = i64::from(tmp_type.get_size());
+            new_off = array_elem_offset(cur_off, stride).ok_or_else(|| {
+                KunaError::lowlevel("SplitDatatype: buildPointers on a zero-sized type")
+            })?;
+        } else {
+            let (sub, so) = tmp_type.get_sub_type(cur_off)?;
+            match sub {
+                Some(s) => {
+                    new_type = s;
+                    new_off = so;
+                }
+                None => {
+                    // Null only for a hole in a structure; use precomputed type.
+                    new_type = Rc::clone(match_type);
+                    new_off = 0;
+                }
+            }
+        }
+        let res_type = if new_type.needs_resolution() {
+            self.resolver.resolve(if is_input { 0 } else { 1 }, &new_type)
+        } else {
+            Rc::clone(&new_type)
+        };
+        Ok((new_type, res_type, new_off))
+    }
+
+    // Validate both sides of a memory copy before creating *any* ops. In a
+    // word space, rounding a field displacement down can load the preceding
+    // field twice, or have two stores overwrite the same word.
+    fn addressable_pieces(&mut self, root: &RootPointer, is_input: bool) -> KunaResult<bool> {
+        let ptr = root.ptr_type.as_ref().expect("root ptrType");
+        let unit = i64::from(ptr.get_word_size().expect("pointer wordsize"));
+        if unit == 1 {
+            return Ok(true);
+        }
+        let base = ptr.get_ptr_to().expect("pointer ptrTo");
+        for i in 0..self.data_type_pieces.len() {
+            let piece = &self.data_type_pieces[i];
+            let target = Rc::clone(if is_input { &piece.in_type } else { &piece.out_type });
+            let mut off = i64::from(root.base_offset) + i64::from(piece.offset);
+            if off % unit != 0 || i64::from(target.get_size()) % unit != 0 {
+                return Ok(false);
+            }
+            let mut parent = Rc::clone(&base);
+            loop {
+                let (_, child, rest) = self.pointer_step(&parent, off, &target, is_input)?;
+                // An offset in tail padding cannot be selected by this type.
+                if rest % unit != 0 || rest >= i64::from(child.get_size()) {
+                    return Ok(false);
+                }
+                if Rc::ptr_eq(&parent, &child) || parent.get_metatype() == type_metatype::TYPE_ARRAY {
+                    // build_pointers indexes by size. A padded or fractional
+                    // step cannot name this element in whole words.
+                    let stride = i64::from(child.get_size());
+                    if stride <= 0 || child.get_size() != child.get_align_size()
+                        || stride % unit != 0 || (off - rest) % stride != 0
+                    {
+                        return Ok(false);
+                    }
+                }
+                if child.get_size() <= target.get_size() {
+                    if rest != 0 {
+                        return Ok(false);
+                    }
+                    break;
+                }
+                parent = child;
+                off = rest;
+            }
+        }
+        Ok(true)
+    }
+
     /// Build a series of PTRSUB/PTRADD ops at different offsets given a root
     /// pointer (C++ `SplitDatatype::buildPointers`, subflow.cc:2620).
     // C++ signature: buildPointers(Varnode *rootVn, TypePointer *ptrType, int4
@@ -4540,37 +4643,8 @@ impl SplitDatatype {
             let mut tmp_type = Rc::clone(&base_type);
             let mut in_ptr = root_vn;
             loop {
-                let new_off: int8;
-                let new_type: Rc<Datatype>;
-                if cur_off < 0 || cur_off >= tmp_type.get_size() as int8 {
-                    // An offset not within the data-type indicates an array.
-                    new_type = Rc::clone(&tmp_type);
-                    // A zero-sized type (an empty C++ class, an unsized array) has no element
-                    // stride to wrap by: Ghidra's `%` is undefined here, ours panicked
-                    // ("remainder with a divisor of zero"). Give up on this split instead.
-                    let stride = tmp_type.get_size() as int8;
-                    new_off = array_elem_offset(cur_off, stride).ok_or_else(|| {
-                        KunaError::lowlevel("SplitDatatype: buildPointers on a zero-sized type")
-                    })?;
-                } else {
-                    let (sub, so) = tmp_type.get_sub_type(cur_off)?;
-                    match sub {
-                        Some(s) => {
-                            new_type = s;
-                            new_off = so;
-                        }
-                        None => {
-                            // Null only for a hole in a structure; use precomputed type.
-                            new_type = Rc::clone(&match_type);
-                            new_off = 0;
-                        }
-                    }
-                }
-                let res_type = if new_type.needs_resolution() {
-                    self.resolver.resolve(if is_input { 0 } else { 1 }, &new_type)
-                } else {
-                    Rc::clone(&new_type)
-                };
+                let (new_type, res_type, new_off) =
+                    self.pointer_step(&tmp_type, cur_off, &match_type, is_input)?;
 
                 let new_op: OpId;
                 if Rc::ptr_eq(&tmp_type, &res_type)
@@ -4755,7 +4829,9 @@ impl SplitDatatype {
             return Ok(false); // Sanity check on output
         }
         let mut root = RootPointer::default();
-        if !root.find(data, &mut self.resolver, load_op, in_type)? {
+        if !root.find(data, &mut self.resolver, load_op, in_type)?
+            || !self.addressable_pieces(&root, true)?
+        {
             return Ok(false);
         }
         let mut ptr_varnodes: Vec<VarnodeId> = Vec::new();
@@ -4863,12 +4939,16 @@ impl SplitDatatype {
             }
         }
         let mut store_root = RootPointer::default();
-        if !store_root.find(data, &mut self.resolver, store_op, out_type)? {
+        if !store_root.find(data, &mut self.resolver, store_op, out_type)?
+            || !self.addressable_pieces(&store_root, false)?
+        {
             return Ok(false);
         }
         let mut load_root = RootPointer::default();
         if let Some(lop) = load_op {
-            if !load_root.find(data, &mut self.resolver, lop, &in_type)? {
+            if !load_root.find(data, &mut self.resolver, lop, &in_type)?
+                || !self.addressable_pieces(&load_root, true)?
+            {
                 return Ok(false);
             }
         }
@@ -6995,6 +7075,55 @@ mod tests {
     }
 
     #[test]
+    fn a_comparison_whose_result_stands_for_itself_reads_the_narrowed_argument() {
+        let mut fd = build_fd();
+        let block = {
+            let root = fd.bblocks_ref().root.unwrap();
+            fd.bblocks_mut().new_block_basic(root)
+        };
+        let emit = |fd: &mut Funcdata, opc: OpCode, size: int4, inputs: &[VarnodeId]| {
+            let at = Address::new(ram(fd), 0x1000);
+            let op = fd.new_op(inputs.len() as int4, at);
+            fd.op_set_opcode_code(op, opc);
+            for (slot, &vn) in inputs.iter().enumerate() {
+                fd.op_set_input(op, vn, slot as int4).unwrap();
+            }
+            let out = fd.new_unique_out(size, op).unwrap();
+            fd.op_insert_end(op, block);
+            fd.vbank_mut().get_mut(out).unwrap().set_consume(0xff);
+            (op, out)
+        };
+        let argument = mk_input(&mut fd, 0x40, 2);
+        fd.vbank_mut().get_mut(argument).unwrap().set_consume(0xff);
+        let bit = fd.new_constant(2, 1);
+        let one = fd.new_constant(2, 1);
+        let zero = fd.new_constant(4, 0);
+        let (_, masked) = emit(&mut fd, OpCode::CPUI_INT_AND, 2, &[argument, bit]);
+        let (compare, flag) = emit(&mut fd, OpCode::CPUI_INT_NOTEQUAL, 1, &[masked, one]);
+        let (extend, wide) = emit(&mut fd, OpCode::CPUI_INT_ZEXT, 2, &[flag]);
+        let (_, sum) = emit(&mut fd, OpCode::CPUI_INT_ADD, 2, &[masked, wide]);
+        emit(&mut fd, OpCode::CPUI_SUBPIECE, 1, &[sum, zero]);
+        fd.calc_nz_mask();
+
+        assert_eq!(RuleSubvarZext::new("test").apply_op(extend, &mut fd), 1);
+
+        let mut leaves = vec![fd.obank().get(compare).unwrap().get_in(0).unwrap()];
+        while let Some(id) = leaves.pop() {
+            let vn = fd.vbank().get(id).unwrap();
+            match vn.get_def() {
+                Some(def) => {
+                    let def = fd.obank().get(def).unwrap();
+                    leaves.extend((0..def.num_input()).filter_map(|slot| def.get_in(slot)));
+                }
+                None => assert!(
+                    vn.is_constant() || vn.get_addr().get_space().unwrap().get_name() == "ram",
+                    "the comparison still reads the location the argument was moved from"
+                ),
+            }
+        }
+    }
+
+    #[test]
     fn replacement_slots_match_dense_inputs_at_each_step() {
         for first in [0, 1, 15, 4095] {
             let mut inputs = ReplaceInputs::default();
@@ -7964,6 +8093,29 @@ mod tests {
         // `utmp *`, every piece was a hole and printed as `v10->field_0x2`.
         assert!(!finds_a_root_through("utmp"));
         assert!(finds_a_root_through("struct_3"), "a program's own structure still roots the split");
+    }
+
+    #[test]
+    fn word_loads_do_not_split_through_a_rounded_array_step() {
+        use crate::dtype::TypeFactoryImpl;
+        let types = TypeFactoryImpl::new();
+        types.set_max_basetype_size(8);
+        types.decode_alignment_map(&[(1, 1), (4, 4), (6, 4)]).unwrap();
+        for (size, can_split) in [(4, true), (6, false)] {
+            let element = types.get_base(size, type_metatype::TYPE_UNKNOWN).unwrap();
+            let array = types.get_type_array(8, Rc::clone(&element)).unwrap();
+            let mut split = SplitDatatype::new(3);
+            split.data_type_pieces.push(Component {
+                in_type: Rc::clone(&element), out_type: element, offset: 0,
+            });
+            let at = RootPointer {
+                ptr_type: Some(types.get_type_pointer(4, array, 2).unwrap()),
+                // Divisible by both the payload and its padded stride.
+                base_offset: 24,
+                ..RootPointer::default()
+            };
+            assert_eq!(split.addressable_pieces(&at, true).unwrap(), can_split);
+        }
     }
 
     #[test]

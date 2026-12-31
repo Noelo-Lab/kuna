@@ -1,0 +1,16 @@
+<decompilertest>
+<binaryimage arch="PIC-16:LE:16:PIC-16F">
+<!-- CALL 0x90 at code word 0x89 saves the byte offset 0x114 on HWSTACK.
+     The DATA register CM2CON1 at 0x114 is unrelated. -->
+<bytechunk space="CODE" offset="0x112">90200800000000000000000000000800</bytechunk>
+<symbol space="CODE" offset="0x112" name="save_link"/>
+</binaryimage>
+<script>
+  <com>load function save_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PIC hardware stack: numeric return offset" min="1" max="1">= 0x114;</stringmatch>
+<stringmatch name="PIC hardware stack: not a peripheral address" min="0" max="0">CM2CON1</stringmatch>
+</decompilertest>

@@ -1,0 +1,20 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- Back R6 up two words, push 0x1111 twice, then write 0x3333 to
+     (R6 - 2)[R1 &amp; 1]. Pop the second word into R0 and restore R6.
+     An odd R1 returns 0x3333, not the constant pushed before the store. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">02fefffe02b811110270027000b202fafffe03b9000100ca02bb3333025302b002b302fe000200af</bytechunk>
+<symbol space="ram" offset="0x1000" name="update"/>
+</binaryimage>
+<script>
+  <com>map param update::0 %R1 uint2 index</com>
+  <com>map return update::%R0 uint2</com>
+  <com>lo fu update</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WORD-FRAME #1: initialize the word read back" min="1" max="1">\[1\] = 0x1111;</stringmatch>
+<stringmatch name="WORD-FRAME #2: write the selected word" min="1" max="1">\[index &amp; 1\] = 0x3333;</stringmatch>
+<stringmatch name="WORD-FRAME #3: return the updated second word" min="1" max="1">return \w+\[1\];</stringmatch>
+</decompilertest>
