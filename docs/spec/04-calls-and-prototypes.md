@@ -12456,6 +12456,42 @@ writes one register (AArch64 `sdiv` and `msub`) leaves no quotient beside the
 remainder, so those targets are unchanged too. The stage test
 `tests/stages/gh1883-quotientreturn-x64.xml` covers the shapes above.
 
+### (kuna) The upper word a wide result leaves behind (`kuna_pairleftover.rs`)
+
+TriCore `mul e2,d4,d2; sh d15,d3,-4; ...; ld.w d2,[a4]; ret` takes a quotient from the
+upper word of a product and returns the `d2` it loads last. Heritage keeps the pair `e2`
+whole here, and the later write of `d2` becomes a PIECE of the old `d3` and the new `d2`.
+Nothing but the RETURN reads that PIECE, so `ActionReturnRecovery` accepted all eight bytes
+and the function printed `return CONCAT44(v1,*(unsigned int *)(...));`.
+
+`narrow_returns` (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_pairleftover.rs`, option
+`pairleftover`, default **on**) runs once the trials are fully checked. It narrows an active
+register trial to its lower half when the output model can return that half alone and the
+values merged into the RETURNs show either of these:
+
+- Every value that can reach the upper word is left over from a wide result. Something else
+  read each one while it stood in a pair that the returned lower word is not computed from.
+  The other read alone proves nothing: `r = a * b; if (r >> 32) g = 1; return r | 1;` keeps
+  both words. A read on one path does not vouch for a pair made on another, though a read
+  after the two merge vouches for both.
+- On one path the lower word is written while the upper half of the return register itself is
+  never written, and no argument arrives in that register. The caller would get an undefined
+  word, so no path returns a pair, even one that computes both words. `mov rax,rdi` is no such path: it moves a whole argument,
+  even where heritage has split `rdi` because `edi` is also read.
+
+An argument's upper half on any path keeps the pair whatever the other paths do. So does an
+upper word that a call may have written, and any value the bounded walk cannot follow. Unless
+another path leaves the word undefined, so does an upper word that was written on its own,
+since `g = q; return (u64)q << 32 | a % 7;` compiles to the same shape, and a lower word
+computed from either half. The lower half is then scored like any other register, which leaves a `void`
+function `void` if that word was used elsewhere too. A declared output is never touched.
+
+One case cannot be decided from the function alone: `g = r >> 32; return (r & ~0xffffffffull)
+| h;` can compile to the same code as `g = r >> 32; return h;`, and both print the 32-bit
+return. `option pairleftover off` returns both registers there. The stage tests are
+`tests/stages/kuna-pairleftover.xml` and `tests/stages/kuna-pairleftover-a64.xml`, where the
+return register is also an argument.
+
 ### (kuna) A trial under heritage's lane joins (`kuna_laneglue.rs`)
 
 x86-64 returns a `float` or `double` in `xmm0`. The floating output entry of

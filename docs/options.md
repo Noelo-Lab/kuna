@@ -1230,6 +1230,9 @@ Three tiers:
 | h = (h ^ *p) * 0x100000001b3 over char *p gives a different hash under -funsigned-char | [`signedchar`](#signedchar----on--off-default-on) |
 | '\0' <= (char)v1 is always true under the target ABI | [`signedchar`](#signedchar----on--off-default-on) |
 | the decompiled C of an AArch64 Linux binary only matches the binary with -fsigned-char | [`signedchar`](#signedchar----on--off-default-on) |
+| a function that returns an int prints unsigned long long | [`pairleftover`](#pairleftover----on--off-default-on) |
+| return CONCAT44(v1,...) whose upper half is a quotient or an uninitialized variable | [`pairleftover`](#pairleftover----on--off-default-on) |
+| a TriCore function that divides by a constant returns 64 bits | [`pairleftover`](#pairleftover----on--off-default-on) |
 
 ## Toggleable transforms
 
@@ -3626,6 +3629,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** On by default where it applies: C printed from an Android, Linux ARM, PowerPC or RISC-V binary computes the binary's values when compiled for that platform (`(signed char)*p`, `(signed char)v1 <= -1`). Set it off to get upstream's spelling, plain `char` for every signed byte, which is right only under a signed-`char` compiler such as the macOS or x86 default or `-fsigned-char`.
 - **Where / provenance:** P9/cast-policy · kuna · correctness-fix · kuna-signedchar
 - **Example:** `option signedchar off`
+
+### `pairleftover` -- on | off, default `on`
+
+- **Symptoms:** a function that returns an int prints unsigned long long; return CONCAT44(v1,...) whose upper half is a quotient or an uninitialized variable; a TriCore function that divides by a constant returns 64 bits.
+- **What it does:** Return only the lower register of a pair whose upper word is a leftover. An instruction that writes a register pair, such as TriCore `mul e2,d4,d2`, can leave a word in the upper register that the function used as scratch before it wrote its result to the lower one. When on, the return is narrowed if every value that can reach the upper word was read for something else while it stood in a pair the returned lower word is not computed from, or if one path writes the lower register and never the upper one. An argument, a call result or a value that cannot be followed on any path keeps the pair.
+- **When to flip:** On by default. The same code can come from a function that replaces the lower word of a pair it also inspects (`g = r >> 32; return (r & ~0xffffffffull) | h;`), whose upper word is then lost. Set it off for such a function to get both registers back.
+- **Where / provenance:** P4/output-prototype · kuna · correctness-fix · kuna-pairleftover
+- **Example:** `option pairleftover off`
 
 ## Programmatic use
 
