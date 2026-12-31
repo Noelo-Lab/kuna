@@ -190,6 +190,8 @@ pub struct Ledger {
     /// ([`used_storage`]), or computes with once a function returning it hands
     /// it back.
     pub used: BTreeMap<(int4, uintb), Vec<(Address, int4)>>,
+    pub used_in_machine_code: BTreeSet<(int4, uintb)>,
+    pub forced_before_use: BTreeSet<(int4, uintb)>,
     /// Per function, the callees whose result it returns as it is ([`hands_on`]).
     pub handed: BTreeMap<(int4, uintb), BTreeSet<(int4, uintb)>>,
     /// Per function whose last decompile returned a zero-extended word trimmed
@@ -205,7 +207,8 @@ pub struct Ledger {
     pub wide_due: BTreeSet<(int4, uintb)>,
     /// The called functions [`due`] has to look at again: those whose claims,
     /// recovered return, return storage, forced storage or withdrawal changed
-    /// since it last looked, and those it last forced or withdrew.
+    /// since it last looked, those it last forced or withdrew, and those it
+    /// forced before any use that have one since.
     pub unsettled: BTreeSet<(int4, uintb)>,
 }
 
@@ -823,6 +826,9 @@ fn file_use(arch: &mut Architecture, callee: (int4, uintb), storage: (Address, i
         if uses.contains(&storage) {
             continue;
         }
+        if ledger.forced_before_use.contains(&k) {
+            ledger.unsettled.insert(k);
+        }
         uses.push(storage.clone());
         if ledger.words.get(&k).is_some_and(|w| widens(&storage, w)) {
             ledger.wide_due.insert(k);
@@ -1019,7 +1025,8 @@ pub(crate) fn read_storage(out: &crate::varnode::Varnode) -> Option<(Address, in
 ///
 /// Only the callees in `unsettled` are looked at. A callee's verdict reads
 /// nothing but its own claims, recovered return, return storage, forced storage
-/// and withdrawal, and one that forces or withdraws it changes them so that it
+/// and withdrawal (and its uses, if it was forced before any), and one that
+/// forces or withdraws it changes them so that it
 /// comes out empty the next time, so every other callee would come out as it
 /// did when it was last looked at: with nothing to do.
 pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
@@ -1047,6 +1054,13 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
             }
             Some(_) if ledger.withdrawn.contains(callee) => {}
             Some(_) if !agree => withdraw.push(*callee),
+            Some(_)
+                if ledger.forced_before_use.contains(callee)
+                    && ledger.used.contains_key(callee)
+                    && ledger.returns.get(callee) == Some(&Returns::Void) =>
+            {
+                force.push((*callee, widest))
+            }
             Some((addr, _))
                 if low.is_some() && ledger.returns.get(callee) == Some(&Returns::Void) && *addr != widest.0 =>
             {
@@ -1060,6 +1074,11 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
     ledger.displacing.extend(displace);
     let mut out = BTreeSet::new();
     for (callee, storage) in force {
+        if ledger.used.contains_key(&callee) {
+            ledger.forced_before_use.remove(&callee);
+        } else {
+            ledger.forced_before_use.insert(callee);
+        }
         ledger.forced.insert(callee, storage);
         out.insert(callee);
     }
@@ -1490,7 +1509,10 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_wide_return(own.and_then(|k| arch.kuna_voidret.wide.get(&k).cloned()));
     let withdrawn = own.is_some_and(|k| arch.kuna_voidret.withdrawn.contains(&k));
     data.kuna_set_float_return_withdrawn(withdrawn);
-    data.kuna_set_return_computed_with(own.is_some_and(|k| arch.kuna_voidret.used.contains_key(&k)));
+    data.kuna_set_return_computed_with(own.is_some_and(|k| {
+        arch.kuna_voidret.used.contains_key(&k)
+            || arch.kuna_voidret.used_in_machine_code.contains(&k)
+    }));
     let Some((addr, size)) =
         own.filter(|_| !withdrawn).and_then(|k| handed_back(arch, k).or_else(|| arch.kuna_voidret.forced.get(&k).cloned()))
     else {
@@ -1827,12 +1849,41 @@ fn score_trial(
 /// with gcc's `-fipa-ra` may be reading its own value past the call. The caller has
 /// to compute with the value ([`used_storage`]) as well: `if (p) free(p);` compiles to the
 /// same code, and what `free` leaves in the register is often still there where a
-/// caller returns or passes it on.
+/// caller returns or passes it on. Decompiled alone, a read in the callers' machine
+/// code counts as computing with it.
 /// [`defined_width`] has already refused an entry value that is no argument.
 ///
 /// [`AncestorRealistic`]: crate::funcdata_varnode::AncestorRealistic
 fn leaves_argument(data: &Funcdata, r: crate::context::OpId, slot: int4) -> bool {
-    data.obank().get(r).and_then(|o| o.get_in(slot)).and_then(|vn| data.vbank().get(vn)).is_some_and(|v| v.is_input())
+    data.obank()
+        .get(r)
+        .and_then(|o| o.get_in(slot))
+        .is_some_and(|vn| left_in_place(data, vn, &mut BTreeSet::new()))
+}
+
+fn left_in_place(
+    data: &Funcdata,
+    vn: crate::context::VarnodeId,
+    seen: &mut BTreeSet<crate::context::VarnodeId>,
+) -> bool {
+    use kuna_num::opcodes::OpCode;
+    if !seen.insert(vn) {
+        return true;
+    }
+    let Some(node) = data.vbank().get(vn) else {
+        return false;
+    };
+    let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else {
+        return node.is_input();
+    };
+    matches!(def.code(), OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL)
+        && (0..def.num_input())
+            .filter_map(|k| def.get_in(k))
+            .all(|from| {
+                data.vbank().get(from).is_some_and(|v| {
+                    v.get_addr() == node.get_addr() && v.get_size() == node.get_size()
+                }) && left_in_place(data, from, seen)
+            })
 }
 
 /// Does a live RETURN read the trial as pieces that each merge on their own?
