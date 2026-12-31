@@ -1530,7 +1530,7 @@ fn a_wide_argument_read_through_the_frame_is_a_parameter_that_calls_pass() {
         line.unwrap_or_else(|| panic!("{value}: {c}")).trim().split_once(" = ").unwrap().0
     };
     let [w0, _, w2, _] = ["a0", "a1", "a2", "a3"].map(stored);
-    let [low, high] = [w0, w2].map(|word| word.strip_prefix("*(unsigned int *)").unwrap_or_else(|| panic!("{word}: {c}")));
+    let [low, high] = [w0, w2].map(|word| word.strip_prefix("*(int *)").unwrap_or_else(|| panic!("{word}: {c}")));
     let argument = format!("CONCAT44((unsigned long)*{high},(unsigned long)*{low}));");
     let call = sender.find("wide(").unwrap_or_else(|| panic!("{c}"));
     assert!(sender[call..].lines().next().unwrap().ends_with(&argument), "{argument}: {c}");
