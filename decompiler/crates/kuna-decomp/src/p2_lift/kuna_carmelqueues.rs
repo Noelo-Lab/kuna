@@ -134,6 +134,12 @@ fn is_cut(data: &Funcdata, id: OpId) -> bool {
 impl Queues {
     fn at(&self, entry: u64) -> Edges { self.edges.get(&entry).copied().unwrap_or(CONTRACT) }
 
+    /// Does everything in flight land at a call of the function at `entry`, and at its returns?
+    pub(super) fn lands(&self, entry: u64) -> [bool; 2] {
+        let edges = self.at(entry);
+        [edges.entry & QUEUES == 0, edges.exit & QUEUES == 0]
+    }
+
     /// What the function at `entry` can take for granted there.
     pub(super) fn entry(&self, entry: u64) -> Counts {
         let edges = self.at(entry);

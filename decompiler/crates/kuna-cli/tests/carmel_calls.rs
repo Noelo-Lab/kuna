@@ -2306,7 +2306,14 @@ fn a_register_that_a_callee_keeps_lives_across_the_call() {
         // a1 comes back, and the byte above it is the one that the helper sets.
         ("no-guard", vec![[N, 0x303782], WORK, [N, N], POP, [N, 0x2bd800]], true),
         ("too-early", vec![[0xb03782, 0x303382], RETURN], false), // the push is still in flight
-        ("stored-over", vec![PUSH, WORK, [0x315214, N], [N, N], POP, GUARD], false), // *r0++ = a2h
+        // *r0++ = a2h: another pointer is taken not to reach the saved words.
+        ("other-pointer", vec![PUSH, WORK, [0x315214, N], [N, N], POP, GUARD], true),
+        // r0 == sp; *r0++ = a2h: this one does.
+        ("stored-over", vec![PUSH, WORK, [N, N], [0x2c3e00, N], [0x315214, N], [N, N], POP, GUARD], false),
+        // *r1 = r0, with the caller's r0 and with sp in it. Then an address in the frame is
+        // out, and any store can go through it.
+        ("not-escaped", vec![PUSH, WORK, [N, N], [N, N], [N, N], [0x314040, N], [N, N], POP, GUARD], true),
+        ("escaped", vec![PUSH, WORK, [N, N], [0x2c3e00, N], [N, N], [0x314040, N], [N, N], POP, GUARD], false),
     ] {
         let (c, h) = export_with(name, &leaf);
         assert_eq!(h.contains("xunknown8 sub_60("), kept, "{name}: {h}\n{c}");
@@ -2331,6 +2338,40 @@ fn a_pointer_survives_a_helper_that_works_in_the_slots_of_its_return() {
     assert!(h.contains("void sub_46("), "{h}\n{c}");
     let caller = function(&c, "sub_40");
     assert_eq!(caller.matches("  sub_46(a0);").count(), 2, "{caller}");
+}
+
+/// The caller's store stands in the last slot of the call, so it is still on its way when the
+/// helper starts. A helper that never touches `a1` keeps it all the same. One that pushes and
+/// pops it does so in TASKING C, where the store lands at the call. In portable C the store
+/// could land on the pushed word.
+#[test]
+fn a_store_on_its_way_can_only_hit_what_a_callee_pushed() {
+    const PUSHES: &[u32] = &[0x303782, N, 0x20e820, 0x20e870, N, N, 0x303382, N]; // a1l = abs(a0h) between
+    const LEAVES: &[u32] = &[0x20e820, N]; // a0l = abs(a0l)
+    const STORE: [u32; 2] = [0x900005, 0xc36082]; // *(r0+5) = a0l
+    for (slots, dialect, helper, kept) in [
+        ([N, N, STORE[0], STORE[1]], "portable", LEAVES, true),
+        ([N, N, STORE[0], STORE[1]], "portable", PUSHES, false),
+        ([N, N, N, N], "portable", PUSHES, true),
+        ([N, N, STORE[0], STORE[1]], "tasking", LEAVES, true),
+        ([N, N, STORE[0], STORE[1]], "tasking", PUSHES, true),
+    ] {
+        // a1l = a0l; call the helper {2}; *0x60 = a1l
+        let [low, high] = call(0x1e); // from 0x42 to 0x60
+        let mut code = vec![0x31aa20, N, low, high | 2 << 11];
+        code.extend(slots);
+        code.extend([0x910060, 0xc360e2]);
+        code.extend(RETURN);
+        code.resize(0x20, N);
+        code.extend(helper);
+        code.extend(RETURN);
+        code.extend([N; 8]);
+        let file = write("late-store", &raw(&code));
+        let (c, _, _) = export(&file, &[&RAW[..], &["--option", "carmelc", dialect]].concat());
+        std::fs::remove_file(file).unwrap();
+        let body = function(&c, "sub_40");
+        assert_eq!(!body.contains("// a1l"), kept, "{slots:x?} {dialect} {helper:x?}: {body}");
+    }
 }
 
 /// The helper reads `*r0`, and its caller stores through the same `r0` afterwards. That

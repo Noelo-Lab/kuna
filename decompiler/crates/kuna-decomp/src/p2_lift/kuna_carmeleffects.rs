@@ -992,7 +992,8 @@ pub(crate) fn apply(
         queues.restored(data, &groups, &operands, stops, &mut plan, unstated.as_mut().and_then(|found| found.as_mut()).map(|found| &mut found.0));
         queues.set_modes(data, &mut plan, unstated)?;
     }
-    let held = kuna_keptregisters::find(data, &operands, &groups, &plan, stops, &mut lift);
+    let lands = |at: &Address| queues.as_ref().filter(|_| !at.is_invalid()).map_or([false; 2], |queues| queues.lands(at.get_offset()));
+    let held = kuna_keptregisters::find(data, &operands, &groups, &plan, stops, &lands, &mut lift);
     kuna_keptregisters::results(data, &held)?;
     data.kuna_kept_registers = held;
     let uses = Uses::new(data, &groups, &plan);

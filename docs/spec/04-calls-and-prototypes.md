@@ -1359,9 +1359,11 @@ Hand-written Carmel code can keep a value in a register that the convention lets
 callee change, because the callee never touches it or saves it. Before SSA,
 `kuna_keptregisters.rs (find)` follows the raw p-code of each direct callee, and of its
 direct calls, to every return: 16 bodies of at most 128 instructions. It keeps symbolic
-bytes. Each byte, including a guard byte, is kept only if every path restores it. A pop has to read the very words pushed after they landed. A store through a
-pointer that is not relative to `sp` forgets every saved word, as does a nested call. An unknown
-operation, an unresolved transfer or a body of one instruction proves nothing.
+bytes. Each byte, including a guard byte, is kept only if every path restores it. A pop has to read the very words pushed after they landed. A store through
+another pointer, or by a nested callee that returns with `sp` as it was, is taken not to hit the
+function's own saved words, as everywhere for the return address and the registers a function
+preserves. That ends where an address in the frame is stored, passed on or computed with: from
+there on no saved word counts. An unknown operation, an unresolved transfer or a body of one instruction proves nothing.
 A helper declared to return a status in `a0l` can also give the caller a
 DATA address in `r0`. When the caller reads both, the same settled word must
 reach `r0` at every return. Only then does the caller use that constant
@@ -1372,7 +1374,8 @@ A helper can contain nested hardware loops. For each computed block end,
 `kuna_carmelloops.rs (close_loops)` must prove the start before the callee's
 graph can establish register preservation on return. A block
 end belonging to another routine leaves all of them open. A late pointer write
-must have landed before the call. An operand copy can still be valid if it
+must have landed before the call. In TASKING C a transfer lands what is in flight, unless
+`kuna_carmelqueues.rs (survey)` found a reader for it, so there a late write hides nothing. An operand copy can still be valid if it
 holds the current value. The call guard leaves a fully preserved register alone
 when the caller reads it before the next write, also behind further calls that keep it.
 A return in part of a register keeps the bytes on either side only where
