@@ -3187,6 +3187,7 @@ impl PrintC {
                 self.is_suppressed_statement(fd, op)
                     || fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out)).is_some_and(|v| v.is_implied())
             });
+            debug_assert_eq!(fd.undecided_block(), None, "a block with two ways out has no branch");
             self.plan_wrapping(fd);
             self.store_sinks = self.plan_store_sinks(fd, arch);
             self.tasking_idioms = if self.out_lang == crate::kuna_lang::OutLang::C && fd.get_arch().tasking_c {
