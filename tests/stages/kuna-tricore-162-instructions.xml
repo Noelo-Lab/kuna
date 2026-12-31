@@ -1,0 +1,31 @@
+<decompilertest>
+<!-- Instructions of TriCore 1.6.2 that ended a function as bad data.
+     tricore-gcc -mtc162 -O2:
+       unsigned swap(unsigned x) { return __builtin_bswap32(x); }
+       unsigned count(unsigned x) { return __builtin_popcount(x); }
+       unsigned status(void) { return *(volatile unsigned *)0xf0118000; }
+     compiles to SHUFFLE, POPCNT.W and LHA. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+8fb4e120 0090 4b042022 0090 c5ff0614 4802 0090
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="swap"/>
+<symbol space="ram" offset="0x1006" name="count"/>
+<symbol space="ram" offset="0x100c" name="status"/>
+</binaryimage>
+<script>
+  <com>lo fu swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TC162 #1: SHUFFLE 27 swaps the bytes" min="1" max="1">^  return a0 &lt;&lt; 0x18 \| \(a0 &gt;&gt; 8 &amp; 0xff\) &lt;&lt; 0x10 \| \(a0 &gt;&gt; 0x10 &amp; 0xff\) &lt;&lt; 8 \| a0 &gt;&gt; 0x18;$</stringmatch>
+<stringmatch name="TC162 #2: POPCNT.W counts the set bits" min="1" max="1">^  return POPCOUNT\(a0\);$</stringmatch>
+<stringmatch name="TC162 #3: LHA loads the upper bits of an address" min="1" max="1">^  return .*f0118000;$</stringmatch>
+</decompilertest>

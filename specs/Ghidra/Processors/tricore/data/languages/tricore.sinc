@@ -491,6 +491,8 @@ define pcodeop cache_index_wb;
 define pcodeop cache_index_wi;
 define pcodeop round16;
 define pcodeop crc32;
+define pcodeop crc32b;
+define pcodeop crc32l;
 
 # float
 define pcodeop denorm_to_zero;
@@ -793,6 +795,8 @@ off10: reloc is PCPMode=0 & op1621 & sop2831 [ reloc = op1621 | (sop2831 << 6); 
 off16: reloc is PCPMode=0 & op1621 & sop2227 & op2831 [ reloc = op1621 | (op2831 << 6) | (sop2227 << 10); ] { local tmp:4 = reloc; export tmp; }
 
 off18: reloc is PCPMode=0 & op1215 ; op1621 & op2225 & op2831 [ reloc = (op1215 << 28) | (op2225 << 10) | (op2831 << 6) | op1621; ] { local tmp:4 = reloc; export tmp; }
+# The upper 18 bits of an address (LHA)
+off18h: reloc is PCPMode=0 & op1215 ; op1621 & op2225 & op2831 [ reloc = (op1215 << 28) | (op2225 << 24) | (op2831 << 20) | (op1621 << 14); ] { local tmp:4 = reloc; export tmp; }
 
 off24pc: reloc is PCPMode=0 & sop0815 ; op1631 [ reloc = inst_start + ((op1631 | (sop0815 << 16)) * 2); ] { export *[ram]:4 reloc; }
 
@@ -1974,6 +1978,18 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	#TODO  crc of Rd0811 and the inverse of Rd1215 into Rd2831
 	#      crc is crc32, initial value of Rd1215 should be zero
 	Rd2831 = crc32(Rd1215, Rd0811);
+}
+
+# CRC32.B D[c], D[b], D[a] (RR)
+:crc32.b Rd2831,Rd1215,Rd0811 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Rd2831 & op1627=0x60
+{
+	Rd2831 = crc32b(Rd1215, Rd0811:1);
+}
+
+# CRC32L.W D[c], D[b], D[a] (RR)
+:crc32l.w Rd2831,Rd1215,Rd0811 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Rd2831 & op1627=0x70
+{
+	Rd2831 = crc32l(Rd1215, Rd0811);
 }
 @endif
 
@@ -3697,6 +3713,14 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	build BO;
 	Ra0811 = BO;
 }
+
+@if defined(TRICORE_V2)
+# LHA A[a], off18 (ABS)(Absolute Addressing Mode)
+:lha Ra0811,off18h is PCPMode=0 & ( Ra0811 & op0007=0xc5 ; op2627=0x1 ) & off18h
+{
+	Ra0811 = off18h;
+}
+@endif
 
 # LOOP A[b], disp4 (SBR)
 :loop Ra1215,off0811pc4o is PCPMode=0 & Ra1215 & off0811pc4o & op0007=0xfc
@@ -7045,6 +7069,14 @@ macro multiply_u_u(mres0, rega, regb, n) {
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
+@if defined(TRICORE_V2)
+# POPCNT.W D[c], D[a] (RR)
+:popcnt.w Rd2831,Rd0811 is PCPMode=0 & Rd0811 & op0007=0x4b & op1215=0x0 ; Rd2831 & op1627=0x220
+{
+	Rd2831 = popcount(Rd0811);
+}
+@endif
+
 # PARITY D[c], D[a] (RR)
 :parity Rd2831,Rd0811 is PCPMode=0 & Rd0811 & op0007=0x4b & op1215=0x0 ; Rd2831 & op1627=0x20
 {
@@ -7336,6 +7368,32 @@ macro multiply_u_u(mres0, rega, regb, n) {
 
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
+@if defined(TRICORE_V2)
+# SHUFFLE D[c], D[a], const9 (RC)
+# const9[7:0] selects a byte of D[a] for each byte of D[c]
+:shuffle Rd2831,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x8f & op1215 ; Rd2831 & op2127=0x7 & op2020=0 & op1617 & op1819 ) & const1220Z
+{
+	local b0 = (Rd0811 >> ((op1215 & 3) * 8)) & 0xff;
+	local b1 = (Rd0811 >> ((op1215 >> 2) * 8)) & 0xff;
+	local b2 = (Rd0811 >> (op1617 * 8)) & 0xff;
+	local b3 = (Rd0811 >> (op1819 * 8)) & 0xff;
+	Rd2831 = (b3 << 24) | (b2 << 16) | (b1 << 8) | b0;
+}
+
+# const9[8] also reverses the bits of each byte
+:shuffle Rd2831,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x8f & op1215 ; Rd2831 & op2127=0x7 & op2020=1 & op1617 & op1819 ) & const1220Z
+{
+	local b0 = (Rd0811 >> ((op1215 & 3) * 8)) & 0xff;
+	local b1 = (Rd0811 >> ((op1215 >> 2) * 8)) & 0xff;
+	local b2 = (Rd0811 >> (op1617 * 8)) & 0xff;
+	local b3 = (Rd0811 >> (op1819 * 8)) & 0xff;
+	local r = (b3 << 24) | (b2 << 16) | (b1 << 8) | b0;
+	r = ((r >> 1) & 0x55555555) | ((r & 0x55555555) << 1);
+	r = ((r >> 2) & 0x33333333) | ((r & 0x33333333) << 2);
+	Rd2831 = ((r >> 4) & 0x0f0f0f0f) | ((r & 0x0f0f0f0f) << 4);
+}
+@endif
+
 # SH D[a], const4 (SRC)
 :sh Rd0811,const1215S is PCPMode=0 & Rd0811 & const1215S & op0007=0x6 & op1515=1
 {
