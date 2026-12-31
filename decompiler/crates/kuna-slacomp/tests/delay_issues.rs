@@ -381,3 +381,24 @@ fn the_compiler_rejects_bad_directives() {
         assert!(messages.contains(message), "{body}: {messages}");
     }
 }
+
+/// A CROSSBUILD target resolved ahead of the slots is not one of them.
+#[test]
+fn a_crossbuild_before_the_slots_does_not_join_the_group() {
+    let mut m = Machine::of(&format!(
+        "{HEADER}{INSTRUCTIONS}
+prev: reloc is epsilon [ reloc = inst_start - 1; ] {{ export *[ram]:4 reloc; }}
+with : empty=0 {{
+:mark is op=0x30 {{ r5 = 4; <<late>> r3 = 9; }}
+:bytecross prev is op=0x31 & prev {{ crossbuild prev,late; delayslot(1); }}
+:countcross prev is op=0x32 & prev {{ crossbuild prev,late; delayslot_issues(1); }}
+}}
+"
+    ));
+    for owner in [0x31, 0x32] {
+        let image = m.map(&[(0x100, &[&[0x30, owner], SET2].concat())]);
+        let (len, ops) = m.lift_checked(0x101, &image).unwrap();
+        assert_eq!((len, sets(&ops)), (3, vec![(R3, 9), (R1, 0x22)]), "{owner:#x}");
+        assert_eq!(m.lift(0x101).unwrap(), (len, ops));
+    }
+}

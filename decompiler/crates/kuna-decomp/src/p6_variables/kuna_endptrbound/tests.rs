@@ -34,6 +34,10 @@ struct Fx {
 
 impl Fx {
     fn new(option: bool) -> Fx {
+        Fx::with_word_size(option, 1)
+    }
+
+    fn with_word_size(option: bool, word_size: u32) -> Fx {
         let mut manage = AddrSpaceManager::new();
         manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
         manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
@@ -42,7 +46,7 @@ impl Fx {
             "register",
             false,
             8,
-            1,
+            word_size,
             2,
             addrspace_flags::hasphysical,
             1,
@@ -166,7 +170,21 @@ fn do_while(
     exit_on_true: bool,
     test: impl FnOnce(&mut Fx, BlockId, VarnodeId, VarnodeId, VarnodeId) -> (OpId, VarnodeId),
 ) -> DoWhile {
-    let mut fx = Fx::new(true);
+    do_while_in(1, start, end, step, width, exit_on_true, test)
+}
+
+/// [`do_while`] in a memory of `word_size` bytes per address, with the addresses
+/// `start`, `end` and `step` counted in words.
+fn do_while_in(
+    word_size: u32,
+    start: i64,
+    end: i64,
+    step: i64,
+    width: int4,
+    exit_on_true: bool,
+    test: impl FnOnce(&mut Fx, BlockId, VarnodeId, VarnodeId, VarnodeId) -> (OpId, VarnodeId),
+) -> DoWhile {
+    let mut fx = Fx::with_word_size(true, word_size);
     let (entry, head, exit) = (fx.block(), fx.block(), fx.block());
     let s = fx.stack_addr(entry, start);
     let e = fx.stack_addr(entry, end);
@@ -197,6 +215,27 @@ fn not_equal(fx: &mut Fx, bl: BlockId, _p: VarnodeId, p1: VarnodeId, e: VarnodeI
 fn a_do_while_walk_to_one_past_the_buffer_is_found() {
     let dw = do_while(START, END, 1, 1, false, not_equal);
     assert_eq!(dw.fx.walks(), vec![PointerWalk { cmp: dw.cmp, slot: 1, start: START, end: END, step: 1 }]);
+}
+
+/// Where an address names a word, a walk by one address reads two bytes a step.
+#[test]
+fn a_walk_over_words_is_found_and_rebuilt_in_bytes() {
+    let mut dw = do_while_in(2, START, END, 1, 2, false, not_equal);
+    let walks = dw.fx.walks();
+    assert_eq!(walks, vec![PointerWalk { cmp: dw.cmp, slot: 1, start: 2 * START, end: 2 * END, step: 2 }]);
+    let f = factory();
+    let words = f.get_type_array(8, f.get_base(2, type_metatype::TYPE_INT).unwrap()).unwrap();
+    map_local(&mut dw.fx, 2 * START, words);
+    assert!(dw.fx.fd.start_type_recovery());
+    let stack = dw.fx.stack();
+    assert_eq!(rebase_bounds(&mut dw.fx.fd, &stack, &walks), 1);
+    assert_eq!(bound_def(&dw.fx, dw.cmp, 1), (OpCode::CPUI_INT_ADD, Some(8)));
+    let walks = dw.fx.walks();
+    assert_eq!(rebase_bounds(&mut dw.fx.fd, &stack, &walks), 0);
+    // A byte read per word, or a word read per two words, is no whole element.
+    for (step, width) in [(1, 1), (2, 2)] {
+        assert!(do_while_in(2, START, END, step, width, false, not_equal).fx.walks().is_empty());
+    }
 }
 
 #[test]

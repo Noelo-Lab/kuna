@@ -2413,6 +2413,9 @@ mod tests {
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
                 kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
+            }), Some(kuna_decomp::kuna_pointerargs::Parameter {
+                storage: (("register".into(), 0x30), 8), spelling: "int *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::IntegerPointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
@@ -2432,6 +2435,8 @@ mod tests {
                     ("v4", Site::Value(Kind::BytePointer)),
                     ("&v5", Site::ByteAddressOf),
                     ("&v6", Site::AddressNoCasts),
+                    ("&item.value", Site::UnionAddress),
+                    ("v7", Site::Value(Kind::IntegerPointer)),
                 ]
                 .into_iter()
                 .enumerate()
@@ -2518,7 +2523,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twenty_one_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_two_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2553,7 +2558,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES21\x01\x61\0\0\0".as_slice(),
+            b"KUNAJOBRES22\x01\x61\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",

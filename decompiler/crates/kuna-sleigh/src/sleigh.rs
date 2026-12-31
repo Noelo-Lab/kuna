@@ -339,6 +339,17 @@ impl ParserContext {
         Ok(crate::kuna_instructionbytes::read_bytes(&self.buf, off as usize, size))
     }
 
+    /// Read a token field for a context assignment. The parse may not consume
+    /// these bytes, so note how far they reach (see [`Self::context_end`]).
+    fn get_selector_bytes(&self, bytestart: i32, size: i32, off: u32) -> KunaResult<u32> {
+        let end = i64::from(off) + i64::from(bytestart) + i64::from(size);
+        if end > i64::from(MAX_INSTRUCTION_LEN) {
+            return Err(KunaError::bad_data("Context token extends past the instruction buffer"));
+        }
+        self.context_end.set(self.context_end.get().max(end as i32));
+        self.get_instruction_bytes(bytestart, size, off)
+    }
+
     /// C++ `getInstructionBits(int4 startbit,int4 size,uint4 off)`.
     fn get_instruction_bits(&self, startbit: i32, size: i32, off: u32) -> KunaResult<u32> {
         // off += (startbit/8)
@@ -424,6 +435,9 @@ impl ParserContext {
             for child in &mut node.resolve {
                 *child += amount;
             }
+        }
+        for commit in &mut self.contextcommit {
+            commit.point += amount;
         }
         self.base_state += amount;
         self.alloc += amount as i32;
@@ -560,6 +574,29 @@ impl<'a> ParserWalker<'a> {
         )?;
         Ok(OobState { ct, offset, node: Some(pt) })
     }
+
+    /// The value of an operand; `CONTEXT` as in [`OobWalker`].
+    fn operand_value_for<const CONTEXT: bool>(&self, index: i32, table_id: u32, ct_id: u32) -> KunaResult<i64> {
+        let ct = ConstructorRef { table_id, ct_id };
+        if let Some(plan) = self.engine.primitive_operand(self.table, ct, index) {
+            let state = self.out_of_band_offset(ct, index, -1, plan.relative_offset)?;
+            return plan.get_value(&OobWalker::<CONTEXT> {
+                ctx: self.ctx, cross: self.cross, engine: self.engine,
+                table: self.table, state, depth: 1,
+            });
+        }
+        let op = operand_symbol(self.table, ct, index)?;
+        let Some(patexp) = operand_expression(self.table, op)? else { return Ok(0) };
+        let state = self.out_of_band(ct, index, op)?;
+        patexp.get_value(&OobWalker::<CONTEXT> {
+            ctx: self.ctx,
+            cross: self.cross,
+            engine: self.engine,
+            table: self.table,
+            state,
+            depth: 1,
+        })
+    }
 }
 
 /// C++ `setOutOfBandState`'s `tempstate`: the constructor an out-of-band
@@ -638,25 +675,7 @@ impl PatternExpressionContext for ParserWalker<'_> {
         self.engine.compute_n2addr(self.addr_ctx())
     }
     fn operand_value(&self, index: i32, table_id: u32, ct_id: u32) -> KunaResult<i64> {
-        let ct = ConstructorRef { table_id, ct_id };
-        if let Some(plan) = self.engine.primitive_operand(self.table, ct, index) {
-            let state = self.out_of_band_offset(ct, index, -1, plan.relative_offset)?;
-            return plan.get_value(&OobWalker {
-                ctx: self.ctx, cross: self.cross, engine: self.engine,
-                table: self.table, state, depth: 1,
-            });
-        }
-        let op = operand_symbol(self.table, ct, index)?;
-        let Some(patexp) = operand_expression(self.table, op)? else { return Ok(0) };
-        let state = self.out_of_band(ct, index, op)?;
-        patexp.get_value(&OobWalker {
-            ctx: self.ctx,
-            cross: self.cross,
-            engine: self.engine,
-            table: self.table,
-            state,
-            depth: 1,
-        })
+        self.operand_value_for::<false>(index, table_id, ct_id)
     }
 }
 
@@ -872,7 +891,10 @@ impl<'a> ParserWalkerChange<'a> {
 /// Pattern-expression walker standing at an [`OobState`] (C++ the walker
 /// `setOutOfBandState` builds).  Context and flow addresses still come from
 /// the checked-out parser context.
-struct OobWalker<'a> {
+///
+/// `CONTEXT` marks an expression that sets context during the parse. Every
+/// token it reads, at any operand depth, then counts as a selector.
+struct OobWalker<'a, const CONTEXT: bool> {
     ctx: &'a ParserContext,
     cross: Option<&'a ParserContext>,
     engine: &'a Sleigh,
@@ -881,8 +903,11 @@ struct OobWalker<'a> {
     depth: i32,
 }
 
-impl PatternExpressionContext for OobWalker<'_> {
+impl<const CONTEXT: bool> PatternExpressionContext for OobWalker<'_, CONTEXT> {
     fn get_instruction_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
+        if CONTEXT {
+            return self.ctx.get_selector_bytes(byteoff, numbytes, self.state.offset);
+        }
         self.ctx.get_instruction_bytes(byteoff, numbytes, self.state.offset)
     }
     fn get_context_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
@@ -1110,9 +1135,8 @@ impl Drop for IssueCommits<'_> {
 // ---------------------------------------------------------------------------
 
 /// A parser context fully resolved to `pcode` state, paired with its address.
-/// The engine resolves the main instruction plus any delay-slot / crossbuild
-/// targets into a flat set before p-code emission, so the `SleighBuilder`
-/// can walk them by index without re-entering the (RefCell) caches.
+/// Delay slots are resolved up front. CROSSBUILD targets join the same set
+/// when the builder encounters their address.
 struct ResolvedCtx {
     addr: Address,
     ctx: ParserContextGuard,
@@ -1133,8 +1157,11 @@ struct SleighBuilder<'a> {
     cross_ctx: Option<usize>,
     /// First unconsumed instruction of a counted group.
     next_slot: usize,
+    /// End of the delay slots in `contexts`; CROSSBUILD targets are added after them.
+    slot_end: usize,
     /// All resolved contexts (index 0 is the main instruction).
-    contexts: &'a [ResolvedCtx],
+    contexts: &'a mut Vec<ResolvedCtx>,
+    image: Option<&'a dyn ImageBytes>,
     /// Symbol table (read-only navigation).
     table: &'a SymbolTable,
     /// ConstructTpl store (template lookups during build).
@@ -1444,12 +1471,12 @@ impl PcodeBuilder for SleighBuilder<'_> {
         let slots = if op.is_delay_issues() {
             let start = self.next_slot;
             self.next_slot += op.get_in(0).get_offset().get_real() as usize;
-            if self.next_slot > self.contexts.len() {
+            if self.next_slot > self.slot_end {
                 return Err(KunaError::sleigh("Delay directive exceeds resolved group"));
             }
             start..self.next_slot
         } else {
-            1..self.contexts.len()
+            1..self.slot_end
         };
         for idx in slots {
             self.build_delay_instruction(idx)?;
@@ -1505,12 +1532,21 @@ impl PcodeBuilder for SleighBuilder<'_> {
 
         let newaddr = Address::new(Rc::clone(&spc), addr);
         self.set_unique_offset(&newaddr);
-        let idx = self.find_context(&newaddr).ok_or_else(|| {
-            KunaError::lowlevel("Could not obtain cached crossbuild instruction")
-        })?;
-        if self.contexts[idx].ctx.get_parser_state() != ParseState::Pcode {
-            return Err(KunaError::lowlevel("Could not obtain cached crossbuild instruction"));
-        }
+        let idx = if let Some(idx) = self.find_context(&newaddr) {
+            idx
+        } else {
+            // Resolve handles in the target's decode context. Only its named
+            // section runs here: do not replay its globalset or main template.
+            if let Some(image) = self.image {
+                Sleigh::check_mapped_instruction(image, &newaddr, 1)?;
+            }
+            let ctx = self.engine.obtain_context(&newaddr, ParseState::Pcode)?;
+            if let Some(image) = self.image {
+                Sleigh::check_mapped_instruction(image, &newaddr, ctx.get_length())?;
+            }
+            self.contexts.push(ResolvedCtx { addr: newaddr, ctx });
+            self.contexts.len() - 1
+        };
         self.cur_ctx = idx;
         self.cross_ctx = Some(saved_ctx);
         self.cur = WalkCursor::new();
@@ -1539,19 +1575,20 @@ impl SleighBuilder<'_> {
         if slot.ctx.get_parser_state() != ParseState::Pcode {
             return Err(KunaError::lowlevel("Could not obtain cached delay slot instruction"));
         }
-        self.set_unique_offset(&slot.addr);
+        let (addr, base_state) = (slot.addr.clone(), slot.ctx.base_state);
+        self.set_unique_offset(&addr);
         self.cur_ctx = idx;
         self.cross_ctx = None;
         self.cur = WalkCursor::new();
-        self.cur.point = Some(slot.ctx.base_state);
+        self.cur.point = Some(base_state);
         let ct = self.walker().get_constructor_inner()?;
         let handle = self.table.get_constructor(ct)?.get_templ();
         let tpl = handle.map(|h| self.templ(h));
         self.build(tpl, -1)
     }
 
-    /// Find a resolved context by address (C++ `discache->getParserContext`,
-    /// but over the pre-resolved set).
+    /// Look up the main instruction, a delay slot or an earlier CROSSBUILD
+    /// target. All three enter the set with their p-code handles resolved.
     fn find_context(&self, addr: &Address) -> Option<usize> {
         self.contexts.iter().position(|c| &c.addr == addr)
     }
@@ -2086,15 +2123,25 @@ impl Sleigh {
         // Padding cannot select a constructor, even if it selects a longer
         // encoding that consumes the selector. Loaders without a byte map
         // can vouch only for the instruction itself, never extra lookahead.
-        let end = pos.context_end.get();
+        // A zero-filled tail is mapped, so it can hold an instruction, but the
+        // file does not state its bytes and they cannot be a selector either.
         if let Some(image) = image {
-            Self::check_mapped_instruction(image, &pos.addr, end.max(pos.get_length()))?;
-        } else if end > 0 && !self.loader.borrow().supplied_bytes(&pos.addr, end as u32)
-            .unwrap_or(end <= pos.get_length())
-        {
-            return Err(KunaError::data_unavail(format!(
-                "Instruction requires {end} mapped bytes including lookahead"
-            )));
+            Self::check_mapped_instruction(image, &pos.addr, pos.get_length())?;
+        }
+        let end = pos.context_end.get();
+        if end > 0 {
+            // A checked map can veto a read but cannot supply a byte the
+            // loader lacks. Without a byte map, trust only consumed bytes.
+            let in_loader = self.loader.borrow().supplied_bytes(&pos.addr, end as u32);
+            if !in_loader.unwrap_or(end <= pos.get_length()) || image.is_some_and(|map| {
+                crate::loadimage::supplied_span(pos.addr.get_space(), &pos.addr, end as u32,
+                    |lo, hi| map.supplied_covers(lo, hi)) != Some(true)
+            }) {
+                // Stop this decode path, not other branches of the function.
+                return Err(KunaError::bad_data(format!(
+                    "Missing image bytes for context selection (need {end} bytes)"
+                )));
+            }
         }
         let naddr = &pos.addr + i64::from(pos.get_length());
         pos.set_naddr(naddr);
@@ -2490,12 +2537,7 @@ fn pos_const_space(pos: &ParserContext) -> Rc<AddrSpace> {
 impl PatternExpressionContext for ParserWalkerChange<'_> {
     fn get_instruction_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
         let off = self.ctx.state[self.point()].offset;
-        let end = i64::from(off) + i64::from(byteoff) + i64::from(numbytes);
-        if end > i64::from(MAX_INSTRUCTION_LEN) {
-            return Err(KunaError::bad_data("Context token extends past the instruction buffer"));
-        }
-        self.ctx.context_end.set(self.ctx.context_end.get().max(end as i32));
-        self.ctx.get_instruction_bytes(byteoff, numbytes, off)
+        self.ctx.get_selector_bytes(byteoff, numbytes, off)
     }
     fn get_context_bytes(&self, byteoff: i32, numbytes: i32) -> KunaResult<u32> {
         self.ctx.get_context_bytes(byteoff, numbytes)
@@ -2510,7 +2552,7 @@ impl PatternExpressionContext for ParserWalkerChange<'_> {
         self.engine.compute_n2addr(self.ctx)
     }
     fn operand_value(&self, index: i32, table_id: u32, ct_id: u32) -> KunaResult<i64> {
-        self.as_reader().operand_value(index, table_id, ct_id)
+        self.as_reader().operand_value_for::<true>(index, table_id, ct_id)
     }
 }
 
@@ -2892,6 +2934,7 @@ impl Sleigh {
         let main_addr = pos.addr.clone();
         // Index 0 is the main instruction.
         contexts.insert(0, ResolvedCtx { addr: main_addr, ctx: pos });
+        let slot_end = contexts.len();
 
         let table = &self.base.symtab;
         let const_space = self.const_space();
@@ -2901,23 +2944,25 @@ impl Sleigh {
         cache.clear();
         // walker over the main context, baseState
         let mut builder = SleighBuilder {
+            uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
             labelbase: 0,
             labelcount: 0,
             cur: WalkCursor::new(),
             cur_ctx: 0,
             cross_ctx: None,
             next_slot: 1,
-            contexts: &contexts,
+            slot_end,
+            contexts: &mut contexts,
+            image,
             table,
             templates: &self.base.templates,
             engine: self,
             const_space: Rc::clone(&const_space),
             uniq_space,
             uniquemask: umask,
-            uniqueoffset: (contexts[0].addr.get_offset() & u64::from(umask)) << 8,
             cache: &mut cache,
         };
-        builder.cur.point = Some(contexts[0].ctx.base_state);
+        builder.cur.point = Some(builder.contexts[0].ctx.base_state);
         let main_ct = builder.walker().get_constructor_inner()?;
         let handle = table.get_constructor(main_ct)?.get_templ();
         let tpl = handle.map(|h| &self.base.templates[h]);
@@ -2926,11 +2971,12 @@ impl Sleigh {
             Err(KunaError::Unimpl { .. }) => {
                 // C++ rethrows with a descriptive message + instruction_length.
                 let mut s = String::from("Instruction not implemented in pcode:\n ");
-                let mut basewalker = ParserWalker::new(&contexts[builder.cur_ctx].ctx, table, self);
+                let current = &builder.contexts[builder.cur_ctx];
+                let mut basewalker = ParserWalker::new(&current.ctx, table, self);
                 basewalker.base_state();
                 let bct = basewalker.get_constructor_inner()?;
                 let mut a = String::new();
-                contexts[builder.cur_ctx].addr.print_raw(&mut a)?;
+                current.addr.print_raw(&mut a)?;
                 s.push_str(&a);
                 s.push_str(": ");
                 let mut mon = String::new();
@@ -2944,10 +2990,11 @@ impl Sleigh {
             }
             Err(e) => return Err(e),
         }
-        if contexts[0].ctx.get_delay_issues() != 0 && builder.next_slot != contexts.len() {
+        let next_slot = builder.next_slot;
+        if contexts[0].ctx.get_delay_issues() != 0 && next_slot != slot_end {
             return Err(KunaError::sleigh("Counted delay group was not fully emitted"));
         }
-        if contexts.len() > 1 {
+        if delayed {
             kuna_sparctail::finish(&mut cache, &self.base);
         }
         cache.resolve_relatives()?;
