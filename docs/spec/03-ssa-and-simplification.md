@@ -5287,6 +5287,19 @@ stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
 
+**trivialshift** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
+(RuleTrivialShift)`, oppool1. A constant shift by zero is its operand, and a
+logical or left shift by the operand's width or more is zero. An arithmetic
+right shift by that much gives the sign in every bit, so its count becomes the
+width less one: `asr r0,r0,r1` with `r1 = 32` prints `a0 >> 0x1f`, where C
+leaves `a0 >> 0x20` undefined. A count below the width of `int` stays, because C
+promotes a narrower operand. The nonzero mask
+(`decompiler/crates/kuna-decomp/src/substrate/op.rs (get_nz_mask_local)`) keeps
+every bit for such a count. It used to wrap a count of 64 to zero and proved the
+whole value zero, and the function returned 0. Not settable: the count is
+defined in p-code and the value is the same.
+
 **x87truncate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_x87truncate.rs
 (RuleX87Truncate)`, oppool1, fires on CALLOTHER. *Pattern:* one of the x87
