@@ -9,7 +9,10 @@ use crate::common::{fixture, repo_root, run_kuna, scratch_file};
 fn kuna(args: &[&str]) -> (String, String, i32) {
     let specs = repo_root().join("specs");
     let mut argv = args.to_vec();
-    argv.extend_from_slice(&["--sleighpath", specs.to_str().unwrap()]);
+    // `targets` reads no processor spec and takes no path to one.
+    if args[0] != "targets" {
+        argv.extend_from_slice(&["--sleighpath", specs.to_str().unwrap()]);
+    }
     run_kuna(&argv)
 }
 
