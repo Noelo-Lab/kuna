@@ -1141,6 +1141,9 @@ pub struct Architecture {
     /// (kuna) Collapse an inline `repnz scasb` string length into `strlen`
     /// (option `strlenscan`).  See [`crate::p3_dataflow::kuna_strlenscan`].
     pub strlen_scan: bool,
+    /// (kuna) Collapse TriCore divide-step instructions into the division they
+    /// compute (option `divsteps`).  See [`crate::p3_dataflow::kuna_divsteps`].
+    pub div_steps: int4,
     /// (kuna) Print glibc's inlined `putc_unlocked`/`getc_unlocked` fast paths
     /// as the call (option `stdiomacro`).  See
     /// [`crate::p3_dataflow::kuna_stdiomacro`].
@@ -3100,6 +3103,7 @@ impl Architecture {
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
+            div_steps: 0, // (kuna) option divsteps; reset_defaults sets the shipped default
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
@@ -3604,6 +3608,7 @@ impl Architecture {
         self.decl_order = crate::kuna_declorder::DeclOrder::Natural; // (kuna) option declorder default `natural`: locals declare v1, v2, ..., v10; only the order of declaration lines moves, 0/675 datatest assertions
         self.stdio_macro = true; // (kuna) option stdiomacro default-on: glibc's inlined putc_unlocked/getc_unlocked fast paths print as the call
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
+        self.div_steps = crate::kuna_divsteps::DIV_STEPS_ON; // (kuna) option divsteps default-on: only TriCore lifts divide steps as loops
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
         self.string_calls = crate::kuna_stringcalls::StringCalls::Auto; // (kuna) option stringcalls default `auto`: the Windows compiler models only; byte-identical on every other target
@@ -4506,6 +4511,7 @@ impl Architecture {
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan
+        ctx.div_steps = self.div_steps; // divsteps
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.rep_string_frame = self.rep_string_frame; // repstring frame

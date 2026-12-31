@@ -1,0 +1,17 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x11013c" readonly="true">
+08001f52087d001b1fa50071a30000540804000be903002a40200029200009cac0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x11013c" name="low_half_of_argument"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>lo fu low_half_of_argument</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="returnreg-lowhalf #1: the low half of the argument is assigned before it is read" min="1" max="1">^  v1 = a0;$</stringmatch>
+<stringmatch name="returnreg-lowhalf #2: the test reads the low half" min="1" max="1">^  if \(0x29 &lt;= \(v1 \^ 2\) \* v1\) \{</stringmatch>
+</decompilertest>

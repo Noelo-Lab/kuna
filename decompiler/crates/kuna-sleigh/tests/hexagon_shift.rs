@@ -258,6 +258,26 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0x6be2c100], 0x9566778811223344, 0x81f13c3e),
         // p1 = and(p3,!p1)
         (&[0x6b61c301], 0x9566778811223344, 0x81f1815a),
+        // r1:0 = vavgh(r3:2,r5:4):crnd
+        (&[0xd342c480], 0xaf48e2730078b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4)
+        (&[0xd362c400], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4)
+        (&[0xd362c460], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4):rnd
+        (&[0xd362c480], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4)
+        (&[0xd342c4a0], 0xaf48e2738077b16a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4):rnd
+        (&[0xd342c4c0], 0xaf48e2738078b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4)
+        (&[0xd342c400], 0xaec8e1f37ff7b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4):rnd
+        (&[0xd342c420], 0xafc8e2f380f8b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):rnd
+        (&[0xd362c420], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):crnd
+        (&[0xd362c440], 0xaf48e2730078316a, 0x81f13c5a),
     ]);
 }
 
@@ -291,4 +311,19 @@ fn unpacking_loads_match_qemu() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two instructions of a packet have different conditions, and the pointer
+/// follows the condition of its own load.
+#[test]
+fn an_address_advances_under_the_condition_of_its_instruction() {
+    let sla = hexagon_sla();
+    // { if (p1) r3 = add(r4,r5); if (!p2) r6 = memw(r17++#4) }
+    let words = [0xfb044523, 0x9b91ec26];
+    for (p1, p2, r17) in [(0xff, 0xff, 0x100), (0xff, 0, 0x104), (0, 0xff, 0x100), (0, 0, 0x104)] {
+        let inputs = [("P1", p1), ("P2", p2), ("R3", 7), ("R4", 1), ("R5", 2), ("R6", 9), ("R17", 0x100)];
+        let r3 = if p1 == 0 { 7 } else { 3 };
+        let r6 = if p2 == 0 { 0 } else { 9 };
+        assert_eq!(execute(&sla, &words, &inputs, &["R3", "R6", "R17"]).unwrap(), [r3, r6, r17], "{p1} {p2}");
+    }
 }
