@@ -170,6 +170,9 @@ pub struct XrefIndex {
     scoped_callers: BTreeMap<(u64, u64), BTreeSet<u64>>,
     /// Every instruction VMA the walk decoded (membership only).
     decoded: HashSet<u64>,
+    /// Every decoded instruction VMA with its `Translate::one_instruction` byte
+    /// span, in ascending address order ([`XrefIndex::decoded_instructions`]).
+    lengths: Vec<(u64, u32)>,
     /// Every function entry the walk seeded or discovered, in address order.
     funcs: BTreeSet<u64>,
     /// Reachable instruction owners when ARM frame recovery adds gap entries.
@@ -180,6 +183,9 @@ pub struct XrefIndex {
     /// Function entries whose decoded body contains a `CALLIND`
     /// ([`XrefIndex::has_indirect_calls`]).
     indirect_callers: BTreeSet<u64>,
+    /// VMAs of the decoded `CALLIND` instructions, in ascending address order
+    /// ([`XrefIndex::indirect_call_sites`]).
+    indirect_call_sites: Vec<u64>,
     /// Forwarding veneers, keyed by function entry ([`veneer_at`]).
     veneers: BTreeMap<u64, Veneer>,
     /// Verified ELF PLT stubs grouped by the function their relocation names.
@@ -616,6 +622,25 @@ impl XrefIndex {
         self.insns
     }
 
+    /// Every instruction the walk decoded, as `(vma, length)`, in strictly
+    /// ascending address order: the exact set of addresses [`Self::is_decoded`]
+    /// accepts (count equals [`Self::instruction_count`]).
+    ///
+    /// `vma` is an aligned default-code-space byte offset (already scaled by
+    /// `code_space.get_word_size()` on word-addressed targets, with no ISA mode
+    /// bit such as ARM Thumb bit 0, and without carrying the decode context
+    /// mode). `length` is the positive (`>= 1`) byte span returned by
+    /// `Translate::one_instruction` — on delay-slot architectures (MIPS, SPARC,
+    /// SuperH) it includes any folded delay-slot instruction(s), so it can
+    /// exceed `instruction_length` / `disassemble_at`. Two entries may overlap
+    /// in byte extent when the walk decoded overlapping byte ranges or when
+    /// control flow directly enters a delay slot. Populated by every `build*`
+    /// constructor (including [`build_in`]); empty when the architecture has no
+    /// default code space.
+    pub fn decoded_instructions(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.lengths.iter().copied()
+    }
+
     /// How many instructions each of `entries` reaches by its own descent:
     /// fall-through, branches and the switch cases the walk read, stopping at
     /// every other seeded entry. Code two entries share counts for both, whichever
@@ -656,6 +681,30 @@ impl XrefIndex {
     /// the two can never name different functions.
     pub fn has_indirect_calls(&self, entry: u64) -> bool {
         self.indirect_callers.contains(&entry)
+    }
+
+    /// Every decoded `CALLIND` instruction, in strictly ascending address order:
+    /// the exact sites [`Self::has_indirect_calls`] folds onto their containing
+    /// functions.
+    ///
+    /// Each `vma` is an aligned default-code-space byte offset (matching
+    /// [`Self::is_decoded`] and [`Self::decoded_instructions`]), and every
+    /// listed site satisfies [`Self::is_decoded`]. Membership follows raw
+    /// `CPUI_CALLIND` in the instruction's p-code (including loader transfer
+    /// stubs reclassified as computed jumps). A site's owner is
+    /// [`Self::function_containing`]; a site with no containing function (for
+    /// example, outside every reachable body of a walk that keeps bodies) has
+    /// none, and no function reports it. Targets or slots the walk resolves for
+    /// a site appear in [`Self::refs_from_instruction`]: a fixed slot read or
+    /// resolved call-table entry as [`XrefKind::Call`], and a proven immutable
+    /// GOT callee as [`XrefKind::Call`] with its slot recorded as
+    /// [`XrefKind::Read`]. An unresolved computed call files no
+    /// [`XrefKind::Call`] edge during the walk (though [`Self::add_scoped_call`]
+    /// may add one afterward). Populated by every `build*` constructor
+    /// (including [`build_in`]); empty when the architecture has no default
+    /// code space.
+    pub fn indirect_call_sites(&self) -> impl Iterator<Item = u64> + '_ {
+        self.indirect_call_sites.iter().copied()
     }
 
     /// (kuna `unreadtable`) Every decoded computed jump that indexes a table of
@@ -1846,7 +1895,7 @@ fn descend_once(
             if let Some(modes) = &mut frame_modes {
                 modes.record(entry, vma, len, mode);
             }
-            st.decoded.insert(vma);
+            st.record_decoded(vma, len);
             if interior.is_some() {
                 st.interior.insert(vma, InteriorInsn { owner: function, root: entry });
             }
@@ -2708,9 +2757,17 @@ struct State {
     /// Membership only (the `VisitStat` dedup), so it is hashed rather than
     /// ordered: it is probed once per successor edge over the whole program.
     decoded: HashSet<u64>,
+    /// Every instruction decoded with its `Translate::one_instruction` byte
+    /// span, in decode order. Prefix reuse or interior-data withdrawal drops
+    /// withdrawn entries via [`State::withdraw`]; [`State::finish`] sorts by
+    /// address and keeps the last decode if any address was recorded twice.
+    lengths: Vec<(u64, u32)>,
+    /// True if [`State::record_decoded`] recorded an address already in
+    /// [`State::decoded`] without an intervening [`State::withdraw`].
+    has_dup_lengths: bool,
     funcs: BTreeSet<u64>,
-    /// VMAs of the decoded `CALLIND` instructions; folded onto their containing
-    /// function in [`State::finish`].
+    /// VMAs of the decoded `CALLIND` instructions; kept, and folded onto their
+    /// containing function, in [`State::finish`].
     indirect_call_sites: BTreeSet<u64>,
     flow: Option<FlowGraph>,
     switches: Vec<SwitchTable>,
@@ -2795,6 +2852,8 @@ impl State {
             refs: Vec::new(),
             texts: HashSet::new(),
             decoded: HashSet::new(),
+            lengths: Vec::new(),
+            has_dup_lengths: false,
             funcs: seeds.clone(),
             indirect_call_sites: BTreeSet::new(),
             flow: keep_flow.then(|| FlowGraph {
@@ -2812,6 +2871,15 @@ impl State {
             bad_roots: HashSet::new(),
             reads: None,
         }
+    }
+
+    /// Note that the walk decoded the instruction at `vma` with byte span `len`.
+    fn record_decoded(&mut self, vma: u64, len: u32) {
+        debug_assert!(len > 0);
+        if !self.decoded.insert(vma) {
+            self.has_dup_lengths = true;
+        }
+        self.lengths.push((vma, len));
     }
 
     /// (kuna) `switchtable`: record the computed jump at `vma` in `function` as a
@@ -2873,7 +2941,11 @@ impl State {
     /// Forget the instructions in `removed`: what they decoded, the rows they
     /// filed and what the walk keeps about them.
     pub(super) fn withdraw(&mut self, removed: &HashSet<u64>) {
+        if removed.is_empty() {
+            return;
+        }
         self.decoded.retain(|at| !removed.contains(at));
+        self.lengths.retain(|(at, _)| !removed.contains(at));
         self.refs.retain(|r| !removed.contains(&r.from));
         self.indirect_call_sites.retain(|at| !removed.contains(at));
         self.carry.discard(removed);
@@ -2941,12 +3013,33 @@ impl State {
         for rows in by_source_function.values_mut() {
             rows.sort_unstable();
         }
+        self.indirect_call_sites.retain(|vma| self.decoded.contains(vma));
         let indirect_callers: BTreeSet<u64> = self
             .indirect_call_sites
             .iter()
             .filter_map(|from| owner(*from))
             .collect();
+        let indirect_call_sites: Vec<u64> = self.indirect_call_sites.into_iter().collect();
         let insns = self.decoded.len();
+        let mut lengths = self.lengths;
+        if !self.has_dup_lengths && lengths.len() == insns {
+            lengths.sort_unstable_by_key(|&(vma, _)| vma);
+        } else {
+            lengths.retain(|(vma, _)| self.decoded.contains(vma));
+            // Stable, so the last decode of an address stays last among its equals.
+            lengths.sort_by_key(|&(vma, _)| vma);
+            lengths.dedup_by(|later, kept| {
+                let same = later.0 == kept.0;
+                if same {
+                    *kept = *later;
+                }
+                same
+            });
+        }
+        lengths.shrink_to_fit();
+        debug_assert_eq!(lengths.len(), insns);
+        debug_assert!(lengths.iter().all(|(vma, _)| self.decoded.contains(vma)));
+        debug_assert!(lengths.windows(2).all(|w| w[0].0 < w[1].0));
         let mut veneers_of_slot: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for (&entry, v) in &veneers {
             veneers_of_slot.entry(v.slot).or_default().push(entry);
@@ -2965,10 +3058,12 @@ impl State {
             by_source_function,
             scoped_callers: BTreeMap::new(),
             decoded: self.decoded,
+            lengths,
             funcs: self.funcs,
             body_owners,
             interior,
             indirect_callers,
+            indirect_call_sites,
             veneers,
             export_plt: BTreeMap::new(),
             veneers_of_slot,
@@ -3030,10 +3125,12 @@ fn empty() -> XrefIndex {
         by_source_function: BTreeMap::new(),
         scoped_callers: BTreeMap::new(),
         decoded: HashSet::new(),
+        lengths: Vec::new(),
         funcs: BTreeSet::new(),
         body_owners: None,
         interior: HashMap::new(),
         indirect_callers: BTreeSet::new(),
+        indirect_call_sites: Vec::new(),
         veneers: BTreeMap::new(),
         export_plt: BTreeMap::new(),
         veneers_of_slot: BTreeMap::new(),
@@ -3975,6 +4072,8 @@ mod tests {
             refs: Vec::new(),
             texts: HashSet::new(),
             decoded: HashSet::from([0x1030, 0x1102, 0x1200]),
+            lengths: vec![(0x1030, 6), (0x1102, 5), (0x1200, 6)],
+            has_dup_lengths: false,
             funcs: BTreeSet::from([0x1000, 0x1030, 0x1180]),
             indirect_call_sites: BTreeSet::new(),
             flow: None,
@@ -4041,6 +4140,8 @@ mod tests {
             refs: Vec::new(),
             texts: HashSet::new(),
             decoded: HashSet::from([0x1188]),
+            lengths: vec![(0x1188, 2)],
+            has_dup_lengths: false,
             funcs: BTreeSet::from([0x1000, 0x1030, 0x1180]),
             indirect_call_sites: BTreeSet::from([0x1188]),
             flow: None,
@@ -4059,6 +4160,7 @@ mod tests {
         let index = st.finish(BTreeMap::new(), false);
         assert!(index.has_indirect_calls(0x1180), "the call site lost its own function");
         assert!(!index.has_indirect_calls(0x1030), "attributed to the preceding entry");
+        assert_eq!(index.indirect_call_sites().collect::<Vec<_>>(), [0x1188]);
         // And it lands in the same bucket the instruction's references do.
         assert_eq!(index.refs_from_function(0x1180).len(), 1);
     }
@@ -4081,6 +4183,8 @@ mod tests {
             refs: Vec::new(),
             texts: HashSet::new(),
             decoded: insns.iter().map(|&(vma, _, _)| vma).collect(),
+            lengths: insns.iter().map(|&(vma, len, _)| (vma, len)).collect(),
+            has_dup_lengths: false,
             funcs: BTreeSet::from([0x1000, 0x2000, 0x3000]),
             indirect_call_sites: BTreeSet::new(),
             flow: Some(FlowGraph {
@@ -4109,6 +4213,96 @@ mod tests {
 
         let unmeasured = import_index();
         assert_eq!(unmeasured.function_instruction_counts(&[0x1000], usize::MAX), [0]);
+    }
+
+    /// Prefix reuse discards a replaced root's body and the walk decodes the
+    /// extended caller again: both `decoded_instructions` and
+    /// `indirect_call_sites` follow `decoded`, dropping discarded sites,
+    /// keeping the re-decoded length, preserving overlapping starts, and
+    /// folding multiple `CALLIND` sites in one function onto one owner.
+    #[test]
+    fn decoded_instructions_and_indirect_call_sites_follow_a_prefix_reuse_discard() {
+        let mut st = State::new(&BTreeSet::from([0x1000, 0x2000, 0x3000]), false);
+        let mut modes = crate::listing::kuna_framemode::FrameModes::new(&[0x1000]);
+        let mut partition = Vec::new();
+        for (root, vma, len, mode) in [
+            (0x1000, 0x1000, 4, 0),
+            (0x1000, 0x1004, 4, 0),
+            (0x1000, 0x1008, 4, 0),
+            (0x2000, 0x2000, 4, 1),
+            (0x2000, 0x2002, 2, 1),
+            (0x3000, 0x3000, 4, 0),
+        ] {
+            st.record_decoded(vma, len);
+            modes.record(root, vma, len, Some(mode));
+            partition.push((vma, len));
+        }
+        st.indirect_call_sites.insert(0x1008);
+        st.indirect_call_sites.insert(0x3000);
+        let replacements = BTreeMap::from([(0x1000, 0x0ff8)]);
+        kuna_prefixreuse::discard_bodies(
+            &mut st,
+            &mut partition,
+            &mut BTreeMap::new(),
+            &mut None,
+            &modes,
+            &replacements,
+        );
+        assert!(!st.decoded.contains(&0x1004), "the replaced body is discarded");
+        assert!(!st.indirect_call_sites.contains(&0x1008), "the replaced CALLIND is discarded");
+        // The rewalk from the extended caller reaches 0x1000 and 0x1004 again,
+        // here with 0x1004 read as a 2-byte instruction, and stops there.
+        for (vma, len) in [(0x0ff8, 4), (0x0ffc, 4), (0x1000, 4), (0x1004, 2)] {
+            st.record_decoded(vma, len);
+        }
+        // Two CALLIND sites inside the same extended caller fold onto one owner.
+        st.indirect_call_sites.extend([0x1000, 0x0ffc]);
+        st.funcs.remove(&0x1000);
+        st.funcs.insert(0x0ff8);
+        let index = st.finish(BTreeMap::new(), false);
+        let listed: Vec<(u64, u32)> = index.decoded_instructions().collect();
+        assert_eq!(
+            listed,
+            [(0x0ff8, 4), (0x0ffc, 4), (0x1000, 4), (0x1004, 2), (0x2000, 4), (0x2002, 2), (0x3000, 4)]
+        );
+        assert_eq!(listed.len(), index.instruction_count());
+        assert!(listed.iter().all(|&(vma, _)| index.is_decoded(vma)));
+        assert!(!index.is_decoded(0x1008));
+        assert_eq!(index.indirect_call_sites().collect::<Vec<_>>(), [0x0ffc, 0x1000, 0x3000]);
+        assert!(index.has_indirect_calls(0x0ff8));
+        assert!(!index.has_indirect_calls(0x2000));
+        assert!(index.has_indirect_calls(0x3000));
+    }
+
+    /// Re-recording an already-decoded address without withdrawing keeps the
+    /// last length, `finish` drops indirect call sites outside the final
+    /// decoded set while keeping unowned decoded sites, and `empty()` yields
+    /// empty sequences for both accessors.
+    #[test]
+    fn indirect_call_sites_filter_against_decoded_and_keep_unowned_decoded_sites() {
+        let mut st = State::new(&BTreeSet::from([0x2000]), true);
+        st.record_decoded(0x1000, 4);
+        st.record_decoded(0x2000, 4);
+        st.record_decoded(0x2000, 2);
+        if let Some(flow) = st.flow.as_mut() {
+            flow.insns.push((0x1000, 4, false));
+            flow.insns.push((0x2000, 2, false));
+        }
+        // 0x1000 is decoded but unreachable from any entry (unowned in preserve_bodies),
+        // 0x2000 is decoded and owned by 0x2000, and 0x3000 is not decoded at all.
+        st.indirect_call_sites.extend([0x1000, 0x2000, 0x3000]);
+        let index = st.finish(BTreeMap::new(), true);
+        assert_eq!(index.decoded_instructions().collect::<Vec<_>>(), [(0x1000, 4), (0x2000, 2)]);
+        assert_eq!(index.indirect_call_sites().collect::<Vec<_>>(), [0x1000, 0x2000]);
+        assert_eq!(index.function_containing(0x1000), None);
+        assert!(index.is_decoded(0x1000));
+        assert_eq!(index.function_containing(0x2000), Some(0x2000));
+        assert!(index.has_indirect_calls(0x2000));
+        assert!(!index.is_decoded(0x3000));
+
+        let blank = empty();
+        assert!(blank.decoded_instructions().next().is_none());
+        assert!(blank.indirect_call_sites().next().is_none());
     }
 
     /// Off an alias class, unifying is exactly `refs_to`.
@@ -4207,15 +4401,18 @@ mod tests {
     fn an_interior_walk_into_data_is_withdrawn() {
         let mut st = State::new(&BTreeSet::from([0x1000]), false);
         for (at, root) in [(0x1100, 0x1100), (0x1104, 0x1100), (0x1108, 0x1108), (0x110c, 0x1108)] {
-            st.decoded.insert(at);
+            st.record_decoded(at, 4);
             st.interior.insert(at, InteriorInsn { owner: 0x1000, root });
             st.file(at, 0x2000 + at, XrefKind::Data, "");
         }
+        st.indirect_call_sites.extend([0x1104, 0x110c]);
         st.bad_roots.insert(0x1108);
         let index = st.finish(BTreeMap::new(), false);
         let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
         assert_eq!(from, [0x1100, 0x1104]);
         assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+        assert_eq!(index.decoded_instructions().collect::<Vec<_>>(), [(0x1100, 4), (0x1104, 4)]);
+        assert_eq!(index.indirect_call_sites().collect::<Vec<_>>(), [0x1104]);
     }
 
     /// A Thumb entry is part of its stub: what its own `bx pc` files is no
