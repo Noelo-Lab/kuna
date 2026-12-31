@@ -50,8 +50,8 @@
 <stringmatch name="Carmel choice in place: a condition" min="1" max="1">ifexe\(ce1\) *min\(\*\(r2\+=rn2\),\*\(r7\+rn7\)\)</stringmatch>
 <stringmatch name="Carmel choice in place: a history" min="1" max="1">minbtr\(\(unsigned\)\*\(r3\+rn3\),\(unsigned\)\*r4\+\+\)</stringmatch>
 <stringmatch name="Carmel choice in place: a copy beside a kept address" min="1" max="1">r6 == rn1 *\|\| *a2 = minm\(a0,\(r6\+=rn6\)\)</stringmatch>
-<stringmatch name="Carmel choice in place: the smaller word stays" min="1" max="1">v1 = -\(uint2\)\(\(int2\)a1 &lt; \(int2\)v2\);</stringmatch>
-<stringmatch name="Carmel choice in place: the first word of two in DATA is replaced" min="1" max="1">v1 = -\(uint2\)\(\(int2\)v5 &lt; \(int2\)v4\);</stringmatch>
+<stringmatch name="Carmel choice in place: the smaller word stays" min="1" max="1">v1 = -\(uint2\)\(a1 &lt; v2\);</stringmatch>
+<stringmatch name="Carmel choice in place: the first word of two in DATA is replaced" min="1" max="1">v1 = -\(uint2\)\(v5 &lt; v4\);</stringmatch>
 <stringmatch name="Carmel choice in place: the chosen word is stored" min="1" max="1">\*a0 = v2 &amp; ~v1 \| a1 &amp; v1;</stringmatch>
 <stringmatch name="Carmel choice in place: the other accumulator supplies the chosen word" min="2" max="2">\*a0 = v[23] &amp; ~v1 \| a2 &amp; v1;</stringmatch>
 <stringmatch name="Carmel choice in place: the next issue reads the old word" min="1" max="1">return v2;</stringmatch>
