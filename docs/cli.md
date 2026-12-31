@@ -836,7 +836,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `entry-register <func> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered |
+| `entry-register <func\|*> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered; `*` is every function |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -890,6 +890,24 @@ declared (`prototype`), since the function would lose a parameter its callers pa
 of several functions the named one is decompiled a second time, without the value, for what
 the others learn of it. If the signature recovered under the value then takes or returns
 something else, the directive has a warning; declare the prototype.
+
+With `*` for `<func>` the value holds at the entry of every function, which suits a register
+that the whole program keeps at one value: a small-data base, or a mode register that only
+one routine changes and puts back. Only the value at the entry is stated: what the function
+writes to the register, or a call may leave in it, is as without the directive.
+
+```text
+$ kuna decompile-all fw.bin ... --assert 'entry-register * mode 0' --assert 'entry-register 0x1200 mode 4'
+/* Stated by --assert, not found in the program:
+   at the entry of every function: mode = 0
+   over the above, mode = 4 at the entry of 0x1200
+*/
+```
+
+A value stated for one function is the one used there, whichever directive comes first, and
+what others learn of that function then holds without either. The comment stands before the
+first function, and in `<name>.h` of a project; JSON has the directives in `assertions[]`.
+A register that can pass an argument is rejected for `*`.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The

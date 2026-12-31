@@ -323,6 +323,10 @@ pub struct Architecture {
     pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
 
+    /// (kuna) Register values stated for the entry of every function, where
+    /// `stated_entry_registers` states none for the same storage.
+    pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
+
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
     pub loader_mips_t9: Option<(kuna_num::pcoderaw::VarnodeData, Rc<dyn Fn(&Address) -> Option<u64>>)>,
@@ -2894,6 +2898,7 @@ impl Architecture {
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
+            assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -4862,17 +4867,20 @@ impl Architecture {
                 }
             }
         }
-        // A nested drive recovers a callee for its caller, so it does not read them.
-        let stated = entry.filter(|_| self.kuna_drive_publishes())
-            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        // A nested drive recovers a callee for its caller, so it does not read what
+        // was stated for that callee alone.
+        let stated = entry
+            .map(|entry| (entry, crate::kuna_entryregister::at_entry(self, entry, self.kuna_drive_publishes())))
+            .filter(|(_, stated)| !stated.is_empty());
         if let Some((entry, stated)) = stated {
             let mut track = ctx.tracked_sets.get_value(entry).clone();
-            crate::kuna_entryregister::merge(&mut track, stated);
-            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            crate::kuna_entryregister::merge(&mut track, &stated);
+            // `kuna_entryregister::apply` refuses to state a value for an entry that has
+            // no exclusive end; one stated for every function does not reach it.
             if let Some(stop) = entry.get_offset().checked_add(1) {
                 let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                 *ctx.tracked_sets.clear_range(entry, &end) = track;
-                ctx.entry_registers = stated.clone();
+                ctx.entry_registers = stated;
             }
         }
         Rc::new(ctx)

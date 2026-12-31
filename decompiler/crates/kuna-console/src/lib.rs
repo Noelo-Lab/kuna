@@ -75,6 +75,6 @@ mod kuna_dataidentifiers;
 mod kuna_calledfields;
 mod kuna_datadefs;
 mod kuna_dataname;
-mod kuna_entryregister;
+pub mod kuna_entryregister;
 mod kuna_globaltypes;
 mod kuna_stringoverlaps;
