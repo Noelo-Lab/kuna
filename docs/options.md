@@ -701,6 +701,9 @@ Three tiers:
 | one flattened or dispatch function takes over a minute in P3 | [`rulecache`](#rulecache----off--far-default-far) |
 | a profile shows subvar_sext or another subvar rule with millions of calls and a handful of applies | [`rulecache`](#rulecache----off--far-default-far) |
 | oppool1 runs hundreds of passes that test the same extensions again | [`rulecache`](#rulecache----off--far-default-far) |
+| four consecutive loops that count to 8 and shift one variable into another where the source divides | [`divsteps`](#divsteps----off--on--always-default-on) |
+| v1 << 1 or-ed with a0 >> 0x1f in a loop on TriCore | [`divsteps`](#divsteps----off--on--always-default-on) |
+| dvinit and dvstep in the disassembly where the source has a / b or a % b | [`divsteps`](#divsteps----off--on--always-default-on) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2570,6 +2573,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Leave at the default. The printed C is the same with `off`, which is worth trying on a flattened function that decompiles slowly, and rules the cache out when a subvariable rewrite looks missing.
 - **Where / provenance:** P3/simplification-quiescence · kuna · speed · kuna-rulecache
 - **Example:** `option rulecache off`
+
+### `divsteps` -- off | on | always, default `on`
+
+- **Symptoms:** four consecutive loops that count to 8 and shift one variable into another where the source divides; v1 << 1 or-ed with a0 >> 0x1f in a loop on TriCore; dvinit and dvstep in the disassembly where the source has a / b or a % b.
+- **What it does:** TriCore: print a complete sequence of divide-step instructions as the division it computes. TriCore 1.3 compilers divide a word with `DVINIT`, four `DVSTEP` and, for signed operands, `DVADJ`. SLEIGH lifts each step as a loop inside one instruction, so `a / b` printed as four loops of shifts and conditional subtractions. When on, `kuna_divsteps` evaluates one round of each loop for both outcomes of its comparison (and each pair of operand signs for a signed step), and requires a constant number of rounds that together consume every dividend bit, each loop starting with the pair the previous one leaves, one divisor, a zero or sign-extended first remainder, and for a signed division the documented final correction. The quotient and remainder become `/` and `%`. A partial sequence, a changed divisor or an intermediate value read elsewhere keeps its loops. The steps define a result for a zero divisor and for the most negative word divided by -1, and C does not, so `on` also requires a constant divisor or a branch that rules these operands out. `always` divides without that proof, as the C of a `DIV` instruction does.
+- **When to flip:** On by default. Use `always` when the image was compiled from C, where the source divided and such operands were already undefined. Use `off` to see every step.
+- **Where / provenance:** P3/simplification-quiescence · kuna · presentation-default · kuna-divsteps
+- **Example:** `option divsteps always`
 
 ## Analysis & loader passes
 
