@@ -752,9 +752,9 @@ macro CircularAddressingMode(rege, rego, EA0, off10) {
       local index:2 = rego[0,16];
       local length:2 = rego[16,16];
       EA0 = rege + zext(index);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 macro CircularAddressingMode2(rege, rego, EA0, EA1, off10, circsize) {
@@ -762,9 +762,9 @@ macro CircularAddressingMode2(rege, rego, EA0, EA1, off10, circsize) {
       local length:2 = rego[16,16];
       EA0 = rege + zext(index);
       EA1 = rege + zext((index + circsize) % length);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 macro CircularAddressingMode4(rege, rego, EA0, EA1, EA2, EA3, off10, circsize) {
@@ -774,9 +774,9 @@ macro CircularAddressingMode4(rege, rego, EA0, EA1, EA2, EA3, off10, circsize) {
       EA1 = rege + zext((index + circsize) % length);
       EA2 = rege + zext((index + circsize + circsize) % length);
       EA3 = rege + zext((index + circsize + circsize + circsize) % length);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 #TODO  Should probably just delete this and any "+i" until referencing a
@@ -8278,6 +8278,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	build BO;
 	local tmp:4 = *[ram]:4 BO;
 	*[ram]:4 BO = (tmp & ~Reo0811) | (Ree0811 & Reo0811);
+	Ree0811 = tmp;
 }
 
 # SWAPMSK.W P[b], off10, E[a] (BO)(Circular Addressing Mode)
@@ -8288,6 +8289,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	CircularAddressingMode(Rpe1215, Rpo1215, EA, off10);
 	local tmp:4 = *[ram]:4 EA;
 	*[ram]:4 EA = (tmp & ~Reo0811) | (Ree0811 & Reo0811);
+	Ree0811 = tmp;
 }
 @endif
 

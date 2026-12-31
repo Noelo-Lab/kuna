@@ -40,6 +40,8 @@ mod sparc_float_to_integer;
 
 #[path = "tricore_dvstep.rs"]
 mod tricore_dvstep;
+#[path = "tricore_circular.rs"]
+mod tricore_circular;
 
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;
