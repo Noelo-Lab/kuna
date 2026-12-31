@@ -2246,6 +2246,15 @@ here — loop construction already tags back-edge gotos). *Failure:* an edge
 whose target is not exactly the innermost loop successor is left a real
 goto. Flipped on by DIV-10.
 
+A `break;` leaves only the innermost loop or switch. When a switch or loop stands
+at the end of an outer case, a jump from inside it to the code behind the outer
+switch has the same target as a `break;` there, because the outer case exits the
+switch. The printer adds the `break;` of the outer case only if the case is marked as
+an exit, and a case whose every way out was a jump is not. The walk therefore
+returns whether a new `break;` lets control reach the end of a block, and marks a case
+that is not the last one as an exit (`scope_break`). Upstream has no such step, so
+there the outer case runs into the next one. See `tests/stages/kuna-switch-break.xml`.
+
 ### gotonext — jumps to where control goes anyway (Ghidra `gotoPrints`)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_gotonext.rs

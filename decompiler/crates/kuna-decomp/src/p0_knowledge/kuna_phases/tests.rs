@@ -750,6 +750,10 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (`off|bound|on`) over an int field; its live
                             // value is `Architecture::array_extent`.
                             | "arrayextent"
+                            // (kuna) `divsteps` takes a MODE (`off|on|always`)
+                            // over an int field; its live value is
+                            // `Architecture::div_steps`.
+                            | "divsteps"
                             // (kuna) `arraysize` takes a MODE (`off|on|calls`)
                             // over an int field; its live value is
                             // `Architecture::array_size`.

@@ -40,6 +40,13 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-selfcopysplit.xml` and `kuna-selfcopysplit-be.xml` check that an 8-byte
+move from a pointer back to itself, which covers two `int` fields, prints as one
+assignment per field (`p->a = p->a; p->b = p->b;`) instead of failing the
+function. The pointer is a parameter plus an offset, an indexed record, a loaded
+global or a nested record; loads and stores that share only part of the pointer
+print as before.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
@@ -2297,6 +2304,10 @@ number with 4 fraction bits multiply by 16.
 `kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
 one copies the 16 bits.
 
+`kuna-a64unsignedconvert.xml` checks that each unsigned AArch64 conversion of a single or
+a double to 32 bits prints as the low half of a signed 64-bit one in its own rounding mode,
+and that the signed forms stay 32-bit conversions.
+
 `kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
@@ -2311,6 +2322,10 @@ result of what the call left in ST0, and that a double loaded before the copy st
 do a maximum, a post-increment, a value before three copies and the float of a callee. A
 float the function reads after a call to an unknown callee is a result too when it stays in
 ST0 (#5), and an argument when it is stored for the next call (#6).
+
+`kuna-zerofillbesidecall.xml` checks that an AArch64 function that returns a double in `d0` on
+one path and a call's result on another returns a double, and that one that writes all of `q0`,
+that starts a vector with a load or a move, or whose callee returns 16 bytes, keeps 16.
 
 `kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
 call with a locked prototype is that call's argument, and that the copy is printed as
