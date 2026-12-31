@@ -15,6 +15,11 @@ The Rust test compiles the listed sources and compares directly with these
 digests. It needs no prebuilt `.sla` files, Ghidra installation or C++ toolchain.
 The other golden text files pin scanner, parser and macro-expansion traces.
 
+The two SuperH4 entries include the `fipr` and `ftrv` vector lane offsets.
+The little-endian formulas changed; the big-endian stream records the new
+source lines. `slacomp` reproduced both previous digests on the previous
+sources before generating these entries.
+
 The Octeon integer variants were added using the recorded C++ compiler. The
 generic MIPS32/MIPS64 entries were regenerated because the conditional Octeon guards
 move source line numbers stored in the element stream. That compiler reproduces

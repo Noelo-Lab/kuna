@@ -7738,6 +7738,14 @@ before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
 
+The callee walk (`kuna_rustabi.rs (walk_body)`) limits distinct writes, not
+assignments. Repeated flag writes need only one record per range. A register
+`STORE` usually rules out preservation throughout the space. Where the preceding
+op adds two literals into the address temporary and no local branch can enter
+at the store, only that byte range is written. For example, SH-4 `fipr` writes
+the fourth vector lane, not every integer register. A computed index still
+rules out the whole bank. Memory stores are not narrowed by this rule.
+
 A body that ends the walk at its bounds (192 instructions, 512 writes) is walked
 once more, up to 1,024 instructions and only to the first write of the register an
 integer is returned in (`kuna_rustabi.rs (probe_long_body)`). Read whole, it answers
