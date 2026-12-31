@@ -2556,6 +2556,42 @@ moves. The implementation is
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_stackstruct.rs`.
 
 
+**An index that can be negative (kuna, no option).** Upstream starts an indexed
+base at the constant part of its pointer, so `*(&v[1] - (a < b)) = x` starts an
+array at `v[1]`. The store also writes `v[0]`, which stayed a local of its own:
+the C subscripted past its array, and a read of `v[0]` after the store returned
+the value from before it.
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_signedreach.rs (span)`
+walks the pointer back to the stack base and bounds its variable part with a
+signed interval, from comparisons, masks, known bits, extensions, sums and
+products with constants. Every step holds modulo the width of its value, and an
+extension is followed only when the interval fits the narrower width.
+
+The walk gives up when the interval need not be reached: when one value is used
+twice (`n - (n & 7)`), when an index comes from the stack address itself (an
+alignment pad), when it is rounded with a mask (the size of an `alloca`), or when
+the result becomes the stack pointer.
+
+When the interval goes below zero, the data flow uses the lowest address: for the
+alias boundary (`funcdata_spacebase.rs (FuncdataAliasAccess::gather_offset)`), for
+the first byte of the LOAD or STORE guard (`heritage.rs (generate_load_guard,
+generate_store_guard)`), and for the window of a store that `stackstoreguard` has
+no other bound for (`kuna_stackstoreguard.rs (store_bound)`).
+
+The layout changes only when every index is a choice between two values, a truth
+value or a single bit, and the addresses lie less than 256 bytes apart. A wider
+bound may be cut by a branch before the access, so it does not prove that the
+slots are one object. `Funcdata::gather_open` then starts the open hint at the
+lowest address, `kuna_storereach.rs (pointer_pieces)` uses the same reach, and
+`kuna_signedreach.rs (coalesce)` makes the slots between the lowest and the
+highest address one array, together with every hint that shares a byte with them.
+When the guessed lengths of open hints make that array too long, only their first
+elements count. The hints stay as they are when one of them is type-locked or a
+structure.
+
+A choice between two slots further apart keeps both as locals. The data flow is
+right there, but the C still subscripts from one local into the other.
+
 **An indexed array's extent (kuna `arrayextent`, default `on`).** The [0,3]
 floor is all upstream knows about an indexed base whose guard the value-set
 refinement could not lock, and the refinement fails on ordinary loops: one that

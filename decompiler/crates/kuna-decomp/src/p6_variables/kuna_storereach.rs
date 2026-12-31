@@ -942,6 +942,9 @@ fn indexes_own_array(
     if width <= 1 {
         return true;
     }
+    if super::kuna_signedreach::separate_slots(fd, space, ptr).is_some() {
+        return true;
+    }
     let Some(pieces) = pointer_pieces(fd, ptr, sb, 0) else {
         return !comes_from(fd, ptr, sb) || variable_walk(fd, ptr, sb, 0).is_some();
     };
@@ -1276,7 +1279,7 @@ fn coalesce_range(
 }
 
 /// The end of a hint, counting an open hint's indexed elements.
-fn hint_end(h: &RangeHint) -> intb {
+pub(super) fn hint_end(h: &RangeHint) -> intb {
     let end = h.sstart.wrapping_add(h.size as intb);
     if h.range_type != RangeType::Open || h.highind < 0 {
         return end;
@@ -1537,6 +1540,9 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
         return None;
     }
     let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
+    if let Some((lowest, extra)) = super::kuna_signedreach::piece(fd, sb, vn) {
+        return Some(vec![(lowest, Some(extra))]);
+    }
     match op.code() {
         OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
             pieces_within(fd, op.get_in(0)?, sb, depth + 1, memo)
@@ -1801,7 +1807,7 @@ fn has_unresolved_frame_access(fd: &Funcdata, sb: VarnodeId) -> bool {
 
 /// Does `vn` reach `sb` through address arithmetic? Undecided past 64 values,
 /// which counts as yes.
-fn comes_from(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId) -> bool {
+pub(super) fn comes_from(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId) -> bool {
     let mut seen = BTreeSet::new();
     let mut work = vec![vn];
     while let Some(v) = work.pop() {

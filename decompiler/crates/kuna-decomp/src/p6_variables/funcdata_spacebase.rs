@@ -646,7 +646,7 @@ impl Funcdata {
         // gatherVarnodes(*fd): a data-type hint per live (stack, off) Varnode.
         self.gather_varnodes(&space, &mut state);
         // gatherOpen(*fd): the open/array references the alias checker finds.
-        let unbounded = self.gather_open(&space, &mut state, bounds.as_ref());
+        let (unbounded, signed_reaches) = self.gather_open(&space, &mut state, bounds.as_ref());
         // gatherSymbols(maptable[space->getIndex()]): the already-mapped Symbols.
         let hints = match self.get_scope_local() {
             Some(lm) => lm.gather_symbol_hints(),
@@ -667,6 +667,10 @@ impl Funcdata {
         super::kuna_callarrayextent::coalesce(self, &mut state, &space);
         super::kuna_splitinit::coalesce(self, &mut state, &space);
         super::kuna_arraysize::gather(self, &mut state, &space);
+
+        if let Some(types) = self.get_arch().types_rc() {
+            super::kuna_signedreach::coalesce(&mut state, &space, types.as_ref(), &signed_reaches);
+        }
 
         let reach_checks = match self.get_arch().types_rc() {
             Some(t) => crate::p6_variables::kuna_storereach::prepare_hints(self, &mut state, &space, t.as_ref()),
@@ -1474,9 +1478,10 @@ impl Funcdata {
         space: &Rc<kuna_base::space::AddrSpace>,
         state: &mut crate::varmap::MapState,
         bounds: Option<&crate::varmap::ProtoBoundaries>,
-    ) -> Vec<super::kuna_arrayextent::OpenBase> {
+    ) -> (Vec<super::kuna_arrayextent::OpenBase>, Vec<super::kuna_signedreach::Reach>) {
         let extent = self.get_arch().array_extent;
         let mut unbounded = Vec::new();
+        let mut signed_reaches = Vec::new();
         // checker.gather(&fd, spaceid, false): build the alias base/offset lists.
         let mut access = FuncdataAliasAccess { fd: self, exempt_scramble: false };
         state.checker_mut().gather(Rc::clone(space), bounds, false, &mut access);
@@ -1489,7 +1494,10 @@ impl Funcdata {
                 .get_add_base()
                 .iter()
                 .enumerate()
-                .map(|(i, ab)| (alias[i], ab.index, ab.base))
+                .map(|(i, ab)| {
+                    let start = super::kuna_signedreach::separate_slots(self, space, ab.base).unwrap_or(alias[i]);
+                    (start, ab.index, ab.base)
+                })
                 .collect()
         };
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
@@ -1543,6 +1551,13 @@ impl Funcdata {
                 }
             }
             super::kuna_wrappedstackaggregate::map(self, space, offset, index.is_some(), ct.as_ref());
+            if let Some(span) = super::kuna_signedreach::span(self, space, base).filter(|_| space.get_word_size() == 1) {
+                let elem = ct.as_ref().map_or(1, |c| c.get_align_size().max(1));
+                let reach = super::kuna_signedreach::Reach::of(self, base, span, elem);
+                state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, reach.last_item(elem));
+                signed_reaches.push(reach);
+                continue;
+            }
             // If there is an index Varnode, assume at least the 4 values [0,3].
             let mut min_items = if index.is_some() { 3 } else { -1 };
             if index.is_some() {
@@ -1609,7 +1624,7 @@ impl Funcdata {
                 crate::kuna_strloop::join_wide(self, state);
             }
         }
-        unbounded
+        (unbounded, signed_reaches)
     }
 
     /// Convert a LoadGuard into an open RangeHint, attempting to make use of
@@ -1633,6 +1648,9 @@ impl Funcdata {
         }
         let op = guard.op;
         let in1 = self.obank().get(op).and_then(|o| o.get_in(1))?;
+        if guard.spc.get_word_size() == 1 && super::kuna_signedreach::span(self, &guard.spc, in1).is_some() {
+            return None;
+        }
         let mut ct: Rc<crate::dtype::Datatype> = Rc::clone(self.vbank().get(in1)?.get_type_read_facing(op));
         if ct.get_metatype() == crate::dtype::type_metatype::TYPE_PTR {
             let mut inner = ct.get_ptr_to()?;
@@ -2019,7 +2037,10 @@ impl crate::varmap::AliasGatherAccess for FuncdataAliasAccess<'_> {
     }
 
     fn gather_offset(&mut self, vn: VarnodeId) -> uintb {
-        self.fd.gather_offset(vn)
+        let stack = self.fd.get_arch().manage().get_stack_space().filter(|s| s.get_word_size() == 1);
+        stack
+            .and_then(|space| super::kuna_signedreach::lowest(self.fd, space, vn))
+            .unwrap_or_else(|| self.fd.gather_offset(vn))
     }
 }
 
