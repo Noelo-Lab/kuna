@@ -431,6 +431,25 @@ languages, so a following `stdcx.` stores unconditionally rather than testing
 an uninitialized reservation flag. Encodings with the exclusive-access hint bit set remain
 undecoded there. This is a SLEIGH correctness repair, without an inference option.
 
+A PowerPC vector compare with the record bit writes CR6 (#2464): the 22
+AltiVec `vcmp*.` forms (`altivec.sinc`) and the 8 VSX `xvcmp*.` forms
+(`vsx.sinc`) set it to all elements true || 0 || all elements false || 0,
+computed from the opaque result vector. `vcmpbfp.` sets only the third bit,
+when every element is within its bounds. The result is tested as two
+doublewords, since a constant holds 64 bits: `vec_all_gt(a,b)` tests both
+halves of the compare against -1 and `vec_any_gt(a,b)` tests them against 0.
+A scalar VSX double is doubleword 0 of its register, the most
+significant half, which `f0`-`f31` name for `vs0`-`vs31` in both byte orders:
+`xsadddp`, `lxsdx` and `lxsd` use that half, and `xscvdpspn` reads it and
+writes the single into its two words, as the hardware does. The other scalar
+VSX arithmetic is opaque and most of it names no result. `divwe` and `divweu`
+divide the low word of `rA`, shifted up by 32 bits, by the low word of `rB`
+and extend the 32-bit quotient; their `o` forms set the overflow bits when the
+divisor is 0 or the quotient does not fit. `divde` and `divdeu` are opaque
+values of `rA` and `rB`, because their dividend has 128 bits. `friz` is the
+`FLOAT_TRUNC` user op, which chapter 05 types as a float, as for AArch64's
+`FRINTZ`. These are SLEIGH correctness repairs, without an inference option.
+
 Generic ARM `MCR`/`MRC` and `MCR2`/`MRC2` transfers pass the encoded
 `CRn` and `CRm` numbers to their opaque coprocessor intrinsics as four-byte
 constants. A32 and Thumb constructors use unattached numeric aliases of the token

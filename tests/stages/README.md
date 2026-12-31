@@ -2297,6 +2297,14 @@ number with 4 fraction bits multiply by 16.
 `kuna-a64halfmove.xml` checks that `fmov` between a half-precision register and a general
 one copies the 16 bits.
 
+`kuna-ppc-vector-compare-cr6.xml` checks that a PowerPC `vcmp*.` sets CR6, so the
+`vec_all_*` and `vec_any_*` predicates test the compare instead of an uninitialized
+register, in a value and in a branch.
+
+`kuna-ppc-isa-arithmetic.xml` checks the high-half dividend of `divwe` and `divweu`, that
+`divdeu` is not a 64-bit divide, that `friz` gives a float, and that `lxsdx`, `xsadddp`
+and `xscvdpspn` use the half of the VSX register that `f0`-`f31` name.
+
 `kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
