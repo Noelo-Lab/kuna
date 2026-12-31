@@ -4818,10 +4818,10 @@ impl RuleDoubleOut {
     }
 
     /// (kuna) Does `op` take the pair `whole` as one value: an arithmetic,
-    /// floating or processor-specific operation on it, or a call of a function
-    /// whose recovered parameter in that position is as wide? A copy, a store
-    /// or a return moves two separate values as well, and an operation on lanes
-    /// may work on two.
+    /// comparing, floating or processor-specific operation on it, or a call of
+    /// a function whose recovered parameter in that position is as wide? A copy,
+    /// a store or a return moves two separate values as well, and an operation on
+    /// lanes may work on two.
     fn takes_whole(data: &Funcdata, op: OpId, whole: VarnodeId) -> bool {
         let Some(o) = data.obank().get(op) else { return false };
         match o.code() {
@@ -4839,6 +4839,12 @@ impl RuleDoubleOut {
                             .is_some_and(|(_, width, _)| *width == size)
                     })
             }
+            OpCode::CPUI_INT_EQUAL
+            | OpCode::CPUI_INT_NOTEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL
+            | OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL => true,
             _ => op_is_arith_or_float(data, op),
         }
     }
