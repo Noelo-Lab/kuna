@@ -67,6 +67,11 @@ search index before `i > 3`) print as `while` or `for` loops with no guard,
 and the sum and the return share one variable. Under `option threadguard off`
 each keeps its guard.
 
+`kuna-edgeofframe.xml` stores the address of the last four bytes of the frame as a
+pointer to eight: they get a variable instead of an undeclared `&Stack` name. An
+address whose eight bytes fit keeps its type, and one on the caller's side gets no
+local.
+
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose
 arm writes a register keeps its one merged `return status;`, and a guard
