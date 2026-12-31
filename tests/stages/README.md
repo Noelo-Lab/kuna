@@ -2322,3 +2322,8 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-mips-fp-condition-codes.xml` checks that a MIPS compare, branch and conditional move
+use the flag of the condition code they name, so selects and branches on several codes keep
+their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
+case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6).

@@ -638,6 +638,7 @@ define token instr(32)
     spec2       = (9,10)
     svrs_s1     = (10,10)
     spec3       = (8,10)
+    fpcc        = (8,10)
     simmed9     = (7,15) signed
     zero2       = (7,10)
     code        = (6,15)
