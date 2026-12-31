@@ -1,0 +1,19 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: dvstep.u e2,e4,d6; st.w [a4]0,d2; st.w [a4]4,d3; ji a11.
+     With the result wrongly written to e4, both stores read undefined
+     inputs and the loop loses the entire division step. -->
+<bytechunk space="ram" offset="0x0">6b60e024 59420000 59430400 dc0b</bytechunk>
+<symbol space="ram" offset="0x0" name="save_step"/>
+</binaryimage>
+<script>
+  <com>lo fu save_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore DVSTEP.U #1: the quotient takes the unsigned comparison bit" min="1" max="1">^    a1 = a1 &lt;&lt; 1 \| \(uint4\)\(a3 &lt;= v1\);</stringmatch>
+<stringmatch name="TriCore DVSTEP.U #2: the remainder loses the divisor when it fits" min="1" max="1">^    a2 = v1 - a3 \* \(a3 &lt;= v1\);</stringmatch>
+<stringmatch name="TriCore DVSTEP.U #3: d2 stores the quotient" min="1" max="1">^  a0-&gt;field_0x0 = a1;</stringmatch>
+<stringmatch name="TriCore DVSTEP.U #4: d3 stores the remainder" min="1" max="1">^  a0-&gt;field_0x4 = a2;</stringmatch>
+</decompilertest>

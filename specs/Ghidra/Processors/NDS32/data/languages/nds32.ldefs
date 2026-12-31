@@ -29,5 +29,33 @@
     <external_name tool="gnu" name="n1h_v3m"/>
     <external_name tool="DWARF.register.mapping.file" name="nds32.dwarf"/>
   </language>
+  <language processor="NDS32"
+            endian="big"
+            instructionEndian="big"
+            size="32"
+            variant="ex9"
+            version="1.0"
+            slafile="nds32be_ex9.sla"
+            processorspec="nds32.pspec"
+            id="NDS32:BE:32:ex9">
+    <description>NDS32 processor 32-bit big-endian, EX9.IT decoded through a stated table</description>
+    <compiler name="default" spec="nds32.cspec" id="default"/>
+    <external_name tool="gnu" name="n1h_v3m"/>
+    <external_name tool="DWARF.register.mapping.file" name="nds32.dwarf"/>
+  </language>
+  <language processor="NDS32"
+            endian="little"
+            instructionEndian="big"
+            size="32"
+            variant="ex9"
+            version="1.0"
+            slafile="nds32le_ex9.sla"
+            processorspec="nds32.pspec"
+            id="NDS32:LE:32:ex9">
+    <description>NDS32 processor 32-bit little-endian, EX9.IT decoded through a stated table</description>
+    <compiler name="default" spec="nds32.cspec" id="default"/>
+    <external_name tool="gnu" name="n1h_v3m"/>
+    <external_name tool="DWARF.register.mapping.file" name="nds32.dwarf"/>
+  </language>
 </language_definitions>
 
