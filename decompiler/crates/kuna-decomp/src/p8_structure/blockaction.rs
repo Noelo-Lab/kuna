@@ -1601,12 +1601,6 @@ pub struct CollapseStructure<'a> {
     loop_conds: Vec<(usize, BlockId)>,
     /// (kuna, `option loopcondhoist`) the rule made a choice upstream would not.
     rule_changed: bool,
-    /// (kuna, `option loopcondhoist`) the last scan left a loop condition for later.
-    cond_waits: bool,
-    /// (kuna, `option loopcondhoist`) nothing else is left to fold: no condition waits.
-    conds_due: bool,
-    /// (kuna) this structuring is the one that is printed, so it has to finish.
-    printed: bool,
     /// (kuna `nestedexit`) take a nested loop's other exit over its enclosing
     /// loop's head.
     nested_exit: bool,
@@ -1642,18 +1636,9 @@ impl<'a> CollapseStructure<'a> {
             loop_cond: None,
             loop_conds: Vec::new(),
             rule_changed: false,
-            cond_waits: false,
-            conds_due: false,
-            printed: false,
             nested_exit: false,
             nested_exit_seen: false,
         }
-    }
-
-    /// (kuna) Whether this structuring is the one that is printed.  Builder method.
-    pub fn with_printed(mut self, printed: bool) -> Self {
-        self.printed = printed;
-        self
     }
 
     /// (kuna, `option loopcondhoist`) Install the loop-condition rule.
@@ -2219,14 +2204,17 @@ impl<'a> CollapseStructure<'a> {
         if !self.clip_extra_roots()? {
             // (kuna, `option loopcondhoist`) An inner loop that gotos took apart
             // never becomes one block. The condition waiting for it goes now.
-            if self.printed && self.cond_waits {
-                self.conds_due = true;
+            if self.release_loop_conditions() {
                 self.finaltrace = false;
                 return Ok(None);
             }
             return Err(KunaError::lowlevel("Could not finish collapsing block structure"));
         }
         Ok(None)
+    }
+
+    fn release_loop_conditions(&mut self) -> bool {
+        !std::mem::take(&mut self.loop_conds).is_empty()
     }
 
     /// Attempt to apply a BlockList structure (C++ `CollapseStructure::ruleBlockCat`,
@@ -3309,7 +3297,6 @@ impl<'a> CollapseStructure<'a> {
     /// apply; if handed a particular `targetbl`, try simplifying from it first.
     /// Returns the count of \e isolated FlowBlocks.
     fn collapse_internal(&mut self, mut targetbl: Option<BlockId>) -> KunaResult<int4> {
-        self.cond_waits = false;
         self.component_marks_clear = false;
         let mut isolated_count;
         let mut deferred = smallvec::SmallVec::<[BlockId; 8]>::new();
@@ -3421,7 +3408,7 @@ impl<'a> CollapseStructure<'a> {
             }
             let mut skipped = false;
             for &bl in &deferred {
-                if !self.conds_due && conds.get(&bl) == Some(&true) {
+                if conds.get(&bl) == Some(&true) {
                     skipped |= self.ifnoexit_eligible(bl);
                 } else if self.rule_block_if_no_exit(bl) {
                     self.rule_changed |= skipped;
@@ -3432,7 +3419,6 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             self.rule_changed |= skipped;
-            self.cond_waits = skipped;
             break;
         }
         Ok(isolated_count)
@@ -4167,7 +4153,6 @@ fn collapse_once(
     guard_arm: bool,
     apply_index: u32,
     nested_exit: bool,
-    printed: bool,
 ) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool, bool)> {
     let (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges) = inputs;
     let sroot = data.sblocks_root();
@@ -4191,7 +4176,6 @@ fn collapse_once(
             .with_guard_arm(guard_arm)
             .with_loop_cond(loop_cond)
             .with_nested_exit(nested_exit)
-            .with_printed(printed)
             .with_complex_blocks(inner_complex)
             .with_condfold_sets(inner_condfold);
         let result = inner.collapse_all();
@@ -4206,7 +4190,6 @@ fn collapse_once(
         .with_guard_arm(guard_arm)
         .with_loop_cond(loop_cond)
         .with_nested_exit(nested_exit)
-        .with_printed(printed)
         .with_complex_blocks(complex_blocks)
         .with_condfold_sets(condfold_sets)
         .with_switch_blocks(switch_blocks)
@@ -4525,7 +4508,6 @@ impl ActionBlockStructure {
             guard_arm,
             apply_index,
             false,
-            self.printed,
         );
         let (mut collapse_res, mut cc, mut flips, changed, mut nested_seen) = match once {
             Ok(once) => once,
@@ -4542,7 +4524,7 @@ impl ActionBlockStructure {
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false, self.printed) {
+                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false) {
                     Ok(plain) => plain,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4557,7 +4539,7 @@ impl ActionBlockStructure {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false, self.printed) {
+                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false) {
                         Ok(again) => (collapse_res, cc, flips, _, nested_seen) = again,
                         Err(error) => {
                             ctx.error = Some(error);
@@ -4576,7 +4558,7 @@ impl ActionBlockStructure {
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true, self.printed) {
+                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true) {
                     Ok(trial) => trial,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4590,7 +4572,7 @@ impl ActionBlockStructure {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false, self.printed) {
+                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false) {
                         Ok(again) => (collapse_res, cc, flips, _, _) = again,
                         Err(error) => {
                             ctx.error = Some(error);
@@ -4611,7 +4593,7 @@ impl ActionBlockStructure {
             crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
             let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
             let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
-            match collapse_once(data, None, inputs, false, apply_index, false, self.printed) {
+            match collapse_once(data, None, inputs, false, apply_index, false) {
                 Ok(again) => (collapse_res, cc, flips, _, _) = again,
                 Err(error) => {
                     ctx.error = Some(error);
