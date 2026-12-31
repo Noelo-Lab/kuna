@@ -8172,8 +8172,10 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   budget. Scalar merges are unconstrained index leaves, like scalar inputs.
   Unknown index operations or an exhausted expression budget do not
   establish the absence of a whole-element access and cannot activate the
-  mutable-byte-cursor refusal. Arithmetic narrower than an address includes its
-  wraparound in the stride. An access
+  refusal for a mutable cursor that steps one address at a time. Offsets and
+  strides count bytes after conversion by the word size of the accessed space.
+  Accesses through spaces with different word sizes refuse the vote.
+  Arithmetic narrower than an address includes its wraparound in the stride. An access
   outside a composite pointee refuses the vote, and so does an address the
   caller derives outside it: a callee's `struct_N` is only the part of the
   object that callee touched, and a caller that reads offset 0x19c of it printed
