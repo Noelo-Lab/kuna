@@ -1455,6 +1455,9 @@ impl Action for ActionActiveParam {
         // list, retried the same way.  See
         // [`crate::p4_calls::kuna_calleearitylive`].
         let mut pending_extend = Vec::new();
+        // (kuna) `spillargtrial sibling`: calls through a pointer that lost an
+        // argument their caller spills.
+        let mut pending_spill = Vec::new();
         // (kuna) `calleearitybody`: call sites that recovered nothing and have no
         // sibling to compare against, answered from the callee's own body after
         // the sibling rules have had their turn.  See
@@ -1578,6 +1581,9 @@ impl Action for ActionActiveParam {
                 if let Some(p) = fixup.extend {
                     pending_extend.push(p);
                 }
+                if let Some(p) = fixup.spill {
+                    pending_spill.push(p);
+                }
                 if let Some(p) = fixup.body {
                     pending_body.push(p);
                 }
@@ -1607,6 +1613,9 @@ impl Action for ActionActiveParam {
         crate::p4_calls::kuna_calleearityfwd::rescue_pending(data, &pending_rescue);
         // (kuna) `calleearitylive`: and the sites that recovered too FEW get theirs.
         crate::p4_calls::kuna_calleearitylive::extend_pending(data, &pending_extend);
+        // (kuna) `spillargtrial sibling`: and the calls through a pointer, from
+        // the others through it.
+        crate::p4_calls::kuna_siblingspill::extend_pending(data, &pending_spill);
         // (kuna) `calleearitybody`: last, so a site a sibling could speak for is
         // already non-empty and is left alone.
         crate::p4_calls::kuna_calleearitybody::recover_pending(data, &pending_body);

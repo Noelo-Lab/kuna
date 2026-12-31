@@ -1,0 +1,90 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+  A callback argument the caller also spills (option spillargtrial sibling, P4
+  active-input-trial scoring). drain is zlib inflateBack's input loop as gcc -O2
+  writes it: the address of a local stays in rsi around the loop, so rsi is saved
+  to the frame before call rax and restored after it.
+
+    int drain(unsigned (*in)(void *, char **), void *desc, int n, char *out)
+      calls in(desc, &next) twice; the second call spills rsi
+    int keep(int (*f)(int), int first, int *end)
+      a cursor stays in rsi around f(sum), which takes one argument
+    void vary(void (*log)(int, ...), int n, char *s)
+      log(1, n); log(2, n, s); then log(3, n) with a cursor spilled from rdx
+    int guarded(struct obj *o, int first, int *end)
+      two methods called through one read-only dispatch pointer that jumps to
+      rax, as Control Flow Guard does: o->a(o, end), then o->b(o) with a cursor
+      spilled from rsi
+
+  onlyOpUse refuses a trial whose value is also stored, so with the option off
+  the second call in drain loses its argument. The default takes it back from the
+  other call through the same pointer. The calls in keep and vary spill the
+  same way and must stay as they are: no other call passes the register in keep,
+  the other calls disagree in vary, and guarded calls two functions through one
+  pointer. The reload level invents an argument
+  in keep.
+-->
+<bytechunk space="ram" offset="0x100000">
+415455534883ec3048897c24184989f489d54889cb488d7424204c89e7488b44
+2418ffd085c07430488d7424204889742410488b4424184c89e7ffd085c07418
+488b4c2420488b7424100fb609880b4883c30183ed0175d589e84883c4305b5d
+415cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100080">
+415455534883ec104889fb4889d54531e4bf07000000ffd34889ee4883c6c048
+897424084489e7ffd3488b7424084101c489064883c6044839ee75e34489e048
+83c4105b5d415cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100100">
+415455534883ec104889fb89f54989d4bf0100000089eeffd3bf0200000089ee
+4c89e2ffd3498d5424014889542408bf0300000089eeffd3488b542408c60200
+4883c20183ed0175e14883c4105b5d415cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100180">
+415455534883ec104889fb4889d54889df4889ee488b03ff15630e0000488d75
+c04531e448897424084889df488b4308ff154a0e0000488b7424084101c48906
+4883c6044839ee75db4489e04883c4105b5d415cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200">
+ffe0
+</bytechunk>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+0002100000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="drain"/>
+<symbol space="ram" offset="0x100080" name="keep"/>
+<symbol space="ram" offset="0x100100" name="vary"/>
+<symbol space="ram" offset="0x100180" name="guarded"/>
+</binaryimage>
+<script>
+  <com>option spillargtrial off</com>
+  <com>lo fu drain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option spillargtrial sibling</com>
+  <com>lo fu drain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vary</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option spillargtrial reload</com>
+  <com>lo fu keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLED CALLBACK ARG #1: off, the spilled call in drain has one argument" min="1" max="1">\(\*a0\)\(a1\)</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #2: by default both calls in drain pass the address of the local (off: one)" min="3" max="3">\(\*a0\)\(a1,v[0-9]+\)</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #3: the one-argument callback in keep gains nothing" min="1" max="1">= \(\*a0\)\(v[0-9]+\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #4: disagreeing calls in vary leave the third call alone" min="1" max="1">\(\*a0\)\(3,a1\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #6: the one-argument method in guarded gains nothing from the other method" min="1" max="1">\(a0\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #5: reload invents a second argument in keep" min="1" max="1">= \(\*a0\)\(v[0-9]+,v[0-9]+\);</stringmatch>
+</decompilertest>

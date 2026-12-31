@@ -1023,6 +1023,9 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) `spillargtrial sibling`: only a store of the value into the
+    /// caller's frame refused the trial.
+    pub const SPILLED: uint4 = 0x40000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1197,6 +1200,9 @@ impl ParamTrial {
     pub fn set_stack_address(&mut self) { self.flags |= param_trial_flags::STACK_ADDRESS; }
     pub fn has_stack_address(&self) -> bool { self.flags & param_trial_flags::STACK_ADDRESS != 0 }
     pub fn set_frame_reload(&mut self) { self.flags |= param_trial_flags::FRAME_RELOAD; }
+    /// (kuna) `spillargtrial sibling`: only the caller's own spill refused it.
+    pub fn set_spilled(&mut self) { self.flags |= param_trial_flags::SPILLED; }
+    pub fn is_spilled(&self) -> bool { self.flags & param_trial_flags::SPILLED != 0 }
     pub fn has_frame_reload(&self) -> bool { self.flags & param_trial_flags::FRAME_RELOAD != 0 }
     /// (kuna) `calleefilledarg`: the callee writes this register before it
     /// could read it, and the caller put nothing in it.

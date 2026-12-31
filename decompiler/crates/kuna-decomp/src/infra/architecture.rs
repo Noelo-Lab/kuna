@@ -1101,8 +1101,9 @@ pub struct Architecture {
     /// (kuna) Predicate strength for tolerating the caller's own caller-save
     /// spill among a trial Varnode's descendants in `Funcdata::onlyOpUse`
     /// (option `spillargtrial`).  `0` = off (upstream-faithful: every
-    /// `CPUI_STORE` makes the trial inactive), `1` = spill/reload pairs only,
-    /// `2` = any caller-frame store of the value.  See
+    /// `CPUI_STORE` makes the trial inactive), `1` = a call through a pointer
+    /// takes it back when the others through that pointer pass it, `2` =
+    /// spill/reload pairs only, `3` = any caller-frame store of the value.  See
     /// [`crate::p4_calls::kuna_spillargtrial`].
     pub spill_arg_trial: int4,
     /// (kuna) How much of the upstream index-alias arm at the end of
@@ -3514,7 +3515,7 @@ impl Architecture {
         self.narrow_ret = true; // (kuna) option narrowret default-on: a call to a callee that returns a narrow value zero-extended reads that value
         self.vararg_shared_float = false; // (kuna) default-off: the register-choice reading holds only for -O0 code (post-RA scheduling defeats it at -O1+)
         self.call_overlap = crate::kuna_calloverlap::LEVEL_AUTO;
-        self.spill_arg_trial = 0; // (kuna) spillargtrial default-OFF opt-in (diverges from upstream onlyOpUse; the failure mode is a spurious trailing argument, which no gate can see)
+        self.spill_arg_trial = crate::p4_calls::kuna_spillargtrial::LEVEL_SIBLING; // (kuna) option spillargtrial default `sibling`: every STORE still rejects a trial, and a call through a pointer takes back the spilled argument every other call through that pointer passes
         self.index_alias_guard = crate::p3_dataflow::kuna_indexaliasguard::LEVEL_GLOBAL; // (kuna) DIV-147 restored upstream Heritage::guardLoads (heritage.cc:1570), which kuna shipped behind a hard-coded highPtrPossible == false; default `global` adds guardStores' INDIRECT on a global at each STORE into its space and a LOAD guard COPY of a global at each LOAD that may read it (0/675 datatest); `load` drops both, `off` drops all, `full` adds upstream guardStores
         self.call_array_extent = false;
         self.stack_struct = false;

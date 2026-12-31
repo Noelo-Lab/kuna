@@ -40,6 +40,14 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-spilled-callback-argument.xml` checks option `spillargtrial` (default
+`sibling`) on x86-64 assembly after gcc -O2: a loop that saves `&next` around
+`in(desc, &next)` keeps the argument because the other call through the pointer
+passes it, and loses it under `off`. A cursor saved around a one-argument
+callback, one saved around a variadic callback whose other calls disagree, and
+one saved around a call through a Control Flow Guard style dispatch pointer, add
+nothing. `reload` invents an argument at the first of these.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:

@@ -1224,8 +1224,9 @@ pub struct ArchContext {
     pub call_overlap: int4,
     /// (kuna) predicate strength for tolerating a caller-save spill among a
     /// trial Varnode's descendants (`spillargtrial`): `0` = upstream, every
-    /// `CPUI_STORE` rejects, `1` = tolerate a store that is one half of a
-    /// spill/reload pair, `2` = tolerate any caller-frame store of the value.
+    /// `CPUI_STORE` rejects, `1` = the same, then a call through a pointer takes
+    /// back what the others through it pass, `2` = tolerate a store that is one
+    /// half of a spill/reload pair, `3` = tolerate any caller-frame store.
     /// Read by [`Funcdata::only_op_use`](crate::funcdata::Funcdata) through
     /// [`crate::p4_calls::kuna_spillargtrial::store_is_caller_save_spill`].
     pub spill_arg_trial: int4,

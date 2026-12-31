@@ -473,8 +473,8 @@ per-option acceptance numbers are in `docs/features/{cortexmvectors,ptrentry,tai
    (a default-flip candidate, not a new feature). `--mode aggressive` already carries 26
    of the 33 on/off default-off options; `guardarm`, `loopcondhoist`, `paramcopyhoist`,
    `ifuncfpret`, `dwarf_lines`, `formatstring` and `v850indirectbranch` are not among
-   them, and the five multi-valued default-off options (`condfold`, `rustabi`,
-   `calloverlap`, `spillargtrial`, `outline`) have no single "on" a preset could pin.
+   them, and the four multi-valued default-off options (`condfold`, `rustabi`,
+   `calloverlap`, `outline`) have no single "on" a preset could pin.
 4. Pin ONE dominant structural difference (gotos into shared tails, missing switch,
    loop shape, boundary overrun, …).
 5. Metric-artifact check: approximated large CFGs, Joern parse failures on kuna's
