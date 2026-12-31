@@ -1543,7 +1543,7 @@ pub fn park(
     if agrees(own.printed.as_ref(), &pieces) {
         return Err(Decline::Agrees);
     }
-    arch.set_function_prototype_pieces_at(entry, pieces.clone());
+    arch.park_found_prototype(entry, pieces.clone());
     // The declaration replaces what the run recovered: `protoorder`'s
     // statement and `calleevote`'s decision would otherwise still type the
     // parameters, and a parked callback that calls another reads both.

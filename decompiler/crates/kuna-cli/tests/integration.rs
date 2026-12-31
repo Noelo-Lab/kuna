@@ -1257,6 +1257,10 @@ mod raw_regions;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;
+#[path = "passthrough_gotimport.rs"]
+mod passthrough_gotimport;
+#[path = "passthrough_setterhook.rs"]
+mod passthrough_setterhook;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;

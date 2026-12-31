@@ -2035,7 +2035,9 @@ pub fn park_recovered(
         let (reads, passes) = match data.kuna_entry_reads() {
             Some(r) if arch.pass_through => {
                 let finals = crate::kuna_entryreads::final_forwards(data);
-                crate::kuna_entryreads::reads_through(r, &finals, |c, a, s| {
+                let mut own = r.clone();
+                own.declared.extend(crate::kuna_entryreads::indirect_forwards(data));
+                crate::kuna_entryreads::reads_through(&own, &finals, |c, a, s| {
                     crate::kuna_entryreads::callee_takes(data, c, a, s, true)
                 })
             }
@@ -2089,7 +2091,7 @@ pub fn park_recovered(
         Some(_) => {}
     }
     pieces.output_storage = crate::kuna_vfpvariadic::parked_output(data.get_arch(), &pieces);
-    arch.set_function_prototype_pieces_at(entry, pieces.clone());
+    arch.park_found_prototype(entry, pieces.clone());
     Ok(Recovered { pieces, trimmed })
 }
 

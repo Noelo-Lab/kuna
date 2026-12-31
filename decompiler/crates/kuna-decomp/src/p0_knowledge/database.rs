@@ -563,6 +563,8 @@ pub struct FunctionPrototype {
     pieces: crate::fspec::PrototypePieces,
     /// (kuna) What states `pieces`. Every park leaves it `None`.
     source: Option<PrototypeSource>,
+    /// (kuna) A decompile found `pieces`; nothing declares them. Every park leaves it off.
+    found: bool,
     go_string_input: Option<crate::kuna_gostringinput::GoStringInput>,
 }
 
@@ -1250,6 +1252,10 @@ pub struct Database {
     /// every scope (a demangled C++ image has one per class). Mappings erased
     /// later stay listed; the lookup re-checks each scope.
     function_scopes: HashMap<(usize, uintb), Vec<ScopeId>>,
+    /// (kuna `passthrough`) The entry of every function symbol added so far.
+    function_entry_list: Vec<Address>,
+    /// (kuna `passthrough`) Bumped whenever a function symbol or alias changes how a branch classifies.
+    function_map_gen: u64,
 }
 
 impl Database {
@@ -1270,6 +1276,8 @@ impl Database {
             flagbase: PartMap::new(0), // C++ flagbase.defaultValue()=0
             id_by_name_hash: id_by_name,
             function_scopes: HashMap::new(),
+            function_entry_list: Vec::new(),
+            function_map_gen: 0,
         }
     }
 
@@ -2285,7 +2293,19 @@ impl Database {
         let sid = self.symbols.insert(sym);
         self.add_symbol_internal(scope, sid)?;
         self.add_map_point(scope, sid, addr, &Address::new_invalid())?;
+        self.function_entry_list.push(addr.clone());
+        self.function_map_gen += 1;
         Ok(sid)
+    }
+
+    /// (kuna `passthrough`) A counter of the function symbols and aliases added so far.
+    pub fn function_map_generation(&self) -> u64 {
+        self.function_map_gen
+    }
+
+    /// The entry of every function symbol added so far.
+    pub fn function_entries(&self) -> Vec<Address> {
+        self.function_entry_list.clone()
     }
 
     /// Map another address to the same function identity and declared prototype.
@@ -2299,6 +2319,7 @@ impl Database {
             };
         }
         self.add_map_point(scope, symbol, alias, &Address::new_invalid())?;
+        self.function_map_gen += 1;
         Ok(())
     }
 
@@ -2971,7 +2992,7 @@ impl Database {
         self.kuna_gen += 1;
         Self::write_function_prototype(
             &mut self.symbols[sid].kind,
-            FunctionPrototype { pieces, source: None, go_string_input: None },
+            FunctionPrototype { pieces, source: None, found: false, go_string_input: None },
         );
     }
 
@@ -3014,7 +3035,7 @@ impl Database {
         self.kuna_gen += 1;
         Self::write_function_prototype(
             &mut self.symbols[sid].kind,
-            FunctionPrototype { pieces, source: None, go_string_input },
+            FunctionPrototype { pieces, source: None, found: false, go_string_input },
         );
     }
 
@@ -3046,6 +3067,26 @@ impl Database {
             return None;
         };
         Some((&proto.pieces, proto.source?))
+    }
+
+    /// (kuna) Say that a decompile found the prototype just parked on the function at
+    /// `addr`; a later park forgets it. No-op where nothing is parked.
+    pub fn mark_prototype_found(&mut self, addr: &Address) {
+        self.kuna_gen += 1;
+        let Some((sid, _)) = self.find_function_across_scopes(addr) else { return };
+        if let SymbolKind::Function { proto_pieces: Some(proto), .. } = &mut self.symbols[sid].kind {
+            proto.found = true;
+        }
+    }
+
+    /// (kuna) The prototype parked on the function at `addr`, unless a decompile found it
+    /// ([`Self::mark_prototype_found`]): one that does not depend on what ran before.
+    pub fn declared_prototype(&self, addr: &Address) -> Option<&crate::fspec::PrototypePieces> {
+        let (sid, _) = self.find_function_across_scopes(addr)?;
+        match &self.symbols[sid].kind {
+            SymbolKind::Function { proto_pieces: Some(proto), .. } if !proto.found => Some(&proto.pieces),
+            _ => None,
+        }
     }
 
     /// The single Go string formal attached to the exact declared function entry.

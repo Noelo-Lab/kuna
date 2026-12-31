@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_lostslot_x86_64",
+    "binary_sha256": "3e410c291b6bd40410b2174b9d9429855ff56f3c0e91a3e2c9f9a78405621769",
+    "binary_size": 13816,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_lostslot_x86_64",
+    "selector": "call_far",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "\\(\\*hook_kept\\)\\(a0,a1\\);"
+    ],
+    "stdout_absent": [
+      "\\(\\*hook_(sel|other|far|mask)\\)\\(a0"
+    ]
+  },
+  "notes": "Each hook starts as `one`, which takes two arguments, and the program stores `two` through an address the storing function's walk loses: a select picks it (cmov), the walk stops after 8,000 instructions, or it goes through a mask. Those calls pass no argument. Control: a comparison and the low byte of an address lose nothing, so hook_kept's call passes both.",
+  "probe_id": "p-0bc1afa9d745"
+}
