@@ -2287,6 +2287,16 @@ is the (kuna) cooperative deadline probed every 1024 op-visits
 occurred in kuna's history (the lowered-switch repair, §3.1), and it presented
 as mainloop reporting one change per iteration for good.
 
+(kuna) `RuleSignForm` rewrites `SUBPIECE(SEXT(a), c)`, with `c` at or beyond the
+size of `a`, into the sign bits of `a`. The shift is as wide as `a`; where the
+output is wider or narrower than `a`, the op becomes an `INT_SEXT` or a `SUBPIECE`
+of the shift (`p3_dataflow/kuna_signform.rs (replace_with_sign)`). One
+`INT_SRIGHT` on the matched op, whatever its output size, is not valid p-code: the
+mask of an `INT_SRIGHT` tests the sign bit at the width of the output, so it claimed
+that only the low bits could be set. `(u32)((u64)(s64)(s8)a >> 8 | b) >> 4` printed
+as `b >> 4`, and `(u8)((u64)(s64)(s16)(x & 0xff00) >> 32) >> 3` as 0. Pinned by
+`tests/stages/kuna-signform-width.xml`.
+
 (kuna dead-removal waves) Dead-op removal (`RuleEarlyRemoval`, first in
 every opcode's list) takes out an op only when the cursor reaches it, and the
 op that defined what it read usually sits earlier in sequence order, so a chain
