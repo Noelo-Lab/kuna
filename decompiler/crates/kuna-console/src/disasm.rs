@@ -160,7 +160,8 @@ pub fn mapped_run(segments: &[(u64, u64, u32)], vma: u64) -> Option<(u64, Option
 /// ending the listing, because the common reason for one is a listing that ran
 /// into inline data and there is usually code again after it. Where that code
 /// can resume is [`resume_grid`]: one byte later on a variable-length
-/// architecture, the next alignment boundary on a fixed-width one.
+/// architecture, the next alignment boundary on a fixed-width one, or a switch
+/// of instruction set or a function start before it ([`resume_span`]).
 ///
 /// A word the listing's OWN instructions read at a fixed address is then folded
 /// back into a data row rather than left decoded as the instruction its bytes
@@ -528,10 +529,10 @@ fn fill_between(
 ///
 /// `seed_witness` is the alignment evidence a caller already holds — the OR of
 /// the addresses and sizes of rows it decoded elsewhere in this same listing.
-/// A walk that starts on undecodable bytes has none of its own, and on a
-/// fixed-width architecture that is the difference between resuming on the
-/// instruction grid and resuming one byte in ([`resume_grid`]). `0` for a walk
-/// that is the whole listing.
+/// A walk that starts on undecodable bytes has none of its own and resumes on
+/// the least alignment an instruction there needs ([`instruction_grid`]), which
+/// can be finer than the grid the listing's rows are on ([`resume_grid`]). `0`
+/// for a walk that is the whole listing.
 fn decode_rows(
     prog: &ConsoleProgram,
     region: &Window,
@@ -569,7 +570,8 @@ fn decode_rows(
             .filter(|&n| n > 0)
             .filter(|&n| {
                 !region.mapped_end.is_some_and(|m| addr.saturating_add(n as u64) > m)
-            });
+            })
+            .filter(|&n| mode_switch_within(prog, addr, n as u64).is_none());
         // The bytes are read back separately, so a row is only reported as an
         // instruction when BOTH the decode and the read succeeded — a row can
         // never claim a length it cannot show the bytes for.
@@ -589,7 +591,7 @@ fn decode_rows(
             _ => {
                 let grid = instruction_grid(prog, addr);
                 let grid = if word_size > 1 { grid } else { resume_grid(grid, witness) };
-                let want = recovery_span(addr, grid, stop);
+                let want = resume_span(prog, addr, grid, stop);
                 // A span that will not read whole falls back to the one byte
                 // that is always safe; a row never claims bytes it cannot show.
                 if !prog.read_bytes_into(addr, want as usize, &mut raw)
@@ -661,12 +663,46 @@ fn resume_grid(alignment: u64, witness: u64) -> u64 {
 /// boundary — a whole grid step when `addr` is already on one, since an
 /// undecodable slot on an aligned architecture is one instruction's worth of
 /// bytes — clipped to the region's end and never zero.
-pub(crate) fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
+fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
     let span = if grid > 1 { grid - addr % grid } else { 1 };
     match end {
         Some(end) => span.min(end.saturating_sub(addr)).max(1),
         None => span,
     }
+}
+
+/// [`recovery_span`], cut where an instruction can start inside it: where the
+/// context switches the instruction set (Thumb code at 2 mod 4 behind A32
+/// data), or at a known function, whose address the rows' own grid may be too
+/// coarse for (a compressed RISC-V entry after a run of 4-byte rows).
+pub(crate) fn resume_span(prog: &ConsoleProgram, addr: u64, grid: u64, end: Option<u64>) -> u64 {
+    let span = recovery_span(addr, grid, end);
+    let span = mode_switch_within(prog, addr, span).unwrap_or(span);
+    (1..span)
+        .find(|skip| {
+            let at = addr + skip;
+            at.is_multiple_of(instruction_grid(prog, at)) && prog.function_named_at(at).is_some()
+        })
+        .unwrap_or(span)
+}
+
+/// How far into the `len` bytes at `addr` the context switches to an
+/// instruction set that can start an instruction there (A32 to Thumb, say). An
+/// instruction that decodes across such a switch is data in front of it.
+pub(crate) fn mode_switch_within(prog: &ConsoleProgram, addr: u64, len: u64) -> Option<u64> {
+    if len <= 2 || prog.arch().translate().get_alignment() != 2 || prog.code_unit_bytes() > 1 {
+        return None;
+    }
+    // One context over all of the bytes, the usual case, holds no switch.
+    let at = Address::new(Rc::clone(prog.arch().manage().get_default_code_space()?), addr);
+    if prog.arch().with_context_db(|db| db.get_context_bounds(&at).2) >= addr + (len - 1) {
+        return None;
+    }
+    let here = instruction_grid(prog, addr);
+    (1..len).filter(|skip| (addr + skip).is_multiple_of(2)).find(|skip| {
+        let there = instruction_grid(prog, addr + skip);
+        there != here && (addr + skip).is_multiple_of(there)
+    })
 }
 
 /// The operand of a `.byte` row: every byte it covers, comma-separated in the

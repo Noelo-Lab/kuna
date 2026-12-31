@@ -1,7 +1,7 @@
 //! `decompile-project`'s `.asm` resumes after undecodable bytes at the next
 //! address an instruction can start at, on raw images of a branch over data.
 
-use crate::common::{process::Capped, repo_root, scratch_file};
+use crate::common::{fixture, process::Capped, repo_root, scratch_file};
 
 use std::path::Path;
 use std::process::Command;
@@ -14,18 +14,26 @@ fn listing(language: &str, isa: &[&str], base: &str, image: &str) -> Vec<String>
         .collect();
     let binary = scratch_file("listing-resync", "bin");
     std::fs::write(&binary, bytes).unwrap();
+    let mut args = vec!["--raw-image", "--target", language, "--base", base, "--entry", base];
+    args.extend_from_slice(isa);
+    let rows = exported(&binary, &args);
+    std::fs::remove_file(binary).unwrap();
+    rows
+}
+
+/// The `.asm` rows of `binary`, the same with and without `--stream`.
+fn exported(binary: &Path, args: &[&str]) -> Vec<String> {
     let export = |stream: &[&str]| {
         let dir = scratch_file("listing-resync", "out");
         let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
-            .args(["decompile-project", binary.to_str().unwrap(), "--raw-image", "--target", language])
-            .args(["--base", base, "--entry", base, "-o", dir.to_str().unwrap()])
-            .args(isa)
+            .args(["decompile-project", binary.to_str().unwrap(), "-o", dir.to_str().unwrap()])
+            .args(args)
             .args(stream)
             .env("KUNA_SPECS", repo_root().join("specs"))
             .capped_output()
             .unwrap();
-        assert!(output.status.success(), "{language}: {}", String::from_utf8_lossy(&output.stderr));
-        let asm = Path::new(&dir).join(format!("{}.asm", binary.file_name().unwrap().to_str().unwrap()));
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let asm = dir.join(format!("{}.asm", binary.file_name().unwrap().to_str().unwrap()));
         let text = std::fs::read_to_string(asm).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         text.lines()
@@ -39,8 +47,7 @@ fn listing(language: &str, isa: &[&str], base: &str, image: &str) -> Vec<String>
             .collect::<Vec<_>>()
     };
     let rows = export(&[]);
-    assert_eq!(export(&["--stream"]), rows, "{language}: a streamed export sweeps the same rows");
-    std::fs::remove_file(binary).unwrap();
+    assert_eq!(export(&["--stream"]), rows, "{args:?}: a streamed export sweeps the same rows");
     rows
 }
 
@@ -69,6 +76,29 @@ fn an_arm_listing_resumes_on_the_grid_of_its_mode() {
     assert_eq!(
         listing("ARM:LE:32:v7", &["--isa", "thumb"], "0x10000", "00e0 20b8 0120 7047"),
         ["10000: b 0x10004", "10002: db 0x20, 0xb8", "10004: movs r0,#0x1", "10006: bx lr"]
+    );
+}
+
+/// Thumb code at 2 mod 4 behind A32 data, marked only by a `$t` symbol: the
+/// data ends where the mode switches, also where it decodes as A32 across it.
+#[test]
+fn an_arm_listing_does_not_step_over_a_switch_to_thumb() {
+    assert_eq!(
+        exported(Path::new(&fixture("modeswitch_arm_le32")), &[]),
+        [
+            "10000: b 0x1000c",
+            "10004: db 0xff, 0xff",
+            "10006: movs r0,#0x1",
+            "10008: bx lr",
+            "1000a: nop",
+            "1000c: b 0x10018",
+            "10010: db 0xb8, 0xfe",
+            "10012: ldr r0,[r1,#0x0]",
+            "10014: bx lr",
+            "10016: nop",
+            "10018: mov r1,#0x2",
+            "1001c: bx lr",
+        ]
     );
 }
 

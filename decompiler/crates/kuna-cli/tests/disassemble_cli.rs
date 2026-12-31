@@ -421,6 +421,43 @@ fn a_walk_that_has_decoded_nothing_yet_resumes_on_the_instruction_grid() {
     );
 }
 
+/// A refused A32 halfword in front of Thumb code at 2 mod 4 that only a `$t`
+/// symbol marks: the row stops where the mode switches, whether the listing
+/// starts there or has decoded A32 rows already.
+#[test]
+fn a_refused_row_ends_where_the_instruction_set_switches() {
+    let bin = fixture("modeswitch_arm_le32");
+    for start in ["0x10000", "0x10004"] {
+        let text = listing(&[&bin, start, "--addr", "--count", "3"]);
+        let listed = rows(&text);
+        let at = usize::from(start == "0x10000");
+        assert_eq!(columns(listed[at]), ("0x10004", "ffff", ".byte 0xff,0xff".to_string()), "{text}");
+        assert_eq!(columns(listed[at + 1]), ("0x10006", "0120", "movs r0,#0x1".to_string()), "{text}");
+    }
+    // Data that decodes as A32 together with the Thumb code behind it.
+    let text = listing(&[&bin, "0x10010", "--addr", "--count", "2"]);
+    let listed = rows(&text);
+    assert_eq!(columns(listed[0]), ("0x10010", "b8fe", ".byte 0xb8,0xfe".to_string()), "{text}");
+    assert_eq!(columns(listed[1]), ("0x10012", "0868", "ldr r0,[r1,#0x0]".to_string()), "{text}");
+}
+
+/// After only 4-byte RISC-V rows the listing's grid is four, but a compressed
+/// function can start two bytes into the refused word.
+#[test]
+fn a_refused_row_ends_where_a_known_function_starts() {
+    let image = common::scratch_file("rvc-function-in-row", "bin");
+    // addi a0,a0,1; two bytes that do not decode; c.li a0,1; ret
+    std::fs::write(&image, [0x13, 0x05, 0x15, 0x00, 0x00, 0x00, 0x05, 0x45, 0x82, 0x80]).unwrap();
+    let text = listing(&[
+        image.to_str().unwrap(), "0x10000", "--addr", "--count", "4", "--raw-image", "--base", "0x10000",
+        "--target", "RISCV:LE:64:default", "--define-function", "0x10006=compressed",
+    ]);
+    std::fs::remove_file(image).unwrap();
+    let listed = rows(&text);
+    assert_eq!(columns(listed[1]), ("0x10004", "0000", ".byte 0x00,0x00".to_string()), "{text}");
+    assert_eq!(columns(listed[2]), ("0x10006", "0545", "c.li a0,0x1".to_string()), "{text}");
+}
+
 /// x86-64 parks its constants in immediates, so nothing folds there and the
 /// listing an agent already knew is byte-identical.
 #[test]
