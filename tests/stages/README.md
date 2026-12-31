@@ -1163,6 +1163,10 @@ table in `.data.rel.ro`. `kuna-labeltabletail.xml` checks that such a table ends
 its last label where a dynamic section follows it, whose small numbers were read as
 addresses, and that a table whose index the code checks keeps every row.
 
+`kuna-hiddenret-negative-a64.xml` checks that a small negative number left in `x8`
+is not the first argument of a call to an unknown function, while the address of a
+global there still is.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
