@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "pick"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/emptyarms_x86_64.o",
+    "binary_sha256": "f9885bffaec99705db026c74d1a242b0761177fa7ca2e3c1f8d7a7a6e51d5dcd",
+    "binary_size": 1400,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/emptyarms_x86_64.o",
+    "selector": "pick",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "\\belse\\b"
+    ],
+    "stdout_absent": [
+      "(?m)^\\s*\\(.*\\);$"
+    ]
+  },
+  "notes": "`if (n < 2) r = p + 4; else { if (mark(p)) r = p; else r = p; }`: the outer branch keeps both sides. They were printed one after the other, each condition a statement of its own."
+}

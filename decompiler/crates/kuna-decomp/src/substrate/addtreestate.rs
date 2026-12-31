@@ -91,6 +91,12 @@ pub struct AddTreeState<'a> {
 }
 
 impl<'a> AddTreeState<'a> {
+    // Count the final partial word when deciding if an offset is inside the
+    // object. Only an exact number of words may later become a PTRADD step.
+    fn extent(base: &Datatype, unit: int8) -> int8 {
+        if base.is_variable_length() { 0 } else { (i64::from(base.get_align_size()) + unit - 1) / unit }
+    }
+
     /// C++ `AddTreeState::AddTreeState(Funcdata&, PcodeOp*, int4)`.
     pub fn new(data: &'a mut Funcdata, op: OpId, slot: int4) -> Option<AddTreeState<'a>> {
         let base_op = op;
@@ -110,12 +116,8 @@ impl<'a> AddTreeState<'a> {
             nonmultsum = (ct.get_address_offset()? as uintb) & ptrmask;
         }
         let word_size = ct.get_word_size().unwrap_or(1);
-        let size: int8 = if base_type.is_variable_length() {
-            0
-        } else {
-            AddrSpace::byte_to_address_int(base_type.get_align_size() as i64, word_size) as int8
-        };
         let unitsize = AddrSpace::address_to_byte_int(1, word_size);
+        let size = Self::extent(&base_type, unitsize);
         let align = base_type.get_align_size();
         let is_degenerate = (align as i64) <= unitsize && align > 0;
         Some(AddTreeState {
@@ -177,12 +179,8 @@ impl<'a> AddTreeState<'a> {
             None => return false,
         };
         let word_size = self.ct.get_word_size().unwrap_or(1);
-        self.size = if self.base_type.is_variable_length() {
-            0
-        } else {
-            AddrSpace::byte_to_address_int(self.base_type.get_align_size() as i64, word_size) as int8
-        };
         let unitsize = AddrSpace::address_to_byte_int(1, word_size);
+        self.size = Self::extent(&self.base_type, unitsize);
         let align = self.base_type.get_align_size();
         self.is_degenerate = (align as i64) <= unitsize && align > 0;
         self.prevent_distribution = false;
@@ -460,6 +458,23 @@ impl<'a> AddTreeState<'a> {
         false // At least one side contains multiples
     }
 
+    // A PTRSUB must name the first byte of a field. If that byte is not
+    // addressable, keep a valid index but add the residual offset in words.
+    fn select_member(&mut self, extra: int8, indexed: bool) -> bool {
+        let word_size = self.ct.get_word_size().unwrap_or(1);
+        let units = AddrSpace::byte_to_address_int(extra, word_size);
+        if AddrSpace::address_to_byte_int(units, word_size) != extra {
+            self.valid = indexed;
+            self.is_subtype = false;
+            self.correct = self.correct.wrapping_sub(self.offset) & self.ptrmask;
+            return false;
+        }
+        self.offset = self.offset.wrapping_sub(units as uintb) & self.ptrmask;
+        self.correct = self.correct.wrapping_sub(units as uintb) & self.ptrmask;
+        self.is_subtype = true;
+        true
+    }
+
     /// C++ `AddTreeState::calcSubtype()`.
     fn calc_subtype(&mut self) {
         let tmpoff = self.multsum.wrapping_add(self.nonmultsum) & self.ptrmask;
@@ -482,8 +497,16 @@ impl<'a> AddTreeState<'a> {
         self.correct = self.nonmultsum;
         self.multsum = tmpoff.wrapping_sub(self.offset) & self.ptrmask;
         let word_size = self.ct.get_word_size().unwrap_or(1);
+        // RulePtraddUndo would undo a rounded step on every pass.
+        let has_index = self.multsum != 0 || !self.multiple.is_empty();
+        if has_index && self.size != 0 && word_size != 1
+            && AddrSpace::address_to_byte_int(self.size, word_size) != i64::from(self.base_type.get_align_size())
+        {
+            self.valid = false;
+            return;
+        }
         if self.nonmult.is_empty() {
-            if self.multsum == 0 && self.multiple.is_empty() {
+            if !has_index {
                 self.valid = false;
                 return;
             }
@@ -495,10 +518,9 @@ impl<'a> AddTreeState<'a> {
                 self.valid = false;
                 return;
             }
-            let extra = AddrSpace::byte_to_address(extra as u64, word_size);
-            self.offset = self.offset.wrapping_sub(extra) & self.ptrmask;
-            self.correct = self.correct.wrapping_sub(extra) & self.ptrmask;
-            self.is_subtype = true;
+            if !self.select_member(extra, has_index) {
+                return;
+            }
         } else if self.base_type.get_metatype() == type_metatype::TYPE_STRUCT {
             let soffset = sign_extend(self.offset as i64, self.ptrsize * 8 - 1);
             let offsetbytes = AddrSpace::address_to_byte_int(soffset, word_size);
@@ -512,6 +534,11 @@ impl<'a> AddTreeState<'a> {
                 return;
             }
             let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            // A word address in padding has no member to name.
+            if word_size > 1 && !matched {
+                self.valid = false;
+                return;
+            }
             if !matched {
                 // Compare as bytes, not address units.
                 if offsetbytes < 0
@@ -523,9 +550,9 @@ impl<'a> AddTreeState<'a> {
                 }
                 extra = 0; // No field, pretend there is something there
             }
-            let extra = AddrSpace::byte_to_address_int(extra, word_size);
-            self.offset = self.offset.wrapping_sub(extra as uintb) & self.ptrmask;
-            self.correct = self.correct.wrapping_sub(extra as uintb) & self.ptrmask;
+            if !self.select_member(extra, has_index) {
+                return;
+            }
             if let Some(rel) = &self.p_rel_type {
                 if self.offset == rel.get_address_offset().unwrap_or(0) as uintb {
                     // Offset falls within basic ptrto.
@@ -535,7 +562,6 @@ impl<'a> AddTreeState<'a> {
                     }
                 }
             }
-            self.is_subtype = true;
         } else if self.base_type.get_metatype() == type_metatype::TYPE_ARRAY {
             self.is_subtype = true;
             self.correct = self.correct.wrapping_sub(self.offset) & self.ptrmask;

@@ -210,6 +210,8 @@ A pointer loaded from a selected member of shared frame storage remains a pointe
 to that member's pointee, even when an object name introduces a union backing.
 The whole backing type cannot replace that pointer type: doing so would turn a
 native `head->next` dereference into an unresolved `PTRSUB(head,0)` expression.
+Copying a literal union pointer, including a null pointer, keeps its address and union pointer type.
+Field selection belongs on the later read or write through that pointer.
 
 An isolated pointer declaration may name the value copied into an integer member of a declared frame array or record. C emission checks the type that the destination actually prints, rather than treating the pointer type carried by the COPY as the member's declaration. When a pointer is copied to a same-width integer member, it emits an explicit cast to that member's integer type. This preserves the native address value and produces valid C without changing numeric conversions or other output languages (`kuna_pointerstorecast.rs`). The same holds for any integer variable or member that a pointer-valued statement assigns: a plain copy, and a pointer addition or member address (`frame[0] = (unsigned long)&value[1];`). A copied variable that is itself declared as a same-width integer takes no cast, since only its storage was typed as a pointer; a source declared as a record, union or array keeps the cast, because it prints as the pointer member it reads (`x = (long)w.p;`), and a null pointer constant copied into integer storage prints as `0` rather than a cast `NULL`.
 
@@ -354,6 +356,13 @@ unsigned word before reinterpreting it as a float. These pointer casts remain
 visible with cosmetic cast suppression. Rust uses the corresponding unsigned
 word casts with `from_bits` or `to_bits`. Other pointer widths and addressable
 unit sizes do not enter this path.
+
+`CONCAT44(hi,lo)` and the other pair helpers stand for unsigned values, whatever
+type the pair's readers gave it. `coreaction_casts.rs (get_output_token_piece)`
+therefore gives a `PIECE` an unsigned type, and an operation that depends on the
+sign casts it: `int v = a << 16 | b; return v >> 5;` prints
+`(int)CONCAT22(a0,a1) >> 5` on i386, where the shift without the cast is a
+logical one. An assignment, a logical shift or a sum needs no cast.
 
 The x87 integer conversions (`x87_float_to_int16/32/64`, chapter 02) produce
 signed integer bits of their own width (`coreaction_infertypes.rs
@@ -1239,13 +1248,25 @@ read prints `(unsigned long)(unsigned int)((*a1 ^ 0x80) - 0x80)`. The C
 type is worked out bottom-up from what the text states: a literal from its
 suffix and magnitude, a variable, a cast or a load from its type, an
 extension the cast strategy hides from its input, and arithmetic by C's usual
-conversions over promoted operands; anything else leaves the read alone. Neither
-happens when the input's nonzero-bit mask clears the top bit (the
-value is never negative, so both readings agree), or when the other operand
+conversions over promoted operands. An expression nested deeper than 64 operations
+counts as signed, which can only add a cast; anything else the text does not settle
+leaves the read alone. Neither happens when the input's nonzero-bit mask clears the
+top bit (the value is never
+negative, so both readings agree), or when the other operand
 of a compare, divide or remainder is unsigned at least as wide (C then
 converts this one itself). Expressions narrower than `int` are left to the
 upstream integer-promotion checks (`checkIntPromotionForCompare`,
 `checkIntPromotionForExtension`). This is a correctness fix with no option.
+
+**A negated constant past `int` (kuna).** C types `0x8c000000` as `unsigned int`, and
+a leading minus keeps that type, so `-0x8c000000` is the positive `0x74000000`. A
+constant wider than four bytes that prints negated in a base other than ten, with a
+magnitude past `int` that `unsigned int` holds, takes the size suffix:
+`-0x8c000000L`, or `-0x8c000000LL` where `long` and `int` have one width
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_wideliteral.rs`). The suffix makes the
+literal signed, so `castwiden` leaves out a widening beside it: `a0 + -0x8c000000L`.
+Languages without integer suffixes are unchanged. This is a correctness fix with no
+option, pinned by `tests/stages/kuna-signed-literal.xml`.
 
 **Word arithmetic in equality comparisons (kuna).** On a two-byte `int`
 target, `INT_EQUAL` and `INT_NOTEQUAL` compare the low word of an inline
@@ -1468,6 +1489,11 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+When a field address prints as `&item.value` and `value` is a union,
+passing that address to an integer pointer needs a cast too. The completed
+callee declaration decides the type: `sink((int *)&item.value)`. A call that
+already names the integer member, `sink(&item.value.current)`, stays as is.
+
 The same reconciliation casts a call where C would refuse the conversion
 between an address and an integer. An argument printed as the whole name of a
 parameter or a local the function declares is cast to the callee's emitted
@@ -1508,9 +1534,9 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Structures, unions, members, other expressions, the arguments a callee's
+Except for the union field address above, structures, unions, members, other expressions, the arguments a callee's
 `...` takes, and calls with a per-call prototype override (even when finalized
-argument storage exists) abstain, and an address abstains for a non-character
+argument storage exists) abstain, and a local address abstains for a non-character
 pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
@@ -1862,10 +1888,10 @@ value of its bits for an unsigned target (`printc.rs
 (IntegerLiteral::suffix_as_long)`, asked through `printc.rs
 (PrintC::widen_suffix)`), and the cast goes when the suffixed literal has the
 cast's type and the operation keeps its type (`kuna_castwiden.rs
-(literal_suffix)`): `a0 * 0xcL + 7`, `a0 / 3UL`. A negated literal C types as
-unsigned (`-0x80000000`, whose C value is 2^31) keeps the cast, because the
-suffix would change its value. Only where `int` is 4 bytes, and only for C
-output. Pinned by `tests/stages/kuna-castwiden.xml` (three passes) and by a
+(literal_suffix)`): `a0 * 0xcL + 7`, `a0 / 3UL`. A negated hexadecimal literal
+from 2^31 to 2^32 - 1 prints with its suffix whatever this option says
+(`-0x80000000L`), so `on` leaves out the cast beside it too. Only where `int` is
+4 bytes, and only for C output. Pinned by `tests/stages/kuna-castwiden.xml` (three passes) and by a
 compiled round trip (`kuna-cli/tests/decompile_all_cli.rs`,
 `an_implied_widening_round_trips_through_the_printed_c`) over gcc and clang
 builds at -O0 and -O2, printed with each value and compiled with gcc and clang
@@ -2692,6 +2718,10 @@ one byte) asks the cast question of the element, so it prints `(int)b[0]`
 where it printed the functional `ZEXT14(b[0])`
 (`printc.rs (sext_zext_facing_types)`).
 
+(kuna) The sign extension of a value of 3, 5, 6 or 7 bytes prints as shifts, `(int)(x << 8) >> 8`
+(`printc.rs (odd_sign_extension)`). C has no such integer: `undefined3` is an `unsigned int`, and
+`(int)CONCAT12(a,b)` lost the sign. `kuna-cli/tests/odd_sign_extension_cli.rs` pins it.
+
 **Which symbols enter the partial walk.** Upstream routes *every* partial cover
 of a mapped Symbol through that walk — the walk itself decides, per type, what
 token describes the access — and kuna does the same: STRUCT, UNION and ARRAY
@@ -2753,7 +2783,11 @@ variable, keeps its array declaration: its right-hand side prints as an array
 (`*(char (*)[16])p`), which C would convert to a pointer and assign to the
 integer as an address instead of rejecting the statement. It does not retype
 explicit arrays, parameters, globals, or addressable storage, and does not
-change the IR or the volatile access count. GCC/Clang's wide-integer extension
+change the IR or the volatile access count. The operands of a signed division are
+cast to `__int128` (`printc.rs (divides_wide_signed)`), since at the declared type C
+would divide unsigned. That holds for an array read as a number too,
+`(__int128)*(unsigned __int128 *)v1 / ..`: a dividend that the caller passed in two
+registers stays a `char[16]`. GCC/Clang's wide-integer extension
 is the same one used by the existing sixteen-byte pointer views. Other
 wide-container cases retain their existing rendering.
 
@@ -2804,10 +2838,14 @@ variable's own type, which differs when a temporary of the other signedness was
 merged into it: an unsigned byte kept in a `char` array printed
 `buf[5] >> 4` for a logical shift, which C evaluates as an arithmetic one.
 When the walk ends on a member whose declared type is an integer of the same
-size and the other signedness than the Varnode read
-(`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
-`(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts. A member
+size and the other signedness than the merged variable
+(`kuna_piecesign.rs (changes_sign)`), which the casts were set by, the read is
+cast to the variable's type, `(unsigned char)buf[5] >> 4`, through the same
+`finalcast` the truncating read of a member uses. The Varnode read may have the
+element's own type, so an operation whose result depends on the sign
+(`reads_sign`) looks at the merged variable. A write is not cast: the assignment converts. A right shift,
+a division or a remainder of such a member prints as
+`r[2] = (unsigned long)r[2] >> 3`, since `r[2] >>= 3` has no place for the cast. A member
 declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
 where the op dereferences it or steps through it
 (`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
@@ -2910,7 +2948,10 @@ the translator's register-name shortcut disabled. Copy propagation can merge
 the input stack pointer with register and unique-space members; printing each
 member's own address would otherwise make one value appear under unrelated,
 undeclared names such as `RAX` and `Unique10000064`. This spelling change does
-not synthesize the definition that may be absent after the merge.
+not synthesize the definition that may be absent after the merge. At a join,
+P6 first copies an incoming entry stack pointer on its edge (§6.4). The
+variable that changes after the join has its own name, so only the read of
+the stack pointer uses this spelling.
 
 The same leaf serves the **spacebase** arm of `printc.rs
 (PrintC::op_ptrsub_ir)`. A `PTRSUB(sp, off)` is a reference into the stack (or
@@ -3202,11 +3243,15 @@ the spelled-out upstream form, so `for (...; i = i + 1)` is unchanged;
 `option inplaceops off` restores everything, exercised by
 `tests/stages/kuna-cnorm-compoundassign.xml`), and
 the (kuna, DIV-6) `realtypes` relabel: residual `TYPE_UNKNOWN` values render
-as size-correct real C types (`char`/`unsigned short`/`unsigned
-int`/`unsigned long`) at the declarator/cast chokepoints, without touching
+as size-correct C types at declarations and casts. The compiler model picks
+the rank: a four-byte return uses `unsigned long` on 16-bit x86 and
+`unsigned int` on 32-bit x86. CR16C's default 16-bit `int` model also
+needs a four-byte `long`: `R1R0` carries a doubleword. Its two-byte
+`short` and four-byte `long` follow the [CR16 GCC data layout](https://github.com/gcc-mirror/gcc/blob/releases/gcc-10/gcc/config/cr16/cr16.h#L121-L135).
+The relabel changes the spelling without touching
 the actual data-type lattice — `option realtypes off` restores
 `undefined<N>`. The **same** size table applies to a `TYPE_UNKNOWN`
-*pointee*, so `undefined8 *` reads `unsigned long *` and `undefined4 *`
+*pointee*, so on LP64 `undefined8 *` reads `unsigned long *` and `undefined4 *`
 reads `unsigned int *`: the relabel is presentation only, and the index and
 cast expressions the walk builds elsewhere are still scaled by the original
 pointee size, so a declaration that shrank its pointee would contradict its
@@ -3215,8 +3260,9 @@ compilable C, and a store cast down to `*(void *)` loses its width
 entirely). `void` is therefore only the **fallback** under a pointer, for
 the residual sizes with no natural single C type (0, 3, 5, 6, 7, …); as a
 scalar those sizes keep `undefined<N>` (DIV-48,
-`printc.rs (realtype_unknown_base)`, exercised by
-`tests/stages/ghdec-realtypes-pointee.xml`). A genuine `TYPE_VOID` pointee
+`kuna_langc.rs (unknown_base)`, exercised by
+`tests/stages/ghdec-realtypes-pointee.xml`, `tests/stages/kuna-realtypes-int16.xml`
+and `tests/stages/kuna-realtypes-cr16.xml`). A genuine `TYPE_VOID` pointee
 is not a residual unknown and never enters the relabel, so the opaque
 `void *` of `free`/`malloc`/`memcpy` is unaffected. Per-symbol format assertions
 (`map convert`, `force varnode`, `force constant`, `force datatype`) override
@@ -3588,7 +3634,13 @@ representative, and that is not a parameter, declares that Symbol type instead
 representative at a weaker type, such as `void *` for a gcc `-O0` DWARF
 function-pointer local, which makes the indirect call through it invalid C.
 `declared_variable_type` reports the same type, so the storage-transfer casts
-agree with the declaration. A local that coalescing left with the Symbol's type
+agree with the declaration. Before it checks any use, `ActionSetCasts` gives the
+variable's values that type too
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_casts.rs
+(Funcdata::settle_declared_types)`), unless one of them is locked already. A
+`struct record *p` that code moves by 8 bytes merges as a `long *`; its step fits
+that pointer and would print as `p[1]`, which is one whole record under the printed
+declaration. A local that coalescing left with the Symbol's type
 but no Symbol binding keeps that type only when one of its members is
 type-locked to exactly that type and none is an input, persistent, global or
 `&symbol` reference view; a recovered type with no locked member never imposes
@@ -5028,9 +5080,10 @@ compiles":
 - **Explicit padding fields.** Struct field-offset gaps and trailing padding
   (the field extents vs `get_size()`) render as `undefined1 _pad<hexoff>[N];`
   members, so `sizeof(struct <n>)` under a recompile matches the decompiler's
-  layout. Bitfields render best-effort (`<type> <name> : <bits>;`, padding
-  suppressed since their byte coverage overlaps the gap computation); unions
-  carry no padding.
+  layout. Bitfields appear among ordinary members in the order of their
+  first occupied bits, not the start of their storage units. Their layout
+  remains approximate: padding is omitted when a struct has bitfields.
+  Unions carry no padding.
 
 A non-C identifier is rewritten by `printc.rs (sanitize_type_name)` (annotated
 `/* renamed from "…" */`). Within a C type definition, member and typedef
@@ -5526,7 +5579,10 @@ carry an edge: the slot is a decode-time constant the reference walk reads out o
 the instruction (§1.6), so the row is both an edge to the import and
 `hasIndirectCalls`. A proven immutable relative ELF slot adds a Call to the
 actual callee and a separate Read of the slot (§1.6). The physical
-`hasIndirectCalls` flag still applies. An import slot
+`hasIndirectCalls` flag still applies. Every decoded `CALLIND` site — resolved
+or unresolved — is also directly queryable in ascending address order via
+`XrefIndex::indirect_call_sites`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::indirect_call_sites)`). An import slot
 is only recoverable where the jump names it as a decode-time constant, so an
 AArch64 stub that computes it across `adrp`/`ldr`/`br` is a `thunk` row with a
 null `forwardsTo`.

@@ -1,0 +1,18 @@
+[[settable]]
+option = "divsteps"
+values = "off|on|always"
+default = "on"
+destructive = false
+phase = "P3"
+subphase = "simplification-quiescence"
+strength = "HARD"
+rewind = "P3"
+issue = "kuna-divsteps"
+summary = "TriCore: print a complete sequence of divide-step instructions as the division it computes. TriCore 1.3 compilers divide a word with `DVINIT`, four `DVSTEP` and, for signed operands, `DVADJ`. SLEIGH lifts each step as a loop inside one instruction, so `a / b` printed as four loops of shifts and conditional subtractions. When on, `kuna_divsteps` evaluates one round of each loop for both outcomes of its comparison (and each pair of operand signs for a signed step), and requires a constant number of rounds that together consume every dividend bit, each loop starting with the pair the previous one leaves, one divisor, a zero or sign-extended first remainder, and for a signed division the documented final correction. The quotient and remainder become `/` and `%`. A partial sequence, a changed divisor or an intermediate value read elsewhere keeps its loops. The steps define a result for a zero divisor and for the most negative word divided by -1, and C does not, so `on` also requires a constant divisor or a branch that rules these operands out. `always` divides without that proof, as the C of a `DIV` instruction does."
+use_when = "On by default. Use `always` when the image was compiled from C, where the source divided and such operands were already undefined. Use `off` to see every step."
+example = "option divsteps always"
+source_decompiler = "kuna"
+inspiration = "The TriCore instruction set manual's divide sequence, checked against the lifted loop by evaluation"
+change_kind = "presentation-default"
+tier = "transform"
+symptoms = "four consecutive loops that count to 8 and shift one variable into another where the source divides|v1 << 1 or-ed with a0 >> 0x1f in a loop on TriCore|dvinit and dvstep in the disassembly where the source has a / b or a % b"
