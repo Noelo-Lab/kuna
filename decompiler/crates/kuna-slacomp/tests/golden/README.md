@@ -57,6 +57,10 @@ conditions sampled before a delay slot (`icc`/`xcc` `cs`, `neg` and `vs`, and
 the non-annulled register branches). They were regenerated with the recorded
 C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
+They were regenerated again when `ldd`, `std`, `ldda` and `stda` began to move
+both registers of their pair. Ghidra's C++ `sleigh_opt` reproduces the previous
+two digests on the previous sources, and it and `slacomp` produce the same two
+new digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
 instructions with a 32-bit general destination, the scale of the half-precision

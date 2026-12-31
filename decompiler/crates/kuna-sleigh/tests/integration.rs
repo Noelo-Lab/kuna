@@ -35,6 +35,9 @@ mod sparc_delay_slot_condition;
 #[path = "sparc_float_to_integer.rs"]
 mod sparc_float_to_integer;
 
+#[path = "sparc_register_pairs.rs"]
+mod sparc_register_pairs;
+
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;
 

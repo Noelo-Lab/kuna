@@ -219,6 +219,24 @@ the upper register bank. The rules apply in both language variants. See the
 [SPARC V9 instruction mapping](https://docs.oracle.com/cd/E19963-01/html/821-1607/sparcv9-32853.html).
 This is a SLEIGH correctness repair, without an inference option.
 
+SPARC `ldd`, `std`, `ldda` and `stda` move a pair of integer registers. The
+word at the address goes with the even register and the next word with the odd
+one. In the 64-bit language a load zero-extends each word and a store writes
+the low 32 bits of each register; upstream loaded and stored the even register
+as one 64-bit value and left the odd one alone. In the 32-bit language the pair
+is one 8-byte register, and `ldda` and `stda` move 8 bytes as `ldd` and `std`
+do. Of the pair that starts at `%g0` a load writes `%g1` only, and a store
+writes 0 and `%g1`. An odd register number is an illegal instruction and does
+not decode. A load to `%sp` also writes `%o7`, so it sets `didrestore` as every
+other write of `%o7` does. In the 64-bit language an `ldda` with a twin ASI
+(0x22-0x24, 0x26, 0x27, 0x2a-0x2c, 0x2e, 0x2f, 0x34, 0x3c, 0xe2, 0xe3, 0xea
+and 0xeb) is `ldtxa` and loads two 64-bit words. An immediate ASI is matched at
+decode; the `%asi` form tests the register in p-code, and the test folds after
+`wr %g0,0xe2,%asi`. Not modelled: the byte order of the little-endian ASIs, a
+twin load in the 32-bit language, and a twin ASI on `stda`, which the manual
+does not define. This is a SLEIGH correctness repair, without an inference
+option.
+
 The AArch64 float-to-integer conversions and round-to-integral instructions
 round in the mode they name. Upstream lifts every scalar, SIMD-scalar and
 vector `FCVT{A,M,N,P,Z}{S,U}` as `TRUNC(x)`, and every `FRINT{A,I,M,N,P,X,Z}`
