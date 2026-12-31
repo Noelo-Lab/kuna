@@ -5028,9 +5028,10 @@ compiles":
 - **Explicit padding fields.** Struct field-offset gaps and trailing padding
   (the field extents vs `get_size()`) render as `undefined1 _pad<hexoff>[N];`
   members, so `sizeof(struct <n>)` under a recompile matches the decompiler's
-  layout. Bitfields render best-effort (`<type> <name> : <bits>;`, padding
-  suppressed since their byte coverage overlaps the gap computation); unions
-  carry no padding.
+  layout. Bitfields appear among ordinary members in the order of their
+  first occupied bits, not the start of their storage units. Their layout
+  remains approximate: padding is omitted when a struct has bitfields.
+  Unions carry no padding.
 
 A non-C identifier is rewritten by `printc.rs (sanitize_type_name)` (annotated
 `/* renamed from "…" */`). Within a C type definition, member and typedef
