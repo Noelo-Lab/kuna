@@ -358,11 +358,19 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         object::Object::architecture(&file),
         object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
     );
-    let pointers = if args.pointers {
+    let (pointers, undecided) = if args.pointers {
         data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
+    if undecided > 0 {
+        let (noun, holds) = if undecided == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
+        eprintln!(
+            "note: {undecided} data-held {noun} listed as stored: {holds} an odd address in code where the walk neither \
+             decoded an instruction nor knows a function entry at the even address below, so it may name Thumb \
+             code there or the byte at the odd address"
+        );
+    }
     let data = DataRefs { coverage: data.coverage, reason: data.reason, rows: pointers };
 
     Ok(if args.json {
@@ -933,6 +941,13 @@ struct DataRef {
 /// relocations list every `push offset f` and `jmp [slot]` in `.text`. A word
 /// past the instruction's end (a table in `.text` after a `mov eax, offset f`)
 /// stays a pointer, and so does one no decoded instruction covers.
+///
+/// (kuna) `picpool`: each pointer is filed as the walk files the Thumb pointers
+/// it composes ([`XrefIndex::stored_pointer`]), so on 32-bit ARM a Thumb
+/// function's stored pointer answers `--to` the function, without bit 0, and
+/// an odd pointer outside code, a byte's address, answers `--to` that byte.
+/// An odd pointer into code the walk cannot file is a row as stored; the count
+/// beside the rows is how many of them are.
 fn data_rows(
     prog: &ConsoleProgram,
     index: &XrefIndex,
@@ -941,12 +956,20 @@ fn data_rows(
     direction: Direction,
     pointers: &[kuna_analysis::loader::kuna_dataptrs::DataPointer],
     operands: bool,
-) -> Vec<DataRef> {
+) -> (Vec<DataRef>, usize) {
     let in_code = |vma: u64| {
         prog.sections().iter().any(|&(lo, size, flags)| {
             flags & kuna_sleigh::loadimage::section_flags::CODE != 0 && vma >= lo && vma - lo < size
         })
     };
+    let filed: Vec<_> = pointers
+        .iter()
+        .map(|p| kuna_analysis::loader::kuna_dataptrs::DataPointer {
+            target: index.stored_pointer(p.target).unwrap_or(p.target),
+            ..*p
+        })
+        .collect();
+    let pointers = filed.as_slice();
     let selected: Vec<_> = match direction {
         Direction::To => pointers.iter().filter(|p| target.class.contains(&p.target)).collect(),
         Direction::From if in_code(target.addr) || index.is_function_entry(target.addr) => Vec::new(),
@@ -975,8 +998,9 @@ fn data_rows(
     };
     let selected: Vec<_> = selected.into_iter().filter(|p| !operand(p)).collect();
     if selected.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    let undecided = selected.iter().filter(|p| index.stored_pointer(p.target).is_none()).count();
     let data = prog.global_data_symbols();
     let holder = |slot: u64| -> Option<String> {
         data.iter()
@@ -987,7 +1011,7 @@ fn data_rows(
             })
             .or_else(|| name_at(prog, index, names, slot))
     };
-    selected
+    let rows = selected
         .into_iter()
         .map(|p| DataRef {
             slot: p.slot,
@@ -996,7 +1020,8 @@ fn data_rows(
             slot_name: holder(p.slot),
             target_name: name_at(prog, index, names, p.target),
         })
-        .collect()
+        .collect();
+    (rows, undecided)
 }
 
 // --- target resolution -------------------------------------------------------
