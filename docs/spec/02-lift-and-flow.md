@@ -2988,7 +2988,8 @@ the case targets.
    table LOAD lies between it and the branch (a bare byte is not evidence of a
    switch). (kuna) Upstream takes an index behind a signed check for positive.
    Where the index is masked, the mask gives the rows: for `x <= 5`, `x & 7`
-   has 8, and -1 takes the last (`kuna-cli/tests/negative_index_cli.rs`). The
+   has 8, and -1 takes the last (`kuna-cli/tests/negative_index_cli.rs`), also where
+   clang extends or checks the masked index again. The
    counter of a loop is taken for positive as before. One special case: if the meld is a single read-only Varnode, the
    "switch" is a jump through a read-only pointer; its value is read from the
    load image and the table has one entry. (kuna) So does a single Varnode
