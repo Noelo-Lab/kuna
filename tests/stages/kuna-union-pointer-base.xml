@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- mov rax,rdi; test esi,esi; jne selected; mov rax,0x123400;
+     selected: mov eax,[rax]; ret. The second function selects zero
+     instead, checks rax and writes edx only through a non-null pointer. -->
+<bytechunk space="ram" offset="0x1000">4889f885f6750748c7c0003412008b00c3</bytechunk>
+<bytechunk space="ram" offset="0x1100">4889f885f6750748c7c0000000004885c074028910c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="read_selected"/>
+<symbol space="ram" offset="0x1100" name="write_selected"/>
+</binaryimage>
+<script>
+  <com>parse line typedef union Pair { int current; int other; } Pair;</com>
+  <com>parse line extern int read_selected(Pair *p,int x);</com>
+  <com>parse line extern void write_selected(Pair *p,int x,int n);</com>
+  <com>load function read_selected</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function write_selected</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Union pointer literal: no field lookup on the address itself" min="0" max="0">PTRSUB|NULL-&gt;</stringmatch>
+<stringmatch name="Union pointer literal: the nonzero address" min="1" max="1">p = \(Pair \*\)0x123400;</stringmatch>
+<stringmatch name="Union pointer literal: the null address" min="1" max="1">p = .*NULL;</stringmatch>
+<stringmatch name="Union pointer literal: field read" min="1" max="1">return p-&gt;current;</stringmatch>
+<stringmatch name="Union pointer literal: field write" min="1" max="1">p-&gt;current = n;</stringmatch>
+</decompilertest>

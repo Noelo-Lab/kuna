@@ -544,6 +544,11 @@ kuna_options! { self, p1;
     },
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
+    "divsteps" => {
+        let (mode, msg) = crate::kuna_divsteps::parse_div_steps(p1)?;
+        self.div_steps = mode;
+        Ok(msg)
+    },
     "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
     "stringcalls" => {
         let (mode, msg) = crate::kuna_stringcalls::parse_string_calls(p1)?;

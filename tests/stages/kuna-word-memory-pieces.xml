@@ -1,0 +1,61 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- MVI@ R1,R0 or MVO@ R0,R1; JR R5. Each access transfers a whole
+     16-bit word. Its two bytes do not have separate addresses. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">028800af</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">024800af</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">028800af</bytechunk>
+<bytechunk space="ram" offset="0x1030" readonly="true">024800af</bytechunk>
+<!-- MVI@ R1,R0; MVO@ R0,R2; JR R5. Neither side of a copy may
+     force a byte access on the other. -->
+<bytechunk space="ram" offset="0x1040" readonly="true">0288025000af</bytechunk>
+<bytechunk space="ram" offset="0x1050" readonly="true">0288025000af</bytechunk>
+<symbol space="ram" offset="0x1040" name="from_bytes"/>
+<symbol space="ram" offset="0x1050" name="to_bytes"/>
+<symbol space="ram" offset="0x1000" name="read_bytes"/>
+<symbol space="ram" offset="0x1010" name="write_bytes"/>
+<symbol space="ram" offset="0x1020" name="read_word"/>
+<symbol space="ram" offset="0x1030" name="write_word"/>
+</binaryimage>
+<script>
+  <com>parse line struct Bytes { uint1 a; uint1 b; uint1 c; uint1 d; };</com>
+  <com>parse line struct Words { uint2 first; uint2 second; };</com>
+  <com>map param read_bytes::0 %R1 Bytes *p</com>
+  <com>map return read_bytes::%R0 uint2</com>
+  <com>map param write_bytes::0 %R1 Bytes *p</com>
+  <com>map param write_bytes::1 %R0 uint2 value</com>
+  <com>map param read_word::0 %R1 Words *p</com>
+  <com>map return read_word::%R0 uint2</com>
+  <com>map param write_word::0 %R1 Words *p</com>
+  <com>map param write_word::1 %R0 uint2 value</com>
+  <com>map param from_bytes::0 %R1 Bytes *s</com>
+  <com>map param from_bytes::1 %R2 Words *d</com>
+  <com>map param to_bytes::0 %R1 Words *s</com>
+  <com>map param to_bytes::1 %R2 Bytes *d</com>
+  <com>lo fu from_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu to_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu read_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu write_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu read_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu write_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WORD-PIECES #1: one load includes both bytes" min="1" max="1">^  return \*\(uint2 \*\)(&amp;)?p(-&gt;a)?;$</stringmatch>
+<stringmatch name="WORD-PIECES #2: one store writes both bytes" min="1" max="1">^  \*\(uint2 \*\)(&amp;)?p(-&gt;a)? = value;$</stringmatch>
+<stringmatch name="WORD-PIECES #3: aligned read still selects the field" min="1" max="1">^  return p-&gt;first;$</stringmatch>
+<stringmatch name="WORD-PIECES #4: aligned store still selects the field" min="1" max="1">^  p-&gt;first = value;$</stringmatch>
+<stringmatch name="WORD-PIECES #5: a copy reads both source bytes at once" min="1" max="1">^  d-&gt;first = \*\(uint2 \*\)(&amp;)?s(-&gt;a)?;$</stringmatch>
+<stringmatch name="WORD-PIECES #6: a copy writes both destination bytes at once" min="1" max="1">^  \*\(uint2 \*\)(&amp;)?d(-&gt;a)? = s-&gt;first;$</stringmatch>
+</decompilertest>

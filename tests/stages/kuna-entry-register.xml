@@ -1,0 +1,22 @@
+<decompilertest>
+<!-- kuna `map entry-register`: long worker(long n) { return n + r12; } and a second function
+     with the same body. The value stated for the first one's entry is not the second one's. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">4c89e04801f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">4c89e04801f8c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="worker"/>
+<symbol space="ram" offset="0x1010" name="twin"/>
+</binaryimage>
+<script>
+  <com>map entry-register worker R12 0x123456789abc</com>
+  <com>lo fu worker</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twin</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="entry-register #1: only the named function reads the stated value" min="1" max="1">0x123456789abc;</stringmatch>
+<stringmatch name="entry-register #2: the other function still reads the register" min="1" max="1">r12</stringmatch>
+</decompilertest>
