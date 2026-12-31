@@ -42,6 +42,15 @@ Each build reads the specs it finds itself; export `KUNA_SPECS` to give both
 the same tree. `--option` applies to the head only, so a default-off option can
 be measured.
 
+The checker reads each build's JSON output one function at a time.
+It keeps the address, name, printed code and error for each function
+so the builds can list functions in different orders. Matching still
+uses entry addresses. JVM methods share a null address, so only the
+last method in each batch is compared.
+The CLI still extracts variables because it can use them to decide
+which function body to keep. A failed command or incomplete JSON stops
+the comparison.
+
 The run fails when a call loses an argument, a function stops decompiling, or
 a binary prints fewer calls. A failure is not a verdict: classify every lost
 argument against the disassembly (a stray slot that should go, or a real
