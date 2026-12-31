@@ -6,11 +6,11 @@
 //! Before this wave `print C` emitted only the signature shell plus a `WARNING`
 //! comment (`sblocks` empty, body emission seamed).  This gate asserts that the
 //! structured body now appears (an `if` statement, not just the shell), that the
-//! comparison condition renders the global as `dat_52` (the explicit
+//! comparison condition renders the global as `dat_INTMEM_52` (the explicit
 //! unnamed-location naming) inside `(...)`, and that the function is still
 //! brace-matched and carries the function name.
 //!
-//! Full byte-parity with the C++ B5 oracle (`if (dat_52 <= 10)` + the recovered
+//! Full byte-parity with the C++ B5 oracle (`if (dat_INTMEM_52 <= 10)` + the recovered
 //! `v1` local + the `<= ` join) is gated on the NEXT layer (ConditionalJoin /
 //! RuleLessEqual collapsing the two-compare boolean pattern into one
 //! `INT_LESSEQUAL`, and Merge/naming binding the `v1` local) — reported in the
@@ -315,8 +315,9 @@ fn zz_dump_boolless_cfg() {
 }
 
 /// The committed C++ B5 oracle for boolless (tests/golden/snapshots/cpp/...).
-    // (Header gap adjusted for the kuna DIV-34 brace-placement default.)
-const CPP_B5_ORACLE: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_52;\n  if (dat_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
+    // (Header gap adjusted for the kuna DIV-34 brace-placement default, and the
+    // global named with its memory, as kuna does on a target that has several.)
+const CPP_B5_ORACLE: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_INTMEM_52;\n  if (dat_INTMEM_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
 
 #[test]
 fn boolless_print_c_emits_structured_body() {
@@ -359,12 +360,12 @@ fn boolless_print_c_emits_structured_body() {
         "print C must now emit a structured if-statement, got:\n{rust}"
     );
 
-    // (3) The global data location renders as the explicit `dat_52` name
+    // (3) The global data location renders as the explicit `dat_INTMEM_52` name
     //     (the faithful pushUnnamedLocation / kuna angr naming), inside the
     //     comparison condition.
     assert!(
-        rust.contains("dat_52"),
-        "the explicit global must render as dat_52, got:\n{rust}"
+        rust.contains("dat_INTMEM_52"),
+        "the explicit global must render as dat_INTMEM_52, got:\n{rust}"
     );
 
     // (4) Still a complete, brace-matched function carrying its name.
@@ -390,7 +391,7 @@ fn boolless_print_c_emits_structured_body() {
 // REAL-PARITY tests (item: w10-structure-printbody / Round 2 — REPAIR).
 //
 // The Round-1 verifier left two tripwires that FIRE when boolless reaches real
-// positive-assertion parity (`if (dat_52 <= 10)`).  Round 2 closes the analysis
+// positive-assertion parity (`if (dat_INTMEM_52 <= 10)`).  Round 2 closes the analysis
 // layer that produces that form — ActionRedundBranch::removeBranch (drops the
 // degenerate same-target CBRANCH), ActionBlockStructure's negate-condition op
 // flip + RuleCondNegate::opNormalizeFlip (INT_LESS(#0xa,i0x52) -> swapped
@@ -401,7 +402,7 @@ fn boolless_print_c_emits_structured_body() {
 // from the IR carrying a real `INT_LESSEQUAL`, never from a hardcoded printer.
 // ===========================================================================
 
-/// ANTI-SPECIAL-CASING (preserved): the `dat_52 <= 10` form is produced by a
+/// ANTI-SPECIAL-CASING (preserved): the `dat_INTMEM_52 <= 10` form is produced by a
 /// real IR rewrite — the analyzed IR carries an `INT_LESSEQUAL` whose operands
 /// are `(i0x52, #0xa)` — NOT by the printer hardcoding the oracle string.  A
 /// printer special-cased to the oracle would emit `<= 10` over a raw
@@ -445,15 +446,15 @@ fn w10_boolless_lessequal_comes_from_real_ir_not_printer() {
     arch.print_mut().options.set_brace_elide(false);
     let rust = print_c(arch, &fd);
     eprintln!("=== RUST print C (boolless) ===\n{rust}");
-    // The printer renders that IR as the oracle's `dat_52 <= 10`.
+    // The printer renders that IR as the oracle's `dat_INTMEM_52 <= 10`.
     assert!(
-        rust.contains("dat_52 <= 10"),
-        "the collapsed IR must render as `dat_52 <= 10`, got:\n{rust}"
+        rust.contains("dat_INTMEM_52 <= 10"),
+        "the collapsed IR must render as `dat_INTMEM_52 <= 10`, got:\n{rust}"
     );
 }
 
 /// THE REAL WIN: boolless's min=1/max=1 positive datatest assertion
-/// `if (dat_52 <= 10)` is now satisfied by genuine parity (the first real
+/// `if (dat_INTMEM_52 <= 10)` is now satisfied by genuine parity (the first real
 /// positive assertion from the un-seam chain).  This replaces the Round-1
 /// "not yet real" guard, which was designed to fire exactly here.
 #[test]
@@ -471,10 +472,10 @@ fn w10_boolless_positive_datatest_assertion_now_real() {
     // single-statement if-body form; reset braceelide for the comparison.
     arch.print_mut().options.set_brace_elide(false);
     let rust = print_c(arch, &fd);
-    // The datatest's min=1 positive assertion `if (dat_52 <= 10)` is now MET.
+    // The datatest's min=1 positive assertion `if (dat_INTMEM_52 <= 10)` is now MET.
     assert!(
-        rust.contains("if (dat_52 <= 10)"),
-        "the boolless POSITIVE (min=1) datatest assertion `if (dat_52 <= 10)` must now hold, got:\n{rust}"
+        rust.contains("if (dat_INTMEM_52 <= 10)"),
+        "the boolless POSITIVE (min=1) datatest assertion `if (dat_INTMEM_52 <= 10)` must now hold, got:\n{rust}"
     );
 }
 
@@ -504,14 +505,14 @@ fn w10_boolless_full_byte_parity_modulo_type_inference() {
     let rust = print_c(arch, &fd);
 
     // The merge/naming/output-storage layer is real: a named `v1` local, the
-    // `v1 = dat_52;` trim COPY, the `uint1 v1; // acc` decl, and `return v1`.
-    assert!(rust.contains("v1 = dat_52;"), "trim-COPY initial assignment missing:\n{rust}");
+    // `v1 = dat_INTMEM_52;` trim COPY, the `uint1 v1; // acc` decl, and `return v1`.
+    assert!(rust.contains("v1 = dat_INTMEM_52;"), "trim-COPY initial assignment missing:\n{rust}");
     assert!(has_decl_source(&rust, "v1", "acc"), "decl + storage comment missing:\n{rust}");
     assert!(rust.contains("    v1 = 1;"), "if-body assignment must use the merged name:\n{rust}");
     assert!(rust.contains("return v1;"), "return must use the merged name:\n{rust}");
-    // i0x52 (the global) must STILL render as `dat_52` (NOT absorbed into v1).
-    assert!(rust.contains("dat_52"), "the global must stay dat_52 (no over-merge):\n{rust}");
-    assert!(!rust.contains("dat_52 = "), "dat_52 must not be assigned (it is read-only here):\n{rust}");
+    // i0x52 (the global) must STILL render as `dat_INTMEM_52` (NOT absorbed into v1).
+    assert!(rust.contains("dat_INTMEM_52"), "the global must stay dat_INTMEM_52 (no over-merge):\n{rust}");
+    assert!(!rust.contains("dat_INTMEM_52 = "), "dat_INTMEM_52 must not be assigned (it is read-only here):\n{rust}");
 
     // The W8 type lattice inferred `uint1` (the oracle name) — NOT `undefined1`.
     assert!(
@@ -574,7 +575,7 @@ fn w10_boolless_if_body_contains_assignment() {
 //
 // These target the spots the hunt list flagged as most fragile for the
 // merge/naming/output-type un-seam: (1) the trim COPY must be a REAL artifact of
-// the Merge engine over live IR (anti-special-casing for `v1 = dat_52`), (2) the
+// the Merge engine over live IR (anti-special-casing for `v1 = dat_INTMEM_52`), (2) the
 // merged HighVariable must actually carry >1 instance (a real merge, not a
 // rename), and the `v1` name + `// acc` comment must derive from the addr-tied
 // storage member, NOT the trim-COPY unique, and (3) the angr `vN` naming must be
@@ -583,10 +584,10 @@ fn w10_boolless_if_body_contains_assignment() {
 // return type (proving the naming is engine logic, not a boolless hardcode).
 // ===========================================================================
 
-/// (1) ANTI-SPECIAL-CASING: the `v1 = dat_52` trim COPY is a genuine Merge-engine
+/// (1) ANTI-SPECIAL-CASING: the `v1 = dat_INTMEM_52` trim COPY is a genuine Merge-engine
 /// artifact — a `COPY(i0x52)` whose output is a FRESH internal/unique varnode
 /// (not the global, not ACC) that feeds the `ACC = MULTIEQUAL(...)`.  A printer
-/// hardcoded to emit `v1 = dat_52` would leave the IR without this op.  This is
+/// hardcoded to emit `v1 = dat_INTMEM_52` would leave the IR without this op.  This is
 /// the structural witness that `ActionMergeRequired` ran `mergeAddrTied ->
 /// groupPartials -> mergeMarker` over the real IR and `trimOpInput`/
 /// `allocateCopyTrim` inserted the trim.
@@ -641,13 +642,13 @@ fn w10_merge_trim_copy_is_real_ir_artifact() {
         "the trim COPY's unique output must feed the ACC MULTIEQUAL (the real merge join)"
     );
 
-    // And the printer renders exactly that op as `v1 = dat_52;` — the unique is
-    // ACC's merged high (named v1), its COPY input is the global (dat_52).
+    // And the printer renders exactly that op as `v1 = dat_INTMEM_52;` — the unique is
+    // ACC's merged high (named v1), its COPY input is the global (dat_INTMEM_52).
     // (kuna DIV-37) The frozen C++ oracles pin the upstream braced
     // single-statement if-body form; reset braceelide for the comparison.
     arch.print_mut().options.set_brace_elide(false);
     let rust = print_c(arch, &fd);
-    assert!(rust.contains("v1 = dat_52;"), "trim COPY must render as `v1 = dat_52;`, got:\n{rust}");
+    assert!(rust.contains("v1 = dat_INTMEM_52;"), "trim COPY must render as `v1 = dat_INTMEM_52;`, got:\n{rust}");
 }
 
 /// (2) REAL MERGE + STORAGE-REPRESENTATIVE: ACC's HighVariable must carry MORE
@@ -718,7 +719,7 @@ fn w10_merged_high_has_multiple_instances_and_acc_storage() {
 /// exactly as boolless recovers `ACC` — the SAME data-driven path, on a different
 /// function's storage.  The anti-hardcode invariant is now even stronger: the
 /// recovered name carries condconst's storage comment (`// ax`), and boolless's
-/// specific tokens (`dat_52`, `// acc`) NEVER leak across functions.
+/// specific tokens (`dat_INTMEM_52`, `// acc`) NEVER leak across functions.
 #[test]
 fn w10_naming_conditional_other_function_gets_no_vn_name() {
     let (mut xarch, fd) = match run_full("condconst", 0) {
@@ -739,7 +740,7 @@ fn w10_naming_conditional_other_function_gets_no_vn_name() {
     // functions — condconst recovers its own storage, never boolless's.  These
     // are the assertions a "smuggled the oracle string" implementation would
     // fail; they remain the ground truth of this test.
-    assert!(!rust.contains("dat_52"), "boolless's `dat_52` must not appear in condconst:\n{rust}");
+    assert!(!rust.contains("dat_INTMEM_52"), "boolless's `dat_INTMEM_52` must not appear in condconst:\n{rust}");
     assert!(!has_source(&rust, "acc"), "boolless's `// acc` must not appear in condconst:\n{rust}");
 
     // Whatever name condconst recovers must be tied to ITS OWN storage, not a
@@ -946,6 +947,6 @@ fn verify_w10_infertypes_no_uint1_acc_leak_into_condconst() {
         "condconst leaked a `uint1 ... // acc` decl -> the engine is replaying \
          boolless's inferred type, not running condconst's own lattice:\n{rust}"
     );
-    // It also must carry no `dat_52` (boolless's global) — cross-function purity.
-    assert!(!rust.contains("dat_52"), "boolless global leaked into condconst:\n{rust}");
+    // It also must carry no `dat_INTMEM_52` (boolless's global) — cross-function purity.
+    assert!(!rust.contains("dat_INTMEM_52"), "boolless global leaked into condconst:\n{rust}");
 }

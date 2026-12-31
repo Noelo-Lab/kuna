@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8975f88955f4894df08b45fc2345f88b4df40b4df009c88b4dfc234df88b55f40b55f021d129c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="either"/>
+<bytechunk space="ram" offset="0x100040" readonly="true">554889e5897dfc8975f88955f4894df08b45fc2345f88b4df4234df001c88b4dfc234df88b55f42355f009d129c85dc3</bytechunk>
+<symbol space="ram" offset="0x100040" name="both"/>
+<bytechunk space="ram" offset="0x100080" readonly="true">554889e5897dfc8975f88955f4894df08b45fc3345f88b4df4334df001c88b4dfc334df88b55f43355f021d1d1e129c85dc3</bytechunk>
+<symbol space="ram" offset="0x100080" name="parity"/>
+<bytechunk space="ram" offset="0x1000c0" readonly="true">554889e5897dfc8975f88955f4894df08b45fc0345f88945ec8b45f40faf45f08945e88b45ec0345e88b4dec234de8d1e129c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000c0" name="sumxor"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int either(unsigned int x, unsigned int y, unsigned int z, unsigned int w);</com>
+<com>parse line extern unsigned int both(unsigned int x, unsigned int y, unsigned int z, unsigned int w);</com>
+<com>parse line extern unsigned int parity(unsigned int x, unsigned int y, unsigned int z, unsigned int w);</com>
+<com>parse line extern unsigned int sumxor(unsigned int x, unsigned int y, unsigned int z, unsigned int w);</com>
+<com>lo fu either</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu both</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu parity</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumxor</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu either</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu both</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu parity</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumxor</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps the either-or of two terms" min="1" max="1">^  return \(x &amp; y \| z \| w\) - \(x &amp; y &amp; \(z \| w\)\);</stringmatch>
+<stringmatch name="the default keeps both terms spelled as a sum less an or" min="1" max="1">^  return \(\(x &amp; y\) \+ \(z &amp; w\)\) - \(x &amp; y \| z &amp; w\);</stringmatch>
+<stringmatch name="the default keeps the parity spelled as a sum" min="1" max="1">^  return \(x \^ y\) \+ \(z \^ w\) \+ \(\(x \^ y\) &amp; \(z \^ w\)\) \* -2;</stringmatch>
+<stringmatch name="the default keeps the xor of a sum and a product" min="1" max="1">^  return x \+ y \+ z \* w \+ \(x \+ y &amp; z \* w\) \* -2;</stringmatch>
+<stringmatch name="mba prints an xor of two terms used at two depths" min="1" max="1">^  return x &amp; y \^ \(z \| w\);</stringmatch>
+<stringmatch name="mba prints the and of four inputs" min="1" max="1">^  return x &amp; y &amp; z &amp; w;</stringmatch>
+<stringmatch name="mba prints the xor of four inputs" min="1" max="1">^  return x \^ y \^ z \^ w;</stringmatch>
+<stringmatch name="mba prints the xor of a sum and a product" min="1" max="1">^  return x \+ y \^ z \* w;</stringmatch>
+</decompilertest>

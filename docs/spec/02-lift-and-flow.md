@@ -187,6 +187,38 @@ Other calls retain their existing treatment. The rewrite is the same
 CALL-to-BRANCH conversion the call-trampoline rule uses. The recognition
 lives in `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppcpcread.rs (is_pc_capture)`.
 
+On the other processors whose calls keep the return address in a register, a call
+of the next instruction is followed as a branch when the address is only data.
+Code uses this form to read the PC. The machine only jumps, so the branch is exact
+unless a later return takes the address: then the code after the call runs as a
+callee first, and the call is real. The SLEIGH files of
+MIPS and SPARC already lift such calls as branches. This rule covers the
+processors where they lift as `CALL`.
+
+The instruction must be one unconditional call of its own resume address, after
+the whole packet and any delay slots. It must leave that address in a register
+(the one `<returnaddress>` names, if any) and store nothing, which excludes calls
+that also save a link or a context in memory. A known function at the target keeps
+its call, whether a symbol, a relocation, another call or the user states it.
+
+The proof then marks the address and follows every way from the target through
+registers and stack words. At least one return must be reached, and none may take a
+marked value. The call stays as it is behind a computed jump, a marked value that is
+stored outside the stack, passed to a user operation or called, code that does not
+decode, a backward branch inside one instruction, and more than 512 instructions.
+When a nested call may have seen the address, any memory, the caller's stack
+included, may hold it afterwards, and so may every register that the prototype
+does not preserve. In a packet, a register that the call's instruction sets from
+an earlier word may hold it too.
+
+When the address is used for more than control flow, the C carries one warning: the
+number is an address in the original image and is not relocated. A call whose
+address nothing reads has no warning.
+
+The Listing walk, the raw sweep and `kuna xrefs` ask the same question, so the
+target does not become a function of its own. The recognition lives in
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_pcread.rs (inspect)`.
+
 The A32 single-register `POP {pc}` alias (`ldr pc,[sp],#4`) lifts as a return,
 including its conditional forms. Its address mode still advances SP by four
 bytes and its PC write preserves interworking. Other PC loads retain their
@@ -446,6 +478,25 @@ an indexed doubleword load. `ldarx` also sets the reservation, as in the ISA
 languages, so a following `stdcx.` stores unconditionally rather than testing
 an uninitialized reservation flag. Encodings with the exclusive-access hint bit set remain
 undecoded there. This is a SLEIGH correctness repair, without an inference option.
+
+A PowerPC vector compare with the record bit writes CR6 (#2464): the 22
+AltiVec `vcmp*.` forms (`altivec.sinc`) and the 8 VSX `xvcmp*.` forms
+(`vsx.sinc`) set it to all elements true || 0 || all elements false || 0,
+computed from the opaque result vector. `vcmpbfp.` sets only the third bit,
+when every element is within its bounds. The result is tested as two
+doublewords, since a constant holds 64 bits: `vec_all_gt(a,b)` tests both
+halves of the compare against -1 and `vec_any_gt(a,b)` tests them against 0.
+A scalar VSX double is doubleword 0 of its register, the most
+significant half, which `f0`-`f31` name for `vs0`-`vs31` in both byte orders:
+`xsadddp`, `lxsdx` and `lxsd` use that half, and `xscvdpspn` reads it and
+writes the single into its two words, as the hardware does. The other scalar
+VSX arithmetic is opaque and most of it names no result. `divwe` and `divweu`
+divide the low word of `rA`, shifted up by 32 bits, by the low word of `rB`
+and extend the 32-bit quotient; their `o` forms set the overflow bits when the
+divisor is 0 or the quotient does not fit. `divde` and `divdeu` are opaque
+values of `rA` and `rB`, because their dividend has 128 bits. `friz` is the
+`FLOAT_TRUNC` user op, which chapter 05 types as a float, as for AArch64's
+`FRINTZ`. These are SLEIGH correctness repairs, without an inference option.
 
 Generic ARM `MCR`/`MRC` and `MCR2`/`MRC2` transfers pass the encoded
 `CRn` and `CRm` numbers to their opaque coprocessor intrinsics as four-byte
@@ -5523,6 +5574,13 @@ block-removal primitive redirects the edge and resets structure.
 
 This normalization removes no computation or memory effect. The existing
 `gowritebarrier` pass independently removes the exposed runtime bookkeeping.
+
+## CIP-51 external data
+
+The CIP-51 reads and writes external data through `MOVX` in the `EXTMEM` space,
+as the 8051 does, and its compiler spec (`keil-cx51.cspec`) lists that space
+as global. Without it every `MOVX` store looked dead at the function's return
+and was removed.
 
 ## Octeon integer targets
 

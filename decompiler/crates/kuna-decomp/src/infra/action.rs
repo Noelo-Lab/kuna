@@ -1027,6 +1027,10 @@ pub trait Rule {
         false
     }
 
+    fn is_off_in(&self, _data: &Funcdata) -> bool {
+        false
+    }
+
     /// (kuna `copywaves`) Does this rule only ever replace an input of the op
     /// it is offered (`RulePropagateCopy`), recording the change with
     /// `Funcdata::note_wave_input_change`?
@@ -1501,6 +1505,9 @@ impl Action for ActionPool {
     /// [`wave_wants`](ActionPool::wave_wants) names.
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         if self.base.status != statusflags::status_mid {
+            if self.allrules.iter().all(|entry| entry.rule.is_off_in(data)) {
+                return 0;
+            }
             self.run_passes = if self.base.status == statusflags::status_start { 1 } else { self.run_passes + 1 };
             let cascade = data.get_arch().dead_cascade.is_some_and(|n| self.run_passes > n);
             data.set_dead_cascade_now(cascade);

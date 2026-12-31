@@ -72,6 +72,8 @@ mod kuna_undefinedwidths;
 mod kuna_blobdata;
 mod kuna_userentries;
 mod kuna_dataidentifiers;
+mod kuna_calledfields;
+mod kuna_datadefs;
 mod kuna_dataname;
 mod kuna_entryregister;
 mod kuna_globaltypes;

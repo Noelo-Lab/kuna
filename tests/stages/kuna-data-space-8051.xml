@@ -1,0 +1,16 @@
+<decompilertest>
+<binaryimage arch="8051:BE:16:default">
+<!-- MOV A,30h; MOV R0,A; MOV DPTR,#30h; MOVX A,@DPTR; ADD A,R0; MOV 31h,A; RET.
+     Internal and external data 0x30 are two objects, so their names differ. -->
+<bytechunk space="CODE" offset="0x100">e530f8900030e028f53122</bytechunk>
+<symbol space="CODE" offset="0x100" name="sum"/>
+</binaryimage>
+<script>
+  <com>load function sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="8051 data spaces: one number in two memories" min="1" max="1">dat_INTMEM_31 = dat_EXTMEM_30 \+ dat_INTMEM_30;</stringmatch>
+<stringmatch name="8051 data spaces: no name without its memory" min="0" max="0">dat_3</stringmatch>
+</decompilertest>
