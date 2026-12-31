@@ -2075,10 +2075,10 @@ fn raw_project_preserves_byte_addressed_data_coordinates() {
     assert!(c.contains("dat_100"), "{c}");
     let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
     assert!(data_tail.contains("foo:  ; 0x80"), "{data_tail}");
-    assert!(data_tail.contains("dat_100:  ; 0x100"), "{data_tail}");
+    assert!(data_tail.contains("dat_100:  ; mem:0x100"), "{data_tail}");
     assert!(data_tail.contains("  00000100:"), "{data_tail}");
     assert!(!data_tail.contains("foo:  ; 0x80 = dat_100"), "{data_tail}");
-    assert!(!data_tail.contains("dat_100:  ; 0x80"), "{data_tail}");
+    assert!(!data_tail.contains("dat_100:  ; mem:0x80"), "{data_tail}");
     std::fs::remove_dir_all(out_dir).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -2110,9 +2110,9 @@ fn raw_project_separates_code_and_data_at_one_coordinate() {
     let asm = std::fs::read_to_string(asm_path).unwrap();
     let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
     assert!(data_tail.contains("\nfoo:  ; 0x100\n  00000100: 34 12 "), "{data_tail}");
-    assert!(data_tail.contains("\ndat_100:  ; 0x100\n  00000100: ??"), "{data_tail}");
+    assert!(data_tail.contains("\ndat_100:  ; mem:0x100\n  00000100: ??"), "{data_tail}");
     // A named I/O register does not read the code at its number either.
-    assert!(data_tail.contains("\nPINF:  ; 0x20\n  00000020: ??"), "{data_tail}");
+    assert!(data_tail.contains("\nPINF:  ; mem:0x20\n  00000020: ??"), "{data_tail}");
     std::fs::remove_dir_all(out_dir).unwrap();
     std::fs::remove_file(path).unwrap();
 }

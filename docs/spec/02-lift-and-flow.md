@@ -5556,6 +5556,13 @@ block-removal primitive redirects the edge and resets structure.
 This normalization removes no computation or memory effect. The existing
 `gowritebarrier` pass independently removes the exposed runtime bookkeeping.
 
+## CIP-51 external data
+
+The CIP-51 reads and writes external data through `MOVX` in the `EXTMEM` space,
+as the 8051 does, and its compiler spec (`keil-cx51.cspec`) lists that space
+as global. Without it every `MOVX` store looked dead at the function's return
+and was removed.
+
 ## Octeon integer targets
 
 Explicit BE Octeon/Plus/II/III language variants share the MIPS core while replacing the four CP2 load/store opcode meanings with bit-test branches. Their conditions are sampled before delay-slot execution. Integer extension arithmetic, comparisons, population counts and bitfield operations use ordinary p-code; II/III additionally expose indexed loads with exact width and signedness. Generic MIPS retains its opcode meanings and SPECIAL2 fallback; Octeon has no wildcard SPECIAL2 success.

@@ -126,7 +126,7 @@ fn w10_mp_r2_partial_merge_11_payoff_stable() {
 /// R2-T3 (big-endian endianness path) — `boolless` is a BIG-ENDIAN target (the
 /// arch whose constant space differs in endianness from its register spaces, the
 /// one place the `partialCopyShadow` `bigEndian` source could matter).  Its
-/// "Boolean thru Less-than #1" (`if (dat_52 <= 10)`) and the negative match
+/// "Boolean thru Less-than #1" (`if (dat_INTMEM_52 <= 10)`) and the negative match
 /// "#2" (`<< 7` must NOT appear) must both score as the baseline did — pinning
 /// that the piece/shadow read-back leaves a BE function byte-stable.
 #[test]

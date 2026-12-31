@@ -116,6 +116,20 @@ struct Direct {
     elem: bool,
 }
 
+/// A direct access to unnamed storage in a memory apart from the code
+/// ([`crate::kuna_dataspace`]).
+#[derive(Debug, Clone)]
+pub struct Separate {
+    /// The index of its space.
+    pub space: i32,
+    pub start: u64,
+    pub ty: Rc<Datatype>,
+    /// (kuna `elemptr`) See [`Direct::elem`].
+    pub elem: bool,
+    /// A volatile access, which states a width and no type.
+    pub agnostic: bool,
+}
+
 /// What one function reads an address at.
 #[derive(Debug, Clone)]
 enum Seen {
@@ -168,6 +182,14 @@ pub struct Plan {
     trace: bool,
     numeric: HashSet<uintb>,
     direct: Vec<Direct>,
+    /// Unnamed storage outside the code space. Its declaration does not depend
+    /// on the image's sections, which describe the code space.
+    separate: Vec<Separate>,
+    /// Whether [`Self::separate`] is kept: the target has such a memory.
+    has_separate: bool,
+    /// Whether the default data space is one, so [`Self::separate`] has its
+    /// objects.
+    data_separate: bool,
     /// The pointed-to types each in-range constant address is read at.
     pointees: BTreeMap<u64, Seen>,
     /// The same, leaving out the readers that point at a synthesized record.
@@ -182,16 +204,18 @@ pub struct Plan {
 }
 
 /// Build the plan for `fd`. Off (and empty) unless the option is on, the image
-/// reported data sections, and the output language is C.
+/// reported data sections, and the output language is C. A target with data
+/// memories apart from its code gets the direct accesses to them either way.
 pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool) -> Plan {
     let views = mode == GlobalRefMode::Views;
-    if mode == GlobalRefMode::Off
-        || !is_c
-        || (arch.globalref_ranges.is_empty() && !(views && !arch.globalref_flash.is_empty()))
-    {
+    let manage = arch.manage();
+    let on = !arch.globalref_ranges.is_empty() || (views && !arch.globalref_flash.is_empty());
+    let mut separate = Vec::new();
+    let has_separate = crate::kuna_dataspace::separate(manage).next().is_some();
+    if mode == GlobalRefMode::Off || !is_c || (!on && !has_separate) {
         return Plan::default();
     }
-    let data_space = arch.manage().get_default_data_space().map(|s| s.get_index());
+    let data_space = manage.get_default_data_space().map(|s| s.get_index());
     let mut numeric = HashSet::new();
     let mut direct = Vec::new();
     let mut pointees: BTreeMap<u64, Seen> = BTreeMap::new();
@@ -201,6 +225,9 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
     for vn in fd.vbank().iter_loc() {
         let Some(v) = fd.vbank().get(vn) else { continue };
         if v.is_constant() {
+            if !on {
+                continue;
+            }
             let off = v.get_offset();
             for op in v.descend_iter() {
                 let Some(code) = fd.obank().get(op).map(|o| o.code()) else { continue };
@@ -224,19 +251,38 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
                 let seen = pointees.remove(&off);
                 pointees.insert(off, Seen::merge(seen, to, arch.elem_ptr));
             }
-        } else if data_space.is_some() && v.get_addr().get_space().map(|s| s.get_index()) == data_space {
+        } else if let Some(space) = v.get_addr().get_space() {
+            let is_data = Some(space.get_index()) == data_space;
+            let apart = has_separate && crate::kuna_dataspace::is_separate(manage, space);
+            if !apart && !(on && is_data) {
+                continue;
+            }
             let unnamed = !v.is_annotation()
-                && fd.get_arch().query_container_global(v.get_addr(), v.get_size(), &Address::new_invalid()).is_none();
+                && fd.get_arch().query_container_global(v.get_addr(), v.get_size(), &Address::new_invalid()).is_none()
+                && (!apart || arch.translate().get_register_name(space, v.get_offset(), v.get_size()).is_empty());
             // (kuna `elemptr`) A global the rule typed, or whose fold names its
             // pointee and which nothing uses as a number, is used only as that
             // pointer: one of another type (its value before a call, which
             // nothing prints) is not a read of it at that type.
             let elem = arch.elem_ptr
+                && is_data
                 && matches!(
                     elem_held.get(&Obj::Held(v.get_offset())),
                     Some(GlobalVerdict::Typed { .. } | GlobalVerdict::Claimed { .. })
                 );
             if elem && v.get_type().get_metatype() != type_metatype::TYPE_PTR {
+                continue;
+            }
+            if apart && unnamed {
+                separate.push(Separate {
+                    space: space.get_index(),
+                    start: v.get_offset(),
+                    ty: Rc::clone(v.get_type()),
+                    elem,
+                    agnostic: false,
+                });
+            }
+            if !(on && is_data) {
                 continue;
             }
             direct.push(Direct {
@@ -251,11 +297,14 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
     let plain = if viewed.is_empty() { BTreeMap::new() } else { plain_readers(fd, &viewed, arch.elem_ptr, views) };
     let trace = std::env::var_os("KUNA_GLOBALREF_TRACE").is_some();
     Plan {
-        on: true,
+        on,
         views,
         trace,
         numeric,
         direct,
+        separate,
+        has_separate,
+        data_separate: manage.get_default_data_space().is_some_and(|s| crate::kuna_dataspace::is_separate(manage, s)),
         pointees,
         plain,
         viewed,
@@ -536,17 +585,41 @@ impl Plan {
 }
 
 impl Plan {
-    /// The unnamed program data this function reads or writes directly, by
-    /// start and type: the `dat_<addr>` it prints that are not addresses taken.
+    /// The unnamed storage this function reads or writes directly in memories
+    /// apart from the code, which [`Self::direct_objects`] leaves out.
+    pub fn separate_objects(&self) -> &[Separate] {
+        &self.separate
+    }
+
+    /// Record the volatile access of `size` bytes the printer names by `address`.
+    pub(crate) fn record_volatile(&mut self, arch: &Architecture, address: &Address, size: i32) {
+        if !self.has_separate {
+            return;
+        }
+        let Some(space) = address.get_space().filter(|s| crate::kuna_dataspace::is_separate(arch.manage(), s)) else {
+            return;
+        };
+        let Ok(ty) = arch.types_impl().get_base_no_char(size, type_metatype::TYPE_UINT) else { return };
+        self.separate.push(Separate {
+            space: space.get_index(),
+            start: address.get_offset(),
+            ty,
+            elem: false,
+            agnostic: true,
+        });
+    }
+
+    /// The unnamed program data this function reads or writes directly in the
+    /// memory its code is in, by start and type: the `dat_<addr>` it prints that are not addresses taken.
     pub fn direct_objects(&self) -> impl Iterator<Item = (u64, &Rc<Datatype>, bool)> + '_ {
-        self.direct.iter().filter(|d| d.unnamed).map(|d| (d.start, &d.ty, d.elem))
+        self.direct.iter().filter(|d| d.unnamed && !self.data_separate).map(|d| (d.start, &d.ty, d.elem))
     }
 
     /// (kuna `elemptr`) The type a project header declares the global at `off`
     /// as, when no symbol names it and the rule typed it an element pointer:
     /// the one type this function reads and writes it at.
     pub fn declared_type(&self, off: u64) -> Option<Rc<Datatype>> {
-        if !self.direct.iter().filter(|d| overlaps(d, off, 1)).all(|d| d.unnamed && d.elem) {
+        if !self.on || !self.direct.iter().filter(|d| overlaps(d, off, 1)).all(|d| d.unnamed && d.elem) {
             return None;
         }
         self.direct_type_at(off)

@@ -852,6 +852,9 @@ pub struct ConsoleProgram {
     /// (kuna) A memory map's bytes; `None` unless the program was loaded from
     /// a memory map.
     memory_map: Option<Arc<MappedBytes>>,
+    /// (kuna) A memory map's bytes in each memory it maps, by space index: the
+    /// code space's and those of the memories apart from it.
+    mapped_spaces: Vec<(int4, Arc<MappedBytes>)>,
     /// Explicit raw dumps participate in raw FID discovery, unlike a board
     /// memory map with vector tables, device ranges and synthetic entries.
     pub(crate) raw_dumps: bool,
@@ -914,6 +917,16 @@ pub struct FunctionSymbolRecord {
     /// a further spelling of a name there (an instance of a generic function
     /// that identical-code folding put at the entry).
     pub loader_alias: bool,
+}
+
+/// (kuna) One part of a range [`ConsoleProgram::byte_runs`] divides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ByteRun {
+    /// The byte offset from the start of the range.
+    pub start: usize,
+    pub size: usize,
+    /// `None` where the image holds no bytes.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// (kuna) One name of a data object, as
@@ -2623,6 +2636,53 @@ impl ConsoleProgram {
         Some(bytes)
     }
 
+    /// (kuna) Whether the image is a memory map with a memory apart from the code.
+    pub(crate) fn maps_separate_memory(&self) -> bool {
+        self.mapped_spaces.len() > 1
+    }
+
+    /// (kuna) Whether the image is a memory map with regions in `space`.
+    pub(crate) fn maps_space(&self, space: &AddrSpace) -> bool {
+        self.mapped_spaces.iter().any(|(index, _)| *index == space.get_index())
+    }
+
+    /// (kuna) The `size` bytes at `address` as runs of bytes the image holds and
+    /// runs it does not, in address order. Only a memory map is divided; another
+    /// image holds all of them or, as far as this says, none. With `backed`, a
+    /// zero-filled region holds nothing: its zeros stand for bytes no file has.
+    pub fn byte_runs(&self, address: &Address, size: usize, backed: bool) -> Vec<ByteRun> {
+        let map = address.get_space().and_then(|space| {
+            self.mapped_spaces.iter().find(|(index, _)| *index == space.get_index())
+        });
+        let whole = |bytes| vec![ByteRun { start: 0, size, bytes }];
+        let Some((_, map)) = map else { return whole(self.read_bytes_at(address, size)) };
+        let first = address.get_offset();
+        let end = first.saturating_add(size as u64);
+        let mut held: Vec<(u64, u64)> = Vec::new();
+        for region in map.regions().iter().filter(|region| !backed || region.as_bytes().is_some()) {
+            let (from, to) = (region.address().max(first), region.address().saturating_add(region.size()).min(end));
+            match held.last_mut() {
+                _ if from >= to => {}
+                Some(last) if last.1 == from => last.1 = to,
+                _ => held.push((from, to)),
+            }
+        }
+        let mut runs = Vec::new();
+        let mut at = first;
+        for (from, to) in held.into_iter().chain([(end, end)]) {
+            if from > at {
+                runs.push(ByteRun { start: (at - first) as usize, size: (from - at) as usize, bytes: None });
+            }
+            if to > from {
+                let base = Address::new(Rc::clone(address.get_space().expect("a mapped space")), from);
+                let size = (to - from) as usize;
+                runs.push(ByteRun { start: (from - first) as usize, size, bytes: self.read_bytes_at(&base, size) });
+            }
+            at = to;
+        }
+        runs
+    }
+
     /// (kuna) Read `size` raw image bytes at code-space VMA `vma` into a
     /// caller-owned buffer, retaining its allocation across calls.
     ///
@@ -2824,18 +2884,16 @@ impl ConsoleProgram {
         }
     }
 
-    /// Global data symbols in the default data space and, where that is a space
-    /// of its own, in the default code space, which holds the image's data and
-    /// a `data` declaration that names no space. Each keeps its address space.
+    /// Global data symbols in the default code space, which holds the image's
+    /// data and a `data` declaration that names no space, and in every memory
+    /// apart from it. Each keeps its address space.
     pub fn global_data_symbol_addresses(&self) -> Vec<(String, Address, i64)> {
-        let index = |space: &Rc<kuna_base::space::AddrSpace>| space.get_index() as usize;
         let manage = self.arch().manage();
-        let data = manage.get_default_data_space().map(index);
-        let code = manage.get_default_code_space().map(index).filter(|&code| Some(code) != data);
-        let mut out: Vec<(String, Address, i64)> = data
+        let mut out: Vec<(String, Address, i64)> = manage
+            .get_default_code_space()
             .into_iter()
-            .chain(code)
-            .flat_map(|space| self.data_symbol_specs_in(space))
+            .chain(kuna_decomp::kuna_dataspace::separate(manage))
+            .flat_map(|space| self.data_symbol_specs_in(space.get_index() as usize))
             .map(|(name, ct, addr)| (name, addr, i64::from(ct.get_size())))
             .collect();
         out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
@@ -2850,6 +2908,24 @@ impl ConsoleProgram {
             return Vec::new();
         };
         self.data_symbol_specs_in(image.get_index() as usize)
+    }
+
+    /// The global-scope data symbols of the space at `space_index` whose type is
+    /// stated rather than recovered.
+    pub(crate) fn locked_data_symbols_in(
+        &self,
+        space_index: usize,
+    ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
+        use kuna_decomp::dtype::type_metatype::TYPE_CODE;
+        let db = &self.arch().symboltab;
+        let Some(global) = db.get_global_scope() else { return Vec::new() };
+        db.scope_space_symbol_specs(global, space_index)
+            .into_iter()
+            .filter(|(_, ty, _, flags)| {
+                flags & kuna_decomp::varnode::varnode_flags::typelock != 0 && ty.get_metatype() != TYPE_CODE
+            })
+            .map(|(name, ty, address, _)| (name, ty, address))
+            .collect()
     }
 
     /// [`Self::global_data_symbol_specs`] for the space at `space_index`.
@@ -5581,6 +5657,7 @@ fn empty_program(
         pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
         memory_map: None,
+        mapped_spaces: Vec::new(),
         raw_dumps: false,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
@@ -5858,13 +5935,7 @@ pub(crate) fn bootstrap_memory_map<'a>(
     for (name, regions) in &map.data_regions {
         let space = manager
             .get_space_by_name(name)
-            .filter(|sp| {
-                sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR
-                    && sp.get_delay() != 0
-                    && !sp.is_other_space()
-                    && !sp.is_overlay()
-                    && !Rc::ptr_eq(sp, &code_space)
-            })
+            .filter(|sp| kuna_decomp::kuna_dataspace::is_separate(manager, sp))
             .ok_or_else(|| KunaError::lowlevel(format!("memory map: not a separate memory space: {name}")))?;
         if regions.iter().any(|region| region.execute) {
             return Err(KunaError::lowlevel(format!("memory map: executable region in data space {name}")));
@@ -5881,6 +5952,7 @@ pub(crate) fn bootstrap_memory_map<'a>(
         let bytes = MappedBytes::new(data.regions).map_err(error)?;
         image.add_space(Rc::clone(space), Arc::new(bytes)).map_err(error)?;
     }
+    let mapped_spaces = image.spaces().map(|(space, bytes)| (space.get_index(), Arc::clone(bytes))).collect();
     let readonly_ranges = loader_readonly_ranges(&image, manager);
     let litpool_const = kuna_decomp::kuna_litpoolconst::code_const_ranges(
         &image.section_snapshot(),
@@ -5926,6 +5998,7 @@ pub(crate) fn bootstrap_memory_map<'a>(
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
     prog.memory_map = Some(mapped);
+    prog.mapped_spaces = mapped_spaces;
     Ok(prog)
 }
 

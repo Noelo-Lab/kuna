@@ -30,6 +30,7 @@ use kuna_decomp::decompile_drive::{
     print_c_with_provenance, print_c_with_srcmap, GlobalInfo, LineMapping, TypeInfo, VarInfo,
 };
 use kuna_decomp::funcdata::Funcdata;
+use kuna_decomp::kuna_dataspace::{self, DataSpace};
 use kuna_num::opcodes::OpCode;
 // `ConsoleProgram::sections` documents its `flags` word as exactly the
 // `kuna_sleigh::loadimage::section_flags` constant set (UNALLOC=1, NOLOAD=2,
@@ -1973,7 +1974,11 @@ pub fn build_header_with_names(
     let guard = sanitize_guard(file_name);
     let types = &mark_viewed_records(declare_called_fields(&prune_unreferenced_synth_types(types, results), results), results);
     validate_callwide_header(prelude, types, results.iter())?;
-    let globals = global_declarations(results, names, &[prelude, types]);
+    let mut globals = String::new();
+    for row in global_declarations(results, names, &[prelude, types]) {
+        globals.push_str(&row.line);
+        globals.push('\n');
+    }
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
     // The observer holds every record's width evidence (`GlobalAliasNames::observe`
     // scans each function's own text once); a record it never saw is observed here.
@@ -2165,7 +2170,7 @@ pub fn build_header_with_names(
 /// that the header will omit, so the body rewrite and the header cannot
 /// disagree.
 pub(crate) struct GlobalLayout {
-    at: BTreeMap<u64, AddressLayout>,
+    at: BTreeMap<(Option<DataSpace>, u64), AddressLayout>,
 }
 
 struct AddressLayout {
@@ -2173,22 +2178,34 @@ struct AddressLayout {
     overlap: Option<String>,
 }
 
-type AddressFacts<'a> = BTreeMap<u64, (Vec<&'a GlobalInfo>, Vec<&'a GlobalInfo>)>;
+/// A memory and an address in it ([`GlobalInfo::place`]).
+type Place<'a> = (Option<&'a DataSpace>, u64);
+
+/// Each place's address-taking facts, then its direct accesses.
+type AddressFacts<'a> = BTreeMap<Place<'a>, (Vec<&'a GlobalInfo>, Vec<&'a GlobalInfo>)>;
+
+fn address_facts(results: &[FuncResult]) -> AddressFacts<'_> {
+    let mut facts = AddressFacts::new();
+    for g in results.iter().flat_map(|r| r.globals.iter()) {
+        let e = facts.entry(g.place()).or_default();
+        if g.direct { e.1.push(g) } else { e.0.push(g) }
+    }
+    facts
+}
 
 impl GlobalLayout {
     pub(crate) fn of(results: &[FuncResult]) -> Self {
-        let mut by_addr: AddressFacts = BTreeMap::new();
-        for g in results.iter().flat_map(|r| r.globals.iter()) {
-            let e = by_addr.entry(g.address).or_default();
-            if g.direct { e.1.push(g) } else { e.0.push(g) }
-        }
-        Self::from_addresses(&by_addr)
+        Self::from_addresses(&address_facts(results))
     }
 
     fn from_addresses(by_addr: &AddressFacts) -> Self {
         let mut at = BTreeMap::new();
         let mut reach: Option<(u64, &str)> = None;
-        for (&address, (taken, direct)) in by_addr {
+        let mut within = None;
+        for (&(space, address), (taken, direct)) in by_addr {
+            if std::mem::replace(&mut within, Some(space)) != Some(space) {
+                reach = None;
+            }
             let integers = direct.iter().any(|g| !g.unknown) && direct.iter().all(|g| g.unknown || g.integer);
             let direct: Vec<&GlobalInfo> =
                 direct.iter().copied().filter(|g| !(integers && g.unknown && g.integer)).collect();
@@ -2196,23 +2213,33 @@ impl GlobalLayout {
             let end = taken.iter().chain(direct.iter()).map(|g| address.saturating_add(g.size.max(1) as u64)).max();
             let end = end.unwrap_or(address).max(address.saturating_add(1));
             let overlap = reach.filter(|&(r, _)| r > address).map(|(_, n)| n).or_else(|| {
-                let (t, d) = by_addr.range(address.saturating_add(1)..end).next()?.1;
+                let (t, d) = by_addr.range((space, address.saturating_add(1))..(space, end)).next()?.1;
                 t.iter().chain(d.iter()).next().map(|g| g.name.as_str())
             });
             if reach.map_or(true, |(r, _)| end > r) {
                 reach = Some((end, name));
             }
             let names = taken.iter().chain(direct.iter()).map(|g| g.name.clone()).collect();
-            at.insert(address, AddressLayout { names, overlap: overlap.map(str::to_string) });
+            at.insert((space.cloned(), address), AddressLayout { names, overlap: overlap.map(str::to_string) });
         }
         GlobalLayout { at }
     }
 
-    /// Whether the header declares nothing at `address`: another global's extent
-    /// covers it, or a second name shares it.
-    pub(crate) fn omits(&self, address: u64) -> bool {
-        self.at.get(&address).is_some_and(|a| a.overlap.is_some() || a.names.len() > 1)
+    /// Whether the header declares nothing where `global` is: another global's
+    /// extent covers it, or a second name shares it.
+    pub(crate) fn omits(&self, global: &GlobalInfo) -> bool {
+        self.at.get(&(global.space.clone(), global.address)).is_some_and(|a| a.overlap.is_some() || a.names.len() > 1)
     }
+}
+
+/// What the header says of one global.
+pub(crate) struct GlobalRow<'a> {
+    /// The fact whose declaration it takes, or the first one at the place.
+    pub(crate) global: &'a GlobalInfo,
+    line: String,
+    /// The object it declares, without `extern` or `;`; `None` for a line that
+    /// declares no object.
+    pub(crate) declared: Option<String>,
 }
 
 /// (kuna `globalref`) One `extern` line per global the functions name by address,
@@ -2251,40 +2278,47 @@ impl GlobalLayout {
 ///   for, then the larger object, then the declaration more functions make,
 ///   then the earlier function.
 ///
-/// Every other type is listed in a comment on the line.
-fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header: &[&str]) -> String {
+/// Every other type is listed in a comment on the line. So is the place of a
+/// global in a memory apart from the code, whose address its name does not give.
+pub(crate) fn global_declarations<'a>(
+    results: &'a [FuncResult],
+    names: &GlobalAliasNames,
+    header: &[&str],
+) -> Vec<GlobalRow<'a>> {
     let string_views = if names.covers(results) {
         crate::kuna_stringoverlaps::declarations(results.iter().flat_map(|r| r.globals.iter()), names.occupied(), header)
     } else {
         BTreeMap::new()
     };
-    let mut by_addr: BTreeMap<u64, (Vec<&GlobalInfo>, Vec<&GlobalInfo>)> = BTreeMap::new();
-    for g in results.iter().flat_map(|r| r.globals.iter()) {
-        let e = by_addr.entry(g.address).or_default();
-        if g.direct { e.1.push(g) } else { e.0.push(g) }
-    }
+    let by_addr = address_facts(results);
     let quote = |d: &str| d.replace("/*", "/ *").replace("*/", "* /");
-    let mut name_addresses: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+    let mut name_addresses: BTreeMap<&str, BTreeSet<Place>> = BTreeMap::new();
     for g in results.iter().flat_map(|r| r.globals.iter()) {
-        name_addresses.entry(&g.name).or_default().insert(g.address);
+        name_addresses.entry(&g.name).or_default().insert(g.place());
     }
-    let mut out = String::new();
+    let mut out = Vec::new();
     let layout = GlobalLayout::from_addresses(&by_addr);
-    for (&address, (taken, direct)) in &by_addr {
+    for (&(space, address), (taken, direct)) in &by_addr {
+        let mut row = |line: String, declared: Option<String>| {
+            let facts = || taken.iter().chain(direct.iter()).copied();
+            let global = facts().find(|g| declared.as_ref() == Some(&g.declaration)).or_else(|| facts().next());
+            out.extend(global.map(|global| GlobalRow { global, line, declared }));
+        };
         let integers = direct.iter().any(|g| !g.unknown) && direct.iter().all(|g| g.unknown || g.integer);
         let direct: Vec<&GlobalInfo> =
             direct.iter().copied().filter(|g| !(integers && g.unknown && g.integer)).collect();
         let name = taken.iter().chain(direct.iter()).next().map_or("", |g| g.name.as_str());
-        let overlap = layout.at[&address].overlap.as_deref();
-        let names: BTreeSet<&str> = layout.at[&address].names.iter().map(String::as_str).collect();
+        let at = &layout.at[&(space.cloned(), address)];
+        let overlap = at.overlap.as_deref();
+        let names: BTreeSet<&str> = at.names.iter().map(String::as_str).collect();
         if names.iter().any(|name| name_addresses[name].len() > 1) {
-            let _ = writeln!(out, "/* Global name denotes multiple storage addresses; declaration omitted: {} */",
-                names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", "));
+            row(format!("/* Global name denotes multiple storage addresses; declaration omitted: {} */",
+                names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", ")), None);
             continue;
         }
         if names.len() > 1 {
-            let _ = writeln!(out, "/* Global aliases require shared storage; declarations omitted: {} */",
-                names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", "));
+            row(format!("/* Global aliases require shared storage; declarations omitted: {} */",
+                names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", ")), None);
             continue;
         }
         let mut decls: Vec<(&GlobalInfo, usize)> = Vec::new();
@@ -2306,12 +2340,11 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
         let arrays: Vec<String> =
             decls.iter().filter(|(g, _)| g.declaration.ends_with("[]")).map(|(g, _)| quote(&g.declaration)).collect();
         if record.is_none() && direct_decls.is_empty() && arrays.len() > 1 {
-            let _ = writeln!(
-                out,
+            row(format!(
                 "/* {} is indexed at two element types, so it is not declared: {} */",
                 name,
                 arrays.join(", ")
-            );
+            ), None);
             continue;
         }
         let chosen = match (record, direct_decls.as_slice()) {
@@ -2321,27 +2354,32 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
             (None, []) => best(&mut decls.iter()).unwrap_or_default(),
             (None, _) => {
                 let all: Vec<String> = decls.iter().map(|(g, _)| quote(&g.declaration)).collect();
-                let _ = writeln!(out, "/* {} is read at two types, so it is not declared: {} */", name, all.join(", "));
+                row(format!("/* {} is read at two types, so it is not declared: {} */", name, all.join(", ")), None);
                 continue;
             }
         };
         if let Some(other) = overlap.filter(|_| taken.is_empty() && !direct.iter().any(|g| g.elem)) {
-            if let Some(declaration) = string_views.get(&address) {
-                let _ = writeln!(out, "{declaration}");
+            if let Some(declaration) = string_views.get(&(space, address)) {
+                let declared = declaration.starts_with("extern ").then_some(chosen);
+                row(declaration.clone(), declared);
             } else {
-                let _ = writeln!(out, "/* {name} is overlapped by {other}, so it is not declared: {} */", quote(&chosen));
+                row(format!("/* {name} is overlapped by {other}, so it is not declared: {} */", quote(&chosen)), None);
             }
             continue;
         }
         let others: Vec<String> =
             decls.iter().filter(|(g, _)| g.declaration != chosen).map(|(g, _)| quote(&g.declaration)).collect();
+        let mut notes: Vec<String> = space.map(|space| space.place(address)).into_iter().collect();
         if let Some(note) = direct.iter().find_map(|g| crate::kuna_globaltypes::note(g)) {
-            let _ = writeln!(out, "extern {chosen}; /* {} */", quote(&note));
-        } else if others.is_empty() {
-            let _ = writeln!(out, "extern {chosen};");
-        } else {
-            let _ = writeln!(out, "extern {chosen}; /* also used as: {} */", others.join(", "));
+            notes.push(quote(&note));
+        } else if !others.is_empty() {
+            notes.push(format!("also used as: {}", others.join(", ")));
         }
+        let line = match notes.is_empty() {
+            true => format!("extern {chosen};"),
+            false => format!("extern {chosen}; /* {} */", notes.join("; ")),
+        };
+        row(line, Some(chosen));
     }
     out
 }
@@ -2550,41 +2588,69 @@ pub fn build_c(file_name: &str, results: &[FuncResult]) -> String {
     format!("#include \"{file_name}.h\"\n\n{}", render_c(results))
 }
 
+/// The definitions, with their initial values, of the data the program keeps in
+/// memories apart from its code ([`crate::kuna_datadefs`]), to follow the
+/// functions in `<name>.c`. `prelude`, `types` and `names` are what the header
+/// was built from: each object is defined as the header declares it. Empty for
+/// a program whose image maps no such memory. A `selection` defines only what its functions
+/// name.
+pub fn build_data(
+    prog: &ConsoleProgram,
+    prelude: &str,
+    types: &str,
+    results: &[FuncResult],
+    names: Option<&GlobalAliasNames>,
+    selection: bool,
+) -> String {
+    let apart = |r: &FuncResult| r.globals.iter().any(|g| g.space.is_some());
+    if !prog.maps_separate_memory() || (selection && !results.iter().any(apart)) {
+        return String::new();
+    }
+    let observed = names.is_none().then(|| GlobalAliasNames::from_results(results));
+    let names = names.or(observed.as_ref()).expect("one of the two");
+    let types = declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let rows = global_declarations(results, names, &[prelude, &types]);
+    let functions = results
+        .iter()
+        .filter(|r| r.error.is_none())
+        .map(|r| (r.byte_address, r.emitted_c_name.clone().unwrap_or_else(|| r.name.clone())))
+        .collect();
+    crate::kuna_datadefs::definitions(prog, &rows, &functions, selection)
+}
+
 // --- dat_ collection ------------------------------------------------------
 
-/// Scan every decompiled function's C for `dat_<hex>` tokens — the names the
-/// printer generates on the fly (`kuna_global_data_name`, `dat_{off:x}`,
-/// lowercase hex) for data addresses no symbol covers.  Hand-rolled (no regex
-/// dep): the char before `dat_` must not be an identifier char, the token is
-/// `dat_` + 1+ lowercase-hex chars, and the char after the hex run must not
-/// be an identifier char either (so a user symbol like `dat_foo` or
-/// `dat_12x3` never false-positives — the printer's tokens are exact by
-/// construction). The suffix is an engine byte offset even on a target
+/// The generated data names a text spells: the qualifier of the memory each is
+/// in, `None` for the default data space, and its byte offset there
+/// ([`kuna_dataspace::parse`]). The offset is the engine's even on a target
 /// whose assembly uses word addresses.
-pub fn collect_dat_addrs(results: &[FuncResult]) -> BTreeSet<u64> {
+pub type DatNames = BTreeSet<(Option<String>, u64)>;
+
+/// Scan every decompiled function's C for `dat_<hex>` and `dat_<SPACE>_<hex>`
+/// tokens — the names the printer generates on the fly
+/// (`kuna_decomp::printc::data_name_in`) for data addresses no symbol covers.
+/// Hand-rolled (no regex dep): the char before `dat_` must not be an identifier
+/// char and the token is the whole identifier, so a user symbol like `dat_foo`
+/// or `dat_12x3` is none (one spelled `dat_foo_12` names no memory of the
+/// target, and [`emit_data_tail`] drops it).
+pub fn collect_dat_addrs(results: &[FuncResult]) -> DatNames {
     fn is_ident(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b == b'_'
     }
-    let mut out = BTreeSet::new();
+    let mut out = DatNames::new();
     for r in results {
         let Some(code) = &r.code else { continue };
         let b = code.as_bytes();
         let mut i = 0;
         while let Some(pos) = code[i..].find("dat_") {
             let start = i + pos;
-            let hex_start = start + 4;
-            let mut hex_end = hex_start;
-            while hex_end < b.len() && matches!(b[hex_end], b'0'..=b'9' | b'a'..=b'f') {
-                hex_end += 1;
-            }
-            let prev_ok = start == 0 || !is_ident(b[start - 1]);
-            let next_ok = hex_end == b.len() || !is_ident(b[hex_end]);
-            if prev_ok && next_ok && hex_end > hex_start {
-                if let Ok(vma) = u64::from_str_radix(&code[hex_start..hex_end], 16) {
-                    out.insert(vma);
+            let end = start + b[start..].iter().take_while(|&&b| is_ident(b)).count();
+            if start == 0 || !is_ident(b[start - 1]) {
+                if let Some((space, offset)) = kuna_dataspace::parse(&code[start..end]) {
+                    out.insert((space.map(str::to_string), offset));
                 }
             }
-            i = hex_end.max(hex_start);
+            i = end;
         }
     }
     out
@@ -2687,7 +2753,7 @@ fn push_lower_hex_byte(out: &mut String, byte: u8) {
 pub fn build_asm(
     prog: &ConsoleProgram,
     results: &[FuncResult],
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &DatNames,
     file_name: &str,
 ) -> String {
     let labels = crate::project_stream::asm_labels_from_results(results);
@@ -2703,7 +2769,7 @@ pub fn build_asm(
 pub fn build_selection_asm(
     prog: &ConsoleProgram,
     results: &[FuncResult],
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &DatNames,
     file_name: &str,
 ) -> String {
     let labels = crate::project_stream::asm_labels_from_results(results);
@@ -2717,7 +2783,7 @@ pub fn build_selection_asm(
 fn finish_asm(
     prog: &ConsoleProgram,
     mut sweep: crate::project_stream::AsmSweep,
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &DatNames,
     named: Option<BTreeSet<String>>,
 ) -> String {
     let mut buf: Vec<u8> = Vec::new();
@@ -2739,6 +2805,9 @@ mod tests {
 
     fn global_declarations(results: &[FuncResult]) -> String {
         super::global_declarations(results, &super::GlobalAliasNames::from_results(results), &[])
+            .iter()
+            .map(|row| format!("{}\n", row.line))
+            .collect()
     }
 
     #[test]
@@ -2755,6 +2824,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         result.globals = vec![object("counter", 0x5000), object("counter", 0x5000)];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int counter;\n");
@@ -2776,6 +2846,36 @@ mod tests {
         assert!(!declarations.contains("extern "), "{declarations}");
     }
 
+    /// Equal addresses and crossing extents in two memories share no storage; one
+    /// name in both is still ambiguous.
+    #[test]
+    fn globals_of_two_memories_are_declared_apart() {
+        let object = |name: &str, space: &str, unit: u32| super::GlobalInfo {
+            address: 0x30,
+            name: name.into(),
+            declaration: format!("unsigned short {name}"),
+            size: 2,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+            read_as: Vec::new(),
+            space: (!space.is_empty()).then(|| super::DataSpace { name: space.into(), unit }),
+        };
+        let mut result = streamed("void sample(void)", "int");
+        result.globals = vec![object("inside", "INTMEM", 1), object("table", "", 1), object("outside", "WORDS", 2)];
+        assert_eq!(
+            global_declarations(std::slice::from_ref(&result)),
+            "extern unsigned short table;\nextern unsigned short inside; /* INTMEM:0x30 */\n\
+             extern unsigned short outside; /* WORDS:0x18 */\n"
+        );
+        result.globals = vec![object("same", "INTMEM", 1), object("same", "WORDS", 2)];
+        let declarations = global_declarations(&[result]);
+        assert!(!declarations.contains("extern "), "{declarations}");
+        assert_eq!(declarations.matches("multiple storage addresses").count(), 2, "{declarations}");
+    }
+
     #[test]
     fn named_globals_take_the_integer_type_other_functions_read_them_at() {
         let named = |declaration: &str, unknown: bool, integer: bool| super::GlobalInfo {
@@ -2789,6 +2889,7 @@ mod tests {
             elem: false,
             integer,
             read_as: Vec::new(),
+            space: None,
         };
         let mut agnostic = streamed("void bump(void)", "int");
         agnostic.globals = vec![named("unsigned long count", true, true)];
@@ -2819,6 +2920,7 @@ mod tests {
             elem: false,
             integer: ty != "float",
             read_as: Vec::new(),
+            space: None,
         };
         result.globals = vec![direct("unsigned int")];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int dat_5000;\n");
@@ -2847,6 +2949,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let at = |line, column, ty: &str| Name {
             text: "mode".into(),
@@ -2916,6 +3019,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let function = |code: &str, types: &[&str], column| {
             let mut r = streamed("void f(void);", "long");
@@ -3021,6 +3125,7 @@ mod tests {
                 elem: false,
                 integer: !ty.contains('*') && !ty.contains('(') && !ty.contains("float") && !ty.contains("double"),
                 read_as: Vec::new(),
+                space: None,
             })
             .collect();
         let names = tokens
@@ -3226,6 +3331,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let function = |ty: &str, extra: Option<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -3273,6 +3379,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let function = |pair: &str, with: Vec<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -3353,6 +3460,7 @@ mod tests {
                 elem: false,
                 integer: true,
                 read_as: Vec::new(),
+                space: None,
             }];
             let names = vec![Name {
                 text: "mode".into(),
@@ -3387,6 +3495,7 @@ mod tests {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![global(0x5000, "unsigned int", 4, true), global(0x5004, "unsigned int", 4, true)];
@@ -3410,6 +3519,7 @@ mod tests {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3426,6 +3536,7 @@ mod tests {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3448,6 +3559,7 @@ mod tests {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("char *sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3518,6 +3630,7 @@ mod tests {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3566,6 +3679,7 @@ mod tests {
             address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         }];
         result.code = Some("void sample(undefined10 a0) { undefined8 v1; undefined12 v2; xundefined7 v3; }".into());
         let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
@@ -3643,6 +3757,7 @@ mod tests {
             address, name: "undefined9".into(), declaration: "int undefined9".into(), size: 4,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         result.globals = vec![global(0x5000), global(0x6000)];
         let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
@@ -3659,6 +3774,7 @@ mod tests {
             address, name: name.into(), declaration: declaration.into(), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
             read_as: Vec::new(),
+            space: None,
         };
         let mut user = streamed("void use(void);", "int");
         user.code = Some("void use(void) { consume(undefined9); if (undefined9 != 0) {} }".into());
@@ -3686,6 +3802,7 @@ mod tests {
             address, name: name.into(), declaration: declaration.into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         let mut result = streamed("void sample(void);", "int");
         result.globals = vec![
@@ -3704,6 +3821,7 @@ mod tests {
             address, name: name.into(), declaration: declaration.into(), size: 4,
             unknown: false, direct, aggregate: false, elem: false, integer: direct,
             read_as: Vec::new(),
+            space: None,
         }
     }
 
@@ -3851,6 +3969,7 @@ mod tests {
             address: 0x5000, name: "linked".into(), declaration: "int linked".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         });
         assert_eq!(conflicts("", &[first]), 1);
     }
@@ -3983,6 +4102,7 @@ mod tests {
             address: 0x5000, name: "environ".into(), declaration: "char **environ".into(),
             size: 8, unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         });
         let header = super::build_header("fresh", "", "", &[result]).unwrap();
         let block = "\n/* the imports the code calls with no known prototype */\n\
@@ -4035,6 +4155,7 @@ mod tests {
             address: 0x5000, name: "producer".into(), declaration: "int producer".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         });
         assert!(super::build_header("fresh", "", "", &[data_collision]).is_err());
         for change in 0..3 {
@@ -4431,6 +4552,7 @@ mod tests {
                         elem: false,
                         integer: false,
                         read_as: Vec::new(),
+                        space: None,
                     });
                 }
                 results.push(r);
@@ -4651,46 +4773,61 @@ struct DataLabel {
     kept: u8,
 }
 
-/// `; --- data ---`: labels sorted by byte offset and space (named globals ∪ `dat_`
-/// tokens), each with a raw-byte dump (16/line + printable-ASCII column) or an
-/// `?? (uninitialized/unmapped)` line for image-backed-less ranges (.bss).
+/// `; --- data ---`: labels sorted by byte offset and space (named globals ∪
+/// `dat_` tokens), each with a raw-byte dump (16/line + printable-ASCII column)
+/// and an `?? (uninitialized/unmapped)` line for each part the image does not
+/// hold (.bss, a gap between the regions of a memory map).
 /// `scope`, when given, prints only the named globals it keeps and the ones at
 /// a `dat_` address; the rest still bound a bare `dat_` label's size, so each
 /// label it prints reads as it does in a tail that keeps them all.
-/// A `dat_` token names the default data space, so on a target that keeps data
-/// apart from code it is no alias of a code-space global at the same number.
+/// A label is in one memory: a `dat_` token is no alias of a global at the same
+/// number in another, and its bytes come from its own. A label in a memory
+/// apart from the code names it (`; EXTMEM:0x200`).
 pub(crate) fn emit_data_tail(
     prog: &ConsoleProgram,
     sections: &[(u64, u64, u32)],
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &DatNames,
     scope: Option<&crate::kuna_asmscope::TailScope>,
     out: &mut String,
 ) {
     let manage = prog.arch().manage();
     let data_space = manage.get_default_data_space();
-    let data_space_index = data_space.map_or(i32::MAX, |space| space.get_index());
     let code_space_index = manage.get_default_code_space().map(|space| space.get_index());
+    let shown = |space: &std::rc::Rc<kuna_base::space::AddrSpace>, byte: u64| {
+        prog.output_address_offset(&Address::new(space.clone(), byte))
+    };
+    let tokens: BTreeMap<(u64, i32), &Option<String>> = dat_addrs
+        .iter()
+        .filter_map(|(space, byte)| {
+            let found = kuna_dataspace::qualified(manage, space.as_deref())?;
+            Some(((*byte, found.get_index()), space))
+        })
+        .collect();
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
     for (name, address, type_size) in prog.global_data_symbol_addresses() {
         let byte_vma = address.get_offset();
         let Some(space) = address.get_space() else { continue };
-        let space_index = space.get_index();
+        let key = (byte_vma, space.get_index());
+        // The processor spec names every CSR or port; without a dump of that
+        // memory the tail has nothing to show for one.
+        let default = [code_space_index, data_space.map(|s| s.get_index())].contains(&Some(key.1));
+        if !default && !tokens.contains_key(&key) && !prog.maps_space(space) {
+            continue;
+        }
         let kept = match scope {
-            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&byte_vma) => {
-                scope.rank(&name, byte_vma, type_size.max(1) as u64, prog.output_unit_bytes(space))
+            Some(scope) if !tokens.contains_key(&key) => {
+                // An operand's number says nothing of a third memory.
+                let rank =
+                    scope.rank(&name, byte_vma, type_size.max(1) as u64, prog.output_unit_bytes(space));
+                if default || rank == 2 { rank } else { 0 }
             }
             _ => 2,
         };
         // First named symbol at a byte address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
-        let label = DataLabel {
-            name,
-            type_size: Some(type_size),
-            dat_alias: false,
-            kept,
-        };
-        match data.entry((byte_vma, space_index)) {
+        let label = DataLabel { name, type_size: Some(type_size), dat_alias: false, kept };
+        match data.entry(key) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(label);
             }
@@ -4701,14 +4838,18 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    for &byte_vma in dat_addrs {
-        data.entry((byte_vma, data_space_index))
+    let dat_name = |space: &Option<String>, byte: u64| match space {
+        Some(space) => format!("dat_{space}_{byte:x}"),
+        None => format!("dat_{byte:x}"),
+    };
+    for (&key, &space) in &tokens {
+        data.entry(key)
             .and_modify(|l| {
                 l.dat_alias = true;
                 l.kept = 2;
             })
             .or_insert_with(|| DataLabel {
-                name: format!("dat_{byte_vma:x}"),
+                name: dat_name(space, key.0),
                 type_size: None,
                 dat_alias: false,
                 kept: 2,
@@ -4717,13 +4858,12 @@ pub(crate) fn emit_data_tail(
     // A name a caller stated where no symbol is, which `dat_addrs` cannot show.
     // One a narrowed tail leaves out still ends the data before it.
     for (&vma, stated) in &prog.arch().stated_data_names {
-        data.entry((vma, data_space_index)).or_insert_with(|| DataLabel {
+        let Some(space) = data_space else { break };
+        data.entry((vma, space.get_index())).or_insert_with(|| DataLabel {
             name: stated.name.clone(),
             type_size: None,
             dat_alias: false,
-            kept: scope.map_or(2, |scope| {
-                scope.rank(&stated.name, vma, 1, data_space.map_or(1, |space| prog.output_unit_bytes(space)))
-            }),
+            kept: scope.map_or(2, |scope| scope.rank(&stated.name, vma, 1, prog.output_unit_bytes(space))),
         });
     }
     if !data.values().any(|label| label.kept > 0) {
@@ -4732,9 +4872,7 @@ pub(crate) fn emit_data_tail(
 
     out.push_str("\n; --- data ---\n");
     for (&(byte_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
-        let space = manage.get_space(space_index);
-        let unit = space.map_or(1, |s| prog.output_unit_bytes(s));
-        let display_vma = byte_vma / unit;
+        let Some(space) = manage.get_space(space_index) else { continue };
         // Size: a typed symbol's datatype size; a bare `dat_` gets
         // min(gap to the next label / containing-section end, 32), floor 1.
         // Only labels of its own space bound it, and sections lie in the code space.
@@ -4763,34 +4901,31 @@ pub(crate) fn emit_data_tail(
                 bound.clamp(1, DAT_SIZE_CAP)
             }
         };
-        out.push('\n');
-        if label.dat_alias {
-            out.push_str(&format!(
-                "{}:  ; 0x{display_vma:x} = dat_{byte_vma:x}\n",
-                label.name
-            ));
-        } else {
-            out.push_str(&format!("{}:  ; 0x{display_vma:x}\n", label.name));
-        }
-        let bytes = space.and_then(|s| prog.read_bytes_at(&Address::new(s.clone(), byte_vma), size as usize));
-        match bytes {
-            Some(bytes) => {
-                for (row, chunk) in bytes.chunks(16).enumerate() {
-                    let hex =
-                        chunk.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
-                    let ascii: String = chunk
-                        .iter()
-                        .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
-                        .collect();
-                    let byte_offset = byte_vma + row as u64 * 16;
-                    let display_offset = byte_offset / unit;
-                    out.push_str(&format!("  {display_offset:08x}: {hex:<47}  |{ascii}|\n"));
-                }
-            }
-            None => {
+        let display_vma = shown(space, byte_vma);
+        let place = match kuna_dataspace::is_separate(manage, space) {
+            true => format!("{}:0x{display_vma:x}", space.get_name()),
+            false => format!("0x{display_vma:x}"),
+        };
+        let _ = match tokens.get(&(byte_vma, space_index)).filter(|_| label.dat_alias) {
+            Some(token) => writeln!(out, "\n{}:  ; {place} = {}", label.name, dat_name(token, byte_vma)),
+            None => writeln!(out, "\n{}:  ; {place}", label.name),
+        };
+        for run in prog.byte_runs(&Address::new(space.clone(), byte_vma), size as usize, false) {
+            let start = byte_vma + run.start as u64;
+            let Some(bytes) = run.bytes else {
                 out.push_str(&format!(
-                    "  {display_vma:08x}: ?? (uninitialized/unmapped, {size} bytes)\n"
+                    "  {:08x}: ?? (uninitialized/unmapped, {} bytes)\n",
+                    shown(space, start),
+                    run.size
                 ));
+                continue;
+            };
+            for (row, chunk) in bytes.chunks(16).enumerate() {
+                let hex = chunk.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+                let ascii: String =
+                    chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
+                let display_offset = shown(space, start + row as u64 * 16);
+                out.push_str(&format!("  {display_offset:08x}: {hex:<47}  |{ascii}|\n"));
             }
         }
     }
@@ -4835,6 +4970,8 @@ pub struct ReadmeFacts {
     /// (kuna, issue #1971) `--layout per-function`: the C is one file per
     /// function under `funcs/`, indexed by `index.jsonl`, instead of one `.c`.
     pub per_function: bool,
+    /// (kuna) `<name>.c` defines data with its initial values ([`build_data`]).
+    pub data: bool,
 }
 
 impl ReadmeFacts {
@@ -4849,6 +4986,7 @@ impl ReadmeFacts {
             sections: Vec::new(),
             selection: false,
             per_function: false,
+            data: false,
         }
     }
 
@@ -5153,6 +5291,12 @@ fn render_readme_inner(
              \x20 the interleaving is worker completion order and is not reproducible run to\n\
              \x20 run; `index.jsonl` is the address-to-offset index.\n"
         )),
+    }
+    if facts.data {
+        out.push_str(&match facts.per_function {
+            true => format!("- `{file_name}.c` — the data outside the code space with its initial values.\n"),
+            false => "\x20 The data outside the code space follows the functions, with its initial values.\n".to_string(),
+        });
     }
     out.push_str(&format!(
         "- `{file_name}.h` — recompilation aid: the generated core-typedef prelude (the\n\
