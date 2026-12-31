@@ -100,7 +100,7 @@
   <com>decompile</com>
   <com>print C</com>
 </script>
-<stringmatch name="persistcalls #1: all three passes print churn" min="3" max="3">^uint8 churn\(int8 a0\)$</stringmatch>
+<stringmatch name="persistcalls #1: all three passes print churn" min="3" max="3">^uint8 churn\(uint8 a0\)$</stringmatch>
 <stringmatch name="persistcalls #2: all three passes keep churn's 288 calls and small's 3" min="873" max="873">sink\(</stringmatch>
 <stringmatch name="persistcalls #3: all three passes keep churn's 256 global writes" min="768" max="768">^  g[0-9]+ = g[0-9]+ \* 5 \+ </stringmatch>
 <stringmatch name="persistcalls #4: all three passes read each global back after the calls before it" min="768" max="768">^  v[0-9]+ = g[0-9]+;$</stringmatch>

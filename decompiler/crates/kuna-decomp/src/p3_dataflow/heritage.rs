@@ -2082,8 +2082,17 @@ impl Heritage {
                     }
                 }
             }
+            // (kuna) The function reads the register after the call, and the callee leaves it
+            // alone: the value crosses the call as in a register the convention does not
+            // mention. See [`crate::p4_calls::kuna_argkeep::keeps_for_itself`].
+            let kept = !preserved
+                && (effecttype == effect_type::KILLEDBYCALL
+                    || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
+                && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
+            } else if kept {
+                effecttype = effect_type::UNKNOWN_EFFECT;
             }
             if effecttype == effect_type::UNKNOWN_EFFECT
                 && crate::p4_calls::kuna_msvcbyval::constructs(&constructed, op, &spc, addr.get_offset(), size)
@@ -2104,7 +2113,7 @@ impl Heritage {
             // tracks whether this range became a fresh output trial (controls the
             // `markIndirectCreation` in0 flag).
             let mut possibleoutput = false;
-            if !preserved && fc.is_output_active() && tryregister {
+            if !preserved && !kept && fc.is_output_active() && tryregister {
                 let output_character = fc.proto().characterize_as_output(&trans_addr, size);
                 if output_character != Containment::NoContainment {
                     if effecttype != effect_type::KILLEDBYCALL && fc.proto().is_auto_killed_by_call() {

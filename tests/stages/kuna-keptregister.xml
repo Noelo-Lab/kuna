@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A value that gcc keeps in EDX across a call to a function that leaves EDX alone
+    (p4_calls/kuna_argkeep.rs, always on). The i386 convention passes nothing in EDX.
+
+      xrand32   return (xrand16() &lt;&lt; 16) | xrand16();
+      other     the same code calling clobber, which writes EDX
+      element   takes its arguments in EAX and EDX, as GCC does for a static function, and
+                keeps both across the helper that reads its own address into ECX
+-->
+<bytechunk space="ram" offset="0x401740">
+69053c004100354e5a0183c001a33c004100c1e810c32e8db426000000006690
+e8dbffffff0fb7d0e8d3ffffffc1e01009d0c390909090909090909090909090
+69153c004100354e5a0189d0c1e810c3e8ebffffff0fb7d0e8e3ffffffc1e010
+09d0c3909090909090909090909090908b0c24c3909090909090909090909090
+e8ebffffff8b0490038100100000c3
+</bytechunk>
+<symbol space="ram" offset="0x401740" name="xrand16"/>
+<symbol space="ram" offset="0x401760" name="xrand32"/>
+<symbol space="ram" offset="0x401780" name="clobber"/>
+<symbol space="ram" offset="0x401790" name="other"/>
+<symbol space="ram" offset="0x4017b0" name="address"/>
+<symbol space="ram" offset="0x4017c0" name="element"/>
+</binaryimage>
+<script>
+  <com>lo fu xrand32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu element</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KEPT REGISTER #1: a value the function keeps in EDX crosses the call" min="1" max="1">^  v1 = xrand16\(\) &amp; 0xffff;$</stringmatch>
+<stringmatch name="KEPT REGISTER #2: a callee that writes EDX does not keep it" min="1" max="1">^  clobber\(\);$</stringmatch>
+<stringmatch name="KEPT REGISTER #3: a helper that never writes EAX returns nothing in it" min="1" max="1">^  address\(\);$</stringmatch>
+</decompilertest>

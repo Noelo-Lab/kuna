@@ -4469,3 +4469,14 @@ ld.lld --image-base=0x10000 -e use --strip-debug --build-id=none l.o -o leftover
 clang and LLD 23.1.7; 704 bytes, SHA-256
 `ef12811d2022d897e696a14b50c08f7bb2d767a53c991b067c03f457b9dac59b`. Used by
 `kuna-cli/tests/leftover_second_return.rs`.
+
+## kept_register_x86_64
+
+```
+gcc -O2 -ffreestanding -nostdlib -static -fno-asynchronous-unwind-tables -fcf-protection=none \
+  -Wl,--build-id=none -Wl,-e,mix4 -Wl,-z,noseparate-code kept_register.c -o kept_register_x86_64
+```
+
+gcc 16.2.1; 1,136 bytes, SHA-256
+`6410733bf65f752f6edc4eb327cc864ab8f495ea8c06108be1c29731ca29bce4`. Used by
+`kuna-cli/tests/leftover_second_return.rs`.
