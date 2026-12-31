@@ -1120,6 +1120,11 @@ peeled in parallel first — different word sizes or different address spaces
 force a cast, `void *` never does, and once inside a pointer the signedness
 care is always on.
 
+When C truncates a value directly into a declared integer, the cast uses
+that integer type even if a pointer temporary shares its storage. This
+applies to a whole scalar write, not a field or a pointer expression used
+inside another expression.
+
 An unknown scalar destination prints as integer storage, so assignments from
 pointers still require a conversion when `care_ptr_uint` is set. The unknown
 metatype cannot suppress that conversion merely because its bit width matches

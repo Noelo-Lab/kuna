@@ -5098,6 +5098,8 @@
     "data:TriCore system registers #1: DISABLE and ENABLE stay",
     "data:TriCore system registers #2: BISR enables interrupts at its priority",
     "data:TriCore system registers #3: CCNT is read twice",
+    "data:Truncated write: a declared integer gets an integer",
+    "data:Truncated write: a declared pointer gets a pointer",
     "data:UCOMISS unordered #10: setnp and setb are the ordered x < y",
     "data:UCOMISS unordered #11: setp beside an exact seta stays",
     "data:UCOMISS unordered #12: setnp beside an exact setb through a pointer stays",

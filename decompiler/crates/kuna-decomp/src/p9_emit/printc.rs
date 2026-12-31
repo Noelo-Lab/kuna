@@ -8963,6 +8963,23 @@ impl PrintC {
         self.op_type_cast_ir_with(fd, arch, op, false)
     }
 
+    /// (kuna) The declared type of the integer variable that this SUBPIECE writes
+    /// whole, even if the value it writes there also serves as a pointer. A cast to
+    /// the pointer type would assign a pointer to an integer.
+    fn truncated_integer_target(&self, fd: &Funcdata, op: OpId, out: VarnodeId) -> Option<std::rc::Rc<Datatype>> {
+        if self.out_lang != crate::kuna_lang::OutLang::C || fd.obank().get(op)?.code() != OpCode::CPUI_SUBPIECE {
+            return None;
+        }
+        let value = fd.vbank().get(out)?;
+        if value.is_implied() { return None; }
+        let high = fd.high_bank().get(value.get_high()?)?;
+        if high.kuna_symbol_offset() > 0 { return None; }
+        let declared = high.kuna_symbol_type()?;
+        (declared.get_size() == value.get_size()
+            && matches!(declared.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT))
+            .then(|| std::rc::Rc::clone(declared))
+    }
+
     /// [`op_type_cast_ir`](Self::op_type_cast_ir), leaving the cast out when
     /// `implied` (kuna `castimplied`: C's own conversion performs it).
     fn op_type_cast_ir_with(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, implied: bool) {
@@ -9032,7 +9049,14 @@ impl PrintC {
                 .get(op)
                 .and_then(|o| o.get_out())
                 .map(|out| crate::kuna_bitcast::array_float_conversion(fd, op)
-                    .unwrap_or_else(|| fd.vn_type_def_facing(out)))
+                    .unwrap_or_else(|| {
+                        let ty = fd.vn_type_def_facing(out);
+                        if ty.get_metatype() == type_metatype::TYPE_PTR {
+                            self.truncated_integer_target(fd, op, out).unwrap_or(ty)
+                        } else {
+                            ty
+                        }
+                    }))
         };
         if self.out_lang == crate::kuna_lang::OutLang::Rust {
             if let (Some(ct), Some(vn)) = (cast_ty.as_ref(), fd.obank().get(op).and_then(|o| o.get_in(0))) {
