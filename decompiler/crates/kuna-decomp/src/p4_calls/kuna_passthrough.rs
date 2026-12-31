@@ -34,7 +34,11 @@
 //! this pass reads is the one `argclobber` reads in the other direction: the
 //! callee's own RECOVERED prototype, which [`crate::p4_calls::kuna_protoorder`]
 //! states for every callee `decompile-all` decompiled before its callers. For a
-//! register `R` at a direct, unlocked, non-variadic call ([`stated_width`]):
+//! register `R` at a direct, unlocked, non-variadic call ([`stated_width`]) these hold. An
+//! indirect call is not asked this way: it has no callee, and
+//! `indirect.rs` takes the register when every known target of the call's slot takes
+//! it, by a declared prototype (non-variadic, its own register storage: one with
+//! explicit parameter storage is declined) or by a recovered one on the terms below.
 //!
 //! * the stated prototype has a parameter starting at `R`, and the list is one
 //!   `protoorder`'s locking mode would accept as an arity claim
@@ -215,6 +219,9 @@ use crate::p0_knowledge::options::on_or_off;
 use crate::varnode::Varnode;
 
 mod import_result;
+mod indirect;
+pub use indirect::{seed as seed_indirect, IndirectCall};
+pub(crate) use indirect::{FnFacts as IndirectFacts, ProgramFacts as IndirectProgram};
 pub(super) use import_result::recover_declared_result;
 
 /// Marshaling element `<passthrough>` (kuna 4000+ range).
@@ -275,7 +282,7 @@ pub struct PassThroughClaim {
 /// consumes, so a register the callee reads as `edi` is passed as the `int` it
 /// is. A call of the function to itself asks its own body instead
 /// ([`self_takes`]). `None` for a locked or variadic call spec (its argument
-/// list is not recovered from trials), an indirect call, a call the caller set
+/// list is not recovered from trials), an indirect call no known slot names, a call the caller set
 /// up as variadic, a stated list that is not an arity claim and names a
 /// register of `addr`'s register file the body does not take, a register the
 /// callee's body is not seen taking, a register the calling function's own
@@ -300,6 +307,15 @@ fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     }
     let op = fc.get_op();
     let is_call = data.obank().get(op).map(|o| !o.is_dead() && o.code() == OpCode::CPUI_CALL).unwrap_or(false);
+    if let Some(ind) = data.kuna_passthrough_indirect(op) {
+        if !is_register(addr) || data.kuna_passthrough_vararg_calls().contains(&op) {
+            return None;
+        }
+        let (_, taken) = ind.takes.iter().find(|(a, _)| a == addr)?;
+        let width = size.min(*taken);
+        return (general_purpose(fc.proto(), addr, width) && data.get_func_proto().possible_input_param(addr, width))
+            .then_some(width);
+    }
     if !is_call || !is_register(addr) || data.kuna_passthrough_vararg_calls().contains(&op) {
         return None;
     }
@@ -573,6 +589,9 @@ fn body_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -
 /// of its model up to the first its own body does not read; for a callee that
 /// stated nothing, its [`body_registers`] under `proto`.
 fn stated_registers(data: &Funcdata, proto: &crate::fspec::FuncProto, entry: &Address, call: OpId) -> Option<Vec<Address>> {
+    if let Some(ind) = data.kuna_passthrough_indirect(call) {
+        return Some(ind.takes.iter().map(|(a, _)| a.clone()).collect());
+    }
     if let Some(run) = body_registers(data, proto, entry, call) {
         return Some(run.into_iter().map(|(a, _)| a).collect());
     }
@@ -657,7 +676,9 @@ fn vector_count_register(proto: &crate::fspec::FuncProto, addr: &Address, size: 
 /// overwrite. A variadic callee's recovered list can stop on a tail
 /// register its body saves (gnulib `open_safer(char const *,int,...)` saves only
 /// `rdx`), so the caller's side is what says the tail is optional. An injected
-/// no-op (a MIPS mode switch's `v0 = v0`) is neither read nor write.
+/// no-op (a MIPS mode switch's `v0 = v0`) is neither read nor write. A call that
+/// reads its own target from the register (`mov hook(%rip),%rax; jmp *%rax`) says
+/// what the write is for: the target, not a count.
 ///
 /// Only x86 has the count. gcc loads a caller's own result ahead of a call that
 /// leaves it alone (MIPS `li v0,6; bal dsoft`), and that is no setup.
@@ -668,6 +689,10 @@ pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
     }
     let fc = data.get_call_specs(idx);
     let proto = fc.proto();
+    let target = data.obank().get(fc.get_op()).and_then(|o| o.get_in(0)).and_then(|v| data.vbank().get(v));
+    if target.is_some_and(|v| return_only(proto, v.get_addr(), v.get_size())) {
+        return false;
+    }
     let mut cur = data.op_previous_op(fc.get_op());
     // The instruction whose ops have read the register so far. Walking back, an
     // instruction's flag computation is reached BEFORE the write it derives
@@ -1419,22 +1444,26 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
         };
         let entry = data.get_call_specs(idx).get_entry_address().clone();
         let proto = data.get_call_specs(idx).proto();
-        let stated: Vec<(Address, int4)> = match data.kuna_protoorder_types(&entry) {
-            Some(s) if refuses_core_registers(data, proto, &entry, s) => {
-                let mut list = body_registers(data, proto, &entry, op).unwrap_or_default();
-                list.extend(
-                    s.inputs
-                        .iter()
-                        .filter(|(a, sz, _)| register_file(proto, a, *sz) != Some(crate::dtype::type_class::TYPECLASS_GENERAL))
-                        .map(|(a, sz, _)| (a.clone(), *sz)),
-                );
-                list
+        let stated: Vec<(Address, int4)> = if let Some(ind) = data.kuna_passthrough_indirect(op) {
+            ind.takes.clone()
+        } else {
+            match data.kuna_protoorder_types(&entry) {
+                Some(s) if refuses_core_registers(data, proto, &entry, s) => {
+                    let mut list = body_registers(data, proto, &entry, op).unwrap_or_default();
+                    list.extend(
+                        s.inputs
+                            .iter()
+                            .filter(|(a, sz, _)| register_file(proto, a, *sz) != Some(crate::dtype::type_class::TYPECLASS_GENERAL))
+                            .map(|(a, sz, _)| (a.clone(), *sz)),
+                    );
+                    list
+                }
+                Some(s) => s.inputs.iter().map(|(a, sz, _)| (a.clone(), *sz)).collect(),
+                None => match body_registers(data, proto, &entry, op) {
+                    Some(run) => run,
+                    None => continue,
+                },
             }
-            Some(s) => s.inputs.iter().map(|(a, sz, _)| (a.clone(), *sz)).collect(),
-            None => match body_registers(data, proto, &entry, op) {
-                Some(run) => run,
-                None => continue,
-            },
         };
         for (pos, (addr, stated_size)) in stated.iter().cloned().enumerate() {
             // Scored as a trial of the call's own ([`stated_taken`]): it is no
@@ -2864,7 +2893,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         (fc.get_entry_address().clone(), fc.final_input_storage().to_vec())
     };
     let nin = match data.obank().get(p.op) {
-        Some(o) if !o.is_dead() && o.code() == OpCode::CPUI_CALL => o.num_input(),
+        Some(o) if !o.is_dead() && matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) => o.num_input(),
         _ => return false,
     };
     if nin != current.len() as int4 + 1 {

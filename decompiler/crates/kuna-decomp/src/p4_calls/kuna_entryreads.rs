@@ -502,6 +502,21 @@ pub fn final_forwards(data: &Funcdata) -> Vec<(Address, int4, Address)> {
     out
 }
 
+/// The function's own incoming registers its finished argument lists hand to an
+/// indirect call whose slot's functions take them (`passthrough`), as
+/// [`EntryReads::declared`] holds those handed to a declared parameter.
+pub fn indirect_forwards(data: &Funcdata) -> Vec<(Address, int4)> {
+    let mut out = Vec::new();
+    for op in (0..data.num_calls()).map(|i| data.get_call_specs(i).get_op()) {
+        let Some(slot) = data.kuna_passthrough_indirect(op) else { continue };
+        let Some(o) = data.obank().get(op).filter(|o| !o.is_dead()) else { continue };
+        let handed = (1..o.num_input())
+            .filter_map(|k| crate::kuna_armfloatargs::incoming_storage(data, o.get_in(k)?));
+        out.extend(handed.filter(|(addr, _)| slot.takes.iter().any(|(taken, _)| taken == addr)));
+    }
+    out
+}
+
 /// The registers the function reads, and the subset it reads only by handing
 /// them on: to a declared parameter, or to a direct callee that `takes` them
 /// ([`callee_takes`]).
