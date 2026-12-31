@@ -1,0 +1,45 @@
+<decompilertest>
+<!--
+An array that shares the eight bytes of a `push rax` with another local (clang -O1). The push
+only makes room, but it covers the array, and the array's own stores seemed to write the pushed
+value. The C then read parts of `rax`.
+
+  int after(int a, int b) {
+    signed char y[2]; short x = b; y[0] = a; y[1] = b;
+    y[b & 1] = a * b; int r = y[0] + x;
+    see(&x); r += b; see(&x);
+    return r; }
+
+`room` fills its array in a loop, stores through a masked index and by name, and adds it up.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4156535089fb668974240231c089d990884c040448ffc04000f14883f80475f0
+89f00fafc389f183e10388440c0440f6c602750b89d883f00701d889c3eb0540
+887424054c8d7424024c89f7e88f0000008d1c5b4c89f7e88400000031c06690
+0fbe4c040401cb48ffc04883f80475f089d84883c4085b415ec3660f1f440000
+5541574156535089f366895c240640887c2404885c24050faffe89f083e00140
+887c0404440fbe7c24040fbfeb4c8d7424064c89f7e82600000001dd4401fd4c
+89f7e81900000089e84883c4085b415e415f5dc3662e0f1f8400000000006690
+66830703c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="room"/>
+<symbol space="ram" offset="0x100080" name="after"/>
+<symbol space="ram" offset="0x1000e0" name="see"/>
+</binaryimage>
+<script>
+  <com>lo fu room</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PUSHEDARRAY #1: nothing reads the pushed register" min="0" max="0">CONCAT|&gt;&gt; 0x20|&gt;&gt; 0x30</stringmatch>
+<stringmatch name="PUSHEDARRAY #2: room stores into one array through the index and by name" min="1" max="1">^\s*v5\[a1 &amp; 3\] = .*;$
+^\s*if \(.*$
+^\s*v5\[1\] = v7;$</stringmatch>
+<stringmatch name="PUSHEDARRAY #3: after reads its element behind the store" min="1" max="1">^\s*v1\[a1 &amp; 1\] = a0 \* .*;$
+^\s*v\d = \(\w+\)v1\[0\];$</stringmatch>
+</decompilertest>

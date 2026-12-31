@@ -2220,7 +2220,9 @@ created are the same.
 `kuna-pushedslot.xml` checks that a store into the upper half of a frame slot, which a
 wider write filled before, stays when that half's address goes to a call, and that a
 slot `push rax` only made room with is cut into the locals stored in it, which have no
-value before their own first store. A value stored there and read stays.
+value before their own first store. A value stored there and read stays, and so does a
+register that a `mov` stored: it made no room. A pair whose first half's address goes to a
+call is one object and is not cut.
 
 `kuna-pushedvalue.xml` checks that a double stored in a 32-bit stack slot reaches the reads
 of its halves, and a callee, where a later push or store covers a part of the slot. #2: a
@@ -2478,3 +2480,5 @@ op that would fold with it. One that shows neither folds, also when the return
 reads it through an op that stays.
 `kuna-zero-shift-sub.xml` checks on MIPS, where `$zero` is a constant from the start,
 that one subtracted from the returned value stays too.
+`kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
+array and that no value of the pushed register is printed.
