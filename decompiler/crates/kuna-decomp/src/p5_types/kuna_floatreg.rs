@@ -297,13 +297,17 @@ pub(crate) fn with_moved_memo<T>(f: impl FnOnce() -> T) -> T {
 
 fn walk_the_global(data: &Funcdata, addr: &Address, size: int4) -> bool {
     let Some(space) = addr.get_space() else { return false };
-    let (lo, hi) = (addr.get_offset(), addr.get_offset() + size as u64);
+    // The global's exclusive end stops at the top of a 64-bit space rather
+    // than pass `u64::MAX`, as its symbol's extent below does; the overlap is
+    // taken in the space's own arithmetic.
+    let (lo, hi) = (addr.get_offset(), addr.get_offset().saturating_add(size.max(0) as u64));
     let start = Address::new(Rc::clone(space), lo.saturating_sub(16));
     let end = Address::new(Rc::clone(space), hi);
     for id in data.vbank().iter_loc_addr_range(&start, &end) {
         let Some(node) = data.vbank().get(id) else { continue };
-        let (off, end) = (node.get_offset(), node.get_offset() + node.get_size() as u64);
-        if end <= lo || off >= hi || (node.get_def().is_none() && !node.is_input() && node.descend_iter().next().is_none()) {
+        let off = node.get_offset();
+        let apart = !space.ranges_overlap(lo, size.max(0) as u64, off, node.get_size().max(0) as u64);
+        if apart || (node.get_def().is_none() && !node.is_input() && node.descend_iter().next().is_none()) {
             continue;
         }
         if off != lo || node.get_size() != size || !written_as_a_float(data, id) || !read_as_a_float(data, id) {

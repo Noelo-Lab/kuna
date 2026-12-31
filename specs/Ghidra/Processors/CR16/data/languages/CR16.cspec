@@ -8,8 +8,9 @@
      <default_pointer_alignment value="2" /> 
      <pointer_size value="4" />
      <pointer_shift value="1" />
-     <short_size value="1" /> 
-     <integer_size value="2" /> 
+     <short_size value="2" />
+     <integer_size value="2" />
+     <long_size value="4" />
      <double_size value="4" /> 
      <size_alignment_map> 
           <entry size="1" alignment="1" /> 
