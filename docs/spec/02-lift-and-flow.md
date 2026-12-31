@@ -634,7 +634,14 @@ are treated as fall-through ops; a BRANCHIND is parked on `tablelist` for
 jump-table recovery (§2.3). A branch whose target is a *constant* is a branch
 internal to the instruction's own p-code (`flow.rs (FlowInfo::find_rel_target)`);
 ops beyond the deepest internal branch time are dead and deleted
-(`delete_remaining_ops`). The op-creation and classification order here is
+(`delete_remaining_ops`). When the target is just past the last op, the
+branch goes to the next instruction. `flow.rs (FlowInfo::xref_relative)`
+binds that edge to the next address before a comparison or a no-return
+halt can take the same sequence number. A halt planted after a call is
+newer than the ops behind it. It can discard them only if no branch
+skips the call to reach one of them, as in a nullified PA-RISC call with
+a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
+The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
@@ -1354,7 +1361,8 @@ conditional form of the same direct tail. Both `on` and `direct` recover it
 when the branch is the instruction's last p-code op. The taken path receives a
 CALL with normal callee prototype and flow-effect setup, followed by RETURN
 (or the callee's no-return halt); the false path skips that block and continues
-at the next instruction. Each path keeps its own register state, so argument
+at the next instruction, named by its address rather than by a relative
+label past the call. Each path keeps its own register state, so argument
 swaps on the false path cannot change the taken call's inputs. The local taken
 block has a stable, effect-free COPY before the call so its relative branch
 target survives explicit callee inlining or call-fixup injection; ordinary
