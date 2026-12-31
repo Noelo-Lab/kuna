@@ -165,6 +165,45 @@ fn indirect_override_insert_and_query() {
     assert!(ov.find_indirect_override(&ram(&m, 0x41)).is_none());
 }
 
+#[test]
+fn a_wider_flow_forgets_resolved_calls_and_keeps_stated_ones() {
+    let m = manager();
+    let mut ov = Override::new();
+    ov.insert_indirect_override(ram(&m, 0x40), ram(&m, 0x500));
+    ov.insert_resolved_call(ram(&m, 0x44), ram(&m, 0x600));
+    ov.drop_outgrown_calls();
+    assert_eq!(ov.find_indirect_override(&ram(&m, 0x44)), Some(&ram(&m, 0x600)));
+
+    ov.insert_multistage_targets(ram(&m, 0x20), vec![ram(&m, 0x30), ram(&m, 0x38)]);
+    ov.drop_outgrown_calls();
+    assert_eq!(ov.find_indirect_override(&ram(&m, 0x44)), None);
+    assert_eq!(ov.find_indirect_override(&ram(&m, 0x40)), Some(&ram(&m, 0x500)));
+
+    // A target resolved with every path holds for the restarts that follow.
+    ov.insert_resolved_call(ram(&m, 0x44), ram(&m, 0x700));
+    ov.drop_outgrown_calls();
+    assert_eq!(ov.find_indirect_override(&ram(&m, 0x44)), Some(&ram(&m, 0x700)));
+}
+
+#[test]
+fn a_stated_call_outranks_a_resolved_one_in_either_order() {
+    let m = manager();
+    for stated_first in [true, false] {
+        let mut ov = Override::new();
+        if stated_first {
+            ov.insert_indirect_override(ram(&m, 0x40), ram(&m, 0x500));
+            ov.insert_resolved_call(ram(&m, 0x40), ram(&m, 0x600));
+        } else {
+            ov.insert_resolved_call(ram(&m, 0x40), ram(&m, 0x600));
+            ov.insert_indirect_override(ram(&m, 0x40), ram(&m, 0x500));
+        }
+        assert_eq!(ov.find_indirect_override(&ram(&m, 0x40)), Some(&ram(&m, 0x500)), "{stated_first}");
+        ov.insert_multistage_targets(ram(&m, 0x20), vec![ram(&m, 0x30), ram(&m, 0x38)]);
+        ov.drop_outgrown_calls();
+        assert_eq!(ov.find_indirect_override(&ram(&m, 0x40)), Some(&ram(&m, 0x500)), "{stated_first}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Multistage jump (vector, linear scan, duplicates kept)
 // ---------------------------------------------------------------------------

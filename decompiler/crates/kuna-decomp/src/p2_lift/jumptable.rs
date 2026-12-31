@@ -5347,10 +5347,11 @@ impl JumpModel for JumpBasicModel {
         // hook in `ActionDeterminedBranch::apply` — now wired (coreaction_early.rs),
         // so the `if (1)` collapses on the re-run exactly as upstream.
         let mut change = false;
-        // The base of the table, which stays behind in a register.
+        // The base of the table, which stays behind in a register. A position independent image can have it low.
         let bases: Vec<uintb> = (0..self.path_meld.num_ops()).filter_map(|i| self.path_meld.get_op(i)).filter_map(|op| fd.obank().get(op)).flat_map(|op| {
-            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).collect::<Vec<_>>()
-        }).filter(|&base| base > 0xffff).collect();
+            let least = if op.code() == OpCode::CPUI_INT_ADD { 0xfff } else { 0xffff };
+            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).filter(|&base| base > least).collect::<Vec<_>>()
+        }).collect();
         let nguards = self.selectguards.len();
         for i in 0..nguards {
             let cbranch = match self.selectguards[i].get_branch() {

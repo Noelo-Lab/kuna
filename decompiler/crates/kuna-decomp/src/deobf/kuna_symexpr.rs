@@ -65,6 +65,7 @@ pub enum VarKind {
     CallResult { site: u64 },
     /// Whatever an external call left in a scratch register it may clobber.
     CallClobber { site: u64, offset: u64 },
+    CallClobberAt { epoch: u64, offset: u64 },
     /// Memory an external call may have written through a pointer argument.
     CallOutput { site: u64 },
     /// Memory an external call may have written, read after the call that
@@ -2640,6 +2641,7 @@ impl ExprArena {
                     VarKind::InitMem { base, offset } => write!(s, "mem[{:?}{:+#x}]_{}", base, offset, info.size),
                     VarKind::CallResult { site } => write!(s, "ret@{:x}", site),
                     VarKind::CallClobber { site, offset } => write!(s, "clobber{:x}@{:x}", offset, site),
+                    VarKind::CallClobberAt { epoch, offset } => write!(s, "clobber{:x}#{}", offset, epoch),
                     VarKind::CallOutput { site } => write!(s, "out@{:x}", site),
                     VarKind::CallOutputAt { epoch, base: None, offset } => write!(s, "out#{}[{:#x}]", epoch, offset),
                     VarKind::CallOutputAt { epoch, base: Some(b), offset } => write!(s, "out#{}[v{}+{:#x}]", epoch, b, offset),
