@@ -304,6 +304,12 @@ pub struct CalleeEntryDead {
     /// a temporary the instruction then stores. An alignment pad is left out. Kept
     /// when the walk is abandoned. Read by [`Self::saves_low_byte`].
     saved_read_bytes: ByteSet,
+    /// [`Self::consumed_read_bytes`] without the reads that do not show the callee
+    /// using what it was handed: those of [`needs_no_value`], and those of a byte
+    /// an instruction wrote behind a loop of its own, which [`skip_end`] does not
+    /// credit (x86 `bsf r8,rdx` counts zero bits in one). Read by
+    /// [`Self::uses_low_byte`].
+    used_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
 }
@@ -465,6 +471,14 @@ impl CalleeEntryDead {
     /// `[addr, addr+size)` ([`Self::saved_read_bytes`]) before writing it?
     pub fn saves_low_byte(&self, addr: &Address, size: int4) -> bool {
         self.low_byte(addr, size).is_some_and(|b| self.saved_read_bytes.contains(&b))
+    }
+
+    /// Does the body demonstrably use the value it is handed in the LOW byte of
+    /// `[addr, addr+size)` ([`Self::used_read_bytes`]), on a finished walk? A push,
+    /// a store and an instruction that only names the register do not. Read by
+    /// [`crate::p4_calls::kuna_sharedslot`] and [`crate::p4_calls::kuna_unsetarg`].
+    pub fn uses_low_byte(&self, addr: &Address, size: int4) -> bool {
+        self.answers() && self.low_byte(addr, size).is_some_and(|b| self.used_read_bytes.contains(&b))
     }
 
     /// The register byte that holds the least significant byte of
@@ -858,6 +872,7 @@ impl CalleeEntryDead {
             &mut self.stored_below_bytes,
             &mut self.stored_top_bytes,
             &mut self.cond_written,
+            &mut self.used_read_bytes,
         ];
         for set in sets {
             set.shrink_to_fit();
@@ -963,6 +978,7 @@ impl CalleeEntryDead {
             undecodable: false,
             prefix_read_bytes: ByteSet::new(),
             saved_read_bytes: ByteSet::new(),
+            used_read_bytes: ByteSet::new(),
             stops_at_user_ops: false,
             ignores_flags: false,
             past_user_op: false,
@@ -1565,6 +1581,9 @@ impl kuna_sleigh::translate::PcodeEmit for EntryEmit {
 struct Frame {
     at: Address,
     written: ByteSet,
+    /// Bytes written behind a loop inside their own instruction, which
+    /// [`Self::written`] lacks. See [`CalleeEntryDead::used_read_bytes`].
+    looped: ByteSet,
     pushed: Pushed,
     stored: Stored,
     flags: FlagPath,
@@ -1868,6 +1887,7 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
     let start = vec![Frame {
         at: entry.clone(),
         written: ByteSet::new(),
+        looped: ByteSet::new(),
         pushed: Pushed::default(),
         stored: Stored::default(),
         flags: FlagPath::default(),
@@ -1893,6 +1913,7 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.paired_read_bytes.clear();
         res.stored_below_bytes.clear();
         res.stored_top_bytes.clear();
+        res.used_read_bytes.clear();
         res.cuts.clear();
         res.opaque_cuts.clear();
         res.jumps = 0;
@@ -1991,7 +2012,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
             bitinsert::forget(&mut emit, &reg, res.reg_idx);
         }
         let skip = if follow { Some(&mut found) } else { None };
-        let paths = (frame.pushed, frame.stored, frame.flags);
+        let paths = (frame.looped, frame.pushed, frame.stored, frame.flags);
         match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first, through) {
             // The path that skips a predicated write goes first: it has the
             // smaller written set, so the one that ran it is a superset where
@@ -2023,6 +2044,14 @@ fn skip_end(op: &RawOp, k: usize, len: usize) -> usize {
         .and_then(|v| k.checked_add(usize::try_from(v.offset).ok()?))
         .filter(|&end| end > k && end <= len)
         .unwrap_or(usize::MAX)
+}
+
+/// Does the internal branch `op`, the instruction's op `k`, go back in the instruction?
+fn branches_back(op: &RawOp, k: usize) -> bool {
+    let Some(v) = op.ins.first() else { return false };
+    let unused = 64 - 8 * v.size.clamp(1, 8);
+    let by = ((v.offset << unused) as i64) >> unused;
+    v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT) && by < 0 && by.unsigned_abs() <= k as u64
 }
 
 /// Count a user op whose instruction then only computes and returns, and keep
@@ -2074,6 +2103,7 @@ fn end_at_return(
                 .map(|(t, w)| Frame {
                     at: t.clone(),
                     written: w.clone(),
+                    looped: ByteSet::new(),
                     pushed: Pushed::default(),
                     stored: Stored::default(),
                     flags: FlagPath::default(),
@@ -2139,6 +2169,27 @@ pub(crate) fn compares_with_itself(op: &RawOp) -> bool {
     )
 }
 
+/// Does op `k` of the instruction read a register without showing that it needs what it
+/// holds? A user op may not: compilers set every bit of a vector register or clear it from
+/// itself (`vpcmpeqd ymm1,ymm1,ymm1`), and `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of
+/// one that may hold nothing. Nor does a copy the instruction sets aside for a user op or for
+/// nothing: each AVX-512 instruction copies its old destination, for a mask it may not have,
+/// before it writes the new value there.
+fn needs_no_value(emit: &EntryEmit, k: usize) -> bool {
+    let op = &emit.ops[k];
+    if op.opc == OpCode::CPUI_CALLOTHER {
+        return true;
+    }
+    let (Some(out), [from], OpCode::CPUI_COPY) = (op.out.as_ref(), op.ins.as_slice(), op.opc) else { return false };
+    let meets = |a: &VarnodeData, b: &VarnodeData| {
+        slot(a).0 == slot(b).0 && a.offset < b.offset + b.size as u64 && b.offset < a.offset + a.size as u64
+    };
+    let rest = &emit.ops[k + 1..];
+    let aside = out.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
+        || rest.iter().any(|o| o.out.as_ref().is_some_and(|w| meets(w, from)));
+    aside && rest.iter().all(|o| o.opc == OpCode::CPUI_CALLOTHER || !o.ins.iter().any(|v| meets(v, out)))
+}
+
 /// Run one decoded instruction's p-code against the incoming written set.
 ///
 /// Records every read-before-write into `res`, and returns the frames the walk
@@ -2150,7 +2201,7 @@ fn step_instruction(
     res: &mut CalleeEntryDead,
     emit: &EntryEmit,
     written: ByteSet,
-    (mut pushed, mut stored, mut flags): (Pushed, Stored, FlagPath),
+    (mut looped, mut pushed, mut stored, mut flags): (ByteSet, Pushed, Stored, FlagPath),
     at: &Address,
     len: i32,
     skip: Option<&mut Vec<Frame>>,
@@ -2161,6 +2212,7 @@ fn step_instruction(
 ) -> Option<Vec<Frame>> {
     let mut cur = written;
     let mut skipped_to = 0;
+    let mut left_at = 0;
     let mut targets: Vec<Address> = Vec::new();
     let mut before: Vec<ByteSet> = Vec::new();
     let mut taken: Vec<FlagPath> = Vec::new();
@@ -2235,12 +2287,16 @@ fn step_instruction(
                 }
                 if !formal && !(stored && multi_store) {
                     let consumed = !stored && !pushing && !copied_to_store(emit, k);
+                    let used = consumed && !needs_no_value(emit, k);
                     let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                     for b in off..off + v.size as u64 {
                         if !base.contains(&(idx, b)) {
                             into.insert((idx, b));
                             if consumed {
                                 res.consumed_read_bytes.insert((idx, b));
+                                if used && !looped.contains(&(idx, b)) {
+                                    res.used_read_bytes.insert((idx, b));
+                                }
                             }
                             if paired {
                                 res.paired_read_bytes.insert((idx, b));
@@ -2292,6 +2348,7 @@ fn step_instruction(
                                     return Some(vec![Frame {
                                         at: Address::new(Rc::clone(sp), at.get_offset().wrapping_add(len as u64)),
                                         written: after,
+                                        looped: ByteSet::new(),
                                         pushed: Pushed::default(),
                                         stored: Stored::default(),
                                         flags: FlagPath::default(),
@@ -2433,7 +2490,15 @@ fn step_instruction(
         // `r1`, and then ors a value into it where the mode is privileged.
         // AArch64's `sdiv` writes its result past the end of the skip.
         if emit.internal_flow && matches!(op.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH) {
-            skipped_to = skipped_to.max(skip_end(op, k, emit.ops.len()));
+            let end = skip_end(op, k, emit.ops.len());
+            skipped_to = skipped_to.max(end);
+            if !branches_back(op, k) {
+                left_at = left_at.max(end);
+            }
+        } else if k < skipped_to && k >= left_at {
+            for o in op.out.iter().filter(|o| slot(o).0 == res.reg_idx) {
+                looped.extend((o.offset..o.offset + o.size as u64).map(|b| (res.reg_idx, b)));
+            }
         }
         if k >= skipped_to {
             if let Some(o) = &op.out {
@@ -2464,13 +2529,14 @@ fn step_instruction(
         .map(|(t, flags)| Frame {
             at: t,
             written: before.next().unwrap_or_else(|| cur.clone()),
+            looped: looped.clone(),
             pushed: pushed.clone(),
             stored: stored.clone(),
             flags,
         })
         .collect();
     if !ends_flow {
-        next.push(Frame { at: at + len as i64, written: cur, pushed, stored, flags });
+        next.push(Frame { at: at + len as i64, written: cur, looped, pushed, stored, flags });
     }
     Some(next)
 }

@@ -534,7 +534,7 @@ fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
         internal_flow: false,
     };
     let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
-    let paths = (Pushed::default(), Stored::default(), FlagPath::default());
+    let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
     let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
         .expect("the walk goes on");
     let written = |f: &Frame| (0x38..0x40).all(|b| f.written.contains(&(3, b)));
@@ -567,7 +567,7 @@ fn a_write_past_an_internal_skip_always_runs() {
         };
         let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1), 0x1000);
         let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
-        let paths = (Pushed::default(), Stored::default(), FlagPath::default());
+        let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
         let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
             .expect("the walk goes on");
         next.iter().all(|f| (0x28..0x30).all(|b| f.written.contains(&(3, b))))

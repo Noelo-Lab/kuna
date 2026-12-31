@@ -439,9 +439,7 @@ pub fn check_input_trial_use(
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
             } else if crate::p4_calls::kuna_unsetarg::keeps_place(data, idx, i) {
                 // (kuna) A slot the callee ignores in front of one it reads.
-                let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
-                trial.mark_inactive();
-                trial.set_unset();
+                data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).set_unset();
             } else {
                 // An ancestor is unaffected, an unusual input, or killed by a call
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
@@ -461,6 +459,7 @@ pub fn check_input_trial_use(
             crate::p4_calls::kuna_directalias::refresh(data, aliascheck, vn);
         }
     }
+    crate::p4_calls::kuna_unsetarg::keep_shared(data, idx);
     // (kuna) `argkeep`: an argument register this call's callee never takes,
     // carried across it to a later call that reads it, is the later call's.
     crate::p4_calls::kuna_argkeep::release_carried(data, idx);

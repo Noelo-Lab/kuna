@@ -1123,7 +1123,7 @@ impl ParamTrial {
     }
     /// Mark trial as definitely not a parameter (C++ `markNoUse`).
     pub fn mark_no_use(&mut self) {
-        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED);
+        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED | param_trial_flags::UNSET);
         self.flags |= param_trial_flags::CHECKED | param_trial_flags::DEFNOUSE;
     }
     /// Mark that this trial has no Varnode representative (C++ `markUnref`).
@@ -1226,8 +1226,11 @@ impl ParamTrial {
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
     /// (kuna) The caller leaves this register unset and the callee ignores it, so
-    /// the slot is no end of the list ([`crate::p4_calls::kuna_unsetarg`]).
-    pub fn set_unset(&mut self) { self.flags |= param_trial_flags::UNSET; }
+    /// the slot is no end of the list ([`crate::p4_calls::kuna_unsetarg`]) even where
+    /// the value found in it was refused.
+    pub fn set_unset(&mut self) {
+        self.flags = self.flags & !(param_trial_flags::ACTIVE | param_trial_flags::DEFNOUSE) | param_trial_flags::CHECKED | param_trial_flags::UNSET;
+    }
     pub fn is_unset(&self) -> bool { self.flags & param_trial_flags::UNSET != 0 }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
     /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
@@ -3705,6 +3708,7 @@ impl ParamListStandard {
         let num_section = trial_start.len() - 1;
         for i in 0..num_section {
             self.force_no_use(active, trial_start[i], trial_start[i + 1]);
+            crate::p4_calls::kuna_unsetarg::release_unfollowed(active, trial_start[i], trial_start[i + 1]);
         }
         for i in 0..num_section {
             self.force_inactive_chain(active, 2, trial_start[i], trial_start[i + 1], group_start[i]);

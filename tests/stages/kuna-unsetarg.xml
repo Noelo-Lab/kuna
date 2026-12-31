@@ -22,15 +22,32 @@
     and two take no parameter for it. same sets rcx nowhere and hands on its own; its r9
     trial was refused because the value is in r8 too, and r9 is the last argument
     register, so it printed three arguments.
+
+    A slot is rcx or xmm0, and the callee may read neither:
+
+      half(u, n)              reads edx, returns a double
+      last(c1, c2, n)         reads r8d, returns a double
+      result:   touch(buf); d = half(?, 6); third(?, ?, 8); sum = d
+      first:    outside(); sum = half(?, 6) * 2; sum = last(?, ?, 8)
+
+    half leaves its double in xmm0 at the call of third, whose first argument it is
+    not: third has an unset one behind it. first names no rcx at all, so the only
+    value found in the slot was xmm0, and it ended the list.
 -->
-<bytechunk space="ram" offset="0x1000">4883ec28833d0501000000740c488d0d00010000e8c90000004c8d0df40000004c8d05fd000000ba10000000e8bc0000000fbe05dc0000004883c428c34883ec28488d0dcc000000e8950000004c8d0dc00000004c8d05c9000000ba20000000e8880000000fbe05a80000004883c428c34883ec28488d0d98000000e86100000041b807000000e87a0000000fbe05810000004883c428c34883ec284c8d0d710000004d89c8ba10000000e83d0000000fbe055d0000004883c428c34883ec28488d0d4d000000e816000000b907000000e8100000000fbe05370000004883c428c3c60101c3890d24000000c385d27e1431c0458a1c004130d345881c0148ffc039d07ceec344010503000000c36690000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x1000">4883ec28833d0501000000740c488d0d00010000e8c90000004c8d0df40000004c8d05fd000000ba10000000e8bc0000000fbe05dc0000004883c428c34883ec28488d0dcc000000e8950000004c8d0dc00000004c8d05c9000000ba20000000e8880000000fbe05a80000004883c428c34883ec28488d0d98000000e86100000041b807000000e87a0000000fbe05810000004883c428c34883ec284c8d0d710000004d89c8ba10000000e83d0000000fbe055d0000004883c428c34883ec28488d0d4d000000e816000000b907000000e8100000000fbe05370000004883c428c3c60101c3890d24000000c385d27e1431c0458a1c004130d345881c0148ffc039d07ceec344010503000000c36690000000000000000000000000000000000000000000000000000000000000000000000000662e0f1f84000000000066904883ec380f29742420488d0dc4ffffffe88dffffffba06000000e858000000660f28f041b808000000e898fffffff20f1135620000000f287424204883c438c34883ec28e8777e0000ba06000000e824000000f20f58c0f20f11053900000041b808000000e81a000000f20f1105260000004883c428c3f20f2ac2f20f590515000000c3f2410f2ac0f20f590507000000c3660f1f440000000000000000e03f</bytechunk>
 <symbol space="ram" offset="0x1114" name="buf"/>
 <symbol space="ram" offset="0x1000" name="cond"/>
+<symbol space="ram" offset="0x1180" name="first"/>
 <symbol space="ram" offset="0x1110" name="flag"/>
+<symbol space="ram" offset="0x11b7" name="half"/>
+<symbol space="ram" offset="0x11c4" name="last"/>
 <symbol space="ram" offset="0x10ed" name="mix"/>
+<symbol space="ram" offset="0x9000" name="outside"/>
 <symbol space="ram" offset="0x10bc" name="plain"/>
+<symbol space="ram" offset="0x1140" name="result"/>
 <symbol space="ram" offset="0x1098" name="same"/>
 <symbol space="ram" offset="0x103d" name="straight"/>
+<symbol space="ram" offset="0x11d8" name="sum"/>
 <symbol space="ram" offset="0x1106" name="third"/>
 <symbol space="ram" offset="0x10e2" name="touch"/>
 <symbol space="ram" offset="0x10e6" name="touch2"/>
@@ -52,14 +69,23 @@
   <com>lo fu plain</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu first</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="unsetarg #1: cond passes the three arguments it sets, and nothing for the first" min="1" max="1">mix\(v1,0x10,0x1124,buf\);</stringmatch>
 <stringmatch name="unsetarg #2: so does straight, where touch always ran" min="1" max="1">mix\(v1,0x20,0x1124,buf\);</stringmatch>
-<stringmatch name="unsetarg #3: the value is a local nothing assigns" min="3" max="3">unsigned long long v1; // rcx</stringmatch>
+<stringmatch name="unsetarg #3: the value is a local nothing assigns" min="5" max="5">unsigned long long v1; // rcx</stringmatch>
 <stringmatch name="unsetarg #3b: and not a parameter" min="1" max="1">int4 cond\(void\)</stringmatch>
 <stringmatch name="unsetarg #4: two keeps the place of two arguments" min="1" max="1">third\(v1,v2,7\);</stringmatch>
 <stringmatch name="unsetarg #4b: and takes no parameter for the rdx it never touches" min="1" max="1">int4 two\(void\)</stringmatch>
 <stringmatch name="unsetarg #5: same passes the one value in both registers" min="1" max="1">mix\(a0,0x10,buf,buf\);</stringmatch>
 <stringmatch name="unsetarg #6: plain has no argument behind the one it sets" min="1" max="1">touch2\(7\);</stringmatch>
+<stringmatch name="unsetarg #7: the double an earlier call left in xmm0 is no argument" min="1" max="1">third\(v2,v3,8\);</stringmatch>
+<stringmatch name="unsetarg #8: xmm0 alone does not end the list, or move the 6 to the first place" min="2" max="2">half\(v1,6\)</stringmatch>
+<stringmatch name="unsetarg #8b: and last keeps its third argument" min="1" max="1">last\(v[0-9],v[0-9],8\);</stringmatch>
 </decompilertest>

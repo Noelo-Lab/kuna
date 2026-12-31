@@ -3844,19 +3844,37 @@ classified:
   `AncestorRealistic` refuses that value, since the earlier call may have
   overwritten it, and `forceNoUse` took the slot for the end of the list, so
   the call printed `mix()` on Windows x64 and System V alike. Where the
-  callee's entry walk finished and reads a register of a later slot, but proves
-  this one unread (and no other register of a shared slot read), the trial is
-  scored inactive and marked unset instead of no-use. It is then a hole the
-  arguments behind it fill, and no link of the chain `forceInactiveChain`
-  counts. A locked or variadic prototype, an indirect call and the
-  hidden-return register are left alone. No value of the caller's is in the
-  register, so the call passes one that nothing defines, an `INDIRECT` creation
-  in front of it (`value`), and prints a local with no assignment:
-  `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long v1; // rcx`. The
-  constant 0 would read as a null pointer the source passes, and the register's
-  incoming value would give the caller a parameter for the path that makes no
-  earlier call. A register of the same call that the function never touches and
-  the callee ignores too holds nothing either (`holds_nothing`): MSVC's
+  callee's entry walk finished and proves this register unread (and no other
+  register of a shared slot read), and the callee demonstrably uses a register
+  of a later slot (`uses`), the trial is scored inactive and marked unset
+  instead of no-use. Reading the later register is not enough, or a call that
+  prints what the callee takes would gain arguments: gcc aligns the stack with
+  `push rdx` in front of `__assert_fail`, a path to a variadic function stores
+  every argument register, and an instruction may name one whose value it does
+  not need (`kuna_calleedeadarg.rs (needs_no_value)`: an operand of a user op,
+  such as `vpcmpeqd ymm2,ymm2,ymm2`, or the old destination of an unmasked
+  AVX-512 instruction). A register x86 `bsf` or `bsr` has written behind the
+  loop in its p-code, which the walk credits to no path, is not read either. A
+  callee that stated its list has to hold the later register there and compute
+  with it once decompiled (`RecoveredTypes::used`); one that stated none has to
+  compute with it in its body (`CalleeEntryDead::uses_low_byte`) and store it
+  nowhere. It is then a hole the arguments behind it fill, and no link of the
+  chain `forceInactiveChain` counts. Where `forceNoUse` leaves no filled slot
+  behind it, it is given up again (`release_unfollowed`). A locked or variadic
+  prototype, an indirect call and the hidden-return register are left alone. No
+  value of the caller's is in the register, so the call passes one that nothing
+  defines, an `INDIRECT` creation in front of it (`value`), and prints a local
+  with no assignment: `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long
+  v1; // rcx`. The constant 0 would read as a null pointer the source passes,
+  and the register's incoming value would give the caller a parameter for the
+  path that makes no earlier call. A Windows x64 slot is one of two registers.
+  Its general one is kept, and `xmm0` in its place where the call has no trial
+  for that one and `xmm0` holds no argument (`keep_shared`); the value passed
+  lies in the general register either way. What `xmm0` holds is not passed
+  either where another slot of the call is unset too and the value is an
+  earlier call's result or one the caller uses elsewhere (`holds_nothing`). A
+  register of the same call that the function never touches and the callee
+  ignores too holds nothing either (`holds_nothing`): MSVC's
   `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
   its calls. A callee that ignores its last parameters says nothing of them, so
   those stay unprinted.
