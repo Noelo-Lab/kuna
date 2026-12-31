@@ -762,6 +762,59 @@ fn guard_range_retry_keeps_both_wrapped_bounds() {
     assert_eq!((range.get_min(), range.get_end(), range.get_size()), (58, 62, 4));
 }
 
+/// The width of the index, one excluded value, a range that wraps past the top and a
+/// signed check of one side say nothing of where a table ends. Otherwise the table has
+/// the values that all checks admit.
+#[test]
+fn only_a_check_that_cuts_off_the_top_values_ends_a_table() {
+    let (byte, word, long) = (0xff, 0xffff_ffff, u64::MAX);
+    for (size, known, guards, admitted) in [
+        (4, byte, &[(0, 6)][..], Some((0, 6))),
+        (4, byte, &[], None),
+        (4, byte, &[(0, 255)], None),
+        (4, byte, &[(1, 0)], None),
+        (4, byte, &[(0, 255), (3, 0)], None),
+        (4, word, &[(0, 6)], Some((0, 6))),
+        (4, word, &[(1, 0), (0, 6)], Some((1, 5))),
+        (4, word, &[(0x8000_0000, 6)], None),
+        (4, word, &[(0x8000_0000, 6), (0, 0x8000_0000)], Some((0, 6))),
+        (4, word, &[(0xffff_fffe, 4)], None),
+        (4, word, &[(0xffff_fff0, 0xffff_fff6)], Some((0xffff_fff0, 6))),
+        (4, word, &[(0x7fff_fffe, 0xffff_fff0)], None),
+        (4, word, &[(6, 0)], None),
+        // Nothing passes both.
+        (4, word, &[(0, 6), (10, 20)], None),
+        // The two leave two pieces.
+        (4, word, &[(0xffff_fff0, 16), (8, 0xffff_fff8)], None),
+        (8, long, &[(0, 6)], Some((0, 6))),
+        (8, long, &[(1, 0)], None),
+        (8, long, &[(0, long)], None),
+        (8, long, &[(0, long - 1)], None),
+        (8, long, &[], None),
+        (8, word, &[(0, word)], None),
+        (8, word, &[(0, 6)], Some((0, 6))),
+    ] {
+        let mut fd = build_fd();
+        let ram = ram_space(&fd);
+        let index = fd.new_varnode(size, &Address::new(ram, 0x10), None);
+        let index = fd.vbank_mut()
+            .set_input(index, &mut |_: &mut crate::varnode::VarnodeBank, _: VarnodeId, _: VarnodeId| Ok(()))
+            .unwrap();
+        fd.vbank_mut().get_mut(index).unwrap().set_nz_mask(known);
+        let jump = mk_op(&mut fd, 1, 0x120, OpCode::CPUI_BRANCHIND);
+        fd.op_set_input(jump, index, 0).unwrap();
+        let mut model = JumpBasicModel::new();
+        model.path_meld.set_single(jump, index);
+        for &(left, right) in guards {
+            let branch = mk_op(&mut fd, 2, 0x100, OpCode::CPUI_CBRANCH);
+            let range = CircleRange::new(left, right, size, 1);
+            model.selectguards.push(GuardRecord::new(&fd, branch, branch, 0, range, index, false));
+        }
+        let range = model.guarded_range(&fd, 1024).map(|range| (range.get_min(), range.get_size()));
+        assert_eq!(range, admitted, "{size} {known:#x} {guards:x?}");
+    }
+}
+
 /// A caller-return destination that would sit on decoded code is dropped, and
 /// the constant targets keep their model.
 #[test]

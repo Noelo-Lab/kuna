@@ -626,6 +626,10 @@ pub struct GuardRecord {
     range: CircleRange,
     /// \b true if guarding CBRANCH is duplicated across multiple blocks.
     unrolled: bool,
+    /// (kuna) Found by [`JumpBasicModel::find_distant_guard`]. A second read of
+    /// memory then takes a proof that nothing wrote in between, and is not
+    /// volatile.
+    distant: bool,
 }
 
 impl GuardRecord {
@@ -650,6 +654,7 @@ impl GuardRecord {
             bits_preserved,
             range: rng,
             unrolled: unr,
+            distant: false,
         }
     }
 
@@ -747,13 +752,21 @@ impl GuardRecord {
         }
         let ptr = fd.obank().get(load_op).unwrap().get_in(1).unwrap();
         let ptr2 = fd.obank().get(load_op2).unwrap().get_in(1).unwrap();
-        if Self::offset_pointers_match(fd, ptr, ptr2)
+        if (!self.distant && Self::offset_pointers_match(fd, ptr, ptr2))
             || (same_value_through(fd, ptr, ptr2, SAME_VALUE_DEPTH, false)
-                && Self::no_write_between(fd, load_op, load_op2))
+                && Self::no_write_between(fd, load_op, load_op2)
+                && !(self.distant && [load_op, load_op2].iter().any(|&op| Self::may_be_volatile(fd, op))))
         {
             return 2;
         }
         0
+    }
+
+    /// (kuna) May LOAD `op` read a volatile object? The pointers have no types yet
+    /// when the flow asks for a table, so any volatile type in the program counts.
+    fn may_be_volatile(fd: &Funcdata, op: OpId) -> bool {
+        fd.get_arch().types().is_some_and(|types| types.has_volatile_types())
+            || crate::p3_dataflow::kuna_volatileload::is_volatile(fd, op)
     }
 
     /// The pointer forms upstream accepts for two LOADs of one value: the same
@@ -2175,6 +2188,13 @@ const SAME_VALUE_DEPTH: u32 = 6;
 /// (kuna) The most blocks [`GuardRecord::no_write_between`] walks back.
 const NO_WRITE_BLOCKS: usize = 8;
 
+/// The most CBRANCHs in front of a switch that bound its table (`maxbranch` in
+/// C++ `JumpBasic::analyzeGuards`).
+const GUARD_BRANCHES: int4 = 2;
+
+/// (kuna) The most CBRANCHs [`JumpBasicModel::find_distant_guard`] considers.
+const DISTANT_GUARD_BRANCHES: int4 = 16;
+
 /// (kuna) The most upstream index values
 /// [`JumpBasicModel::narrow_readonly_selector_domain`] emulates: any 16-bit index.
 const MAX_SELECTOR_INPUTS: uintb = 1 << 16;
@@ -2433,15 +2453,16 @@ impl JumpBasicModel {
     }
 
     /// Analyze the guards (CBRANCHs) restricting the switch variable (C++
-    /// `JumpBasic::analyzeGuards`, `jumptable.cc:1062`).
+    /// `JumpBasic::analyzeGuards`, `jumptable.cc:1062`), at most `maxbranch` of
+    /// them. (kuna) Returns whether it stopped at that limit.
     fn analyze_guards(
         &mut self,
         fd: &mut Funcdata,
         rootbl: BlockId,
         pathout_in: int4,
         indirect: OpId,
-    ) {
-        let maxbranch = 2; // Maximum number of CBRANCHs to consider
+        maxbranch: int4,
+    ) -> bool {
         let maxpullback = 2;
         let usenzmask = !self.is_partial;
         self.selectguards.clear();
@@ -2469,7 +2490,7 @@ impl JumpBasicModel {
                                 self.check_unrolled_guard_by_edge(fd, bl, maxpullback, usenzmask);
                             }
                         }
-                        return;
+                        return false;
                     }
                     let pb = fd.bblocks_ref().block(bl).get_in(0);
                     if fd.bblocks_ref().block(pb).size_out() != 1 {
@@ -2482,11 +2503,11 @@ impl JumpBasicModel {
                 indpath = fd.bblocks_ref().block(bl).get_in_rev_index(0);
             }
             let cbranch = match fd.bb_op_tail(prevbl) {
-                None => break,
+                None => return false,
                 Some(c) => c,
             };
             if fd.obank().get(cbranch).unwrap().code() != OpCode::CPUI_CBRANCH {
-                break;
+                return false;
             }
             if i != 0 {
                 // Check that this CBRANCH isn't protecting some other switch.
@@ -2495,7 +2516,7 @@ impl JumpBasicModel {
                     if fd.obank().get(otherop).unwrap().code() == OpCode::CPUI_BRANCHIND
                         && otherop != indirect
                     {
-                        break;
+                        return false;
                     }
                 }
             }
@@ -2532,6 +2553,83 @@ impl JumpBasicModel {
                 ));
             }
         }
+        true
+    }
+
+    /// (kuna) Does the range fit a table and end below what the width of the
+    /// normalized variable allows?
+    fn range_ends_early(&self, fd: &Funcdata, maxtablesize: uint4) -> bool {
+        let vn = self.path_meld.get_varnode(self.varnode_index);
+        let top = Self::width_range(fd, vn).0.get_max();
+        self.jrange().get_size() <= maxtablesize as uintb && !self.jrange().contains(top).unwrap_or(true)
+    }
+
+    /// (kuna) The values of the normalized variable that the guards admit, if the
+    /// guards, rather than its width, end that range, and it fits a table. The
+    /// width counts the bits known to be zero. A guard that turns away one value
+    /// only (`x != 255`) says nothing of where the table ends. Unlike
+    /// `calc_range`, this does not take a value to be positive: a signed check
+    /// needs one for the negative values too.
+    fn guarded_range(&self, fd: &Funcdata, maxtablesize: uint4) -> Option<CircleRange> {
+        let vn = self.path_meld.get_varnode(self.varnode_index);
+        let size = fd.vbank().get(vn).unwrap().get_size();
+        let mut domain = Self::width_range(fd, vn).0;
+        // `circlerange_pull_back` puts the known bits into the ranges of the guards.
+        let mut known = CircleRange::new_empty();
+        if known.set_nz_mask(JumpBasic::switch_nz_mask(fd, vn), size) {
+            domain.intersect(&known);
+        }
+        let mut bits = 0;
+        let base = GuardRecord::quasi_copy(fd, vn, &mut bits);
+        let matching = || self.selectguards.iter().filter(|guard| guard.value_match(fd, vn, base, bits) != 0);
+        let mut range = domain.clone();
+        for guard in matching() {
+            // An intersection in two pieces leaves the range as it is.
+            let mut admitted = domain.clone();
+            if admitted.intersect(guard.get_range()) == 0
+                && admitted.get_size() < domain.get_size().saturating_sub(1)
+            {
+                range.intersect(guard.get_range());
+            }
+        }
+        if range.contains_val(domain.get_max()) {
+            return None;
+        }
+        for guard in matching() {
+            range.intersect(guard.get_range());
+        }
+        (1..=maxtablesize as uintb).contains(&range.get_size()).then_some(range)
+    }
+
+    /// (kuna) Look for the bound of the table behind more branches than C++
+    /// considers. Each branch found lies on the only way to the switch, so a
+    /// distant one restricts it as much as a near one. A check that each of
+    /// several ways repeats is left out. The table then has the values of
+    /// [`Self::guarded_range`]. Keeps the first result where there is none.
+    fn find_distant_guard(
+        &mut self,
+        fd: &mut Funcdata,
+        rootbl: BlockId,
+        pathout: int4,
+        matchsize: uint4,
+        maxtablesize: uint4,
+        indirect: OpId,
+    ) {
+        let guards = std::mem::take(&mut self.selectguards);
+        let (index, jrange) = (self.varnode_index, self.jrange().clone_box());
+        self.analyze_guards(fd, rootbl, pathout, indirect, DISTANT_GUARD_BRANCHES);
+        self.selectguards.retain(|guard| !guard.unrolled);
+        for guard in &mut self.selectguards {
+            guard.distant = true;
+        }
+        self.find_smallest_normal(fd, matchsize, self.path_meld.num_common_varnode());
+        if let Some(range) = self.guarded_range(fd, maxtablesize) {
+            self.jrange_range_mut().set_range(range);
+        } else {
+            self.selectguards = guards;
+            self.varnode_index = index;
+            self.jrange = Some(jrange);
+        }
     }
 
     /// Recover the normalized switch variable (C++ `JumpBasic::findNormalized`,
@@ -2545,8 +2643,11 @@ impl JumpBasicModel {
         maxtablesize: uint4,
         indirect: OpId,
     ) -> KunaResult<()> {
-        self.analyze_guards(fd, rootbl, pathout, indirect);
+        let more = self.analyze_guards(fd, rootbl, pathout, indirect, GUARD_BRANCHES);
         self.find_smallest_normal(fd, matchsize, self.path_meld.num_common_varnode());
+        if more && !self.range_ends_early(fd, maxtablesize) {
+            self.find_distant_guard(fd, rootbl, pathout, matchsize, maxtablesize, indirect);
+        }
         let sz = self.jrange().get_size();
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
             // Check for jump through readonly variable.
@@ -3750,6 +3851,9 @@ impl JumpBasicModel {
                 continue;
             }
             seen_branch.push(br);
+            if self.selectguards[gi].distant {
+                continue;
+            }
             // The CBRANCH boolean condition is input slot 1.
             let cond = match fd.obank().get(br).and_then(|o| o.get_in(1)) {
                 Some(c) => c,
@@ -4666,7 +4770,7 @@ impl JumpBasicModel {
             let vn = self.path_meld.get_varnode(i);
             for &index in guards {
                 let guard = &self.selectguards[index];
-                if !same_value(fd, vn, guard.get_vn(), SAME_VALUE_DEPTH) {
+                if !same_value_through(fd, vn, guard.get_vn(), SAME_VALUE_DEPTH, !guard.distant) {
                     continue;
                 }
                 let mut rng = CircleRange::new_empty();
@@ -4742,6 +4846,11 @@ impl JumpBasicModel {
             self.find_smallest_normal(fd, matchsize, limit);
             if !bounded(self) {
                 self.bound_by_guard(fd, limit, &guards);
+            }
+            if self.selectguards.iter().any(|guard| guard.distant) {
+                // Distant guards bound this variable only by the range they prove.
+                let Some(range) = self.guarded_range(fd, maxtablesize) else { break };
+                self.jrange_range_mut().set_range(range);
             }
             if !bounded(self)
                 || signed[self.varnode_index as usize..].contains(&true)

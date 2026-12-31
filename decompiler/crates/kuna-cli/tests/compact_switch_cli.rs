@@ -127,9 +127,8 @@ fn short_map_fixture(past: &[u16]) -> Vec<u8> {
 }
 
 /// SysV `pick(p, a, b)`: `k = *p - 'A'` is bounded to 0..3 three branches
-/// before a relative table dispatch on `k`, out of reach of the guard search,
-/// so the selector range is the full byte and the table ends at its first
-/// far entry.  `past` overrides the entries after that far entry.
+/// before a relative table dispatch on `k`.  `past` overrides the entries
+/// after the table's first far entry.
 fn far_guard_fixture(past: &[i32]) -> Vec<u8> {
     let mut code = vec![
         0x0f, 0xb6, 0x07, 0x83, 0xe8, 0x41, 0x3c, 0x03, 0x77, 0x38, 0x85, 0xf6, 0x74, 0x3a, 0x85,
@@ -151,6 +150,17 @@ fn far_guard_fixture(past: &[i32]) -> Vec<u8> {
         code.extend(entry.to_le_bytes());
     }
     elf(&code)
+}
+
+/// [`far_guard_fixture`], but `if (b != 5) p[1] = b;` stands in place of the
+/// last two branches.  The guard search stops where its two ways meet, so the
+/// selector range is the full byte and the table ends at its first far entry.
+fn hidden_guard_fixture(past: &[i32]) -> Vec<u8> {
+    let mut image = far_guard_fixture(past);
+    let branches = [0x85, 0xd2, 0x74, 0x3c, 0x83, 0xfe, 0x05, 0x74, 0x3d];
+    assert_eq!(image[0x100e..0x1017], branches);
+    image[0x100e..0x1017].copy_from_slice(&[0x83, 0xfa, 0x05, 0x74, 0x04, 0x88, 0x57, 0x01, 0x90]);
+    image
 }
 
 fn root() -> PathBuf {
@@ -899,15 +909,43 @@ fn entry_past_the_table_end_keeps_index_labels() {
     wider_late_selector_range(&[-0x32]);
 }
 
+fn pick(image: &[u8]) -> String {
+    pick_from("unsigned char", image)
+}
+
+fn pick_from(pointee: &str, image: &[u8]) -> String {
+    let prototype = format!("prototype pick int pick({pointee} *p, int a, int b)");
+    decompile(image, &["function 0x401000-0x40105a=pick", &prototype], &[])
+}
+
+/// The index is read again in place of the last branch. Behind a volatile pointer that is
+/// another value, and the table ends at its first far entry instead.
+#[test]
+fn a_distant_guard_does_not_hold_for_a_second_volatile_read() {
+    let mut image = far_guard_fixture(&[]);
+    assert_eq!(image[0x1012..0x101a], [0x83, 0xfe, 0x05, 0x74, 0x3d, 0x0f, 0xb6, 0xc0]);
+    image[0x1012..0x101a].copy_from_slice(&[0x0f, 0xb6, 0x07, 0x83, 0xe8, 0x41, 0x66, 0x90]);
+    let c = pick(&image);
+    assert!(c.contains("case 0x41:") && !c.contains("case 0:"), "{c}");
+    let c = pick_from("volatile unsigned char", &image);
+    assert!(!c.contains("case 0x41:"), "{c}");
+}
+
+/// The check of the index is found behind two other branches, whatever the
+/// entries past the table hold.
+#[test]
+fn a_distant_guard_labels_the_values_it_admits() {
+    for past in [&[][..], &[-0x32]] {
+        let c = pick(&far_guard_fixture(past));
+        for (label, value) in [("0x41", "100"), ("0x42", "0x65"), ("0x43", "0x66"), ("0x44", "0x67")] {
+            assert!(c.contains(&format!("case {label}:\n        return {value};")), "{c}");
+        }
+        assert_eq!(c.matches("case ").count(), 4, "{c}");
+    }
+}
+
 fn wider_late_selector_range(past: &[i32]) {
-    let c = decompile(
-        &far_guard_fixture(past),
-        &[
-            "function 0x401000-0x40105a=pick",
-            "prototype pick int pick(unsigned char *p, int a, int b)",
-        ],
-        &[],
-    );
+    let c = pick(&hidden_guard_fixture(past));
     assert!(
         c.contains("case 0:\n        return 100;") && c.contains("case 3:\n        return 0x67;"),
         "lost index labels: {c}"
