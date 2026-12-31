@@ -15443,7 +15443,10 @@ pub fn declaration_text(ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str, rt
 pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
     match arch.stated_data_names.get(&addr) {
         Some(stated) => stated.name.clone(),
-        None => kuna_address_data_name(arch.kuna_name_style(), addr),
+        None => {
+            let space = arch.manage().get_default_data_space().map(|space| &**space);
+            kuna_address_data_name(arch.kuna_name_style(), space, addr)
+        }
     }
 }
 
@@ -15457,8 +15460,10 @@ pub fn data_name_in(arch: &Architecture, space: &kuna_base::space::AddrSpace, of
     }
     let style = arch.kuna_name_style();
     match crate::kuna_dataspace::qualifier(manage, space) {
-        Some(space) if style != crate::database::KunaNameStyle::Ghidra => format!("dat_{space}_{offset:x}"),
-        _ => kuna_address_data_name(style, offset),
+        Some(name) if style != crate::database::KunaNameStyle::Ghidra => {
+            format!("dat_{name}_{}", crate::kuna_dataspace::spell(space, offset))
+        }
+        _ => kuna_address_data_name(style, Some(space), offset),
     }
 }
 
@@ -15925,14 +15930,21 @@ fn kuna_global_naming(spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
     matches!(spc.get_type(), spacetype::IPTR_PROCESSOR)
 }
 
-/// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex offset>`; ghidra-mode
+/// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex address>` in the units of `space`; ghidra-mode
 /// (`name_style_ghidra`) prints the Ghidra GUI convention `DAT_%08x` instead
 /// (what Java's `isDynamicSymbolName` recognizes as dynamic).
-fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
+fn kuna_address_data_name(
+    style: crate::database::KunaNameStyle,
+    space: Option<&kuna_base::space::AddrSpace>,
+    off: u64,
+) -> String {
     if style == crate::database::KunaNameStyle::Ghidra {
         return format!("DAT_{off:08x}");
     }
-    format!("dat_{off:x}")
+    match space {
+        Some(space) => format!("dat_{}", crate::kuna_dataspace::spell(space, off)),
+        None => format!("dat_{off:x}"),
+    }
 }
 
 /// The name of data no symbol covers at `loc`, in any processor space: a caller

@@ -8639,6 +8639,8 @@
     "data:word 5 is returned from the VEX.W1 0F C5 word extract",
     "data:word array retains base and store width",
     "data:word conversion reaches return",
+    "data:word data names #1: both names carry the address of the operand",
+    "data:word data names #2: and not the byte offset",
     "data:wrapadd #1: the default keeps the signed sum",
     "data:wrapadd #2: on wraps the unsigned sum before the sign extension",
     "data:wrong entry register remains uninferred",
