@@ -1058,7 +1058,8 @@ context writes. The transfer's p-code sees `inst_next` after the group.
 The listing still measures the transfer's own encoding.
 
 A `fetch` context action selects a noncontiguous part of an encoding by
-its word address in the current instruction space. Only a span backed in full by
+its word address in the current instruction space. The same address in a
+different space cannot supply the entry. Only a span backed in full by
 the image can set its presence bit. An absent span clears all its fields, so a
 specification can print the reference without claiming a lift. Neither
 outcome admits reuse keyed only on the primary instruction. Instruction masks
@@ -3372,9 +3373,10 @@ the case targets.
    (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
    read exactly the operand's bytes in the addressed space's byte order. A
    complete entry can end at a gap. When the loader reports coverage, no part
-   of an entry may come from instruction-fetch padding. A sanity pass
+   of an entry may come from instruction-fetch padding, and mapped zero-filled
+   memory supplies no entry either. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
-   null target or far target (> 0xffff from the first) with no loaded data
+   null target or far target (> 0xffff from the first) with no memory
    behind it (its first byte decides, so a one-byte `ret` may end the image), or
    (kuna) at the first one whose segment is not executable
    (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
@@ -3389,6 +3391,12 @@ the case targets.
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+   Whether a target exists is a separate question from what its bytes are
+   (`decompiler/crates/kuna-decomp/src/substrate/context.rs
+   (ArchContext::is_mapped_target)`): its first byte must be mapped in the
+   target's own address space, as upstream requires. Zero-filled memory
+   qualifies, because startup code can copy instructions there. An instruction
+   that then runs past the mapped bytes ends only its own path.
 
    **A table read in part (always on).** (kuna) The code's own bound can admit
    more rows than the sanity pass keeps. That is normal where a mask is wider than

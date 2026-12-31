@@ -215,6 +215,12 @@ pub trait LoadImage {
         Ok(crate::memstate::construct_value(&buf, size, addr.is_big_endian()))
     }
 
+    /// Does the address space contain this span, including zero-filled memory
+    /// but not padding returned for decoder lookahead?
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        self.supplied_bytes(addr, size)
+    }
+
     /// Are all bytes in this span supplied by the image, excluding decoder padding?
     /// A loader without an authoritative byte map leaves the answer unknown.
     fn supplied_bytes(&self, _addr: &Address, _size: u32) -> Option<bool> {

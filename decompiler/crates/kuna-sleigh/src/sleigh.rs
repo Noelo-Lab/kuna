@@ -2622,7 +2622,9 @@ impl SymbolWalkerChange for ParserWalkerChange<'_> {
         if loader.supplied_bytes(&addr, dst.len() as u32) != Some(true) {
             return Ok(false);
         }
-        if let Some(bytes) = loader.shared_bytes() {
+        // Only a windowed loader needs the flat image to avoid changing
+        // its read history. Other loaders can select a bank by address.
+        if let Some(bytes) = loader.read_window().and_then(|_| loader.shared_bytes()) {
             return Ok(bytes.fill_span(dst, start) == 0);
         }
         loader.load_fill(dst, &addr).map(|()| true)

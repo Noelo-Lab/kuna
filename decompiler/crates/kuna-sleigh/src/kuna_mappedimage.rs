@@ -362,6 +362,21 @@ impl MappedLoadImage {
             .collect()
     }
 
+    fn covers(
+        &self,
+        addr: &Address,
+        size: u32,
+        accepts: impl FnOnce(&MappedBytes, u64, u64) -> bool,
+    ) -> Option<bool> {
+        let Some((space, bytes)) = addr
+            .get_space()
+            .and_then(|id| self.spaces().find(|(space, _)| Rc::ptr_eq(space, id)))
+        else {
+            return Some(false);
+        };
+        crate::loadimage::supplied_span(Some(space), addr, size, |lo, hi| accepts(bytes, lo, hi))
+    }
+
     fn space(&self) -> &Rc<AddrSpace> {
         self.spaceid
             .as_ref()
@@ -374,16 +389,12 @@ impl LoadImage for MappedLoadImage {
         &self.label
     }
 
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        self.covers(addr, size, MappedBytes::mapped_covers)
+    }
+
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
-        let Some((space, bytes)) = addr
-            .get_space()
-            .and_then(|id| self.spaces().find(|(space, _)| Rc::ptr_eq(space, id)))
-        else {
-            return Some(false);
-        };
-        crate::loadimage::supplied_span(Some(space), addr, size, |lo, hi| {
-            bytes.supplied_covers(lo, hi)
-        })
+        self.covers(addr, size, MappedBytes::supplied_covers)
     }
 
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
@@ -586,7 +597,9 @@ mod tests {
         assert_eq!(image.load(2, &at(&ext)).unwrap(), [11, 12]);
         assert_eq!(image.supplied_bytes(&at(&code), 4), Some(false));
         assert_eq!(image.supplied_bytes(&at(&data), 4), Some(true));
-        assert_eq!(image.supplied_bytes(&at(&ports), 1), Some(false)); // zeros, not image bytes
+        assert_eq!(image.mapped_bytes(&at(&ports), 1), Some(true));
+        assert_eq!(image.supplied_bytes(&at(&ports), 1), Some(false));
+        assert_eq!(image.mapped_bytes(&at(&ports), 2), Some(false));
         assert_eq!(image.supplied_bytes(&at(&ext), 3), Some(false));
         assert!(image.load(3, &at(&ext)).is_err());
         let hole = Address::new(Rc::clone(&data), 10);
