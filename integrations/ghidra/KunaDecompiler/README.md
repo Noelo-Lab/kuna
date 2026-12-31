@@ -171,6 +171,16 @@ KUNA_GHIDRA_OPTIONS="compactc=on" ./ghidraRun
 KUNA_GHIDRA_OPTIONS="compactc=comments;warnstyle=banner" ./ghidraRun
 ```
 
+On Windows, in `cmd`, without quotes, which would become part of the value (untested):
+
+```bat
+set KUNA_GHIDRA_OPTIONS=compactc=on;warnstyle=banner
+ghidraRun.bat
+```
+
+Write `;;` for a `;` inside a value:
+`outline=0x401000:0x401010-0x401040;;0x402000:0x402010-0x402030`.
+
 From Ghidra 12.1, `<GHIDRA_INSTALL_DIR>/support/launch.properties` can keep it, which
 also covers a launch from a desktop icon:
 
@@ -186,11 +196,15 @@ The settings apply to every program, in the Decompiler window, scripts and
 storage comments and structuring notes, for a script that feeds an LLM; the
 `KUNA_BITCAST(F, T, x)` it prints reads the bytes of an `F` as a `T`. The names and
 values are those of `kuna decompile --option`: list them with `kuna catalog --search
-TEXT` or in [`docs/options.md`](../../../docs/options.md). An option that acts while
-kuna loads a file (phase P1, such as `listing` or `fid`) changes nothing here, since
-Ghidra loads the program.
+TEXT` or in [`docs/options.md`](../../../docs/options.md). `stackstruct`
+and `stackviews` give locals types the program does not have, and `calltargettype`
+function-pointer types: the C names them, and Ghidra's variable list shows undefined
+bytes.
 
-A setting kuna refuses is ignored and named at the top of every function:
+A setting kuna refuses is ignored and named at the top of every function. So is one that
+cannot act in Ghidra: most phase P1 options and a few later ones read the file, which
+Ghidra loads itself (`listing`, `fid`, `cstringconst`), some need a whole-program run
+(`calleevote`), and `outlang` needs a window that reads another language than C.
 
 ```c
 /* Kuna v1.1025 */

@@ -2049,7 +2049,8 @@ fn ghidra_sim_user_options_set_compactc() {
 /// answer, and the settings beside it still apply.
 #[test]
 fn ghidra_sim_refused_user_options_are_reported() {
-    let options = "compctc=on; compactc; compactc off; compactc=maybe; maxlinewidth=80; stackstruct=on; compactc=on";
+    let options = "compctc=on; compactc; compactc off; compactc=maybe; maxlinewidth=80; dwarf=off; cstringconst=off; \
+                   calleevote=off; outlang=rust; bad=*/ evil() /*; compactc=*/ evil() /*; compactc=on";
     let (docs, warnings) = compactc_session(options, &["fbits"]);
     assert!(docs[0].contains("KUNA_BITCAST(float, "), "{}", docs[0]);
     let refused = [
@@ -2058,7 +2059,12 @@ fn ghidra_sim_refused_user_options_are_reported() {
         "\"compactc off=\" ignored: write each setting as NAME=VALUE",
         "\"compactc=maybe\" ignored: Unknown compactc value: maybe (expected off|comments|on)",
         "\"maxlinewidth=80\" ignored: one of the options Ghidra sends",
-        "\"stackstruct=on\" ignored: Ghidra cannot read back",
+        "\"dwarf=off\" ignored: it has no effect in Ghidra, which loads the program itself",
+        "\"cstringconst=off\" ignored: it has no effect in Ghidra, which loads the program itself",
+        "\"calleevote=off\" ignored: it has no effect in Ghidra, which asks for one function at a time",
+        "\"outlang=rust\" ignored: it has no effect in Ghidra, whose Decompiler window reads only C",
+        "\"bad=* / evil() / *\" ignored: no such kuna option",
+        "\"compactc=* / evil() / *\" ignored: Unknown compactc value: * / evil() / * (expected",
     ];
     let c = docs[0].split_whitespace().collect::<Vec<_>>().join(" ");
     for text in refused {
@@ -2066,4 +2072,40 @@ fn ghidra_sim_refused_user_options_are_reported() {
         assert!(warnings.contains(&format!("Warning: KUNA_GHIDRA_OPTIONS: {text}")), "{text}: {warnings}");
     }
     assert_eq!(warnings.lines().count(), refused.len(), "{warnings}");
+}
+
+/// `;;` puts a `;` in a value, so `outline` takes several regions.
+#[test]
+fn ghidra_sim_user_option_value_can_hold_a_semicolon() {
+    let options = "outline=0x1000:0x1010-0x1020;;0x2000:0x2010-0x2020;compactc=on";
+    let (docs, warnings) = compactc_session(options, &["fbits"]);
+    assert_eq!(warnings, "");
+    assert!(docs[0].contains("KUNA_BITCAST(float, "), "{}", docs[0]);
+}
+
+/// An option may print definitions above the function or give a local a type
+/// kuna made up. The client still reads the answer: definitions stay inside the
+/// function's element, where `parse_decompile_doc` requires them, and a symbol
+/// refers only to a type the program has (`assert_phase4_traps`).
+#[test]
+fn ghidra_sim_options_that_name_new_types_keep_the_answer_readable() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    for (options, targets, printed) in [
+        ("structdefs=on", &["sub_3630", "sub_3ad0"][..], "typedef struct "),
+        ("stackviews=on", &["sub_3900"], "stack_views_"),
+        ("stackstruct=on", &["sub_3630"], "struct_"),
+        ("bytearrayc=on", &["sub_31a0", "sub_3630", "main"], "static inline"),
+    ] {
+        let session = |options: &str| {
+            let run = run_session_with(&binary, targets, |oracle| {
+                oracle.user_options = options.to_string();
+                oracle.wire_options = Some(readonly_optionslist());
+                oracle.string_symbols.insert(0x6278, ("BYTES".to_string(), 1, 24));
+            });
+            assert_structure(&run);
+            run.docs.iter().map(|doc| doc.c_text.as_str()).collect::<String>()
+        };
+        let c = session(options);
+        assert!(c != session("") && c.contains(printed) && !c.contains("KUNA_GHIDRA_OPTIONS"), "{options}: {c}");
+    }
 }

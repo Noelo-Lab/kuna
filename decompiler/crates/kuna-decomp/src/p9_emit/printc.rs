@@ -3049,11 +3049,13 @@ impl PrintC {
         self.setup_comments(fd, arch);
         let markup = MarkupRef::none();
 
+        // The preambles belong to the function's element: the Ghidra client
+        // discards an answer that holds anything beside it.
+        let id1 = self.emit.begin_function();
         self.emit_type_definition_preamble(fd);
         self.emit_bytearray_preamble(fd);
         let mmio_definitions = self.plan_mmio_masks(fd, arch);
 
-        let id1 = self.emit.begin_function();
         // emitCommentFuncHeader(fd): the header warning comments (C++
         // printc.cc:2801) — the `Comment::warningheader` lines the analysis
         // buffered into `glb->commentdb` (e.g. "Inlined function: X").  The full

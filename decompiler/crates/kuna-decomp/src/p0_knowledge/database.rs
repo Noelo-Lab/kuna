@@ -4731,7 +4731,7 @@ impl WireSymbol {
         encoder.write_string(&ATTRIB_NAME, self.name.as_bytes());
         encoder.write_unsigned_integer(&ATTRIB_ID, self.id);
         encoder.write_signed_integer(&ATTRIB_CAT, -1);
-        self.dtype.encode_ref(encoder)?;
+        self.dtype.encode_symbol_ref(encoder)?;
         encoder.close_element(&kuna_base::marshal::ELEM_SYMBOL);
         if self.hash != 0 {
             encoder.open_element(&ELEM_HASH);
@@ -4827,7 +4827,7 @@ impl Symbol {
     /// database.cc:466-470): the data-type reference.
     pub fn encode_body(&self, encoder: &mut dyn kuna_base::marshal::Encoder) -> KunaResult<()> {
         match &self.dtype {
-            Some(t) => t.encode_ref(encoder),
+            Some(t) => t.encode_symbol_ref(encoder),
             None => Err(KunaError::lowlevel("Symbol::encode: symbol has no data-type")),
         }
     }

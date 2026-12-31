@@ -1251,7 +1251,7 @@ pub fn kuna_version() -> &'static str {
 /// `__security_check_cookie` with its own call fixup, and a call to an unnamed
 /// checker would print as the function's return value. `stackstruct` is held off
 /// because Java finds a structure by its database id, which a synthesized one
-/// lacks: the local decodes with no type and the whole function fails.
+/// lacks: the program would receive the local as undefined bytes.
 fn apply_ghidra_mode_defaults(arch: &mut Architecture) {
     arch.name_style_ghidra = true;
     if let Some(overrides) = kuna_decomp::modes::mode_overrides("aggressive") {

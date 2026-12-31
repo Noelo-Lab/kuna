@@ -1028,13 +1028,17 @@ Four front-ends drive one engine assembly:
   `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
   `__security_check_cookie`, and the result of a call to an unnamed checker
   would print as the function's return value. The preset holds `stackstruct`
-  off because Java looks a structure up by its database id: a local typed with
-  a synthesized one gets no type, and the window shows no C for the function.
+  off because Java looks a structure up by its database id, which a synthesized
+  one lacks: a symbol of such a type is sent as an unnamed type of its size
+  (`p5_types/kuna_hosttype.rs (Datatype::encode_symbol_ref)`), which the program
+  receives as undefined bytes.
   A Ghidra user sets kuna options in the environment variable
   `KUNA_GHIDRA_OPTIONS` (`NAME=VALUE;...`), since the wire carries only upstream
-  ones. They land on top of the preset at registerProgram and after every
-  `setOptions` reset, and a refused setting prints as a `WARNING:` plate comment
-  on every function
+  ones. They land on top of the preset (naming, `aggressive`, and the options it
+  holds off) at registerProgram and after every `setOptions` reset. A refused
+  setting prints as a `WARNING:` plate comment on every function, and so does one
+  that cannot act: an option that reads the file kuna would load, one that needs a
+  whole-program run, or an output language other than C
   (`decompiler/crates/kuna-ghidra/src/kuna_user_options.rs (UserOptions)`).
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
