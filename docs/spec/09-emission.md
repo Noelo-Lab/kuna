@@ -3777,6 +3777,20 @@ extension refuses, as does any other constant with the top bit set: UEFI's
 often the largest unsigned value (`uid_t`, "no such index"). Only a four-byte
 integer that inference left unsigned or unknown changes, and only its sign.
 
+**(kuna) signedness — the words of a target whose own compiler reads the C.** On
+Carmel the C is written for `ccarm`, whose `int` is a word, so a sign is safe to
+change from two bytes on (`architecture.rs (signedness_floor)`). There the measure
+above decides every variable of a word, a parameter and the result too, and not only
+the declarations of locals
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_wordsign.rs (settle)`). It runs
+before the prototype takes its types and before the casts are set, so both follow it.
+Type inference alone got nearly every `int` wrong: `&`, `|` and `^` vote for unsigned,
+and a sum that saturates in software has all three
+(`x & ~full | limit & full`). A value whose sign nothing demands is an `int` if the
+compiler specification has `<undecided_int signed="true"/>`. A global keeps its type,
+since one declaration serves all functions; a signed read of an undeclared DATA word
+prints as `(int)dat_2900`, or without the cast where it is assigned.
+
 Which arm ships. `auto` is the default: it moves a declaration only when every
 signedness-sensitive reader of the value agrees and nothing vetoes it, so the
 only text it can change is that declaration and the casts the new declaration
@@ -3835,8 +3849,8 @@ cspec's `<data_organization><integer_size>` is; that value is 2 on `avr8gcc`,
 the guard off it would let a 2-byte local be re-signed on those targets and turn
 an emitted `if (v1 != -1)` into a constant-true test. The floor is therefore
 `max(4, TypeFactory::get_size_of_int())`
-(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_typeround.rs
-(MIN_PROMOTION_SIZE)`), pinned on x86-64 by `tests/stages/kuna-signedness.xml`
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (signedness_floor)`; the
+target's own `int` only where the C is written for its compiler), pinned on x86-64 by `tests/stages/kuna-signedness.xml`
 and on a 2-byte-`int` target by `tests/stages/kuna-signedness-int16.xml`. A width change
 *between* two integers is an explicit `INT_SEXT`/`INT_ZEXT` in p-code, so a
 mixed-width expression is constrained by the extension op rather than slipping

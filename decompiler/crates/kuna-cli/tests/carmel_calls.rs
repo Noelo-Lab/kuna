@@ -595,8 +595,8 @@ fn each_call_of_a_wrapper_is_evidence_of_its_own() {
     for (name, first, second, ty) in [
         ("long-then-word", &STORE[..], &WORD[..], "long"),
         ("word-then-long", &WORD, &STORE, "long"),
-        ("ignored-then-word", &LOAD, &WORD, "unsigned int"),
-        ("word-then-ignored", &[WORD, LOAD].concat(), &[], "unsigned int"),
+        ("ignored-then-word", &LOAD, &WORD, "int"),
+        ("word-then-ignored", &[WORD, LOAD].concat(), &[], "int"),
     ] {
         let tail = 4 + second.len() as i32;
         let caller =
@@ -2228,7 +2228,7 @@ fn a_result_loaded_before_the_epilogue_pops_is_returned() {
         // The pair, but of the second long only a1l = *(r7-1).
         ("short-pair", framed(&[&low[..], &[0xa700ff, 0xc36244]].concat(), &pops), "void"),
         // The same with nothing in a0 before: the word is the whole result.
-        ("only-word", framed(&[&store[..2], &SEVEN].concat(), &pops), "unsigned int"),
+        ("only-word", framed(&[&store[..2], &SEVEN].concat(), &pops), "int"),
         // a2h = 6; *r0++ = a2h: the stepped pointer is nobody's result.
         ("pointer-step", framed(&[0xb1940c, 0x315214], &pops), "void"),
     ] {
@@ -2441,14 +2441,15 @@ fn an_indirect_call_is_typed_by_the_register_of_its_result() {
     let forwarded = image("indirect-forwarded", "5a27b08a37300030805442c6009ab100ec2b50cb2b00ec2b20ac218a33305a26b000d82b");
     let (c, _, _) = export(&forwarded, &RAW);
     assert!(c.contains("(*(code *)0x3000)()"), "{c}");
-    // The saved long takes the eight bits above the result with it, which no C type
-    // of the call returns.
+    // The saved long takes the eight bits above the result with it. No C type of the
+    // call returns them, so they come from `callGuard0`.
     let wide = image(
         "indirect-wide",
         "0700b89462c25a27b08a37308ada3100ec2b0a008f8262c20c008f9262c250cb2b00ec2b000088e261c38a333000bc215a26b000d82b",
     );
     let (c, _, _) = export(&wide, &RAW);
-    assert!(c.contains("(*(code *)"), "{c}");
+    assert!(c.contains("(*(unsigned long (*)(void *,void *))"), "{c}");
+    assert!(c.contains("callGuard0()"), "{c}");
 }
 
 /// `void push(int *f, int value) { int i; for (i = 8; i > 0; i--) f[i] = f[i - 1]; f[0] = value; }`

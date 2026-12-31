@@ -647,10 +647,10 @@ fn a_long_read_observes_the_last_word_write_and_precedes_the_next() {
         std::fs::write(&file, bytes).unwrap();
         let name = file.file_name().unwrap().to_str().unwrap();
         let raw = ["--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x40", "--entry", "0x40"];
-        for (word, options) in [("w", &["--assert", "data [DATA,0x20] int w"][..]), ("dat_40", &[][..])] {
+        for (word, options) in [("*(volatile int *)&w", &["--assert", "data [DATA,0x20] int w"][..]), ("dat_40", &[][..])] {
             let (out, _) = export(&file, &[&raw[..], options].concat());
             let c = std::fs::read_to_string(out.path().join(format!("{name}.c"))).unwrap();
-            let store = format!("*(volatile int *)&{word} = ");
+            let store = format!("  {word} = ");
             let (before, after) = c.split_once("*(volatile unsigned long *)0x1f").unwrap_or_else(|| panic!("{c}"));
             assert_eq!(before.matches(&store).count(), usize::from(first_write), "{c}");
             assert_eq!(after.matches(&store).count(), 1, "{c}");
@@ -781,8 +781,9 @@ fn a_late_store_to_data_word_zero_names_the_word() {
             let stores: Vec<&str> = c.lines().map(str::trim)
                 .filter(|line| line.split_once(" = ").is_some_and(|(to, _)| to.ends_with(place))).collect();
             assert_eq!(stores.len(), 2, "{place}: {c}");
-            let view = stores[1].split_once(&format!(" *)&{place} = ")).map(|(view, _)| view);
-            assert!(matches!(view, Some("*(volatile int" | "*(volatile unsigned int")), "{place}: {c}");
+            let (to, _) = stores[1].split_once(" = ").unwrap();
+            let view = to.strip_suffix(place).unwrap();
+            assert!(matches!(view, "" | "*(volatile int *)&" | "*(volatile unsigned int *)&"), "{place}: {c}");
             assert!(!c.contains("NULL") && !c.contains("*)0x0"), "{place}: {c}");
             assert!(c.contains(definition), "{c}");
         }
@@ -1270,7 +1271,7 @@ fn a_call_passes_every_pointer_register_the_callee_takes() {
     for line in [
         "void word_at(void *a0,int *a1,int a2)",
         "  word_at(a0,a1,5);",
-        "unsigned int fourth(void *a0,void *a1,void *a2,int *a3)",
+        "int fourth(void *a0,void *a1,void *a2,int *a3)",
         "  fourth(a0,a1,a2,a3);",
     ] {
         assert!(c.lines().any(|l| l == line), "{line}\n{c}");

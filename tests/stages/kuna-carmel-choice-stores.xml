@@ -53,7 +53,7 @@
 </script>
 <stringmatch name="Carmel choice stores: the long address is independent of both operands" min="2" max="2">\*\(long\*\)r0 = min\(a1,a2\)</stringmatch>
 <stringmatch name="Carmel choice stores: a condition on each side" min="1" max="1">ifexe\(ce1\) ?\*\(r1\+=rn1\) = maxbtr\(\(unsigned\)a2l,\(unsigned\)ff1\) *\|\| +ifexe\(ce2\) ?a4h = maxm\(a1h,\(r5\+=rn5\)\)</stringmatch>
-<stringmatch name="Carmel choice stores: a tie keeps the second word" min="1" max="1">\*a0 = \(int2\)\(a3 &amp; ~-\(uint2\)\(\(int2\)a3 &lt; \(int2\)a1\) \| a1 &amp;.*&gt;&gt; \(ecfg &gt;&gt; 5 &amp; 1\);</stringmatch>
+<stringmatch name="Carmel choice stores: a tie keeps the second word" min="1" max="1">\*a0 = \(int2\)\(a3 &amp; ~-\(uint2\)\(a3 &lt; a1\) \| a1 &amp;.*&gt;&gt; \(ecfg &gt;&gt; 5 &amp; 1\);</stringmatch>
 <stringmatch name="Carmel choice stores: both conditions admit the result" min="1" max="1">^  if \(\(\(uint2\)v[0-9]+ &lt;&lt; 2 &amp; 0x100U\) &amp;&amp; \(v[0-9]+ &amp; 0x1000\)\)$
 ^    a0 = v[0-9]+;$</stringmatch>
 <stringmatch name="Carmel choice stores: the next issue reads the old long" min="1" max="1">return CONCAT22\(v[0-9]+,v[0-9]+\);</stringmatch>

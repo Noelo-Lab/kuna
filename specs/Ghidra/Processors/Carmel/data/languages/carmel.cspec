@@ -21,6 +21,7 @@
     <wchar_size value="2" />
     <short_size value="2" />
     <integer_size value="2" />
+    <undecided_int signed="true" /> <!-- a word that nothing shows to be unsigned -->
     <long_size value="4" />
     <float_size value="4" />
     <double_size value="8" />

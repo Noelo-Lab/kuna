@@ -72,8 +72,8 @@
 <stringmatch name="Carmel full fields: an unsigned field of a word" min="1" max="1">return a0 &gt;&gt; 3;</stringmatch>
 <stringmatch name="Carmel full fields: a signed field of a word" min="1" max="1">return \(int2\)\(\(uint2\)a0 &lt;&lt; 8\) &gt;&gt; 0xb;</stringmatch>
 <stringmatch name="Carmel full fields: a register gives five bits of each" min="1" max="1">SHR5\(SEXT45\(a0\),a3 &amp; 0x1f\).* &amp; .*SHL5\(ZEXT45\(1\),a2 &amp; 0x1f\)</stringmatch>
-<stringmatch name="Carmel full fields: an update of a half" min="1" max="1">return a0 &amp; 0xf0ff \| \(a2 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
-<stringmatch name="Carmel full fields: an update in DATA" min="2" max="2">\*(a0|v[0-9]+) = v[0-9]+ &amp; 0xf0ff \| \(a1 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
+<stringmatch name="Carmel full fields: an update of a half" min="1" max="1">return a0 &amp; 0xf0ffU \| \(a2 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
+<stringmatch name="Carmel full fields: an update in DATA" min="2" max="2">\*(a0|v[0-9]+) = v[0-9]+ &amp; 0xf0ffU \| \(a1 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
 <stringmatch name="Carmel full fields: the next issue loads the old word" min="1" max="1">return v[0-9]+ &gt;&gt; 8 &amp; 0xf;</stringmatch>
 <stringmatch name="Carmel full fields: a copy of a field" min="1" max="1">\*a0 = v[0-9]+ &gt;&gt; 8 &amp; 0xf;</stringmatch>
 <stringmatch name="Carmel full fields: a whole accumulator is returned" min="1" max="1">return \(uint4\)SEXT34\(\(undefined3\)\(a0 &gt;&gt; 8\)\) &gt;&gt; 0xc &amp; 0xfff;</stringmatch>

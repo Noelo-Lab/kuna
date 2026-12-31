@@ -348,7 +348,14 @@ impl ImpliedCasts {
             CType::Opaque => return false,
         };
         let keeps = preserves(from, &target);
-        let exact = keeps || self.converts_exactly(code, &src, &target);
+        // (kuna) In the C of a target's own compiler `v = (int)u;` is `v = u;`: the
+        // assignment converts at the same width as the cast.
+        let resigns = code == OpCode::CPUI_CAST
+            && fd.get_arch().signedness_floor < 4
+            && from.get_size() == target.get_size()
+            && plain_int(from)
+            && plain_int(&target);
+        let exact = keeps || resigns || self.converts_exactly(code, &src, &target);
         if !exact {
             return false;
         }

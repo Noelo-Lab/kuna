@@ -108,5 +108,5 @@ b2402b 00ec2b
 <stringmatch name="Carmel continue: the start of the block is known" min="0" max="0">switch|halt_|code \*</stringmatch>
 <stringmatch name="Carmel continue: two steps before the exit or the next pass" min="1" max="1">^    v4 = SEXT44\(\(uint4\)v4 \+ 2\);$
 ^    if \(!v1\) break;$
-^    lc = v3 - 1;$</stringmatch>
+^    lc = \(uint2\)v3 - 1;$</stringmatch>
 </decompilertest>

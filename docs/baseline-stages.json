@@ -1870,6 +1870,7 @@
     "data:Carmel word moves: both places can step",
     "data:Carmel word moves: the second issue reads the old bound",
     "data:Carmel word moves: the third issue reads the new bound",
+    "data:Carmel word signs: a function that orders its words takes and returns int",
     "data:Carmel zero: a longer right shift keeps the test",
     "data:Carmel zero: both numeric results still depend on limiting",
     "data:Carmel zero: only Z bypasses the limit in the status",

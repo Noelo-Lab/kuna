@@ -33,6 +33,9 @@ pub(crate) struct Access {
     pub object: Option<Rc<Datatype>>,
     /// The type to access it at through a pointer, unless the object has it.
     pub view: Option<Rc<Datatype>>,
+    /// The signed type that a use reads the unsigned object as. C converts it at an
+    /// assignment, and the value written to it.
+    pub sign: Option<Rc<Datatype>>,
 }
 
 /// The type of each object declared here.
@@ -80,6 +83,14 @@ pub(super) fn overlapped(fd: &Funcdata, arch: &Architecture, loc: &Address, size
     })
 }
 
+/// Does `op` write the word `vn`, or only move it into a variable?
+pub(crate) fn assigns(fd: &Funcdata, op: &crate::op::PcodeOp, vn: VarnodeId) -> bool {
+    let moves = matches!(op.code(), OpCode::CPUI_COPY | OpCode::CPUI_LOAD | OpCode::CPUI_CALLOTHER);
+    op.code() == OpCode::CPUI_STORE
+        || op.get_out() == Some(vn)
+        || moves && op.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|out| out.is_explicit())
+}
+
 /// How C reads or writes `size` bytes at `loc` as a `ty`, or None when they are
 /// not whole DATA words.
 pub(crate) fn access(fd: &Funcdata, arch: &Architecture, loc: &Address, size: i32, ty: &Rc<Datatype>) -> Option<Access> {
@@ -97,16 +108,17 @@ pub(crate) fn access(fd: &Funcdata, arch: &Architecture, loc: &Address, size: i3
     let label = label(fd, loc);
     if size != WORD || taken && label.is_none() {
         let base = format!("{:#x}", offset / WORD as u64);
-        return Some(Access { base, object: None, view: Some(qualified_type(ty, VOLATILE)) });
+        return Some(Access { base, object: None, view: Some(qualified_type(ty, VOLATILE)), sign: None });
     }
     let base = label
         .filter(|name| crate::kuna_unitcalls::declarable(name))
         .unwrap_or_else(|| crate::printc::global_data_name(arch, offset));
-    let same = matches!(ty.get_metatype(), type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN)
+    let same = matches!(ty.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN)
         && !ty.is_char_print()
         && !ty.is_enum_type();
+    let sign = (same && ty.get_metatype() == type_metatype::TYPE_INT).then(|| Rc::clone(&ty));
     let view = (!same).then(|| qualified_type(ty, VOLATILE));
-    Some(Access { base, object: Some(object_type(arch)?), view })
+    Some(Access { base, object: Some(object_type(arch)?), view, sign })
 }
 
 /// `ty`, or else an unsigned integer, when C has a scalar of `size` bytes.
@@ -169,7 +181,7 @@ pub(super) fn through_constant(
 ) -> Option<Access> {
     let through = |base| {
         let ty = scalar(arch, size, ty).unwrap_or_else(|| Rc::clone(ty));
-        Access { base, object: None, view: Some(qualified_type(ty, VOLATILE)) }
+        Access { base, object: None, view: Some(qualified_type(ty, VOLATILE)), sign: None }
     };
     let Some((name, delta)) = declared else {
         return access(fd, arch, loc, size, ty)

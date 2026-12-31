@@ -20,7 +20,7 @@
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Carmel entry save: the saved high word is local" min="1" max="1">^ +(uint2|unsigned int|xunknown2) v[0-9]+; // stack \+ 0x0$</stringmatch>
+<stringmatch name="Carmel entry save: the saved high word is local" min="1" max="1">^ +int2 v[0-9]+; // stack \+ 0x0$</stringmatch>
 <stringmatch name="Carmel entry save: no dangling address" min="0" max="0">Stack0000</stringmatch>
 <stringmatch name="Carmel entry save: both word addresses" min="2" max="2">^ +v[0-9]+ = &amp;v[0-9]+;$</stringmatch>
 </decompilertest>

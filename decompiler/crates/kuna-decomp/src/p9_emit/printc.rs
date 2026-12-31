@@ -3071,6 +3071,7 @@ impl PrintC {
         self.sign_plan = crate::kuna_typeround::plan(
             fd,
             arch.signedness,
+            arch.signedness_floor(),
             cast_sign,
             arch.types_impl(),
             |high| {
@@ -13974,11 +13975,18 @@ impl PrintC {
         true
     }
 
-    /// The call `name(`, converted to the type of what it `read`s.
+    /// The call `name(`, converted to the type of what it `read`s. The assignment to a
+    /// signed variable converts by itself.
     fn push_port_call(&mut self, fd: &Funcdata, op: OpId, name: &str, read: Option<VarnodeId>) {
-        use type_metatype::{TYPE_UINT, TYPE_UNKNOWN};
-        let ty = read.and_then(|v| fd.vbank().get(v)).map(|v| std::rc::Rc::clone(v.get_type()));
-        if let Some(ty) = ty.filter(|ty| !matches!(ty.get_metatype(), TYPE_UINT | TYPE_UNKNOWN)) {
+        use type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+        let read = read.and_then(|v| fd.vbank().get(v));
+        let assigned = read.is_some_and(|v| v.is_explicit());
+        let ty = read.map(|v| std::rc::Rc::clone(v.get_type())).filter(|ty| match ty.get_metatype() {
+            TYPE_UINT | TYPE_UNKNOWN => false,
+            TYPE_INT => !assigned || ty.is_char_print() || ty.is_enum_type(),
+            _ => true,
+        });
+        if let Some(ty) = ty {
             self.push_cast_open(&ty, op);
         }
         self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
@@ -14034,7 +14042,7 @@ impl PrintC {
         else {
             return false;
         };
-        self.push_data_access(access, vn, op, loc);
+        self.push_data_access(fd, access, vn, op, loc);
         true
     }
 
@@ -14050,12 +14058,13 @@ impl PrintC {
         let Some(access) = crate::kuna_worddata::through_constant(fd, arch, &loc, size, &ty, declared) else {
             return false;
         };
-        self.push_data_access(access, ptr, op, &loc);
+        self.push_data_access(fd, access, ptr, op, &loc);
         true
     }
 
     fn push_data_access(
         &mut self,
+        fd: &Funcdata,
         access: crate::kuna_worddata::Access,
         vn: VarnodeId,
         op: OpId,
@@ -14067,6 +14076,10 @@ impl PrintC {
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
         }
+        let sign = access.sign.filter(|_| fd.obank().get(op).is_some_and(|o| !crate::kuna_worddata::assigns(fd, o, vn)));
+        if let Some(sign) = &sign {
+            self.push_cast_open(sign, op);
+        }
         if let Some(ty) = access.object {
             self.named_globals.record_word(loc.get_space().expect("word storage").get_index(), loc.get_offset(), &access.base, ty);
         }
@@ -14077,6 +14090,9 @@ impl PrintC {
             op_key(op),
             vn_key(vn),
         ));
+        if let Some(sign) = &sign {
+            self.push_cast_close(sign);
+        }
     }
 
     /// C++ `PrintC::opPtrsub` (printc.cc:953).  `&ptr->field` / `ptr->field`

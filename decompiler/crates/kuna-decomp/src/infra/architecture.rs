@@ -4652,6 +4652,7 @@ impl Architecture {
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
         ctx.signedness = self.signedness; // (kuna) signedness: a result
+        ctx.signedness_floor = self.signedness_floor();
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
         if self.float_globals {
             ctx.float_globals = self.kuna_float_globals.clone(); // (kuna) floatglobals
@@ -6465,6 +6466,15 @@ impl Architecture {
         Ok(())
     }
 
+    /// (kuna `signedness`) The narrowest integer whose sign may be decided. A sign is
+    /// safe to change from the width that C promotes to, the `int` of the compiler that
+    /// reads the output: a host's, with four bytes, or the target's own where the C is
+    /// written for that.
+    pub fn signedness_floor(&self) -> int4 {
+        let own = self.types.get_size_of_int();
+        if crate::kuna_wordc::applies(self) { own } else { own.max(4) }
+    }
+
     /// Finish the type factory: set up the default sizes (C++
     /// `types->setupSizes()`, the tail of `parseCompilerConfig` when no
     /// `<data_organization>` was registered).  Reads the architecture's default
@@ -6516,6 +6526,10 @@ impl Architecture {
                     if let (Some(v), Some(code)) = (read(child), self.manage().get_default_code_space()) {
                         self.types.set_code_pointer_org(v, code.get_word_size());
                     }
+                }
+                "undecided_int" => {
+                    let signed = child.get_attribute_value("signed").is_ok_and(|b| b == b"true");
+                    self.types.set_undecided_int_signed(signed);
                 }
                 "char_size" => {
                     if let Some(v) = read(child) {

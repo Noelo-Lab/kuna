@@ -145,15 +145,16 @@ pub(crate) fn result_type(data: &mut Funcdata, ty: Rc<Datatype>) -> Rc<Datatype>
     data.kuna_set_signed_result(false);
     let open = crate::kuna_typeround::is_undecided_integer(&ty);
     if !data.get_arch().signedness.is_active()
-        || ty.get_size() != 4
+        || !(data.get_arch().signedness_floor..=4).contains(&ty.get_size())
         || !(open || crate::kuna_typeround::is_plain_integer(&ty))
     {
         return ty;
     }
     let returned = Returned::of(data);
+    let word_default = ty.get_size() < 4 && crate::kuna_wordsign::default(data) == Some(true);
     let signed = if open {
-        let int = data.get_arch().types().and_then(|t| t.get_base(4, type_metatype::TYPE_INT).ok());
-        let Some(int) = int.filter(|_| returned.is_signed()) else { return ty };
+        let int = data.get_arch().types().and_then(|t| t.get_base(ty.get_size(), type_metatype::TYPE_INT).ok());
+        let Some(int) = int.filter(|_| returned.is_signed() || !returned.unsigned && word_default) else { return ty };
         data.kuna_set_signed_result(true);
         int
     } else {
@@ -161,7 +162,7 @@ pub(crate) fn result_type(data: &mut Funcdata, ty: Rc<Datatype>) -> Rc<Datatype>
     };
     for vn in returned.follow {
         let open = data.vbank().get(vn).is_some_and(|v| {
-            v.get_size() == 4 && crate::kuna_typeround::is_undecided_integer(v.get_type_def_facing())
+            v.get_size() == signed.get_size() && crate::kuna_typeround::is_undecided_integer(v.get_type_def_facing())
         });
         if open {
             data.vn_update_type(vn, Rc::clone(&signed));

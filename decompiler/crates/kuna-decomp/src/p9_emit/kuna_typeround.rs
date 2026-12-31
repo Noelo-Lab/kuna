@@ -110,7 +110,8 @@
 //! compiled where `int` is 4 bytes however small the target's cspec
 //! `<data_organization><integer_size>` is (it is 2 on avr8gcc, avr8egcc,
 //! TI_MSP430, TI_MSP430X, CR16, PIC24 and x86-16).  The floor is therefore
-//! `max(4, TypeFactory::get_size_of_int())` - see [`MIN_PROMOTION_SIZE`].
+//! `max(4, TypeFactory::get_size_of_int())`, except where the output is C for the target's
+//! own compiler: [`signedness_floor`](crate::architecture::Architecture::signedness_floor).
 //! (Reduced from `findutils` `find -O2` `sub_bac0`, where re-declaring a `short`
 //! unsigned left `if ((v2 == v8) || (v8 == -1)) break;` in place and made the
 //! `break` dead; `tests/stages/kuna-signedness.xml` pins that case on x86-64 and
@@ -193,16 +194,6 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{HighVariableId, OpId, VarnodeId};
 use crate::dtype::{sub_metatype, type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
-
-/// The narrowest declaration this pass will re-sign, in bytes.
-///
-/// C's integer promotions run before every operator, and which extension is
-/// performed is read off the declaration, so below the promotion width nothing in
-/// [`classify_reader`]'s neutral half is neutral.  The promotion width that
-/// decides that is the one of the compiler reading kuna's output - `int` is 4
-/// bytes there - and *not* the target's `<data_organization><integer_size>`, which
-/// is 2 on avr8gcc, avr8egcc, TI_MSP430, TI_MSP430X, CR16, PIC24 and x86-16.
-const MIN_PROMOTION_SIZE: int4 = 4;
 
 /// (kuna) How the declared signedness of an integer local is chosen:
 /// `signedness upstream|auto|prefer-signed|prefer-unsigned`.
@@ -424,6 +415,16 @@ pub(crate) fn is_undecided_integer(dt: &Datatype) -> bool {
     }
 }
 
+/// The sign that the operations on `high` demand, `Some(None)` if they demand none, and
+/// `None` if they disagree or one of them is not understood.
+pub(crate) fn demanded_sign(fd: &Funcdata, high: HighVariableId) -> Option<Option<bool>> {
+    match evidence_for(fd, high, false).0 {
+        Evidence::None => Some(None),
+        Evidence::Signed => Some(Some(true)),
+        Evidence::Unsigned => Some(Some(false)),
+        Evidence::Veto => None,
+    }
+}
 /// How one reader of the value affects the decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReaderClass {
@@ -458,8 +459,8 @@ enum ReaderClass {
 /// conversion and an indirect branch all read the value in a way this pass does
 /// not model.
 ///
-/// Every classification here assumes the operand is at least [`MIN_PROMOTION_SIZE`]
-/// wide; `plan` enforces that before any of this is consulted.
+/// Every classification here assumes the operand is at least as wide as
+/// the floor; `plan` enforces that before any of this is consulted.
 fn classify_reader(opc: OpCode, slot: int4) -> ReaderClass {
     use OpCode::*;
     use ReaderClass::*;
@@ -779,6 +780,7 @@ fn evidence_walk(fd: &Funcdata, high: HighVariableId, castsign: bool, cs: &mut C
 pub fn plan(
     fd: &Funcdata,
     policy: SignPolicy,
+    floor: int4,
     castsign: bool,
     types: &dyn TypeFactory,
     decl_type_of: impl Fn(HighVariableId) -> Option<Rc<Datatype>>,
@@ -830,13 +832,8 @@ pub fn plan(
         // The neutral half of `classify_reader` is only neutral at a fixed width,
         // so a narrow local is simply never re-declared.
         //
-        // The width that matters is the `int` of whoever reads and compiles this
-        // C, not the target's: emitted C is read on a host where `int` is 4 bytes
-        // whatever `<integer_size>` the target's cspec declares (it is 2 on
-        // avr8gcc, avr8egcc, TI_MSP430, TI_MSP430X, CR16, PIC24 and x86-16).  The
-        // floor is therefore 4, raised to the target's own promotion width when
-        // that is wider.
-        if cur.get_size() < types.get_size_of_int().max(MIN_PROMOTION_SIZE) {
+        // See `Architecture::signedness_floor` for whose `int` that is.
+        if cur.get_size() < floor {
             continue;
         }
         if frame_local

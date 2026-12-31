@@ -2479,6 +2479,7 @@ impl Action for ActionOutputPrototype {
         Some(Box::new(ActionOutputPrototype { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+        crate::kuna_wordsign::settle(data); // (kuna) before either half of the prototype takes a type
         // C++ coreaction.cc:4999 — ActionOutputPrototype::apply.
         // The real `fspec::FuncProto` is now on `Funcdata` (proto-recovery wave).
         // Where the W4 ScopeLocal would attach a `ProtoStoreSymbol`, the merged

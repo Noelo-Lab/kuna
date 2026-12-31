@@ -90,13 +90,13 @@ f4ffbf 0382cf
 <stringmatch name="Carmel port writes: the young write of a caller lands" min="1" max="1">ext_write_port\(\(uint2\)pendingExtYoungAt &amp; 0x1ff,pendingExtYoungV\);</stringmatch>
 <stringmatch name="Carmel port writes: a write in the last return slot is kept" min="1" max="1">pendingExtYoungAt = 0x8047;</stringmatch>
 <stringmatch name="Carmel port writes: with its word" min="1" max="1">pendingExtYoungV = 0x5678;</stringmatch>
-<stringmatch name="Carmel port writes: two reads come before the write" min="1" max="1">v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);
-v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);
+<stringmatch name="Carmel port writes: two reads come before the write" min="1" max="1">v[0-9]+ = ext_read\(0x046 /\* port \*/\);
+v[0-9]+ = ext_read\(0x046 /\* port \*/\);
 ext_write\(0x046 /\* port \*/,0x1234\);
-v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);</stringmatch>
-<stringmatch name="Carmel port writes: two reads after the call come before the write" min="1" max="1">v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);
-v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);
+v[0-9]+ = ext_read\(0x046 /\* port \*/\);</stringmatch>
+<stringmatch name="Carmel port writes: two reads after the call come before the write" min="1" max="1">v[0-9]+ = ext_read\(0x047 /\* other \*/\);
+v[0-9]+ = ext_read\(0x047 /\* other \*/\);
 ext_write\(0x047 /\* other \*/,pendingExtYoungV\);
-v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);</stringmatch>
+v[0-9]+ = ext_read\(0x047 /\* other \*/\);</stringmatch>
 <stringmatch name="Carmel port writes: a caller can leave a write to IO instead" min="3" max="3">io_write_port\(pendingExt(Ready|Middle|Young)At,pendingExt(Ready|Middle|Young)V\);</stringmatch>
 </decompilertest>

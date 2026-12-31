@@ -1048,6 +1048,8 @@ pub struct ArchContext {
     /// (kuna `signedness`) How the sign of a result is chosen. Read by
     /// [`result_type`](crate::kuna_resultsign::result_type).
     pub signedness: crate::kuna_typeround::SignPolicy,
+    /// (kuna `signedness`) [`Architecture::signedness_floor`](crate::architecture::Architecture::signedness_floor).
+    pub signedness_floor: kuna_base::types::int4,
     /// (kuna `callrettype`) The output language is C, which converts a `void *`
     /// to or from a pointer to an object on assignment, so a refused call result
     /// assigned across that pair needs no cast. Read by
@@ -2098,6 +2100,7 @@ impl ArchContext {
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
             signedness: crate::kuna_typeround::SignPolicy::Upstream, // (kuna) option signedness
+            signedness_floor: 4,         // (kuna) option signedness
             call_ret_void_c: false,      // (kuna) option callrettype, C output
             float_globals: None,         // (kuna) option floatglobals
             float_globals_pending: false,

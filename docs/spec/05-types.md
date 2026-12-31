@@ -255,6 +255,10 @@ all means the target aliases it to `double` (MSVC, ARM32), which is the fallback
 `setup_sizes` applies. Consumers must therefore treat a long-double width as an
 approximation to name, never as a layout guarantee.
 
+`<undecided_int signed="true"/>` makes an integer of the target's `int` signed where
+nothing shows its sign (`TypeFactory::undecided_int_signed`, 09 §9.3). Only the Carmel
+spec has it.
+
 `<pointer_size>` is the width of a data pointer. A compiler spec whose function
 pointers are stored differently adds `<code_pointer_size>`
 (`TypeFactory::get_code_pointer_org`). A declared pointer to a function type then
