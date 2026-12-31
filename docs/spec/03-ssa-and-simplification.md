@@ -5827,7 +5827,9 @@ address keep the existing removal rules.
 **Block-graph cleanup** (mainloop tail): `ActionUnreachable` deletes blocks
 flow cannot reach (`Funcdata::remove_unreachable_blocks`); `ActionDoNothing`
 (repeat-apply) and `ActionLateDoNothing` splice out empty do-nothing blocks
-early and late; `ActionRedundBranch` removes a branch whose target join adds
+early and late (the late one keeps one of two empty arms, since without either
+their branch would lead twice to one block, and no `if` around it could be
+structured); `ActionRedundBranch` removes a branch whose target join adds
 nothing (the redundant-join splice); and `ActionDeterminedBranch` converts a
 CBRANCH whose condition has simplified to a constant into an unconditional
 branch, severing the dead edge
