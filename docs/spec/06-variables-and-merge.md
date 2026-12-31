@@ -3657,6 +3657,11 @@ still sees the binding and keeps the dynamic temporary a distinct variable.
 
 ## 6.4 kuna extensions
 
+**An integer read from a union.** A copy inserted to shorten a live range
+keeps the common integer type of the fields when every redirected reader
+copies that type or joins integers of the same width. A join can change the
+signedness, not the bits. Mixed field types do not qualify.
+
 Shipped defaults below are the `phases.toml` settable rows (mirrored into
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs
 (reset_defaults_internal)`); module doc-comments in this folder predate the
@@ -4497,6 +4502,20 @@ address-tied memory retains its physical aliasing. A native byte-hash/pointer
 fixture checks that independent RAX values remain separately typed, including a
 pointer branch join, with and without a declared prototype in both stackviews
 modes.
+
+The tie covers only the values as wide as the returned one. `mergeAddrTied`
+collects every value that overlaps the register in one window, so the low half of
+an argument or of a call's result (`w0` in `x0`, `eax` in `rax`) was grouped with
+the tied variable as a piece of it, and `markInternalCopies` hid the `SUBPIECE`
+that defines the half as a copy of the variable onto itself. The half is no part of
+the variable's symbol, though: it prints under a name of its own, which nothing
+assigned, or under the name of a parameter in the same register. A storage range
+in which no value is address-tied therefore stays out of the window
+(`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_merge.rs
+(addr_tied_ranges)`): its value is a separate variable with a printed assignment,
+or a cast of the wide one (`!(int)v1`). Pinned by
+`tests/stages/kuna-returnreg-lowhalf.xml` and
+`tests/stages/kuna-returnreg-lowhalf-x64.xml`.
 
 
 ### Shared stack-object views
