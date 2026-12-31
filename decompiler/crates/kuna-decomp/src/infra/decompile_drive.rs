@@ -2679,6 +2679,7 @@ fn decompile_func_full_with_objects_inner(
     object_assertions: &[crate::kuna_stackobjectasserts::ObjectAssertion],
     purpose: DrivePurpose,
 ) -> KunaResult<Funcdata> {
+    use crate::p6_variables::kuna_storereach::StoreWalks;
     crate::kuna_armfloatreturn::park_float_library_prototypes(arch);
     // (kuna decompile-all watchdog) Arm the per-function deadline from the
     // driver-set budget (`kuna decompile-all --max-fn-seconds N` sets
@@ -2745,6 +2746,7 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       walks: StoreWalks,
                        narrow: bool,
                        zero_runs: bool,
                        withdrawn: Option<&Option<String>>,
@@ -2771,6 +2773,7 @@ fn decompile_func_full_with_objects_inner(
         crate::kuna_stackobjectasserts::seed(&mut fd, object_assertions);
         fd.seed_prior_names(prior_names.clone());
         fd.set_kuna_record_names(record_names);
+        fd.follow_stack_store_walks(walks);
         if unguarded {
             fd.withdraw_stack_store_guard();
         }
@@ -3054,7 +3057,11 @@ fn decompile_func_full_with_objects_inner(
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
                 // window cut to four elements, when the whole window reached past them,
-                // and otherwise (or when that spoils too) without the guard. Before each
+                // and otherwise (or when that spoils too) without the guard. First of all,
+                // where a guard went over a pointer the analysis could not follow, it is
+                // analyzed again with that pointer's walk (`pointer_walk`) and the cut
+                // window, and once more with the array it walks laid out
+                // (`recover_backing`); if that spoils, the steps go on from the analysis without walks. Before each
                 // of these steps a function with a run over the zero stores after an array
                 // is tried without runs, so a run never weakens the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
@@ -3064,11 +3071,13 @@ fn decompile_func_full_with_objects_inner(
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
+                let mut walks = StoreWalks::Off;
+                let mut walked = false;
                 let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, walks, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -3076,8 +3085,18 @@ fn decompile_func_full_with_objects_inner(
                     // The guard is judged on the first analysis only, as before.
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
-                        if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
-                            if zero_runs && fd.zero_run_seen() {
+                        if reattempts == 0
+                            && !unguarded
+                            && (fd.stack_store_guard_spoiled() || (!walked && fd.unfollowed_store_seen()))
+                        {
+                            if walks == StoreWalks::Followed {
+                                walks = StoreWalks::LaidOut;
+                            } else if walks == StoreWalks::LaidOut {
+                                walks = StoreWalks::Off;
+                            } else if !walked && fd.unfollowed_store_seen() {
+                                walks = StoreWalks::Followed;
+                                walked = true;
+                            } else if zero_runs && fd.zero_run_seen() {
                                 zero_runs = false;
                             } else if !narrow && fd.stack_store_guard_widened() {
                                 narrow = true;
@@ -3101,7 +3120,8 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, narrow, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
+                    match attempt(None, unguarded, walks, narrow || walks != StoreWalks::Off, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
+                        Err(_) if walks != StoreWalks::Off => walks = StoreWalks::Off,
                         Err(_) if !replace_on_error => break,
                         next => result = next,
                     }

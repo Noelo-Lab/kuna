@@ -3207,6 +3207,21 @@ int on = get();`) printed as `v1[10] = get()`
 guard is made again without runs before the guard is narrowed or given up
 (`tests/stages/kuna-storereach-zerorun.xml`).
 
+Where an analysis with the walks of the stores (chapter 03) spoils the guard,
+the next one (`kuna_storereach.rs (StoreWalks)`)
+lays out as one array what a wider
+store through such a pointer may write: from its lowest start to the end of the
+last slot its guard keeps. The code may take the address of an inner element
+(gcc computes a wrapped pointer from `&t[3]`), which otherwise ends the array
+there (`kuna_storereach.rs (recover_backing)`). Only plain integer hints are
+joined, a slot read whole in another size
+ends the array (the stack protector's slot above an array of words), and a walk
+whose step is wider than the store, over a field of each structure, is left
+alone. The guard then holds when every start of the walk lies in an array of
+fitting elements, or one past the end of an array another start enters, and
+those arrays hold every slot the guard keeps
+(`kuna_storereach.rs (walks_arrays)`).
+
 The second is where an open range ends, which matters when the index is not
 bounded (`u.b[i]`, or a walk that starts at `&u.b[i]`). `RangeHint::attempt_join`
 lets an open range absorb a constant COPY slot even when the slot is wider than
