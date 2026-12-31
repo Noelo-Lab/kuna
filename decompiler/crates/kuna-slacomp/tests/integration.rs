@@ -7,6 +7,8 @@ mod constructor_builder;
 
 #[path = "context_lookahead.rs"]
 mod context_lookahead;
+#[path = "context_next_address.rs"]
+mod context_next_address;
 
 #[path = "encode_roundtrip.rs"]
 mod encode_roundtrip;
