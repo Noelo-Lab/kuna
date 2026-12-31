@@ -85,7 +85,7 @@ fn pc_read_needs_an_owned_body_without_a_named_inner_entry() {
 fn stage_image_matches_authored_bytes() {
     assert_eq!(
         include_bytes!("fixtures/ppc-pc-read.elf").as_slice(),
-        fixture::image(false, false, true, false)
+        fixture::stage_image()
     );
 }
 
@@ -337,28 +337,35 @@ fn bcl_to_a_helper_that_returns_into_the_skipped_words_remains_a_call() {
 /// The literal load may be scheduled after unrelated instructions.
 #[test]
 fn pc_read_literal_load_may_follow_other_instructions() {
-    let code = [
-        0x7c08_02a6, // mflr r0
-        0x429f_0009, // bcl 20,31,0x100c
-        7,
-        0x7d28_02a6, // mflr r9
-        0x93e1_fffc, // stw r31,-4(r1)
-        0x7c3f_0b78, // mr r31,r1
-        0x1c63_0003, // mulli r3,r3,3
-        0x7d49_03a6, // mtctr r10
-        0x7d49_02a6, // mfctr r10
-        0x8129_0000, // lwz r9,0(r9)
-        0x7c63_4a14, // add r3,r3,r9
-        0x7c08_03a6, // mtlr r0
-        0x4e80_0020, // blr
-    ];
-    for little in [false, true] {
-        let path = common::scratch_file("elf-pc-read-scheduled", "elf");
-        std::fs::write(&path, fixture::image_with_code(little, &code)).unwrap();
-        let (out, err, status) = common::run_kuna(&["decompile", path.to_str().unwrap(), "bump", "--mode", "fast"]);
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(status, 0, "{out}\n{err}");
-        assert!(out.contains("return a0 * 3 + 7;") && !out.contains("halt_baddata"), "little={little}: {out}");
+    for (first, second, captures_pc) in [
+        (0x7d49_03a6, 0x7d49_02a6, true), // mtctr r10; mfctr r10
+        (0x3940_fff8, 0x7d1f_546e, true), // li r10,-8; lfsux f8,r31,r10
+        (0x3940_fff8, 0x7d3f_546e, true), // li r10,-8; lfsux f9,r31,r10
+        (0x3940_fff8, 0x7d1f_54ee, true), // li r10,-8; lfdux f8,r31,r10
+        (0x3940_fff8, 0x7d3f_54ee, true), // li r10,-8; lfdux f9,r31,r10
+        (0x3940_fff8, 0x7d09_546e, false), // li r10,-8; lfsux f8,r9,r10
+        (0x3940_fff8, 0x7d09_54ee, false), // li r10,-8; lfdux f8,r9,r10
+        // Reserved encodings with bit 0 set or RA zero keep the conservative check.
+        (0x3940_fff8, 0x7d3f_546f, false),
+        (0x3940_fff8, 0x7d3f_54ef, false),
+        (0x3940_fff8, 0x7d20_546e, false),
+        (0x3940_fff8, 0x7d20_54ee, false),
+    ] {
+        let code = fixture::scheduled_code(first, second);
+        for little in [false, true] {
+            let path = common::scratch_file("elf-pc-read-scheduled", "elf");
+            std::fs::write(&path, fixture::image_with_code(little, &code)).unwrap();
+            let (out, err, status) = common::run_kuna(&["decompile", path.to_str().unwrap(), "bump", "--mode", "fast"]);
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(status, 0, "{out}\n{err}");
+            let call = out.contains("sub_100c(");
+            let result = out.contains("return a0 * 3 + 7;");
+            if captures_pc {
+                assert!(result && !call && !out.contains("halt_baddata"), "little={little} op={second:x}: {out}");
+            } else {
+                assert!(call && !result, "little={little} op={second:x}: {out}");
+            }
+        }
     }
 }
 

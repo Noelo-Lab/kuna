@@ -25,7 +25,7 @@ fn lone_kuna(tag: &str) -> PathBuf {
 fn run_alone(dir: &Path, args: &[&str]) -> Output {
     let exe = dir.join(format!("kuna{}", std::env::consts::EXE_SUFFIX));
     let child = {
-        let _setup = PROCESS_SETUP.lock().unwrap();
+        let _setup = PROCESS_SETUP.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::copy(env!("CARGO_BIN_EXE_kuna"), &exe).expect("copy kuna");
         Command::new(&exe)
             .current_dir(dir)
@@ -78,12 +78,18 @@ fn a_lone_kuna_compiles_a_slaspec_with_its_built_in_compiler() {
 
 #[test]
 fn the_hidden_console_subcommand_is_decomp_dbg() {
-    let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
-        .arg("decomp_dbg")
-        .env_remove("SLEIGHHOME")
-        .stdin(Stdio::null())
-        .output()
-        .expect("run kuna decomp_dbg");
+    let child = {
+        let _setup = PROCESS_SETUP.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .arg("decomp_dbg")
+            .env_remove("SLEIGHHOME")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run kuna decomp_dbg")
+    };
+    let out = child.wait_with_output().expect("wait for kuna decomp_dbg");
     assert_eq!(out.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("Could not discover root of Ghidra installation"),

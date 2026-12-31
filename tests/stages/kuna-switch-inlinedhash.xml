@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A switch on the low bits of a hash inlined into its index (gcc -O2
+    -funroll-all-loops). Each `h ^= h << a` reads h twice, so eighteen of them
+    give the walk to the switch variable 2^19 paths, under its limit.
+
+      int pick(unsigned long h)
+      {
+        for (int i = 0; i < 6; i++) { h ^= h << 13; h ^= h >> 7; h ^= h << 17; }
+        switch (h & 7) { case 0: return 11; ... case 7: return h + 9; }
+      }
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4889f848c1e00d4831f84889c248c1ea074831c24889d148c1e1114831d14889ce48c1e60d4831ce4889f748c1ef074831f74989f849c1e0114c31c74989f949c1e10d4c31cf4989fa49c1ea074c31d7
+4989fb49c1e3114c31df4889f848c1e00d4831c74889fa48c1ea074831d74889f948c1e1114831cf4889fe48c1e60d4831f74989f849c1e8074c31c74989f949c1e1114c31cf4989fa49c1e20d4c31d7
+4989fb49c1eb074931fb4c89d848c1e0114c31d84183e30742ff24dd0004100083c009c30f1f400048c1e809c30f1f00488905292f0000b803000000c30f1f008d0480c30f1f400048c7050d2f000000
+000000b84d000000c30f1f8000000000f7d8c30f1f44000083f055c3b80b000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100400" readonly="true">
+0c01100000000000c800100000000000d000100000000000e000100000000000e80010000000000000011000000000000801100000000000c000100000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="pick"/>
+</binaryimage>
+<script>
+<com>lo fu pick</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="a switch on a hash inlined into its index keeps its table" min="7" max="8">^ *case [0-7]:</stringmatch>
+</decompilertest>
