@@ -140,6 +140,7 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
     let serial = [Some(("struct_100".into(), Some(request(4))))];
     let renamed = super::rename_result(&r, Some(&own), &serial, &[]).unwrap();
     assert_eq!(renamed.code.as_deref(), Some("struct_100 *p; sink(&v1);"));
+    assert_eq!(renamed.viewed_records, ["struct_100"]);
     assert_eq!(renamed.pointerargs.as_ref().unwrap().calls[0].position.column, 19);
     assert_eq!(renamed.pointerargs.as_ref().unwrap().names[0].position.column, 20);
     let site = &renamed.pointerargs.as_ref().unwrap().fields[0];

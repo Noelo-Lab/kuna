@@ -23,10 +23,21 @@ pub fn entry(addr: &Address) -> Option<Entry> {
 pub enum Kind {
     /// A character pointer: `char *`, `unsigned char *`, `undefined1 *`.
     BytePointer,
+    /// A parameter pointing at a non-byte integer.
+    IntegerPointer,
     /// Any other pointer, or an array, which a call passes as its address.
     Pointer,
     /// An integer, or an unknown value of 1, 2, 4 or 8 bytes.
     Integer,
+}
+
+/// For final declarations distinguish integer pointers from compatible union pointers.
+pub(crate) fn parameter_kind(ty: &Rc<Datatype>) -> Option<Kind> {
+    let k = kind(ty)?;
+    if k == Kind::Pointer && ty.get_ptr_to().is_some_and(|to| kind(&to) == Some(Kind::Integer)) {
+        return Some(Kind::IntegerPointer);
+    }
+    Some(k)
 }
 
 /// The [`Kind`] of `ty`, or `None` for one no rule here decides.
@@ -67,6 +78,8 @@ pub enum Site {
     /// `&name` of a whole byte local: it meets an integer only, since C accepts
     /// it for any character pointer.
     ByteAddressOf,
+    /// The address of a union field, not the address of its selected member.
+    UnionAddress,
     /// `&name` recorded while the printer suppresses casts (`nocastprinting`):
     /// it meets a character pointer of another spelling only, the one cast made
     /// before integers were matched.
@@ -253,7 +266,7 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
                 position: call.position,
                 expression: call.expression.clone(),
                 spelling: target.spelling.clone(),
-                whole: matches!(call.site, Site::Value(_)) || target.kind == Kind::Integer,
+                whole: matches!(call.site, Site::Value(_) | Site::UnionAddress) || target.kind == Kind::Integer,
             })
         })
         .collect();
@@ -266,6 +279,7 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
 /// were captured only where the cast passes the same bits. An address meets a
 /// character pointer of another spelling, or any integer; a pointer or array
 /// value meets an integer, and an integer value of the slot's width a pointer.
+/// A union field address also needs a cast for an integer pointer.
 /// The cast states the bits the call passes, so the C compiles where C would
 /// otherwise refuse the conversion.
 fn casts(call: &Call, target: &Parameter) -> bool {
@@ -273,8 +287,9 @@ fn casts(call: &Call, target: &Parameter) -> bool {
         Site::AddressOf => match target.kind {
             Kind::BytePointer => target.spelling != call.actual,
             Kind::Integer => true,
-            Kind::Pointer => false,
+            Kind::Pointer | Kind::IntegerPointer => false,
         },
+        Site::UnionAddress => matches!(target.kind, Kind::BytePointer | Kind::IntegerPointer | Kind::Integer),
         Site::ByteAddressOf => target.kind == Kind::Integer,
         Site::AddressNoCasts => target.kind == Kind::BytePointer && target.spelling != call.actual,
         Site::Value(Kind::Integer) => target.kind != Kind::Integer,
@@ -397,6 +412,8 @@ pub(crate) trait PrintedPointers {
 pub(crate) enum Emitted {
     /// The `&` this op prints.
     AddressOf(OpId),
+    /// Field token ending a union address and the start of its `&`.
+    UnionField(OpId, usize),
     /// The name or string literal this varnode prints as.
     Value(VarnodeId),
     /// The name or string literal this op prints, an array's name decaying to

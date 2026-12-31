@@ -33,10 +33,12 @@
 //! overwrites is still read -- a result in `xmm0` that its recovered output
 //! does not hold.
 //!
-//! Three kinds of target are retyped:
+//! Four kinds of target are retyped:
 //!
 //! * a value of another type, which today is cast to `void *` at the call: the
 //!   cast is to the call's own type instead;
+//! * a constant address (`(*(void (*)(int))0x1230)(5)`), cast at the call too: no
+//!   variable holds it that could be declared;
 //! * an expression (`*(void **)p`, `((void **)a0)[9]`): its value and, through
 //!   the loads and pointer arithmetic it is computed by, the pointers it is read
 //!   through, so the cast already printed on the way names the function pointer;
@@ -180,6 +182,40 @@ pub fn callable_cast(data: &mut Funcdata, op: OpId, slot: int4, cast: Option<Rc<
     Some(built.unwrap_or(cast))
 }
 
+fn matches_stated_call(pieces: &PrototypePieces, nargs: usize) -> bool {
+    let fixed = pieces.intypes.len();
+    let arity = if pieces.has_open_input_tail() { fixed <= nargs } else { fixed == nargs };
+    let returned = pieces.outtype.iter().filter(|t| t.get_metatype() != type_metatype::TYPE_VOID);
+    arity && returned.chain(&pieces.intypes).all(|t| spellable(t, t.get_size()))
+}
+
+/// A site declaration describes the conversion at the call, not the type
+/// of the slot. A slot can already be a function pointer, but with another
+/// signature. Unlike inference, this needs no guess from live clobbers.
+pub(crate) fn stated_target_cast(data: &Funcdata, op: OpId, cur: &Datatype, casting: bool) -> Option<Rc<Datatype>> {
+    if !data.get_arch().call_target_c {
+        return None;
+    }
+    let pieces = stated_pieces(data, op)?;
+    let o = data.obank().get(op)?;
+    let fixed = pieces.intypes.len();
+    let args = (o.num_input() - 1) as usize;
+    if !matches_stated_call(&pieces, args) {
+        return None;
+    }
+    let tlst = data.get_arch().types_rc()?;
+    let code = tlst.get_type_code_proto(&pieces).ok()?;
+    let built = code.get_code_prototype()?;
+    if !casting && cur.get_ptr_to().is_some_and(|to| to.get_code_prototype().is_some_and(|p| same_prototype(p, built))) {
+        return None;
+    }
+    if !passes_like_the_call(data, op, built, fixed, o.get_out()) {
+        return None;
+    }
+    let size = data.vbank().get(o.get_in(0)?)?.get_size();
+    tlst.get_type_pointer(size, code, o.get_addr().get_space()?.get_word_size()).ok()
+}
+
 /// Is `ty` a pointer to a function with a prototype.
 fn function_pointer(ty: &Datatype) -> bool {
     ty.get_metatype() == type_metatype::TYPE_PTR
@@ -317,15 +353,20 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
     let nargs = pieces.intypes.len();
     if let Some(stated) = stated_pieces(data, op) {
         let fixed = stated.intypes.len();
-        let arity = if stated.has_open_input_tail() { fixed <= nargs } else { fixed == nargs };
-        let returned = stated.outtype.iter().filter(|t| t.get_metatype() != type_metatype::TYPE_VOID);
-        if !arity || !returned.chain(&stated.intypes).all(|t| spellable(t, t.get_size())) {
+        if !matches_stated_call(&stated, nargs) {
             return None;
         }
         pieces.outtype = stated.outtype.or(pieces.outtype);
         pieces.intypes = stated.intypes;
         pieces.innames.truncate(fixed);
         pieces.first_var_arg_slot = stated.first_var_arg_slot;
+    }
+    // A call of a constant that gains a type gains a compiler's approval with it.
+    if data.vbank().get(target)?.is_constant()
+        && stated_pieces(data, op).is_none()
+        && crate::p4_calls::kuna_forwardedargs::may_be_missing(data, op)
+    {
+        return None;
     }
     if clobber_is_read(data, op) {
         return None;
@@ -452,18 +493,20 @@ pub fn retype_call_targets(data: &mut Funcdata) {
         else {
             continue;
         };
-        let Some(high) = data.vbank().get(target).filter(|v| !v.is_constant()).and_then(|v| v.get_high()) else {
+        let Some(v) = data.vbank().get(target) else { continue };
+        // A constant has no variable to declare, so its call casts it.
+        let high = v.get_high().filter(|_| !v.is_constant());
+        if high.is_none() && !v.is_constant() {
             continue;
-        };
+        }
         let current = data.vn_high_type_read_facing(target, op);
         if function_pointer(&current) {
             continue;
         }
         let Some(ty) = call_type(data, tlst, op) else { continue };
-        if uncallable_pointer(&current) {
-            groups.entry(high).or_default().push((op, ty));
-        } else {
-            casts.push((op, ty));
+        match high.filter(|_| uncallable_pointer(&current)) {
+            Some(high) => groups.entry(high).or_default().push((op, ty)),
+            None => casts.push((op, ty)),
         }
     }
     for (op, ty) in casts {
@@ -544,26 +587,16 @@ pub fn declarable_in_record(ty: &Datatype) -> bool {
 /// The record and the field the target of `op` is printed as a read of
 /// (`o->fn`), when that field is a pointer C cannot call ([`uncallable_pointer`]).
 fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, String)> {
-    let (mut rec, mut off) = read_from_record(data, op)?;
-    for _ in 0..8 {
-        if rec.get_metatype() != type_metatype::TYPE_STRUCT {
-            return None;
-        }
-        let field = (0..).map_while(|i| rec.get_field(i)).find(|f| {
-            f.offset <= off && off < f.offset + f.field_type.get_size().max(1)
-        })?;
-        if field.offset == off && uncallable_pointer(&field.field_type) {
-            let name = field.name.clone();
-            return Some((rec, name));
-        }
-        off -= field.offset;
-        rec = Rc::clone(&field.field_type);
-    }
-    None
+    let (ptr, addresses) = read_from_record(data, op)?;
+    let (rec, off) = uncallable_member(&ptr, addresses)?;
+    let field = (0..).map_while(|i| rec.get_field(i)).find(|f| f.offset == off)?;
+    let name = field.name.clone();
+    Some((rec, name))
 }
 
-/// The type the target of `op` is loaded through a pointer to, and the offset
-/// in it, when the target is an implied load (`*(p + off)`).
+/// The pointer the target of `op` is loaded through, and the offset the load
+/// adds to it in its space's addressable units, when the target is an implied
+/// load (`*(p + off)`).
 fn read_from_record(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4)> {
     let target = data.obank().get(op)?.get_in(0)?;
     let v = data.vbank().get(target).filter(|v| v.is_implied() && v.is_written())?;
@@ -575,7 +608,7 @@ fn read_from_record(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         .filter(|a| a.is_implied() && a.is_written())
         .and_then(|a| a.get_def())
         .filter(|d| data.obank().get(*d).is_some_and(|o| o.code() == OpCode::CPUI_PTRSUB));
-    let (base, at, off) = match ptrsub {
+    let (base, at, addresses) = match ptrsub {
         Some(d) => {
             let o = data.obank().get(d)?;
             let c = data.vbank().get(o.get_in(1)?).filter(|c| c.is_constant())?;
@@ -583,7 +616,28 @@ fn read_from_record(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         }
         None => (addr, at, 0),
     };
-    Some((data.vn_high_type_read_facing(base, at).get_ptr_to()?, off))
+    Some((data.vn_high_type_read_facing(base, at), addresses))
+}
+
+/// The record behind `ptr`, or nested in it, that declares a pointer C cannot
+/// call at `addresses`, and that field's byte offset in the record.
+fn uncallable_member(ptr: &Datatype, addresses: int4) -> Option<(Rc<Datatype>, int4)> {
+    let mut off = addresses.checked_mul(int4::try_from(ptr.get_word_size().unwrap_or(1)).ok()?)?;
+    let mut rec = ptr.get_ptr_to()?;
+    for _ in 0..8 {
+        if rec.get_metatype() != type_metatype::TYPE_STRUCT {
+            return None;
+        }
+        let field = (0..).map_while(|i| rec.get_field(i)).find(|f| {
+            f.offset <= off && off < f.offset + f.field_type.get_size().max(1)
+        })?;
+        if field.offset == off && uncallable_pointer(&field.field_type) {
+            return Some((rec, off));
+        }
+        off -= field.offset;
+        rec = Rc::clone(&field.field_type);
+    }
+    None
 }
 
 /// Does the call `op` print without a cast: the calls through its target agree

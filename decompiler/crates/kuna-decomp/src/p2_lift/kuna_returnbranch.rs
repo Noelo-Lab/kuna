@@ -87,6 +87,19 @@ impl<'a, F: Fn(u64) -> bool> Prefix<'a, F> {
         Prefix { data, known, previous: None, mode_switch, loads: Vec::new() }
     }
 
+    /// Forget each register that holds the value stated for its entry
+    /// ([`crate::kuna_entryregister`]). A RETURN to the address its register was
+    /// entered with is the return, not a jump to a known address.
+    fn forget_entry_values(&mut self) {
+        for stated in &self.data.get_arch().entry_registers {
+            let Some(space) = stated.loc.space.as_ref() else { continue };
+            let loc = Loc(space.get_index(), stated.loc.offset, stated.loc.size as i32);
+            if read_known(loc, space.is_big_endian(), &self.known) == Some(stated.val) {
+                self.known.retain(|(known, _)| !known.overlaps(loc));
+            }
+        }
+    }
+
     /// Temporaries do not survive their instruction.
     fn enter(&mut self, id: OpId) {
         let Some(op) = self.data.obank().get(id) else { return };
@@ -267,10 +280,15 @@ pub(crate) fn return_target(
         return None;
     }
     let mut prefix = Prefix::at_entry(data, mode_switch);
+    let mut returning = false;
     for (i, id) in data.obank().iter_dead().take(256).enumerate() {
         let op = data.obank().get(id).expect("live raw op");
         if i == 0 && !entry_prefix_starts_at(data, visited, op.get_addr()) {
             return None;
+        }
+        if !returning && op.get_addr() == ret.get_addr() {
+            returning = true;
+            prefix.forget_entry_values();
         }
         if id == target {
             return prefix.input(id, 0).filter(|&to| to != 0).map(|_| ReturnTarget::Computed);

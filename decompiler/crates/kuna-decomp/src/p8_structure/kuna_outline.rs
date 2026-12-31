@@ -365,13 +365,15 @@ fn merge_overlapping(mut v: Vec<Store>) -> Vec<Store> {
         match out.last_mut() {
             Some(prev)
                 if prev.key.0 == st.key.0
-                    && st.offset < prev.offset + prev.size.max(0) as uintb =>
+                    && prev.space.byte_distance(prev.offset, st.offset) < prev.size.max(0) as uintb =>
             {
                 // Overlaps the previous run; widen it if this one reaches further.
-                let end = st.offset + st.size.max(0) as uintb;
-                let prev_end = prev.offset + prev.size.max(0) as uintb;
-                if end > prev_end {
-                    prev.size = (end - prev.offset) as int4;
+                // Measured from the run's start in the space's own arithmetic, so
+                // a store that ends at a 64-bit stack's base (0) does not pass
+                // `u64::MAX`.
+                let reach = prev.space.byte_distance(prev.offset, st.offset) + st.size.max(0) as uintb;
+                if reach > prev.size.max(0) as uintb {
+                    prev.size = reach as int4;
                     prev.key = (prev.key.0, prev.offset, prev.size);
                 }
             }
@@ -859,6 +861,25 @@ impl OptionOutline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stores that end at a 64-bit stack's base (0) merge without passing
+    /// `u64::MAX`: an 8-byte slot at -8 and its halves are one 8-byte store, and
+    /// two halves widen to the slot.
+    #[test]
+    fn stores_ending_at_the_stack_base_merge() {
+        let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 0, 0));
+        let store = |offset: uintb, size: int4| Store {
+            key: (stack.get_index(), offset, size),
+            space: Rc::clone(&stack),
+            offset,
+            size,
+        };
+        let (slot, half) = (8u64.wrapping_neg(), 4u64.wrapping_neg());
+        let merged = |v: Vec<Store>| merge_overlapping(v).iter().map(|s| (s.offset, s.size)).collect::<Vec<_>>();
+        assert_eq!(merged(vec![store(slot, 8), store(slot, 4), store(half, 4)]), [(slot, 8)]);
+        assert_eq!(merged(vec![store(slot, 4), store(half, 4)]), [(slot, 4), (half, 4)]);
+        assert_eq!(merged(vec![store(slot, 6), store(half, 4)]), [(slot, 8)]);
+    }
 
     #[test]
     fn parse_off_is_empty() {

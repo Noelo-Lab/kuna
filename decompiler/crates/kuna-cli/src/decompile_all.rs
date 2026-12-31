@@ -25,7 +25,7 @@ use std::fmt::Write as _;
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::{
-    bootstrap_from_raw, ArmIsa, Bootstrap, ConsoleProgram, EntryLookupError,
+    ArmIsa, Bootstrap, ConsoleProgram, EntryLookupError,
     EntrySelector, FunctionEntry, ObjectLocation,
 };
 // The decompile loop + result shape live in the shared decompile-project core
@@ -121,10 +121,11 @@ pub(crate) struct Args {
     pub(crate) target: Option<String>,
     pub(crate) sleighpath: Option<String>,
     pub(crate) isa: Option<ArmIsa>,
-    /// Treat the input as one headerless, contiguous code image.
+    /// Treat the primary input as headerless code.
     pub(crate) raw_image: bool,
     /// Address assigned to raw file offset zero.
     pub(crate) base: Option<u64>,
+    pub(crate) raw_regions: Vec<RawRegion>,
     /// The concrete mode `auto` resolved to — passed verbatim to a `--jobs`
     /// worker so a shard cannot re-resolve a different preset.
     pub(crate) mode: &'static str,
@@ -199,6 +200,7 @@ impl Args {
             isa: None,
             raw_image: false,
             base: None,
+            raw_regions: Vec::new(),
             mode: "auto",
             jobs: 1,
             jobs_auto: false,
@@ -1925,6 +1927,66 @@ pub(crate) fn load_program_with_source(
     load_program_with_rust_profiles(args, defaults, request, observe_source)
 }
 
+#[derive(Clone)]
+pub(crate) struct RawRegion {
+    pub(crate) space: String,
+    pub(crate) base: u64,
+    pub(crate) path: String,
+    write: bool,
+    execute: bool,
+}
+
+impl RawRegion {
+    pub(crate) fn parse(spec: &str) -> Result<Self, String> {
+        let mut parts = spec.splitn(4, ':');
+        let (Some(space), Some(base), Some(mode), Some(path)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err("--raw-region requires SPACE:BASE:MODE:FILE".into());
+        };
+        if space.is_empty() || path.is_empty() || !matches!(mode, "r" | "rw" | "rx") {
+            return Err(format!("invalid --raw-region {spec:?}: expected SPACE:BASE:r|rw|rx:FILE"));
+        }
+        Ok(Self {
+            space: space.to_owned(),
+            base: parse_hex(base)?,
+            path: path.to_owned(),
+            write: mode == "rw",
+            execute: mode == "rx",
+        })
+    }
+
+    fn load(&self) -> Result<(String, kuna_console::engine::LoadRegion), String> {
+        let bytes = std::fs::read(&self.path).map_err(|e| format!("raw region {:?}: {e}", self.path))?;
+        let region = kuna_console::engine::LoadRegion::bytes(self.base, bytes)
+            .writable(self.write)
+            .executable(self.execute);
+        Ok((self.space.clone(), region))
+    }
+}
+
+/// Use the same file loading and address units for queries and discovery.
+pub(crate) fn load_raw(
+    boot: Bootstrap<'_, [String]>,
+    binary: &str,
+    base: u64,
+    regions: &[RawRegion],
+    entries: Option<&[u64]>,
+) -> kuna_base::error::KunaResult<ConsoleProgram> {
+    if regions.is_empty() {
+        return match entries {
+            Some(entries) => boot.raw(binary, base, entries),
+            None => boot.raw_view(binary, base),
+        };
+    }
+    let bytes = std::fs::read(binary)
+        .map_err(|e| kuna_base::error::KunaError::lowlevel(format!("{binary}: {e}")))?;
+    let primary = kuna_console::engine::LoadRegion::bytes(base, bytes).executable(true);
+    let regions = regions.iter().map(RawRegion::load).collect::<Result<_, _>>()
+        .map_err(kuna_base::error::KunaError::lowlevel)?;
+    boot.raw_regions(binary, primary, regions, entries)
+}
+
 fn load_program_with_rust_profiles(
     args: &Args,
     defaults: DriverDefaults,
@@ -1949,10 +2011,7 @@ fn load_program_with_rust_profiles(
 
     let spec_roots = spec_roots(args.sleighpath.as_deref());
     let target = args.target.as_deref().unwrap_or("");
-    let prog = if args.raw_image && matches!(defaults, DriverDefaults::RawView) {
-        Bootstrap::new(&spec_roots).target(target).arm_isa(args.isa)
-            .raw_view(&binary, args.base.expect("raw parser requires --base"))
-    } else if args.raw_image {
+    let prog = if args.raw_image {
         // (kuna `--jobs`) A raw image's discovery (`rawdiscover`) is a serial
         // sweep and descent, not the lane-parallel object walk, so the decode
         // lanes have nothing to run. Say so, rather than accept the flag and do
@@ -1973,13 +2032,13 @@ fn load_program_with_rust_profiles(
                 _ => None,
             })
             .collect();
-        bootstrap_from_raw(
+        let seeds = (!matches!(defaults, DriverDefaults::RawView)).then_some(entries.as_slice());
+        load_raw(
+            Bootstrap::new(spec_roots.as_slice()).target(target).arm_isa(args.isa),
             &binary,
-            target,
             args.base.expect("raw parser requires --base"),
-            &entries,
-            args.isa,
-            &spec_roots,
+            &args.raw_regions,
+            seeds,
         )
     } else {
         Bootstrap::new(&spec_roots).target(target).arm_isa(args.isa)
@@ -2131,13 +2190,12 @@ fn resolve_targets_with_policy(
     // loaded the image, and selecting on it would hide everything discovery
     // found from it.
     for selector in &args.addrs {
-        let selector = match (args.raw_image, selector) {
-            (true, EntrySelector::Numeric(entry)) => EntrySelector::Numeric(
+        let selector = match selector {
+            EntrySelector::Numeric(entry) => EntrySelector::Numeric(
                 prog.input_code_offset(*entry)
                     .map_err(|error| error.explain().to_string())?,
             ),
-            (true, _) => unreachable!("raw parser requires numeric entries"),
-            (false, selector) => selector.clone(),
+            selector => selector.clone(),
         };
         let entry = if require_body {
             prog.resolve_body_entry(&selector)
@@ -2977,6 +3035,7 @@ mod provenance_json_tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![LineMapping {
                 line_number: 3,
                 addresses: vec![0x401004, 0x401008],
@@ -3224,6 +3283,7 @@ pub(crate) fn parse_args_with_filters(
     let mut isa: Option<ArmIsa> = None;
     let mut raw_image = false;
     let mut base: Option<u64> = None;
+    let mut raw_regions = Vec::new();
     let mut saw_entry = false;
     let mut saw_language = false;
     let mut jobs: usize = 1;
@@ -3412,6 +3472,7 @@ pub(crate) fn parse_args_with_filters(
             "--isa" => isa = ArmIsa::parse(&take(argv, &mut i, "--isa")?)?,
             "--raw-image" => raw_image = true,
             "--base" => base = Some(parse_hex(&take(argv, &mut i, "--base")?)?),
+            "--raw-region" => raw_regions.push(RawRegion::parse(&take(argv, &mut i, "--raw-region")?)?),
             "--target" => target = Some(take(argv, &mut i, "--target")?),
             "--sleighpath" => sleighpath = Some(take(argv, &mut i, "--sleighpath")?),
             "-h" | "--help" => {
@@ -3513,6 +3574,9 @@ pub(crate) fn parse_args_with_filters(
     } else {
         if base.is_some() {
             return Err("--base requires --raw-image".into());
+        }
+        if !raw_regions.is_empty() {
+            return Err("--raw-region requires --raw-image".into());
         }
         if saw_entry {
             return Err("--entry requires --raw-image".into());
@@ -3659,6 +3723,7 @@ pub(crate) fn parse_args_with_filters(
             isa,
             raw_image,
             base,
+            raw_regions,
             mode: concrete_mode,
             jobs,
             jobs_auto,
@@ -3753,7 +3818,7 @@ fn usage_decompile_all() {
          \x20                   [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
-         \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
+         \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..] [--raw-region SPACE:BASE:MODE:FILE]...\n\
          \n\
          Decompile every CODE-backed function in one in-process load (load-once,\n\
          decompile-many).  --json emits {{binary,count,functions:[{{name,address,code,error,warnings,variables,..}}]}};\n\
@@ -3843,7 +3908,7 @@ fn usage_functions() {
          \x20               [--define-function S[-E][=N]|@FILE].. [--jobs N|auto] \\\n\
          \x20               [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20               [--mode auto|reliable|aggressive|fast] [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
-         \x20               [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
+         \x20               [--raw-image --target T --base VMA (--entry|--addr VMA)..] [--raw-region SPACE:BASE:MODE:FILE]...\n\
          \x20               [--rust-signature-manifest PATH (requires --summary --json)]\n\
          \x20               [--apply-rust-signatures PATH (trusted manifest; --jobs 1)]\n\
          \n\

@@ -250,6 +250,9 @@ fn rename_result(
         }
         for call in &mut record.calls {
             call.actual = text(&call.actual)?;
+            if call.site == kuna_decomp::kuna_pointerargs::Site::UnionAddress {
+                call.expression = text(&call.expression)?;
+            }
         }
         for site in &mut record.fields {
             site.record = text(&site.record)?;
@@ -268,6 +271,9 @@ fn rename_result(
     for t in &mut out.types {
         t.name = text(&t.name)?;
         t.definition = text(&t.definition)?;
+    }
+    for name in &mut out.viewed_records {
+        *name = text(name)?;
     }
     Some(out)
 }

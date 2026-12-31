@@ -154,6 +154,7 @@ mod tests {
             variables: Vec::new(),
             types: Vec::new(),
             globals: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: vec!["alias".into()],
             object_location: None,

@@ -29,9 +29,10 @@ const isColor = (v) => COLORS.includes(v);
 const unit = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
 const only = (m, keys) => Object.keys(m).every((k) => keys.includes(k));
 
-/** `c:<line>`, `h:<line>` (a line's heading in the assembly), `a:<insn>`, `b:<byte>` or `s:<stack slot>`. */
+/** `c:<line>`, `h:<line>` (a line's heading in the assembly), `a:<insn>`, `b:<byte's place>` or `s:<stack slot>`. */
 export function validAnchor(a) {
-  return typeof a === 'string' && /^(?:[ch]:[1-9]\d{0,5}|[ab]:0x[0-9a-f]{1,16}|s:-?\d{1,6})$/.test(a);
+  return typeof a === 'string' &&
+    /^(?:[ch]:[1-9]\d{0,5}|a:0x[0-9a-f]{1,16}|b:(?:[A-Za-z0-9_.]{1,64}:)?0x[0-9a-f]{1,16}(?:\+\d{1,2})?|s:-?\d{1,6})$/.test(a);
 }
 
 /** One person in the roster. */
@@ -39,11 +40,15 @@ function validMember(m) {
   return !!m && typeof m === 'object' && only(m, ['peer', 'name', 'color']) && isPeer(m.peer) && isName(m.name) && isColor(m.color);
 }
 
-/** A program as peers describe it: its name, size and SHA-256. */
+/** A program as peers describe it: its name, size and SHA-256, and the processor chosen for a file that names none. */
 function validFile(f) {
-  return !!f && typeof f === 'object' && only(f, ['name', 'size', 'hash']) && plain(f.name, 255) && f.name.trim().length > 0 &&
+  return !!f && typeof f === 'object' && only(f, ['name', 'size', 'hash', 'processor']) && plain(f.name, 255) && f.name.trim().length > 0 &&
+    (f.processor === undefined || (typeof f.processor === 'string' && /^[\w.:@-]{1,64}$/.test(f.processor))) &&
     !/[\\/]/.test(f.name) && Number.isSafeInteger(f.size) && f.size > 0 && f.size <= MAX_FILE && typeof f.hash === 'string' && HASH.test(f.hash);
 }
+
+/** Whether two descriptions are of one program, read as the same processor. */
+export const sameProgram = (a, b) => !!a && !!b && a.hash === b.hash && a.processor === b.processor;
 
 const ops = (list, max) => Array.isArray(list) && list.length <= max;
 
@@ -115,15 +120,15 @@ export function cleanName(v) {
 }
 
 /**
- * How peers describe a program: `{meta: {name, size, hash}}`, or `{problem}`
+ * How peers describe a program: `{meta: {name, size, hash, processor?}}`, or `{problem}`
  * when it cannot travel (over MAX_FILE). The name loses control characters
  * and path separators and is cut to 255 characters.
  */
-export function describeFile(name, size, hash) {
+export function describeFile(name, size, hash, processor = null) {
   if (!Number.isSafeInteger(size) || size <= 0) return { problem: 'the program is empty' };
   if (size > MAX_FILE) return { problem: `it is ${(size / (1 << 20)).toFixed(0)} MB, and a program sent to the others can be at most ${MAX_FILE >> 20} MB` };
   const clean = String(name ?? '').replace(new RegExp(CONTROL.source, 'g'), ' ').replace(/[\\/]/g, '_').trim().slice(0, 255).trim();
-  const meta = { name: clean || 'program', size, hash };
+  const meta = { name: clean || 'program', size, hash, ...(processor ? { processor } : {}) };
   return validFile(meta) ? { meta } : { problem: 'the program cannot be described' };
 }
 
