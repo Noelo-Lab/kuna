@@ -512,6 +512,12 @@ impl<'a> AddTreeState<'a> {
                 return;
             }
             let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            // A word address can fall in padding or inside an unaddressable
+            // member. Keep the arithmetic rather than naming a nonexistent field.
+            if word_size > 1 && (!matched || extra % i64::from(word_size) != 0) {
+                self.valid = false;
+                return;
+            }
             if !matched {
                 // Compare as bytes, not address units.
                 if offsetbytes < 0

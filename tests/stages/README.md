@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
+or store steps by two addresses. An offset of one address or an index
+scaled by four addresses is not a whole-element walk.
+
 `kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
 that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly

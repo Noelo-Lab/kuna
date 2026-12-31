@@ -378,7 +378,12 @@ propagates a pointer across the add while accounting for the constant offset;
 LOAD/STORE convert between pointer and pointee (`propagate_to_pointer` /
 `propagate_from_pointer`); PTRADD/PTRSUB walk the pointed-to composite through
 `TypePointer::downChain` (`propagate_add_in2_out`) so array/member arithmetic
-yields field pointers; XOR/AND propagate only enums and float
+yields field pointers. A variable index keeps a record pointer when its
+scale in addresses spans a whole number of records. For instance, a scale
+of four 16-bit words steps over one eight-byte record, so its second
+four-byte field at word two still reads `p[i].y`. A word address in padding
+or a field starting partway through a word keeps the arithmetic instead of
+naming a missing or misaligned member. XOR/AND propagate only enums and float
 sign-manipulation idioms, OR only enums; PIECE/SUBPIECE map between a composite
 and its byte-slices (producing `Partial*` types); SEGMENT resizes pointers;
 NEW takes its type from the constant pool. Everything else refuses —
@@ -1201,7 +1206,10 @@ input, so an element address stored to a global still reaches the load through
 the global after a pointer store, which `option indexaliasguard global` gives
 its own `INDIRECT` — and it asks of every use whether it is an
 *element access*: a `LOAD` or `STORE` of width W (1, 2, 4 or 8 bytes) through the
-base plus an index scaled by W. It commits when every access through the value,
+base plus an index scaled by one element in addresses. For instance, in a space
+of 16-bit words a four-byte element takes a scale of two, and a displacement of
+one lands halfway through it. The access and the pointer's default data space
+must use the same address unit. It commits when every access through the value,
 at any literal offset, is one width landing on a whole element, and at least one
 index is a value the program computes. Constant offsets alone never commit —
 those are a record's fields, and `ptrfromuse`'s `void` and `structsynth`'s

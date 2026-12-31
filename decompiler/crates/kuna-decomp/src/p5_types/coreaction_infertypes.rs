@@ -844,7 +844,7 @@ fn spacebase_pointer(data: &Funcdata, alt_size: int4) -> Option<Rc<Datatype>> {
 
 /// C++ `getSpaceFromConst(op->getIn(0))`: the LOAD/STORE/SEGMENT space operand is
 /// a constant whose offset is the address-space manager index (LOSS-015 model).
-fn space_from_const(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<AddrSpace>> {
+pub(super) fn space_from_const(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<AddrSpace>> {
     let cvn = data.obank().get(op)?.get_in(slot)?;
     let idx = data.vbank().get(cvn)?.get_offset();
     let manage = data.get_arch().manage();
@@ -1496,7 +1496,7 @@ fn propagate_int_add(
 ///   - 1: "add a constant", `off` passed back
 ///   - 2: pointer does not propagate through
 ///   - 3: input data-type propagates through untransformed
-fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (int4, uintb) {
+fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4, unit: u32) -> (int4, uintb) {
     let o = match data.obank().get(op) {
         Some(o) => o,
         None => return (2, 0),
@@ -1516,9 +1516,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
             let off = (const_off.wrapping_mul(mult)) & calc_mask(const_size);
             return if off == 0 { (0, 0) } else { (1, off) };
         }
-        // cast: C++ `(mult % sz)` promotes int4 `sz` to the uintb of `mult`; `sz as uintb`
-        // is that same int4->uintb promotion (sz is the non-negative align size).
-        if sz != 0 && (mult % sz as uintb) != 0 {
+        if !whole_elements(mult, sz, unit) {
             return (2, 0);
         }
         return (3, 0);
@@ -1565,8 +1563,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
                                 // Multiplying by -1: assume a pointer difference.
                                 return (2, 0);
                             }
-                            // cast: int4->uintb promotion of `sz` in C++ `(mult % sz)`.
-                            if sz != 0 && (mult % sz as uintb) != 0 {
+                            if !whole_elements(mult, sz, unit) {
                                 return (2, 0);
                             }
                         }
@@ -1574,7 +1571,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
                     }
                 }
             }
-            if sz == 1 {
+            if sz == unit as int4 {
                 return (3, 0);
             }
             return (2, 0);
@@ -1586,6 +1583,12 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
         return if off == 0 { (0, 0) } else { (1, off) };
     }
     (2, 0)
+}
+
+/// An index counts addresses, whereas a pointee's aligned size counts bytes.
+/// Divide the size rather than multiplying a possibly full-width scale.
+fn whole_elements(scale: uintb, bytes: int4, unit: u32) -> bool {
+    unit != 0 && (bytes == 0 || (bytes as u32 % unit == 0 && scale % uintb::from(bytes as u32 / unit) == 0))
 }
 
 /// C++ `TypeOpIntAdd::propagateAddIn2Out` (typeop.cc:1217): propagate a pointer
@@ -1602,7 +1605,22 @@ fn propagate_add_in2_out(
     let tlst = arch.types_impl()?;
     let ptr_to = alttype.get_ptr_to()?;
     let align = ptr_to.get_align_size();
-    let (command, offset) = propagate_add_pointer(data, op, inslot, align);
+    let word_size = alttype.get_word_size().unwrap_or(1);
+    let (command, offset) = propagate_add_pointer(data, op, inslot, align, word_size);
+    // A word address ordered against an absolute limit is a machine number.
+    // An integral stride alone cannot put that limit in the same C object.
+    if word_size > 1 && command == 3 {
+        let sum = data.obank().get(op)?.get_out()?;
+        for id in data.vbank().get(sum)?.descend_iter() {
+            let use_op = data.obank().get(id)?;
+            if matches!(use_op.code(), OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL
+                | OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL)
+                && (0..2).any(|i| use_op.get_in(i).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_constant()))
+            {
+                return None;
+            }
+        }
+    }
     if command == 2 {
         return None; // Doesn't look like a good pointer add
     }
@@ -1610,7 +1628,6 @@ fn propagate_add_in2_out(
     let mut parent: Option<Rc<Datatype>> = None;
     let mut parent_off: int8 = 0;
     if command != 3 {
-        let word_size = alttype.get_word_size().unwrap_or(1);
         // cast: `offset` is uintb (u64); C++ `addressToByteInt(uintb,...)` takes the
         // value reinterpreted as int8 — `offset as i64` is that same bit-reinterpret.
         let mut type_offset = AddrSpace::address_to_byte_int(offset as i64, word_size);
