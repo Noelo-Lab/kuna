@@ -435,11 +435,7 @@ impl Rule for RuleSignForm {
             return 0;
         }
 
-        data.op_set_input(op, a, 0).expect("signform: opSetInput a");
-        let n = 8 * vn_size(data, a) - 1;
-        let cn = data.new_constant(4, n as uintb);
-        data.op_set_input(op, cn, 1).expect("signform: opSetInput n");
-        data.op_set_opcode(op, typeop_for(OpCode::CPUI_INT_SRIGHT));
+        crate::kuna_signform::replace_with_sign(data, op, a).expect("signform: rewrite");
         1
     }
 }

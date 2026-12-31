@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    The top of a loop is no case of a switch in that loop.
+
+    A block that only the switch enters is one of its cases. The top of a loop has
+    the loop's entry too, but not once that entry became a goto: then the switch at
+    the bottom is its only way in, and it looked like a case. Folding it in hid the
+    loop's only back edge, and the search for the next goto (`TraceDAG`) went round
+    the loop until memory ran out, so nothing was printed.
+
+    Blocks of 0x30 bytes from 0x1000. Each stores its number and then goes on; `in`
+    are globals at 0x3100.
+      1: switch (in[0] & 3)  5, 4, 3, 4
+      2: go to 3
+      3: switch (in[2] & 3)  5, 5, 2, 3
+      4: return
+      5: go to 2
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+c7050030000001000000a10031000083e003ff2485002000009090909090909090909090909090909090909090909090
+c7050430000002000000a10431000085c00f8419000000e9140000009090909090909090909090909090909090909090
+c7050830000003000000a10831000083e003ff2485102000009090909090909090909090909090909090909090909090
+c7050c30000004000000c390909090909090909090909090909090909090909090909090909090909090909090909090
+c7051030000005000000e961ffffff909090909090909090909090909090909090909090909090909090909090909090
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">
+c0100000901000006010000090100000c0100000c01000003010000060100000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="f"/>
+</binaryimage>
+<script>
+  <com>load function f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SWITCHLOOPTOP #1: the loop stands behind the first switch" min="1" max="1">^  while\( true \) \{</stringmatch>
+<stringmatch name="SWITCHLOOPTOP #2: its top is printed once, ahead of its switch" min="1" max="1">dat_3008 = 3;</stringmatch>
+<stringmatch name="SWITCHLOOPTOP #3: both switches are printed" min="2" max="2">switch\(</stringmatch>
+<stringmatch name="SWITCHLOOPTOP #4: the first switch still jumps into the loop" min="1" max="1">goto label_10c0;</stringmatch>
+</decompilertest>

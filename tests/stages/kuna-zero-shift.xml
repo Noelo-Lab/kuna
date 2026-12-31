@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+31c089f9d3e0c390 31c089f9d3e8c390 31c089f9d3f8c390
+b80100000089f9d3e0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="zero_shl"/>
+<symbol space="ram" offset="0x100008" name="zero_shr"/>
+<symbol space="ram" offset="0x100010" name="zero_sar"/>
+<symbol space="ram" offset="0x100018" name="one_shl"/>
+</binaryimage>
+<!--
+  Zero shifted by an unknown count is zero in either direction, signed or not.
+  P3 dataflow, RuleTrivialShift. x86-64:
+    xor eax,eax; mov ecx,edi; shl|shr|sar eax,cl; ret
+  and, as the near miss, `mov eax,1; mov ecx,edi; shl eax,cl; ret`, which
+  keeps its shift.
+-->
+<script>
+<com>map prototype zero_shl int4 zero_shl(int4 n);</com>
+<com>lo fu zero_shl</com>
+<com>decompile</com>
+<com>print C</com>
+<com>map prototype zero_shr uint4 zero_shr(int4 n);</com>
+<com>lo fu zero_shr</com>
+<com>decompile</com>
+<com>print C</com>
+<com>map prototype zero_sar int4 zero_sar(int4 n);</com>
+<com>lo fu zero_sar</com>
+<com>decompile</com>
+<com>print C</com>
+<com>map prototype one_shl int4 one_shl(int4 n);</com>
+<com>lo fu one_shl</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Zero shift folds #1" min="3" max="3">return 0;</stringmatch>
+<stringmatch name="Zero shift folds #2" min="0" max="0">return 0 [&lt;&gt;]</stringmatch>
+<stringmatch name="Nonzero shift stays #1" min="1" max="1">1 &lt;&lt; </stringmatch>
+</decompilertest>

@@ -647,6 +647,29 @@ fn mutable_byte_cursors_refuse_wider_votes_without_retyping_word_views_or_copies
             assert_eq!(input_refuses_declared(&fd, base, &candidate), refuse, "declared vote: {label}, element width {width}, index form {form:?}, inner offset {inside}, shape {shape:?}");
         }
     }
+    // The proposed element spans four bytes. A cursor through both halves
+    // of it rules out that vote; stepping a full element does not.
+    for (unit, stride, refuse) in [(1, 1, true), (2, 1, true), (2, 2, false), (4, 1, false)] {
+        let mut manager = AddrSpaceManager::new();
+        manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, unit, 2, addrspace_flags::hasphysical, 1, 1));
+        manager.insert_space(Rc::clone(&ram)).unwrap();
+        let context = Rc::new(ArchContext::new(manager));
+        let mut fd = Funcdata::new("walk", "walk", context, Address::new(Rc::clone(&ram), 0x1000), 0x1000_0000, 0x40).unwrap();
+        let base = fd.new_varnode(8, &Address::new(Rc::clone(&ram), 0x10), None);
+        let base = fd.set_input_varnode(base).unwrap();
+        let index = fd.new_varnode(8, &Address::new(ram, 0x20), None);
+        let index = fd.set_input_varnode(index).unwrap();
+        let step = fd.new_constant(8, stride);
+        let index = operation(&mut fd, OpCode::CPUI_INT_MULT, &[index, step], 0x1000, 8).unwrap();
+        let address = operation(&mut fd, OpCode::CPUI_INT_ADD, &[base, index], 0x1008, 8).unwrap();
+        let space = fd.new_constant(8, 2);
+        let value = operation(&mut fd, OpCode::CPUI_LOAD, &[space, address], 0x100c, unit as int4).unwrap();
+        operation(&mut fd, OpCode::CPUI_STORE, &[space, address, value], 0x1010, 0);
+        let pointee = prim(4, type_metatype::TYPE_UINT);
+        assert_eq!(input_refuses(&fd, base, &ptr_to(pointee)), refuse, "unit {unit} step {stride}");
+    }
     for (label, index_bytes, step, code, refuse) in [
         ("narrow offset wraps inside a record", 4, 12u64, OpCode::CPUI_INT_MULT, true),
         ("native record stride", 8, 12, OpCode::CPUI_INT_MULT, false),

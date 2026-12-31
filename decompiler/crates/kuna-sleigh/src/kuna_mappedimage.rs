@@ -203,6 +203,18 @@ impl MappedBytes {
             .filter(|region| region.contains(addr))
     }
 
+    /// Do regions that satisfy `accept` hold every byte in `[lo, hi)`?
+    fn covers(&self, lo: u64, hi: u64, accept: impl Fn(&MappedRegion) -> bool) -> bool {
+        let mut at = lo;
+        while at < hi {
+            match self.region_at(at) {
+                Some(region) if accept(region) => at = region.end(),
+                _ => return false,
+            }
+        }
+        true
+    }
+
     // Only a decoder fetch may read ahead into an unmapped gap or tail.
     fn fill(&self, dst: &mut [u8], start: u64, pad: bool) -> usize {
         let mut done = 0usize;
@@ -251,14 +263,12 @@ impl ImageBytes for MappedBytes {
     }
 
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
-        let mut at = lo;
-        while at < hi {
-            match self.region_at(at) {
-                Some(region) => at = region.end(),
-                None => return false,
-            }
-        }
-        true
+        self.covers(lo, hi, |_| true)
+    }
+
+    /// Byte-backed regions only: the map states no value for zero-filled memory.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        self.covers(lo, hi, |region| region.as_bytes().is_some())
     }
 }
 
@@ -352,6 +362,21 @@ impl MappedLoadImage {
             .collect()
     }
 
+    fn covers(
+        &self,
+        addr: &Address,
+        size: u32,
+        accepts: impl FnOnce(&MappedBytes, u64, u64) -> bool,
+    ) -> Option<bool> {
+        let Some((space, bytes)) = addr
+            .get_space()
+            .and_then(|id| self.spaces().find(|(space, _)| Rc::ptr_eq(space, id)))
+        else {
+            return Some(false);
+        };
+        crate::loadimage::supplied_span(Some(space), addr, size, |lo, hi| accepts(bytes, lo, hi))
+    }
+
     fn space(&self) -> &Rc<AddrSpace> {
         self.spaceid
             .as_ref()
@@ -364,16 +389,12 @@ impl LoadImage for MappedLoadImage {
         &self.label
     }
 
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        self.covers(addr, size, MappedBytes::mapped_covers)
+    }
+
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
-        let Some((space, bytes)) = addr
-            .get_space()
-            .and_then(|id| self.spaces().find(|(space, _)| Rc::ptr_eq(space, id)))
-        else {
-            return Some(false);
-        };
-        crate::loadimage::supplied_span(Some(space), addr, size, |lo, hi| {
-            bytes.mapped_covers(lo, hi)
-        })
+        self.covers(addr, size, MappedBytes::supplied_covers)
     }
 
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
@@ -576,11 +597,14 @@ mod tests {
         assert_eq!(image.load(2, &at(&ext)).unwrap(), [11, 12]);
         assert_eq!(image.supplied_bytes(&at(&code), 4), Some(false));
         assert_eq!(image.supplied_bytes(&at(&data), 4), Some(true));
-        assert_eq!(image.supplied_bytes(&at(&ports), 1), Some(true));
+        assert_eq!(image.mapped_bytes(&at(&ports), 1), Some(true));
+        assert_eq!(image.supplied_bytes(&at(&ports), 1), Some(false));
+        assert_eq!(image.mapped_bytes(&at(&ports), 2), Some(false));
         assert_eq!(image.supplied_bytes(&at(&ext), 3), Some(false));
         assert!(image.load(3, &at(&ext)).is_err());
         let hole = Address::new(Rc::clone(&data), 10);
         assert!(image.load(1, &hole).is_err());
+        assert_eq!(image.mapped_bytes(&hole, 1), Some(false));
         assert!(image.load(8, &at(&data)).is_err());
         assert_eq!(image.supplied_bytes(&at(&data), 8), Some(false));
         let foreign = space("data", 2, 2);
