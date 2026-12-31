@@ -5,6 +5,16 @@ Anchors:
   - decompiler/crates/kuna-decomp/src/p2_lift
 ```
 
+A SLEIGH `crossbuild` can use a named section of another instruction.
+For example, the last word of a Hexagon packet runs the earlier words'
+conditional operations and register commits in the order given by the spec.
+`decompiler/crates/kuna-sleigh/src/sleigh.rs (append_cross_build)` resolves
+each referenced instruction once using the context at its address.
+It does not run that instruction a second time, replay context
+changes or include its bytes in the length of the current instruction.
+Named sections cannot themselves issue `crossbuild`. Starting a fresh decode
+in the middle of a packet does not reconstruct context from preceding bytes.
+
 For Go images, `kuna_atomicxadd.rs` records a bounded single-instruction
 LOCK/load/add/exchange/store/UNLOCK candidate before SSA. The record retains
 original op identities and the old-value load; it changes no p-code. All memory
@@ -160,7 +170,10 @@ any LR return, LR write, call, other unconditional transfer or trap. Within the
 next 32 instructions, a D-form load based on the register that `mflr` wrote
 must read one of the skipped words, with a displacement inside the skip, before
 any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. A load based on r0 does not count, because
+CTR jump, absolute branch or trap. Indexed floating-point loads with update
+(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
+f9 can leave a captured address in r9 intact.
+A load based on r0 does not count, because
 a D-form base field of zero means address zero. In the same window the path must
 not move the `mflr` register back into LR, and must not return through LR
 before `mtlr` from another register restores it. Either of those resumes at the
@@ -241,19 +254,22 @@ zero. Chapter 05 types the four user ops as floats. `FRINT32Z` and
 `FRINT64X` the same of `FLOAT_RINT(x)`: exact while the rounded value fits
 the integer, except that a result of zero is +0.0 even for a negative input;
 like the other scalar and 64-bit vector writes they now zero the bits of the
-vector register above the result. Unsigned conversions keep the signed
-`TRUNC` of the destination width, exact when the rounded value is at least
-zero and below 2^31 (2^63 for a 64-bit destination); a negative one, which
-the instruction saturates to zero, converts as a signed value. The only
-unsigned spelling p-code has, a wider `TRUNC` narrowed to the destination,
-prints `(long)x & 0xffffffff` and widens every variable that holds the
-result. The SVE forms stay user ops. Subtables beside the mnemonic tables
+vector register above the result. An unsigned conversion of a single or a
+double to 32 bits is the low half of a 64-bit `TRUNC`, exact when the rounded
+value is at least zero and below 2^32: p-code has no unsigned conversion, and
+the signed `TRUNC` to 32 bits was wrong from 2^31 up. It prints
+`(unsigned int)(long)x`, or `(long)x & 0xffffffff` where the whole register is
+used. Outside that range the instruction saturates, to 0 for a negative value
+and NaN and to 2^32 - 1 above, and the lifted value is the low 32 bits of the
+64-bit one instead. The other unsigned conversions, those to 64 bits, of a
+half, over lanes, and to a fixed-point number within a vector register, keep
+the signed `TRUNC` of the destination width, exact below half of the unsigned
+range. The SVE forms stay user ops. Subtables beside the mnemonic tables
 decode the mode (`fcvt_srnd`, `fcvt_vrnd`, `fcvt_vlanes`, `frint_s` and
 `frint_vlanes` in
 `specs/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc`); every
-encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
-to the same p-code. This is a SLEIGH correctness repair, without an inference
-option.
+encoding decodes and disassembles as before, and `FCVTZS` lifts to the same
+p-code. This is a SLEIGH correctness repair, without an inference option.
 
 AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
 vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
@@ -442,6 +458,69 @@ This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
 
+TriCore `DVSTEP.U E[c], E[d], D[b]` reads the partial dividend from `E[d]`
+and writes the updated quotient and remainder to the low and high halves of
+`E[c]`. Each of its eight steps compares the shifted remainder with the
+divisor as unsigned values. The sign bit of a wrapped 32-bit difference
+does not tell whether the subtraction would borrow.
+`DVADJ` corrects a signed sequence as the manual writes it: it adds one to the
+quotient when the operand signs differ and the remainder is not `-divisor`, or
+when a negative remainder equals the divisor, and clears a negative remainder of
+the divisor's size. Any other remainder is kept, whatever its size.
+
+`DIV` and `DIV.U` set `PSW.V` for a zero divisor and, signed, for the most
+negative word divided by -1. They collect `V` in `SV`, clear `AV` and leave `C`
+and `SAV`. The quotient and remainder of such operands stay those of the p-code
+division, which the hardware does not follow: it limits the quotient and returns
+a zero remainder.
+
+TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit index in
+32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
+old word in the register that held the new one.
+
+TriCore additions, subtractions and absolute values set PSW.V and saturate from the
+exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CADDN`,
+`CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
+`SUBC` set C when there is no borrow.
+
+The TriCore core special function registers are volatile, so `MTCR`, `DISABLE`, `ENABLE`
+and `RESTORE` stay in the output and each `MFCR` reads again. PSW and the context
+pointers (PCXI, FCX, LCX) are not: arithmetic and every call touch them. The TC172x and
+TC176x targets are unchanged.
+
+On the TC29x target the peripheral register blocks its processor spec lists are volatile
+too. Data RAM, program RAM and flash are not.
+
+TriCore `SH.H` and `SHA.H` take a signed five-bit count for both halves, and `SHA`
+sets C when it shifts a one out. `BMERGE` and `BSPLIT` are opaque, but their result is
+the output of the operation. A variable
+shift computes both directions, each with a count from 0 to 31, so the printed C never
+shifts by a negative count or by 32.
+
+TriCore `MUL`, `MADD` and `MSUB` extend both factors before they multiply. Shift,
+rounding, accumulation and saturation then work on the exact value: 64 bits for a word
+product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 times -1
+saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
+of the manual states.
+
+TriCore `ITOF` and `UTOF` are float casts. The conversions to an integer are not casts:
+`FTOI`, `FTOIZ`, `FTOU` and `FTOUZ` give 0 for a NaN and the nearest limit for a value out
+of range, and `FTOI` and `FTOU` round as PSW.RM says, ties to even after reset. They stay
+opaque, as do `FTOQ31`, `FTOQ31Z`, `Q31TOF`, `PACK` and `UNPACK`, with their result as output.
+`QSEED.F` is opaque too: it gives an estimate of the reciprocal square root, which code
+refines with further products.
+
+`LDLCX` and `LDUCX` load the registers of a TriCore context from the area they
+address. `STLCX` and `STUCX` stay named operations on their area: sixteen visible
+stores would make every argument register a parameter. `SVLCX` and `BISR` take their area from
+a free list, and `RSLCX` returns one to it, so those areas have no address in the
+function: `restoreLowerContext()` stands for the released area, and each register
+is a load at its place in it. A load that nothing reads disappears.
+
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
 On AVR, relative jumps, branches and saved return words wrap at the end
 of the selected flash, not at the end of the file. The decode context
 `flashMask` gives the last word, `0xfff` through `0x1ffff` for powers of
@@ -495,6 +574,14 @@ with the linear sum and none with the mask. In 16-bit protected mode an address
 is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
+
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
+(`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
+source and the immediate alone, as the VEX forms do. With the destination among
+the inputs, an instruction after a call read the register's old value, and the
+call was given a result (`tests/stages/kuna-x86-one-source.xml`).
 
 An x86-64 REX prefix applies only as the last prefix before the opcode. The CPU
 ignores one that a legacy prefix follows (`0x66`, `0x67`, `F2`, `F3`, `F0`, or a
@@ -644,7 +731,14 @@ are treated as fall-through ops; a BRANCHIND is parked on `tablelist` for
 jump-table recovery (§2.3). A branch whose target is a *constant* is a branch
 internal to the instruction's own p-code (`flow.rs (FlowInfo::find_rel_target)`);
 ops beyond the deepest internal branch time are dead and deleted
-(`delete_remaining_ops`). The op-creation and classification order here is
+(`delete_remaining_ops`). When the target is just past the last op, the
+branch goes to the next instruction. `flow.rs (FlowInfo::xref_relative)`
+binds that edge to the next address before a comparison or a no-return
+halt can take the same sequence number. A halt planted after a call is
+newer than the ops behind it. It can discard them only if no branch
+skips the call to reach one of them, as in a nullified PA-RISC call with
+a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
+The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
 The operand of a BRANCHIND, CALLIND or RETURN counts addressable units of the
@@ -822,8 +916,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -894,7 +987,9 @@ its allocation capacities are retained across instructions. Reset empties each
 node's child list without clearing its reserved slots; resolution appends children
 in operand order as plain arena indices. The list length marks the resolved prefix,
 so links need no separate null tag. An operand not yet linked remains unresolved, including during
-instruction-local context evaluation. Simultaneously
+instruction-local context evaluation. When a large instruction grows the
+arena, a pending `globalset` still resolves its target operand in the
+constructor that requested the change. Simultaneously
 live main-instruction, `inst_next2`, and delay-slot resolutions hold distinct
 contexts, and a guard returns each context after successful translation or an
 error. The pool keeps each context in a box, transferring ownership through
@@ -945,12 +1040,41 @@ Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
 
-A token field read directly by a local context assignment can extend beyond
-the matched instruction. For example, the high bit of the next word can
-select a subtable without consuming that word. The bytes through that field
-must be mapped, not decoder padding. The extra bytes do not advance
-`inst_next` or enter the instruction mask. Such a lift gets no reuse key:
-its encoding and incoming context alone do not determine its meaning.
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
+
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. The same address in a
+different space cannot supply the entry. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
@@ -1041,7 +1165,9 @@ middle of an already-decoded instruction is a *reinterpretation* (warn, or
 throw under `error_reinterpreted`). An artificial halt
 (`flow.rs (FlowInfo::artificial_halt)`) is a synthesized RETURN annotated with
 its cause (`unimplemented`/`badinstruction`/`noreturn`/`missing`), so the CFG
-always terminates cleanly and the printer can attribute the truncation.
+always terminates cleanly and the printer can attribute the truncation. The
+function keeps whether its flow met either decode error
+(`decompile_drive.rs (generate_flow_once)`), as C++ `followFlow` does.
 
 **(kuna) A decode-failure halt says so (`kuna_decodehalt.rs`, always on).**
 Three of the four halt causes are decode failures rather than program returns:
@@ -1327,6 +1453,14 @@ entry block is prepended so the entry is always in-degree 0. Jump-table
 recovery runs *between* the phases (§2.3) precisely because it needs blocks and
 SSA over a function whose blocks are not built yet — it gets them on a clone.
 
+A recovered table belongs to one BRANCHIND and is found by that operation
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (find_jump_table_index)`).
+The address alone finds it only where the instruction has no other computed jump or
+call. What a restart remembers by address, a second recovery stage, the callee a
+computed call resolved to or the prototype it was given, is not recorded for an
+instruction with several. Where such a prototype cannot be applied without the
+restart, the output has a warning.
+
 The same machinery serves the restart loop: when a late pass requests a
 restart, `decompile_drive.rs (run_pipeline)` re-follows flow on the cleared
 `Funcdata` (`refollow_flow`; per-function overrides survive the clear, recovered
@@ -1385,7 +1519,8 @@ conditional form of the same direct tail. Both `on` and `direct` recover it
 when the branch is the instruction's last p-code op. The taken path receives a
 CALL with normal callee prototype and flow-effect setup, followed by RETURN
 (or the callee's no-return halt); the false path skips that block and continues
-at the next instruction. Each path keeps its own register state, so argument
+at the next instruction, named by its address rather than by a relative
+label past the call. Each path keeps its own register state, so argument
 swaps on the false path cannot change the taken call's inputs. The local taken
 block has a stable, effect-free COPY before the call so its relative branch
 target survives explicit callee inlining or call-fixup injection; ordinary
@@ -2442,11 +2577,11 @@ controls compare prior output across default, aggressive, `on`, `abi` and `off`
 and compile the enabled output with GCC and Clang; an ordinary SysV metadata
 store remains preserved.
 
-**(kuna) The system call of ARM, AArch64, RISC-V, MIPS and PowerPC —
+**(kuna) The system call of ARM, AArch64, RISC-V, MIPS, PowerPC and Hexagon —
 `option syscallregs`, default `auto`,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_syscallregs.rs
 (ActionSyscallRegs)`.** `svc` (ARM and AArch64), `ecall` (RISC-V), `syscall`
-(MIPS) and `sc` (PowerPC) lift to a `CALLOTHER` with no register inputs and no
+(MIPS), `sc` (PowerPC) and `trap0` (Hexagon) lift to a `CALLOTHER` with no register inputs and no
 output, so the same two halves of damage follow as for x86-64. The Linux and BSD
 kernels these instructions trap into return a result in a register (`r0`, `x0`,
 `a0`, `v0`, `r3`), and kuna, told that nothing changes, hands later readers the
@@ -2475,14 +2610,17 @@ front-end, which does not load the file itself, never sets it either.
 
 The pass runs right after `ActionX64Syscall` for the same reasons. The language
 id's processor field picks the family, and the family's user-op
-(`software_interrupt`, `CallSupervisor`, `ecall`, or `syscall` on MIPS and
+(`software_interrupt`, `CallSupervisor`, `ecall`, `trap0`, or `syscall` on MIPS and
 PowerPC) is resolved to its index at seam time, leaving out one a compiler spec
 has specialized with a `<callotherfixup>`. A matching `CALLOTHER` (the index, at
-most the instruction's immediate, no output) is rewritten in place. It writes the
+most the instruction's immediate, no output) is rewritten in place. On
+Hexagon only `trap0(#1)` has the user-op. The compiler spec expands it into the unknown call
+that every other trap is, and `is_injected_userop` leaves that out where this pass acts.
+It writes the
 result register. After its existing inputs it reads the number register (`r7`
-on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC) and then
+on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC, `R6` on Hexagon) and then
 the argument registers in order (`r0`–`r6`, `x0`–`x7`, `a0`–`a6`, `a0`–`a3`
-plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`), each only while the function
+plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`, `R0`–`R5`), each only while the function
 writes it on every path to the instruction with no call between the write and
 the instruction. The first argument register that fails ends the list, and a
 number register that fails empties it. A printed argument is therefore always in
@@ -3245,15 +3383,30 @@ the case targets.
    (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
    read exactly the operand's bytes in the addressed space's byte order. A
    complete entry can end at a gap. When the loader reports coverage, no part
-   of an entry may come from instruction-fetch padding. A sanity pass
+   of an entry may come from instruction-fetch padding, and mapped zero-filled
+   memory supplies no entry either. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
-   null target or far target (> 0xffff from the first) with no loaded data
-   behind it, rejects it outright if the *first* entry is bad, and classifies a
+   null target or far target (> 0xffff from the first) with no memory
+   behind it (its first byte decides, so a one-byte `ret` may end the image), or
+   (kuna) at the first one whose segment is not executable
+   (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
+   table, as the small numbers of a dynamic section do behind an interpreter's
+   labels. Only a table that no guard bounds ends there (`unguarded`): a row that
+   the code's own check lets through is an entry, and its code can lie in a segment
+   that is made executable at run time. Where the code segment also maps the file's
+   headers, a small number still passes for code. The pass rejects the table outright if the *first*
+   entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+   Whether a target exists is a separate question from what its bytes are
+   (`decompiler/crates/kuna-decomp/src/substrate/context.rs
+   (ArchContext::is_mapped_target)`): its first byte must be mapped in the
+   target's own address space, as upstream requires. Zero-filled memory
+   qualifies, because startup code can copy instructions there. An instruction
+   that then runs past the mapped bytes ends only its own path.
 
    **A table read in part (always on).** (kuna) The code's own bound can admit
    more rows than the sanity pass keeps. That is normal where a mask is wider than
@@ -3671,6 +3824,11 @@ default row labelled with the sentinel and invalid commands looping or
 returning no value. A default that shares an ordinary case body uses that
 same out-edge; the most-targeted-edge heuristic is not required to recognize
 a distinct default destination.
+
+(kuna) A range check is not folded into the switch where its way out brings a value of its own to
+a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
+it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
+register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.
@@ -4578,6 +4736,17 @@ is the pre-seeding hook (`seed_varnode_value`) that lets `switchsharedcase`
 inject the loop-carried table base — a register value that exists in no load
 image — before each path walk.
 
+### SH-4 vector lanes
+
+`fipr` pairs corresponding lanes of two vectors and writes the fourth lane of
+the destination. `ftrv` multiplies each matrix row by the same four input
+lanes before replacing all four outputs. `SuperH4.sinc` addresses `fr0` through
+`fr3` at offsets 0, 4, 8, 12 within `fv0` on big-endian SH-4, but 4, 0, 12, 8
+on little-endian SH-4 because each double has its halves reversed. The same
+layout applies to the other three vectors. The matrix registers `xf0` through
+`xf15` are addressed by name. See `kuna-sh4-vector-le.xml` and
+`kuna-sh4-vector-be.xml`.
+
 ## 2.6 Cleanup-call removal
 
 **(oxidizer) `option cleanupcode`, default on (DIV-81),
@@ -4886,6 +5055,32 @@ provide processor-version and privilege-appropriate reads and masked writes.
 Register and immediate MSR update NZCVQ only when the flag byte is selected,
 preserving arithmetic flags across control-only writes.
 
+### NDS32 EX9.IT tables
+
+The `ex9` language variants use the same 32-bit rows for words in the stream
+and words from the instruction table. Set `ex9_known` and `ex9_base` where the
+base is known and fixed. An indexed jump takes bits 31 to 25 from the address
+of the two-byte instruction, bits 24 to 1 from the entry and a zero low bit.
+A call saves the address after the two-byte instruction, not after the entry.
+An unavailable or 16-bit entry stays opaque. See `tests/stages/kuna-nds32-ex9.xml`
+and the NDS32 example in `docs/sleigh-specs.md`.
+
+### AndeStar V5 EXEC.IT tables
+
+`exec.it` and `nexec.it` execute the 32-bit word at `(uitb.ADDR + index) << 2`
+as if it stood at the site, two bytes long. The rows in
+`specs/Ghidra/Processors/RISCV/data/languages/andestar_v5.exectable.sinc` read that
+word with `fetch` into the `xtword` context bits and decode it in the `xinsn`
+subtable. They apply only when the processor spec sets `xtable=1` and `uitb`, because
+the table address is known only to the program. With `xtable=0`, the default, the three
+rows in `andestar_v5.instr.sinc` still jump to the `ExecTable` overlay.
+
+PC-relative results use the address of the site and links use the site plus 2.
+A table `jal` is **not** PC-relative: its target is `PC[31:21]` joined with the
+21 low bits held in the word. A missing entry, or a word with no row, is `unimpl`.
+Covered by `kuna-sleigh/tests/andes_instruction_table.rs`, which compares each
+form with the ordinary decoding of the same word at the same address.
+
 ### RISC-V Zcmp and Zcmt (GH-1630)
 
 The Zc code-size extensions (`specs/Ghidra/Processors/RISCV/data/languages/riscv.zc.sinc`)
@@ -4921,6 +5116,19 @@ were lost. Exercised by `tests/stages/kuna-riscv-zcmp.xml` (the issue's
 and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
+
+### PowerPC indexed loads and stores (kuna #2464)
+
+`lhbrx` and `lwbrx` reverse the bytes relative to the language's byte order: the
+byte at the address is the least significant one on a big-endian language and
+the most significant one on a little-endian language. In the ISA languages
+(`ppc_isa.sinc`), `lbarx`, `lharx` and the cache-inhibited `lbzcix`, `lhzcix`,
+`lwzcix`, `ldcix`, `stbcix`, `sthcix`, `stwcix` and `stdcix` access the number of
+bytes in their mnemonic. A load zero-extends, a store writes the low bytes of
+`rS`, `rA` keeps its value, and an `rA` field of 0 means a base of 0, not `r0`.
+Exercised by `tests/stages/kuna-ppc-byte-reverse-le.xml`,
+`tests/stages/kuna-ppc-indexed-access.xml` and
+`kuna-sleigh/tests/ppc_indexed_load_store.rs`.
 
 ### RISC-V moves and conversions from FP to integer registers (GH-831)
 

@@ -397,6 +397,18 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             }
             Body::DataName { addr, name: name.to_string() }
         }
+        "entry-register" => {
+            let (func, rest) = take_token(rest);
+            let (register, rest) = take_token(rest);
+            let (value, tail) = take_token(rest);
+            if value.is_empty() || !tail.is_empty() {
+                return Err(bad("entry-register takes exactly <func> <register> <value>"));
+            }
+            let value = parse_size(value)
+                .ok_or_else(|| bad("entry-register needs a value of at most 64 bits, decimal or hex with 0x"))?;
+            let register = register.strip_prefix('%').unwrap_or(register).to_string();
+            Body::EntryRegister { func: func.to_string(), register, value }
+        }
         "import" => {
             let (addr, name) = take_token(rest);
             let addr = parse_vma(addr).ok_or_else(|| bad("import needs a hex <slot>"))?;
@@ -582,7 +594,7 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
         other => {
             return Err(format!(
                 "--assert {raw:?}: unknown directive {other:?} (want one of \
-                 function, typedef, prototype, callproto, data, data-name, import, param, return, comment, flow, \
+                 function, typedef, prototype, callproto, data, data-name, import, entry-register, param, return, comment, flow, \
                  jumptable, callee, name, type, format, isolate, readonly, volatile, mmio-mask, bytes)"
             ))
         }

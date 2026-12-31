@@ -1,8 +1,9 @@
 //! What a single-function study view needs beyond the batch record: the token
 //! source map of the rendered C ([`FuncDetail`]), the function's instruction
 //! listing ([`function_rows`]), its references ([`function_xrefs`]), the uses
-//! of the image's string literals ([`string_uses`]) and the image's section
-//! table with file offsets ([`section_rows`]).
+//! of the image's string literals ([`string_uses`]), its pointer-aligned data
+//! slots ([`pointer_slots`]) and the image's section table with file offsets
+//! ([`section_rows`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -518,11 +519,11 @@ pub fn string_uses_in(prog: &ConsoleProgram, view: &dyn ImageView, strings: &[(u
 
 /// The uses of the data in `[start, end)`, each with the address it names:
 /// every data reference landing inside the range, at the byte it names, and
-/// every data reference to a pointer-aligned data word whose value is one of
-/// `starts` (the items of the range) or a byte the code names directly, at
-/// that item. As for [`string_uses`], a branch, a reference to a function's
-/// entry and a word pointing into code are not uses. In address, then
-/// instruction order.
+/// every data reference to a pointer-aligned data word ([`pointer_slots`])
+/// whose value is one of `starts` (the items of the range) or a byte the code
+/// names directly, at that item. As for [`string_uses`], a branch, a reference
+/// to a function's entry and a word pointing into code are not uses. In
+/// address, then instruction order.
 pub fn data_uses(
     prog: &ConsoleProgram,
     file: &object::File,
@@ -663,20 +664,58 @@ impl UseWalk {
     }
 }
 
-/// The pointer-aligned words of the image's initialized data whose value is
-/// one of `targets`, keyed by that value: an object file's data sections, or
-/// another view's regions that hold bytes and no code. Words are read at
-/// `width` bytes and the view's byte order, as the image stores them.
-fn pointer_slots(view: &dyn ImageView, width: u32, targets: &BTreeSet<u64>) -> BTreeMap<u64, Vec<u64>> {
-    use object::{Object, ObjectSection, SectionKind};
+/// The `width`-byte-aligned words (`address % width == 0`) of the image's
+/// initialized data whose value is one of `targets`, keyed by that value
+/// (unmatched targets are omitted).
+///
+/// Over an object file ([`ObjectView`], where [`ImageView::object`] returns
+/// `Some`), this scans `file.sections()` matching `SectionKind::Data`,
+/// `ReadOnlyData`, or `ReadOnlyDataWithRel`, plus allocated non-executable,
+/// non-TLS, non-compressed ELF array sections by section type
+/// (`SHT_PREINIT_ARRAY`, `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY`). Executable
+/// sections (including embedded literal pools), sectionless object files, and
+/// Mach-O sections reported as `SectionKind::Unknown` (such as
+/// `__DATA_CONST,__const` or `__mod_init_func`) are not scanned, and
+/// relocatable objects with `sh_addr == 0` overlay their sections at `0`. Over
+/// any other [`ImageView`] (such as
+/// [`MappedView`](kuna_analysis::kuna_imageview::MappedView) or
+/// [`ConsoleProgram::image_view`]), this scans non-code regions holding backing
+/// bytes, clamped to [`ImageRegion::size`](kuna_analysis::kuna_imageview::ImageRegion::size).
+///
+/// Returned slot addresses use the view's section or region address
+/// coordinates (byte offsets of the default code space on `MappedView`, already
+/// scaled by `word_size` on word-addressed targets; Harvard spaces are not
+/// disambiguated). Words are decoded in [`ImageView::is_little_endian`] byte
+/// order from the raw bytes the image stores, zero-extended to `u64`, and
+/// matched verbatim against `targets` without applying load-time relocations,
+/// scaling by `word_size`, or stripping architecture-specific mode bits.
+///
+/// Valid widths are `1..=8` (callers may derive standard widths with
+/// [`pointer_width`], or pass an explicit width for 16-bit, 24-bit, Harvard, or
+/// COFF64 targets). Empty `targets` or widths outside `1..=8` return an empty
+/// map, slots whose byte addresses (`base + skip` or `slot + width - 1`) would
+/// overflow `u64` are skipped, and matched slot addresses per target are
+/// returned in ascending, deduplicated order.
+pub fn pointer_slots(view: &dyn ImageView, width: u32, targets: &BTreeSet<u64>) -> BTreeMap<u64, Vec<u64>> {
+    use object::{elf, Object, ObjectSection, SectionFlags, SectionKind};
+    let width = u64::from(width);
+    if targets.is_empty() || width == 0 || width > 8 {
+        return BTreeMap::new();
+    }
     let data: Vec<(u64, &[u8])> = match view.object() {
         Some(file) => file
             .sections()
-            .filter(|section| {
-                matches!(
-                    section.kind(),
-                    SectionKind::Data | SectionKind::ReadOnlyData | SectionKind::ReadOnlyDataWithRel
-                )
+            .filter(|section| match section.kind() {
+                SectionKind::Data | SectionKind::ReadOnlyData | SectionKind::ReadOnlyDataWithRel => true,
+                SectionKind::Elf(
+                    elf::SHT_PREINIT_ARRAY | elf::SHT_INIT_ARRAY | elf::SHT_FINI_ARRAY,
+                ) => matches!(
+                    section.flags(),
+                    SectionFlags::Elf { sh_flags }
+                        if sh_flags & u64::from(elf::SHF_ALLOC) != 0
+                            && sh_flags & u64::from(elf::SHF_EXECINSTR | elf::SHF_TLS | elf::SHF_COMPRESSED) == 0
+                ),
+                _ => false,
             })
             .filter_map(|section| Some((section.address(), section.data().ok()?)))
             .collect(),
@@ -690,16 +729,20 @@ fn pointer_slots(view: &dyn ImageView, width: u32, targets: &BTreeSet<u64>) -> B
             })
             .collect(),
     };
-    let width = u64::from(width);
-    if width == 0 || width > 8 {
-        return BTreeMap::new();
-    }
     let little = view.is_little_endian();
     let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (base, bytes) in data {
         let skip = (width - base % width) % width;
+        let Some(aligned_base) = base.checked_add(skip) else { continue };
         let Some(aligned) = bytes.get(skip as usize..) else { continue };
         for (i, word) in aligned.chunks_exact(width as usize).enumerate() {
+            let Some(slot) = (i as u64)
+                .checked_mul(width)
+                .and_then(|off| aligned_base.checked_add(off))
+                .filter(|s| s.checked_add(width - 1).is_some())
+            else {
+                break;
+            };
             let mut buf = [0u8; 8];
             let value = if little {
                 buf[..word.len()].copy_from_slice(word);
@@ -709,9 +752,13 @@ fn pointer_slots(view: &dyn ImageView, width: u32, targets: &BTreeSet<u64>) -> B
                 u64::from_be_bytes(buf)
             };
             if targets.contains(&value) {
-                out.entry(value).or_default().push(base + skip + i as u64 * width);
+                out.entry(value).or_default().push(slot);
             }
         }
+    }
+    for slots in out.values_mut() {
+        slots.sort_unstable();
+        slots.dedup();
     }
     out
 }
@@ -719,8 +766,27 @@ fn pointer_slots(view: &dyn ImageView, width: u32, targets: &BTreeSet<u64>) -> B
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuna_analysis::kuna_imageview::MappedView;
+    use kuna_analysis::kuna_imageview::{ImageRegion, MappedView};
     use kuna_sleigh::kuna_mappedimage::{MappedBytes, MappedRegion};
+
+    struct CustomView<'a> {
+        little_endian: bool,
+        regions: Vec<ImageRegion<'a>>,
+    }
+
+    impl ImageView for CustomView<'_> {
+        fn architecture(&self) -> object::Architecture {
+            object::Architecture::Unknown
+        }
+
+        fn is_little_endian(&self) -> bool {
+            self.little_endian
+        }
+
+        fn regions(&self) -> Vec<ImageRegion<'_>> {
+            self.regions.clone()
+        }
+    }
 
     #[test]
     fn pointer_slots_reads_16_bit_and_24_bit_and_declines_invalid_widths() {
@@ -744,28 +810,128 @@ mod tests {
             BTreeMap::from([(0xab_1234, vec![0x3000])])
         );
 
-        struct ClippedView<'a>(Vec<kuna_analysis::kuna_imageview::ImageRegion<'a>>);
-        impl ImageView for ClippedView<'_> {
-            fn architecture(&self) -> object::Architecture {
-                object::Architecture::Arm
-            }
-            fn is_little_endian(&self) -> bool {
-                true
-            }
-            fn regions(&self) -> Vec<kuna_analysis::kuna_imageview::ImageRegion<'_>> {
-                self.0.clone()
-            }
-        }
         let hidden = 0x4010u32.to_le_bytes();
-        let clipped = ClippedView(vec![
-            kuna_analysis::kuna_imageview::ImageRegion::new(0x1000, 0).bytes(&hidden),
-            kuna_analysis::kuna_imageview::ImageRegion::new(0x2000, 4)
-                .bytes(&[0x10, 0x40, 0x00, 0x00, 0x20, 0x40, 0x00, 0x00]),
-        ]);
+        let clipped = CustomView {
+            little_endian: true,
+            regions: vec![
+                ImageRegion::new(0x1000, 0).bytes(&hidden),
+                ImageRegion::new(0x2000, 4)
+                    .bytes(&[0x10, 0x40, 0x00, 0x00, 0x20, 0x40, 0x00, 0x00]),
+            ],
+        };
         assert_eq!(
             pointer_slots(&clipped, 4, &BTreeSet::from([0x4010, 0x4020])),
             BTreeMap::from([(0x4010, vec![0x2000])])
         );
+    }
+
+    #[test]
+    fn pointer_slots_reads_1_byte_and_big_endian_narrow_widths_with_modulo_alignment() {
+        // width = 1 scans every byte, including u64::MAX itself.
+        let one_byte = CustomView {
+            little_endian: false,
+            regions: vec![ImageRegion::new(u64::MAX - 1, 2).bytes(&[0x42, 0x99])],
+        };
+        assert_eq!(
+            pointer_slots(&one_byte, 1, &BTreeSet::from([0x42, 0x99])),
+            BTreeMap::from([(0x42, vec![u64::MAX - 1]), (0x99, vec![u64::MAX])])
+        );
+
+        // width = 2 big-endian.
+        let be16_bytes =
+            MappedBytes::new(vec![MappedRegion::bytes(0x2000, 0x4010u16.to_be_bytes())]).unwrap();
+        let be16 = MappedView::new(&be16_bytes, object::Architecture::Unknown, false);
+        assert_eq!(
+            pointer_slots(&be16, 2, &BTreeSet::from([0x4010])),
+            BTreeMap::from([(0x4010, vec![0x2000])])
+        );
+
+        // width = 3 big-endian on a non-multiple-of-3 base (0x1000 % 3 == 1 -> skip 2 -> 0x1002).
+        let be24_bytes = MappedBytes::new(vec![MappedRegion::bytes(
+            0x1000,
+            [0x12, 0x34, 0xab, 0xcd, 0xef],
+        )])
+        .unwrap();
+        let be24 = MappedView::new(&be24_bytes, object::Architecture::Unknown, false);
+        assert_eq!(
+            pointer_slots(&be24, 3, &BTreeSet::from([0x12_34ab, 0xab_cdef])),
+            BTreeMap::from([(0xab_cdef, vec![0x1002])])
+        );
+
+        // widths 5, 6, and 7 in both little-endian and big-endian byte orders.
+        for width in [5u32, 6, 7] {
+            let value = 0x0011_2233_4455_6677u64 & ((1u64 << (width * 8)) - 1);
+            let le_full = value.to_le_bytes();
+            let be_full = value.to_be_bytes();
+            let base = u64::from(width) * 0x100;
+            let le_view = CustomView {
+                little_endian: true,
+                regions: vec![ImageRegion::new(base, u64::from(width)).bytes(&le_full[..width as usize])],
+            };
+            assert_eq!(
+                pointer_slots(&le_view, width, &BTreeSet::from([value])),
+                BTreeMap::from([(value, vec![base])])
+            );
+            let be_view = CustomView {
+                little_endian: false,
+                regions: vec![
+                    ImageRegion::new(base, u64::from(width)).bytes(&be_full[8 - width as usize..]),
+                ],
+            };
+            assert_eq!(
+                pointer_slots(&be_view, width, &BTreeSet::from([value])),
+                BTreeMap::from([(value, vec![base])])
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_slots_guards_u64_overflow_and_sorts_deduplicated_slots() {
+        let mut two_words = [0u8; 16];
+        two_words[..8].copy_from_slice(&0x4010u64.to_le_bytes());
+        two_words[8..].copy_from_slice(&0x4020u64.to_le_bytes());
+
+        // Last valid 8-byte slot in u64 is u64::MAX - 7; the second word wraps and is skipped.
+        // An unaligned region whose alignment skip itself overflows u64 is skipped cleanly.
+        let top_end = CustomView {
+            little_endian: true,
+            regions: vec![
+                ImageRegion::new(u64::MAX - 7, 16).bytes(&two_words),
+                ImageRegion::new(u64::MAX - 3, 16).bytes(&two_words),
+            ],
+        };
+        assert_eq!(
+            pointer_slots(&top_end, 8, &BTreeSet::from([0x4010, 0x4020])),
+            BTreeMap::from([(0x4010, vec![u64::MAX - 7])])
+        );
+
+        // u64::MAX is divisible by 3, so a 3-byte word starting at u64::MAX would wrap past u64::MAX.
+        let three_byte = [0x34, 0x12, 0xab, 0x78, 0x56, 0xcd];
+        let top_24 = CustomView {
+            little_endian: true,
+            regions: vec![ImageRegion::new(u64::MAX - 3, 6).bytes(&three_byte)],
+        };
+        assert_eq!(
+            pointer_slots(&top_24, 3, &BTreeSet::from([0xab_1234, 0xcd_5678])),
+            BTreeMap::from([(0xab_1234, vec![u64::MAX - 3])])
+        );
+
+        // Out-of-order and overlapping regions produce sorted, deduplicated slot lists.
+        let word = 0x1001u32.to_be_bytes();
+        let unordered = CustomView {
+            little_endian: false,
+            regions: vec![
+                ImageRegion::new(0x4000, 4).bytes(&word),
+                ImageRegion::new(0x2000, 4).bytes(&word),
+                ImageRegion::new(0x2000, 4).bytes(&word),
+            ],
+        };
+        assert_eq!(
+            pointer_slots(&unordered, 4, &BTreeSet::from([0x1001])),
+            BTreeMap::from([(0x1001, vec![0x2000, 0x4000])])
+        );
+        // Mode/tag bits (such as bit 0 on Thumb/MIPS16 or upper tag bits) are matched verbatim.
+        assert!(pointer_slots(&unordered, 4, &BTreeSet::from([0x1000])).is_empty());
     }
 
     /// A stub's `(void)` respelled as `(KUNA_ANY_ARGS)` keeps its token map:

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::xml::Element;
-use crate::kuna_loadmap::LoadMap;
+use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion};
 use kuna_decomp::kuna_loadoptions::{self, LoadOptions, LoadScope};
 
 use crate::engine::{
@@ -222,7 +222,38 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     pub fn memory_map(&self, label: &str, map: &LoadMap) -> KunaResult<ConsoleProgram> {
         let isa = self.resolved_isa()?;
         let _load = self.enter();
-        bootstrap_memory_map(label, self.target, map, self.languages, isa)
+        bootstrap_memory_map(label, self.target, |_| std::borrow::Cow::Borrowed(map), self.languages, isa, false)
+    }
+
+    /// Load a primary code dump and additional regions named by their SLEIGH
+    /// space. Bases and entries are address units, not file offsets. Pass
+    /// `None` for byte and instruction queries without function discovery.
+    pub fn raw_regions(
+        &self,
+        label: &str,
+        primary: LoadRegion,
+        regions: Vec<(String, LoadRegion)>,
+        entries: Option<&[u64]>,
+    ) -> KunaResult<ConsoleProgram> {
+        let isa = self.resolved_isa()?;
+        let _load = self.enter();
+        let build = |code: &str| {
+            let mut map = LoadMap::new().region(primary);
+            for (space, region) in regions {
+                if space == code {
+                    map.regions.push(region);
+                } else {
+                    map = map.data_region(space, region);
+                }
+            }
+            if let Some(entries) = entries {
+                map.entries.extend(entries.iter().copied().map(LoadEntry::new));
+            }
+            std::borrow::Cow::Owned(map)
+        };
+        let mut prog = bootstrap_memory_map(label, self.target, build, self.languages, isa, entries.is_none())?;
+        prog.raw_dumps = true;
+        Ok(prog)
     }
 
     /// Load a UEFI TE image, as [`bootstrap_from_te`](crate::engine::bootstrap_from_te) does.

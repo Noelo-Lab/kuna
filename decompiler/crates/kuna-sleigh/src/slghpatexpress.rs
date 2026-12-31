@@ -465,13 +465,14 @@ impl ConstantValue {
 
 /// Shared body of the three instruction-address values: C++
 /// `(intb)AddrSpace::byteToAddress(addr.getOffset(),
-/// addr.getSpace()->getWordSize())`.
-fn address_value(addr: &Address) -> i64 {
+/// addr.getSpace()->getWordSize())`.  An address the parse has not reached yet
+/// has no space; C++ dereferences it unconditionally.
+fn address_value(addr: &Address) -> KunaResult<i64> {
     let spc = addr
         .get_space()
-        .expect("instruction address has no space (C++ dereferences the space unconditionally)");
+        .ok_or_else(|| KunaError::sleigh("Instruction address used before it is known"))?;
     // (intb) cast of the uintb result: two's-complement reinterpret
-    AddrSpace::byte_to_address(addr.get_offset(), spc.get_word_size()) as i64
+    Ok(AddrSpace::byte_to_address(addr.get_offset(), spc.get_word_size()) as i64)
 }
 
 /// C++ `StartInstructionValue`: the address of the current instruction.
@@ -481,7 +482,7 @@ pub struct StartInstructionValue;
 impl StartInstructionValue {
     /// C++ `StartInstructionValue::getValue`.
     pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> KunaResult<i64> {
-        Ok(address_value(&walker.get_addr()))
+        address_value(&walker.get_addr())
     }
 
     /// C++ `StartInstructionValue::minValue`.
@@ -515,7 +516,7 @@ pub struct EndInstructionValue;
 impl EndInstructionValue {
     /// C++ `EndInstructionValue::getValue`.
     pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> KunaResult<i64> {
-        Ok(address_value(&walker.get_naddr()))
+        address_value(&walker.get_naddr())
     }
 
     /// C++ `EndInstructionValue::minValue`.
@@ -553,7 +554,7 @@ pub struct Next2InstructionValue;
 impl Next2InstructionValue {
     /// C++ `Next2InstructionValue::getValue`.
     pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> KunaResult<i64> {
-        Ok(address_value(&walker.get_n2addr()?))
+        address_value(&walker.get_n2addr()?)
     }
 
     /// C++ `Next2InstructionValue::minValue`.

@@ -30,10 +30,14 @@ const CODE: &str = "009b4018c018704738b504460d462268636807202946fff7f3ffa1684018
                     fff7f4ff284470bd";
 
 fn decompile_all(options: &[&str]) -> String {
-    let code: Vec<u8> = (0..CODE.len()).step_by(2).map(|i| u8::from_str_radix(&CODE[i..i + 2], 16).unwrap()).collect();
     let functions = [(1, "sink5", 8), (9, "waitS", 24), (0x21, "wait", 20), (0x35, "wait_tail", 2), (0x37, "user", 26)];
-    let path = common::scratch_file("passthrough-overstated", "elf");
-    std::fs::write(&path, arm_images::elf(&code, &[(0, "$t")], &functions)).unwrap();
+    decompile_image("passthrough-overstated", CODE, &[(0, "$t")], &functions, options)
+}
+
+fn decompile_image(name: &str, code: &str, modes: &[(u64, &str)], functions: &[(u64, &str, u64)], options: &[&str]) -> String {
+    let code: Vec<u8> = (0..code.len()).step_by(2).map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap()).collect();
+    let path = common::scratch_file(name, "elf");
+    std::fs::write(&path, arm_images::elf(&code, modes, functions)).unwrap();
     let specs = common::repo_root().join("specs");
     let mut args = vec!["decompile-all", path.to_str().unwrap(), "--sleighpath", specs.to_str().unwrap()];
     args.extend_from_slice(options);
@@ -144,4 +148,49 @@ fn a_wrapper_passes_a_variadic_callee_none_of_the_registers_its_save_stores() {
         assert!(params(ctx) == 2 && ctx.contains("return vfmt("), "{options:?}\n{text}");
         assert!(!ctx.contains(",a2") && !ctx.contains(",a6"), "{options:?}\n{text}");
     }
+}
+
+/// arm-none-eabi-gcc `-mcpu=cortex-a9 -marm -O2 -fno-optimize-sibling-calls`
+/// (`pads`: `-mthumb -Os`), linked at 0:
+///
+/// ```c
+/// int keeps(int a, int b, int c, int d, int *user) { volatile int k = d; *user = a + b + c; return k; }
+/// int hands(int a, int b, int c, int d) { int t; return keeps(a, b, c, d, &t); }
+/// int gap(int a, long long b, int c) { volatile int k = a; volatile long long m = b; use(&m); return k + c; }
+/// int hands_gap(int a, int pad, long long b) { return gap(a, b, 7); }
+/// int pads(int a, int b, int c, long long d) { sink(a + b + c); return d >> 3; }
+/// int hands_pads(int a, int b, int c) { return pads(a, b, c, 5); }
+/// ```
+///
+/// `keeps` only stores `d` in its frame, so its parameters are no arity claim.
+/// In `gap`, r1 is the padding in front of `b`, and nothing touches it. `pads`
+/// saves r3 to align its stack, in front of the 64-bit `d` on the stack.
+const BEFORE_STACK: &str = "\
+    38b50844dde90445104400f05ae8e00840ea457038bd000008d04de2010080e008c09de50200\
+    80e004308de500008ce504009de508d08de21eff2fe104e02de514d04de20cc08de200c08de5\
+    f1ffffeb14d08de204f09de404e02de514d04de204008de508008de2f820cde1170000eb0400\
+    9de518309de5030080e014d08de204f09de404e02de50710a0e30cd04de200108de5efffffeb\
+    0cd08de204f09de430402de90540a0e30cd04de20050a0e3f040cde1d1fffffa0cd08de23080\
+    bde8ec3001e3013040e3000083e51eff2fe1001090e5f03001e3013040e30320a0e3001083e5\
+    002080e51eff2fe1";
+
+#[test]
+fn a_call_that_fills_the_stack_argument_passes_the_registers_in_front_of_it() {
+    let functions = [
+        (0x1, "pads", 22),
+        (0x18, "keeps", 36),
+        (0x3c, "hands", 28),
+        (0x58, "gap", 44),
+        (0x84, "hands_gap", 28),
+        (0xa0, "hands_pads", 32),
+        (0xc0, "sink", 16),
+        (0xd0, "use", 28),
+    ];
+    let text = decompile_image("passthrough-before-stack", BEFORE_STACK, &[(0, "$t"), (0x18, "$a")], &functions, &[]);
+    let hands = function(&text, "hands");
+    assert!(params(hands) == 4 && hands.contains("return keeps(a0,a1,a2,a3,"), "{text}");
+    // A register the callee never touches, or only saves, is no argument.
+    assert!(!function(&text, "hands_gap").contains("gap(a0,a1"), "{text}");
+    let pads = function(&text, "hands_pads");
+    assert!(params(pads) == 3 && !pads.contains("a3"), "{text}");
 }

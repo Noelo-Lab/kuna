@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A">
+<!-- clang -O2. A narrowed value of one global stored in another, in front of a call and a
+     loop the function never leaves:
+         for (;;) { work2(); if (!(h & 4)) { unsigned v = src; other = grab(1); dstb = v; work(); } }
+     The low byte of src is no copy of it. Treated as one, the store was printed in front
+     of grab. -->
+<bytechunk space="ram" offset="0x210158" readonly="true">
+880000908a000090890000900b4d4ab92c0080528d0000904e4169392c490ab9a9516939
+6b0500110b4d0ab9c80500114841293928050011a8512939c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x210198" readonly="true">
+880000904900805209490ab9c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x2101a8" readonly="true">
+8800009008494ab90001000bc0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x21038c" readonly="true">
+fd7bbca9f65702a99500009096000090f44f03a99300009094000090f70b00f9fd030091
+7affff9768226939c8ff1737974e4ab92000805279ffff97d7822939a05e0ab962ffff97
+f7ffff17
+</bytechunk>
+<symbol space="ram" offset="0x210158" name="work"/>
+<symbol space="ram" offset="0x210198" name="work2"/>
+<symbol space="ram" offset="0x2101a8" name="grab"/>
+<symbol space="ram" offset="0x21038c" name="narrow"/>
+</binaryimage>
+<script>
+  <com>lo fu narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="HALTLOOPNARROW #1: a narrowed value is stored behind the call in front of it" min="1" max="1">= grab\(1\);
+.* = \(char\)\w+;
+work\(\);</stringmatch>
+</decompilertest>

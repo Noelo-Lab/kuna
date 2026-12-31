@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- Select the first field or -1, then store the result of a zero test or unsigned comparison. -->
+<bytechunk space="ram" offset="0x1000">85ff74088b05fa0f0000eb05b8ffffffff85c00f9405f70f0000c3</bytechunk>
+<bytechunk space="ram" offset="0x1100">85ff74088b05fa0e0000eb05b8ffffffff83f8050f9205f70e0000c3</bytechunk>
+<symbol space="ram" offset="0x1100" name="below"/>
+<symbol space="ram" offset="0x1000" name="joined"/>
+</binaryimage>
+<script>
+  <com>parse line typedef union Pair { int current; int other; } Pair;</com>
+  <com>parse line typedef struct Box { int count; Pair value; } Box;</com>
+  <com>map address data [ram,0x2000] Box item</com>
+
+  <com>load function joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function below</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Integer union join: scalar temporary" min="2" max="2">u?int4 v[0-9]+; // eax</stringmatch>
+<stringmatch name="Integer union join: scalar member" min="2" max="2">item\.value\.current</stringmatch>
+<stringmatch name="Integer union join: no aggregate comparison" min="0" max="0">Pair v[0-9]+;</stringmatch>
+</decompilertest>

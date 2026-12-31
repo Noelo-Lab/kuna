@@ -1475,6 +1475,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
