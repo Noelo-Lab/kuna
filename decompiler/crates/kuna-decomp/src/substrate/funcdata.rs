@@ -427,6 +427,13 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) An earlier analysis gave a guard up over a pointer it could
+    /// not follow: follow the walks of this function's stores, and lay out what they may
+    /// write as one local.
+    stack_store_walks: std::cell::Cell<crate::p6_variables::kuna_storereach::StoreWalks>,
+    /// (kuna `stackstoreguard`) A guard was spoiled, or removed though its store may reach
+    /// the slot, over a pointer `pointer_pieces` cannot follow.
+    unfollowed_store_seen: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
     /// zero stores after it (`p6_variables/kuna_storereach.rs`).
     zero_run_seen: std::cell::Cell<bool>,
@@ -1136,6 +1143,8 @@ impl Funcdata {
             touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            stack_store_walks: Default::default(),
+            unfollowed_store_seen: std::cell::Cell::new(false),
             zero_run_seen: std::cell::Cell::new(false),
             zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
@@ -3628,6 +3637,24 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?
     pub fn stack_store_guard_spoiled(&self) -> bool {
         self.stack_store_guard_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Follow the walks of guarded stores, in this and every later
+    /// pass of the function.
+    pub fn follow_stack_store_walks(&self, walks: crate::p6_variables::kuna_storereach::StoreWalks) {
+        self.stack_store_walks.set(walks);
+    }
+
+    pub fn note_unfollowed_store(&self) {
+        self.unfollowed_store_seen.set(true);
+    }
+
+    pub fn unfollowed_store_seen(&self) -> bool {
+        self.unfollowed_store_seen.get()
+    }
+
+    pub fn stack_store_walks(&self) -> crate::p6_variables::kuna_storereach::StoreWalks {
+        self.stack_store_walks.get()
     }
 
     /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over

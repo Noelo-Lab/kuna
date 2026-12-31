@@ -2056,6 +2056,30 @@ windows are analyzed, `kuna_stackstoreguard.rs (prune_indexed)` removes each
 such `INDIRECT` whose STORE's analyzed window turned out not to reach its
 range. The frame resolution check above applies to this family too.
 
+All of this reads the pointer as one base plus an index. A pointer that moves
+by a choice of steps or by a run-time amount, as in a circular buffer (`q = p +
+1; if (q == t + 4) q -= n + 1; *p = x; p = q;`), has no such base: the window
+starts at the address on the one path discovery took, and chapter 06 finds no
+array it surely indexes. The guard went, and the elements read after the loop
+printed as their initial values. So when a guard is given up, or an `INDIRECT`
+is removed that such a store may still reach
+(`kuna_stackstoreguard.rs (walk_reaches)`), and
+`kuna_storereach.rs (unfollowed_walk)` finds a pointer of that kind, the drive
+analyzes the function once more with the walks of its stores
+(`Funcdata::follow_stack_store_walks`) and the four-element window. A walk
+(`kuna_storereach.rs (pointer_walk)`) is every stack address the pointer may
+start from, found through copies, merges and additions, and the greatest common
+divisor of its steps; there is none when the pointer may also start anywhere
+else, or is the stack pointer itself. Each start then opens a window, which
+also reaches the walk's next step however wide the structures it steps over
+are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
+reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that
+analysis does not hold the array the walk stays in, one more analysis lays it
+out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
+dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
+walk by one constant are, does not ask for the second analysis by itself
+(`tests/stages/kuna-walkstoreguard.xml`).
+
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
 `if ((char)a0)`, which tests `i` where the binary re-reads `b[0]` and sees `j`
