@@ -1562,6 +1562,8 @@
     "data:Carmel long copy: both sides have their text",
     "data:Carmel long copy: the high word follows it",
     "data:Carmel long copy: the store goes through the copied pointer",
+    "data:Carmel long in the frame: both words are joined for the next sum",
+    "data:Carmel long in the frame: each round reads the low word of the last sum",
     "data:Carmel longs: both words are stored",
     "data:Carmel longs: only the later load reads the store",
     "data:Carmel longs: store and load in one issue",

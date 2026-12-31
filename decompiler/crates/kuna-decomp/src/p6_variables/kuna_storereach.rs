@@ -1288,38 +1288,47 @@ pub(crate) fn unfollowed_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, spac
 /// Every stack address from which `ptr` is computed by copies, merges and additions, in
 /// order, and by what it moves from there. `None` when some way to it starts anywhere
 /// else, or when both sides of an addition come from the stack.
+///
+/// A constant added on the way belongs to the address: `(c ? &a : &b) - 1` starts one
+/// below each. Only where two ways to one value add different constants, as around a loop,
+/// is their difference a step. Such a pointer may come back to where it started, so
+/// those addresses are entries as well.
 pub(crate) fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<PointerWalk> {
     let bits = space.get_addr_size() as int4 * 8 - 1;
     // Pointer arithmetic counts the space's words, a stack offset bytes.
     let word = space.get_word_size();
     let at = |off: uintb| sign_extend(space.wrap_offset(AddrSpace::address_to_byte(off, word)) as intb, bits);
-    let mut entries = BTreeSet::new();
+    let (mut entries, mut starts) = (BTreeSet::new(), BTreeSet::new());
     let mut stride: uintb = 0;
-    let mut seen = Vec::new();
-    let mut work = vec![ptr];
-    while let Some(vn) = work.pop() {
-        if seen.contains(&vn) {
+    // Each value with what the way from it to `ptr` adds.
+    let mut seen: Vec<(VarnodeId, intb)> = Vec::new();
+    let mut work: Vec<(VarnodeId, intb)> = vec![(ptr, 0)];
+    while let Some((vn, added)) = work.pop() {
+        if let Some(&(_, before)) = seen.iter().find(|known| known.0 == vn) {
+            let step = added.wrapping_sub(before);
+            stride = gcd(stride, step.unsigned_abs());
             continue;
-        }
-        if seen.len() >= MAX_WALK {
+        } else if seen.len() >= MAX_WALK {
             return None;
+        } else {
+            seen.push((vn, added));
         }
-        seen.push(vn);
         if let Some(off) = frame_constant(fd, vn, sb) {
-            entries.insert(at(off));
+            starts.insert(at(off));
+            entries.insert(at(off.wrapping_add(added as uintb)));
             continue;
         }
         let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
         let (from, moved) = match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
-                work.push(op.get_in(0)?);
+                work.push((op.get_in(0)?, added));
                 continue;
             }
             // The stack pointer itself, moved by pushes: it walks no array.
             OpCode::CPUI_MULTIEQUAL if fd.vbank().get(vn)?.get_addr() == fd.vbank().get(sb)?.get_addr() => return None,
             OpCode::CPUI_MULTIEQUAL => {
                 for k in 0..op.num_input() {
-                    work.push(op.get_in(k)?);
+                    work.push((op.get_in(k)?, added));
                 }
                 continue;
             }
@@ -1342,13 +1351,15 @@ pub(crate) fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: 
         match frame_constant(fd, from, sb) {
             // `sp + (c - n)`: the constant names the address.
             Some(off) => {
-                entries.insert(at(off.wrapping_add(moved.constant as uintb)));
+                let start = off.wrapping_add(moved.constant as uintb);
+                starts.insert(at(start));
+                entries.insert(at(start.wrapping_add(added as uintb)));
             }
-            None => {
-                stride = gcd(stride, moved.constant.unsigned_abs());
-                work.push(from);
-            }
+            None => work.push((from, added.wrapping_add(moved.constant))),
         }
+    }
+    if stride != 0 {
+        entries.append(&mut starts);
     }
     let stride = AddrSpace::address_to_byte(stride, word);
     (!entries.is_empty()).then(|| PointerWalk { entries: entries.into_iter().collect(), stride })
