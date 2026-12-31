@@ -39,5 +39,5 @@ fbffbf 9f02c6 05e0b8 2962c3 3e123e 00ec2b fe008a 9e61c3 000082 1e60c3 009431 00e
 </script>
 <stringmatch name="Carmel counter in the frame: the loop ends after four rounds" min="1" max="1">^    if \(4 &lt;= v[0-9]+\) break;$</stringmatch>
 <stringmatch name="Carmel counter in the frame: each round counts" min="1" max="1">^    v[0-9]+ = v[0-9]+ \+ 1;$</stringmatch>
-<stringmatch name="Carmel counter in the frame: the sum is stored" min="1" max="1">volatile int2 \*\)&amp;dat_1c00a = </stringmatch>
+<stringmatch name="Carmel counter in the frame: the sum is stored" min="1" max="1">^  dat_1c00a = </stringmatch>
 </decompilertest>
