@@ -389,7 +389,8 @@ non-zero mask (§5.3) admits values above 1. When the incoming type is a union
 `decompiler/crates/kuna-decomp/src/p2_lift/funcdata_resolveflow.rs
 (Funcdata::resolve_in_flow)` (§5.4) — except across MULTIEQUAL/INDIRECT
 markers, where the unresolved union flows on so one phi input cannot lock the
-facet for all of them.
+facet for all of them. An input to a MULTIEQUAL does carry its resolved
+integer type to the output when every member is that same full-width integer.
 
 The LOAD/STORE value→pointee edge is guarded for floats: a float value becomes
 the base's pointee only when every `LOAD`/`STORE` through that base uses the same
@@ -4444,6 +4445,11 @@ number, with the C++ map's exact total order —
 cached per function in the `union_map`
 (`decompiler/crates/kuna-decomp/src/p5_types/funcdata_union.rs
 (Funcdata::get_union_field, Funcdata::set_union_field)`).
+
+When every member is the same integer covering the entire union, a join can
+carry the integer selected on an incoming edge. For example, selecting
+`item.value.current` or `-1` and testing the result against zero needs an
+integer temporary, not a union. The declared object keeps its union type.
 
 Resolution triggers wherever a `needs_resolution` type crosses an edge: during
 propagation (§5.2), during cast planning, and in the printer's facing-type
