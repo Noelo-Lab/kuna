@@ -821,3 +821,36 @@ fn real_elf_through_non_object_image_view_matches_object_walks() {
         assert_eq!(view_refs, obj_refs, "entry 0x{entry:x}");
     }
 }
+
+#[test]
+fn raw_views_resolve_code_banks_and_data_in_their_own_units() {
+    use kuna_base::address::Address;
+    use kuna_decomp::varnode::varnode_flags;
+    for (target, code, data) in [
+        ("avr8:LE:16:default:gcc", "code", "mem"),
+        ("PIC-16:LE:16:PIC-16", "CODE", "DATA"),
+    ] {
+        let primary = LoadRegion::bytes(0x100, [0x12, 0x34]).executable(true);
+        let regions = vec![
+            (code.to_owned(), LoadRegion::bytes(0x300, [0xab, 0xcd]).executable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x200, [0xaa, 0xbb]).writable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x100, [0xcc, 0xdd])),
+        ];
+        let prog = Bootstrap::new(&specs()).target(target)
+            .raw_regions("banks", primary, regions, None).unwrap();
+        let addr = |name, offset| {
+            Address::new(prog.arch().manage().get_space_by_name(name).unwrap().clone(), offset)
+        };
+        assert_eq!(prog.read_bytes(0x200, 2).unwrap(), [0x12, 0x34]);
+        assert_eq!(prog.read_bytes(0x600, 2).unwrap(), [0xab, 0xcd]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x200), 2).unwrap(), [0xaa, 0xbb]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x100), 2).unwrap(), [0xcc, 0xdd]);
+        assert!(prog.read_bytes(0x100, 2).is_none());
+        assert!(prog.read_bytes_at(&addr(data, 0x400), 2).is_none());
+        assert_eq!(prog.sections().len(), 2);
+        let flags = |name, offset| prog.arch().symboltab.get_property(&addr(name, offset));
+        assert_ne!(flags(code, 0x200) & varnode_flags::readonly, 0);
+        assert_eq!(flags(data, 0x200) & varnode_flags::readonly, 0);
+        assert_ne!(flags(data, 0x100) & varnode_flags::readonly, 0);
+    }
+}

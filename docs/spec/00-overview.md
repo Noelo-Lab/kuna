@@ -4043,6 +4043,10 @@ may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros,
 unless a context assignment reads its tokens: the map does not supply those bytes);
 at least one executable region is present; and at least one entry or vector table seeds discovery.
+`Bootstrap::raw_regions` resolves `--raw-region SPACE:BASE:MODE:FILE` after the
+target selects its code space. Code banks join the primary file in that space;
+other dumps use `LoadMap::data_region`. A raw view for listing and byte queries
+does not require entries and performs no discovery.
 Ordinary regions, entries and vector tables attach to the default code space.
 `LoadMap::data_region` places non-executable regions in another SLEIGH memory
 space. Each space has its own address units and overlap checks. For example,

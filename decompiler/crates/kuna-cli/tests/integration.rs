@@ -1237,6 +1237,8 @@ mod post_call_resume;
 
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
+#[path = "raw_regions.rs"]
+mod raw_regions;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;
