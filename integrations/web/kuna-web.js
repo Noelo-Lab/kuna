@@ -32,9 +32,11 @@ import {
   ConsoleStdout,
 } from './vendor/browser_wasi_shim/dist/index.js';
 import { sha256Hex } from './sha256.js';
+import { isIntelHex } from './decompile/base64.js';
 
 // Cosmetic only (status label) — NOT used to pick specs (the engine does that).
 export function formatName(bytes) {
+  if (isIntelHex(bytes)) return 'Intel HEX';
   if (bytes.length >= 4 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46)
     return 'ELF';
   if (bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) return 'PE';
@@ -55,14 +57,16 @@ export function formatName(bytes) {
  * through rather than resolving it here keeps the browser and the CLI on one
  * implementation. `assertions` are `--assert` directives, appended in order; an
  * empty list leaves the argv exactly as it was before the flag existed.
+ * `processor` is the `--target` of a file that names none (Intel HEX).
  */
-export function wasmCommandArgs(command, arg, mode = 'auto', language = 'auto', assertions = []) {
+export function wasmCommandArgs(command, arg, mode = 'auto', language = 'auto', assertions = [], processor = null) {
   const argv = ['/work/input.bin', '/specs', command];
   for (const value of Array.isArray(arg) ? arg : [arg]) {
     if (value !== undefined && value !== null && value !== '') argv.push(String(value));
   }
   argv.push('--mode', mode);
   argv.push('--language', language);
+  if (processor) argv.push('--target', processor);
   for (const directive of assertions || []) argv.push('--assert', directive);
   return argv;
 }
@@ -123,7 +127,7 @@ function parseLdefs(text, dir, map) {
  * Load the decompiler once: compile the wasm and preload the small spec files.
  * `.sla` files are fetched lazily per binary. Returns `{ list, decompile,
  * project, inspect, read, xrefs, strings, formatName, engine, buildId }`; every
- * command takes `{ mode, language, assertions }`. `buildId()` is the engine's
+ * command takes `{ mode, language, assertions, processor }`. `buildId()` is the engine's
  * build id, the SHA-256 of the exact wasm bytes compiled here. `engine`
  * ({module, build, bundle}) is what was loaded; passed back in (with `specs`,
  * the `.sla` files fetched meanwhile as `[path, bytes]`), it loads the same
@@ -255,9 +259,9 @@ export async function loadKuna({ wasmUrl, specRoot, smallBundleUrl, engine = nul
     }
   }
 
-  async function command(binaryBytes, name, arg, { mode = 'auto', language = 'auto', assertions = [] } = {}) {
+  async function command(binaryBytes, name, arg, { mode = 'auto', language = 'auto', assertions = [], processor = null } = {}) {
     return parseOrThrow(
-      await invoke(binaryBytes, wasmCommandArgs(name, arg, mode, language, assertions)),
+      await invoke(binaryBytes, wasmCommandArgs(name, arg, mode, language, assertions, processor)),
       name,
     );
   }
@@ -271,6 +275,10 @@ export async function loadKuna({ wasmUrl, specRoot, smallBundleUrl, engine = nul
     },
     /** Format label for the status line (ELF / PE / Mach-O / binary). */
     formatName,
+    /** What an Intel HEX file holds, and the processors it can be read as: `{format, start, segments, targets:[{id, name, flash_bytes, fits}]}`. */
+    async targets(binaryBytes) {
+      return parseOrThrow(await invoke(binaryBytes, ['/work/input.bin', '/specs', 'targets']), 'targets');
+    },
     /** Enumerate functions: `{binary, count, functions:[{name, address, address_hex, size}]}`. */
     async list(binaryBytes, options = {}) {
       return command(binaryBytes, 'list', undefined, options);
@@ -315,9 +323,9 @@ export async function loadKuna({ wasmUrl, specRoot, smallBundleUrl, engine = nul
      * count, ok, failed, files: {"<name>.c", "<name>.h", "<name>.asm",
      * "README.md"}}`.
      */
-    async project(binaryBytes, displayName, { mode = 'auto', assertions = [] } = {}) {
+    async project(binaryBytes, displayName, { mode = 'auto', assertions = [], processor = null } = {}) {
       // The project export is C-only; no language is threaded here on purpose.
-      return command(binaryBytes, 'project', displayName, { mode, assertions });
+      return command(binaryBytes, 'project', displayName, { mode, assertions, processor });
     },
   };
 }

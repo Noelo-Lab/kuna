@@ -27,6 +27,7 @@
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
 //!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
+//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -131,6 +132,9 @@ pub enum Body {
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
+    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// time the function is entered.
+    EntryRegister { func: String, register: String, value: u64 },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -206,6 +210,7 @@ impl Body {
             Body::Data { .. } => ("data", "P5", "const-pointer"),
             Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
+            Body::EntryRegister { .. } => ("entry-register", "P1", "environment-binding"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
@@ -227,7 +232,7 @@ impl Body {
     /// The function this directive names, when it names one.
     fn qualifier(&self) -> Option<&str> {
         match self {
-            Body::Prototype { func, .. } => Some(func.as_str()),
+            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } => Some(func.as_str()),
             Body::Param { func, .. }
             | Body::Return { func, .. }
             | Body::Comment { func, .. }
@@ -502,7 +507,8 @@ fn overlay_bytes(prog: &mut ConsoleProgram, vma: u64, data: &[u8]) -> Result<(),
 
 /// Apply the program-scoped directives (`function`, `typedef`, `prototype`,
 /// `data`, `jumptable`) and record an [`Outcome`] for each. Jump destinations
-/// are checked against declared functions, so `jumptable` directives go last.
+/// are checked against declared functions, and entry registers against declared
+/// prototypes, so `jumptable` and `entry-register` directives go last.
 ///
 /// Called right after the analysis commit — a caller-declared fact outranks
 /// discovery — and before any function is selected.  The function- and
@@ -513,9 +519,9 @@ fn overlay_bytes(prog: &mut ConsoleProgram, vma: u64, data: &[u8]) -> Result<(),
 pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
     let _load = prog.arch().load_scope();
     let directives = prog.assertions().to_vec();
-    let jump = |d: &&Directive| matches!(d.body, Body::JumpTable { .. });
-    let others = directives.iter().enumerate().filter(|(_, d)| !jump(d));
-    for (i, directive) in others.chain(directives.iter().enumerate().filter(|(_, d)| jump(d))) {
+    let late = |d: &&Directive| matches!(d.body, Body::JumpTable { .. } | Body::EntryRegister { .. });
+    let others = directives.iter().enumerate().filter(|(_, d)| !late(d));
+    for (i, directive) in others.chain(directives.iter().enumerate().filter(|(_, d)| late(d))) {
         // A QUALIFIED `param`/`return` is a statement about the named function's
         // prototype and holds whether or not this run decompiles it, so it is
         // applied here rather than waiting for a selection that may never name
@@ -569,6 +575,9 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::JumpTable { addr, targets } => crate::jump_targets::install(prog, *addr, targets),
         Body::Data { addr, space, decl } => apply_data(prog, space.as_deref(), *addr, decl),
         Body::DataName { addr, name } => crate::kuna_dataname::apply(prog, *addr, name),
+        Body::EntryRegister { func, register, value } => {
+            crate::kuna_entryregister::apply(prog, func, register, *value)
+        }
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name, crate::engine::NameSource::Declared)

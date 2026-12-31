@@ -1,0 +1,91 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P4 return recovery: `mul e2` fills d2 and d3, the quotient is taken from d3, and d2 is
+     then loaded again. d3 is no half of that return value. In interp two paths write d2 and
+     never d3, and in both_paths each product is read before it is dropped. The others return
+     both words, though each also reads d3 for something else: in one_path the pair loaded on
+     the other path is never read, and in arg_or_scratch the other path returns arguments. In
+     call_or_undefined and long_chain one path leaves d3 undefined, but on another d3 comes
+     from a call or through more joins than are followed. -->
+<bytechunk space="ram" offset="0x0">7bd0cc2c1bd2cc2c73246a208fc31ff013cf3e4406240144004654420090</bytechunk>
+<bytechunk space="ram" offset="0x40">7bd0cc2c1bd2cc2c73246a208fc31ff013cf3e4406240144004654428b0220220090</bytechunk>
+<bytechunk space="ram" offset="0x80">8fc43ef01bf5ff2f7f2f1900bf0f1500061f1044b7040c4a82ff94428f4f1ff0a24f73f26a208c4103f46a227723002637025020009094420090061501450046c942feff0090</bytechunk>
+<bytechunk space="ram" offset="0x100">7bd0cc2c1bd2cc2c73246a2074438f1240210090</bytechunk>
+<bytechunk space="ram" offset="0x140">7bd0cc2c1bd2cc2c73246a208fc31ff013cf3e440624014400466c40b70210280090</bytechunk>
+<bytechunk space="ram" offset="0x180">7bd0cc2c1bd2cc2c73246a208fc31ff013cf3e440624014400464c400bf300200090</bytechunk>
+<bytechunk space="ram" offset="0x1c0">7bd0cc2c1bd2cc2c73246a2006c313c33e4406240144004654420090</bytechunk>
+<bytechunk space="ram" offset="0x200">7bd0cc2c1bd2cc2c764573246a2074533c030942400954620090</bytechunk>
+<bytechunk space="ram" offset="0x240">7bd0cc2c1bd2cc2c764673246a207453546200900b6710280090</bytechunk>
+<bytechunk space="ram" offset="0x280">7bd0cc2c1bd2cc2c765573246a2074533c0573256a205953040054620090</bytechunk>
+<bytechunk space="ram" offset="0x2c0">7bd0cc2c1bd2cc2c7647765973246a20745354c2009019c2040000906dff92fe0090</bytechunk>
+<bytechunk space="ram" offset="0x400">df04d1007bd0cc2c1bd2cc2c73246a2054c2765373246a2019c20400765373246a2019c20800765373246a2019c20c00765373246a2019c21000765373246a2019c21400765373246a2019c21800765373246a2019c21c00765373246a2019c22000765373246a2019c22400765373246a2019c22800765373246a2019c22c00765373246a2019c23000765373246a2019c23400765373246a2019c23800765373246a2019c23c00765373246a2019c20010765373246a2019c20410765373246a2019c20810765373246a2019c20c10765373246a2019c21010765373246a2019c21410765373246a2019c21810765373246a2019c21c10765373246a2019c22010765373246a2019c22410765373246a2019c22810765373246a2019c22c10765373246a2019c23010765373246a2019c23410765373246a2019c23810765373246a2019c23c10765373246a2019c20020765373246a2019c20420765373246a2019c20820765373246a2019c20c20765373246a2019c21020765373246a2019c21420765373246a2019c21820765373246a2019c21c20765373246a2054c2009019c204000090</bytechunk>
+<symbol space="ram" offset="0x0" name="load"/>
+<symbol space="ram" offset="0x40" name="load_ne"/>
+<symbol space="ram" offset="0x80" name="interp"/>
+<symbol space="ram" offset="0x100" name="both"/>
+<symbol space="ram" offset="0x140" name="mask"/>
+<symbol space="ram" offset="0x180" name="from_upper"/>
+<symbol space="ram" offset="0x1c0" name="alone"/>
+<symbol space="ram" offset="0x200" name="one_path"/>
+<symbol space="ram" offset="0x240" name="arg_or_scratch"/>
+<symbol space="ram" offset="0x280" name="both_paths"/>
+<symbol space="ram" offset="0x2c0" name="call_or_undefined"/>
+<symbol space="ram" offset="0x400" name="long_chain"/>
+</binaryimage>
+<script>
+  <com>lo fu load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu load_ne</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu interp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mask</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu from_upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu alone</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu one_path</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu arg_or_scratch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu both_paths</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu call_or_undefined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu long_chain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option pairleftover off</com>
+  <com>lo fu load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Pair leftover #1: a word loaded after the quotient is returned alone" min="1" max="1">^  return \*\(.*\*\)\(a0 \+ .*\);</stringmatch>
+<stringmatch name="Pair leftover #2: so is a test of that word" min="1" max="1">^bool load_ne\(</stringmatch>
+<stringmatch name="Pair leftover #3: a path that never writes the upper word returns one register" min="1" max="1">^int4 interp\(</stringmatch>
+<stringmatch name="Pair leftover #4: a stored upper word is still returned" min="1" max="1">^  return .*\| 1.*;</stringmatch>
+<stringmatch name="Pair leftover #5: a new half of the lower word keeps the pair" min="1" max="1">^  return .*0xffffffff0000ffff;</stringmatch>
+<stringmatch name="Pair leftover #6: a lower word made from the upper one keeps the pair" min="1" max="1">^  return CONCAT44\(v1,v1 \+ .*;</stringmatch>
+<stringmatch name="Pair leftover #7: an upper word written alone keeps the pair" min="1" max="1">^  return CONCAT44\(v1,\*.*a1 \+ v1 \* .*;</stringmatch>
+<stringmatch name="Pair leftover #8: a pair that is scratch on one path only is returned whole" min="1" max="1">^  return CONCAT44\(v1,\*a2\);</stringmatch>
+<stringmatch name="Pair leftover #9: arguments returned on the other path keep the pair" min="1" max="1">^    return CONCAT44\(v1,\*a2\);</stringmatch>
+<stringmatch name="Pair leftover #10: a word that is scratch on every path is dropped" min="1" max="1">^  return \*a2;</stringmatch>
+<stringmatch name="Pair leftover #11: with pairleftover off the quotient is returned too" min="1" max="1">^  return CONCAT44\(v1,\*.*v1 &gt;&gt; 4.*;</stringmatch>
+<stringmatch name="Pair leftover #12: a call result on one path outweighs an undefined word on another" min="1" max="1">^    return CONCAT44\(.*,v3-&gt;field_0x0\);</stringmatch>
+<stringmatch name="Pair leftover #13: so does a word that is not followed to its origin" min="1" max="1">^    return CONCAT44\(.*,\*v3\);</stringmatch>
+</decompilertest>

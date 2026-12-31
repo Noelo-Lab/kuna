@@ -816,7 +816,8 @@ pub(super) fn mint(
 ) -> Option<Rc<Datatype>> {
     let shell = types.get_type_struct(name).ok()?;
     for f in fields.iter_mut().filter(|f| selfs.contains(&f.offset)) {
-        f.field_type = types.get_type_pointer(f.field_type.get_size(), Rc::clone(&shell), 1).ok()?;
+        let unit = f.field_type.get_word_size().unwrap_or(1);
+        f.field_type = types.get_type_pointer(f.field_type.get_size(), Rc::clone(&shell), unit).ok()?;
     }
     types.set_fields_struct_raw(&shell, fields, Vec::new(), size, 1, 0).ok()
 }

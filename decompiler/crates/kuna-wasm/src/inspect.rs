@@ -7,21 +7,27 @@ use std::collections::BTreeMap;
 
 use kuna_console::assertions::Outcome;
 use kuna_console::disasm::{hex, mapped_run_end, read_upto};
+use kuna_base::address::Address;
 use kuna_console::engine::{ConsoleProgram, FunctionEntry};
+use kuna_analysis::kuna_imageview::ImageView;
 use kuna_analysis::loader::kuna_relocrebase::RebasedView;
 use kuna_analysis::strings::kuna_stringinv::{self, Termination};
 use kuna_console::inspect::{
-    function_rows, function_xrefs, section_rows, string_uses, SectionRow, XrefRow, FUNCTION_ROW_CAP,
+    function_rows, function_xrefs_in, section_rows, string_uses_in, SectionRow, XrefRow, FUNCTION_ROW_CAP,
 };
 use kuna_console::project::FuncResult;
 
 use crate::json::{arr, assertions_json, hex_str, json_object_location, json_str, json_str_array, Obj};
+use kuna_console::disasm::read_mapped;
+
+use crate::units::{code_addr, data_addr, separate_data_space, target_units, unit_bytes, Place};
 
 /// The largest `read` a caller may ask for.
 pub const READ_MAX: u64 = 64 * 1024;
 
 /// `{archid, processor, endian, bits}` from the SLEIGH language id
-/// (`x86:LE:64:default` → `x86`, `little`, 64).
+/// (`x86:LE:64:default` → `x86`, `little`, 64), and a word-addressed target's
+/// units ([`target_units`]).
 pub fn target_json(prog: &ConsoleProgram) -> String {
     let archid = prog.arch().archid.clone();
     let mut fields = archid.split(':');
@@ -32,30 +38,33 @@ pub fn target_json(prog: &ConsoleProgram) -> String {
         _ => "unknown",
     };
     let bits = fields.next().and_then(|b| b.parse::<u32>().ok());
-    Obj::new()
+    let target = Obj::new()
         .str("archid", &archid)
         .str("processor", &processor)
         .str("endian", endian)
-        .opt_num("bits", bits)
+        .opt_num("bits", bits);
+    target_units(prog, target).end()
+}
+
+pub fn sections_json(prog: &ConsoleProgram, rows: &[SectionRow]) -> String {
+    arr(rows.iter().map(|s| section_json(prog, s)))
+}
+
+pub fn section_json(prog: &ConsoleProgram, s: &SectionRow) -> String {
+    Obj::new()
+        .str("name", &s.name)
+        .addr("address", prog.output_code_offset(s.address))
+        .num("size", s.size)
+        .opt_num("file_offset", s.file_offset)
+        .opt_num("file_size", s.file_size)
+        .bool("executable", s.executable)
+        .bool("writable", s.writable)
         .end()
 }
 
-pub fn sections_json(rows: &[SectionRow]) -> String {
-    arr(rows.iter().map(|s| {
-        Obj::new()
-            .str("name", &s.name)
-            .addr("address", s.address)
-            .num("size", s.size)
-            .opt_num("file_offset", s.file_offset)
-            .opt_num("file_size", s.file_size)
-            .bool("executable", s.executable)
-            .bool("writable", s.writable)
-            .end()
-    }))
-}
-
-/// Where `addr` lies in the input file, when the file holds the section bytes
-/// there (a section's tail past its raw data, like `.bss`, has no file offset).
+/// Where the byte offset `addr` lies in the input file, when the file holds the
+/// section bytes there (a section's tail past its raw data, like `.bss`, has no
+/// file offset).
 pub fn file_offset(sections: &[SectionRow], addr: u64) -> Option<u64> {
     sections.iter().find_map(|s| {
         let delta = addr.checked_sub(s.address)?;
@@ -139,12 +148,11 @@ fn function_json(prog: &ConsoleProgram, f: &FuncResult, kind: &str, sections: &[
                 .map(|n| (n.name.as_str(), n.address, crate::data::declare(&n.type_name, &n.name), n.size as i64)),
         )
         .map(|(name, address, declaration, size)| {
-            Obj::new()
-                .str("name", name)
-                .addr("address", address)
-                .str("declaration", &declaration)
-                .num("size", size)
-                .end()
+            let mut o = data_addr(prog, Obj::new().str("name", name), "address", address);
+            if let Some(space) = separate_data_space(prog) {
+                o = o.str("space", space.get_name());
+            }
+            o.str("declaration", &declaration).num("size", size).end()
         }));
     let (tokens, tokens_error) = match (&f.detail, &f.code) {
         (Some(detail), _) => (
@@ -177,7 +185,7 @@ fn function_json(prog: &ConsoleProgram, f: &FuncResult, kind: &str, sections: &[
                     f.globals.iter().find(|g| plain && g.name == t.text)
                 };
                 if let Some(address) = named.map(|g| g.address).or_else(|| minted().map(|g| g.address)) {
-                    o = o.addr("global", address);
+                    o = data_addr(prog, o, "global", address);
                 }
                 o.end()
             })),
@@ -280,59 +288,97 @@ pub fn inspect_json(
         .end()
 }
 
-/// The `read` document: up to `len` bytes at `addr`, stopping at the end of
-/// the mapped run that holds it.
-pub fn read_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: u64, assertions: &[Outcome]) -> String {
-    let mut bytes = Vec::new();
-    let start = prog.input_address_offset(addr).ok();
-    let got = start.map_or(0, |start| {
-        // The loader zero-fills a read that runs off the end of a mapped run;
-        // those bytes are not in the image, so the read stops where the run does.
-        let len = match mapped_run_end(prog, start) {
-            Some((end, _)) => len.min(end.saturating_sub(start)),
-            None => len,
-        };
-        read_upto(prog, start, len as usize, &mut bytes)
-    });
-    bytes.truncate(got);
-    let text = hex(&bytes);
-    let sections = section_rows(prog);
-    let offset = start.filter(|_| got > 0).and_then(|start| file_offset(&sections, start));
-    Obj::new()
-        .str("binary", binary)
-        .addr("address", addr)
-        .num("size", got)
-        .str("bytes", &text)
+/// The `read` document: up to `len` bytes at `place`, stopping at the end of
+/// the mapped run that holds it. A place that names its space gets the space
+/// and its `unit_bytes` back.
+pub fn read_json(
+    binary: &str,
+    prog: &ConsoleProgram,
+    place: &Place,
+    len: u64,
+    assertions: &[Outcome],
+) -> Result<String, String> {
+    let at = place.resolve(prog)?;
+    let bytes = read_place(prog, &at, len);
+    let offset = if bytes.is_empty() || !is_code(prog, &at) {
+        None
+    } else {
+        file_offset(&section_rows(prog), at.get_offset())
+    };
+    let document = Obj::new().str("binary", binary).addr("address", place.address);
+    Ok(place_units(prog, document, place, &at)
+        .num("size", bytes.len())
+        .str("bytes", &hex(&bytes))
         .opt_num("file_offset", offset)
         .raw("assertions", &assertions_json(assertions))
-        .end()
+        .end())
+}
+
+/// Whether `at` is in the space the sections and code symbols are in.
+pub fn is_code(prog: &ConsoleProgram, at: &Address) -> bool {
+    match (at.get_space(), prog.arch().manage().get_default_code_space()) {
+        (Some(space), Some(code)) => std::rc::Rc::ptr_eq(space, code),
+        _ => false,
+    }
+}
+
+/// Up to `len` of the bytes the image holds from `at` on.
+pub fn read_place(prog: &ConsoleProgram, at: &Address, len: u64) -> Vec<u8> {
+    if !is_code(prog, at) {
+        return read_mapped(prog, at, len);
+    }
+    // The loader zero-fills a read that runs off the end of a mapped run;
+    // those bytes are not in the image, so the read stops where the run does.
+    let start = at.get_offset();
+    let len = match mapped_run_end(prog, start) {
+        Some((end, _)) => len.min(end.saturating_sub(start)),
+        None => len,
+    };
+    let mut bytes = Vec::new();
+    let got = read_upto(prog, start, len as usize, &mut bytes);
+    bytes.truncate(got);
+    bytes
+}
+
+/// The `space` and `unit_bytes` of a place that names its space.
+pub fn place_units(prog: &ConsoleProgram, document: Obj, place: &Place, at: &Address) -> Obj {
+    match at.get_space().filter(|_| place.space.is_some()) {
+        Some(space) => document.str("space", space.get_name()).num("unit_bytes", unit_bytes(prog, space)),
+        None => document,
+    }
 }
 
 /// The `xrefs` document: `{binary, function:{name, address, address_hex},
 /// callers:[{name, address, address_hex, from, from_hex, kind, instruction}],
 /// callees:[{name, address, address_hex, at, at_hex, kind, instruction}],
 /// data_refs:[…same as callees…], assertions}`. A caller's `address` is the
-/// calling function's entry and `from` the calling instruction.
+/// calling function's entry and `from` the calling instruction. A secondary
+/// memory reference names the space that supplies its address units.
 pub fn xrefs_json(
     binary: &str,
     prog: &ConsoleProgram,
-    file: &object::File,
+    view: &dyn ImageView,
     target: &FunctionEntry,
     assertions: &[Outcome],
 ) -> String {
     let entry = target.addr.get_offset();
-    let refs = function_xrefs(prog, file, entry);
+    let refs = function_xrefs_in(prog, view, entry);
     let rows = |rows: &[XrefRow], site: &str| {
         arr(rows.iter().map(|r| {
-            Obj::new()
-                .opt_str("name", r.name.as_deref())
-                .addr("address", prog.output_code_offset(r.address))
-                .addr(site, prog.output_code_offset(r.site))
+            let row = Obj::new().opt_str("name", r.name.as_deref());
+            let row = if let Some(name) = &r.space {
+                let space = prog.arch().manage().get_space_by_name(name).expect("xref space");
+                crate::units::unit_addr(row.str("space", name), "address", r.address, unit_bytes(prog, space))
+            } else {
+                code_addr(prog, row, "address", r.address)
+            };
+            row.addr(site, prog.output_code_offset(r.site))
                 .str("kind", r.kind)
                 .str("instruction", &r.instruction)
                 .end()
         }))
     };
+    let data_refs = rows(&refs.data_refs, "at");
     Obj::new()
         .str("binary", binary)
         .raw(
@@ -344,7 +390,7 @@ pub fn xrefs_json(
         )
         .raw("callers", &rows(&refs.callers, "from"))
         .raw("callees", &rows(&refs.callees, "at"))
-        .raw("data_refs", &rows(&refs.data_refs, "at"))
+        .raw("data_refs", &data_refs)
         .raw("assertions", &assertions_json(assertions))
         .end()
 }
@@ -355,11 +401,12 @@ pub fn xrefs_json(
 /// are `kuna strings --encoding all`'s (minimum length 5, any ending); `in_code`
 /// marks a row inside an executable section, and a use's `via` is
 /// `{name, address, address_hex}` of the data word it reads the string's address
-/// from, else null.
+/// from, else null. A row that starts inside a word of a word-addressed target
+/// adds `address_byte_offset`.
 pub fn strings_json(
     binary: &str,
     prog: &ConsoleProgram,
-    file: &object::File,
+    view: &dyn ImageView,
     rebased: Option<&RebasedView>,
     assertions: &[Outcome],
 ) -> String {
@@ -372,23 +419,27 @@ pub fn strings_json(
         section: None,
         termination: Termination::Any,
     };
-    let inv = match rebased {
-        Some(view) => kuna_stringinv::inventory_in_image(file, &query, &view.ranges),
-        None => kuna_stringinv::inventory(file, &query),
+    let inv = match (view.object(), rebased) {
+        (Some(file), Some(rebased)) => kuna_stringinv::inventory_in_image(file, &query, &rebased.ranges),
+        _ => kuna_stringinv::inventory_in(view, &query),
     };
-    let code: Vec<(u64, u64)> = file
-        .sections()
-        .filter(|s| s.kind() == SectionKind::Text)
-        .map(|s| (s.address(), s.address().saturating_add(s.size())))
-        .collect();
-    let extents: Vec<(u64, u64)> =
-        inv.strings.iter().map(|s| (s.addr, u64::from(s.byte_len))).collect();
-    let uses = string_uses(prog, file, &extents);
+    let code: Vec<(u64, u64)> = match view.object() {
+        Some(file) => file
+            .sections()
+            .filter(|s| s.kind() == SectionKind::Text)
+            .map(|s| (s.address(), s.address().saturating_add(s.size())))
+            .collect(),
+        None => view.regions().iter().filter(|r| r.code).map(|r| (r.address, r.end())).collect(),
+    };
+    let extents: Vec<(u64, u64)> = inv.strings.iter().map(|s| (s.addr, u64::from(s.byte_len))).collect();
+    let uses = string_uses_in(prog, view, &extents);
     let rows = arr(inv.strings.iter().zip(&uses).map(|(s, uses)| {
         let uses = arr(uses.iter().map(|u| {
             let via = u.via.as_ref().map_or_else(
                 || "null".to_string(),
-                |(slot, name)| Obj::new().opt_str("name", name.as_deref()).addr("address", *slot).end(),
+                |(slot, name)| {
+                    code_addr(prog, Obj::new().opt_str("name", name.as_deref()), "address", *slot).end()
+                },
             );
             Obj::new()
                 .opt_str("name", u.row.name.as_deref())
@@ -399,8 +450,7 @@ pub fn strings_json(
                 .raw("via", &via)
                 .end()
         }));
-        Obj::new()
-            .addr("address", s.addr)
+        code_addr(prog, Obj::new(), "address", s.addr)
             .str("text", &s.text)
             .num("length", s.char_len)
             .str("encoding", s.encoding.as_str())
@@ -409,13 +459,12 @@ pub fn strings_json(
             .raw("uses", &uses)
             .end()
     }));
-    Obj::new()
+    let document = Obj::new()
         .str("binary", binary)
         .str("scanned", if inv.from_segments { "segments" } else { "sections" })
         .num("count", inv.strings.len())
-        .raw("strings", &rows)
-        .raw("assertions", &assertions_json(assertions))
-        .end()
+        .raw("strings", &rows);
+    document.raw("assertions", &assertions_json(assertions)).end()
 }
 
 #[cfg(test)]

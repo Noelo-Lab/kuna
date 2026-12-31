@@ -1,0 +1,43 @@
+<decompilertest>
+<!--
+    The forwarding case of kuna-tricore-context-arguments.xml in a session of its own, so
+    that no other caller has stated the type of takes_d4's parameter first: there the value
+    prints through a variable, here in place.
+
+        tail_fwd    svlcx ; mov d4,99 ; rslcx ; j forwards      (forwards: j takes_d4)
+        plain_fwd   j forwards
+-->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x80000000" readonly="true">
+a5df004000908b14002000901dfffdff9d8000080d0000023b3006400d004002
+1dfff0ff0d0000023b3006400d0040021dffebff82740d0000023b3006400d00
+40021dffe2ff0d0000023b3006400d0040021dffddff1dffdbff0d0000023b30
+06400d0040021dffd5ff1dffd3ff0d0000023b3006400d0040029d8000089d80
+000882740d0000023b3006400d0040029d80000882749d8000080d0000023b30
+06400d004002dc0fdc0f910000fdd9ff000249f000099d8000080d0000028274
+910000fdd9ff000249f0c0090d0040021dff98ff0d0000028272910000fdd9ff
+000249f0c0090d0040020090
+</bytechunk>
+<symbol space="ram" offset="0x80000000" name="takes_none"/>
+<symbol space="ram" offset="0x80000006" name="takes_d4"/>
+<symbol space="ram" offset="0x8000000c" name="forwards"/>
+<symbol space="ram" offset="0x80000014" name="tail_none"/>
+<symbol space="ram" offset="0x80000024" name="tail_reads"/>
+<symbol space="ram" offset="0x80000034" name="tail_set"/>
+<symbol space="ram" offset="0x80000046" name="tail_fwd"/>
+<symbol space="ram" offset="0x80000056" name="plain_fwd"/>
+<symbol space="ram" offset="0x800000ba" name="upper_only"/>
+<symbol space="ram" offset="0x800000d4" name="upper_ret"/>
+</binaryimage>
+<script>
+  <com>load function tail_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Context forwarding #1: the saved D4 goes on through a callee that only jumps" min="1" max="1">^  forwards\(\*\(unsigned int \*\)\(restoreLowerContext\(\) \+ 0x30\)\); // tail-call$</stringmatch>
+<stringmatch name="Context forwarding #2: as the incoming D4 does without the restore" min="1" max="1">^  forwards\(a0\); // tail-call$</stringmatch>
+</decompilertest>
