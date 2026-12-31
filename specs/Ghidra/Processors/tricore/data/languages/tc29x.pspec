@@ -7,7 +7,91 @@
     <property key="useropLibs" value="tricore"/>
   </properties>
   
-  <programcounter register="PC"/> 
+  <programcounter register="PC"/>
+  <volatile outputop="write_volatile" inputop="read_volatile">
+    <range space="register" first="0x8000" last="0xf0ff"/> <!-- memory protection, cache, FPU trap and trigger registers -->
+    <range space="register" first="0xfc00" last="0xfc17"/> <!-- CCTRL, CCNT, ICNT, M1CNT-M3CNT -->
+    <range space="register" first="0xfd00" last="0xfd4b"/> <!-- debug registers -->
+    <range space="register" first="0xfe14" last="0xfe2f"/> <!-- SYSCON, CPU_ID, CORE_ID, BIV, BTV, ISP, ICR -->
+    <range space="ram" first="0xf0000000" last="0xf00000ff"/> <!-- STM0 -->
+    <range space="ram" first="0xf0000100" last="0xf00001ff"/> <!-- STM1 -->
+    <range space="ram" first="0xf0000200" last="0xf00002ff"/> <!-- STM2 -->
+    <range space="ram" first="0xf0000400" last="0xf00005ff"/> <!-- CBS -->
+    <range space="ram" first="0xf0000600" last="0xf00006ff"/> <!-- ASCLIN0 -->
+    <range space="ram" first="0xf0000700" last="0xf00007ff"/> <!-- ASCLIN1 -->
+    <range space="ram" first="0xf0000800" last="0xf00008ff"/> <!-- ASCLIN2 -->
+    <range space="ram" first="0xf0000900" last="0xf00009ff"/> <!-- ASCLIN3 -->
+    <range space="ram" first="0xf0001c00" last="0xf0001cff"/> <!-- QSPI0 -->
+    <range space="ram" first="0xf0001d00" last="0xf0001dff"/> <!-- QSPI1 -->
+    <range space="ram" first="0xf0001e00" last="0xf0001eff"/> <!-- QSPI2 -->
+    <range space="ram" first="0xf0001f00" last="0xf0001fff"/> <!-- QSPI3 -->
+    <range space="ram" first="0xf0002000" last="0xf00020ff"/> <!-- QSPI4 -->
+    <range space="ram" first="0xf0002100" last="0xf00021ff"/> <!-- QSPI5 -->
+    <range space="ram" first="0xf0002600" last="0xf00026ff"/> <!-- MSC0 -->
+    <range space="ram" first="0xf0002700" last="0xf00027ff"/> <!-- MSC1 -->
+    <range space="ram" first="0xf0002800" last="0xf00028ff"/> <!-- MSC2 -->
+    <range space="ram" first="0xf0002900" last="0xf00029ff"/> <!-- CCU60 -->
+    <range space="ram" first="0xf0002a00" last="0xf0002aff"/> <!-- CCU61 -->
+    <range space="ram" first="0xf0002e00" last="0xf0002eff"/> <!-- GPT120 -->
+    <range space="ram" first="0xf0003000" last="0xf0003aff"/> <!-- SENT -->
+    <range space="ram" first="0xf0003f00" last="0xf0003fff"/> <!-- FCE0 -->
+    <range space="ram" first="0xf0005000" last="0xf0006fff"/> <!-- PSI5 -->
+    <range space="ram" first="0xf0007000" last="0xf0008fff"/> <!-- PSI5S -->
+    <range space="ram" first="0xf0010000" last="0xf0013fff"/> <!-- DMA -->
+    <range space="ram" first="0xf0017000" last="0xf0017fff"/> <!-- ERAY1 -->
+    <range space="ram" first="0xf0018000" last="0xf001bfff"/> <!-- CAN -->
+    <range space="ram" first="0xf001c000" last="0xf001cfff"/> <!-- ERAY0 -->
+    <range space="ram" first="0xf001d000" last="0xf001f0ff"/> <!-- ETH -->
+    <range space="ram" first="0xf0020000" last="0xf0023fff"/> <!-- VADC -->
+    <range space="ram" first="0xf0024000" last="0xf0024fff"/> <!-- DSADC -->
+    <range space="ram" first="0xf0028000" last="0xf002bfff"/> <!-- CANR -->
+    <range space="ram" first="0xf0030000" last="0xf00300ff"/> <!-- SBCU0 -->
+    <range space="ram" first="0xf0035000" last="0xf00351ff"/> <!-- IOM -->
+    <range space="ram" first="0xf0036000" last="0xf00363ff"/> <!-- SCU -->
+    <range space="ram" first="0xf0037000" last="0xf0037fff"/> <!-- INT -->
+    <range space="ram" first="0xf0038000" last="0xf0039fff"/> <!-- SRC -->
+    <range space="ram" first="0xf003a000" last="0xf003a0ff"/> <!-- P00 -->
+    <range space="ram" first="0xf003a100" last="0xf003a1ff"/> <!-- P01 -->
+    <range space="ram" first="0xf003a200" last="0xf003a2ff"/> <!-- P02 -->
+    <range space="ram" first="0xf003b000" last="0xf003b0ff"/> <!-- P10 -->
+    <range space="ram" first="0xf003b100" last="0xf003b1ff"/> <!-- P11 -->
+    <range space="ram" first="0xf003b200" last="0xf003b2ff"/> <!-- P12 -->
+    <range space="ram" first="0xf003b300" last="0xf003b3ff"/> <!-- P13 -->
+    <range space="ram" first="0xf003b400" last="0xf003b4ff"/> <!-- P14 -->
+    <range space="ram" first="0xf003b500" last="0xf003b5ff"/> <!-- P15 -->
+    <range space="ram" first="0xf003c000" last="0xf003c0ff"/> <!-- P20 -->
+    <range space="ram" first="0xf003c100" last="0xf003c1ff"/> <!-- P21 -->
+    <range space="ram" first="0xf003c200" last="0xf003c2ff"/> <!-- P22 -->
+    <range space="ram" first="0xf003c300" last="0xf003c3ff"/> <!-- P23 -->
+    <range space="ram" first="0xf003c400" last="0xf003c4ff"/> <!-- P24 -->
+    <range space="ram" first="0xf003c500" last="0xf003c5ff"/> <!-- P25 -->
+    <range space="ram" first="0xf003c600" last="0xf003c6ff"/> <!-- P26 -->
+    <range space="ram" first="0xf003d000" last="0xf003d0ff"/> <!-- P30 -->
+    <range space="ram" first="0xf003d100" last="0xf003d1ff"/> <!-- P31 -->
+    <range space="ram" first="0xf003d200" last="0xf003d2ff"/> <!-- P32 -->
+    <range space="ram" first="0xf003d300" last="0xf003d3ff"/> <!-- P33 -->
+    <range space="ram" first="0xf003d400" last="0xf003d4ff"/> <!-- P34 -->
+    <range space="ram" first="0xf003e000" last="0xf003e0ff"/> <!-- P40 -->
+    <range space="ram" first="0xf0060000" last="0xf006ffff"/> <!-- MTU -->
+    <range space="ram" first="0xf0080000" last="0xf00803ff"/> <!-- HSSL -->
+    <range space="ram" first="0xf0090000" last="0xf009ffff"/> <!-- HSCT -->
+    <range space="ram" first="0xf00c0000" last="0xf00d00ff"/> <!-- I2C0 -->
+    <range space="ram" first="0xf00e0000" last="0xf00f00ff"/> <!-- I2C1 -->
+    <range space="ram" first="0xf0100000" last="0xf019ffff"/> <!-- GTM -->
+    <range space="ram" first="0xf8000000" last="0xf80003ff"/> <!-- EBU0 -->
+    <range space="ram" first="0xf8000500" last="0xf80005ff"/> <!-- PMU0 -->
+    <range space="ram" first="0xf8001000" last="0xf80023ff"/> <!-- FLASH0 -->
+    <range space="ram" first="0xf8700000" last="0xf87004ff"/> <!-- XBAR -->
+    <range space="ram" first="0xf8700800" last="0xf87008ff"/> <!-- LMU -->
+    <range space="ram" first="0xf8700c00" last="0xf8700cff"/> <!-- FFT -->
+    <range space="ram" first="0xf8800000" last="0xf880ffff"/> <!-- CPU0_SPROT -->
+    <range space="ram" first="0xf8810000" last="0xf881ffff"/> <!-- CPU0 -->
+    <range space="ram" first="0xf8820000" last="0xf882ffff"/> <!-- CPU1_SPROT -->
+    <range space="ram" first="0xf8830000" last="0xf883ffff"/> <!-- CPU1 -->
+    <range space="ram" first="0xf8840000" last="0xf884ffff"/> <!-- CPU2_SPROT -->
+    <range space="ram" first="0xf8850000" last="0xf885ffff"/> <!-- CPU2 -->
+    <range space="ram" first="0xf9100000" last="0xf9103fff"/> <!-- MINIMCDS -->
+  </volatile>
   <data_space space="ram"/>
 			
   <default_memory_blocks>

@@ -654,10 +654,12 @@ define pcodeop break;
 :bst RdFull,oplow3               is phase=1 & ophi7=0x7d & opbit3=0 & RdFull & oplow3 {
 	$(Tflag) = (RdFull >> oplow3) & 0x01;
 }
-# call k - todo - handle upper bits for 24 bit architecture
-:call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst {
-	tmp:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(tmp);
+# (kuna) In a pattern inst_next already counts words. Narrowing its byte
+# offset to PC width before shifting would lose the top bit of the link.
+returnWord: linkWord is epsilon [ linkWord = inst_next; ] { export *[const]:$(PCBYTESIZE) linkWord; }
+
+:call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst & returnWord {
+	pushPC(returnWord);
 	PC = &abs22dst;
 	call abs22dst;
 }
@@ -767,9 +769,8 @@ define pcodeop decrypt;
 }
 
 @if HASEIND == "1"
-:eicall                          is phase=1 & ophi16=0x9519 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:eicall                          is phase=1 & ophi16=0x9519 & returnWord {
+	pushPC(returnWord);
 	PC = zext(Z) | (zext(EIND) << 16);
 	call [PC];
 }
@@ -817,9 +818,8 @@ ElpmPlus: Z^"+" is Z {}
 :fracmuls RdHi,RrHi              is phase=1 & ophi9=0x7 & opbit3=0 & RdHi & RrHi { todo(); }
 :fracmulsu RdHi,RrHi             is phase=1 & ophi9=0x7 & opbit3=1 & RdHi & RrHi { todo(); }
 
-:icall                           is phase=1 & ophi16=0x9509 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:icall                           is phase=1 & ophi16=0x9509 & returnWord {
+	pushPC(returnWord);
 	PC = zext(Z);
 	call [PC];
 }
@@ -1036,14 +1036,12 @@ LpmPlus: Z^"+" is Z {}
 }
 
 # rcall . is used by the compiler to create space on the stack
-:rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 & returnWord {
+	pushPC(returnWord);
 }
 
-:rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst & returnWord {
+	pushPC(returnWord);
 	PC = &rel12dst;
 	call rel12dst;
 }
