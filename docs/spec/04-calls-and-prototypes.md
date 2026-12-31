@@ -3709,6 +3709,40 @@ classified:
   bytes of an `xmm0` the caller zeroed whole with `pxor`, and the call prints
   `setf((float4)a0)`. A register the caller never touches gets no trial to
   score; forwarding one untouched is `passthrough`'s.
+- **Register of a shared slot** (kuna,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_sharedslot.rs (settle)`,
+  always on): Windows x64 passes its first argument in `rcx` or `xmm0`, by its
+  type, the second in `rdx` or `xmm1`, and so on; the MIPS 64-bit conventions
+  pair their registers the same way. The model states such a slot as one group,
+  and upstream's `ParamListStandard::forceExclusionGroup` keeps one trial of it
+  by what the caller does with each value: an active trial over an inactive
+  one, and a value the caller computed over one it was itself entered with.
+  MSVC copies a structure through `xmm0`, so `void struct_copy(Obj *o, Quad
+  *q)` printed `notify(v1,3)`, `v1` being the first word copied, though nothing
+  writes `rcx` and `notify` reads it; raylib's `GetCameraMatrix` passed
+  `MatrixLookAt` a local for the result pointer it forwards. A slot holds one
+  parameter, so where the callee's body reads exactly one of the two registers
+  before writing it (its entry walk, or its own calls' recovered arguments),
+  the trial in the other is marked no-use before `fillinMap` chooses. A read
+  that only stores the register answers where no other read does. If the trial
+  that loses was active, or the one that wins is a float register whose value
+  the caller wrote, the winner becomes active: the slot is filled, and the
+  arguments behind it are counted. Where the callee's sound list holds every
+  stack argument the call stores, those count behind a run of forwarded
+  registers too (`states_stack_arguments`): `stb_perlin_noise3_seed` forwards
+  four and copies three more through `eax`, `ecx` and `dl`. A callee known to
+  be variadic is left alone, and so is a slot its prologue may save for a
+  `va_list`, the run of general registers it stores on entry up to the last
+  (`saved_tail`), because a caller passes a variadic `double` in both
+  registers. A callee whose own list is a sound claim of arity saves none.
+  `passthrough` claims no register for a callee that reads all four, since such
+  a run is no claim of arity, so an untouched `rcx` had no trial to choose
+  there. Where the caller writes the float register of the slot and the
+  callee's body reads the general one, `kuna_passthrough.rs
+  (claim_shared_slots)` claims it, at a call no other call precedes:
+  `ImageDrawLineV(dst,start,end,color)` hands its `dst` to the six-parameter
+  `ImageDrawLine`. A function that zeroes `eax` in its entry block still claims
+  nothing, as `passthrough` takes it for variadic.
 - A definitely-unused trial has its dataflow **freed immediately** — the CALL
   input is replaced with constant 0 so dead-code elimination can reap the
   producer. This is why P4 must iterate with DCE inside mainloop.

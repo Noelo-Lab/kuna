@@ -1598,6 +1598,13 @@ impl ParamActive {
         self.forwarded_untaken = untaken;
     }
 
+    /// (kuna) The callee states every stack argument this call stores
+    /// ([`crate::p4_calls::kuna_sharedslot`]), so a stack slot past a run of
+    /// forwarded registers may be an argument.
+    pub fn confirm_forwarded_stack(&mut self) {
+        self.forwarded_stack = true;
+    }
+
     /// (kuna `passthrough`) Does the callee never take the register at `addr`?
     pub fn is_forwarded_untaken(&self, addr: &Address) -> bool {
         self.forwarded_untaken.iter().any(|a| a == addr)

@@ -60,6 +60,7 @@ pub mod kuna_directalias; // (kuna) a direct access at a known stack offset alia
 pub mod kuna_returnuncomputed;
 pub mod kuna_spillargtrial;
 pub mod kuna_stackaddrargtrial;
+pub mod kuna_sharedslot; // (kuna) the register of a shared argument slot the callee reads holds the argument
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
 pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes that the caller also tests
