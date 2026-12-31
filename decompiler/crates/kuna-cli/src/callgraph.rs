@@ -71,6 +71,9 @@ impl CallGraph {
         pref: SlicePref,
         measured: bool,
     ) -> Result<CallGraph, String> {
+        if let Some(view) = prog.image_view() {
+            return Ok(CallGraph::walk(prog, &view, measured));
+        }
         // A headerless image has no object file: walk the bytes the program
         // loaded at its base, which is where its inventory's entries are.
         // Its callee-first order (`protoorder`) decompiles a callee before the
@@ -92,7 +95,7 @@ impl CallGraph {
         CallGraph::walk(prog, &ObjectView::new(file), false)
     }
 
-    fn walk(prog: &ConsoleProgram, view: &dyn ImageView, measured: bool) -> CallGraph {
+    pub(crate) fn walk(prog: &ConsoleProgram, view: &dyn ImageView, measured: bool) -> CallGraph {
         let mut entries: Vec<(u64, u64)> = prog
             .function_entries_canonical()
             .iter()
@@ -220,7 +223,7 @@ impl CallGraph {
     ) -> Result<BTreeSet<u64>, String> {
         let start = resolve_function_spec(prog, spec)?;
         let seed = self.node_at(start).ok_or_else(|| {
-            format!("--reachable-from {spec:?}: 0x{start:x} is in no discovered function")
+            format!("--reachable-from {spec:?}: 0x{:x} is in no discovered function", prog.output_code_offset(start))
         })?;
 
         let mut reached: BTreeSet<u64> = BTreeSet::new();
@@ -294,6 +297,9 @@ impl CallGraph {
     /// supplies the corresponding ELF GOT node. Without those fallbacks the
     /// import call is silently not an edge.
     fn callee_of(&self, r: &Xref) -> Option<u64> {
+        if r.secondary.is_some() {
+            return None;
+        }
         match r.kind {
             XrefKind::Call | XrefKind::Jump => self.node_at(r.to).or_else(|| self.owner_of(r.to)),
             XrefKind::Data => self.index.is_function_entry(r.to).then_some(r.to),
@@ -612,9 +618,8 @@ fn resolve_function_spec(prog: &ConsoleProgram, spec: &str) -> Result<u64, Strin
             .map_or(addr, |e| e.addr.get_offset())
     };
     if let Some(body) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
-        return u64::from_str_radix(body, 16)
-            .map(through_inventory)
-            .map_err(|_| format!("invalid address {spec:?}"));
+        let addr = u64::from_str_radix(body, 16).map_err(|_| format!("invalid address {spec:?}"))?;
+        return prog.input_code_offset(addr).map(through_inventory).map_err(|e| e.explain().to_string());
     }
     if let Some(entry) = prog.find_entry_by_name(spec) {
         return Ok(entry.addr.get_offset());
@@ -622,9 +627,9 @@ fn resolve_function_spec(prog: &ConsoleProgram, spec: &str) -> Result<u64, Strin
     if let Some(addr) = prog.lookup_symbol(spec) {
         return Ok(through_inventory(addr.get_offset()));
     }
-    u64::from_str_radix(spec, 16)
-        .map(through_inventory)
-        .map_err(|_| format!("no function named {spec:?} (and it is not an address)"))
+    let addr = u64::from_str_radix(spec, 16)
+        .map_err(|_| format!("no function named {spec:?} (and it is not an address)"))?;
+    prog.input_code_offset(addr).map(through_inventory).map_err(|e| e.explain().to_string())
 }
 
 #[cfg(test)]

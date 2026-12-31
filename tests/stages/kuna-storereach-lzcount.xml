@@ -1,0 +1,51 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A stack byte array indexed by `clz(c | 1) >> 2` right below saved
+    `x29, x30` keeps its store guard and does not fold away the `\u{` writes.
+
+    Stage: P6 stack-frame-layout (store reach, `kuna_storereach.rs (index_bound_at)`).
+    P0 assertion: none, a strict correctness fix.
+
+    Without bounding `CPUI_LZCOUNT` by its input bit width (`size * 8`),
+    `index_bound` fell back to the 6-bit mask `0x3f`, so `clz(c | 1) >> 2`
+    computed a reach of 16 bytes instead of 9. That reach crossed the saved
+    `x29, x30` slot 12 bytes above `buf`, spoiled `stack_store_guard`, and
+    re-decompiled without the guard, turning the three leading zero stores into
+    `(CONCAT14(...) << 0x18)` and dropping the `\u{` bytes written by the
+    indexed stores.
+
+    Source (clang target aarch64-linux-gnu, O2, fno-stack-protector, ffreestanding):
+      struct out { uint8_t bytes[10]; uint8_t start; uint8_t end; };
+      static const char HEX[16] = "0123456789abcdef";
+      extern void touch(void *p);
+      void escape_u(struct out *o, uint32_t c) {
+          struct { uint32_t pad; uint8_t buf[10]; } s;
+          touch(&s.pad);
+          s.buf[0] = 0; s.buf[1] = 0; s.buf[2] = 0;
+          s.buf[3] = HEX[(c >> 20) & 0xf]; s.buf[4] = HEX[(c >> 16) & 0xf];
+          s.buf[5] = HEX[(c >> 12) & 0xf]; s.buf[6] = HEX[(c >> 8) & 0xf];
+          s.buf[7] = HEX[(c >> 4) & 0xf];  s.buf[8] = HEX[c & 0xf];
+          s.buf[9] = '}';
+          unsigned shift = (unsigned)__builtin_clz(c | 1u) >> 2;
+          s.buf[shift] = '{';
+          s.buf[shift - 1] = 'u';
+          s.buf[shift - 2] = '\\';
+          for (int i = 0; i < 10; i++) o->bytes[i] = s.buf[i];
+          o->start = (uint8_t)(shift - 2);
+          o->end = 10;
+      }
+-->
+<bytechunk space="ram" offset="0x400120" readonly="true">30313233343536373839616263646566</bytechunk>
+<bytechunk space="ram" offset="0x410130" readonly="true">ff0301d1f44f03a9f30300aae0030091fd7b01a9fd430091f403012af51300f9f503009131000094885e54d31f2003d509fef7108a4e50d38b3e4cd3ff0b007928696838ff1b00392a696a382b696b38e81f0039882e48d3ea2300398a1e44d328696838eb270039ab0e8052fd7b41a9e82b003928696a388a0e409229696a388a020032e82f00394811c05aaa120091e9330039a90f805208fd42d3e9370039690f8052f51340f94969283809050051080900514b492938890b805249492838e04340fce91b4079682a003948018052600200fd69120079682e0039f44f43a9ff030191c0035fd6c0035fd6</bytechunk>
+<symbol space="ram" offset="0x400120" name="HEX"/>
+<symbol space="ram" offset="0x410130" name="escape_u"/>
+<symbol space="ram" offset="0x410218" name="touch"/>
+</binaryimage>
+<script>
+<com>parse line extern void touch(void *p);</com>
+<com>load function escape_u</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="STORE REACH LZCOUNT #1: the leading zeros are not shifted in ahead of the indexed \u{ writes" min="0" max="0">a0-&gt;field_0x0 = .* &lt;&lt; 0x18;</stringmatch>
+<stringmatch name="STORE REACH LZCOUNT #2: the output reads the indexed byte buffer" min="1" max="1">a0-&gt;field_0x0 = CONCAT17\(</stringmatch>
+</decompilertest>

@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P4 return recovery over full-width products. The first three (two sglib list functions
+     and the CMSIS-DSP Q31 lattice filter) leave a wide result in e2 that they do not
+     return; the last four return both of its words. -->
+<bytechunk space="ram" offset="0x0">4c507bd0cc2c1bd2cc2c732f68208fc31f2013c23e2f062201420046cc407cf43c0ac81fbcf848025ff2fdffec60010f80240090820f6c604c406c51f445cc60010f80240090</bytechunk>
+<bytechunk space="ram" offset="0x80">4c507bd0cc2c1bd2cc2c732f68208fc31f2013c23e2f062201420046cc407cf63c08d9f40400c81fbcf448025ff2fbffec60d442bc244c216c40cc60010f90240090</bytechunk>
+<bytechunk space="ram" offset="0x100">b9420000202059a41800994e04006027df048c000622994d0c009944080059a20c0001d200f619a21800b5a504006025b5a41000f80540ec820f7b0000e88204b5ae1c00d8010bf000a8d206480cb04ff80140c240dfbd07560099a3100060c2405eb5a6080040c54034407640534c30544080220b000088730f6a000b2000a80bf000c877018000b04513f07faaba0b0bea50f20bb490f2ee62bafb0bea30f28bfb3ff560a2ee6273a86820b04403b80a3303a90a33772380201312602cba030be250f20b3490f2ee45baf30be230f28bf33ff5ee3b022544f0b0f60b00000874350320686603300a7703210a77bd06bfff580399a60800d805802c40e510c202cf48026c200b200028b0f503a26866b04c03b20a7703a30a77776780606466bd0592ff99ae1c0019a4180080ef062442f4807fbd072100604f40e248027422c2ffb04ec244eef900907b00002882f33cc382f206f2820302253cbf82fac5820000820b06fab0f23ca07b0000a882fbc58200003c9a0090</bytechunk>
+<bytechunk space="ram" offset="0x300">7bd0cc2c1bd2cc2c73246820763274428f1240210090</bytechunk>
+<bytechunk space="ram" offset="0x340">09424009c2130090</bytechunk>
+<bytechunk space="ram" offset="0x380">0942400903540a330090</bytechunk>
+<bytechunk space="ram" offset="0x3c0">09424009c2120090</bytechunk>
+<symbol space="ram" offset="0x0" name="add_if_absent"/>
+<symbol space="ram" offset="0x80" name="delete_if_present"/>
+<symbol space="ram" offset="0x100" name="lattice"/>
+<symbol space="ram" offset="0x300" name="tested"/>
+<symbol space="ram" offset="0x340" name="high_plus_one"/>
+<symbol space="ram" offset="0x380" name="high_plus_product"/>
+<symbol space="ram" offset="0x3c0" name="low_plus_one"/>
+</binaryimage>
+<script>
+  <com>lo fu add_if_absent</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu delete_if_present</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lattice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tested</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu high_plus_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu high_plus_product</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu low_plus_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore pair return #1: a bucket found by division leaves no upper half in the result" min="1" max="1">^bool add_if_absent\(</stringmatch>
+<stringmatch name="TriCore pair return #2: nor when the entry is removed" min="1" max="1">^bool delete_if_present\(</stringmatch>
+<stringmatch name="TriCore pair return #3: a filter that returns nothing stays void" min="1" max="1">^void lattice\(</stringmatch>
+<stringmatch name="TriCore pair return #4: a product whose upper half is tested is returned whole" min="1" max="1">^uint8 tested\(</stringmatch>
+<stringmatch name="TriCore pair return #5: a rewritten upper half is returned" min="1" max="1">^  return CONCAT44\(.* &gt;&gt; 0x20\) \+ 1,.*a0\);</stringmatch>
+<stringmatch name="TriCore pair return #6: so is one with a product added" min="1" max="1">^  return CONCAT44\(.* &gt;&gt; 0x20\) \+ a1 \* a2,.*a0\);</stringmatch>
+<stringmatch name="TriCore pair return #7: a rewritten lower half keeps the upper one" min="1" max="1">^  return .*0xffffffff00000000 \|.* \+ 1\).*;</stringmatch>
+</decompilertest>

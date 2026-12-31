@@ -34,6 +34,8 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::kuna_callerptr::frame_address;
+use crate::kuna_framealign::frame_distances_are_exact;
 
 const MAX_INPUTS: usize = 2;
 const MAX_NODES: usize = 48;
@@ -133,6 +135,9 @@ impl<'a> Program<'a> {
         }
         let expanded = v.get_def().and_then(|def| Some((def, self.expands(def, layer)?)));
         let Some((def, layer)) = expanded else {
+            if frame_address(self.data, vn) && !frame_distances_are_exact(self.data) {
+                return None;
+            }
             let slot = match self.inputs.iter().position(|&input| input == vn) {
                 Some(slot) => slot,
                 None if self.inputs.len() < MAX_INPUTS => {

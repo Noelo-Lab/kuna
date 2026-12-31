@@ -4151,6 +4151,15 @@ decomp_command!(
     }
 );
 
+decomp_command!(
+    /// (kuna) `map entry-register <func> <register> <value>`: what a register holds
+    /// each time `<func>` is entered ([`crate::kuna_entryregister`]). Not a C++ command.
+    IfcMapEntryRegister,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        apply_directive(status, s, "entry-register")
+    }
+);
+
 // --- volatile / readonly (ifacedecomp.cc) ----------------------------------
 
 decomp_command!(

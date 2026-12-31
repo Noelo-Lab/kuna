@@ -47,6 +47,7 @@ fn run_on(name: &str, cmd: &str, args: &[&str], asserts: &[&str]) -> Result<Valu
         args: &args,
         mode: None,
         language: None,
+        target: None,
         asserts: &asserts,
     });
     out.map(|json| serde_json::from_str(&json).expect("valid JSON"))
@@ -238,6 +239,7 @@ fn check_in_mode(mode: Option<&str>, asserts: &[&str]) -> String {
         args: &args,
         mode,
         language: None,
+        target: None,
         asserts: &asserts,
     })
     .expect("inspect check");

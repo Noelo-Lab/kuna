@@ -196,8 +196,12 @@ impl<'a> Ranges<'a> {
                 set = set.meet(&computed);
             }
         }
-        for branch in &self.branches {
-            self.narrow(&mut set, vn, branch.condition, branch.holds, 0);
+        // Two reads of a global are one Varnode here, but another thread or a
+        // device may write it between them.
+        if !v.is_persist() {
+            for branch in &self.branches {
+                self.narrow(&mut set, vn, branch.condition, branch.holds, 0);
+            }
         }
         Some(set)
     }

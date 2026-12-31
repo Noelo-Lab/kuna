@@ -504,3 +504,44 @@ fn a_variadic_callees_fixed_integer_parameter_casts_a_string_literal() {
     }
     std::fs::remove_file(input).unwrap();
 }
+
+#[test]
+fn a_union_fields_address_matches_the_final_integer_pointer_parameter() {
+    // mov edi,0x402004; call sink; ret. sink: add dword [rdi],1; ret.
+    let input = object(&[
+        ("change", vec![0xbf, 4, 0x20, 0x40, 0, 0xe8, 0, 0, 0, 0, 0xc3], Some((5, "sink"))),
+        ("sink", vec![0x83, 7, 1, 0xc3], None),
+    ]);
+    let pair = "typedef union Pair { int current; int other; } Pair;";
+    let container = "typedef struct Box { int count; Pair value; } Box;";
+    let decls = format!("{pair} {container} Box item; void sink(int *);");
+    let run = |order: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--option", "protoorder", order, "--assert", pair, "--assert", container,
+            "--assert", "data 0x402000 Box item", "--assert-strict",
+        ];
+        args.extend_from_slice(extra);
+        decompile(&input, &args)
+    };
+    for order in ["types", "lock"] {
+        let printed = run(order, &[]);
+        let expected = if order == "types" { "sink((int *)&item.value)" } else { "sink(&item.value.current)" };
+        assert!(printed.contains(expected), "{printed}");
+        round_trip(&decls, &printed, r#"
+int main(void) {
+    item.count = 17;
+    item.value.current = 41;
+    change();
+    return item.count != 17 || item.value.current != 42;
+}
+"#);
+    }
+    for extra in [
+        &["--assert", "prototype sink void sink(Pair *p)"][..],
+        &["--option", "nocastprinting", "on"],
+    ] {
+        let printed = run("types", extra);
+        assert!(printed.contains("sink(&item.value)"), "{printed}");
+    }
+    std::fs::remove_file(input).unwrap();
+}
