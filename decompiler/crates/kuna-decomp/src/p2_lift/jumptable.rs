@@ -7197,6 +7197,10 @@ impl JumpTable {
             return false;
         }
         let Some(indirect) = self.indirect else { return false };
+        // The hint survives the restart under the address alone.
+        if fd.shares_transfer_address(indirect) {
+            return false;
+        }
         let dispatched = model
             .as_any()
             .downcast_ref::<JumpBasicModel>()
@@ -7404,7 +7408,13 @@ impl JumpTable {
         if self.recover_count > 1 {
             return Ok(false);
         }
-        let Some(addr) = self.indirect.and_then(|op| fd.obank().get(op)).map(|op| op.get_addr().clone()) else {
+        // A jump beside this one may have made the request before it was resolved.
+        let Some(addr) = self
+            .indirect
+            .filter(|&op| !fd.shares_transfer_address(op))
+            .and_then(|op| fd.obank().get(op))
+            .map(|op| op.get_addr().clone())
+        else {
             return Ok(false);
         };
         if fd.get_override().query_multistage_jumptable(&addr) {
