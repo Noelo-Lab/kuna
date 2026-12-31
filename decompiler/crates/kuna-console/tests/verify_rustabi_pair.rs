@@ -143,8 +143,8 @@ fn a_callee_proven_not_to_write_the_payload_is_not_paired() {
         "a callee the probe proves never writes the payload register must not be paired",
     );
     assert!(
-        on.contains("  scalar_callee(a0);"),
-        "the call must keep no output; got:\n{on}",
+        on.contains(" = scalar_callee(a0);"),
+        "the call must keep the register its callee returns; got:\n{on}",
     );
 }
 

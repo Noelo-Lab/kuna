@@ -187,6 +187,9 @@ mod call_wide;
 #[path = "call_result_high_word_reads.rs"]
 mod call_result_high_word_reads;
 
+#[path = "leftover_second_return.rs"]
+mod leftover_second_return;
+
 #[path = "call_result_pair_returns.rs"]
 mod call_result_pair_returns;
 
