@@ -4493,3 +4493,11 @@ clang --target=hexagon-unknown-elf -mv66 -O2 -fPIC -c object_hexagon.c -o object
 clang 23.1.7; 1,452 and 1,608 bytes, SHA-256
 `28199a928a9fbef4a7f98f9752111ac9df06a52a2e1967093d795f26596afe9c` and
 `bd1054f0c8f38852d41cfbcaff74792259fddd8e3e4e1fca867987699fe7070e`. Used by `kuna-cli/tests/hexagon_object.rs`.
+## switchonly_pe_i386
+
+`switchonly_pe_i386.exe` (2048 bytes, SHA-256
+`323eb138805acc00581a3fab3bec8e4c3a5ab87d414ae2e8834ccf291c575e5e`) is built from `switchonly_pe_i386.s` with the
+commands in its first comment (clang 22.1.2, LLD 21.1.8). Only the cases of a `switch` call its functions `moves`
+(0x401040) and `adds` (0x401060), and in each the instruction before the frame is made ends in the byte of a `ret`.
+`picks` (0x4010a0) jumps through a table of the three functions behind it, which nothing else names. Used by
+`kuna-console/tests/verify_falseentry.rs`.
