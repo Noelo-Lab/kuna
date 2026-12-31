@@ -269,7 +269,11 @@ re-map, kuna resolves the SLEIGH language id directly off the object header
 (machine + endianness + class → e.g. `x86:LE:64:default:gcc`). An `EM_BPF` (247)
 object takes `eBPF:LE:64:default` or `eBPF:BE:64:default` by its byte order, the
 same two ids the vendored `eBPF.opinion` declares, so a `clang --target=bpf -c`
-program loads without `--target`.
+program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) takes
+`tricore:LE:32:default`, as `tricore.opinion` declares
+(`decompiler/crates/kuna-analysis/src/loader/kuna_tricoretarget.rs`). Its derivatives
+(`tc29x`, `tc172x`, `tc176x`) share the decoder and differ in peripheral memory, which
+the header does not name, so they need `--target`.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
@@ -1118,7 +1122,11 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   branches, the absolute (`ADDR16*`, including the 64-bit `DS`, `HIGHER` and
   `HIGHEST` forms), PC-relative (`REL16*`) and TOC-relative halves, and the
   `REL32`/`REL64`/`UADDR*` data words, and 32-bit SPARC `WDISP30`/`WPLT30`/
-  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. A PowerPC64 ELFv1 object names each
+  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. Hexagon objects take branches, 16-bit halves,
+  data words, and constants split between an `immext` and the instruction it
+  extends (`reloc_hexagon.rs`); references through the global offset table use a
+  synthetic one behind the sections. The small-data forms (`GPREL16`) are left
+  alone, since only the linker places the area they count from. A PowerPC64 ELFv1 object names each
   function by its `.opd` descriptor: the function symbol is registered at the
   code the descriptor's `R_PPC64_ADDR64` points at, a branch relocated against a
   descriptor's symbol, or against `.opd` plus a descriptor's offset (a call to a
