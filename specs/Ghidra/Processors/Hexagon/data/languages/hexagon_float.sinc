@@ -508,13 +508,19 @@ define pcodeop sffixupr;
 
 
 
+# With :lib the sum rounds once and to nearest whatever USR says, and an infinite
+# or cancelled result is adjusted. Nothing in p-code tells that from the two
+# operations of the plain form, so both keep a name.
+define pcodeop multiplyAddLib;
+define pcodeop multiplySubtractLib;
+
 # (v5,14) sfmpy+=  --  "Rx += sfmpy ( Rs, Rt ) :lib"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00| 
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  1  0  x  x  x  x  x
 
 :sfmpy+=^":lib" Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=6 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f+ (rs5 f* rt5);
+	Rd5 = multiplyAddLib(rd5, rs5, rt5);
 	build EndPacket;
 }
 
@@ -524,7 +530,7 @@ define pcodeop sffixupr;
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  1  1  x  x  x  x  x
 
 :sfmpy-=^":lib" Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=7 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f- (rs5 f* rt5);
+	Rd5 = multiplySubtractLib(rd5, rs5, rt5);
 	build EndPacket;
 }
 

@@ -4407,6 +4407,11 @@ impl Architecture {
             .filter(|u| u.get_inject_id().is_none())
             .map(|u| u.get_index() as kuna_base::types::uint4)
             .collect();
+        ctx.hexagon_float_userops = crate::kuna_hexfloat::USEROP_NAMES
+            .iter()
+            .map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         ctx.x87_integer_userops = crate::kuna_x87truncate::USEROP_NAMES
             .iter()
             .zip([2, 4, 8])
