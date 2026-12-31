@@ -282,7 +282,7 @@ pub fn run_request(req: &Request) -> Result<String, String> {
     }
     let command = parse_command(req.cmd, req.args, binary)?;
     let directives = parse_asserts(req.asserts)?;
-    let flash = avr_hex::read(binary, req.target)?;
+    let flash = kuna_console::kuna_avrhex::read(binary, req.target)?;
 
     let want_fast_funcdisc = command_wants_fast_funcdisc(&command);
     let requested = req.mode.unwrap_or("auto");
@@ -583,7 +583,7 @@ fn resolve_language(
 /// and `binary` only names it.
 fn load_program(
     binary: &str,
-    flash: Option<&avr_hex::Image>,
+    flash: Option<&kuna_console::kuna_avrhex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -615,7 +615,7 @@ fn load_time_env(option: &str) -> Option<&'static str> {
 /// [`load_program`] with the load-time overrides already in the environment.
 fn build_program(
     binary: &str,
-    flash: Option<&avr_hex::Image>,
+    flash: Option<&kuna_console::kuna_avrhex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -625,7 +625,7 @@ fn build_program(
 ) -> Result<ConsoleProgram, String> {
     let spec_roots = vec![spec_root.to_string()];
     let mut prog = match flash {
-        Some(image) => image.load(binary, &spec_roots),
+        Some(image) => image.load(binary, kuna_console::engine::Bootstrap::new(&spec_roots)),
         None => bootstrap_from_image(binary, "", &spec_roots),
     }
     .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;

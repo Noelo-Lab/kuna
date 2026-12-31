@@ -199,7 +199,7 @@ for byte below the definitions of the types the function names (the `kuna decomp
 `decompile`, a name keeps the discovery walk on and an address skips `fast_funcdisc`.
 `decompile` itself keeps the CLI's default and prints no preamble.
 
-**Intel HEX (AVR flash).** A HEX file names no processor, so every command on one needs
+**Intel HEX (AVR flash).** The [native CLI](cli.md#intel-hex-avr-flash) shares the target ids and flash map. A HEX file names no processor, so every analysis command on one needs
 `--target ID`, and no other file takes one. `targets` says what the file holds and which
 ids it can be read as:
 

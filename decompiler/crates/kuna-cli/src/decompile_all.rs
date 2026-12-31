@@ -2190,13 +2190,12 @@ fn resolve_targets_with_policy(
     // loaded the image, and selecting on it would hide everything discovery
     // found from it.
     for selector in &args.addrs {
-        let selector = match (args.raw_image, selector) {
-            (true, EntrySelector::Numeric(entry)) => EntrySelector::Numeric(
+        let selector = match selector {
+            EntrySelector::Numeric(entry) => EntrySelector::Numeric(
                 prog.input_code_offset(*entry)
                     .map_err(|error| error.explain().to_string())?,
             ),
-            (true, _) => unreachable!("raw parser requires numeric entries"),
-            (false, selector) => selector.clone(),
+            selector => selector.clone(),
         };
         let entry = if require_body {
             prog.resolve_body_entry(&selector)

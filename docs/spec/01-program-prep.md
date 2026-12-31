@@ -219,14 +219,18 @@ replaces the base for later data addresses. Start records carry either CS:IP
 or a linear address. Data payload lengths do not set the address unit: an
 input profile decides where to map the unscaled addresses and what gaps mean.
 
-The browser front-end has one profile, AVR flash
-(`decompiler/crates/kuna-wasm/src/avr_hex.rs (Flash::map)`). Addresses are flash
+The CLI, console and browser share the AVR flash profile
+(`decompiler/crates/kuna-console/src/kuna_avrhex.rs (Flash::map)`). A leading
+colon after whitespace selects the record reader, unless the caller explicitly
+requests a raw image. `targets` reports which parts can hold all the bytes;
+the user selects the actual part, including its flash size. Addresses are flash
 bytes, halved once into `code` words after every record is joined, so a record
 may end mid-word. The same bytes are mapped by byte in `codebyte`, as far as the
 target's `LPM` reaches. Gaps and data memory stay unmapped: nothing reads there
 as zero, no value folds from there, and half a word is never decoded. The
 cross-reference walk still records an instruction's reference to a memory it
-names, mapped or not
+names, mapped or not. A function selected as the source of references starts
+its own walk, even if the reset jump reaches it before any call does
 (`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (mapped_operands)`).
 
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage)` is the

@@ -4824,7 +4824,7 @@ pub struct ReadmeFacts {
     /// The loader's description line.  `None` before the program is loaded, and
     /// every program-derived row then prints `pending`.
     pub description: Option<String>,
-    /// The image entry point, resolved through the inventory so an ARM entry
+    /// The entry in code units, resolved through the inventory so an ARM entry
     /// carrying the Thumb mode bit prints at the even address the rest of the
     /// export uses.
     pub entry: Option<u64>,
@@ -4865,7 +4865,8 @@ impl ReadmeFacts {
             description: Some(prog.description().to_string()),
             entry: metadata
                 .and_then(|value| value.entry)
-                .map(|vma| prog.find_entry_at(vma).map_or(vma, |entry| entry.addr.get_offset())),
+                .map(|vma| prog.find_entry_at(vma).map_or(vma, |entry| entry.addr.get_offset()))
+                .map(|entry| prog.output_code_offset(entry)),
             sections: metadata
                 .map(|value| {
                     value

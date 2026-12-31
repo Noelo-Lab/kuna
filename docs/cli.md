@@ -1975,6 +1975,46 @@ with other segments in DS.
 `decompile-graph` and the graph-backed `--summary`/`--reachable-from` need an
 object-file view and refuse it with a capability error, as for a TE.
 
+### Intel HEX (AVR flash)
+
+Use `kuna targets` to check the records and list the AVR processors you can
+choose. A HEX file does not identify its processor. Pick the part you built
+for, not just the smallest one that fits: the size determines where relative
+branches wrap. No conversion, `--raw-image`, base or entry flag is needed.
+
+```sh
+file=integrations/web/test/fixtures/flash.hex
+kuna targets "$file" --json
+part=avr8:LE:16:default@32
+kuna functions "$file" --target "$part"
+kuna disassemble "$file" 0x100 --target "$part" --count 1
+kuna decompile "$file" 0x107 --target "$part"
+kuna read "$file" codebyte:0x221 --bytes 13 --target "$part"
+kuna xrefs "$file" --to mem:0x200 --target "$part"
+```
+
+`targets --json` gives the same `start`, `segments` and `targets` as the
+[browser](web-integration.md). The file uses **byte addresses**. `start` is
+null when there is no start record. The loader starts at the declared entry
+and reset vector when present, otherwise at the first complete word. Gaps
+stay unmapped. The text records have no linear file offset: `read --json`
+reports `intel-hex` provenance and a null `file_offset`.
+
+On the other commands, code addresses are **words**. Flash byte `0x200` is
+word `0x100`. Its `call 0x20e` names a byte offset in assembly, but the
+callee is at word `0x107`. Sizes and `--bytes` still count bytes. `read` can
+also name the byte view of flash (`codebyte`, up to the processor's `LPM`
+limit). `strings --json` adds `address_byte_offset` for a string starting
+inside a word. Data memory (`mem`) is separate: `xrefs` can show who reads
+`mem:0x200`, but those SRAM bytes are not in this file. In JSON, `to_space`
+qualifies such an edge and `space` qualifies a non-code target or result.
+For HEX, `xrefs --from 0x100` treats `0x100` as a function start even when
+only a reset jump reaches it. The project README reports its entry in words.
+
+The same `--target` works for `raw-pcode`, `decompile-all`,
+`decompile-project` and `decompile-graph`. `--raw-image` always requests the
+literal file bytes instead. No other processor profile is inferred from HEX.
+
 ### Headerless raw images
 
 `--raw-image` loads a file that has no object header. It is separate from
