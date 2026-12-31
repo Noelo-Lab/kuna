@@ -302,6 +302,9 @@ impl Action for ActionConstbase {
         // For each tracked register: emit a `COPY #val` whose output is the
         // register storage, inserted at the start of the entry block.
         for ctx in &trackset {
+            if crate::kuna_entryregister::returned_through(data, &ctx.loc) {
+                continue;
+            }
             let space = ctx
                 .loc
                 .space
@@ -310,12 +313,23 @@ impl Action for ActionConstbase {
                 .clone();
             let addr = kuna_base::address::Address::new(space, ctx.loc.offset);
             let size = ctx.loc.size as int4;
+            let properties = arch.query_global_properties(&addr, size, &bb_start);
+            // A volatile read must sample the register. A seed COPY would
+            // instead introduce a volatile write before the first instruction.
+            if properties & crate::varnode::varnode_flags::volatil != 0 {
+                continue;
+            }
             let op = data.new_op(1, bb_start.clone());
             data.new_varnode_out(size, &addr, op).expect("ActionConstbase: newVarnodeOut");
             let vnin = data.new_constant(size, ctx.val);
             data.op_set_opcode_code(op, OpCode::CPUI_COPY);
             data.op_set_input(op, vnin, 0).expect("ActionConstbase: opSetInput");
+            // An entry assumption about a global register isn't a write to it.
+            if properties & crate::varnode::varnode_flags::persist != 0 {
+                data.op_mark_non_printing_pub(op);
+            }
             data.op_insert_begin(op, bb);
+            crate::kuna_entryregister::mark(data, op, &ctx.loc);
         }
         0
     }
@@ -866,9 +880,6 @@ impl Action for ActionLateDoNothing {
             if !data.bb_is_do_nothing(bb) {
                 continue;
             }
-            if ActionLateDoNothing::removing_creates_redundancy(data, bb) {
-                continue;
-            }
             if data.bblocks_ref().block(bb).size_out() == 1
                 && data.bblocks_ref().block(bb).get_out(0) == bb
             {
@@ -882,6 +893,11 @@ impl Action for ActionLateDoNothing {
             }
         }
         for bb in remove_list {
+            // (kuna) Asked as each block goes: of two empty arms the second one stays, or their branch
+            // would lead twice to one block, and an `if` around it could not be structured.
+            if ActionLateDoNothing::removing_creates_redundancy(data, bb) {
+                continue;
+            }
             if data.remove_do_nothing_block(bb).is_ok() {
                 self.base.count += 1;
             }

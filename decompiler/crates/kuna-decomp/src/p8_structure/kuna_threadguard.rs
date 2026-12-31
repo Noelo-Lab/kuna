@@ -36,6 +36,9 @@
 //! not read on the walk is read only on paths the skip edge never takes before
 //! it passes the loop again.  So the program is unchanged, and `looptest` then
 //! sees a guard whose skip path meets the loop's exit.
+//!
+//! The skip edge may meet the loop's exit already, and differ from it only in where
+//! a value comes from. `kuna_skipvalue.rs` then gives both one source.
 
 use std::collections::HashMap;
 
@@ -79,11 +82,11 @@ struct Zero {
     pre: Vec<BlockId>,
 }
 
-fn code(data: &Funcdata, op: OpId) -> OpCode {
+pub(super) fn code(data: &Funcdata, op: OpId) -> OpCode {
     data.obank().get(op).unwrap().code()
 }
 
-fn multiequals(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
+pub(super) fn multiequals(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
     data.bb_ops(bl).into_iter().filter(|&o| code(data, o) == OpCode::CPUI_MULTIEQUAL).collect()
 }
 
@@ -105,7 +108,7 @@ fn available(data: &Funcdata, v: VarnodeId, x: BlockId) -> bool {
 
 /// The value the storage of `out` holds at the end of `x`: the last write of that
 /// storage in `x` or in a block on `x`'s dominator chain.
-fn storage_at(data: &Funcdata, out: VarnodeId, x: BlockId) -> Option<VarnodeId> {
+pub(super) fn storage_at(data: &Funcdata, out: VarnodeId, x: BlockId) -> Option<VarnodeId> {
     let o = data.vbank().get(out).unwrap();
     let (addr, size) = (o.get_addr().clone(), o.get_size());
     let mut cur = Some(x);
@@ -363,11 +366,11 @@ fn canon(data: &Funcdata, e: Ex, depth: u32) -> Ex {
 }
 
 /// The expression of a value from outside the walk.
-fn outside_ex(data: &Funcdata, v: VarnodeId) -> Ex {
+pub(super) fn outside_ex(data: &Funcdata, v: VarnodeId) -> Ex {
     canon(data, ex_of(data, v, EX_DEPTH), 4)
 }
 
-fn equal(a: &Ex, b: &Ex) -> bool {
+pub(super) fn equal(a: &Ex, b: &Ex) -> bool {
     match (a, b) {
         (Ex::Const(sa, va), Ex::Const(sb, vb)) => sa == sb && va == vb,
         _ => same(a, b),
@@ -828,6 +831,53 @@ fn guard_of(data: &Funcdata, loops: &Loops, comp: usize, head: BlockId) -> Optio
     None
 }
 
+/// The own guard `x` of a loop, whose skip edge goes where the loop's test leaves for.
+pub(super) struct Skipped {
+    pub(super) x: BlockId,
+    zero: Zero,
+}
+
+impl Skipped {
+    /// The guard of loop `comp`, entered at `head` only, if it skips to `t` and the
+    /// loop's test leaves for one of `exits`, from where `t` is reached too.
+    pub(super) fn new(
+        data: &Funcdata,
+        loops: &Loops,
+        comp: usize,
+        head: BlockId,
+        t: BlockId,
+        exits: &[BlockId],
+    ) -> Option<Self> {
+        let (x, skip, zero) = guard_of(data, loops, comp, head)?;
+        if skip != t {
+            return None;
+        }
+        let mut facts: Vec<(Ex, bool)> = Vec::new();
+        chain_facts(data, x, None, &mut facts);
+        facts.push(edge_fact(data, x, t)?);
+        let facts: Vec<(Ex, bool)> = facts.into_iter().map(|(e, b)| (canon(data, e, 4), b)).collect();
+        let skipped = Skipped { x, zero };
+        exits.iter().any(|&h| is_guard(&skipped.walk(data), loops, comp, h, &facts)).then_some(skipped)
+    }
+
+    fn walk<'a>(&'a self, data: &'a Funcdata) -> Walk<'a> {
+        Walk {
+            data,
+            x: self.x,
+            env: HashMap::new(),
+            blocks: Vec::new(),
+            patches: Default::default(),
+            zero: &self.zero,
+            hoists: Default::default(),
+        }
+    }
+
+    /// What the loop's value `v` was before the loop, if it reaches the end of `x`.
+    pub(super) fn value_before(&self, data: &Funcdata, v: VarnodeId) -> Option<VarnodeId> {
+        self.walk(data).zero_val(v).filter(|&before| available(data, before, self.x))
+    }
+}
+
 /// The first guard skip edge that may move to an exit target of its loop.
 fn find(data: &Funcdata) -> Option<Reroute> {
     let Some(loops) = Loops::new(data) else { return None };
@@ -1028,6 +1078,7 @@ impl Action for ActionThreadGuard {
         {
             return 0;
         }
+        self.base_mut().count += crate::p8_structure::kuna_skipvalue::apply(data);
         let mut moved = 0;
         for _ in 0..8 {
             let Some(r) = find(data) else { break };

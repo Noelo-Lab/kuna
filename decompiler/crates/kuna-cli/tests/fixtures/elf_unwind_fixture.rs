@@ -6,6 +6,30 @@ pub const CODE: &[u32] = &[
     0x4e800020,
 ];
 
+/// Two instructions scheduled between the capture in r9 and the literal load.
+pub fn scheduled_code(first: u32, second: u32) -> [u32; 13] {
+    [
+        0x7c08_02a6, // mflr r0
+        0x429f_0009, // bcl 20,31,0x100c
+        7,
+        0x7d28_02a6, // mflr r9
+        0x93e1_fffc, // stw r31,-4(r1)
+        0x7c3f_0b78, // mr r31,r1
+        0x1c63_0003, // mulli r3,r3,3
+        first,
+        second,
+        0x8129_0000, // lwz r9,0(r9)
+        0x7c63_4a14, // add r3,r3,r9
+        0x7c08_03a6, // mtlr r0
+        0x4e80_0020, // blr
+    ]
+}
+
+pub fn stage_image() -> Vec<u8> {
+    // li r10,-8; lfsux f9,r31,r10
+    image_with_code(false, &scheduled_code(0x3940_fff8, 0x7d3f_546e))
+}
+
 fn put(bytes: &mut [u8], off: usize, width: usize, value: u64, little: bool) {
     let word = if little {
         value.to_le_bytes()
@@ -254,5 +278,5 @@ fn build(little: bool, wide: bool, pcrel: bool, inner: bool, lsda: bool, code: &
 #[allow(dead_code)]
 fn main() {
     let output = std::env::args_os().nth(1).expect("output path");
-    std::fs::write(output, image(false, false, true, false)).unwrap();
+    std::fs::write(output, stage_image()).unwrap();
 }

@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: writes to ICR are not dead stores, and two reads of the cycle counter
+     are two values. -->
+<bytechunk space="ram" offset="0x0">4dc0e2ff0d00400374442ef30d0000030090</bytechunk>
+<bytechunk space="ram" offset="0x20">e0054c40c21f6c400d0040020080</bytechunk>
+<bytechunk space="ram" offset="0x40">4d40c0ff6c404d40c02fa2f20090</bytechunk>
+<symbol space="ram" offset="0x0" name="critical"/>
+<symbol space="ram" offset="0x20" name="isr"/>
+<symbol space="ram" offset="0x40" name="cycles"/>
+</binaryimage>
+<script>
+  <com>lo fu critical</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu isr</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cycles</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore system registers #1: DISABLE and ENABLE stay" min="1" max="1">^  ICR = ICR &amp; 0xffff7fff;</stringmatch>
+<stringmatch name="TriCore system registers #2: BISR enables interrupts at its priority" min="1" max="1">^  ICR = ICR &amp; 0xffff7f00 \| 0x8005;</stringmatch>
+<stringmatch name="TriCore system registers #3: CCNT is read twice" min="1" max="1">^  return CCNT - v1;</stringmatch>
+</decompilertest>

@@ -1,0 +1,120 @@
+# Instruction fields for the EX9.IT variants. See nds32_ex9.sinc.
+#
+# The 32-bit constructors match a copy of the instruction word in context, so a
+# word in the stream and a word fetched from the table share them. The fields from
+# OpSz to LsmwSub mirror token instr32 in nds32.sinc: token bit N is context bit 63-N.
+
+define register offset=0x300 size=12   contextreg;
+define context contextreg
+    # Set for a whole image or a range in the processor spec. See docs/sleigh-specs.md.
+    ex9_known   = (3, 3)
+    ex9_base    = (64, 95)
+
+    indexed     = (0, 0) noflow     # the word comes from the table
+    present     = (1, 1) noflow     # the fields below hold the word
+    counter     = (22, 26)
+    regNum      = (27, 31)
+    insn        = (32, 63) noflow
+    OpSz        = (32, 32) noflow
+    Opc         = (33, 38) noflow
+    Rt          = (39, 43) noflow
+    Fst         = (39, 43) noflow
+    Fdt         = (39, 43) noflow
+    Rth         = (39, 42) noflow
+    Rtl         = (39, 42) noflow
+    Ra          = (44, 48) noflow
+    Fsa         = (44, 48) noflow
+    Fda         = (44, 48) noflow
+    Rb          = (49, 53) noflow
+    Fsb         = (49, 53) noflow
+    Fdb         = (49, 53) noflow
+    Rd          = (54, 58) noflow
+    Rs          = (54, 58) noflow
+    Sub5        = (59, 63) noflow
+    Sub6        = (58, 63) noflow
+    Sub7        = (57, 63) noflow
+    Sub8        = (56, 63) noflow
+    Sub3        = (54, 56) noflow
+    fop4        = (54, 57) noflow
+    cop4        = (60, 63) noflow
+    f2op        = (49, 53) noflow
+    fcnd        = (54, 56) noflow
+    cmpe        = (57, 57) noflow
+    fbi         = (56, 56) noflow
+    cpn         = (49, 50) noflow
+    fsbi        = (51, 51) noflow
+    Imm8u       = (49, 56) noflow
+    Imm5u       = (49, 53) noflow
+    Imm5s       = (49, 53) signed noflow
+    Br1t        = (49, 49) noflow
+    Br2t        = (44, 47) noflow
+    Alu2Mod     = (54, 57) noflow
+    Dtl         = (39, 41) noflow
+    Dt          = (42, 42) noflow
+    Dtlow       = (42, 42) noflow
+    Dthigh      = (42, 42) noflow
+    Dtr         = (43, 43) noflow
+    JIt         = (39, 39) noflow
+    Imm19s      = (45, 63) signed noflow
+    Imm18s      = (46, 63) signed noflow
+    Imm17s      = (47, 63) signed noflow
+    Imm16s      = (48, 63) signed noflow
+    Imm14s      = (50, 63) signed noflow
+    Imm15u      = (49, 63) noflow
+    Imm15s      = (49, 63) signed noflow
+    Imm20u      = (44, 63) noflow
+    Imm20s      = (44, 63) signed noflow
+    Imm24s      = (40, 63) signed noflow
+    Imm12s      = (52, 63) signed noflow
+    Imm11s      = (45, 55) signed noflow
+    Imm8s       = (56, 63) signed noflow
+    sv          = (54, 55) noflow
+    SrIdx       = (44, 53) noflow
+    Swid        = (44, 58) noflow
+    CctlZ       = (49, 52) noflow
+    CctlLevel   = (53, 53) noflow
+    CctlSub     = (54, 58) noflow
+    MsyncZ      = (44, 55) noflow
+    MsyncSub    = (56, 58) noflow
+    DtIt        = (54, 55) noflow
+    Jz          = (56, 57) noflow
+    JrHint      = (58, 58) noflow
+    ToggleL     = (39, 42) noflow
+    Toggle      = (43, 43) noflow
+    Usr         = (44, 48) noflow
+    Group       = (49, 53) noflow
+    DprefD      = (39, 39) noflow
+    DprefSub    = (40, 43) noflow
+    TlbopSub    = (54, 58) noflow
+    StandbyZ    = (54, 56) noflow
+    StandbySub  = (57, 58) noflow
+    GpSub1      = (44, 44) noflow
+    GpSub2      = (44, 45) noflow
+    GpSub3      = (44, 46) noflow
+    sh          = (54, 58) noflow
+    Bxxc        = (44, 44) noflow
+    LsmwRa      = (44, 48) noflow
+    LsmwRb      = (39, 43) noflow
+    LsmwRb_     = (39, 43) noflow
+    LsmwRe      = (49, 53) noflow
+    LsmwRe_     = (49, 53) noflow
+    Enable4     = (54, 57) noflow
+    Enable4_fp  = (54, 54) noflow
+    Enable4_gp  = (55, 55) noflow
+    Enable4_lp  = (56, 56) noflow
+    Enable4_sp  = (57, 57) noflow
+    LsmwLs      = (58, 58) noflow
+    LsmwBa      = (59, 59) noflow
+    LsmwId      = (60, 60) noflow
+    LsmwM       = (61, 61) noflow
+    LsmwSub     = (62, 63) noflow
+    Imm24u      = (40, 63) noflow
+;
+
+define token stream32(32)
+    stream_size = (31, 31)
+    stream_word = (0, 31)
+;
+
+@define I32     "(present=1 & OpSz=0)"
+@define I16     "(indexed=0 & present=0 & opsz=1)"

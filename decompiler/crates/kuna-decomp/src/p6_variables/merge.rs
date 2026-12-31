@@ -539,7 +539,7 @@ pub trait MergeContext: HighContext {
         &mut self,
         in_vn: VarnodeId,
         addr: kuna_base::address::Address,
-        trim_op: OpId,
+        readers: &[OpId],
     ) -> KunaResult<OpId>;
     /// `Merge::trimOpOutput` body (the INDIRECT-aware output bump).
     fn trim_op_output(&mut self, op: OpId) -> KunaResult<()>;
@@ -1892,7 +1892,8 @@ impl Merge {
     /// earlier inputs are tested by distinct high, in first-input order: a
     /// repeated high answers as its first test did.
     fn merge_op(&mut self, ctx: &mut dyn MergeContext, op: OpId) -> KunaResult<()> {
-        let max = if ctx.op_code(op) == OpCode::CPUI_INDIRECT { 1 } else { ctx.op_num_input(op) };
+        let opcode = ctx.op_code(op);
+        let max = if opcode == OpCode::CPUI_INDIRECT { 1 } else { ctx.op_num_input(op) };
         let out_vn = ctx.op_out(op).expect("mergeOp: op has no output");
         let high_out = ctx.vn_high(out_vn).expect("mergeOp: out no high");
 
@@ -1901,7 +1902,10 @@ impl Merge {
         for i in 0..max {
             let in_vn = ctx.op_in(op, i).expect("mergeOp: null input");
             let high_in = ctx.vn_high(in_vn).expect("mergeOp: in no high");
-            if !Self::merge_test_required(ctx, high_out, high_in) {
+            // (kuna) The entry stack pointer has no variable to assign. A join
+            // copies it, so its own value keeps a name and a type.
+            let frame = opcode == OpCode::CPUI_MULTIEQUAL && ctx.vn_is_spacebase(in_vn) && ctx.vn_is_input(in_vn);
+            if frame || !Self::merge_test_required(ctx, high_out, high_in) {
                 self.trim_op_input(ctx, op, i)?;
             } else {
                 for &jhigh in &earlier {
@@ -1988,7 +1992,7 @@ impl Merge {
         }
         // Snip the INDIRECT itself.
         let indaddr = ctx.op_addr(indop);
-        let newop = self.allocate_copy_trim(ctx, invn0, indaddr, indop)?;
+        let newop = self.allocate_copy_trim(ctx, invn0, indaddr, indop, &[])?;
         ctx.indirect_inherit_union(outvn, newop, indop);
         let newout = ctx.op_out(newop).expect("mergeIndirect: trim no out");
         ctx.op_set_input(indop, newout, 0)?;
@@ -2021,7 +2025,7 @@ impl Merge {
             let vn_high = ctx.vn_high(vn);
             if vn_high != cur_high {
                 let insaddr = ctx.op_addr(insertop);
-                let snipop = self.allocate_copy_trim(ctx, vn, insaddr, insertop)?;
+                let snipop = self.allocate_copy_trim(ctx, vn, insaddr, insertop, &[])?;
                 ctx.op_insert_before(snipop, insertop);
                 cur_high = vn_high;
                 snip_out = ctx.op_out(snipop);
@@ -2078,9 +2082,10 @@ impl Merge {
         in_vn: VarnodeId,
         addr: kuna_base::address::Address,
         trim_op: OpId,
+        readers: &[OpId],
     ) -> KunaResult<OpId> {
         ctx.persist_trim(trim_op);
-        let copy_op = ctx.copy_trim_op(in_vn, addr, trim_op)?;
+        let copy_op = ctx.copy_trim_op(in_vn, addr, readers)?;
         self.copy_trims.push(copy_op);
         Ok(copy_op)
     }
@@ -2095,7 +2100,7 @@ impl Merge {
     /// `merge.cc:692-712`).
     fn trim_op_input(&mut self, ctx: &mut dyn MergeContext, op: OpId, slot: int4) -> KunaResult<()> {
         let (in_vn, pc, is_multiequal) = ctx.trim_op_input_prep(op, slot);
-        let copy_op = self.allocate_copy_trim(ctx, in_vn, pc, op)?;
+        let copy_op = self.allocate_copy_trim(ctx, in_vn, pc, op, &[op])?;
         let copy_out = ctx.op_out(copy_op).expect("trimOpInput: copy no out");
         ctx.op_set_input(op, copy_out, slot)?;
         if is_multiequal {
@@ -2322,7 +2327,7 @@ impl Merge {
             return Ok(());
         }
         let (bl, pc, afterop) = ctx.snip_reads_insert_point(vn, markedop);
-        let copyop = self.allocate_copy_trim(ctx, vn, pc, markedop[0])?;
+        let copyop = self.allocate_copy_trim(ctx, vn, pc, markedop[0], markedop)?;
         match afterop {
             None => ctx.op_insert_begin(copyop, bl),
             Some(after) => ctx.op_insert_after(copyop, after),
@@ -3319,7 +3324,7 @@ mod tests {
         fn copy_pair_range(&self, _dom_op: OpId, _sub_op: OpId) -> Cover {
             Cover::new()
         }
-        fn copy_trim_op(&mut self, _in_vn: VarnodeId, _addr: Address, _trim_op: OpId) -> KunaResult<OpId> {
+        fn copy_trim_op(&mut self, _in_vn: VarnodeId, _addr: Address, _readers: &[OpId]) -> KunaResult<OpId> {
             panic!("mock: copy_trim_op not under test")
         }
         fn trim_op_output(&mut self, _op: OpId) -> KunaResult<()> {
