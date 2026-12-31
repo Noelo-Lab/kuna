@@ -5468,14 +5468,47 @@ result in all four rounding modes.
 
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
-(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS and
-INT_LESSEQUAL. With `option opaquepredicate on` (default off, on in the
-`aggressive` preset, which `auto` selects for inputs under 500 KiB) a comparison that has the same result for every input is
-replaced by a `COPY` of that result, and constant-branch removal then deletes
-the arm that never runs. Control-flow obfuscation plants such comparisons in
+(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS,
+INT_LESSEQUAL, INT_SLESS and INT_SLESSEQUAL. With `option opaquepredicate on`
+(default off, on in the `aggressive` preset, which `auto` selects for inputs
+under 500 KiB) a comparison that has the same result for every input is replaced
+by a `COPY` of that result, and constant-branch removal then deletes the arm
+that never runs. Control-flow obfuscation plants such comparisons in
 front of real code: `x * (x + 1)` is always even, `x * x` is 0 or 1 modulo 4,
 `(x | y) - (x & y)` always equals `x ^ y`. The rule folds only on an exact
-proof, of which there are three.
+proof, of which there are four. A signed comparison is decided by the first
+only.
+
+*Value ranges* (`p3_dataflow/kuna_rangepredicate.rs`). Each side of the
+comparison gets a set of values it can have, kept as at most eight unsigned
+intervals; a set that needs more is replaced by the one interval around it. The
+set starts as everything up to the known-nonzero mask. It is narrowed by the
+operation that computes the value (`COPY`, extensions, a `SUBPIECE` at offset 0
+whose operand fits, `INT_NEGATE`, `INT_2COMP`, and `INT_ADD`, `INT_OR`,
+`INT_REM`, `INT_SREM`, `INT_DIV` or `INT_RIGHT` with a constant, up to six deep)
+and by the branches that must have been taken to reach the comparison. Those are
+found by walking up from its block: a block with one predecessor is reached only
+over that edge, so the condition of the predecessor's CBRANCH is known, and from
+a block with several predecessors the walk continues at its immediate dominator
+and learns nothing from the step. At most 32 blocks are visited. A condition
+says something about a value when it compares that same Varnode with a constant,
+through `BOOL_NEGATE`, a taken `BOOL_AND` or a `BOOL_OR` that was not taken. A
+branch says nothing about a value in global memory: two reads of a global with no
+write between them are one Varnode, but the second read of a flag another thread
+sets, or of a length the caller can still change, may return something else
+(`tests/stages/kuna-opaquepredicate-reread.xml`). For
+a signed comparison the sign bit of both sets is flipped, which turns signed
+order into unsigned order. The comparison is folded when the bounds of the two
+sets leave one result. After a loop that ends with `(int)i > 4` the test `i <= 4`
+is therefore false, while `i <= 5` stays
+(`tests/stages/kuna-opaquepredicate-range.xml`). A test whose result is compared
+with an `INT_SBORROW` or `INT_SCARRY` is the sign half of a signed jump that
+still has its CPU flags; it waits until the flag rules have made one signed
+comparison of both halves, since folding it alone would leave the overflow half
+behind. An empty set means the block cannot be reached under these conditions;
+it proves nothing here. A result that a `MULTIEQUAL` reads is decided without
+the branches: equal tests on several paths into a join become one test there,
+and a constant on one of the paths would keep a flag variable instead.
 
 *Low bits.* Bit `i` of a sum, difference, product, negation, left shift by a
 constant, or bitwise operation depends only on bits `0..=i` of its operands,
@@ -5513,8 +5546,8 @@ fit the layer it is met in — a product of two inputs, an `INT_AND` with a mask
 — is itself taken as an input, which only makes the claim proven stronger.
 
 *Bounds.* A free Varnode, a value wider than 8 bytes, a third input, or a
-tree of more than 48 operations proves nothing, and the comparison is left as
-it is. The rule does not fire inside jump-table recovery: the recovery copy of
+tree of more than 48 operations proves nothing by the last three proofs, and a
+comparison without any proof is left as it is. The rule does not fire inside jump-table recovery: the recovery copy of
 the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
