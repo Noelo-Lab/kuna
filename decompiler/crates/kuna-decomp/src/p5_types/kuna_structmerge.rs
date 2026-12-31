@@ -228,7 +228,6 @@ pub(crate) fn plan(
     claims: &BTreeMap<int4, Rc<Datatype>>,
     min_size: int4,
 ) -> Option<(Vec<TypeField>, int4)> {
-    let byte = types.get_base(1, type_metatype::TYPE_UNKNOWN).ok()?;
     let mut out: Vec<(int4, int4, Option<Rc<Datatype>>)> = Vec::new();
     let mut next: int4 = 0;
     let mut align: int4 = 1;
@@ -254,7 +253,7 @@ pub(crate) fn plan(
     for (i, (off, width, ct)) in out.into_iter().enumerate() {
         let ct = match ct {
             Some(t) => t,
-            None => types.get_type_array(width, Rc::clone(&byte)).ok()?,
+            None => crate::kuna_structsynth::filler(types, width)?,
         };
         fields.push(TypeField::new(i as int4, off, format!("field_0x{off:x}"), ct));
     }

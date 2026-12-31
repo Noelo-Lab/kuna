@@ -36,6 +36,36 @@ fn successful(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// `add d2, d4, d4; ret` in one executable segment.
+#[test]
+fn a_tricore_elf_needs_no_target() {
+    const BASE: u32 = 0x8000_0000;
+    let code = [0x0b, 0x44, 0x00, 0x20, 0x00, 0x90];
+    let mut elf = vec![0u8; 0x54];
+    elf[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    for (at, half) in [(0x10, 2u16), (0x12, 44), (0x28, 0x34), (0x2a, 0x20), (0x2c, 1)] {
+        elf[at..at + 2].copy_from_slice(&half.to_le_bytes());
+    }
+    let size = code.len() as u32;
+    for (at, word) in [(0x14, 1), (0x18, BASE), (0x1c, 0x34), (0x34, 1), (0x38, 0x54), (0x3c, BASE), (0x40, BASE)] {
+        elf[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    for (at, word) in [(0x44, size), (0x48, size), (0x4c, 5u32), (0x50, 2)] {
+        elf[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    elf.extend(code);
+    let path = common::scratch_file("tricore-elf", "elf");
+    std::fs::write(&path, &elf).unwrap();
+    let found = successful(run("decompile", &path, &["0x80000000"]));
+    assert!(found.contains("return a0 * 2;"), "{found}");
+    let stated = successful(run("decompile", &path, &["0x80000000", "--target", "tricore:LE:32:default:default"]));
+    assert_eq!(found, stated);
+    // The same header of a machine without a language is still refused.
+    elf[0x12] = 39;
+    std::fs::write(&path, &elf).unwrap();
+    assert!(!run("decompile", &path, &["0x80000000"]).status.success());
+}
+
 #[test]
 fn inferred_thumb_metadata_preserves_explicit_x86_decoder() {
     let source = std::fs::read(
