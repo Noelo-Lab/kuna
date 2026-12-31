@@ -1969,7 +1969,39 @@ switch arms a return each, and `loweredswitchkeep`, which compares what the two
 passes print, withdrew a switch whenever a rule the verdict gates printed a call
 differently on them.
 
-The guard's second family guards a slot the function writes with any value,
+Both families need a write of the slot that has already resolved. A STORE
+through `phi(&slot, p)` becomes a write of `slot` only when its merge loses the
+other arms, which can be a pass after the slot's reads were linked: the read then
+kept the function's input value and the STORE, read by nothing, was deleted. So
+each pass collects the STOREs whose pointer may be a frame address through
+copies, merges and constant steps (`kuna_mergedframestore.rs (store_reach)`),
+and `heritage.rs (Heritage::guard_merged_frame_stores)` puts an `indirect_store`
+`INDIRECT` on a stack range at each of them that reaches one of its bytes,
+whether or not the range has another write. A store through a saved
+stack pointer that the function reloads and restores writes a frame link and is left
+to the stack-allocation recovery. Arms that lead outside the frame add
+nothing, and a STORE whose addresses are all elsewhere gets no guard. A pointer
+stepped by a loop, seen by one value recurring at more than 16 offsets, is left to the
+indexed families. A spilled pointer leads where every pointer written to its slot
+does, also while the load of it is unresolved. Each pointer on the way is followed once
+(`kuna_mergedframestore.rs (Pointers)`). A
+pointer arm this same pass has yet to link guards every range provisionally, within the
+budget of `kuna_spillstoreguard.rs (within_budget)`; past it the pointer is left
+to the other families. After every pass, `kuna_mergedframestore.rs
+(MergedFrameStores::prune)` removes a guard whose STORE cannot reach its range: a
+provisional one when the linked arms show no such frame address or turn out to
+be stepped by a loop, any other only when every arm is known to lead elsewhere. A loaded or computed arm, an unlinked
+one and the output of a call are not known, so they keep it.
+
+Once the STORE is a plain write, `RuleIndirectCollapse` replaces the guard by the
+written value. Where the write covers only some of the guarded bytes, upstream
+keeps the `INDIRECT` ("not sure what to do"), which loses the written bytes. On
+the stack kuna builds the slot's value from the written bytes and the bytes it
+already held (`kuna_mergedframestore.rs (resolve_partial)`). In other spaces,
+where that would print a wider write than the program makes, and for a write that
+passes the top of the space, the `INDIRECT` stays.
+
+The stack store guard's second family guards a slot the function writes with any value,
 against indexed STOREs of any width. A stack range whose writes include one
 that is not an `INDIRECT` or `MULTIEQUAL` (`kuna_stackstoreguard.rs
 (indexed_enabled)`) gets an `indirect_store` `INDIRECT` at each STORE that

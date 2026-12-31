@@ -27,6 +27,12 @@ a walk that steps over every other element is not bound to it.
 `kuna-latestackread.xml` reads a local through two, four and nine pointers that
 are themselves locals in the frame, as unoptimized code does. The value survives,
 and an argument on the stack read the same way stays the argument.
+`kuna-mergedframestore.xml` stores through a pointer that merges a frame address
+with a parameter behind a branch the decompiler proves dead. The load of the slot
+reads the stored value, whole or in part, a partial store keeps the other bytes,
+and stores that miss the slot or go through the parameter leave it alone. A pointer
+to one of two locals, spilled and reloaded, makes both be read again.
+`kuna-mergedframestore-be.xml` repeats the partial store in big-endian order.
 
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
