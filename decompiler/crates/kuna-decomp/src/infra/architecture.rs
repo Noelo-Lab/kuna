@@ -4175,6 +4175,46 @@ impl Architecture {
         }
     }
 
+    /// (kuna) Take back the prototype parked on the FunctionSymbol at `addr`, in
+    /// whatever scope it lives, along with any stated
+    /// [`crate::database::PrototypeSource`], stated-entry mark on the symbol's
+    /// mapped entries, attached prototype metadata (such as Go string-input and
+    /// pointer-receiver metadata), and cached callee forward/purge summaries:
+    /// the undo of [`Self::set_function_prototype_pieces_at`], so callers and
+    /// the function itself decompile as if none had been parked.
+    ///
+    /// `addr` must be the exact entry byte-offset [`Address`] of the
+    /// FunctionSymbol (engine byte units on `wordsize > 1` spaces; canonical
+    /// normalized entry with the mode LSB cleared on ARM Thumb and on LSB-set
+    /// MIPS16/microMIPS symbols). Leaves calling-convention models
+    /// (`declared_proto_models*`, `explicit_proto_models_at`,
+    /// `loader_proto_models`; use [`Self::set_explicit_prototype_model_at`] with
+    /// `None` for an explicit override), prototype-bearing `Symbol::dtype`
+    /// values, and prior decompile-learned side tables intact (pair with
+    /// [`Self::kuna_forget_decompiles`] when discarding earlier drive history).
+    /// A silent no-op (without bumping [`Database::kuna_generation`]) when no
+    /// FunctionSymbol starts at `addr`.
+    pub fn clear_function_prototype_pieces_at(&mut self, addr: &Address) {
+        if let Some((sid, _)) = self.symboltab.find_function_across_scopes(addr) {
+            if !self.stated_entries.is_empty() {
+                let sym = self.symboltab.symbol(sid);
+                let sym_scope = sym.scope;
+                let stated = Rc::make_mut(&mut self.stated_entries);
+                if let Some(key) = entry_key(addr) {
+                    stated.remove(&key);
+                }
+                for &eref in &sym.mapentry {
+                    if let Some(key) = entry_key(self.symboltab.entry(sym_scope, eref).get_addr()) {
+                        stated.remove(&key);
+                    }
+                }
+            }
+            self.kuna_callee_forward_cache.clear();
+            self.kuna_callee_purge.get_mut().forget_walks();
+            self.symboltab.clear_function_proto_pieces(sid);
+        }
+    }
+
     /// (kuna `entrymainproto`) Park the prototype the platform states for the
     /// function it calls at `addr` (`main(argc, argv, envp)`). It says what the
     /// registers hold, not that the body uses them, so the function's own
@@ -4407,6 +4447,11 @@ impl Architecture {
             .filter(|u| u.get_inject_id().is_none())
             .map(|u| u.get_index() as kuna_base::types::uint4)
             .collect();
+        ctx.hexagon_float_userops = crate::kuna_hexfloat::USEROP_NAMES
+            .iter()
+            .map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         ctx.x87_integer_userops = crate::kuna_x87truncate::USEROP_NAMES
             .iter()
             .zip([2, 4, 8])

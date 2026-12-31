@@ -170,7 +170,10 @@ any LR return, LR write, call, other unconditional transfer or trap. Within the
 next 32 instructions, a D-form load based on the register that `mflr` wrote
 must read one of the skipped words, with a displacement inside the skip, before
 any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. A load based on r0 does not count, because
+CTR jump, absolute branch or trap. Indexed floating-point loads with update
+(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
+f9 can leave a captured address in r9 intact.
+A load based on r0 does not count, because
 a D-form base field of zero means address zero. In the same window the path must
 not move the `mflr` register back into LR, and must not return through LR
 before `mtlr` from another register restores it. Either of those resumes at the
@@ -851,8 +854,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -923,7 +925,9 @@ its allocation capacities are retained across instructions. Reset empties each
 node's child list without clearing its reserved slots; resolution appends children
 in operand order as plain arena indices. The list length marks the resolved prefix,
 so links need no separate null tag. An operand not yet linked remains unresolved, including during
-instruction-local context evaluation. Simultaneously
+instruction-local context evaluation. When a large instruction grows the
+arena, a pending `globalset` still resolves its target operand in the
+constructor that requested the change. Simultaneously
 live main-instruction, `inst_next2`, and delay-slot resolutions hold distinct
 contexts, and a guard returns each context after successful translation or an
 error. The pool keeps each context in a box, transferring ownership through
@@ -973,6 +977,41 @@ read overrides, before replaying p-code; other translators decline by default.
 Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
+
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
+
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
@@ -1348,6 +1387,14 @@ block acquired an in-edge (a loop back to the function start), a fresh empty
 entry block is prepended so the entry is always in-degree 0. Jump-table
 recovery runs *between* the phases (§2.3) precisely because it needs blocks and
 SSA over a function whose blocks are not built yet — it gets them on a clone.
+
+A recovered table belongs to one BRANCHIND and is found by that operation
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (find_jump_table_index)`).
+The address alone finds it only where the instruction has no other computed jump or
+call. What a restart remembers by address, a second recovery stage, the callee a
+computed call resolved to or the prototype it was given, is not recorded for an
+instruction with several. Where such a prototype cannot be applied without the
+restart, the output has a warning.
 
 The same machinery serves the restart loop: when a late pass requests a
 restart, `decompile_drive.rs (run_pipeline)` re-follows flow on the cleared
@@ -2465,11 +2512,11 @@ controls compare prior output across default, aggressive, `on`, `abi` and `off`
 and compile the enabled output with GCC and Clang; an ordinary SysV metadata
 store remains preserved.
 
-**(kuna) The system call of ARM, AArch64, RISC-V, MIPS and PowerPC —
+**(kuna) The system call of ARM, AArch64, RISC-V, MIPS, PowerPC and Hexagon —
 `option syscallregs`, default `auto`,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_syscallregs.rs
 (ActionSyscallRegs)`.** `svc` (ARM and AArch64), `ecall` (RISC-V), `syscall`
-(MIPS) and `sc` (PowerPC) lift to a `CALLOTHER` with no register inputs and no
+(MIPS), `sc` (PowerPC) and `trap0` (Hexagon) lift to a `CALLOTHER` with no register inputs and no
 output, so the same two halves of damage follow as for x86-64. The Linux and BSD
 kernels these instructions trap into return a result in a register (`r0`, `x0`,
 `a0`, `v0`, `r3`), and kuna, told that nothing changes, hands later readers the
@@ -2498,14 +2545,17 @@ front-end, which does not load the file itself, never sets it either.
 
 The pass runs right after `ActionX64Syscall` for the same reasons. The language
 id's processor field picks the family, and the family's user-op
-(`software_interrupt`, `CallSupervisor`, `ecall`, or `syscall` on MIPS and
+(`software_interrupt`, `CallSupervisor`, `ecall`, `trap0`, or `syscall` on MIPS and
 PowerPC) is resolved to its index at seam time, leaving out one a compiler spec
 has specialized with a `<callotherfixup>`. A matching `CALLOTHER` (the index, at
-most the instruction's immediate, no output) is rewritten in place. It writes the
+most the instruction's immediate, no output) is rewritten in place. On
+Hexagon only `trap0(#1)` has the user-op. The compiler spec expands it into the unknown call
+that every other trap is, and `is_injected_userop` leaves that out where this pass acts.
+It writes the
 result register. After its existing inputs it reads the number register (`r7`
-on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC) and then
+on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC, `R6` on Hexagon) and then
 the argument registers in order (`r0`–`r6`, `x0`–`x7`, `a0`–`a6`, `a0`–`a3`
-plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`), each only while the function
+plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`, `R0`–`R5`), each only while the function
 writes it on every path to the instruction with no call between the write and
 the instruction. The first argument register that fails ends the list, and a
 number register that fails empties it. A printed argument is therefore always in
@@ -4952,6 +5002,19 @@ were lost. Exercised by `tests/stages/kuna-riscv-zcmp.xml` (the issue's
 and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
+
+### PowerPC indexed loads and stores (kuna #2464)
+
+`lhbrx` and `lwbrx` reverse the bytes relative to the language's byte order: the
+byte at the address is the least significant one on a big-endian language and
+the most significant one on a little-endian language. In the ISA languages
+(`ppc_isa.sinc`), `lbarx`, `lharx` and the cache-inhibited `lbzcix`, `lhzcix`,
+`lwzcix`, `ldcix`, `stbcix`, `sthcix`, `stwcix` and `stdcix` access the number of
+bytes in their mnemonic. A load zero-extends, a store writes the low bytes of
+`rS`, `rA` keeps its value, and an `rA` field of 0 means a base of 0, not `r0`.
+Exercised by `tests/stages/kuna-ppc-byte-reverse-le.xml`,
+`tests/stages/kuna-ppc-indexed-access.xml` and
+`kuna-sleigh/tests/ppc_indexed_load_store.rs`.
 
 ### RISC-V moves and conversions from FP to integer registers (GH-831)
 

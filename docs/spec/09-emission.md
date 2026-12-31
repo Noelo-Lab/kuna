@@ -1482,6 +1482,11 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+When a field address prints as `&item.value` and `value` is a union,
+passing that address to an integer pointer needs a cast too. The completed
+callee declaration decides the type: `sink((int *)&item.value)`. A call that
+already names the integer member, `sink(&item.value.current)`, stays as is.
+
 The same reconciliation casts a call where C would refuse the conversion
 between an address and an integer. An argument printed as the whole name of a
 parameter or a local the function declares is cast to the callee's emitted
@@ -1522,9 +1527,9 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Structures, unions, members, other expressions, the arguments a callee's
+Except for the union field address above, structures, unions, members, other expressions, the arguments a callee's
 `...` takes, and calls with a per-call prototype override (even when finalized
-argument storage exists) abstain, and an address abstains for a non-character
+argument storage exists) abstain, and a local address abstains for a non-character
 pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
@@ -2767,7 +2772,11 @@ variable, keeps its array declaration: its right-hand side prints as an array
 (`*(char (*)[16])p`), which C would convert to a pointer and assign to the
 integer as an address instead of rejecting the statement. It does not retype
 explicit arrays, parameters, globals, or addressable storage, and does not
-change the IR or the volatile access count. GCC/Clang's wide-integer extension
+change the IR or the volatile access count. The operands of a signed division are
+cast to `__int128` (`printc.rs (divides_wide_signed)`), since at the declared type C
+would divide unsigned. That holds for an array read as a number too,
+`(__int128)*(unsigned __int128 *)v1 / ..`: a dividend that the caller passed in two
+registers stays a `char[16]`. GCC/Clang's wide-integer extension
 is the same one used by the existing sixteen-byte pointer views. Other
 wide-container cases retain their existing rendering.
 
@@ -2818,10 +2827,14 @@ variable's own type, which differs when a temporary of the other signedness was
 merged into it: an unsigned byte kept in a `char` array printed
 `buf[5] >> 4` for a logical shift, which C evaluates as an arithmetic one.
 When the walk ends on a member whose declared type is an integer of the same
-size and the other signedness than the Varnode read
-(`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
-`(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts. A member
+size and the other signedness than the merged variable
+(`kuna_piecesign.rs (changes_sign)`), which the casts were set by, the read is
+cast to the variable's type, `(unsigned char)buf[5] >> 4`, through the same
+`finalcast` the truncating read of a member uses. The Varnode read may have the
+element's own type, so an operation whose result depends on the sign
+(`reads_sign`) looks at the merged variable. A write is not cast: the assignment converts. A right shift,
+a division or a remainder of such a member prints as
+`r[2] = (unsigned long)r[2] >> 3`, since `r[2] >>= 3` has no place for the cast. A member
 declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
 where the op dereferences it or steps through it
 (`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
@@ -5541,7 +5554,10 @@ carry an edge: the slot is a decode-time constant the reference walk reads out o
 the instruction (§1.6), so the row is both an edge to the import and
 `hasIndirectCalls`. A proven immutable relative ELF slot adds a Call to the
 actual callee and a separate Read of the slot (§1.6). The physical
-`hasIndirectCalls` flag still applies. An import slot
+`hasIndirectCalls` flag still applies. Every decoded `CALLIND` site — resolved
+or unresolved — is also directly queryable in ascending address order via
+`XrefIndex::indirect_call_sites`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::indirect_call_sites)`). An import slot
 is only recoverable where the jump names it as a decode-time constant, so an
 AArch64 stub that computes it across `adrp`/`ldr`/`br` is a `thunk` row with a
 null `forwardsTo`.

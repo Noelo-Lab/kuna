@@ -730,6 +730,21 @@ impl LoadGuard {
         fd.obank().get(self.op).map(|o| !o.is_dead() && o.code() == opc).unwrap_or(false)
     }
 
+    // Pointer arithmetic and value sets count addressable units. Frame slots,
+    // guard limits and the stride compared with a varnode width count bytes.
+    fn bytes(&self, units: uintb) -> uintb {
+        AddrSpace::address_to_byte(units, self.spc.get_word_size())
+    }
+
+    // The last byte of the last unit a guard covers.
+    fn last_byte(&self, unit: uintb) -> uintb {
+        self.bytes(unit).wrapping_add(uintb::from(self.spc.get_word_size()) - 1)
+    }
+
+    fn byte_step(&self, units: int4) -> int4 {
+        units.checked_mul(self.spc.get_word_size() as int4).unwrap_or(0)
+    }
+
     /// Convert partial value set analysis into a guard range (C++
     /// `establishRange`, `heritage.cc:741`).
     ///
@@ -750,17 +765,18 @@ impl LoadGuard {
             self.analysis_state = 1; // Don't bother doing more analysis
         } else {
             // Check for consistent step.
-            self.step = if range_size == 3 { range.get_step() } else { 0 };
+            self.step = if range_size == 3 { self.byte_step(range.get_step()) } else { 0 };
             size = 0x1000;
             if value_set.is_left_stable() {
-                self.minimum_offset = range.get_min();
+                self.minimum_offset = self.bytes(range.get_min());
             } else if value_set.is_right_stable() {
-                if self.pointer_base < range.get_end() {
+                let end = self.bytes(range.get_end());
+                if self.pointer_base < end {
                     self.minimum_offset = self.pointer_base;
-                    size = range.get_end() - self.pointer_base;
+                    size = end - self.pointer_base;
                 } else {
-                    self.minimum_offset = range.get_min();
-                    size = range_size.wrapping_mul(range.get_step() as uintb);
+                    self.minimum_offset = self.bytes(range.get_min());
+                    size = self.bytes(range_size.wrapping_mul(range.get_step() as uintb));
                 }
             } else {
                 self.minimum_offset = self.pointer_base;
@@ -797,11 +813,11 @@ impl LoadGuard {
             // Did we converge to something reasonable?
             self.analysis_state = 2; // Mark that we got a definitive result
             if range_size > 2 {
-                self.step = range.get_step();
+                self.step = self.byte_step(range.get_step());
             }
-            self.minimum_offset = range.get_min();
+            self.minimum_offset = self.bytes(range.get_min());
             // NOTE: don't subtract a whole step.
-            self.maximum_offset = range.get_end().wrapping_sub(1) & range.get_mask();
+            self.maximum_offset = self.last_byte(range.get_end().wrapping_sub(1) & range.get_mask());
             if self.maximum_offset < self.minimum_offset {
                 // Values extend into what is usually stack parameters.
                 self.maximum_offset = self.spc.get_highest();
@@ -5851,7 +5867,9 @@ impl Heritage {
                             if other_is_const {
                                 let other_off =
                                     fd.vbank().get(other_vn).expect("INT_ADD const").get_offset();
-                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(other_off));
+                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(
+                                    AddrSpace::address_to_byte(other_off, spc.get_word_size()),
+                                ));
                                 descend_into!(ov, new_offset, cur_traversals);
                             } else {
                                 let moves_sp = fd.vbank().get(ov).is_some_and(|v| {
@@ -5878,7 +5896,7 @@ impl Heritage {
                                 .get(op)
                                 .and_then(|o| o.get_in(1 - o.get_slot(cur_vn)))
                                 .and_then(|v| fd.vbank().get(v))
-                                .is_some_and(|v| v.is_constant() && v.get_offset() < 0x1000);
+                                .is_some_and(|v| v.is_constant() && AddrSpace::address_to_byte(v.get_offset(), spc.get_word_size()) < 0x1000);
                             let ov = match out_vn {
                                 Some(v) if small_const => v,
                                 _ => continue,
@@ -7422,6 +7440,20 @@ mod tests {
         assert!(g.is_guarded(&raddr(&fd, 0x80)));
         assert!(!g.is_guarded(&raddr(&fd, 0x3f)));
         assert!(!g.is_guarded(&raddr(&fd, 0x81)));
+    }
+
+    #[test]
+    fn a_guard_covers_every_byte_of_its_last_unit() {
+        let mut fd = build_fd();
+        let pc = raddr(&fd, 0x1000);
+        let op = fd.new_op(2, pc);
+        // Two adjacent units end at byte 1 or, in words of two bytes, at byte 3.
+        for (word, last, top) in [(1, 1, 0xffff), (2, 3, 0x1_ffff)] {
+            let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 2, word, 2, 0, 1, 1));
+            let g = LoadGuard::set(op, &stack, 0);
+            assert_eq!((g.last_byte(1), g.last_byte(0xffff)), (last, top));
+            assert_eq!(g.last_byte(0xffff), stack.get_highest());
+        }
     }
 
     // ---- Heritage construction + accessors --------------------------------

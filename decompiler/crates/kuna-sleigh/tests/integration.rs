@@ -14,6 +14,9 @@ mod combined_decode;
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "hexagon_shift.rs"]
+mod hexagon_shift;
+
 #[path = "hexagon_vhist.rs"]
 mod hexagon_vhist;
 
@@ -22,6 +25,9 @@ mod instruction_mask;
 
 #[path = "macro_symbol.rs"]
 mod macro_symbol;
+
+#[path = "ppc_indexed_load_store.rs"]
+mod ppc_indexed_load_store;
 
 #[path = "ppc_lwarx_reservation.rs"]
 mod ppc_lwarx_reservation;

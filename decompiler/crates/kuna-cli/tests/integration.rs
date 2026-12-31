@@ -145,6 +145,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "kept_argument_returns.rs"]
+mod kept_argument_returns;
+
 #[path = "thumb_forwarded_return.rs"]
 mod thumb_forwarded_return;
 
@@ -189,6 +192,9 @@ mod call_array_extent;
 
 #[path = "sparc_delay_slot_storage.rs"]
 mod sparc_delay_slot_storage;
+
+#[path = "delay_slot_mapping.rs"]
+mod delay_slot_mapping;
 
 #[path = "call_wide.rs"]
 mod call_wide;
@@ -1250,3 +1256,8 @@ mod aarch64_addv_cli;
 mod thumb_plt_entry;
 #[path = "project_listing_resync.rs"]
 mod project_listing_resync;
+
+#[path = "hexagon_object.rs"]
+mod hexagon_object;
+#[path = "context_bytes.rs"]
+mod context_bytes;

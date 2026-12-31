@@ -921,8 +921,10 @@ The key is looked up in the decompile the directives are applied to, and binds
 only when exactly one local matches: none, or several, is `rejected`, never the
 nearest match. A key does not name a wider or narrower register (`%rbx` is not
 the local in `ebx`), a part of a stack object, or a value printed inside an
-expression, and it is `rejected` in a function whose code is addressed in words
-rather than bytes. A key after a directive that can split or merge variables (a
+expression. Use the instruction address in the listing, even on a processor
+that addresses code in words. For example, `%R24@0x100` names a write at
+AVR word `0x100`, not at word `0x200`. Stack offsets always count bytes.
+A key after a directive that can split or merge variables (a
 `type` that changes a local's width or kind, or an `isolate` of a printed
 local) is `rejected`: which variable it names is known only in the next
 decompile.
