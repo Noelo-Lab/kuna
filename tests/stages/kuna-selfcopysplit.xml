@@ -1,0 +1,77 @@
+<decompilertest>
+<!--
+    GH-2576: a STORE of the value a LOAD read through the same pointer.
+
+    cleanup RuleSplitStore splits the 8-byte move into one LOAD/STORE pair per
+    field, then frees the pointer chain of the LOAD and of the STORE. In
+    self_copy, elem and tied both start at the same Varnode (rcx), so freeing
+    the LOAD's chain also destroyed the start of the STORE's: "stale first".
+    shared_prefix, shared_suffix, third_use, two_add and deep share less or
+    keep the pointer alive, and print the same as before.
+
+        self_copy:     lea 8(%rdi),%rcx; mov (%rcx),%rax; mov %rax,(%rcx)
+        shared_prefix: lea 8(%rdi),%rcx; mov 8(%rcx),%rax; mov %rax,(%rcx)
+        shared_suffix: lea 8(%rdi),%rcx; mov (%rcx),%rax; mov %rax,8(%rcx)
+        third_use:     self_copy, then movl $5,(%rcx)
+        elem:          self_copy through lea 8(%rdi,%rsi*16),%rcx
+        tied:          self_copy through mov G(%rip),%rcx; add $8,%rcx
+        two_add:       lea 8(%rdi),%rcx; mov (%rcx),%rax
+                       lea 8(%rdi),%rdx; mov %rax,(%rdx)
+        deep:          self_copy through lea 32(%rdi),%rcx, a nested struct
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488d4f08488b01488901c30f1f440000488d4f08488b4108488901c30f1f4000
+488d4f08488b0148894108c30f1f4000488d4f08488b01488901c70105000000
+c366662e0f1f8400000000000f1f400048c1e604488d4c3708488b01488901c3
+488b0d99ff0f004883c108488b01488901c366662e0f1f8400000000000f1f00
+488d4f08488b01488d5708488902c390488d4f20488b01488901c3
+</bytechunk>
+<bytechunk space="ram" offset="0x200000">0000000000000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="self_copy"/>
+<symbol space="ram" offset="0x100010" name="shared_prefix"/>
+<symbol space="ram" offset="0x100020" name="shared_suffix"/>
+<symbol space="ram" offset="0x100030" name="third_use"/>
+<symbol space="ram" offset="0x100050" name="elem"/>
+<symbol space="ram" offset="0x100060" name="tied"/>
+<symbol space="ram" offset="0x100080" name="two_add"/>
+<symbol space="ram" offset="0x100090" name="deep"/>
+</binaryimage>
+<script>
+<com>parse line struct S { long x; int a; int b; };</com>
+<com>parse line struct T { long x; int a; int b; int c; int d; };</com>
+<com>parse line struct N { long y; struct S s[2]; };</com>
+<com>parse line extern void self_copy(struct S *p);</com>
+<com>parse line extern void shared_prefix(struct T *p);</com>
+<com>parse line extern void shared_suffix(struct T *p);</com>
+<com>parse line extern void third_use(struct S *p);</com>
+<com>parse line extern void elem(struct S *p, long i);</com>
+<com>parse line extern void tied(void);</com>
+<com>parse line extern void two_add(struct S *p);</com>
+<com>parse line extern void deep(struct N *p);</com>
+<com>map addr r0x200000 struct S *G</com>
+<com>lo fu self_copy</com><com>decompile</com><com>print C</com>
+<com>lo fu shared_prefix</com><com>decompile</com><com>print C</com>
+<com>lo fu shared_suffix</com><com>decompile</com><com>print C</com>
+<com>lo fu third_use</com><com>decompile</com><com>print C</com>
+<com>lo fu elem</com><com>decompile</com><com>print C</com>
+<com>lo fu tied</com><com>decompile</com><com>print C</com>
+<com>lo fu two_add</com><com>decompile</com><com>print C</com>
+<com>lo fu deep</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="SELFCOPYSPLIT: no function fails" min="0" max="0">decompilation failed</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: shared_prefix loads past the shared pointer, first field" min="1" max="1">^  p-&gt;a = p-&gt;c;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: shared_prefix, second field" min="1" max="1">^  p-&gt;b = p-&gt;d;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: shared_suffix stores past the shared pointer, first field" min="1" max="1">^  p-&gt;c = p-&gt;a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: shared_suffix, second field" min="1" max="1">^  p-&gt;d = p-&gt;b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: deep copies the first field of the nested record onto itself" min="1" max="1">^  p-&gt;s\[1\]\.a = p-&gt;s\[1\]\.a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: deep reads the second field" min="1" max="1">^  v[0-9]+ = p-&gt;s\[1\]\.b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: and stores it back" min="1" max="1">^  p-&gt;s\[1\]\.b = v[0-9]+;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: self_copy, third_use, elem and two_add copy the first field onto itself" min="4" max="4">^  p-&gt;a = p-&gt;a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: and the second" min="4" max="4">^  p-&gt;b = p-&gt;b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: elem indexes the record once" min="1" max="1">^  p = &amp;p\[i\];$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: tied reads the second field through the global" min="1" max="1">^  v[0-9]+ = G-&gt;b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: tied copies the first field" min="1" max="1">^  v[0-9]+-&gt;a = G-&gt;a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLIT: tied stores the second field" min="1" max="1">^  v[0-9]+-&gt;b = v[0-9]+;$</stringmatch>
+</decompilertest>

@@ -24,6 +24,7 @@
 //! sign rules then print `-*a0`, `ABS(a0)` or the float bits they mask. A
 //! range marked volatile is never folded.
 
+use kuna_base::space::AddrSpace;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::VarnodeId;
@@ -124,11 +125,7 @@ fn masks(data: &Funcdata, vn: VarnodeId) -> bool {
         return true;
     }
     let Some(node) = data.vbank().get(vn) else { return false };
-    let (offset, size) = (node.get_offset(), node.get_size() as u64);
-    let start = offset & !(BLOCK - 1);
-    if offset + size > start + BLOCK {
-        return false;
-    }
+    let Some(start) = block_of(node.get_offset(), node.get_size() as u64) else { return false };
     let Some(space) = node.get_addr().get_space().cloned() else { return false };
     let mut block = [0u8; BLOCK as usize];
     let at = kuna_base::address::Address::new(space, start);
@@ -238,11 +235,73 @@ fn readers(data: &Funcdata, v: VarnodeId) -> Vec<Read> {
         let Some(o) = data.obank().get(id).filter(|_| after) else { continue };
         for k in 0..o.num_input() {
             let Some(i) = o.get_in(k).and_then(|i| data.vbank().get(i)) else { continue };
-            let inside = i.get_offset() >= offset && i.get_offset() + i.get_size() as u64 <= offset + size as u64;
-            if !i.is_written() && i.get_space().get_index() == space && inside {
-                reads.push(Read { op: id, slot: k, at: (i.get_offset() - offset) as i32, size: i.get_size() });
+            if i.is_written() || i.get_space().get_index() != space {
+                continue;
+            }
+            if let Some(at) = slice_at(i.get_space(), offset, size, i.get_offset(), i.get_size()) {
+                reads.push(Read { op: id, slot: k, at, size: i.get_size() });
             }
         }
     }
     reads
+}
+
+/// The start of the aligned [`BLOCK`]-byte block that holds all `size` bytes
+/// from `offset`, if one does. The bytes are measured from the block's start,
+/// so a varnode in the last block of a 64-bit space does not pass `u64::MAX`.
+fn block_of(offset: u64, size: u64) -> Option<u64> {
+    let start = offset & !(BLOCK - 1);
+    ((offset - start) + size <= BLOCK).then_some(start)
+}
+
+/// Where the `inner_size` bytes from `inner` lie in the `size` bytes from
+/// `offset` of `space`: the first one's place among them, when all lie inside.
+/// The places are taken in the space's own arithmetic
+/// (`AddrSpace::range_contains`): a constant, whose offset is a value, lies in
+/// no storage, and a range at the top of a 64-bit space does not pass
+/// `u64::MAX`.
+fn slice_at(space: &AddrSpace, offset: u64, size: i32, inner: u64, inner_size: i32) -> Option<i32> {
+    let (size, inner_size) = (u64::try_from(size).ok()?, u64::try_from(inner_size).ok()?);
+    space
+        .range_contains(offset, size, inner, inner_size)
+        .then(|| space.byte_distance(offset, inner) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use kuna_base::space::{spacetype, AddrSpace, ConstantSpace};
+
+    use super::{block_of, slice_at};
+
+    /// A constant's offset is its value: an 8-byte sign mask of -1 lies in no
+    /// storage a read could slice, though its offset plus its size passes
+    /// `u64::MAX` (a debug build overflowed there on an x86-32 installer).
+    #[test]
+    fn a_constant_lies_in_no_storage() {
+        let constant = ConstantSpace::new();
+        assert_eq!(slice_at(&constant, u64::MAX, 8, u64::MAX, 8), None);
+        assert_eq!(slice_at(&constant, 0, 16, 0, 8), None);
+    }
+
+    /// In a 64-bit space a slice is placed in the space's own arithmetic, at
+    /// the top as anywhere.
+    #[test]
+    fn a_slice_at_the_top_of_a_space_is_placed() {
+        let ram = AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 3, 0, 0, 0);
+        let top = 16u64.wrapping_neg();
+        assert_eq!(slice_at(&ram, top, 16, top + 8, 8), Some(8));
+        assert_eq!(slice_at(&ram, top, 16, top + 8, 16), None);
+        assert_eq!(slice_at(&ram, 0x1000, 16, 0x1004, 4), Some(4));
+        assert_eq!(slice_at(&ram, 0x1000, 16, 0xffc, 4), None);
+    }
+
+    /// A varnode's aligned block is measured from the block's start, so the
+    /// last block of a 64-bit space is found without passing `u64::MAX`.
+    #[test]
+    fn the_last_block_of_a_space_is_found() {
+        assert_eq!(block_of(8u64.wrapping_neg(), 8), Some(16u64.wrapping_neg()));
+        assert_eq!(block_of(4u64.wrapping_neg(), 8), None);
+        assert_eq!(block_of(0x1004, 4), Some(0x1000));
+        assert_eq!(block_of(0x100c, 8), None);
+    }
 }

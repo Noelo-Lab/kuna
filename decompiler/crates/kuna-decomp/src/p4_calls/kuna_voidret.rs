@@ -1735,7 +1735,7 @@ pub fn whole_or_none(data: &Funcdata, active: &mut crate::fspec::ParamActive) {
                 data.obank()
                     .get(r)
                     .and_then(|o| o.get_in(slot))
-                    .is_some_and(|vn| defined_width(data, vn, &mut BTreeSet::new()) > 0)
+                    .is_some_and(|vn| defined_width(data, vn, 0, &mut BTreeSet::new()) > 0)
             })
     };
     let left = trials.iter().any(|&i| !active.get_trial(i).is_used() && set(active.get_trial(i).get_slot()));
@@ -1795,7 +1795,7 @@ fn score_trial(
             .obank()
             .get(r)
             .and_then(|o| o.get_in(slot))
-            .map_or(0, |vn| defined_width(data, vn, &mut BTreeSet::new()));
+            .map_or(0, |vn| defined_width(data, vn, 0, &mut BTreeSet::new()));
         width = width.min(set);
     }
     if width <= 0 {
@@ -2103,23 +2103,32 @@ fn read_width(data: &Funcdata, addr: &Address, size: int4) -> Option<int4> {
     callers_storage(data, addr, size).map(|(_, fs)| fs.min(size))
 }
 
-/// How many of `vn`'s least significant bytes hold a value on every path into
-/// it.  None of a register a call kills (an INDIRECT creation on an
+/// How many consecutive bytes starting at `offset` from the low end of `vn`
+/// hold a value on every incoming path. A SUBPIECE can start in the high
+/// piece even if the low piece is unset. None of a register a call kills
+/// (an INDIRECT creation on an
 /// indirect-zero) and none of the function's entry value of a register no
 /// parameter arrives in; a `PIECE` holds its low piece, and its high one too
 /// when the low piece is whole.  A value met again around a loop is taken as
 /// set, the answer the first path decides.
-fn defined_width(data: &Funcdata, vn: crate::context::VarnodeId, seen: &mut BTreeSet<crate::context::VarnodeId>) -> int4 {
+fn defined_width(
+    data: &Funcdata,
+    vn: crate::context::VarnodeId,
+    offset: int4,
+    seen: &mut BTreeSet<(crate::context::VarnodeId, int4)>,
+) -> int4 {
     use kuna_num::opcodes::OpCode;
     let Some(node) = data.vbank().get(vn) else { return 0 };
-    let size = node.get_size();
-    if node.is_constant() || !seen.insert(vn) || seen.len() > 256 {
+    let size = node.get_size() - offset;
+    if node.is_constant() || !seen.insert((vn, offset)) || seen.len() > 256 {
         return size;
     }
     let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else {
         return if node.is_input() && !parameter_register(data, node) { 0 } else { size };
     };
-    let from = |k: int4, seen: &mut BTreeSet<_>| def.get_in(k).map_or(0, |v| defined_width(data, v, seen));
+    let from = |k: int4, start: int4, seen: &mut BTreeSet<_>| {
+        def.get_in(k).map_or(0, |v| defined_width(data, v, start, seen))
+    };
     let piece_size = |k: int4| def.get_in(k).and_then(|v| data.vbank().get(v)).map_or(0, |v| v.get_size());
     let set = match def.code() {
         OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
@@ -2128,23 +2137,34 @@ fn defined_width(data: &Funcdata, vn: crate::context::VarnodeId, seen: &mut BTre
             {
                 0
             } else {
-                returned_by_the_call(data, def, node)
+                returned_by_the_call(data, def, node) - offset
             }
         }
-        OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => from(0, seen),
-        OpCode::CPUI_MULTIEQUAL => (0..def.num_input()).map(|k| from(k, seen)).min().unwrap_or(0),
+        OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => from(0, offset, seen),
+        OpCode::CPUI_MULTIEQUAL => (0..def.num_input()).map(|k| from(k, offset, seen)).min().unwrap_or(0),
         OpCode::CPUI_PIECE => {
-            let low = from(1, seen);
-            if low < piece_size(1) { low } else { low + from(0, seen) }
+            let split = piece_size(1);
+            if offset >= split {
+                from(0, offset - split, seen)
+            } else {
+                let low = from(1, offset, seen);
+                if low < split - offset { low } else { low + from(0, 0, seen) }
+            }
         }
         OpCode::CPUI_SUBPIECE => {
             let skip = def.get_in(1).and_then(|v| data.vbank().get(v)).map_or(0, |v| v.get_offset() as int4);
-            from(0, seen) - skip
+            from(0, offset + skip, seen)
         }
         OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => {
             let whole = piece_size(0);
-            let set = from(0, seen);
-            if set >= whole { size } else { set }
+            // Within the operand the slice is unchanged. Above it a zero
+            // extension is known, and a sign extension needs the sign byte.
+            if offset >= whole && def.code() == OpCode::CPUI_INT_ZEXT {
+                return size;
+            }
+            let start = offset.min(whole - 1);
+            let set = from(0, start, seen);
+            if set == whole - start { size } else { set }
         }
         _ => size,
     };
@@ -2263,7 +2283,7 @@ pub(super) fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Optio
 /// Could a parameter arrive in `node`'s storage?  Its entry value is then an
 /// argument (`mov rax, rdi` returns one); otherwise it is whatever the caller
 /// left there.
-fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
+pub(super) fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
     let proto = data.get_func_proto();
     proto.has_model()
         && proto
