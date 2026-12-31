@@ -465,6 +465,12 @@ quotient when the operand signs differ and the remainder is not `-divisor`, or
 when a negative remainder equals the divisor, and clears a negative remainder of
 the divisor's size. Any other remainder is kept, whatever its size.
 
+`DIV` and `DIV.U` set `PSW.V` for a zero divisor and, signed, for the most
+negative word divided by -1. They collect `V` in `SV`, clear `AV` and leave `C`
+and `SAV`. The quotient and remainder of such operands stay those of the p-code
+division, which the hardware does not follow: it limits the quotient and returns
+a zero remainder.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

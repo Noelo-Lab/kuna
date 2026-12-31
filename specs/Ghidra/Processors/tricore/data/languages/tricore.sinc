@@ -2041,8 +2041,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV E[c], D[a], D[b] (RR)
 :div Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x201
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0) || ((Rd1215 == 0xFFFFFFFF) && (Rd0811 == 0x80000000));
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 s/ Rd1215;
 	local divmod = Rd0811 s% Rd1215;
 	Ree2831 = divres;
@@ -2052,8 +2053,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV.U E[c], D[a], D[b] (RR)
 :div.u Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x211
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 / Rd1215;
 	local divmod = Rd0811 % Rd1215;
 	Ree2831 = divres;
