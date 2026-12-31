@@ -4922,6 +4922,7 @@
     "data:TriCore circular addressing #3: SWAPMSK.W stores through its mask",
     "data:TriCore shifts #1: SHA.H shifts each half with its sign",
     "data:TriCore shifts #2: BMERGE returns its value",
+    "data:TriCore shifts #3: SH by a count of 0 to 24 is one shift",
     "data:TriCore system registers #1: DISABLE and ENABLE stay",
     "data:TriCore system registers #2: BISR enables interrupts at its priority",
     "data:TriCore system registers #3: CCNT is read twice",
