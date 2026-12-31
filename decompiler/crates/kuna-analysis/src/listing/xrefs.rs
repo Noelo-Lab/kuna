@@ -1131,10 +1131,7 @@ fn descend_once(
     let split = data_space.is_some_and(|d| !Rc::ptr_eq(d, &code_space));
     let data_space = data_space.filter(|_| !split).cloned();
     let secondary_map = view.object().is_none() && (0..arch.manage().num_spaces()).any(|id| {
-        arch.manage().get_space(id).is_some_and(|s| {
-            !Rc::ptr_eq(s, &code_space) && s.get_type() == spacetype::IPTR_PROCESSOR
-                && s.get_delay() != 0 && !s.is_other_space() && !s.is_overlay()
-        })
+        arch.manage().get_space(id).is_some_and(|s| !Rc::ptr_eq(s, &code_space) && is_processor_memory(s))
     });
 
     // (kuna) `picbase`: the module's PIC base register, when the program has one
@@ -3211,6 +3208,15 @@ fn branch_cases(
     read
 }
 
+/// A memory the processor addresses: no register file, overlay or container
+/// for what is not in memory.
+fn is_processor_memory(space: &AddrSpace) -> bool {
+    space.get_type() == spacetype::IPTR_PROCESSOR
+        && space.get_delay() != 0
+        && !space.is_other_space()
+        && !space.is_overlay()
+}
+
 /// Storage offsets are bytes; a constant LOAD/STORE pointer counts target words.
 fn mapped_operands(
     arch: &Architecture,
@@ -3221,7 +3227,7 @@ fn mapped_operands(
     out: &mut Vec<(Option<i32>, u64, XrefKind)>,
 ) {
     let mut record = |space: &Rc<AddrSpace>, offset, kind, direct_size: Option<u32>| {
-        if space.get_type() != spacetype::IPTR_PROCESSOR || space.get_delay() == 0 {
+        if !is_processor_memory(space) {
             return;
         }
         // Some processors place the register file in memory. A register
@@ -3234,10 +3240,8 @@ fn mapped_operands(
                 out.push((None, offset, kind));
             }
         } else {
-            let at = Address::new(Rc::clone(space), offset);
-            if arch.translate().loader_rc().borrow().mapped_bytes(&at, 1) == Some(true) {
-                out.push((Some(space.get_index()), offset, kind));
-            }
+            // The operand names the memory, whether or not the image holds it.
+            out.push((Some(space.get_index()), offset, kind));
         }
     };
     for op in ops {

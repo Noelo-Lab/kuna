@@ -521,6 +521,16 @@ The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L
 which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
 instructions are named operations.
 
+On AVR, relative jumps, branches and saved return words wrap at the end
+of the selected flash, not at the end of the file. The decode context
+`flashMask` gives the last word, `0xfff` through `0x1ffff` for powers of
+two from 8 through 256 KiB. With no device selected (zero mask), only
+`RJMP` and `RCALL` on two-byte PCs default to wrapping at 4 Kiwords
+(GH-1951, GH-8844). On a 32 KiB device a call two words
+past the next word at `0x3800` reaches word `0x3803`, not `0x803`. The
+assembler spelling is the byte offset `0x7006`. See
+`tests/stages/kuna-avr-flash.xml`.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

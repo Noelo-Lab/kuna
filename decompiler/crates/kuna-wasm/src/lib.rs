@@ -28,6 +28,7 @@
 //! filesystem, so this front-end runs in the browser with **zero** engine
 //! changes. See `docs/web-integration.md`.
 
+mod avr_hex;
 mod data;
 mod inspect;
 mod json;
@@ -111,6 +112,9 @@ pub struct Request<'a> {
     pub args: &'a [String],
     pub mode: Option<&'a str>,
     pub language: Option<&'a str>,
+    /// The processor of a file that names none: an Intel HEX file needs one of
+    /// the ids `targets` lists; no other file takes one.
+    pub target: Option<&'a str>,
     /// `--assert` values, in order: directives or `@FILE`s of them.
     pub asserts: &'a [String],
 }
@@ -153,6 +157,7 @@ pub fn run_with(
         args: &args,
         mode: requested_mode,
         language: requested_language,
+        target: None,
         asserts: &[],
     })
 }
@@ -254,7 +259,7 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
         }
         other => {
             return Err(format!(
-                "unknown command: {other:?} (want `list`, `decompile`, `project`, `inspect`, `read`, `xrefs`, `strings`, `data` or `uses`)"
+                "unknown command: {other:?} (want `list`, `decompile`, `project`, `inspect`, `read`, `xrefs`, `strings`, `data`, `uses` or `targets`)"
             ))
         }
     })
@@ -272,8 +277,12 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
 /// language is an error there rather than a broken export.
 pub fn run_request(req: &Request) -> Result<String, String> {
     let binary = req.binary;
+    if req.cmd == "targets" {
+        return avr_hex::targets_json(binary);
+    }
     let command = parse_command(req.cmd, req.args, binary)?;
     let directives = parse_asserts(req.asserts)?;
+    let flash = avr_hex::read(binary, req.target)?;
 
     let want_fast_funcdisc = command_wants_fast_funcdisc(&command);
     let requested = req.mode.unwrap_or("auto");
@@ -289,6 +298,7 @@ pub fn run_request(req: &Request) -> Result<String, String> {
     let discovery = !matches!(command, Cmd::Read { .. } | Cmd::Data { .. });
     let mut prog = load_program(
         binary,
+        flash.as_ref(),
         req.spec_root,
         &overrides,
         want_fast_funcdisc,
@@ -568,8 +578,12 @@ fn resolve_language(
 /// The mode's load-time overrides are in the environment while the image
 /// loads, and the load-option environment is restored once the program is
 /// built, so one request's mode never reaches a later request's load.
+///
+/// `flash` is what an Intel HEX file holds; the program is then built from that
+/// and `binary` only names it.
 fn load_program(
     binary: &str,
+    flash: Option<&avr_hex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -584,7 +598,7 @@ fn load_program(
         }
     }
     let loaded =
-        build_program(binary, spec_root, overrides, want_fast_funcdisc, language, directives, discovery);
+        build_program(binary, flash, spec_root, overrides, want_fast_funcdisc, language, directives, discovery);
     environment.restore();
     loaded
 }
@@ -601,6 +615,7 @@ fn load_time_env(option: &str) -> Option<&'static str> {
 /// [`load_program`] with the load-time overrides already in the environment.
 fn build_program(
     binary: &str,
+    flash: Option<&avr_hex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -609,8 +624,11 @@ fn build_program(
     discovery: bool,
 ) -> Result<ConsoleProgram, String> {
     let spec_roots = vec![spec_root.to_string()];
-    let mut prog = bootstrap_from_image(binary, "", &spec_roots)
-        .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;
+    let mut prog = match flash {
+        Some(image) => image.load(binary, &spec_roots),
+        None => bootstrap_from_image(binary, "", &spec_roots),
+    }
+    .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;
 
     let set = |prog: &mut ConsoleProgram, name: &str, value: &str| {
         prog.arch_mut()
@@ -637,7 +655,9 @@ fn build_program(
     }
 
     use object::Object;
-    let non_x86_64 = if discovery && (!mode_owns("funcstart_patterns") || !mode_owns("aif")) {
+    let non_x86_64 = if flash.is_some() {
+        discovery
+    } else if discovery && (!mode_owns("funcstart_patterns") || !mode_owns("aif")) {
         kuna_analysis::loader::elf_shdr::read_image(binary)
             .ok()
             .and_then(|bytes| {

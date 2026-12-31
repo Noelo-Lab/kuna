@@ -4107,7 +4107,8 @@ addresses, and span endpoints are in CODE units; `--bytes`, `size`, and file
 offsets are always bytes. A partial final word rounds the displayed exclusive
 end up, not the byte count. Operand text is the language's own rendering and is
 not rescaled: AVR prints branch targets as byte offsets, so a `rjmp 0x2` row at
-`0x0` jumps to the row at `0x1`. Reads have file provenance and no object fixups.
+`0x0` jumps to the row at `0x1`. The `.asm` of `decompile-project` adds that word
+after the instruction (`; to word 0x1`). Reads have file provenance and no object fixups.
 For raw ARM32, specify `--isa arm|thumb`. A single odd code address denotes a
 Thumb pointer; explicit ranges and data addresses are literal.
 

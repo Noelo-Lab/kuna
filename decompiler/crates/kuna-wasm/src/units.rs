@@ -66,6 +66,7 @@ pub fn unit_bytes(prog: &ConsoleProgram, space: &AddrSpace) -> u64 {
 /// On a word-addressed target, `code_unit_bytes`, the `space_unit_bytes` of
 /// each memory by name, `code_space`, the memory an address with no space is
 /// in, and `data_space`, the one data pointers are to when that is another.
+/// `type_bytes` has the sizes of the C types whose size such targets vary.
 pub fn target_units(prog: &ConsoleProgram, target: Obj) -> Obj {
     let code = prog.code_unit_bytes();
     if prog.image_view().is_none() || (code == 1 && memory_spaces(prog).all(|s| s.get_word_size() == 1)) {
@@ -74,7 +75,14 @@ pub fn target_units(prog: &ConsoleProgram, target: Obj) -> Obj {
     let spaces = memory_spaces(prog)
         .fold(Obj::new(), |spaces, space| spaces.num(space.get_name(), unit_bytes(prog, space)))
         .end();
-    let mut target = target.num("code_unit_bytes", code).raw("space_unit_bytes", &spaces);
+    let types = prog.arch().types();
+    let types = Obj::new()
+        .num("int", types.get_size_of_int())
+        .num("long", types.get_size_of_long())
+        .num("pointer", types.get_size_of_pointer())
+        .end();
+    let mut target =
+        target.num("code_unit_bytes", code).raw("space_unit_bytes", &spaces).raw("type_bytes", &types);
     if let Some(space) = prog.arch().manage().get_default_code_space() {
         target = target.str("code_space", space.get_name());
     }
