@@ -524,7 +524,7 @@ fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         .filter(|a| a.is_implied() && a.is_written())
         .and_then(|a| a.get_def())
         .filter(|d| data.obank().get(*d).is_some_and(|o| o.code() == OpCode::CPUI_PTRSUB));
-    let (base, at, mut off) = match ptrsub {
+    let (base, at, addresses) = match ptrsub {
         Some(d) => {
             let o = data.obank().get(d)?;
             let c = data.vbank().get(o.get_in(1)?).filter(|c| c.is_constant())?;
@@ -532,7 +532,12 @@ fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         }
         None => (addr, at, 0),
     };
-    let mut rec = data.vn_high_type_read_facing(base, at).get_ptr_to()?;
+    uncallable_member(&data.vn_high_type_read_facing(base, at), addresses)
+}
+
+fn uncallable_member(ptr: &Datatype, addresses: int4) -> Option<(Rc<Datatype>, int4)> {
+    let mut off = addresses.checked_mul(int4::try_from(ptr.get_word_size().unwrap_or(1)).ok()?)?;
+    let mut rec = ptr.get_ptr_to()?;
     for _ in 0..8 {
         if rec.get_metatype() != type_metatype::TYPE_STRUCT {
             return None;

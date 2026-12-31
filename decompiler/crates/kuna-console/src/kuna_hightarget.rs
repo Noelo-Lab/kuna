@@ -1073,13 +1073,15 @@ fn resolve_key(
     maxduplicates: u32,
     arch: Option<&Architecture>,
 ) -> Result<(LocalTarget, String), String> {
-    // A definition is the byte address an instruction has, which is the
-    // address kuna prints only where code is addressed in bytes.
-    if let Some(words) = fd.get_address().get_space().map(|space| space.get_word_size()).filter(|&size| size != 1) {
-        return Err(format!(
-            "{key} names its definition by a byte address, and this function's code is addressed in words of {words} bytes"
-        ));
-    }
+    // The key uses the same instruction address as the listing. P-code
+    // locations are byte offsets; stack displacements already count bytes.
+    let defined_at = match key.defined_at {
+        Some(at) => {
+            let unit = fd.get_address().get_space().map_or(1, |s| s.get_word_size());
+            Some(at.checked_mul(u64::from(unit)).ok_or_else(|| format!("Definition address out of range for {key}"))?)
+        }
+        None => None,
+    };
     let place = KeyPlace::of(fd, key, arch)?;
     if place.size.is_none() {
         let object = kuna_decomp::kuna_stackobjects::objects(fd).iter().find(|object| {
@@ -1181,7 +1183,7 @@ fn resolve_key(
         }
     }
     let matching: Vec<Keyed> =
-        found.into_iter().filter(|(_, first)| *first == key.defined_at).map(|(keyed, _)| keyed).collect();
+        found.into_iter().filter(|(_, first)| *first == defined_at).map(|(keyed, _)| keyed).collect();
     let keyed = match matching[..] {
         [keyed] => keyed,
         [] => return Err(format!("No variable is {key}")),

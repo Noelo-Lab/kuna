@@ -1011,12 +1011,9 @@ impl Rule for RuleSborrow {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        // (svn/avn are dereferenced only in the descend loop below, so read them
-        // after the trivial-case early-out — the C++ never touches getOut() on
-        // the trivial path either.)
         let bvn = op_in(data, op, 1).expect("RuleSborrow: null in1");
-        // Check for trivial case: sborrow(V,0) => false
-        if vn_is_constant(data, bvn) && vn_offset(data, bvn) == 0 {
+        // Neither subtracting zero nor subtracting an SSA value from itself can overflow.
+        if (vn_is_constant(data, bvn) && vn_offset(data, bvn) == 0) || op_in(data, op, 0) == Some(bvn) {
             set_opcode(data, op, OpCode::CPUI_COPY);
             let z = data.new_constant(1, 0);
             data.op_set_input(op, z, 0).expect("RuleSborrow: opSetInput");
@@ -1206,6 +1203,8 @@ impl Rule for RuleScarry {
 // =============================================================================
 
 /// `RuleTrivialShift` — `V << 0 => V`, `V << #64 => 0` (C++ `RuleTrivialShift`).
+/// (kuna) `V s>> #64 => V s>> #63`: every bit is the sign bit either way, and C
+/// defines no shift by the width of the promoted operand.
 #[derive(Clone, Default)]
 pub struct RuleTrivialShift;
 
@@ -1231,11 +1230,18 @@ impl Rule for RuleTrivialShift {
         let val = vn_offset(data, constvn);
         if val != 0 {
             let in0 = op_in(data, op, 0).expect("RuleTrivialShift: null in0");
-            if val < (8 * vn_size(data, in0)) as uintb {
+            let bits = (8 * vn_size(data, in0)) as uintb;
+            if val < bits {
                 return 0;
             }
             if op_code(data, op) == OpCode::CPUI_INT_SRIGHT {
-                return 0; // Cant predict signbit
+                let int = data.get_arch().types().map_or(4, |t| t.get_size_of_int());
+                if val < (8 * int) as uintb {
+                    return 0;
+                }
+                let most = data.new_constant(vn_size(data, constvn), bits - 1);
+                data.op_set_input(op, most, 1).expect("RuleTrivialShift: opSetInput");
+                return 1;
             }
             let replace = data.new_constant(vn_size(data, in0), 0);
             data.op_set_input(op, replace, 0).expect("RuleTrivialShift: opSetInput");
@@ -2797,13 +2803,27 @@ mod tests {
         wire(&mut fd, op2, small, 1);
         assert_eq!(RuleTrivialShift.apply_op(op2, &mut fd), 0);
 
-        // oversized SRIGHT (cant predict signbit) -> 0
-        let v3 = make_input(&mut fd, 0x300, 4);
-        let big = fd.new_constant(4, 40);
+        // SRIGHT of a short by 16, which C computes as an int -> 0
+        let v3 = make_input(&mut fd, 0x300, 2);
+        let wide = fd.new_constant(4, 16);
         let op3 = mk_op(&mut fd, 2, OpCode::CPUI_INT_SRIGHT);
         wire(&mut fd, op3, v3, 0);
-        wire(&mut fd, op3, big, 1);
+        wire(&mut fd, op3, wide, 1);
         assert_eq!(RuleTrivialShift.apply_op(op3, &mut fd), 0);
+    }
+
+    #[test]
+    fn trivial_shift_oversized_sright_keeps_the_sign() {
+        let mut fd = build_fd();
+        let v = make_input(&mut fd, 0x100, 4);
+        let big = fd.new_constant(4, 40);
+        let op = mk_op(&mut fd, 2, OpCode::CPUI_INT_SRIGHT);
+        wire(&mut fd, op, v, 0);
+        wire(&mut fd, op, big, 1);
+        assert_eq!(RuleTrivialShift.apply_op(op, &mut fd), 1);
+        assert_eq!(op_code(&fd, op), OpCode::CPUI_INT_SRIGHT);
+        assert_eq!(op_in(&fd, op, 0), Some(v));
+        assert_eq!(vn_offset(&fd, op_in(&fd, op, 1).unwrap()), 31);
     }
 
     // --- RuleIdentityEl ---------------------------------------------------
