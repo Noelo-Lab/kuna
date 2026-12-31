@@ -117,6 +117,12 @@ the region's range, op count and agreement. The helper itself and four
 unrelated functions of the same size report nothing, and under `off` no
 header carries a report.
 
+`kuna-haltloopguard-call.xml` checks x86-64 functions that store a register to a global, call a
+function and then loop forever. The store is kept, as it is in front of a return.
+`kuna-haltloopguard-read.xml` checks that a read whose value such a store keeps stays in
+its branch, in RAM and in a volatile range. `kuna-haltloopguard-narrow.xml` checks that a narrowed
+value is no such copy.
+
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
 assembly loops that load their first element in front of the loop and again
