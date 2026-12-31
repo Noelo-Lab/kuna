@@ -857,6 +857,9 @@ pub struct Funcdata {
     /// (kuna `voidret`) Whether `ancestor_op_use` is scoring that storage, where a
     /// call's result used only on the way to the RETURN counts as the return value.
     kuna_forced_scoring: bool,
+    /// (kuna) The return trial being scored may leave a value computed from it in
+    /// a later result register ([`crate::p4_calls::kuna_returnscratch`]).
+    pub(crate) kuna_return_scratch: bool,
     /// (kuna `varargsharedfloat`) The call whose other active argument slots a
     /// scored value may also reach.
     kuna_shared_float_call: Option<OpId>,
@@ -1253,6 +1256,7 @@ impl Funcdata {
             kuna_float_pair_halves: std::collections::BTreeSet::new(),
             kuna_vfp_core_moves: std::collections::BTreeSet::new(),
             kuna_forced_scoring: false,
+            kuna_return_scratch: false,
             kuna_shared_float_call: None,
             kuna_callret_returned: Vec::new(),
             kuna_passthrough_claims: Vec::new(),

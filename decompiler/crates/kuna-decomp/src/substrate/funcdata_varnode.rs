@@ -2430,6 +2430,12 @@ impl Funcdata {
                             if o.get_in(trial.get_slot()) == Some(vn) {
                                 continue;
                             }
+                            if op == opmatch
+                                && self.kuna_return_scratch
+                                && crate::p4_calls::kuna_returnscratch::is_leftover(o, trial, vn, base_flags)
+                            {
+                                continue;
+                            }
                         } else if active_output
                             && o.get_in(0) != Some(vn)
                             && !TraverseNode::is_alternate_path_valid(

@@ -2010,6 +2010,7 @@ impl Action for ActionReturnRecovery {
         }
 
         if active.is_fully_checked() {
+            crate::p4_calls::kuna_returnscratch::score(data, &mut active, &return_ops, maxancestor);
             crate::p4_calls::kuna_zerocallregs::drop_epilogue_zeros(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::kuna_retcallhalf::drop_stray_second(data, &mut active, &return_ops);
