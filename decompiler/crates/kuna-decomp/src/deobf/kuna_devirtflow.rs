@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use kuna_num::opcodes::OpCode;
 
+use super::kuna_devirtalias::renew_overwritten;
 use super::kuna_symemu::{merge_ite, split_over_symbols, symbol_pin, Emulator, Exit, InsnTrace, LiftedInsn, SymTarget, SymValues, VpcSource, FETCH_WINDOW};
 use super::kuna_symexpr::{ExprArena, ExprId, VarId, VarKind};
 use super::kuna_symstate::{live_pages, Diff, Loc, SymImage, State, SymLoc, PAGE_BYTES};
@@ -334,6 +335,7 @@ pub struct Explorer<'a> {
     forget_fresh: BTreeSet<NodeKey>,
     /// Nodes that paths reached after different external calls.
     fresh_epoch: BTreeSet<NodeKey>,
+    overwritten_apart: BTreeSet<NodeKey>,
     /// Nodes that paths reached with different copies of image memory.
     forget_copies: BTreeSet<NodeKey>,
     /// Symbolized locations some path reached with a value that is not one
@@ -513,6 +515,7 @@ impl<'a> Explorer<'a> {
             arm_ctxs: Vec::new(),
             forget_fresh: BTreeSet::new(),
             fresh_epoch: BTreeSet::new(),
+            overwritten_apart: BTreeSet::new(),
             forget_copies: BTreeSet::new(),
             sym_open: BTreeSet::new(),
             own_syms: BTreeMap::new(),
@@ -958,7 +961,8 @@ impl<'a> Explorer<'a> {
         emu.track_sp = Some((self.abi.sp, self.abi.ptr_size));
         emu.watch_base = if self.config.trace.is_some() { self.sp0 } else { None };
         emu.stack_base = if self.abi.stack_args > 0 { self.sp0 } else { None };
-        emu.vpc = self.data_vpc.map(|(b, o)| VpcSource::Cell(b, o));
+        emu.frame = self.sp0;
+        emu.vpc =self.data_vpc.map(|(b, o)| VpcSource::Cell(b, o));
         while let Some(id) = worklist.pop_front() {
             if cfg.nodes.len() > self.config.max_nodes {
                 self.log.push("node limit reached".into());
@@ -1104,6 +1108,9 @@ impl<'a> Explorer<'a> {
             if entry.global_epoch != state.global_epoch && self.fresh_epoch.insert(key) {
                 self.new_syms += 1;
             }
+            if entry.region_epochs != state.region_epochs && self.overwritten_apart.insert(key) {
+                self.new_syms += 1;
+            }
             // Paths that copied different image memory disagree on every
             // unwritten byte of the copies: the node starts without them.
             if entry.copies != state.copies && self.forget_copies.insert(key) {
@@ -1190,6 +1197,10 @@ impl<'a> Explorer<'a> {
         if self.fresh_epoch.contains(&key) {
             self.call_epochs += 1;
             self.clobber_call(&mut state, None);
+        }
+        if let Some(frame) = self.sp0.filter(|_| self.overwritten_apart.contains(&key)) {
+            self.call_epochs += 1;
+            renew_overwritten(&mut state, frame, self.call_epochs);
         }
         if self.forget_copies.contains(&key) {
             state.copies.clear();

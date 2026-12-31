@@ -18,6 +18,7 @@ use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use OpCode::*;
 
+use super::kuna_devirtalias::{fresh_epoch, AliasRule, Placed};
 use super::kuna_symexpr::{VarId, ExprArena, ExprId, ExprKind, MAX_SIZE};
 use super::kuna_symstate::{SymImage, State};
 
@@ -248,6 +249,7 @@ pub struct Emulator<'a> {
     /// The entry stack pointer: stores relative to it are noted in the state
     /// until the next external call ([`State::note_store`]).
     pub stack_base: Option<u32>,
+    pub frame: Option<VarId>,
     notes: Vec<String>,
     /// The constants each symbolized location was seen to hold (shared with the explorer).
     pub sym_values: SymValues,
@@ -292,6 +294,7 @@ impl<'a> Emulator<'a> {
             track_sp: None,
             watch_base: None,
             stack_base: None,
+            frame: None,
             notes: Vec::new(),
             image_loads: BTreeMap::new(),
             sym_values: Default::default(),
@@ -706,6 +709,7 @@ impl<'a> Emulator<'a> {
             if base.is_some() && base == self.stack_base {
                 state.note_store(off, size);
             }
+            self.overwrite_aliases(state, arena, [base], Placed::Exactly);
             state.write_mem(base, off, val, size);
             return;
         }
@@ -728,6 +732,7 @@ impl<'a> Emulator<'a> {
                 }
             }
             if ok && groups.len() <= MAX_SPLIT_CASES {
+                self.overwrite_aliases(state, arena, groups.iter().map(|((base, _), _)| *base), Placed::Exactly);
                 for ((base, off), conds) in &groups {
                     let mut cond = conds[0];
                     for c in &conds[1..] {
@@ -749,7 +754,13 @@ impl<'a> Emulator<'a> {
         if !forgot {
             self.dropped_stores += 1;
         }
+        self.overwrite_aliases(state, arena, unplaced_bases(arena, addr, self.frame), Placed::Somewhere);
         self.last_lost = !forgot || self.reaches_kept(state, arena, addr);
+    }
+
+    fn overwrite_aliases(&self, state: &mut State, arena: &mut ExprArena, bases: impl IntoIterator<Item = Option<VarId>>, placed: Placed) {
+        let Some(frame) = self.frame else { return };
+        AliasRule { frame, image: self.target }.store(state, arena, bases, placed);
     }
 
     /// The address of an unplaced store depends on a variable whose memory
@@ -765,8 +776,8 @@ impl<'a> Emulator<'a> {
 
     /// A store to an address over a symbolic index (`base + c * i + k`, an
     /// array element) that no split places: what it may have overwritten is
-    /// forgotten.  Distinct symbolic bases never alias, so only the regions
-    /// of the address's bases are touched; on the entry stack only the
+    /// forgotten.  Only the regions of the address's bases are touched; on the
+    /// entry stack only the
     /// function's own frame from the array's start upward (`[k, 0)`, the
     /// index taken non-negative when every index term scales up), and below
     /// it too otherwise.  An address with no base is an array in the image:
@@ -779,8 +790,7 @@ impl<'a> Emulator<'a> {
         }
         let bases: Vec<u32> = terms.iter().filter(|(_, c)| *c == 1).filter_map(|(t, _)| arena.as_var(*t)).collect();
         if bases.is_empty() {
-            let fresh = arena.unknown(1);
-            let epoch = (1u64 << 63) | arena.as_var(fresh).unwrap_or(0) as u64;
+            let epoch = fresh_epoch(arena);
             state.clobber_mutable(self.target, epoch);
             return true;
         }
@@ -1245,6 +1255,7 @@ pub fn merge_ite(state: &mut State, taken: &mut State, arena: &mut ExprArena, im
             state.write_mem(base, o, v, len);
         }
     }
+    state.region_epochs = state.region_epochs.joined(&taken.region_epochs, arena);
     state.unknown_loads = state.unknown_loads.max(taken.unknown_loads);
     state.unknown_stores = state.unknown_stores.max(taken.unknown_stores);
     state.merge_stores(taken);
@@ -1255,3 +1266,13 @@ pub fn merge_ite(state: &mut State, taken: &mut State, arena: &mut ExprArena, im
 
 mod oploop;
 use oploop::OpLoop;
+
+fn unplaced_bases(arena: &ExprArena, addr: ExprId, frame: Option<VarId>) -> Vec<Option<VarId>> {
+    let (terms, _) = arena.linear_terms(addr);
+    let bases: Vec<Option<VarId>> = terms.iter().filter(|(_, scale)| *scale == 1).filter_map(|(term, _)| arena.as_var(*term)).map(Some).collect();
+    match bases[..] {
+        [] => vec![None],
+        _ if frame.is_some() && bases.contains(&frame) => vec![frame],
+        _ => bases,
+    }
+}
