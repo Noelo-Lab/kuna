@@ -67,6 +67,7 @@ pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes t
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
+mod kuna_leftover;
 pub mod kuna_passthrough; // (kuna) a register forwarded untouched to a callee that reads it is a parameter
 pub mod kuna_pltlocal; // (kuna) a call through a PLT stub bound to the image's own definition calls that definition
 pub mod kuna_mixedtailret; // (kuna) a value returned beside a claimed tail-call result is returned too
@@ -122,6 +123,7 @@ pub mod kuna_varargtransfer;
 pub mod kuna_varargforward; // (kuna) a declared parameter forwarded unchanged to a variadic call
 pub mod kuna_stackpadarg; // (kuna) a stack argument slot whose upper bytes only pad an int
 pub mod kuna_varargsharedfloat; // (kuna) a counted variadic double that also feeds an earlier argument
+pub(crate) mod kuna_returnscratch;
 pub mod kuna_voidret; // (kuna) a function whose result a caller reads returns it
 pub mod kuna_callerreads; // (kuna) a function decompiled alone returns what its callers read
 pub mod kuna_callwide;

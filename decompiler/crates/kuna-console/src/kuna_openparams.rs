@@ -53,7 +53,7 @@ pub(crate) fn settle(
 }
 
 /// Whether `held` says which parameters the function takes, `(void)` included.
-fn states_a_list(held: &PrototypePieces) -> bool {
+pub(crate) fn states_a_list(held: &PrototypePieces) -> bool {
     !held.intypes.is_empty() || (held.outtype.is_some() && !held.has_open_input_tail())
 }
 

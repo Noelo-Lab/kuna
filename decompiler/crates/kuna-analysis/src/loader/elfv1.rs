@@ -71,7 +71,7 @@ impl Descriptors {
             addresses.extend((first..bytes.len()).step_by(8).map(|n| opd.address() + n as u64));
         }
         addresses.sort_unstable();addresses.dedup();
-        let relocations = descriptor_relocations(file, opd.address(), opd_end);
+        let relocations = word_relocations(file, opd.address(), opd_end);
         let code: Vec<(u64, usize)> = file.sections()
             .filter(|s| matches!(s.flags(), SectionFlags::Elf { sh_flags } if sh_flags & 6 == 6))
             .filter_map(|s| Some((s.address(), s.data().ok()?.len())))
@@ -131,13 +131,26 @@ impl Descriptors {
 /// `None` where a relocation other than one exact RELA relative writes them.
 pub(crate) fn relocated_words(file: &object::File<'_>, begin: u64, stored: &[u64]) -> Vec<Option<u64>> {
     let end = begin.saturating_add(8 * stored.len() as u64);
-    let relocations = descriptor_relocations(file, begin, end);
+    let relocations = word_relocations(file, begin, end);
     stored.iter().enumerate().map(|(i, &value)| relocated_word(&relocations, begin.checked_add(8 * i as u64)?, value)).collect()
 }
 
-fn relocated_word(relocations: &BTreeMap<u64, (u64, Option<u64>)>, begin: u64, mut value: u64) -> Option<u64> {
+#[derive(Default)]
+pub(crate) struct WordRelocations {
+    pub(crate) slots: BTreeMap<u64, (u64, Option<u64>)>,
+    pub(crate) has_copy: bool,
+}
+
+/// COPY writes have symbol-dependent length. Otherwise the largest
+/// relocation we need to allow for is a three-word descriptor.
+pub(crate) fn writes_into(relocations: &WordRelocations, begin: u64, end: u64) -> bool {
+    relocations.has_copy || relocations.slots.range(begin.saturating_sub(23)..end)
+        .any(|(&slot, &(width, _))| slot.saturating_add(width) > begin)
+}
+
+pub(crate) fn relocated_word(relocations: &WordRelocations, begin: u64, mut value: u64) -> Option<u64> {
     let end = begin.checked_add(8)?;
-    for (&slot, &(width, resolved)) in relocations.range(begin.saturating_sub(23)..end) {
+    for (&slot, &(width, resolved)) in relocations.slots.range(begin.saturating_sub(23)..end) {
         if slot.checked_add(width)? <= begin { continue; }
         if slot != begin || width != 8 { return None; }
         value = resolved?;
@@ -146,13 +159,14 @@ fn relocated_word(relocations: &BTreeMap<u64, (u64, Option<u64>)>, begin: u64, m
 }
 
 /// Resolve RELA relative words at kuna's initial zero load bias; uncertain writes invalidate affected words.
-fn descriptor_relocations(file: &object::File<'_>, begin: u64, end: u64) -> BTreeMap<u64, (u64, Option<u64>)> {
+pub(crate) fn word_relocations(file: &object::File<'_>, begin: u64, end: u64) -> WordRelocations {
     use object::elf;
-    let mut values: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
+    let mut values = WordRelocations::default();
     if let Some(relocations) = file.dynamic_relocations() {
         for (slot, relocation) in relocations {
             let RelocationFlags::Elf { r_type } = relocation.flags() else { continue; };
             if r_type == elf::R_PPC64_NONE { continue; }
+            values.has_copy |= r_type == elf::R_PPC64_COPY;
             let width = match r_type {
                 elf::R_PPC64_RELATIVE | elf::R_PPC64_ADDR64 | elf::R_PPC64_UADDR64
                 | elf::R_PPC64_GLOB_DAT | elf::R_PPC64_TOC => 8,
@@ -165,7 +179,7 @@ fn descriptor_relocations(file: &object::File<'_>, begin: u64, end: u64) -> BTre
             let value = (r_type == elf::R_PPC64_RELATIVE && !relocation.has_implicit_addend()
                 && matches!(relocation.target(), RelocationTarget::Absolute))
                 .then_some(relocation.addend() as u64);
-            values.entry(slot).and_modify(|old| { old.0 = old.0.max(width); old.1 = None; })
+            values.slots.entry(slot).and_modify(|old| { old.0 = old.0.max(width); old.1 = None; })
                 .or_insert((width, value));
         }
     }
