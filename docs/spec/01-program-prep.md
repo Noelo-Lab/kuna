@@ -275,6 +275,8 @@ program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) t
 (`decompiler/crates/kuna-analysis/src/loader/kuna_tricoretarget.rs`). Its derivatives
 (`tc29x`, `tc172x`, `tc176x`) share the decoder and differ in peripheral memory, which
 the header does not name, so they need `--target`.
+A little-endian `EM_HEXAGON` (164) ELF takes
+`Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
@@ -471,6 +473,14 @@ register that a function only hands on to a call is not shown as its parameter. 
 method declared `stdcall` whose caller has registers in use can show those too. A
 record of more than 4 bytes, which Delphi passes by its address in a register, goes
 on the stack where a prototype declares it by value. A delayed import has no name.
+
+One more limit is older than this rule and holds for every 32-bit PE. A call through an
+import's thunk (`jmp [slot]`) whose import has no declaration is taken to pop nothing,
+because the guess that counts the caller's pushes (`kuna_calleepopslot.rs
+(guess_extra_pop)`) is made for a call through the slot itself. Only a function whose own
+returns prove every pop in it escapes this (chapter 04, `kuna_callerbalance.rs
+(correct_guesses)`). Using the guess for thunks is no fix: it takes the outgoing arguments
+a GCC frame stores before a `__cdecl` import for pushes that the import pops.
 
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
@@ -1911,7 +1921,10 @@ container and is painted as such; `ARM` may interwork on every container; and
 machine `0x1c2` is read as its container family names it — `THUMB` on a PE,
 painted wholly Thumb, and `ARMTHUMB_MIXED` on a TE, interworking — a decision
 made once there rather than in each loader. Where the policy leaves the mode to
-the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk
+the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk,
+and so does an ELF's odd `e_entry` where no function or mapping symbol states an
+instruction set, the image is not Thumb throughout, and no Thumb `main` lies before
+the entry, whose own paint reaches it (`elf_bare_thumb_entry` there),
 (`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_thumb_flow)`,
 always on), run at the deferred analysis commit after image-scoped overlays so
 it follows the effective instruction stream: it seeds `TMode=1` over each
@@ -11210,6 +11223,15 @@ and its body is consumed, as for the undecoded exception filters and handlers be
 the blocks of an MSVC function. The block is real code all the same, so the resumed walk
 (above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
 
+**(kuna) A candidate inside a Hexagon packet starts where its packet does**
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_packetstart.rs (start)`, always on
+with `aif`). The instructions of a packet run together, so none but the first can be an
+entry. The last instruction of each packet notes in `ReturnAddr` where the packet ends;
+an instruction in front of the candidate that does not is part of its packet. The entry
+goes to the first of them. If one is already part of another function, the candidate is
+refused. A packet has at most four instructions; a longer one is data, and the candidate
+stays.
+
 Compilers also keep data in `.text` in front of a function, and most of it decodes as
 code that runs into the function: switch tables, strings, the floating-point factors
 Delphi reads and COM's interface identifiers. The candidate is then a real entry, so it
@@ -11873,12 +11895,21 @@ surviving entry, reaches a conditional branch or a switch case (the walk's resol
 tables, or the run of Thumb code pointers stored right after an `ldr.w pc,[rN,rM,lsl
 #2]`) that targets it. (3) That flow runs into it and also branches past it, at or
 before the next surviving entry: a shrink-wrapped function whose real entry only a
-speculative oracle found. Facts 2 and 3 read the preceding entry's own flow, so a
+speculative oracle found. On i386 the walk leaves the cases out unless
+`x86listingswitch` is on. There the targets that the dispatch's table names are live
+code for fact 1, but no cases for facts 2 and 3: a bounded jump through a table of
+functions reads the same. Facts 2 and 3 read the preceding entry's own flow, so a
 function whose first instruction heads a loop keeps its entry — its loop branch is
 reached only through it. When the code that runs into an interior entry is reached
 only from a code pointer no oracle accepted (the pointer-entry scan needs an
 undefined gap, and the planted entry splits it), that pointer target is emitted as an
-entry in its place, unless live code runs into it too. Measured on the 63 stripped
+entry in its place, unless live code runs into it too. The same holds for the target
+of a direct call that no oracle listed, unless it is the address right after that call,
+which only reads the program counter. An i386 function that only the cases of a
+`switch` call depends on both: `mov ebx,eax` (`89 c3`) ends in the byte of a `ret`, and
+the pattern scan took the `sub esp,N` behind it for a prologue. A function that nothing
+calls and no pointer names can still be cut there, because nothing says that its first
+part is code. Measured on the 63 stripped
 ARM decbench binaries against their unstripped twins (34,019 symbol starts), entries
 at no symbol fall from 1,616 to 708, no symbol start is dropped and the ten entries
 added are symbol starts. On the fixture `cortexm_falseentry_le32` the push after a
@@ -14583,7 +14614,10 @@ from the Known-flagged functions, then sweep the call graph to a fixpoint with
 no-return only when its last *real* instruction — trailing NOP padding skipped,
 closing exactly the blind spot above — is a CALL or tail JMP to a terminal-set
 member, AND no RETURN exists in the body, AND no computed jump exists, AND every
-static branch target stays inside the reachable body or is itself terminal. A
+static branch target stays inside the reachable body or is itself terminal, AND no
+path goes on in code the Listing has not read. It reads nothing after a wait for an
+interrupt (x86 `HLT`) or from bytes it cannot decode, so a return there does not
+show, and the reachability walk below decides. A
 conditional last instruction (a `jcc`, a predicated call), or one that both calls
 and branches (a SPARC call and its continuation), does not qualify: only direct
 call targets are callees, and the rule cannot tell whether a branch edge bypasses
@@ -14595,7 +14629,7 @@ which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
 
-On Go AMD64 ELF, `pclntab/kuna_gomcall.rs` independently identifies the
+In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that
 the entry lies within the Listing's executable ranges. The saved goroutine
 context can resume its caller. The propagation sweep skips that address

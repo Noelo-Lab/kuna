@@ -1,0 +1,14 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:32:16e">
+<!-- jr ra; li v0,42. The last mapped byte is also the slot's immediate. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">e8206a2a</bytechunk>
+<symbol space="ram" offset="0x1000" name="from_slot"/>
+</binaryimage>
+<script>
+  <com>load function from_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="MIPS16: the last mapped halfword supplies the return value" min="1" max="1">return 0x2a;</stringmatch>
+</decompilertest>

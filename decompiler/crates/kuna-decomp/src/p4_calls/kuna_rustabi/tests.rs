@@ -387,12 +387,12 @@ fn build_call_with_pair(fd: &mut Funcdata, hi_read: bool) -> (OpId, VarnodeId, V
 
 /// A summary that proves the callee wrote nothing at all.
 fn proves_nothing_written() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_short: false }
 }
 
 /// A summary the probe could not complete: it proves nothing.
 fn proves_nothing() -> CalleeReturnWrites {
-    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false }
+    CalleeReturnWrites { writes: Vec::new(), store_spaces: Vec::new(), complete: false, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_short: false }
 }
 
 fn callee_entry(fd: &Funcdata) -> Address {
@@ -480,6 +480,25 @@ fn a_callee_proven_not_to_write_the_payload_is_not_paired() {
     }
 }
 
+/// A callee that writes the first register and leaves the second alone returns the first
+/// by itself. One that writes neither, or whose body is not known, returns nothing here.
+#[test]
+fn a_callee_that_leaves_the_second_register_alone_returns_the_first() {
+    let mut fd = build_call_fd(RustAbiMode::Always);
+    let (_, lo, hi) = build_call_with_pair(&mut fd, true);
+    let entry = callee_entry(&fd);
+    let first = fd.vbank().get(lo).expect("first").get_addr().clone();
+    let write = (first.get_space().unwrap().get_index(), first.get_offset(), 8);
+    for (summary, alone) in [
+        (CalleeReturnWrites { writes: vec![write], ..proves_nothing_written() }, true),
+        (proves_nothing_written(), false),
+        (proves_nothing(), false),
+    ] {
+        fd.kuna_set_callee_ret_writes(&entry, Rc::new(summary));
+        assert_eq!(returns_first_alone(&fd, None, &[lo, hi], &entry), alone);
+    }
+}
+
 /// The veto is one-sided: a probe that could not finish proves nothing, and the
 /// seam must not read "no recorded write" as "never written".
 #[test]
@@ -503,7 +522,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
     let (call, lo, hi) = build_call_with_pair(&mut fd, true);
     let entry = callee_entry(&fd);
     let ram_index = space(&fd, "ram").get_index();
-    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
+    let written = CalleeReturnWrites { writes: vec![(ram_index, 0x40, 8)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_short: false };
     assert!(!written.proves_untouched(&Address::new(space(&fd, "ram"), 0x40), 8));
     fd.kuna_set_callee_ret_writes(&entry, Rc::new(written));
     assert_eq!(
@@ -518,7 +537,7 @@ fn a_callee_that_writes_the_payload_still_pairs() {
 fn a_partial_write_of_the_payload_register_counts() {
     let mut fd = build_call_fd(RustAbiMode::Always);
     let ram = space(&fd, "ram");
-    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_at_call: false };
+    let w = CalleeReturnWrites { writes: vec![(ram.get_index(), 0x40, 4)], store_spaces: Vec::new(), complete: true, instructions: 2, call_facts: Vec::new(), return_targets: Vec::new(), through_mode_switch: false, reads_nonreturn_memory: false, reads_offstack_memory: false, writes_stack_outside_return: false, stopped_short: false };
     assert!(
         !w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8),
         "`lea 0x7(%rdi),%edx` writes four bytes of an eight-byte half",
@@ -619,7 +638,7 @@ fn a_store_into_the_space_defeats_the_proof() {
         reads_nonreturn_memory: false,
         reads_offstack_memory: false,
         writes_stack_outside_return: false,
-        stopped_at_call: false,
+        stopped_short: false,
     };
     assert!(!w.proves_untouched(&Address::new(Rc::clone(&ram), 0x40), 8));
     let _ = &mut fd;
@@ -804,4 +823,57 @@ fn a_range_past_the_top_of_its_space_proves_nothing() {
     let wraps = CalleeReturnWrites { complete: true, writes: vec![(5, u64::MAX - 5, 8)], ..CalleeReturnWrites::default() };
     assert!(!wraps.proves_untouched(&at(u64::MAX - 9), 6), "a write past the top overlaps the bytes under it");
     assert!(wraps.proves_untouched(&at(u64::MAX - 31), 8), "and leaves a range below its start alone");
+}
+
+#[test]
+fn repeated_writes_count_once_but_separate_ranges_exhaust_the_budget() {
+    let mut writes = vec![(3, 16, 4); MAX_PROBE_WRITES + 1];
+    writes.extend((1..MAX_PROBE_WRITES).map(|i| (3, 16 + 4 * i as u64, 4)));
+    assert!(within_write_budget(&mut writes));
+    writes.push((3, 16, 8));
+    assert!(!within_write_budget(&mut writes));
+}
+
+#[test]
+fn only_a_store_reached_through_its_address_sum_spares_other_registers() {
+    use kuna_num::pcoderaw::VarnodeData;
+    use kuna_sleigh::translate::PcodeEmit;
+    let fd = build_fd(RustAbiMode::Always);
+    let at = Address::new(space(&fd, "ram"), 0x400);
+    let register = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "register", false, 2, 1, 4, addrspace_flags::hasphysical, 1, 1,
+    ));
+    let literal = |offset| VarnodeData { space: Some(space(&fd, "const")), offset, size: 2 };
+    let source = VarnodeData { space: Some(register.clone()), offset: 0x10, size: 4 };
+    let tmp = VarnodeData { space: Some(space(&fd, "unique")), offset: 0x20, size: 2 };
+    for kind in ["fixed", "forward", "backward", "dynamic", "redefined", "elsewhere", "memory", "past", "straddle", "at_add"] {
+        let mut emit = ProbeEmit::default();
+        if matches!(kind, "forward" | "elsewhere" | "at_add") {
+            let dest = VarnodeData { size: 4, ..literal(match kind { "at_add" => 1, "forward" => 2, _ => 3 }) };
+            emit.dump(&at, OpCode::CPUI_CBRANCH, None, &[dest, source.clone()]);
+        }
+        // A 16-bit pointer wraps to 0x24, as in a register bank indexed by a lane.
+        let mut tmp = tmp.clone();
+        if kind == "past" { tmp.size = 8; }
+        let index = match kind {
+            "dynamic" => source.clone(),
+            "straddle" => literal(14),
+            _ => literal(0x34),
+        };
+        emit.dump(&at, OpCode::CPUI_INT_ADD, Some(&tmp), &[literal(0xfff0), index]);
+        if kind == "redefined" {
+            emit.dump(&at, OpCode::CPUI_COPY, Some(&tmp), std::slice::from_ref(&source));
+        }
+        let id = if kind == "memory" { 2 } else { 4 };
+        emit.dump(&at, OpCode::CPUI_STORE, None, &[literal(id), tmp.clone(), source.clone()]);
+        if kind == "backward" {
+            emit.dump(&at, OpCode::CPUI_BRANCH, None, &[VarnodeData { size: 4, ..literal(u32::MAX as u64) }]);
+        }
+        emit.finish_stores();
+        let space = if kind == "memory" { space(&fd, "ram") } else { register.clone() };
+        let summary = CalleeReturnWrites::from_parts(emit.writes, emit.store_spaces, !emit.unresolved);
+        let spared = |off| summary.proves_untouched(&Address::new(space.clone(), off), 2);
+        assert!(!spared(0x23) && !spared(0x27), "{kind}");
+        assert_eq!(spared(0x28), matches!(kind, "fixed" | "elsewhere" | "at_add"), "{kind}");
+    }
 }

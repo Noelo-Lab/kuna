@@ -1992,6 +1992,14 @@ passes every parameter in the storage the type lays it out in. A call whose
 type could not be built (a float held as an integer, an argument printed as a
 member of the union it points at) stays a call of a `void *`.
 
+A prototype stated at the call casts a target that is already a function pointer
+of another type, too: with a slot declared `void (*hook)(void)` and `callproto
+0x1009 int invoke(int)`, that call reads `(*(int (*)(int))hook)(0x11)`, while the
+slot and its other calls keep their type (`stated_target_cast`, asked first for
+slot 0 of a CALLIND). A target of the stated type takes no cast, and neither
+does a call whose argument count or storage the statement does not match
+(`tests/stages/kuna-callprotocast.xml`).
+
 The types a call states name records the way the variables passed to it do,
 and a record that points back at itself (`struct variable`, whose
 `assign_func` takes a `struct variable *`) is held twice by the factory: the
@@ -2249,7 +2257,14 @@ loop-carried `MULTIEQUAL` to its root reports offsets `{0, 1}` for
 string, so a base that reaches a phi at all declines — an induction variable is
 an array walk, a different hypothesis.
 
-Pointer-ness is the one fact the pass never invents: the base must already carry
+Under `locals`, a handle loaded through an unlocked pointer parameter can
+supply a local record view. For `p = *arg`, `p + k` alone cannot distinguish a
+pointer from an index. The `ptrfromuse` walk must establish that `p` is a
+memory base, and one of its fields must itself be loaded and dereferenced.
+The view belongs to that load, not every value ever read from `arg`.
+A return, tied storage or a merge with another value disqualifies the handle.
+
+For a parameter or call result the base must already carry
 `TYPE_PTR`, which is why a parameter the lattice still believes is an integer —
 `fmt`'s `get_line`, whose first parameter is the real `FILE *` — is left for a
 named-type pass. A pointee that is a *named* composite (DWARF, a parsed
@@ -4571,6 +4586,11 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+The pointer difference counts addressable units of the accessed space, not
+bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
+`INCR` between two post-increments skips a word and prevents fusion. A
+discarded big-endian prefix must end on a word boundary for the combined
+load to start there.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs

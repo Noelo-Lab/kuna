@@ -1709,6 +1709,10 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32)
                 };
                 return Some(if b >= sign_bit { mask } else { b.min(mask) });
             }
+            (OpCode::CPUI_LZCOUNT, Some(input)) => {
+                let bits = fd.vbank().get(input).map_or(mask, |v| v.get_size() as uintb * 8);
+                return Some(if bits >= sign_bit { mask } else { mask.min(bits) });
+            }
             (OpCode::CPUI_MULTIEQUAL, _) => {
                 let Some(b) = super::kuna_counterbound::counter_bound(fd, cur, at) else {
                     break;

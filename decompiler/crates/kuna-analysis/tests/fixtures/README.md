@@ -370,6 +370,7 @@ real ELF parser.
 | `retypeptr_x86_64` | 16 KB dynamic x86-64 ELF built from `retypeptr_x86_64.c` (`gcc -O0`, gcc 11.4; `walk` carries `optimize("O2")`), SHA-256 `5a7bbfd3fc65b4a0d2b9db5cf9b80665e4eb993b932489579b7e002d49bbbb34`: `squeeze` copies a string through two `char *` cursors, `walk` steps a `long *` | a `type` directive retyping such a pointer to a structure pointer reaches type inference, which reshapes the code around it; the variable keeps its name and number (`walk`'s cursor is found by its lock where the keys miss it, `squeeze`'s stays declared where the loop could inline it). `kuna-cli/tests/stable_local_names.rs` |
 | `retypestackptr_arm_le32`, `retypestackptr_ppc32` | 5 KB ARM32 little-endian and PowerPC32 big-endian shared objects built from `retypestackptr.c` with `arm-linux-gnueabi-gcc` 15.2 (`-DSAVED="r4"`, SHA-256 `907b5316bfa4a8d63d69d0ec3ca644804a108936f73457e38c143f0686fbccad`) and `powerpc-linux-gnu-gcc` 15.2 (`-DSAVED="r29"`, SHA-256 `ff3eccfea924dc879f943f0de5eeed227884f28f5113e4ec94e5c7d8ad2e6db3`), both `-O2 -shared -fPIC -nostdlib -fno-builtin -fno-stack-protector -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 -Wl,-z,noseparate-code`: `probe` keeps `&frame[1]` of a 24-byte stack array in a callee-saved register (`int *v1; // r4` on ARM, `int *v2; // r29` on PowerPC) and passes it to four calls | a `type` directive retyping that register local to a pointer to a record; the local keeps its number and the stated type. `kuna-cli/tests/stable_local_names.rs` |
 | `retypestackchoose_arm_le32` | 5 KB ARM32 little-endian shared object built from `retypestackchoose.c` with `arm-linux-gnueabihf-gcc` 12.2 (Debian 12.2.0-14), same flags as `retypestackptr`, SHA-256 `ba72d21cab8e759c4a1de2746e46468f65bfd6f89d4cb643f56075e522dbc209`: `choose` keeps `&frame[1]` or `&frame[6]` of a 48-byte stack array in `r4` (`char *v1; // r4`), and the first decompile lays out `char v3 [20]` and `char v4 [20]` at the two targets | a `type` directive retyping that local to a pointer to a bodiless struct keeps the frame variables its old `char *` laid out, so `name v3`/`name v4` still bind after it. `kuna-cli/tests/stable_local_names.rs` |
+| `emptyarms_x86_64.o`, `emptyarms_a64.o` | x86-64 and AArch64 objects, 1400 and 1456 bytes, built from `emptyarms.c` by `x86_64-linux-musl-gcc -O0 -c` and `aarch64-linux-musl-gcc -O0 -c` (GCC 14.2.0), SHA-256 `f9885bffaec99705db026c74d1a242b0761177fa7ca2e3c1f8d7a7a6e51d5dcd` and `bcf04e923874453747eb9467c19e5e2a758665d91853dc723b4babd23904a56a`: `pick` has a branch whose two arms do the same, inside one arm of another branch. `tests/cli/branch-around-two-equal-arms.json` and `tests/cli/branch-around-two-equal-arms-a64.json` check it. |
 | `noreturn_names_x86_64.so`, `noreturn_names_plt_x86_64.so` | shared x86-64 ELFs, 3.4 and 3.7 KB, built from `noreturn_names_x86_64.c` by the commands in it (Apple clang 21.0.0, LLD 22.1.2), SHA-256 `8928bd452a1ef2bdd4b34f0922997fc1227707b0042a9bf63eb75d9bdf89de92` and `3822ee9ae42f97f22124e79254bc5e648c3ca4a580406e3fd15ca811e5193d1b`: the program's own `panic`, `err` and `verr` return and its `errx` loops; the second file reaches them through its PLT. `tests/stages/kuna-noreturnnames.xml` checks which calls end their caller. |
 | `pushpad_x86_64` | 16 KB dynamic x86-64 ELF built from `pushpad_x86_64.c` (`gcc -O2`, gcc 11.4; `show` carries `optimize("Os")`), SHA-256 `a1f0ebcad46bd504a4724a83082daadd5ce75fae5d48bcb1ae1f10d36640d0b5`: `show` pushes an `rdx` it never set to align the three stack arguments of `__snprintf_chk`, and `run` holds an end pointer it also compares in `rdx` at its call to `show` | `pushpadread`: the format string of `__snprintf_chk` says it takes three stack arguments, so the pad pushed above them is no read of `rdx` and `show(&p,cells)` keeps two arguments; `--option pushpadread off` restores the phantom third. Needs the Listing on for the format resolver. `tests/stages/kuna-pushpadread.xml` passes 1-2 |
 | `pushpadfwd_x86_64` | 16 KB dynamic x86-64 ELF built from `pushpadfwd_x86_64.c` (`gcc -O2`), SHA-256 `eb3beef73f9b3b1106951f82bc27275c02e308ad81f64a95512b30d929e806d5`: `report` forwards its third argument as the sixth of `printf`'s variadic arguments, its seventh counting the format (pushed exactly as a pad is), and `forward` forwards its third as the ninth of a same-binary nine-parameter callee `nine` | `pushpadread` must NOT drop a real forwarded argument: both survive on the default -- the format count places `report`'s below `printf`'s stack arguments, and `nine`'s arity is unknown to the resolver so the push counts as a read. `tests/stages/kuna-pushpadread.xml` passes 3-4 |
@@ -3340,7 +3341,21 @@ that argument itself (`add esp,4`), so the purge walk cannot place the stack poi
 its return. `only`@`0x401030` calls `guess(r)` and returns its second parameter;
 `twice`@`0x401050` calls `guess` twice and returns its second parameter. Source and
 recipe in `retpop_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
-`tests/stages/kuna-calleepurge.xml` (#11, #12 and #14, with `retpop` off and on).
+`tests/stages/kuna-calleepurge.xml` (#11 and #12, with `retpop` off and on).
+
+### `callerbalance_pe_i386.exe` — undeclared imports whose pops only their callers prove
+
+`callerbalance_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`2f698e7ec48ba72afb4c827f9487880c536df56ae103357cd366a6e1d5701026`) is clean-room. Its
+functions call imports of an invented `pops.dll`, through a thunk (`jmp [slot]`) or through
+the slot. In `one`@`0x401000`, `two`@`0x401030`, `stored`@`0x401060` and `mixed`@`0x401300`
+the stack pointer at the `ret` proves what every callee pops. It proves nothing in
+`framed`@`0x401090` (a frame pointer), `partial`@`0x4010e0` and `joined`@`0x401360` (a
+callee that pops one of its three arguments), `failing`@`0x401150`, `before`@`0x401220` and
+`after`@`0x401270` (a callee that never returns), and `jumps`@`0x401190` and
+`pushed`@`0x4012c0` (a `ret` that jumps to a pushed value). Source and recipe in
+`callerbalance_pe_i386.s` (Homebrew clang 22 and lld-link). Used by
+`tests/stages/kuna-callerbalance.xml`.
 
 ### `interiorflow_pe_i386.exe`, `interiorseh_pe_i386.dll` — where a function's code ends (#2122)
 
@@ -4493,3 +4508,49 @@ clang --target=hexagon-unknown-elf -mv66 -O2 -fPIC -c object_hexagon.c -o object
 clang 23.1.7; 1,452 and 1,608 bytes, SHA-256
 `28199a928a9fbef4a7f98f9752111ac9df06a52a2e1967093d795f26596afe9c` and
 `bd1054f0c8f38852d41cfbcaff74792259fddd8e3e4e1fca867987699fe7070e`. Used by `kuna-cli/tests/hexagon_object.rs`.
+## switchonly_pe_i386
+
+`switchonly_pe_i386.exe` (2048 bytes, SHA-256
+`323eb138805acc00581a3fab3bec8e4c3a5ab87d414ae2e8834ccf291c575e5e`) is built from `switchonly_pe_i386.s` with the
+commands in its first comment (clang 22.1.2, LLD 21.1.8). Only the cases of a `switch` call its functions `moves`
+(0x401040) and `adds` (0x401060), and in each the instruction before the frame is made ends in the byte of a `ret`.
+`picks` (0x4010a0) jumps through a table of the three functions behind it, which nothing else names. Used by
+`kuna-console/tests/verify_falseentry.rs`.
+## `packet_start_hexagon.so`: a function nothing refers to
+
+```
+clang --target=hexagon -mcpu=hexagonv60 -O2 -ffreestanding -fno-stack-protector -fPIC -c packet_start_hexagon.c -o s.o
+ld.lld -shared --image-base=0 -z norelro -z max-page-size=4096 --strip-all --build-id=none --hash-style=sysv s.o -o packet_start_hexagon.so
+```
+
+clang and LLD 23.1.7; 2,884 bytes, SHA-256
+`7c81e37a4f62f37f0dac4fa2279e26f8b24beaee70ac8458cfc193564c9aa85e`. `hidden` is at
+0x11e0. Used by `kuna-cli/tests/hexagon_packet_start.rs`.
+## leftover_second_return_i386.elf
+
+```
+clang --target=i386-linux-gnu -O2 -ffreestanding -fno-pic -fno-asynchronous-unwind-tables -c leftover_second_return.c -o l.o
+ld.lld --image-base=0x10000 -e use --strip-debug --build-id=none l.o -o leftover_second_return_i386.elf
+```
+
+clang and LLD 23.1.7; 704 bytes, SHA-256
+`ef12811d2022d897e696a14b50c08f7bb2d767a53c991b067c03f457b9dac59b`. Used by
+`kuna-cli/tests/leftover_second_return.rs`.
+### `recursivefloat_i386.o` — a recursive function that returns a double its callee left in ST0
+
+`recursivefloat_i386.o` (672 bytes, ELF32/i386 relocatable, SHA-256
+`d8bdb46087279eae6ecee652e656984d4c968c4ec603ca9aa479ec71212d6651`) is built from
+`recursivefloat_i386.c` (Homebrew clang 22.1, recipe in the file). `last` returns what it
+got from itself or from a function pointer, and copies a double behind the call; `store`
+reads the result. Used by `kuna-cli/tests/x87_empty_return.rs`.
+
+## kept_register_x86_64
+
+```
+gcc -O2 -ffreestanding -nostdlib -static -fno-asynchronous-unwind-tables -fcf-protection=none \
+  -Wl,--build-id=none -Wl,-e,mix4 -Wl,-z,noseparate-code kept_register.c -o kept_register_x86_64
+```
+
+gcc 16.2.1; 1,136 bytes, SHA-256
+`6410733bf65f752f6edc4eb327cc864ab8f495ea8c06108be1c29731ca29bce4`. Used by
+`kuna-cli/tests/leftover_second_return.rs`.

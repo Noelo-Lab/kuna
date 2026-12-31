@@ -491,6 +491,36 @@ TC176x targets are unchanged.
 On the TC29x target the peripheral register blocks its processor spec lists are volatile
 too. Data RAM, program RAM and flash are not.
 
+TriCore `SH.H` and `SHA.H` take a signed five-bit count for both halves, and `SHA`
+sets C when it shifts a one out. `BMERGE` and `BSPLIT` are opaque, but their result is
+the output of the operation. A variable
+shift computes both directions, each with a count from 0 to 31, so the printed C never
+shifts by a negative count or by 32.
+
+TriCore `MUL`, `MADD` and `MSUB` extend both factors before they multiply. Shift,
+rounding, accumulation and saturation then work on the exact value: 64 bits for a word
+product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 times -1
+saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
+of the manual states.
+
+TriCore `ITOF` and `UTOF` are float casts. The conversions to an integer are not casts:
+`FTOI`, `FTOIZ`, `FTOU` and `FTOUZ` give 0 for a NaN and the nearest limit for a value out
+of range, and `FTOI` and `FTOU` round as PSW.RM says, ties to even after reset. They stay
+opaque, as do `FTOQ31`, `FTOQ31Z`, `Q31TOF`, `PACK` and `UNPACK`, with their result as output.
+`QSEED.F` is opaque too: it gives an estimate of the reciprocal square root, which code
+refines with further products.
+
+`LDLCX` and `LDUCX` load the registers of a TriCore context from the area they
+address. `STLCX` and `STUCX` stay named operations on their area: sixteen visible
+stores would make every argument register a parameter. `SVLCX` and `BISR` take their area from
+a free list, and `RSLCX` returns one to it, so those areas have no address in the
+function: `restoreLowerContext()` stands for the released area, and each register
+is a load at its place in it. A load that nothing reads disappears.
+
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand
@@ -534,6 +564,14 @@ with the linear sum and none with the mask. In 16-bit protected mode an address
 is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
+
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
+(`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
+source and the immediate alone, as the VEX forms do. With the destination among
+the inputs, an instruction after a call read the register's old value, and the
+call was given a result (`tests/stages/kuna-x86-one-source.xml`).
 
 An x86-64 REX prefix applies only as the last prefix before the opcode. The CPU
 ignores one that a legacy prefix follows (`0x66`, `0x67`, `F2`, `F3`, `F0`, or a
@@ -854,8 +892,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -926,7 +963,9 @@ its allocation capacities are retained across instructions. Reset empties each
 node's child list without clearing its reserved slots; resolution appends children
 in operand order as plain arena indices. The list length marks the resolved prefix,
 so links need no separate null tag. An operand not yet linked remains unresolved, including during
-instruction-local context evaluation. Simultaneously
+instruction-local context evaluation. When a large instruction grows the
+arena, a pending `globalset` still resolves its target operand in the
+constructor that requested the change. Simultaneously
 live main-instruction, `inst_next2`, and delay-slot resolutions hold distinct
 contexts, and a guard returns each context after successful translation or an
 error. The pool keeps each context in a box, transferring ownership through
@@ -976,6 +1015,41 @@ read overrides, before replaying p-code; other translators decline by default.
 Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
+
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
+
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
@@ -1066,7 +1140,9 @@ middle of an already-decoded instruction is a *reinterpretation* (warn, or
 throw under `error_reinterpreted`). An artificial halt
 (`flow.rs (FlowInfo::artificial_halt)`) is a synthesized RETURN annotated with
 its cause (`unimplemented`/`badinstruction`/`noreturn`/`missing`), so the CFG
-always terminates cleanly and the printer can attribute the truncation.
+always terminates cleanly and the printer can attribute the truncation. The
+function keeps whether its flow met either decode error
+(`decompile_drive.rs (generate_flow_once)`), as C++ `followFlow` does.
 
 **(kuna) A decode-failure halt says so (`kuna_decodehalt.rs`, always on).**
 Three of the four halt causes are decode failures rather than program returns:
@@ -4623,6 +4699,17 @@ is the pre-seeding hook (`seed_varnode_value`) that lets `switchsharedcase`
 inject the loop-carried table base — a register value that exists in no load
 image — before each path walk.
 
+### SH-4 vector lanes
+
+`fipr` pairs corresponding lanes of two vectors and writes the fourth lane of
+the destination. `ftrv` multiplies each matrix row by the same four input
+lanes before replacing all four outputs. `SuperH4.sinc` addresses `fr0` through
+`fr3` at offsets 0, 4, 8, 12 within `fv0` on big-endian SH-4, but 4, 0, 12, 8
+on little-endian SH-4 because each double has its halves reversed. The same
+layout applies to the other three vectors. The matrix registers `xf0` through
+`xf15` are addressed by name. See `kuna-sh4-vector-le.xml` and
+`kuna-sh4-vector-be.xml`.
+
 ## 2.6 Cleanup-call removal
 
 **(oxidizer) `option cleanupcode`, default on (DIV-81),
@@ -4930,6 +5017,32 @@ does not change the host process interrupt state. An execution adapter must
 provide processor-version and privilege-appropriate reads and masked writes.
 Register and immediate MSR update NZCVQ only when the flag byte is selected,
 preserving arithmetic flags across control-only writes.
+
+### NDS32 EX9.IT tables
+
+The `ex9` language variants use the same 32-bit rows for words in the stream
+and words from the instruction table. Set `ex9_known` and `ex9_base` where the
+base is known and fixed. An indexed jump takes bits 31 to 25 from the address
+of the two-byte instruction, bits 24 to 1 from the entry and a zero low bit.
+A call saves the address after the two-byte instruction, not after the entry.
+An unavailable or 16-bit entry stays opaque. See `tests/stages/kuna-nds32-ex9.xml`
+and the NDS32 example in `docs/sleigh-specs.md`.
+
+### AndeStar V5 EXEC.IT tables
+
+`exec.it` and `nexec.it` execute the 32-bit word at `(uitb.ADDR + index) << 2`
+as if it stood at the site, two bytes long. The rows in
+`specs/Ghidra/Processors/RISCV/data/languages/andestar_v5.exectable.sinc` read that
+word with `fetch` into the `xtword` context bits and decode it in the `xinsn`
+subtable. They apply only when the processor spec sets `xtable=1` and `uitb`, because
+the table address is known only to the program. With `xtable=0`, the default, the three
+rows in `andestar_v5.instr.sinc` still jump to the `ExecTable` overlay.
+
+PC-relative results use the address of the site and links use the site plus 2.
+A table `jal` is **not** PC-relative: its target is `PC[31:21]` joined with the
+21 low bits held in the word. A missing entry, or a word with no row, is `unimpl`.
+Covered by `kuna-sleigh/tests/andes_instruction_table.rs`, which compares each
+form with the ordinary decoding of the same word at the same address.
 
 ### RISC-V Zcmp and Zcmt (GH-1630)
 

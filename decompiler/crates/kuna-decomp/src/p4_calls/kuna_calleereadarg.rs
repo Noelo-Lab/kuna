@@ -325,14 +325,8 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     if live.is_none() && seen.is_none() {
         return None;
     }
-    let regs: Vec<_> = fc
-        .proto()
-        .model()
-        .input()
-        .get_entry()
-        .iter()
-        .filter(|e| e.get_type() == type_class::TYPECLASS_GENERAL && e.get_space().get_name() == "register")
-        .collect();
+    let mut regs = crate::p4_calls::kuna_passthrough::general_arg_entries(fc.proto().model());
+    regs.retain(|e| e.get_space().get_name() == "register");
     let last = regs
         .last()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()));
