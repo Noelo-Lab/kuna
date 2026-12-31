@@ -3006,6 +3006,9 @@ comparisons read no memory; a value narrower than a pointer, or the pointer's
 difference with a stack address, is an integer and is not followed. A variable
 offset that reaches a dereference, or the pointer reaching a call, an INDIRECT,
 a store as a value, a return, or any other phi, declines the walk.
+Offsets, steps and spans are bytes: where an address names a wider unit,
+`kuna_endptrbound.rs (constant_step)` scales the constants it reads, and the rebuilt
+bound is written in address units again.
 `kuna_endptrbound.rs (controlling_bounds)` looks for the comparison that bounds
 the loop: `t == end`, `t != end`, `t < end` or `end <= t`, where `t` is the
 pointer itself or the one value every back edge carries, and `end` is a stack

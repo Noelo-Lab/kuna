@@ -4880,6 +4880,8 @@
     "data:WINTYPES #7: a cleared record is cleared by member",
     "data:WINTYPES #8: its size is the size of the target layout",
     "data:WINTYPES #9: and 0x68 on x86-64",
+    "data:WORD POINTER WALK #1: the walk by whole elements ends at its own array, the stride of two does not",
+    "data:WORD POINTER WALK #2: the index stays in elements",
     "data:WORD-INDEX #1: a returned word index stays numeric",
     "data:WORD-INDEX #2: the typed pointer returns the cell address",
     "data:WORD-INDEX #3: an indirect load still reads the cell",
