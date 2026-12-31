@@ -273,6 +273,7 @@ kuna decompile ./a.out main --option compareform canonical
 kuna decompile ./sparc.elf main --option returnpair single
 kuna decompile ./a.out main --language rust
 kuna decompile ./protected.exe main --deobfuscate off
+kuna decompile ./obfuscated.elf check --mba
 ```
 
 Drives `decomp_dbg` as a subprocess and captures `print C` via `openfile write`, so
@@ -284,12 +285,30 @@ every subcommand that takes `--option`, of which it abbreviates one, `--option
 deobfuscate LIST`. `auto` (the default) lets each technique act on the
 functions where it detects its obfuscation, `off` decompiles the protected code
 as it is, and technique names separated by commas run those alone, on the
-requested function, without waiting for their detection. The one technique so
-far is `devirtualize`, which recovers a function protected by a VM-based
+requested function, without waiting for their detection. `devirtualize`
+recovers a function protected by a VM-based
 obfuscator (VMProtect, Themida, Tigress Virtualize) with the Pushan algorithm
 (NDSS 2027); the header of a function it recovered starts with `warn:
-devirtualize:`. An unknown technique is an error that lists the known ones.
-A recovery runs under its own work budget, which `--max-fn-seconds` does not
+devirtualize:`. `mba` rewrites mixed boolean-arithmetic as the shorter
+expression it is proven equal to, `(x ^ y) + (x & y) * 2` as `x + y`, with the
+two passes of GreySynth (CCS 2026). `mba` also cancels a stack address or a key
+that a protector adds into its arithmetic and takes away again. An unknown
+technique is an error that lists the known ones.
+
+`mba` is opt-in: it runs only when asked for, so the default output has none of it.
+
+| Flags | Virtual machines | Mixed boolean-arithmetic |
+|---|---|---|
+| none, or `--deobfuscate auto` | where detected | never |
+| `--mba` | where detected | simplified |
+| `--deobfuscate devirtualize` (or `devirtualize,mba`) | on the requested function | simplified |
+| `--deobfuscate devirtualize --option mba off` | on the requested function | never |
+| `--deobfuscate mba` | never | simplified |
+
+`--mba` abbreviates `--option mba on` and is accepted wherever `--deobfuscate` is;
+`--option mba off` wins over it and over the list.
+
+A devirtualization runs under its own work budget, which `--max-fn-seconds` does not
 count: over 48 protected test functions the decompile took 12 s at the median
 and five minutes at most, with up to 3.7 GiB resident. `--max-fn-memory` does
 stop it, and in a `--jobs` run so does the pool's stall watchdog (four times
@@ -2041,6 +2060,8 @@ exact SLEIGH space name, a hexadecimal base in that space's address units, and
 Only the default code space accepts `rx`. Regions in one space cannot overlap;
 the same number in another space refers to different bytes. Use `rw` for RAM
 snapshots so the decompiler does not treat their contents as constants.
+`decompile-project` defines the objects whose bytes a data region holds with
+those initial values, for `r` and `rw` alike.
 
 ```sh
 kuna decompile flash.bin 0x100 --addr --raw-image --target avr8:LE:16:default:gcc \
@@ -2302,6 +2323,22 @@ the local variable. It also applies to filtered selections, `--jobs`, and
 `--option protoorder off`; the option below controls inference. A callee omitted
 from the output supplies no declaration for this conversion. Standalone and
 streamed output do not perform this batch reconciliation.
+
+The same three commands compare the calls made through a field of a structure
+kuna recovered. Where every call in the output states one type, the field is
+declared with it and the calls print without a cast; where they do not, the field
+stays `void *` and each call is cast:
+
+```c
+    void (*field_0x18)(long);      (*a0->field_0x18)(a0->field_0x28 + 3);
+    void *field_0x20;              (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);
+```
+
+The declaration is in the `decompile-project` header and, with
+`--option structdefs on`, in each function's definitions and its `types`. A
+selection compares only the functions it prints. `kuna decompile`, which sees one
+function, and `decompile-project --stream`, which writes each function as it
+finishes, keep `void *` and every cast.
 
 An import's stub, whose jump kuna cannot follow, is defined as
 `unsigned long strfry(KUNA_ANY_ARGS)`: kuna does not know what the import takes,
@@ -2997,7 +3034,8 @@ numbers in the units of the record's `address`:
 The tokens come from the markup render that `line_mappings` also comes from,
 with `code` rendered as without the flag, so `code` and every other key are
 the same with and without it. The map is checked against `code` while the list
-is built, after the batch's pointer-argument casts, which it follows. A record
+is built, after the batch's pointer-argument casts and called fields, which it
+follows. A record
 whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
 failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
 its workers, and they follow the structures the parent renames to the serial
@@ -5207,6 +5245,14 @@ binary and attempt recompilation:
   `decompile-all`'s CODE-backed target policy and one-record-per-entry
   enumeration above, so data import slots are not rendered as functions and a
   function carrying several names cannot produce several identical definitions.
+  On a target that keeps data in memories apart from its code, the objects the header
+  declares there and the ones a `data` directive types follow the functions, each with
+  its initial value, when the image holds all of its bytes:
+  `unsigned char table[4] = {0x12, 0x34, 0x56, 0x78}; /* EXTMEM:0x200 */`. Bytes held in
+  part, or that C cannot spell at that type, are given in a comment, and an object
+  without any, or in volatile storage, keeps only its declaration. A selection
+  defines only what its functions name. With `--layout per-function`, `<name>.c` is
+  written for these definitions alone.
 - `<name>.h` — include guard + a generated recompile prelude (core scalar and
   `undefined`-family typedefs), the recovered user-defined type definitions, an
   `extern` declaration for every global the `.c` names by address (`&dat_2b080`, from
@@ -5214,7 +5260,9 @@ binary and attempt recompilation:
   function, token-identical to the `.c` definition line. A global two functions use at
   two types is declared once, never as a scalar that disagrees with a direct `dat_<addr>`
   read or write elsewhere in the program (a record wins; direct accesses at two types
-  leave it undeclared), with the other types listed in a comment on its line.
+  leave it undeclared), with the other types listed in a comment on its line. On a
+  target with several memories the comment also gives the global's place
+  (`/* EXTMEM:0x200 */`).
   These are recovered signatures, not source-language declarations invented by the
   exporter. In particular, a `main` whose return register is not recovered can appear
   as `void main(void)`, which strict C compilers reject because `main` is a reserved
@@ -5226,10 +5274,12 @@ binary and attempt recompilation:
   storage, undecodable bytes as `db` lines (on a DOS program, a `; end of <name>` line
   where a function's flow ends short of the next label, as its `size` does; the bytes
   after it are still decoded), and a `; --- data ---` tail labeling named
-  globals plus every `dat_<hex>` the `.c` references, with raw bytes. Data-tail addresses
-  use their source address space's units; a `dat_<hex>` label retains the coordinate
-  printed in C, and aliases a named symbol only in the same address space at the same
-  byte offset.
+  globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
+  each part the image does not hold. Data-tail addresses
+  use their source address space's units, and name the space when it is apart from the
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
+  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
   decompiled from, not every CODE section. For each selected function that is its

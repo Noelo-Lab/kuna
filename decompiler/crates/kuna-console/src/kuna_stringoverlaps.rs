@@ -2,59 +2,63 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use kuna_decomp::decompile_drive::GlobalInfo;
+use kuna_decomp::kuna_dataspace::DataSpace;
+
+/// A memory and an address in it ([`GlobalInfo::place`]).
+type Place<'a> = (Option<&'a DataSpace>, u64);
 
 pub(crate) fn declarations<'a>(
     globals: impl Iterator<Item = &'a GlobalInfo>,
     occupied: &BTreeSet<String>,
     header: &[&str],
-) -> BTreeMap<u64, String> {
+) -> BTreeMap<Place<'a>, String> {
     let reserved: BTreeSet<&str> = header
         .iter()
         .flat_map(|text| words(text).map(|(_, word)| word))
         .collect();
-    let mut by_address: BTreeMap<u64, Vec<&GlobalInfo>> = BTreeMap::new();
-    let mut names: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+    let mut by_address: BTreeMap<Place, Vec<&GlobalInfo>> = BTreeMap::new();
+    let mut names: BTreeMap<&str, BTreeSet<Place>> = BTreeMap::new();
     for global in globals {
-        by_address.entry(global.address).or_default().push(global);
+        by_address.entry(global.place()).or_default().push(global);
         names
             .entry(&global.name)
             .or_default()
-            .insert(global.address);
+            .insert(global.place());
     }
     let mut result = BTreeMap::new();
     let mut group = Vec::new();
-    let mut reach = 0;
-    for (&address, entries) in &by_address {
-        if !group.is_empty() && address >= reach {
+    let mut reach = (None, 0);
+    for (&(space, address), entries) in &by_address {
+        if !group.is_empty() && (space, address) >= reach {
             declare_group(&group, &names, occupied, &reserved, &mut result);
             group.clear();
-            reach = 0;
+            reach = (space, 0);
         }
         let size = entries
             .iter()
             .map(|g| g.size.max(1) as u64)
             .max()
             .unwrap_or(1);
-        reach = reach.max(address.saturating_add(size));
-        group.push((address, entries.as_slice()));
+        reach = (space, reach.1.max(address.saturating_add(size)));
+        group.push(entries.as_slice());
     }
     declare_group(&group, &names, occupied, &reserved, &mut result);
     result
 }
 
-fn declare_group(
-    group: &[(u64, &[&GlobalInfo])],
-    names: &BTreeMap<&str, BTreeSet<u64>>,
+fn declare_group<'a>(
+    group: &[&[&'a GlobalInfo]],
+    names: &BTreeMap<&str, BTreeSet<Place>>,
     occupied: &BTreeSet<String>,
     reserved: &BTreeSet<&str>,
-    result: &mut BTreeMap<u64, String>,
+    result: &mut BTreeMap<Place<'a>, String>,
 ) {
     if group.len() < 2 {
         return;
     }
     let Some(views) = group
         .iter()
-        .map(|(_, entries)| array_view(entries, names))
+        .map(|entries| array_view(entries, names))
         .collect::<Option<Vec<_>>>()
     else {
         return;
@@ -76,10 +80,10 @@ fn declare_group(
     }) {
         return;
     }
-    result.insert(owner.address, format!("extern {};", owner.declaration));
+    result.insert(owner.place(), format!("extern {};", owner.declaration));
     for view in &views[1..] {
         result.insert(
-            view.address,
+            view.place(),
             format!(
                 "#define {} (*(char (*)[{}])((unsigned char *)&{} + 0x{:x}))",
                 view.name,
@@ -93,7 +97,7 @@ fn declare_group(
 
 fn array_view<'a>(
     entries: &[&'a GlobalInfo],
-    names: &BTreeMap<&str, BTreeSet<u64>>,
+    names: &BTreeMap<&str, BTreeSet<Place>>,
 ) -> Option<&'a GlobalInfo> {
     let first = *entries.first()?;
     if !crate::kuna_projectfunctionnames::identifier(&first.name)

@@ -949,7 +949,8 @@ pub struct ArchContext {
     /// Keep mapped global array bases separate from negative element offsets.
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (`opaquepredicate`).
-    pub opaque_predicate: bool,
+    pub opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode,
+    pub deobfuscate_mba: bool,
     /// (kuna `bytestorewidth`) Mirror of `Architecture::byte_store_width`.
     pub byte_store_width: bool,
     /// (kuna `boolbranch`) Mirror of `Architecture::bool_branch_keep`.
@@ -2021,7 +2022,8 @@ impl ArchContext {
             // registered `enabled=false` is inert there — matching the gate-off
             // unit tests.
             global_array_anchor: false,
-            opaque_predicate: false,
+            opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode::Off,
+            deobfuscate_mba: false,
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
@@ -3154,6 +3156,13 @@ impl crate::database::DatabaseArch for ArchContext {
     }
     fn name_style_angr(&self) -> bool {
         self.name_style_angr
+    }
+    fn global_data_name(&self, addr: &Address) -> String {
+        let name = crate::database::kuna_global_data_name(addr);
+        match addr.get_space().and_then(|space| crate::kuna_dataspace::qualifier(&self.manage, space)) {
+            Some(space) => name.replacen('_', &format!("_{space}_"), 1),
+            None => name,
+        }
     }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the first char of the type
     /// name (the `iVar`/`uVar`/`fVar`/`pVar` prefix), empty for a nameless type.

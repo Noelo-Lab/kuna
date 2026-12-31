@@ -37,6 +37,9 @@ mod ppc_indexed_load_store;
 #[path = "ppc_lwarx_reservation.rs"]
 mod ppc_lwarx_reservation;
 
+#[path = "ppc_vector_and_divide.rs"]
+mod ppc_vector_and_divide;
+
 #[path = "ppc_ldx_ldarx_encoding.rs"]
 mod ppc_ldx_ldarx_encoding;
 

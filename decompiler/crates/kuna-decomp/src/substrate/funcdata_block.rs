@@ -1622,6 +1622,7 @@ impl Funcdata {
             return Ok(false);
         }
 
+        crate::kuna_foldedreads::record_removed_blocks(self, &list);
         // Mark them all dead first (so the later edge/op surgery sees a consistent
         // dead/alive partition; descend2Undef skips reads inside dead blocks).
         for &bb in &list {

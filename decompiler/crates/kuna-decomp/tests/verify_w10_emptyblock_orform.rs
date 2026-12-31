@@ -178,8 +178,9 @@ fn w10_eob_boolless_not_perturbed_byte_identical() {
         eprintln!("SKIP: rust decomp_test_dbg / specs unavailable");
         return;
     };
-    // (Header gap adjusted for the kuna DIV-34 brace-placement default.)
-    const CPP: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_52;\n  if (dat_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
+    // (Header gap adjusted for the kuna DIV-34 brace-placement default, and the
+    // global named with its memory, as kuna does on a target that has several.)
+    const CPP: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_INTMEM_52;\n  if (dat_INTMEM_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
     assert_eq!(
         normalize_sources(&block).trim_end(),
         normalize_sources(CPP).trim_end(),

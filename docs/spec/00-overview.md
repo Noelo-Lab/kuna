@@ -2547,7 +2547,8 @@ export gathers the names as each body is written, before it drops the text, and
 the operands as its sweep runs.
 
 A `dat_<hex>` suffix is a byte offset. The data tail matches names, bounds
-dumps and reads bytes at that offset in the data space. Only the displayed
+dumps and reads bytes at that offset in the memory the name is in: the
+default data space, or the one it carries (`dat_EXTMEM_200`). Only the displayed
 address and the comparison with disassembly operands use the listing's
 units. For example, a raw CP1600 store at word 4 names `dat_8` in C, and
 its assembly data label is `dat_8:  ; 0x4`.

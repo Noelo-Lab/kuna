@@ -175,7 +175,7 @@ pub(crate) fn decompile_callee_first(
     if base.want_pointer_arguments && base.header_carries_types {
         kuna_console::project::reconcile_export(&mut results);
     } else if base.want_pointer_arguments {
-        kuna_console::project::reconcile_pointer_arguments(&mut results);
+        kuna_console::project::reconcile_document(&mut results);
     }
     results
 }
