@@ -194,8 +194,30 @@ impl LoadImage for DummyImg {
     fn adjust_vma(&mut self, _adjust: i64) {}
 }
 
-/// Run one fixture and return the produced body lines.
+/// The C++ oracle asks for 80 instructions even after a return. Its input
+/// is the XML loader's read stream, including the zeroes in its 512-byte
+/// pad. Replay that exact stream without a separate file-coverage map.
+struct OracleStream(LoadImageXml);
+impl LoadImage for OracleStream {
+    fn get_file_name(&self) -> &str {
+        self.0.get_file_name()
+    }
+    fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()> {
+        self.0.load_fill(ptr, addr)
+    }
+    fn get_arch_type(&self) -> Vec<u8> {
+        self.0.get_arch_type()
+    }
+    fn adjust_vma(&mut self, adjust: i64) {
+        self.0.adjust_vma(adjust);
+    }
+}
+
 fn fixture_engine(fix: &Fixture) -> Sleigh {
+    open_fixture(fix, |img| Box::new(OracleStream(img)))
+}
+
+fn open_fixture(fix: &Fixture, view: fn(LoadImageXml) -> Box<dyn LoadImage>) -> Sleigh {
     let root = repo_root();
     let xml = std::fs::read(root.join(&fix.corpus)).expect("read corpus xml");
     let mut store = DocumentStorage::new();
@@ -224,7 +246,7 @@ fn fixture_engine(fix: &Fixture) -> Sleigh {
     // which getContext returns for unset addresses.
 
     img.open(sleigh.base().manager(), &registry).expect("open corpus image");
-    sleigh.set_loader(Box::new(img));
+    sleigh.set_loader(view(img));
 
     sleigh
 }
@@ -266,6 +288,21 @@ fn run_fixture(fix: &Fixture) -> Vec<String> {
 
 /// Set::set_context_default needs trait import in scope.
 use kuna_sleigh::translate::Translate;
+
+// These captures continue into the pad. The actual XML byte map must
+// still reject context assignments that depend on that pad.
+#[test]
+fn xml_selectors_stop_at_the_last_supplied_instruction() {
+    for (file, ret, end) in [("ccmp.txt", 0x42cb08, 0x42cb0c), ("readvolatile.txt", 0x49e, 0x4a0)] {
+        let path = repo_root().join("tests/golden/vectors/lift").join(file);
+        let fix = parse_fixture(&std::fs::read_to_string(path).unwrap());
+        let engine = open_fixture(&fix, |img| Box::new(img));
+        let ram = engine.base().manager().get_space_by_name("ram").unwrap();
+        let at = |pc| Address::new(Rc::clone(ram), pc);
+        assert_eq!(engine.instruction_length(&at(ret)).unwrap() as u64, end - ret);
+        assert!(matches!(engine.instruction_length(&at(end)), Err(KunaError::BadData { .. })));
+    }
+}
 
 macro_rules! fixture_test {
     ($name:ident, $file:literal) => {

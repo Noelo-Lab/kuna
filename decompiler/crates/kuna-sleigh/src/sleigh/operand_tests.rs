@@ -145,7 +145,7 @@ fn constructor_off_the_walk_resolves_no_operands() {
             .unwrap_err()
             .to_string()
             .contains("outside current context"));
-        let oob = OobWalker {
+        let oob = OobWalker::<false> {
             ctx: &ctx,
             cross: None,
             engine: &engine,
@@ -217,7 +217,7 @@ fn primitive_operand_plans_preserve_read_bounds_and_wrapping_offsets() {
             assert_eq!(evaluate(&engine.base.symtab), evaluate(&table));
         }
         let evaluate_nested = |table: &SymbolTable| {
-            let walker = OobWalker {
+            let walker = OobWalker::<false> {
                 ctx: &ctx,
                 cross: None,
                 engine: &engine,
