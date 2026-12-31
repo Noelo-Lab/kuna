@@ -5476,6 +5476,7 @@
     "data:a structure argument copied for a call is passed on",
     "data:a structure copied from a pointer is passed as what it points to",
     "data:a structure copied to the stack for a call is its argument, once and in a loop",
+    "data:a switch on a hash inlined into its index keeps its table",
     "data:a synthetic contract groups the same way",
     "data:a tagged address does not become a float",
     "data:adjacent arguments preserve empty separating pieces",

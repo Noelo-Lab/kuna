@@ -3159,7 +3159,12 @@ the case targets.
    (`jumptable.rs (JumpBasic::find_determining_varnodes)`). The
    `jumptable.rs (PathMeld)` intersects all paths into the sequence of Varnodes
    *common to every path* — the candidates for the switch variable — ordered
-   from the branch backwards.
+   from the branch backwards. (kuna) A value that several inputs share is walked
+   once for each of them, so a chain of such values multiplies the paths. After
+   1,048,576 paths (`MAX_DETERMINING_PATHS`) the walk fails, and the jump keeps no
+   table. The limit is far above what a hash inlined into the index needs: six
+   xorshift rounds take 2^19 paths and keep their table
+   (`tests/stages/kuna-switch-inlinedhash.xml`).
 2. **Guards.** `jumptable.rs (JumpBasicModel::analyze_guards)` walks up the
    CFG from the branch through at most 2 dominating CBRANCHes; each guard's
    branch condition is pulled back through at most 2 defining ops

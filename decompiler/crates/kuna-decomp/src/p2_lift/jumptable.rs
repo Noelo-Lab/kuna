@@ -1949,6 +1949,7 @@ impl JumpBasic {
         let stale = || KunaError::lowlevel("findDeterminingVarnodes: stale switch op");
         let mut path: Vec<PcodeOpNode> = Vec::new();
         let mut firstpoint = false; // Have not seen likely switch variable yet
+        let mut walked_paths = 0;
 
         path.push(PcodeOpNode::new(op, slot));
 
@@ -1965,6 +1966,10 @@ impl JumpBasic {
                 .get_in(node.slot)
                 .ok_or_else(stale)?;
             if JumpBasic::isprune(fd, curvn) {
+                walked_paths += 1;
+                if walked_paths > MAX_DETERMINING_PATHS {
+                    return Err(KunaError::lowlevel("findDeterminingVarnodes: too many paths to the switch op"));
+                }
                 // Here is a node of the tree
                 if JumpBasic::ispoint(fd, curvn) {
                     // Is it a possible switch variable
@@ -2169,6 +2174,8 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Opt
     emul.set_readonly_image_required(true);
     Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
 }
+
+const MAX_DETERMINING_PATHS: usize = 1 << 20;
 
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
