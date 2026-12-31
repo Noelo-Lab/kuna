@@ -1745,10 +1745,10 @@ CheckLpcfg:  is useLoopCfg=0 { }
 CheckLpcfg:  is useLoopCfg=1 [ useLoopCfg=0; ] {
 	lpcfg:1 = $(LPCFG);
 	if (lpcfg == 0) goto <skipLpcfg>;
-	lpcfg = lpcfg - 1;
-	$(LPCFG) = lpcfg;
-	P3 = (lpcfg == 0); # set P3 once pipeline count (1-3) has lapsed
-	# NOTE: may be incorrect to clear P3 if not done yet
+	done:1 = (lpcfg == 1);
+	# set all of P3 once pipeline count (1-3) has lapsed, AND'd with what the packet writes to it
+	P3 = (P3 | (done * 0xff)) & (P3.new | (!done * 0xff));
+	$(LPCFG) = lpcfg - 1;
   <skipLpcfg>
 }
 
@@ -1771,9 +1771,10 @@ EndOfLoop: " :endloop1" 	is parse1=1 & parse2=2 & PropogateLoopCfg { # Last in H
 EndOfLoop: " :endloop0 :endloop1" 	is parse1=2 & parse2=2 & CheckLpcfg { # Last in HW Loop 0 & 1
 	# :endloop0:endloop1 - TODO: not sure how to display
 	build CheckLpcfg;
-	if (LC0 <= 1) goto inst_next;
+	if (LC0 <= 1) goto <outer>;
 	LC0 = LC0 - 1;
 	goto [SA0];
+  <outer>
 	if (LC1 <= 1) goto inst_next;
 	LC1 = LC1 - 1;
 	goto [SA1];
@@ -6570,7 +6571,7 @@ define pcodeop linecpy;
 
 # Loop relative addresseses support immext
 LoopRelAddr7x: val	is s0812 & i0304 & immexted=0 [ val = (((s0812 << 2) | i0304) << 2) + $(PKT_START); ] { export *[const]:4 val; }
-LoopRelAddr7x: val	is i0811 & immexted=1 [ val = (simmext << 6) | (i0811 << 2) + $(PKT_START); ] { export *[const]:4 val; }
+LoopRelAddr7x: val	is i0811 & immexted=1 [ val = ((simmext << 6) | (i0811 << 2)) + $(PKT_START); ] { export *[const]:4 val; }
 
 LoopRelMem7x: LoopRelAddr7x	is LoopRelAddr7x { export *[ram]:4 LoopRelAddr7x; }
 
@@ -6618,7 +6619,6 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
  <<COMMIT>>
     SA1 = SA1_;
     LC1 = LC1_;
-    $(LPCFG) = 0;
 }
 
 # (v2,6) loop1  --  "loop1 ( #r7:2x , Rs32 )"
@@ -6633,7 +6633,6 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
  <<COMMIT>>
     SA1 = SA1_;
     LC1 = LC1_;
-    $(LPCFG) = 0;
 }
 
 # (v4,12) lsl  --  "Rd32 = lsl ( #s6 , Rt32 )"
