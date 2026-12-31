@@ -302,6 +302,9 @@ impl Action for ActionConstbase {
         // For each tracked register: emit a `COPY #val` whose output is the
         // register storage, inserted at the start of the entry block.
         for ctx in &trackset {
+            if crate::kuna_entryregister::returned_through(data, &ctx.loc) {
+                continue;
+            }
             let space = ctx
                 .loc
                 .space
@@ -310,12 +313,23 @@ impl Action for ActionConstbase {
                 .clone();
             let addr = kuna_base::address::Address::new(space, ctx.loc.offset);
             let size = ctx.loc.size as int4;
+            let properties = arch.query_global_properties(&addr, size, &bb_start);
+            // A volatile read must sample the register. A seed COPY would
+            // instead introduce a volatile write before the first instruction.
+            if properties & crate::varnode::varnode_flags::volatil != 0 {
+                continue;
+            }
             let op = data.new_op(1, bb_start.clone());
             data.new_varnode_out(size, &addr, op).expect("ActionConstbase: newVarnodeOut");
             let vnin = data.new_constant(size, ctx.val);
             data.op_set_opcode_code(op, OpCode::CPUI_COPY);
             data.op_set_input(op, vnin, 0).expect("ActionConstbase: opSetInput");
+            // An entry assumption about a global register isn't a write to it.
+            if properties & crate::varnode::varnode_flags::persist != 0 {
+                data.op_mark_non_printing_pub(op);
+            }
             data.op_insert_begin(op, bb);
+            crate::kuna_entryregister::mark(data, op, &ctx.loc);
         }
         0
     }
@@ -401,6 +415,9 @@ impl Action for ActionHeritage {
         }
         if data.get_arch().pass_through {
             crate::kuna_entryreads::capture(data);
+        }
+        if data.get_arch().call_target_c {
+            crate::p4_calls::kuna_forwardedargs::capture(data);
         }
         // (kuna) Expand a frame `rep movs` with a known count before the stack's
         // first heritage (`kuna_repframecopy.rs`).
@@ -866,9 +883,6 @@ impl Action for ActionLateDoNothing {
             if !data.bb_is_do_nothing(bb) {
                 continue;
             }
-            if ActionLateDoNothing::removing_creates_redundancy(data, bb) {
-                continue;
-            }
             if data.bblocks_ref().block(bb).size_out() == 1
                 && data.bblocks_ref().block(bb).get_out(0) == bb
             {
@@ -882,6 +896,11 @@ impl Action for ActionLateDoNothing {
             }
         }
         for bb in remove_list {
+            // (kuna) Asked as each block goes: of two empty arms the second one stays, or their branch
+            // would lead twice to one block, and an `if` around it could not be structured.
+            if ActionLateDoNothing::removing_creates_redundancy(data, bb) {
+                continue;
+            }
             if data.remove_do_nothing_block(bb).is_ok() {
                 self.base.count += 1;
             }
@@ -920,6 +939,12 @@ impl Action for ActionRedundBranch {
         // The single-out **splice** path is realized (Funcdata::splice_block_basic
         // exists, though it itself `Err`s on a trailing branch op — STUB(W3-op));
         // the n-way `removeBranch` is a funcdata_block stub.
+        // (kuna) A chain of blocks is spliced one by one, so its ops are numbered once at its
+        // end, and loops and dominators once after all chains. Only the first splice can
+        // change the block order that this scan follows.
+        let mut ordered = false;
+        let mut stale = false;
+        let mut grown = None;
         let mut i: i32 = 0;
         while i < data.bblocks_get_size() {
             let bb = data.bblocks_get_block(i);
@@ -939,7 +964,17 @@ impl Action for ActionRedundBranch {
                     // splice_block_basic Errs when the spliced block ends in a
                     // branch op (STUB(W3-op)); a successful splice counts as a
                     // change and resets the scan, exactly as C++ `i = -1`.
-                    if data.splice_block_basic(bb).is_ok() {
+                    if let Some(done) = grown.take_if(|b| *b != bb) {
+                        data.bb_set_order(done);
+                    }
+                    if data.splice_block_only(bb).is_ok() {
+                        grown = Some(bb);
+                        if ordered {
+                            stale = true;
+                        } else {
+                            data.structure_reset();
+                            ordered = true;
+                        }
                         self.base.count += 1;
                         i = -1; // This removed one block, so reset i
                     }
@@ -959,6 +994,13 @@ impl Action for ActionRedundBranch {
                 i += 1;
                 continue;
             }
+            if let Some(done) = grown.take() {
+                data.bb_set_order(done);
+            }
+            if std::mem::take(&mut stale) {
+                data.structure_reset();
+            }
+            ordered = false; // Removing an edge can change the order
             // All exits go to `bl`, so the
             // branch decision is redundant: sever the duplicate edge (and drop the
             // now-decisionless CBRANCH).  C++ does NOT reset the scan here (unlike
@@ -970,6 +1012,12 @@ impl Action for ActionRedundBranch {
             }
             self.base.count += data.remove_branch(bb, 1).map(|_| 1).unwrap_or(0);
             i += 1;
+        }
+        if let Some(done) = grown {
+            data.bb_set_order(done);
+        }
+        if stale {
+            data.structure_reset();
         }
         0 // Indicate full rule was applied
     }

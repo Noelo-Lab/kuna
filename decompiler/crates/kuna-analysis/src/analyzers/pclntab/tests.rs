@@ -557,6 +557,24 @@ fn macho_gopclntab_section_is_found_and_decoded() {
     );
 }
 
+/// The scheduler's entry is found in every format, and only where the name and the
+/// address are each one row's and the address is code.
+#[test]
+fn mcall_is_found_in_every_format() {
+    let text = 0x1_0000_1000u64;
+    let found = |funcs: &[(u32, &str)]| {
+        let blob = build_go118_image(0, text, funcs);
+        let find = |bytes: &[u8]| kuna_gomcall::mcall_entry(&object::File::parse(bytes).unwrap(), &[(text, 0x400)]);
+        let macho = find(&build_macho_with_pclntab(text, 0x400, 0x1_0001_0000, &blob));
+        assert_eq!(macho, find(&build_elf(text, 0x400, ".gopclntab", 0x1_0001_0000, &blob)));
+        macho
+    };
+    assert_eq!(found(&[(0x10, "main.main"), (0x80, "runtime.mcall")]), Some(text + 0x80));
+    assert_eq!(found(&[(0x10, "runtime.mcall"), (0x80, "runtime.mcall")]), None);
+    assert_eq!(found(&[(0x80, "main.main"), (0x80, "runtime.mcall")]), None);
+    assert_eq!(found(&[(0x10, "main.main"), (0x500, "runtime.mcall")]), None);
+}
+
 #[test]
 fn zero_text_start_resolves_against_the_text_section() {
     // Newer Go writes `textStart = 0` in the header; the entries must still land in

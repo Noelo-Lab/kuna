@@ -1,7 +1,8 @@
 //! (kuna `entrythumbflow`) Entry-reachable Thumb decode context for a mixed
 //! ARM image whose container entry carries the Thumb bit but whose machine word
 //! makes no whole-image mode claim (PE `IMAGE_FILE_MACHINE_ARM` and
-//! `ARMTHUMB_MIXED`, as a UEFI TE carries them).
+//! `ARMTHUMB_MIXED`, as a UEFI TE carries them), or of an ELF in which nothing
+//! but `e_entry` states an instruction set.
 //!
 //! The entry bit proves the mode at one address. Ghidra's disassembler carries
 //! that context along the flow it follows; kuna's decompiler reads context per
