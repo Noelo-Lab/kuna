@@ -799,6 +799,14 @@ fn real_elf_through_non_object_image_view_matches_object_walks() {
     let obj_index = xrefs::build(&file, prog.arch(), prog.arch().translate(), &entries);
     let view_index = xrefs::build_in(&no_obj, prog.arch(), prog.arch().translate(), &entries);
     assert_eq!(view_index.instruction_count(), obj_index.instruction_count());
+    assert_eq!(
+        view_index.decoded_instructions().collect::<Vec<_>>(),
+        obj_index.decoded_instructions().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        view_index.indirect_call_sites().collect::<Vec<_>>(),
+        obj_index.indirect_call_sites().collect::<Vec<_>>()
+    );
     for &entry in &entries {
         let obj_refs: Vec<(u64, u64, XrefKind)> = obj_index
             .refs_from_function(entry)
