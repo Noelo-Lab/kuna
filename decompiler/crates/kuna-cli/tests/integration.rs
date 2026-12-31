@@ -1259,3 +1259,5 @@ mod thumb_plt_entry;
 mod hexagon_object;
 #[path = "context_bytes.rs"]
 mod context_bytes;
+#[path = "hexagon_packet_start.rs"]
+mod hexagon_packet_start;

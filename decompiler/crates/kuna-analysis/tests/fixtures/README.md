@@ -4501,3 +4501,13 @@ commands in its first comment (clang 22.1.2, LLD 21.1.8). Only the cases of a `s
 (0x401040) and `adds` (0x401060), and in each the instruction before the frame is made ends in the byte of a `ret`.
 `picks` (0x4010a0) jumps through a table of the three functions behind it, which nothing else names. Used by
 `kuna-console/tests/verify_falseentry.rs`.
+## `packet_start_hexagon.so`: a function nothing refers to
+
+```
+clang --target=hexagon -mcpu=hexagonv60 -O2 -ffreestanding -fno-stack-protector -fPIC -c packet_start_hexagon.c -o s.o
+ld.lld -shared --image-base=0 -z norelro -z max-page-size=4096 --strip-all --build-id=none --hash-style=sysv s.o -o packet_start_hexagon.so
+```
+
+clang and LLD 23.1.7; 2,884 bytes, SHA-256
+`7c81e37a4f62f37f0dac4fa2279e26f8b24beaee70ac8458cfc193564c9aa85e`. `hidden` is at
+0x11e0. Used by `kuna-cli/tests/hexagon_packet_start.rs`.
