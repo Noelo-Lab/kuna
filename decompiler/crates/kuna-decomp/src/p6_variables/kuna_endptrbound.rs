@@ -26,8 +26,8 @@
 //!
 //! - The pointer is a `MULTIEQUAL` in the header of a natural loop.  Every input
 //!   arriving on an edge from outside the loop is the stack address `start`;
-//!   every input arriving on a back edge is the pointer plus one positive
-//!   constant `step`.
+//!   every input arriving on a back edge is the pointer plus one constant
+//!   `step`.
 //! - A comparison of the pointer (`t = p`) or of the value every back edge
 //!   carries (`t = p + step`) against a stack address `end` a whole number of
 //!   steps, and at least two, beyond `start` controls a loop exit: `==`, `!=`,
@@ -41,6 +41,10 @@
 //!   offset 0; it may be compared, stepped, or turned into an integer that is
 //!   never dereferenced.  A variable offset that reaches a dereference, a call
 //!   argument, a stored or returned pointer, or a second phi declines the walk.
+//!
+//! A walk down (`p--`) is the mirror image: it enters at the last element, or one
+//! past it when each access lies one step before the pointer (`*--p`), and stops
+//! at the first element or one step before it.
 //!
 //! Two things follow:
 //!
@@ -110,8 +114,10 @@ const PHI_BUDGET: u32 = 32;
 const USE_BUDGET: usize = 256;
 const MAX_ELEMENTS: i64 = 0x10000;
 
-/// A loop pointer that starts at stack offset `start` and advances by `step`,
-/// compared by `cmp` (bound in input `slot`) against the address `end`.
+/// A loop pointer that goes through the stack range `[start, end)` in steps of `step`,
+/// up or down, compared by `cmp` (in input `slot`) against the address `bound`: `end`
+/// going up; going down, the start or one step before it. `cmp` may also be the phi a walk
+/// down enters at `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PointerWalk {
     pub cmp: OpId,
@@ -119,14 +125,15 @@ pub struct PointerWalk {
     pub start: i64,
     pub end: i64,
     pub step: i64,
+    pub bound: i64,
 }
 
 /// The natural loop a candidate pointer phi heads.
-struct WalkLoop {
+pub(super) struct WalkLoop {
     phi: OpId,
     ptr: VarnodeId,
-    start: i64,
-    step: i64,
+    pub start: i64,
+    pub step: i64,
     /// The value every back edge carries, when they all carry the same one.
     stepped: Option<VarnodeId>,
     latches: Vec<BlockId>,
@@ -209,7 +216,7 @@ fn constant_units(fd: &Funcdata, op: OpId) -> Option<(VarnodeId, i64)> {
 }
 
 /// `(phi output, offset)` when `vn` is a `MULTIEQUAL` output plus constants.
-fn phi_offset(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, i64)> {
+pub(super) fn phi_offset(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, i64)> {
     let mut vn = strip(fd, vn);
     let mut off = 0i64;
     for _ in 0..WALK_DEPTH {
@@ -320,8 +327,8 @@ fn natural_loop(fd: &Funcdata, head: BlockId, latches: &[BlockId]) -> HashSet<Bl
 }
 
 /// The induction loop `phi` heads: stack-address inputs on entry edges and one
-/// positive constant step on every back edge.
-fn walk_loop(fd: &Funcdata, phi: OpId, sp: VarnodeId) -> Option<WalkLoop> {
+/// constant step, up or down, on every back edge.
+pub(super) fn walk_loop(fd: &Funcdata, phi: OpId, sp: VarnodeId) -> Option<WalkLoop> {
     let o = fd.obank().get(phi)?;
     let (head, ptr, n) = (o.get_parent()?, o.get_out()?, o.num_input());
     let graph = fd.bblocks_ref();
@@ -337,7 +344,7 @@ fn walk_loop(fd: &Funcdata, phi: OpId, sp: VarnodeId) -> Option<WalkLoop> {
         let val = input(fd, phi, i)?;
         if graph.dominates(head, Some(src)) {
             let (root, k) = phi_offset(fd, val)?;
-            if root != ptr || k <= 0 || step.is_some_and(|s| s != k) {
+            if root != ptr || k == 0 || step.is_some_and(|s| s != k) {
                 return None;
             }
             step = Some(k);
@@ -475,6 +482,8 @@ fn controlling_bounds(
     lp: &WalkLoop,
     t: VarnodeId,
     derefs: &[Deref],
+    ahead: &[Deref],
+    before: bool,
     out: &mut Vec<(PointerWalk, bool)>,
 ) {
     let graph = fd.bblocks_ref();
@@ -489,20 +498,36 @@ fn controlling_bounds(
         let (bound_slot, exit_when) = match o.code() {
             OpCode::CPUI_INT_EQUAL => (if a == t { 1 } else { 0 }, true),
             OpCode::CPUI_INT_NOTEQUAL => (if a == t { 1 } else { 0 }, false),
-            OpCode::CPUI_INT_LESS if a == t => (1, false),
-            OpCode::CPUI_INT_LESSEQUAL if b == t => (0, true),
+            OpCode::CPUI_INT_LESS if (a == t) == (lp.step > 0) => (if a == t { 1 } else { 0 }, false),
+            OpCode::CPUI_INT_LESSEQUAL if (b == t) == (lp.step > 0) => (if a == t { 1 } else { 0 }, true),
+            // `t >= first` keeps a walk down going: it stops one step below `first`.
+            OpCode::CPUI_INT_LESS if a == t => (1, true),
+            OpCode::CPUI_INT_LESSEQUAL if b == t => (0, false),
             _ => continue,
         };
         let Some(bound) = o.get_in(bound_slot) else { continue };
-        let Some(end) = stack_offset(fd, bound, sp, WALK_DEPTH) else { continue };
+        let Some(bound) = stack_offset(fd, bound, sp, WALK_DEPTH) else { continue };
         let Some(branch) = exit_branch(fd, lp, cmp, exit_when) else { continue };
-        let guarded = !tests_ptr
-            || derefs.iter().all(|r| {
-                fd.obank().get(r.op).and_then(|ro| ro.get_parent()).is_some_and(|rb| {
-                    rb != branch && lp.body.contains(&rb) && graph.dominates(branch, Some(rb))
-                })
-            });
-        let walk = PointerWalk { cmp, slot: bound_slot, start: lp.start, end, step: lp.step };
+        let behind = |r: &Deref| {
+            fd.obank().get(r.op).and_then(|ro| ro.get_parent()).is_some_and(|rb| {
+                rb != branch && lp.body.contains(&rb) && graph.dominates(branch, Some(rb))
+            })
+        };
+        let guarded = if tests_ptr { ahead.is_empty() && derefs.iter().all(behind) } else { ahead.iter().all(behind) };
+        let step = lp.step.abs();
+        let (start, end) = if lp.step > 0 {
+            (lp.start, bound)
+        } else {
+            // The pointer stops at `bound`, or one step below it.
+            let first_kept = matches!(
+                (o.code(), exit_when),
+                (OpCode::CPUI_INT_LESS, true) | (OpCode::CPUI_INT_LESSEQUAL, false)
+            );
+            let stop = if first_kept { bound - step } else { bound };
+            // A store one step before the pointer (`*--p = x`) stops at `stop` itself.
+            if before { (stop, lp.start) } else { (stop + step, lp.start + step) }
+        };
+        let walk = PointerWalk { cmp, slot: bound_slot, start, end, step, bound };
         if !out.iter().any(|(w, _)| *w == walk) {
             out.push((walk, guarded));
         }
@@ -524,37 +549,70 @@ pub fn gather_walks(fd: &Funcdata, space: &Rc<AddrSpace>) -> Vec<PointerWalk> {
 pub fn find_pointer_walks(fd: &Funcdata, sp: VarnodeId) -> Vec<PointerWalk> {
     let mut walks: Vec<PointerWalk> = Vec::new();
     for phi in candidate_phis(fd) {
-        let Some(lp) = walk_loop(fd, phi, sp) else { continue };
-        let Some(derefs) = pointer_derefs(fd, sp, &lp) else { continue };
-        if !derefs.iter().any(|r| r.off == 0 && r.width == lp.step)
-            || derefs.iter().any(|r| r.off < 0 || r.off + r.width > lp.step)
-        {
-            continue;
-        }
-        let mut found = Vec::new();
-        for t in relabels(fd, lp.ptr) {
-            controlling_bounds(fd, sp, &lp, t, &derefs, &mut found);
-        }
-        if let Some(stepped) = lp.stepped {
-            for t in relabels(fd, stepped) {
-                controlling_bounds(fd, sp, &lp, t, &derefs, &mut found);
-            }
-        }
-        let Some(&(first, _)) = found.first() else { continue };
-        let span = first.end.wrapping_sub(first.start);
-        if found.iter().any(|(w, _)| w.end != first.end)
-            || !found.iter().any(|(_, guarded)| *guarded)
-            || span < 2 * lp.step
-            || span % lp.step != 0
-            || span / lp.step > MAX_ELEMENTS
-        {
-            continue;
-        }
-        for (w, _) in found {
+        for w in walks_of(fd, sp, phi) {
             if !walks.contains(&w) {
                 walks.push(w);
             }
         }
+    }
+    walks
+}
+
+/// The bytes `[start, end)` the pointer `phi` heads a proven walk over.
+pub(super) fn walked_range(fd: &Funcdata, sp: VarnodeId, phi: OpId) -> Option<(i64, i64)> {
+    if !fd.get_arch().end_ptr_bound {
+        return None;
+    }
+    walks_of(fd, sp, phi).first().map(|w| (w.start, w.end))
+}
+
+/// The proven walk of the pointer `phi`: one entry per comparison that bounds it.
+fn walks_of(fd: &Funcdata, sp: VarnodeId, phi: OpId) -> Vec<PointerWalk> {
+    let none = Vec::new();
+    let Some(lp) = walk_loop(fd, phi, sp) else { return none };
+    let Some(derefs) = pointer_derefs(fd, sp, &lp) else { return none };
+    let step = lp.step.abs();
+    // Going down, every access may also lie one step before the pointer.
+    let before = lp.step < 0 && derefs.iter().all(|r| r.off < 0);
+    let first = if before { -step } else { 0 };
+    let inside = |r: &&Deref| r.off >= first && r.off + r.width <= first + step;
+    // The next element may be read in the same round, behind the exit test.
+    let ahead: Vec<Deref> = derefs.iter().filter(|r| !inside(r)).copied().collect();
+    if !derefs.iter().any(|r| r.off == first && r.width == step)
+        || ahead.iter().any(|r| r.off < first + lp.step || r.off + r.width > first + lp.step + step)
+    {
+        return none;
+    }
+    let mut found = Vec::new();
+    for t in relabels(fd, lp.ptr) {
+        controlling_bounds(fd, sp, &lp, t, &derefs, &ahead, before, &mut found);
+    }
+    if let Some(stepped) = lp.stepped {
+        for t in relabels(fd, stepped) {
+            controlling_bounds(fd, sp, &lp, t, &derefs, &ahead, before, &mut found);
+        }
+    }
+    let Some(&(one, _)) = found.first() else { return none };
+    let span = one.end.wrapping_sub(one.start);
+    if found.iter().any(|(w, _)| (w.start, w.end) != (one.start, one.end))
+        || !found.iter().any(|(_, guarded)| *guarded)
+        || span < 2 * step
+        || span % step != 0
+        || span / step > MAX_ELEMENTS
+    {
+        return none;
+    }
+    let mut walks: Vec<PointerWalk> = found.into_iter().map(|(w, _)| w).collect();
+    if before {
+        // It enters one past the last element, an address to name on the array as well.
+        let graph = fd.bblocks_ref();
+        let Some(head) = fd.obank().get(phi).and_then(|o| o.get_parent()) else { return none };
+        let hb = graph.block(head);
+        walks.extend(
+            (0..hb.size_in())
+                .filter(|&k| !graph.dominates(head, Some(hb.get_in(k))))
+                .map(|slot| PointerWalk { cmp: phi, slot, bound: one.end, ..one }),
+        );
     }
     walks
 }
@@ -666,16 +724,19 @@ pub fn coalesce_hints(
     }
 }
 
+/// Is the walk's range one array? Going up, one that ends there too, or `&buf[n]` names an
+/// element. Nothing in the frame marks that end going down.
 fn array_covers(fd: &Funcdata, w: &PointerWalk) -> bool {
     let Some(lm) = fd.get_scope_local() else { return false };
     let space = Rc::clone(lm.get_space_id());
+    let up = w.bound == w.end;
     let addr = Address::new(Rc::clone(&space), space.wrap_offset(w.start as uintb));
     let size = (w.end - w.start) as int4;
     lm.query_container(&addr, size, &Address::new_invalid()).is_some_and(|e| {
         e.addr.get_offset() == addr.get_offset()
-            && e.size == size
+            && (e.size == size || !up)
             && e.sym_type.get_metatype() == type_metatype::TYPE_ARRAY
-            && e.sym_type.get_size() == size
+            && e.sym_type.get_size() == e.size
     })
 }
 
@@ -706,7 +767,7 @@ fn feeds_only(fd: &Funcdata, def: OpId, cmp: OpId) -> bool {
     true
 }
 
-/// Rebuild each walk's raw `sp + end` as `&buf + (end - start)` once the frame
+/// Rebuild each walk's raw `sp + bound` as `&buf + (bound - start)` once the frame
 /// holds the array; returns the number of rewrites.
 pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerWalk]) -> int4 {
     if walks.is_empty() || !fd.has_type_recovery_started() {
@@ -721,14 +782,14 @@ pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerW
             fd.obank().get(def).map(|o| o.code()),
             Some(OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB)
         ) && input(fd, def, 0).map(|b| strip(fd, b)) == Some(sp)
-            && input(fd, def, 1).and_then(|c| constant(fd, c)).and_then(|c| c.checked_mul(unit(fd))) == Some(w.end);
-        if !raw || !array_covers(fd, w) {
+            && input(fd, def, 1).and_then(|c| constant(fd, c)).and_then(|c| c.checked_mul(unit(fd))) == Some(w.bound);
+        if !raw || w.bound == w.start || !array_covers(fd, w) {
             continue;
         }
         let size = fd.vbank().get(sp).map(|v| v.get_size()).unwrap_or(0);
         let mask = calc_mask(size);
         let start_c = fd.new_constant(size, ((w.start / unit(fd)) as uintb) & mask);
-        let span_c = fd.new_constant(size, (((w.end - w.start) / unit(fd)) as uintb) & mask);
+        let span_c = fd.new_constant(size, (((w.bound - w.start) / unit(fd)) as uintb) & mask);
         if feeds_only(fd, def, w.cmp) {
             let base = fd.new_op_before(def, OpCode::CPUI_PTRSUB, sp, start_c, None);
             let Some(base_out) = fd.obank().get(base).and_then(|o| o.get_out()) else { continue };
@@ -739,7 +800,7 @@ pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerW
             if fd.op_set_input(def, base_out, 0).is_ok() && fd.op_set_input(def, span_c, 1).is_ok() {
                 count += 1;
             }
-        } else {
+        } else if fd.obank().get(w.cmp).is_some_and(|o| o.code() != OpCode::CPUI_MULTIEQUAL) {
             let base = fd.new_op_before(w.cmp, OpCode::CPUI_PTRSUB, sp, start_c, None);
             let Some(base_out) = fd.obank().get(base).and_then(|o| o.get_out()) else { continue };
             let add = fd.new_op_before(w.cmp, OpCode::CPUI_INT_ADD, base_out, span_c, None);

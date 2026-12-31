@@ -66,6 +66,37 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -
     if counters[0].inits.iter().all(Option::is_none) {
         return None;
     }
+    counters.extend(header_phis(fd, head).into_iter().filter(|&p| p != vn).filter_map(|p| counter(fd, p, head)));
+    let last = last_visits(fd, head, &counters, at)?;
+    let target = &counters[0];
+    let mut best = 0;
+    for (slot, init) in target.inits.iter().enumerate() {
+        if let Some(init) = *init {
+            best = best.max(value_after(init, target.step, last[slot]?, target.full)?);
+        }
+    }
+    Some(best)
+}
+
+/// How often the loop with header `head` has gone round at most when `at` runs, whichever
+/// way it was entered: 0 on the first visit.
+pub(crate) fn loop_visits(fd: &Funcdata, head: BlockId, at: BlockId) -> Option<uintb> {
+    let counters: Vec<Counter> = header_phis(fd, head).into_iter().filter_map(|p| counter(fd, p, head)).collect();
+    let last = last_visits(fd, head, &counters, Some(at))?;
+    let graph = fd.bblocks_ref();
+    let hb = graph.block(head);
+    let mut most = 0;
+    for (slot, visits) in last.into_iter().enumerate() {
+        if !graph.dominates(head, Some(hb.get_in(slot as i32))) {
+            most = most.max(visits?);
+        }
+    }
+    Some(most)
+}
+
+/// Per input edge of `head`, the last visit of it that `at` may see, by the loop's exit
+/// tests on `counters`.
+fn last_visits(fd: &Funcdata, head: BlockId, counters: &[Counter], at: Option<BlockId>) -> Option<Vec<Option<uintb>>> {
     let graph = fd.bblocks_ref();
     let hb = graph.block(head);
     let latches: Vec<BlockId> = (0..hb.size_in())
@@ -73,10 +104,8 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -
         .filter(|&src| graph.dominates(head, Some(src)))
         .collect();
     let body = natural_loop(fd, head, &latches)?;
-    counters.extend(header_phis(fd, head).into_iter().filter(|&p| p != vn).filter_map(|p| counter(fd, p, head)));
-    // Per entry input, the last header visit `at` may see.
-    let mut last: Vec<Option<uintb>> = vec![None; counters[0].inits.len()];
-    for tested in &counters {
+    let mut last: Vec<Option<uintb>> = vec![None; hb.size_in() as usize];
+    for tested in counters {
         let values = std::iter::once((tested.vn, false)).chain(tested.carried.iter().map(|&c| (c, true)));
         for (t, after_step) in values {
             let names = relabels(fd, t);
@@ -107,14 +136,7 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -
             }
         }
     }
-    let target = &counters[0];
-    let mut best = 0;
-    for (slot, init) in target.inits.iter().enumerate() {
-        if let Some(init) = *init {
-            best = best.max(value_after(init, target.step, last[slot]?, target.full)?);
-        }
-    }
-    Some(best)
+    Some(last)
 }
 
 /// The largest value a counter starting at `init` and adding `step` holds over

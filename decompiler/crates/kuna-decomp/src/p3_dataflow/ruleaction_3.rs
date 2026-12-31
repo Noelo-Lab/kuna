@@ -645,6 +645,9 @@ impl Rule for RuleIndirectCollapse {
                 if crate::kuna_octeoneffects::keeps_unaliased_guard(data, indop, output.get_addr(), output.get_size()) {
                     return 0;
                 }
+                if super::kuna_stackstoreguard::keeps_walk_guard(data, indop, output.get_addr(), output.get_size()) {
+                    return 0;
+                }
                 if data.get_call_specs_index(indop).is_some_and(|index| {
                     crate::kuna_calleeprotostack::declared_pointer_reaches(
                         data, data.get_call_specs(index), output.get_addr(), output.get_size(),

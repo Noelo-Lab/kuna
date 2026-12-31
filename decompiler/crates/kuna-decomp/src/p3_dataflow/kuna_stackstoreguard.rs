@@ -6,7 +6,7 @@ use kuna_base::address::Address;
 use kuna_base::types::{int4, uintm};
 use std::rc::Rc;
 
-use crate::p6_variables::kuna_storereach::{pointer_walk, unfollowed_walk, PointerWalk, StoreWalks};
+use crate::p6_variables::kuna_storereach::{pointer_pieces, store_walk, PointerWalk, StoreWalks};
 
 pub(super) fn enabled(
     fd: &crate::funcdata::Funcdata,
@@ -107,7 +107,7 @@ fn store_bound<'a>(
                 .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
             walk: pointer
                 .filter(|_| fd.stack_store_walks() != StoreWalks::Off)
-                .and_then(|(pointer, base)| pointer_walk(fd, pointer, base, &guard.spc)),
+                .and_then(|(_, base)| store_walk(fd, guard.op, base, &guard.spc)),
             slots: index_slots(fd, guard.op, &guard.spc),
         }
     })
@@ -264,6 +264,10 @@ fn overlaps(
     if walk.is_some_and(|walk| !walk.touches(store_size, signed_offset(&guard.spc, lo), size)) {
         return false;
     }
+    if let Some((first, last)) = walk.and_then(|walk| walk.extent) {
+        let lo = signed_offset(&guard.spc, lo);
+        return first < lo + size.max(1) as i64 && lo < last + store_size.max(1) as i64;
+    }
     let started = |&entry: &i64| {
         let entry = guard.spc.wrap_offset(entry as u64);
         let mut started = guard.clone();
@@ -276,7 +280,10 @@ fn overlaps(
     };
     let within = |narrow: bool| match walk {
         Some(walk) => {
-            walk.steps_into(store_size, signed_offset(&guard.spc, lo), size)
+            let elements = (if narrow { NARROW_ELEMENTS } else { WIDE_ELEMENTS }) as i64;
+            let at = signed_offset(&guard.spc, lo);
+            walk.steps_into(store_size, at, size)
+                || walk.below(store_size, at, size, elements)
                 || walk
                     .entries
                     .iter()
@@ -333,7 +340,9 @@ pub(super) fn indexed_stores(
 }
 
 /// May a STORE whose window leaves `[lo, lo + size)` out still write there, because the
-/// window starts at the wrong address? Its pointer is one `pointer_pieces` cannot follow.
+/// window starts at the wrong address or ends too soon? Its pointer is one
+/// `pointer_pieces` cannot follow, or it steps down or over structures. A byte store of
+/// that kind is left to the byte layout (`prepare_hints`), which does not know its end.
 fn walk_reaches(
     fd: &crate::funcdata::Funcdata,
     guard: &super::heritage::LoadGuard,
@@ -348,13 +357,34 @@ fn walk_reaches(
             .get(guard.op)
             .and_then(|op| op.get_in(1))
             .zip(fd.find_spacebase_input(&guard.spc))
-            .and_then(|(pointer, base)| unfollowed_walk(fd, pointer, base, &guard.spc))
+            .and_then(|(pointer, base)| {
+                let walk = store_walk(fd, guard.op, base, &guard.spc)?;
+                let followed = pointer_pieces(fd, pointer, base, 0).is_some();
+                (!followed || (store_size > 1 && walk.leaves_window(store_size))).then_some(walk)
+            })
             .is_some_and(|walk| {
-                let lo = signed_offset(&guard.spc, lo);
-                let window = WIDE_ELEMENTS as i64 * store_size.max(1) as i64;
-                walk.touches(store_size, lo, size)
-                    && (walk.steps_into(store_size, lo, size)
-                        || walk.entries.iter().any(|&start| start <= lo && lo < start + window))
+                walk.may_write(store_size, signed_offset(&guard.spc, lo), size, WIDE_ELEMENTS as i64)
+            })
+}
+
+/// Must the guard INDIRECT of `store` on a slot no address handed out reaches stay? An
+/// address reaches the bytes above it. A walk down reaches those below.
+pub(super) fn keeps_walk_guard(
+    fd: &crate::funcdata::Funcdata,
+    store: crate::context::OpId,
+    addr: &Address,
+    size: int4,
+) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let Some(op) = fd.obank().get(store).filter(|op| op.code() == OpCode::CPUI_STORE) else { return false };
+    let Some(spc) = addr.get_space().filter(|_| fd.stack_store_walks() != StoreWalks::Off) else { return false };
+    let width = op.get_in(2).and_then(|v| fd.vbank().get(v)).map_or(0, |v| v.get_size());
+    fd.get_arch().manage().get_stack_space().is_some_and(|stack| Rc::ptr_eq(stack, spc))
+        && fd
+            .find_spacebase_input(spc)
+            .and_then(|base| store_walk(fd, store, base, spc))
+            .is_some_and(|walk| {
+                walk.down && walk.may_write(width, signed_offset(spc, addr.get_offset()), size, NARROW_ELEMENTS as i64)
             })
 }
 
@@ -403,7 +433,10 @@ pub(super) fn prune_indexed(
         if overlaps(fd, guard, store_size, reach, lo, size) {
             continue;
         }
-        if fd.stack_store_walks() == StoreWalks::Off && walk_reaches(fd, guard, store_size, lo, size) {
+        if fd.stack_store_walks() == StoreWalks::Off
+            && crate::p6_variables::kuna_storereach::is_read(fd, output)
+            && walk_reaches(fd, guard, store_size, lo, size)
+        {
             fd.note_unfollowed_store();
         }
         fd.total_replace(output, input).expect("remove indexed store guard");
