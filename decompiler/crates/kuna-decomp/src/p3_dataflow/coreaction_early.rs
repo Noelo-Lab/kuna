@@ -920,6 +920,10 @@ impl Action for ActionRedundBranch {
         // The single-out **splice** path is realized (Funcdata::splice_block_basic
         // exists, though it itself `Err`s on a trailing branch op — STUB(W3-op));
         // the n-way `removeBranch` is a funcdata_block stub.
+        // (kuna) Loops and dominators of the whole function are not calculated again for each
+        // splice: only the first one can change the block order that this scan follows.
+        let mut ordered = false;
+        let mut stale = false;
         let mut i: i32 = 0;
         while i < data.bblocks_get_size() {
             let bb = data.bblocks_get_block(i);
@@ -939,7 +943,13 @@ impl Action for ActionRedundBranch {
                     // splice_block_basic Errs when the spliced block ends in a
                     // branch op (STUB(W3-op)); a successful splice counts as a
                     // change and resets the scan, exactly as C++ `i = -1`.
-                    if data.splice_block_basic(bb).is_ok() {
+                    if data.splice_block_only(bb).is_ok() {
+                        if ordered {
+                            stale = true;
+                        } else {
+                            data.structure_reset();
+                            ordered = true;
+                        }
                         self.base.count += 1;
                         i = -1; // This removed one block, so reset i
                     }
@@ -959,6 +969,10 @@ impl Action for ActionRedundBranch {
                 i += 1;
                 continue;
             }
+            if std::mem::take(&mut stale) {
+                data.structure_reset();
+            }
+            ordered = false; // Removing an edge can change the order
             // All exits go to `bl`, so the
             // branch decision is redundant: sever the duplicate edge (and drop the
             // now-decisionless CBRANCH).  C++ does NOT reset the scan here (unlike
@@ -970,6 +984,9 @@ impl Action for ActionRedundBranch {
             }
             self.base.count += data.remove_branch(bb, 1).map(|_| 1).unwrap_or(0);
             i += 1;
+        }
+        if stale {
+            data.structure_reset();
         }
         0 // Indicate full rule was applied
     }
