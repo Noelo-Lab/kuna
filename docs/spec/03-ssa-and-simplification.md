@@ -3960,6 +3960,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+Splitting a STORE of a loaded value frees the pointer computation of the LOAD and
+then the STORE's. When both read the same pointer (`*p = *p`), freeing the first
+also frees where the second starts, so `RootPointer::free_pointer_chain` moves the
+STORE's start past each Varnode it frees; upstream continues from the freed one.
 A constant for a register stays whole where its type is text: the string analysis takes a
 number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
 constant to memory is split, because `strcpy(buf, "null")` compiles to that.
