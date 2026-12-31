@@ -106,6 +106,33 @@ use crate::architecture::Architecture;
 use crate::fspec::PrototypePieces;
 use crate::funcdata::Funcdata;
 
+macro_rules! tell {
+    ($($a:tt)*) => {{
+        use std::io::Write;
+        let line = format!("{}\n", format_args!($($a)*));
+        let _ = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var("KUNA_IND_TRACE").unwrap()).and_then(|mut f| f.write_all(line.as_bytes()));
+    }};
+}
+
+#[path = "near.rs"]
+mod near;
+pub(crate) use near::Refs;
+
+thread_local!(static LIFT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
+
+fn mode() -> &'static str {
+    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::env::var("KUNA_IND").unwrap_or_else(|_| "full".into()))
+}
+fn trace() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var_os("KUNA_IND_TRACE").is_some())
+}
+fn pre() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var_os("KUNA_IND_PRE").is_some())
+}
+
 /// The most entries of an indexed slot taken as its extent.
 const MAX_ENTRIES: u64 = 64;
 /// Instructions one function's walk decodes.
@@ -243,6 +270,10 @@ pub(crate) struct FnFacts {
     cut: Option<Vec<(u64, u32)>>,
     /// The instructions the walk decoded.
     insns: usize,
+    /// Every instruction the walk decoded, `(offset, length)`, sorted.
+    lens: Vec<(u64, u32)>,
+    /// The calls some argument register still holds its own incoming value at.
+    forwards: BTreeMap<u64, bool>,
 }
 
 /// What the calls of one function pass it.
@@ -532,7 +563,10 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
         facts.insns += 1;
         st.retain(|k, _| k.0 == cx.reg_idx);
         let mut emit = Emit::default();
-        let len = match tr.one_instruction(&mut emit, &at) {
+        let t0 = std::time::Instant::now();
+        let lifted = tr.one_instruction(&mut emit, &at);
+        LIFT.with(|l| l.set(l.get() + t0.elapsed().as_secs_f64()));
+        let len = match lifted {
             Ok(n) if n > 0 => n,
             _ => {
                 complete = false;
@@ -589,6 +623,8 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                         own_slot = slot.map(|s| (s.base, s.base.saturating_add(s.extent())));
                         taken.extend(functions_named(cx, entry, next, slot.map(Val::Loaded)));
                         note_call(&mut facts.calls, off, slot);
+                        let fwd = st.iter().any(|(k, v)| matches!(v, Val::Param(o, s) if k.0 == cx.reg_idx && k.1 == *o && k.2 == *s));
+                        facts.forwards.entry(off).and_modify(|f| *f &= fwd).or_insert(fwd);
                     }
                     for (k, v) in st.iter() {
                         if let Some(c) = addr_of(v) {
@@ -620,6 +656,8 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                     if let Some(s) = slot {
                         taken.extend(functions_named(cx, entry, next, Some(Val::Loaded(s))));
                         note_call(&mut facts.calls, off, slot);
+                        let fwd = st.iter().any(|(k, v)| matches!(v, Val::Param(o, s) if k.0 == cx.reg_idx && k.1 == *o && k.2 == *s));
+                        facts.forwards.entry(off).and_modify(|f| *f &= fwd).or_insert(fwd);
                         tail_jump = true;
                     } else {
                         complete = false;
@@ -697,8 +735,11 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
         facts.calls.clear();
     }
     if !complete || tail_jump {
-        facts.cut = Some(lens);
+        facts.cut = Some(lens.clone());
     }
+    lens.sort_unstable();
+    lens.dedup();
+    facts.lens = lens;
     facts
 }
 
@@ -1223,7 +1264,35 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
     let kuna_sleigh::loadimage::FixupCoverage::Complete(fixups) = coverage else {
         return None;
     };
-    let prog = program_facts(arch);
+    let mode = mode();
+    if mode == "scan" {
+        let plain = |w: u64| fixups.range(w.saturating_sub(7)..w.saturating_add(stride)).next().is_none();
+        let nameless = (0..words).map(|i| lo + i * stride).filter(|&w| plain(w)).any(|w| {
+            let word = read_word(arch, &Address::new(Rc::clone(space), w), slot.size);
+            word.is_none_or(|v| {
+                v != 0 && arch.symboltab.find_function_across_scopes(&Address::new(Rc::clone(space), v)).is_none()
+            })
+        });
+        if nameless {
+            return None;
+        }
+    }
+    let (olo, _) = object_extent(arch, space, lo, hi, stride);
+    let open = [olo, lo].iter().any(|&a| visible(arch, space, a, true) || (!closed && visible(arch, space, a, false)));
+    let t0 = std::time::Instant::now();
+    let prog = match mode {
+        "direct" => Rc::new(ProgramFacts { blind: true, ..Default::default() }),
+        "scan" => {
+            // The slot's own words first; its object only while no writer is unknown.
+            let near = near::slot_facts(arch, slot, words, space, true);
+            let undecided = !open && !near.blind && held(arch, &near, slot, words, closed, space, &fixups)?.known;
+            if undecided { near::slot_facts(arch, slot, words, space, false) } else { near }
+        }
+        _ => program_facts(arch),
+    };
+    if trace() {
+        tell!("IND facts mode={mode} slot={:#x} secs={:.4} insns={} lift_total={:.3} blind={}", slot.base, t0.elapsed().as_secs_f64(), prog.insns, LIFT.with(|l| l.get()), prog.blind);
+    }
     let arch: &Architecture = arch;
     let held = held(arch, &prog, slot, words, closed, space, &fixups)?;
     let (olo, ohi) = object_extent(arch, space, lo, hi, stride);
@@ -1231,6 +1300,7 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
     // when the loader's closed-world checks do not pass. The cut functions' bytes are read
     // last, for a slot nothing else opens.
     let known = held.known
+        && !open
         && !prog.blind
         && prog.escaped.range(olo..ohi).next().is_none()
         && ![olo, lo]
@@ -1265,7 +1335,7 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
 /// register, before the pipeline runs. Inert with `passthrough` off.
 pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     // With `lazyfuncs` the symbols a decompile finds depend on the ones before it.
-    if !arch.pass_through || arch.analysis_lazyfuncs || data.get_address().is_invalid() {
+    if mode() == "off" || !arch.pass_through || arch.analysis_lazyfuncs || data.get_address().is_invalid() {
         return;
     }
     let any = data
@@ -1296,7 +1366,17 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let mut resolved: BTreeMap<Slot, Option<Rc<IndirectCall>>> = BTreeMap::new();
     for (call, slot) in own.calls.iter() {
         let Some(slot) = slot else { continue };
+        let fwd = own.forwards.get(call).copied().unwrap_or(false);
+        if trace() {
+            tell!("IND call fn={:#x} call={call:#x} slot={:#x} scale={} fwd={fwd}", data.get_address().get_offset(), slot.base, slot.scale);
+        }
+        if pre() && !fwd {
+            continue;
+        }
         let ic = resolved.entry(*slot).or_insert_with(|| resolve(arch, slot, &space).map(Rc::new));
+        if trace() {
+            tell!("IND result fn={:#x} call={call:#x} slot={:#x} takes={:?}", data.get_address().get_offset(), slot.base, ic.as_ref().map(|i| i.takes.iter().map(|t| t.0.get_offset()).collect::<Vec<_>>()));
+        }
         if let Some(ic) = ic {
             out.insert(*call, Rc::clone(ic));
         }
