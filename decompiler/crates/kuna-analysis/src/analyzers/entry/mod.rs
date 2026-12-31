@@ -1489,7 +1489,7 @@ fn arm_main_target_raw(file: &object::File, entry: u64) -> Option<u64> {
 /// for `arm_markers`). Emits `TMode=1` at the discovered `main`'s even VMA when
 /// its pointer had bit 0 set (a Thumb function). Empty on every non-ARM arch and
 /// when `main` is A32 (the default `TMode=0` already decodes it).
-fn thumb_entry_paints(file: &object::File) -> Vec<ContextPaint> {
+pub(crate) fn thumb_entry_paints(file: &object::File) -> Vec<ContextPaint> {
     let mut out = Vec::new();
     if file.architecture() != object::Architecture::Arm {
         return out;
@@ -1584,7 +1584,7 @@ fn cortexm_vector_table_shipped(file: &object::File) -> Option<(u64, u64, Vec<u8
 /// [`cortexm_vector_table_shipped`]; with it set the shipped answer still wins
 /// and the widened scan only runs when the shipped signature found nothing —
 /// see [`kuna_cortexmvectors`].
-fn cortexm_vector_table(file: &object::File, widen: bool) -> Option<(u64, u64, Vec<u8>)> {
+pub(crate) fn cortexm_vector_table(file: &object::File, widen: bool) -> Option<(u64, u64, Vec<u8>)> {
     kuna_cortexmvectors::vector_table(file, widen)
 }
 

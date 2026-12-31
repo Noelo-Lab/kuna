@@ -480,6 +480,25 @@ fn a_callee_proven_not_to_write_the_payload_is_not_paired() {
     }
 }
 
+/// A callee that writes the first register and leaves the second alone returns the first
+/// by itself. One that writes neither, or whose body is not known, returns nothing here.
+#[test]
+fn a_callee_that_leaves_the_second_register_alone_returns_the_first() {
+    let mut fd = build_call_fd(RustAbiMode::Always);
+    let (_, lo, hi) = build_call_with_pair(&mut fd, true);
+    let entry = callee_entry(&fd);
+    let first = fd.vbank().get(lo).expect("first").get_addr().clone();
+    let write = (first.get_space().unwrap().get_index(), first.get_offset(), 8);
+    for (summary, alone) in [
+        (CalleeReturnWrites { writes: vec![write], ..proves_nothing_written() }, true),
+        (proves_nothing_written(), false),
+        (proves_nothing(), false),
+    ] {
+        fd.kuna_set_callee_ret_writes(&entry, Rc::new(summary));
+        assert_eq!(returns_first_alone(&fd, None, &[lo, hi], &entry), alone);
+    }
+}
+
 /// The veto is one-sided: a probe that could not finish proves nothing, and the
 /// seam must not read "no recorded write" as "never written".
 #[test]

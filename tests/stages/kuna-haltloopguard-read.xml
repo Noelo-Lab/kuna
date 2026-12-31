@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- A store in front of a call and a loop the function never leaves, whose value is
+     another global's, read into a register inside a branch. In C:
+         for (;;) { fill(buf); if (!buf[1]) { char c = buf[2]; buf[3] = grab(1);
+                    buf[0] = c; send(buf); } }
+     Kept as the last store of all, it took the value past the register, and the
+     read of buf[2] moved in front of the branch, onto the path that does not read
+     it. The second time buf is a device's memory, which is read where the
+     instruction reads it. -->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+53bf38304000e86f000000803d272000000075270fb61d1f200000bf01000000e8650000
+00880510200000881d07200000bf38304000e85e000000ebc453bf38304000e832000000
+803dea1f00000075270fb61de21f0000bf01000000e8280000008805d31f0000881dca1f
+0000bf38304000e8210000005bc3be03000000ba050000008937885701c389f803059e1f
+00008805a31f0000c38b0701058f1f0000fe4702c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="forever"/>
+<symbol space="ram" offset="0x40107a" name="fill"/>
+<symbol space="ram" offset="0x40108a" name="grab"/>
+<symbol space="ram" offset="0x401099" name="send"/>
+</binaryimage>
+<script>
+  <com>lo fu forever</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>volatile [ram,0x403038,8]</com>
+  <com>lo fu forever</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="HALTLOOPREAD #1: a read stays in its branch, in RAM and in a device" min="0" max="0">fill\(.*\);
+\w+ = [^=]*;</stringmatch>
+<stringmatch name="HALTLOOPREAD #2: the call is still followed by the store and the next call" min="2" max="2">grab\(1\).*;
+.*\w+.*;
+send\(.*\);</stringmatch>
+</decompilertest>

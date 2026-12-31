@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: a high half and a fractional product. Both were taken from a 32-bit
+     product, so the first was always 0. -->
+<bytechunk space="ram" offset="0x0">7354682002320090</bytechunk>
+<bytechunk space="ram" offset="0x20">935409200090</bytechunk>
+<symbol space="ram" offset="0x0" name="mulhi"/>
+<symbol space="ram" offset="0x20" name="mulq"/>
+</binaryimage>
+<script>
+  <com>lo fu mulhi</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mulq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore products #1: MUL.U keeps the high half" min="1" max="1">^  v1 = \(unsigned int\)\(\(uint8\)a0 \* a1 &gt;&gt; 0x20\);</stringmatch>
+<stringmatch name="TriCore products #2: MUL.Q shifts the 64-bit product" min="1" max="1">^  return \(int4\)\(\(int8\)a0 \* a1 &gt;&gt; 0x1f\);</stringmatch>
+</decompilertest>

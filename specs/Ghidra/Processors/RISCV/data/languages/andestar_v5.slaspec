@@ -3,7 +3,7 @@ define endian=little;
 @define XLEN 4
 @define XLEN2 8
 @define FLEN 8
-@define CONTEXTLEN 8
+@define CONTEXTLEN 16
 
 @define ADDRSIZE "32"
 @define FPSIZE "64"
@@ -14,6 +14,50 @@ define context CONTEXT
     isExecInstr=(32,32)
     phase=(33,33)
     ecdv=(34,34)
+    xtable=(35,35)               # 1: uitb holds the EXEC.IT table address
+    uitb=(64,93)                 # uitb.ADDR, the table address >> 2
+    # The table entry being decoded: xtAABB is its bits AA to BB
+    xtpresent=(36,36) noflow
+    xtword=(96,127) noflow
+    xt0004=(123,127) noflow
+    xt0006=(121,127) noflow
+    xt0505=(122,122) noflow
+    xt0606=(121,121) noflow
+    xt0707=(120,120) noflow
+    xt0711=(116,120) noflow
+    xt0808=(119,119) noflow
+    xt0811=(116,119) noflow
+    xt0911=(116,118) noflow
+    xt1213=(114,115) noflow
+    xt1214=(113,115) noflow
+    xt1219=(108,115) noflow
+    xt1231=(96,115) noflow
+    xt1414=(113,113) noflow
+    xt1516=(111,112) noflow
+    xt1519=(108,112) noflow
+    xt1531=(96,112) noflow
+    xt1719=(108,110) noflow
+    xt2020=(107,107) noflow
+    xt2023=(104,107) noflow
+    xt2024=(103,107) noflow
+    xt2031=(96,107) noflow
+    xt2121=(106,106) noflow
+    xt2130=(97,106) noflow
+    xt2230=(97,105) noflow
+    xt2231=(96,105) noflow
+    xt2427=(100,103) noflow
+    xt2525=(102,102) noflow
+    xt2530=(97,102) noflow
+    xt2531=(96,102) noflow
+    xt2630=(97,101) noflow
+    xt2831=(96,99) noflow
+    xt3131=(96,96) noflow
+    xt0711r=(116,120) noflow
+    xt1519r=(108,112) noflow
+    xt2024r=(103,107) noflow
+    xts2031=(96,107) noflow signed
+    xts2531=(96,102) noflow signed
+    xts3131=(96,96) noflow signed
 ;
 
 @include "riscv.table.sinc"
@@ -32,5 +76,6 @@ with : phase=1 {
 @include "riscv.instr.sinc"
 
 @include "andestar_v5.instr.sinc"
+@include "andestar_v5.exectable.sinc"
 
 }
