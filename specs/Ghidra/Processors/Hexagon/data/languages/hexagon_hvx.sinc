@@ -239,14 +239,14 @@ VPuCond0506_S21: ".if("pu0506name")"		is op21=0 & pu0506 & pu0506name [cond=1;] 
    condition:1 = (pu0506 & 1);
  <<EXEC_VECTOR>>
    ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 VPuCond0506_S21: ".if(!"pu0506name")"		is op21=1 & pu0506 & pu0506name	[cond=1;] { 
    condition:1 = !(pu0506 & 1);
  <<EXEC_VECTOR>>
    ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 
@@ -255,14 +255,14 @@ VPuCond0506_S21n: ".if("pu0506name")"		is op21=1 & pu0506 & pu0506name [cond=1;]
    condition:1 = (pu0506 & 1);
  <<EXEC_VECTOR>>
    ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 VPuCond0506_S21n: ".if(!"pu0506name")"		is op21=0 & pu0506 & pu0506name	[cond=1;] { 
    condition:1 = !(pu0506 & 1);
  <<EXEC_VECTOR>>
    ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 
@@ -273,18 +273,14 @@ VPuCond1112_S05: ".if("pu1112name")"		is op5=0 & pu1112 & pu1112name [cond=1;] {
    condition:1 = (pu1112 & 1);
  <<EXEC_COND>>
    ConditionReg = condition;
- <<FORWARD>>
-   ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 VPuCond1112_S05: ".if(!"pu1112name")"		is op5=1 & pu1112 & pu1112name	[cond=1;] { 
    condition:1 = !(pu1112 & 1);
  <<EXEC_COND>>
    ConditionReg = condition;
- <<FORWARD>>
-   ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
    ConditionReg = condition;
 }
 
@@ -4443,8 +4439,9 @@ define pcodeop vrmpyacc_VwVubVb;
 define pcodeop vtmpy_WbRb;
 
 :vtmpy VddH_0004,VuuB_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x48 & op13=0x0 & op0507=0x0 & VddH_0004 & VuuB_0812 & RtB_1620 & $(END_PACKET) {
-   VddH_0004 = vtmpy_WbRb(VuuB_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddH_0004 = vtmpy_WbRb(VuuB_0812,RtB_1620);
 }
 
 # (hvx,1) vtmpy  --  "Vdd.h=vtmpy(Vuu.ub,Rt.b)"
@@ -4455,8 +4452,9 @@ define pcodeop vtmpy_WbRb;
 define pcodeop vtmpy_WubRb;
 
 :vtmpy VddH_0004,VuuUB_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x48 & op13=0x0 & op0507=0x1 & VddH_0004 & VuuUB_0812 & RtB_1620 & $(END_PACKET) {
-   VddH_0004 = vtmpy_WubRb(VuuUB_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddH_0004 = vtmpy_WubRb(VuuUB_0812,RtB_1620);
 }
 
 # (hvx,1) vtmpy  --  "Vxx.h+=vtmpy(Vuu.b,Rt.b)"
@@ -4467,8 +4465,9 @@ define pcodeop vtmpy_WubRb;
 define pcodeop vtmpyacc_WhWbRb;
 
 :vtmpy+= VddH_0004,VuuB_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x48 & op13=0x1 & op0507=0x0 & vss5 & VddH_0004 & VuuB_0812 & RtB_1620 & $(END_PACKET) {
-   VddH_0004 = vtmpyacc_WhWbRb(vss5,VuuB_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddH_0004 = vtmpyacc_WhWbRb(vss5,VuuB_0812,RtB_1620);
 }
 
 # (hvx,1) vtmpy  --  "Vxx.h+=vtmpy(Vuu.ub,Rt.b)"
@@ -4479,8 +4478,9 @@ define pcodeop vtmpyacc_WhWbRb;
 define pcodeop vtmpyacc_WhWubRb;
 
 :vtmpy+= VddH_0004,VuuUB_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x48 & op13=0x1 & op0507=0x1 & vss5 & VddH_0004 & VuuUB_0812 & RtB_1620 & $(END_PACKET) {
-   VddH_0004 = vtmpyacc_WhWubRb(vss5,VuuUB_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddH_0004 = vtmpyacc_WhWubRb(vss5,VuuUB_0812,RtB_1620);
 }
 
 # (hvx,1) vtmpy  --  "Vxx.w+=vtmpy(Vuu.h,Rt.b)"
@@ -4491,8 +4491,9 @@ define pcodeop vtmpyacc_WhWubRb;
 define pcodeop vtmpyacc_WwWhRb;
 
 :vtmpy+= VddW_0004,VuuH_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x48 & op13=0x1 & op0507=0x2 & vss5 & VddW_0004 & VuuH_0812 & RtB_1620 & $(END_PACKET) {
-   VddW_0004 = vtmpyacc_WwWhRb(vss5,VuuH_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddW_0004 = vtmpyacc_WwWhRb(vss5,VuuH_0812,RtB_1620);
 }
 
 # (hvx,1) vtmpy  --  "Vdd.w=vtmpy(Vuu.h,Rt.b)"
@@ -4503,8 +4504,9 @@ define pcodeop vtmpyacc_WwWhRb;
 define pcodeop vtmpy_WhRb;
 
 :vtmpy VddW_0004,VuuH_0812,RtB_1620 EndPacket  is iclass=0x1 & op2127=0x4d & op13=0x0 & op0507=0x4 & VddW_0004 & VuuH_0812 & RtB_1620 & $(END_PACKET) {
-   VddW_0004 = vtmpy_WhRb(VuuH_0812,RtB_1620);
    build EndPacket;
+ <<EXEC_VECTOR>>
+   VddW_0004 = vtmpy_WhRb(VuuH_0812,RtB_1620);
 }
 
 # (hvx,1) vdsad  --  "Vdd.uw=vdsad(Vuu.uh,Rt.uh)"

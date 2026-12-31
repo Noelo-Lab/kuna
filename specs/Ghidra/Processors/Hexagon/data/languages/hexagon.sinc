@@ -529,14 +529,14 @@ P0Cond_N05_S04: ".if(P0)"		is op4=0 & op5=1 	{
 	condition:1 = (P0 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N05_S04: ".if(!P0)"		is op4=1 & op5=1 	{ 
 	condition:1 = !(P0 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N05_S04: ".if(P0.new)"	is op4=0 & op5=0 	{  
@@ -544,7 +544,7 @@ P0Cond_N05_S04: ".if(P0.new)"	is op4=0 & op5=0 	{
  <<EXEC_COND>>
 	condition = (P0.new & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N05_S04: ".if(!P0.new)"	is op4=1 & op5=0 	{ 
@@ -552,7 +552,7 @@ P0Cond_N05_S04: ".if(!P0.new)"	is op4=1 & op5=0 	{
  <<EXEC_COND>>
 	condition = !(P0.new & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -563,14 +563,14 @@ P0Cond_N21_S20: ".if(P0)"		is op20=0 & op21=1 	{
 	condition:1 = (P0 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N21_S20: ".if(!P0)"		is op20=1 & op21=1 	{ 	
 	condition:1 = !(P0 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N21_S20: ".if(P0.new)"	is op20=0 & op21=0 	{  
@@ -578,7 +578,7 @@ P0Cond_N21_S20: ".if(P0.new)"	is op20=0 & op21=0 	{
  <<EXEC_COND>>
 	condition = (P0.new & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 P0Cond_N21_S20: ".if(!P0.new)"	is op20=1 & op21=0 	{ 
@@ -586,7 +586,7 @@ P0Cond_N21_S20: ".if(!P0.new)"	is op20=1 & op21=0 	{
  <<EXEC_COND>>
 	condition = !(P0.new & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -598,14 +598,14 @@ PuCond0001_N07_S02: ".if("pu0001name")"			is op2=0 & op7=0 & pu0001 & pu0001name
 	condition:1 = (pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N07_S02: ".if(!"pu0001name")"		is op2=1 & op7=0 & pu0001 & pu0001name	{ 
 	condition:1 = !(pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N07_S02: ".if("pu0001name".new)"		is op2=0 & op7=1 & pu0001_ & pu0001name	{  
@@ -613,7 +613,7 @@ PuCond0001_N07_S02: ".if("pu0001name".new)"		is op2=0 & op7=1 & pu0001_ & pu0001
  <<EXEC_COND>>
 	condition = (pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N07_S02: ".if(!"pu0001name".new)"	is op2=1 & op7=1 & pu0001_ & pu0001name	{ 
@@ -621,7 +621,7 @@ PuCond0001_N07_S02: ".if(!"pu0001name".new)"	is op2=1 & op7=1 & pu0001_ & pu0001
  <<EXEC_COND>>
 	condition = !(pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -633,14 +633,14 @@ PuCond0001_N13_S02: ".if("pu0001name")"			is op2=0 & op13=0 & pu0001 & pu0001nam
 	condition:1 = (pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N13_S02: ".if(!"pu0001name")"		is op2=1 & op13=0 & pu0001 & pu0001name	{ 
 	condition:1 = !(pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N13_S02: ".if("pu0001name".new)"		is op2=0 & op13=1 & pu0001_ & pu0001name	{  
@@ -648,7 +648,7 @@ PuCond0001_N13_S02: ".if("pu0001name".new)"		is op2=0 & op13=1 & pu0001_ & pu000
  <<EXEC_COND>>
 	condition = (pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N13_S02: ".if(!"pu0001name".new)"	is op2=1 & op13=1 & pu0001_ & pu0001name	{ 
@@ -656,7 +656,7 @@ PuCond0001_N13_S02: ".if(!"pu0001name".new)"	is op2=1 & op13=1 & pu0001_ & pu000
  <<EXEC_COND>>
 	condition = !(pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -668,14 +668,14 @@ PuCond0001_N25_S26: ".if("pu0001name")"			is op26=0 & op25=0 & pu0001 & pu0001na
 	condition:1 = (pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N25_S26: ".if(!"pu0001name")"		is op26=1 & op25=0 & pu0001 & pu0001name	{ 
 	condition:1 = !(pu0001 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N25_S26: ".if("pu0001name".new)"		is op26=0 & op25=1 & pu0001_ & pu0001name	{  
@@ -683,7 +683,7 @@ PuCond0001_N25_S26: ".if("pu0001name".new)"		is op26=0 & op25=1 & pu0001_ & pu00
  <<EXEC_COND>>
 	condition = (pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0001_N25_S26: ".if(!"pu0001name".new)"	is op26=1 & op25=1 & pu0001_ & pu0001name	{ 
@@ -691,7 +691,7 @@ PuCond0001_N25_S26: ".if(!"pu0001name".new)"	is op26=1 & op25=1 & pu0001_ & pu00
  <<EXEC_COND>>
 	condition = !(pu0001_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -702,14 +702,14 @@ PuCond0809_N10_S11: ".if("pu0809name")"			is op11=0 & op10=0 & pu0809 & pu0809na
 	condition:1 = (pu0809 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0809_N10_S11: ".if(!"pu0809name")"		is op11=1 & op10=0 & pu0809 & pu0809name	{ 
 	condition:1 = !(pu0809 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0809_N10_S11: ".if("pu0809name".new)"		is op11=0 & op10=1 & pu0809_ & pu0809name	{  
@@ -717,7 +717,7 @@ PuCond0809_N10_S11: ".if("pu0809name".new)"		is op11=0 & op10=1 & pu0809_ & pu08
  <<EXEC_COND>>
 	condition = (pu0809_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0809_N10_S11: ".if(!"pu0809name".new)"	is op11=1 & op10=1 & pu0809_ & pu0809name	{ 
@@ -725,7 +725,7 @@ PuCond0809_N10_S11: ".if(!"pu0809name".new)"	is op11=1 & op10=1 & pu0809_ & pu08
  <<EXEC_COND>>
 	condition = !(pu0809_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -737,14 +737,14 @@ PuCond0910_N12_S11: ".if("pu0910name")"			is op11=0 & op12=0 & pu0910 & pu0910na
 	condition:1 = (pu0910 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0910_N12_S11: ".if(!"pu0910name")"		is op11=1 & op12=0 & pu0910 & pu0910name	{ 
 	condition:1 = !(pu0910 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0910_N12_S11: ".if("pu0910name".new)"		is op11=0 & op12=1 & pu0910_ & pu0910name	{  
@@ -752,7 +752,7 @@ PuCond0910_N12_S11: ".if("pu0910name".new)"		is op11=0 & op12=1 & pu0910_ & pu09
  <<EXEC_COND>>
 	condition = (pu0910_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0910_N12_S11: ".if(!"pu0910name".new)"	is op11=1 & op12=1 & pu0910_ & pu0910name	{ 
@@ -760,7 +760,7 @@ PuCond0910_N12_S11: ".if(!"pu0910name".new)"	is op11=1 & op12=1 & pu0910_ & pu09
  <<EXEC_COND>>
 	condition = !(pu0910_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -772,14 +772,14 @@ PuCond1112_N25_S26: ".if("pu1112name")"			is op26=0 & op25=0 & pu1112 & pu1112na
 	condition:1 = (pu1112 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond1112_N25_S26: ".if(!"pu1112name")"		is op26=1 & op25=0 & pu1112 & pu1112name	{ 
 	condition:1 = !(pu1112 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond1112_N25_S26: ".if("pu1112name".new)"		is op26=0 & op25=1 & pu1112_ & pu1112name	{  
@@ -787,7 +787,7 @@ PuCond1112_N25_S26: ".if("pu1112name".new)"		is op26=0 & op25=1 & pu1112_ & pu11
  <<EXEC_COND>>
 	condition = (pu1112_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond1112_N25_S26: ".if(!"pu1112name".new)"	is op26=1 & op25=1 & pu1112_ & pu1112name	{ 
@@ -795,7 +795,7 @@ PuCond1112_N25_S26: ".if(!"pu1112name".new)"	is op26=1 & op25=1 & pu1112_ & pu11
  <<EXEC_COND>>
 	condition = !(pu1112_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -806,14 +806,14 @@ PuCond2122_N13_S23: ".if("pu2122name")"			is op23=0 & op13=0 & pu2122 & pu2122na
 	condition:1 = (pu2122 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond2122_N13_S23: ".if(!"pu2122name")"		is op23=1 & op13=0 & pu2122 & pu2122name	{ 
 	condition:1 = !(pu2122 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond2122_N13_S23: ".if("pu2122name".new)"		is op23=0 & op13=1 & pu2122_ & pu2122name	{  
@@ -821,7 +821,7 @@ PuCond2122_N13_S23: ".if("pu2122name".new)"		is op23=0 & op13=1 & pu2122_ & pu21
  <<EXEC_COND>>
 	condition = (pu2122_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond2122_N13_S23: ".if(!"pu2122name".new)"	is op23=1 & op13=1 & pu2122_ & pu2122name	{ 
@@ -829,7 +829,7 @@ PuCond2122_N13_S23: ".if(!"pu2122name".new)"	is op23=1 & op13=1 & pu2122_ & pu21
  <<EXEC_COND>>
 	condition = !(pu2122_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -840,14 +840,14 @@ PuCond0506_N13_S07: ".if("pu0506name")"			is op7=0 & op13=0 & pu0506 & pu0506nam
 	condition:1 = (pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N13_S07: ".if(!"pu0506name")"		is op7=1 & op13=0 & pu0506 & pu0506name	{ 
 	condition:1 = !(pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N13_S07: ".if("pu0506name".new)"		is op7=0 & op13=1 & pu0506_ & pu0506name	{ 
@@ -855,7 +855,7 @@ PuCond0506_N13_S07: ".if("pu0506name".new)"		is op7=0 & op13=1 & pu0506_ & pu050
  <<EXEC_COND>>
 	condition = (pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N13_S07: ".if(!"pu0506name".new)"	is op7=1 & op13=1 & pu0506_ & pu0506name	{ 
@@ -863,7 +863,7 @@ PuCond0506_N13_S07: ".if(!"pu0506name".new)"	is op7=1 & op13=1 & pu0506_ & pu050
  <<EXEC_COND>>
 	condition = !(pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -874,14 +874,14 @@ PuCond0506_N25_S24: ".if("pu0506name")"			is op24=0 & op25=0 & pu0506 & pu0506na
 	condition:1 = (pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N25_S24: ".if(!"pu0506name")"		is op24=1 & op25=0 & pu0506 & pu0506name	{ 
 	condition:1 = !(pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N25_S24: ".if("pu0506name".new)"		is op24=0 & op25=1 & pu0506_ & pu0506name	{  
@@ -889,7 +889,7 @@ PuCond0506_N25_S24: ".if("pu0506name".new)"		is op24=0 & op25=1 & pu0506_ & pu05
  <<EXEC_COND>>
 	condition = (pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N25_S24: ".if(!"pu0506name".new)"	is op24=1 & op25=1 & pu0506_ & pu0506name	{ 
@@ -897,7 +897,7 @@ PuCond0506_N25_S24: ".if(!"pu0506name".new)"	is op24=1 & op25=1 & pu0506_ & pu05
  <<EXEC_COND>>
 	condition = !(pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -909,14 +909,14 @@ PuCond0506_N24_S23: ".if("pu0506name")"			is op23=0 & op24=0 & pu0506 & pu0506na
 	condition:1 = (pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N24_S23: ".if(!"pu0506name")"		is op23=1 & op24=0 & pu0506 & pu0506name	{ 
 	condition:1 = !(pu0506 & 1); 
  <<EXEC_COND>>
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N24_S23: ".if("pu0506name".new)"		is op23=0 & op24=1 & pu0506_ & pu0506name	{  
@@ -924,7 +924,7 @@ PuCond0506_N24_S23: ".if("pu0506name".new)"		is op23=0 & op24=1 & pu0506_ & pu05
  <<EXEC_COND>>
 	condition = (pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 PuCond0506_N24_S23: ".if(!"pu0506name".new)"	is op23=1 & op24=1 & pu0506_ & pu0506name	{ 
@@ -932,7 +932,7 @@ PuCond0506_N24_S23: ".if(!"pu0506name".new)"	is op23=1 & op24=1 & pu0506_ & pu05
  <<EXEC_COND>>
 	condition = !(pu0506_ & 1); # use new predicate
 	ConditionReg = condition;
- <<COMMIT_COND>>
+ <<SET_COND>>
 	ConditionReg = condition;
 }
 
@@ -1786,6 +1786,9 @@ EndOfLoop: " :endloop0 :endloop1" 	is parse1=2 & parse2=2 & CheckLpcfg { # Last 
 # - vector instructions run in <<EXEC_VECTOR>>, after <<FORWARD>> has put the vectors that the packet loads
 #   with .cur or .tmp in their registers. An instruction that reads one may come before the load.
 #   <<RESTORE>> puts the old vector back after a .tmp.
+# - a section builds its operands before it, the last one first. An address that advances under a condition
+#   comes before the condition there, so <<SET_COND>> of each instruction runs ahead of the sections that
+#   read ConditionReg.
 
 CrossBuildAddr0: loc      is epsilon [ loc = inst_start; ]      { export *:4 loc; }
 CrossBuildAddr1: loc      is epsilon [ loc = inst_start - 4; ]  { export *:4 loc; }
@@ -1794,10 +1797,12 @@ CrossBuildAddr3: loc      is epsilon [ loc = inst_start - 12; ] { export *:4 loc
 
 CrossBuild:      is packetOffset=0 & CrossBuildAddr0 [ phase=8; ]	{
 	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,FORWARD;
 	crossbuild CrossBuildAddr0,EXEC_VECTOR;
 	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr0,COMMIT;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,COMMIT_COND;
 	ReturnAddr = inst_next; 
 	crossbuild CrossBuildAddr0,FLOW;
@@ -1805,7 +1810,9 @@ CrossBuild:      is packetOffset=0 & CrossBuildAddr0 [ phase=8; ]	{
 CrossBuild:      is packetOffset=1 & CrossBuildAddr0 & CrossBuildAddr1	[ phase=8; ] { 
 	crossbuild CrossBuildAddr1,EXEC_COND;
 	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,FORWARD;
 	crossbuild CrossBuildAddr1,EXEC_VECTOR;
 	crossbuild CrossBuildAddr0,EXEC_VECTOR;
@@ -1813,7 +1820,9 @@ CrossBuild:      is packetOffset=1 & CrossBuildAddr0 & CrossBuildAddr1	[ phase=8
 	crossbuild CrossBuildAddr0,RESTORE;
 	crossbuild CrossBuildAddr1,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,COMMIT_COND;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,COMMIT_COND;
 	ReturnAddr = inst_next;
 	crossbuild CrossBuildAddr1,FLOW;
@@ -1823,8 +1832,11 @@ CrossBuild:      is packetOffset=2 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBu
 	crossbuild CrossBuildAddr2,EXEC_COND;
 	crossbuild CrossBuildAddr1,EXEC_COND;
 	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr2,SET_COND;
 	crossbuild CrossBuildAddr2,FORWARD;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,FORWARD;
 	crossbuild CrossBuildAddr2,EXEC_VECTOR;
 	crossbuild CrossBuildAddr1,EXEC_VECTOR;
@@ -1835,8 +1847,11 @@ CrossBuild:      is packetOffset=2 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBu
 	crossbuild CrossBuildAddr2,COMMIT;
 	crossbuild CrossBuildAddr1,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT;
+	crossbuild CrossBuildAddr2,SET_COND;
 	crossbuild CrossBuildAddr2,COMMIT_COND;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,COMMIT_COND;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,COMMIT_COND;
 	ReturnAddr = inst_next; 
 	crossbuild CrossBuildAddr2,FLOW;
@@ -1848,9 +1863,13 @@ CrossBuild:      is packetOffset=3 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBu
 	crossbuild CrossBuildAddr2,EXEC_COND;
 	crossbuild CrossBuildAddr1,EXEC_COND;
 	crossbuild CrossBuildAddr0,EXEC_COND;
+	crossbuild CrossBuildAddr3,SET_COND;
 	crossbuild CrossBuildAddr3,FORWARD;
+	crossbuild CrossBuildAddr2,SET_COND;
 	crossbuild CrossBuildAddr2,FORWARD;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,FORWARD;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,FORWARD;
 	crossbuild CrossBuildAddr3,EXEC_VECTOR;
 	crossbuild CrossBuildAddr2,EXEC_VECTOR;
@@ -1864,9 +1883,13 @@ CrossBuild:      is packetOffset=3 & CrossBuildAddr0 & CrossBuildAddr1 & CrossBu
 	crossbuild CrossBuildAddr2,COMMIT;
 	crossbuild CrossBuildAddr1,COMMIT;
 	crossbuild CrossBuildAddr0,COMMIT;
+	crossbuild CrossBuildAddr3,SET_COND;
 	crossbuild CrossBuildAddr3,COMMIT_COND;
+	crossbuild CrossBuildAddr2,SET_COND;
 	crossbuild CrossBuildAddr2,COMMIT_COND;
+	crossbuild CrossBuildAddr1,SET_COND;
 	crossbuild CrossBuildAddr1,COMMIT_COND;
+	crossbuild CrossBuildAddr0,SET_COND;
 	crossbuild CrossBuildAddr0,COMMIT_COND;
 	ReturnAddr = inst_next; 
 	crossbuild CrossBuildAddr3,FLOW;
