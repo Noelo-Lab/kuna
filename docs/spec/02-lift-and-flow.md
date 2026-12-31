@@ -170,7 +170,10 @@ any LR return, LR write, call, other unconditional transfer or trap. Within the
 next 32 instructions, a D-form load based on the register that `mflr` wrote
 must read one of the skipped words, with a displacement inside the skip, before
 any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. A load based on r0 does not count, because
+CTR jump, absolute branch or trap. Indexed floating-point loads with update
+(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
+f9 can leave a captured address in r9 intact.
+A load based on r0 does not count, because
 a D-form base field of zero means address zero. In the same window the path must
 not move the `mflr` register back into LR, and must not return through LR
 before `mtlr` from another register restores it. Either of those resumes at the
