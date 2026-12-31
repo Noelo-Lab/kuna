@@ -988,7 +988,8 @@ fn variable_walk(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32) -> Opt
         OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => variable_walk(fd, op.get_in(0)?, sb, depth + 1),
         OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
             let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset();
-            Some(variable_walk(fd, op.get_in(0)?, sb, depth + 1)?.wrapping_add(c))
+            let word = fd.get_arch().manage().get_stack_space()?.get_word_size();
+            Some(variable_walk(fd, op.get_in(0)?, sb, depth + 1)?.wrapping_add(AddrSpace::address_to_byte(c, word)))
         }
         OpCode::CPUI_MULTIEQUAL => {
             let mut base: Option<uintb> = None;
@@ -1520,7 +1521,17 @@ pub(crate) fn pointer_pieces(
     sb: VarnodeId,
     depth: u32,
 ) -> Option<Vec<(uintb, Option<intb>)>> {
-    pieces_within(fd, vn, sb, depth, &Walk::new())
+    let mut pieces = pieces_within(fd, vn, sb, depth, &Walk::new())?;
+    // The pointer expression counts words. All consumers compare with byte
+    // offsets of stack symbols and add access widths measured in bytes.
+    let word = fd.get_arch().manage().get_stack_space()?.get_word_size();
+    if word != 1 {
+        for (base, span) in &mut pieces {
+            *base = AddrSpace::address_to_byte(*base, word);
+            *span = span.map(|n| AddrSpace::address_to_byte_int(n, word));
+        }
+    }
+    Some(pieces)
 }
 
 type Pieces = Option<Vec<(uintb, Option<intb>)>>;

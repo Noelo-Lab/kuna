@@ -43,6 +43,7 @@ pub mod kuna_orchain;
 pub mod kuna_rettriangle;
 pub mod kuna_exitjoin;
 pub mod kuna_exitthread;
+mod kuna_skipvalue;
 pub mod kuna_threadguard;
 pub mod kuna_outline;
 pub mod kuna_outlinetwin;

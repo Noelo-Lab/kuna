@@ -474,7 +474,7 @@ impl MergeContext for Mock {
         &mut self,
         _in_vn: VarnodeId,
         _addr: Address,
-        _trim_op: OpId,
+        _readers: &[OpId],
     ) -> kuna_base::error::KunaResult<OpId> {
         unimplemented!("copy_trim_op not under test")
     }
