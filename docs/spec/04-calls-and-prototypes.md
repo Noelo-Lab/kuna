@@ -9349,6 +9349,23 @@ extension above. The mark needs the callee's
 evidence, so with nothing stated and no body run, or with the option off, the
 chain is counted as before.
 
+A call that fills every stack parameter the callee states passes the registers in
+front of them too (`passes_last`), forwarded or not and however many in a row the
+caller leaves alone. This covers a callee whose list is no arity claim, for example
+because it only stores one parameter in its frame: the wrapper then lost everything
+from the first untouched register on. The callee has to read or store each register
+of the run. One it never touches may be the padding in front of an aligned 64-bit
+argument, and one it only saves to align its stack is no parameter. A register the
+callee's decode shows it never takes still ends the list, and so does a stack slot
+past the callee's last parameter if no other rule fills the run. The rule needs the callee's
+statement, so it works in a callee-first `decompile-all`, and in a drive of one
+function only for a callee it decompiles first
+(`crates/kuna-cli/tests/passthrough_overstated.rs`).
+
+A pair entry over registers the list already has, TriCore E4 after D4 and D5, is
+no further register for any of these rules (`general_arg_entries`). Counted as
+one, it passed the value of D4 twice (`tests/stages/kuna-pass-last.xml`).
+
 **Making the register visible.** At the end of `ActionFuncLink`, before the
 first heritage, a register no Varnode of the function touches gets a trial and a
 read on the CALL — the same thing the locked-prototype branch of `funcLinkInput`
@@ -12429,8 +12446,8 @@ These rules apply to the pairs that the compiler specification splits
   callee may state its parameters while the call is being scored, so the
   comparison is repeated once the scoring is done.
 
-A processor-specific operation may also work on two separate lanes. A function
-that hands its two arguments to one has one 64-bit parameter.
+An operation on the lanes of a pair (Hexagon `vabsw`) is no evidence of one value:
+the integer division helper hands it both of its arguments.
 `tests/stages/kuna-pair-halves.xml` covers TriCore, and
 `tests/stages/kuna-pair-inputs.xml` covers Hexagon.
 

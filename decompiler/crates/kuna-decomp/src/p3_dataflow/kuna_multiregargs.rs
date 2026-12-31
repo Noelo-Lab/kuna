@@ -390,6 +390,17 @@ mod tests {
         prototype_ranges_class(big, name, ranges, type_class::TYPECLASS_GENERAL)
     }
 
+    #[test]
+    fn a_pair_over_two_listed_registers_is_no_further_register() {
+        let (proto, _manager, _space) =
+            prototype_ranges(false, "register", &[(0x10, 4), (0x14, 4), (0x10, 8), (0x18, 4), (0x20, 8)]);
+        let listed: Vec<_> = crate::p4_calls::kuna_passthrough::general_arg_entries(proto.model())
+            .iter()
+            .map(|e| (e.get_base(), e.get_size()))
+            .collect();
+        assert_eq!(listed, [(0x10, 4), (0x14, 4), (0x18, 4), (0x20, 8)]);
+    }
+
     fn prototype_ranges_class(
         big: bool,
         name: &str,
