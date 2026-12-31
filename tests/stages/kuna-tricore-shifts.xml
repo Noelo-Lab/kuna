@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- P2: a packed arithmetic shift right was always 0, and the result of
+     BMERGE was dropped. -->
+<bytechunk space="ram" offset="0x0">8fc43f280090</bytechunk>
+<bytechunk space="ram" offset="0x20">4b5410200090</bytechunk>
+<symbol space="ram" offset="0x0" name="shah"/>
+<symbol space="ram" offset="0x20" name="merge"/>
+</binaryimage>
+<script>
+  <com>lo fu shah</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu merge</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore shifts #1: SHA.H shifts each half with its sign" min="1" max="1">^  return \(\(int4\)\(int2\)\(a0 &gt;&gt; 0x10\) &gt;&gt; 4\) &lt;&lt; 0x10 \| \(int4\)\(int2\)a0 &gt;&gt; 4 &amp; 0xffffU;</stringmatch>
+<stringmatch name="TriCore shifts #2: BMERGE returns its value" min="1" max="1">^  return bmerge\(a0,a1\);</stringmatch>
+</decompilertest>
