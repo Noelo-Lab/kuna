@@ -7850,6 +7850,8 @@
     "data:shared LR transfer reaches its second destination",
     "data:shared empty arm retains both labels",
     "data:shared(y) is printed once per arm, then once after the if",
+    "data:shift equality #1: equality needs no cast",
+    "data:shift equality #2: an order keeps the signed shifts",
     "data:short UTF-16 #1: explicit wchar_t mapping replaces narrow exact-address data",
     "data:short UTF-16 #2: the one-byte rendering is gone",
     "data:short UTF-16 #3: adjacent wide literal is preserved",
