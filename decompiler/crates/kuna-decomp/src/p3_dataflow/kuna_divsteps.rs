@@ -100,13 +100,11 @@ impl Action for ActionDivSteps {
         if mode == DIV_STEPS_OFF {
             return 0;
         }
-        let steps: Vec<Steps> =
-            (0..data.bblocks_get_size()).filter_map(|i| match_steps(data, data.bblocks_get_block(i))).collect();
-        let mut chains = find_chains(data, &steps);
-        chains.retain(|c| mode == DIV_STEPS_ALWAYS || is_defined(data, c));
         let mut changed = 0;
-        for chain in &chains {
-            if rewrite(data, chain).is_err() {
+        // One division may read the result of another (`a % 7 % 5`), and a rewrite
+        // replaces that value, so the sequences are matched again after each one.
+        while let Some(chain) = next_division(data, mode) {
+            if rewrite(data, &chain).is_err() {
                 break;
             }
             changed += 1;
@@ -533,8 +531,11 @@ struct Division {
     direct: Option<(VarnodeId, VarnodeId)>,
 }
 
-fn find_chains(data: &Funcdata, steps: &[Steps]) -> Vec<Division> {
-    steps.iter().filter_map(|first| chain_from(data, steps, first)).collect()
+fn next_division(data: &Funcdata, mode: i32) -> Option<Division> {
+    let steps: Vec<Steps> =
+        (0..data.bblocks_get_size()).filter_map(|i| match_steps(data, data.bblocks_get_block(i))).collect();
+    let mut chains = steps.iter().filter_map(|first| chain_from(data, &steps, first));
+    chains.find(|c| mode == DIV_STEPS_ALWAYS || is_defined(data, c))
 }
 
 fn chain_from(data: &Funcdata, steps: &[Steps], first: &Steps) -> Option<Division> {

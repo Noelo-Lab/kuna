@@ -17,6 +17,9 @@
 <bytechunk space="ram" offset="0x240">4b54a021 6b50f022 6b50f022 6b50f022 6b50f022 0232 0090</bytechunk>
 <!-- mov d2,d5; jz d5,+0x1a; the unsigned division; mov d2,d6: b ? a / b : 0 -->
 <bytechunk space="ram" offset="0x280">0252 765c 4b54a060 6b50e066 6b50e066 6b50e066 6b50e066 0262 0090</bytechunk>
+<!-- a % 7 % 5 and the pair a / 7 / 5, a / 7 % 5 -->
+<bytechunk space="ram" offset="0x2c0">8275 4b54a020 6b50e022 6b50e022 6b50e022 6b50e022 8255 4b53a020 6b50e022 6b50e022 6b50e022 6b50e022 0232 0090</bytechunk>
+<bytechunk space="ram" offset="0x300">8275 4b54a020 6b50e022 6b50e022 6b50e022 6b50e022 8255 4b52a020 6b50e022 6b50e022 6b50e022 6b50e022 0090</bytechunk>
 <symbol space="ram" offset="0x000" name="udiv"/>
 <symbol space="ram" offset="0x040" name="umod"/>
 <symbol space="ram" offset="0x080" name="sdiv"/>
@@ -28,12 +31,20 @@
 <symbol space="ram" offset="0x200" name="midway"/>
 <symbol space="ram" offset="0x240" name="unadjusted"/>
 <symbol space="ram" offset="0x280" name="guarded"/>
+<symbol space="ram" offset="0x2c0" name="modmod"/>
+<symbol space="ram" offset="0x300" name="divdiv"/>
 </binaryimage>
 <script>
   <com>lo fu umod7</com>
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu modmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu divdiv</com>
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu umod</com>
@@ -80,4 +91,6 @@
 <stringmatch name="divsteps #5: the signed operands are signed" min="1" max="1">^int4 smod\(int4 a0,int4 a1\)$</stringmatch>
 <stringmatch name="divsteps #6: a byte dividend takes one step" min="1" max="1">^  return \(uint4\)a0 % a1;$</stringmatch>
 <stringmatch name="divsteps #7: an unproved divisor, the four other sequences and off keep every loop" min="23" max="23">^  while \(v[0-9]+ &lt; 8\) \{$</stringmatch>
+<stringmatch name="divsteps #8: a division reads the remainder of the one before" min="1" max="1">^  return \(a0 % 7\) % 5;$</stringmatch>
+<stringmatch name="divsteps #9: or its quotient" min="1" max="1">^  return CONCAT44\(\(a0 / 7\) % 5,\(a0 / 7\) / 5\);$</stringmatch>
 </decompilertest>

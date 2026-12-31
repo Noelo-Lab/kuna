@@ -4830,7 +4830,9 @@ byte and halfword `DVINIT`. The remainder then never exceeds the dividend bits
 read so far, so the shift cannot wrap. For a signed division the values computed
 after the last step must be the corrected quotient and remainder, evaluated for
 each sign and for a remainder of `-|d|` and any other. Then `INT_DIV`/`INT_REM`
-or their signed forms take their place and the back edges are removed.
+or their signed forms take their place and the back edges are removed. The
+sequences are matched again after each rewrite, because one division may read the
+result of another (`a % 7 % 5`).
 
 The hardware gives a result for a zero divisor and for the most negative word
 divided by -1, where C has none. Under `on` the divisor must be a constant other

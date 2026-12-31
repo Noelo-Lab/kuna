@@ -5793,6 +5793,8 @@
     "data:divsteps #5: the signed operands are signed",
     "data:divsteps #6: a byte dividend takes one step",
     "data:divsteps #7: an unproved divisor, the four other sequences and off keep every loop",
+    "data:divsteps #8: a division reads the remainder of the one before",
+    "data:divsteps #9: or its quotient",
     "data:double is stored in its declared field",
     "data:dwarf addrx #1: the scalar global takes its DWARF name on both byte orders",
     "data:dwarf addrx #2: the array global takes its DWARF name on both byte orders",
