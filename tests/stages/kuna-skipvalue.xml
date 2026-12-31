@@ -26,11 +26,17 @@
         { int x = 0, r = 0; touch(&x, 3);
           if (p) { do { touch(&x, p->v); p = p->next; } while (p); r = x; }
           sink(r); }
+        void held(struct node *p)
+        { int r = 0; glob = 0;
+          if (p) { do { note(); p = p->next; } while (p); r = glob; }
+          note(); sink(r); }
 
     copy_list passes the memory of `head` after the loop and 0 around it, where
     `head` is still 0. The others keep their guard: other_value passes 9, effect
     calls note() on the loop's way only, and in written_first the memory is no
-    longer the 0 it began with.
+    longer the 0 it began with. held (linked at 0x100200, with glob at 0x200000)
+    reads glob, calls note(), which may write it, and only then uses the value: one
+    source for both ways would print a store to glob that the program does not make.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 55534889fb4883ec1848c7442408000000004885ff742c488d6c24080f1f40008b7b08e83801000048c7000000000048894500488b1b4889c54885db75e2488b5c24084883c4184889df5b5d
@@ -40,6 +46,7 @@ ebbf01000000e8b10000008b7c240ce8980000004883c4105bc3669053be030000004889fb4883ec
 8b7308488d7c240ce843000000488b1b4885db75eb8b7c240ce8420000004883c4105bc3662e0f1f84000000000066904863c7c39066662e0f1f840000000000c30f1f400066662e0f1f8400
 00000000c30f1f400066662e0f1f840000000000c30f1f400066662e0f1f840000000000c3
 </bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">5531ed534889fb4883ec08c705ebfd0f00000000004885ff7419660f1f440000e87bffffff488b1b4885db75f38b2dcdfd0f00e868ffffff4883c40889ef5b5de94bffffff</bytechunk>
 <symbol space="ram" offset="0x100000" name="copy_list"/>
 <symbol space="ram" offset="0x100060" name="other_value"/>
 <symbol space="ram" offset="0x1000b0" name="effect"/>
@@ -49,6 +56,7 @@ ebbf01000000e8b10000008b7c240ce8980000004883c4105bc3669053be030000004889fb4883ec
 <symbol space="ram" offset="0x100180" name="touch"/>
 <symbol space="ram" offset="0x100190" name="sink"/>
 <symbol space="ram" offset="0x1001a0" name="note"/>
+<symbol space="ram" offset="0x100200" name="held"/>
 </binaryimage>
 <script>
   <com>lo fu copy_list</com>
@@ -67,13 +75,19 @@ ebbf01000000e8b10000008b7c240ce8980000004883c4105bc3669053be030000004889fb4883ec
   <com>lo fu copy_list</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option threadguard on</com>
+  <com>lo fu held</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="SKIPVALUE #1: copy_list's loop has no guard and passes on the memory (pass 1)" min="1" max="1">^    v3 = v1;
 ^  \}
 ^  take\(v2\[0\]\);</stringmatch>
 <stringmatch name="SKIPVALUE #5: only copy_list tests at the top (pass 1)" min="1" max="1">^  while \(a0\) \{</stringmatch>
-<stringmatch name="SKIPVALUE #2: other_value, effect, written_first and, under off, copy_list keep the guard" min="4" max="4">^  if \(a0\) \{</stringmatch>
-<stringmatch name="SKIPVALUE #3: the guarded loops test at the bottom" min="4" max="4">^    \} while \(a0\);</stringmatch>
+<stringmatch name="SKIPVALUE #2: other_value, effect, written_first, held and, under off, copy_list keep the guard" min="5" max="5">^  if \(a0\) \{</stringmatch>
+<stringmatch name="SKIPVALUE #3: the guarded loops test at the bottom" min="5" max="5">^    \} while \(a0\);</stringmatch>
 <stringmatch name="SKIPVALUE #4: the call after effect's loop stays in the guard" min="1" max="1">^    note\(1\);</stringmatch>
+<stringmatch name="SKIPVALUE #6: held stores to glob once, ahead of its loop" min="1" max="1">^  dat_200000 = </stringmatch>
+<stringmatch name="SKIPVALUE #7: and nowhere else" min="0" max="0">dat_200000 = v[0-9]</stringmatch>
 </decompilertest>

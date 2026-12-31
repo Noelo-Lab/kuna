@@ -290,6 +290,9 @@ pub trait ContextDatabase {
     /// Undo the innermost decoder journal, including values and split masks.
     fn rollback_decode_context(&mut self);
 
+    /// Keep the innermost journal's writes. An enclosing journal still undoes them.
+    fn commit_decode_context(&mut self);
+
     /// \brief Retrieve the context variable description object by name
     ///
     /// If the variable doesn't exist an error is returned.  (C++ protected
@@ -711,13 +714,16 @@ impl ContextInternal {
         ContextInternal::default()
     }
 
-    fn record_decode_split(&mut self, addr: &Address) {
-        if let Some(journal) = self.decode_journals.last_mut() {
-            journal.entry(addr.clone()).or_insert_with(|| {
-                let (value, before, _, _) = self.database.bounds(addr);
-                (before == Some(addr)).then(|| value.snapshot())
-            });
-        }
+    /// New boundaries must disappear on rollback. Existing values are
+    /// snapshotted only when they are actually written.
+    fn split_for_write(&mut self, addr: &Address) {
+        self.database.update_split(addr, |_, new| {
+            if new {
+                if let Some(journal) = self.decode_journals.last_mut() {
+                    journal.entry(addr.clone()).or_insert(None);
+                }
+            }
+        });
     }
 
     /// \brief Encode a single context block to a stream
@@ -834,6 +840,15 @@ impl ContextDatabase for ContextInternal {
         }
     }
 
+    fn commit_decode_context(&mut self) {
+        let journal = self.decode_journals.pop().expect("active decode context journal");
+        if let Some(parent) = self.decode_journals.last_mut() {
+            for (addr, original) in journal {
+                parent.entry(addr).or_insert(original);
+            }
+        }
+    }
+
     fn get_variable(&self, nm: &[u8]) -> KunaResult<ContextBitRange> {
         match self.variables.get(nm) {
             Some(bitrange) => Ok(*bitrange),
@@ -852,13 +867,24 @@ impl ContextDatabase for ContextInternal {
         mask: u32,
         each: &mut dyn FnMut(&mut [u32]),
     ) {
-        self.record_decode_split(addr1);
-        self.database.split(addr1);
-        // C++: biter = end if addr2 invalid, else split(addr2) then begin(addr2)
+        // Split the end before changing any values in the region.
         if !addr2.is_invalid() {
-            self.record_decode_split(addr2);
-            self.database.split(addr2);
+            self.split_for_write(addr2);
+            if addr1.get_space().is_some() && addr2 > addr1 && addr2 == &(addr1 + 1) {
+                // A noflow context write covers exactly one address.
+                self.database.update_split(addr1, |value, new| {
+                    if let Some(journal) = self.decode_journals.last_mut() {
+                        journal
+                            .entry(addr1.clone())
+                            .or_insert_with(|| (!new).then(|| value.snapshot()));
+                    }
+                    value.mask[num as usize] |= mask;
+                    each(&mut value.array);
+                });
+                return;
+            }
         }
+        self.split_for_write(addr1);
         for (key, freearray) in self.database.iter_from_mut(addr1) {
             if !addr2.is_invalid() && key >= addr2 {
                 break; // reached biter
@@ -881,13 +907,17 @@ impl ContextDatabase for ContextInternal {
         mask: u32,
         each: &mut dyn FnMut(&mut [u32]),
     ) {
-        self.record_decode_split(addr);
-        self.database.split(addr);
+        self.split_for_write(addr);
         let word = num as usize; // cast: word index, non-negative
         let mut iter = self.database.iter_from_mut(addr);
         match iter.next() {
             None => return,
-            Some((_, freearray)) => {
+            Some((key, freearray)) => {
+                if let Some(journal) = self.decode_journals.last_mut() {
+                    journal
+                        .entry(key.clone())
+                        .or_insert_with(|| Some(freearray.snapshot()));
+                }
                 freearray.mask[word] |= mask;
                 each(&mut freearray.array);
             }
@@ -1415,6 +1445,31 @@ mod tests {
         assert_eq!(database.borrow().get_context(&untouched).as_ptr(), storage);
     }
 
+    #[test]
+    fn committed_single_address_writes_restore_prior_values_and_flow_boundaries() {
+        let manager = test_manager();
+        let mut db = test_db();
+        let at = |off| addr(&manager, "ram", off);
+        db.set_variable(b"fldA", &at(4), 3).unwrap();
+        db.set_variable(b"fldB", &at(5), 7).unwrap();
+        db.begin_decode_context();
+        db.set_variable_region(b"fldA", &at(4), &at(5), 8).unwrap();
+        db.begin_decode_context();
+        db.set_variable_region(b"fldA", &at(4), &at(5), 9).unwrap();
+        db.set_variable_region(b"fldB", &at(7), &at(8), 2).unwrap();
+        db.commit_decode_context();
+        assert_eq!(get(&db, &manager, b"fldA", 4), 9);
+        assert_eq!(get(&db, &manager, b"fldA", 5), 3);
+        assert_eq!(get(&db, &manager, b"fldB", 7), 2);
+        assert_eq!(get(&db, &manager, b"fldB", 8), 7);
+        db.rollback_decode_context();
+        db.set_variable(b"fldA", &at(3), 1).unwrap();
+        db.set_variable(b"fldB", &at(3), 2).unwrap();
+        assert_eq!(get(&db, &manager, b"fldA", 4), 3);
+        assert_eq!(get(&db, &manager, b"fldB", 4), 2);
+        assert_eq!(get(&db, &manager, b"fldB", 7), 7);
+        assert_eq!(db.get_context_bounds(&at(8)).1, 5);
+    }
     #[test]
     fn decode_scope_restores_nested_ranges_boundaries_and_cache_on_unwind() {
         use crate::kuna_contextscope::DecodeContextScope;
