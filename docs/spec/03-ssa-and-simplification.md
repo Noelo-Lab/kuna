@@ -2389,6 +2389,23 @@ takes `extra_pool_rules`); the engine currently always passes an empty list
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
 (Architecture::build_action)`).
 
+**Elements and address units.** (kuna) A `PTRADD` counts elements in address
+units. In a space with words of 3 bytes an element of 4 aligned bytes is no
+whole number of units, so `RulePtrArith` leaves the `INT_ADD`
+(`decompiler/crates/kuna-decomp/src/substrate/addtreestate.rs (calc_subtype)`).
+A rounded step would be undone by `RulePtraddUndo` and made again in each pass
+of the main loop, without end. A member must also start at an addressable
+byte. If the address points into a field that begins in the middle of a
+word, keep the word offset after any valid array index, rather than making
+and undoing a `PTRSUB` to the wrong byte.
+
+`SplitDatatype` checks the pointer path on each side of a word-addressed
+load, store or copy before splitting it. Every access, field displacement
+and index step must be representable in whole words. If the step used by
+the split would omit tail padding, the access stays whole. On CP1600,
+splitting a word across two byte fields would read the first byte twice,
+or write it twice.
+
 **Binary64 sign-word operations.** (kuna) Before its commute logic,
 `RuleConcatCommute` recognizes the exact binary64 sign-word idioms in
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_floatnegpiece.rs`.
