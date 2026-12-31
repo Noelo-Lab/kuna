@@ -836,7 +836,8 @@ unfinished tree a two-way branch nothing has folded would print its test
 without a jump, so the last `ActionBlockStructure`, whose tree is printed,
 structures the function again with every edge but a switch's own as a goto
 (`kuna_foldentry.rs (mark_every_jump)`). If that fails too, "no change made" is
-reported and what it left is printed. The structurings before it keep the
+reported and what it left is printed, under a header warning from
+`ActionFinalStructure`. The structurings before it keep the
 unfinished tree, marked `BlockGraph::unfinished`: only the passes in between
 read it, and `ActionReturnSplit` gives each of its jumps to a shared return a
 `return` of its own. When no pass changed the function since, the last

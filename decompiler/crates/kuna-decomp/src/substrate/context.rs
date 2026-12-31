@@ -188,6 +188,8 @@ pub struct GlobalQuery {
     has_extra_pop: bool,
     /// Whether a host front-end built the entries (see [`GlobalQuery::from_host`]).
     host: bool,
+    /// The space, first and last offset of each register the user declared as data.
+    declared_registers: Vec<(int4, u64, u64)>,
 }
 
 /// Prototype evidence attached to an exact memory slot feeding a `CALLIND`.
@@ -322,7 +324,24 @@ impl GlobalQuery {
             name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
             host: false,
+            declared_registers: Vec::new(),
         }
+    }
+
+    /// Record the registers the user declared as data, as `(space index, first, last)`.
+    pub fn with_declared_registers(mut self, storage: Vec<(int4, u64, u64)>) -> Self {
+        self.declared_registers = storage;
+        self
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        let Some(last) = addr.get_offset().checked_add((size.max(1) - 1) as u64) else { return false };
+        addr.get_space().is_some_and(|space| {
+            self.declared_registers.iter().any(|&(index, first, end)| {
+                index == space.get_index() && first <= addr.get_offset() && last <= end
+            })
+        })
     }
 
     /// Mark a snapshot a host front-end built, whose import slots are external
@@ -760,6 +779,9 @@ pub struct ArchContext {
     /// pass 0 splits into two independent pieces.  Copied from the engine
     /// `Architecture` in `build_arch_handle`; empty when the spec states none.
     pub split_records: Vec<crate::p5_types::prefersplit::PreferSplitRecord>,
+    /// (kuna) CALLOTHER ids of the operations on the separate lanes of a register
+    /// pair, for a processor that splits pairs. Hexagon names them all `v...`.
+    pub lane_userops: Vec<kuna_base::types::uintb>,
     /// The p-code OpBehavior emulation table (C++ `glb->inst[opc]->getBehavior()`),
     /// indexed by op-code.
     ///
@@ -1917,6 +1939,7 @@ impl ArchContext {
             x87_empty_storage: None,
             lanerecords: Vec::new(),
             split_records: Vec::new(),
+            lane_userops: Vec::new(),
             opbehaviors: Vec::new(),
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
@@ -2291,35 +2314,28 @@ impl ArchContext {
         self.tracked_sets.get_value(addr)
     }
 
-    /// Read a `sz`-byte value out of the program load image at `addr` (C++
-    /// `EmulatePcodeOp::getLoadImageValue`, `emulateutil.cc:30`): `loadFill` a
-    /// `uintb` worth of bytes, byte-swap to host order if the space endianness
-    /// differs from the host, then mask/shift to `sz`.  Drives jump-table LOAD
-    /// emulation.  Returns an error if no loader is shared (hand-built fixtures).
+    /// Read exactly the `sz` bytes a jump-table LOAD needs. Unlike C++
+    /// `EmulatePcodeOp::getLoadImageValue` (`emulateutil.cc:30`), do not
+    /// require a full `uintb` before a hole or the end of a data space.
     pub fn get_load_image_value(&self, addr: &Address, sz: int4) -> KunaResult<u64> {
-        use kuna_base::address::{byte_swap, calc_mask};
-        use kuna_base::types::HOST_ENDIAN;
-        let loader = self
-            .loader
+        self.loader
             .as_ref()
-            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?;
-        let mut buf = [0u8; 8]; // sizeof(uintb)
-        loader.borrow_mut().load_fill(&mut buf, addr)?;
-        let big = addr.is_big_endian();
-        let mut res = if HOST_ENDIAN == 1 {
-            u64::from_be_bytes(buf)
-        } else {
-            u64::from_le_bytes(buf)
-        };
-        if (HOST_ENDIAN == 1) != big {
-            res = byte_swap(res, 8);
-        }
-        if big && (sz as usize) < 8 {
-            res >>= (8 - sz as u32) * 8;
-        } else {
-            res &= calc_mask(sz);
-        }
-        Ok(res)
+            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?
+            .borrow_mut()
+            .load_value(addr, sz)
+    }
+
+    /// Can a jump lead to `addr`? As for C++ `JumpBasic::sanityCheck`, only
+    /// the first byte must be mapped, and zero-filled memory counts: code can
+    /// be copied there. The decoder checks the rest of the instruction. This
+    /// states nothing about the value there; read that with
+    /// [`Self::get_load_image_value`].
+    pub(crate) fn is_mapped_target(&self, addr: &Address) -> bool {
+        self.loader.as_ref().is_some_and(|loader| {
+            let mut loader = loader.borrow_mut();
+            loader.mapped_bytes(addr, 1)
+                .unwrap_or_else(|| loader.load_fill(&mut [0], addr).is_ok())
+        })
     }
 
     /// Borrow the data-type factory (C++ `glb->types`), if shared.
@@ -2580,6 +2596,11 @@ impl ArchContext {
     ) -> Option<(String, int4, Option<std::rc::Rc<crate::dtype::Datatype>>)> {
         self.effective_global_query(addr)
             .and_then(|gq| gq.name_for_varnode(addr, size, usepoint))
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub(crate) fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        self.effective_global_query(addr).is_some_and(|gq| gq.is_declared_register(addr, size))
     }
 
     /// The first offset and size of the smallest global Symbol whose storage
@@ -2879,6 +2900,7 @@ impl ArchContext {
         let Ok(loader) = loader.try_borrow() else { return true };
         let holds = |section: &kuna_sleigh::loadimage::LoadImageSection, addr: &Address| {
             addr.get_offset().wrapping_sub(section.address.get_offset()) < section.size
+                && addr.get_space().zip(section.address.get_space()).is_some_and(|(a, b)| Rc::ptr_eq(a, b))
         };
         loader.open_section_info();
         let mut verdict = true;

@@ -464,6 +464,20 @@ fn raw_thumb_fid_uses_explicit_mapping_for_query_and_naming() {
     assert_eq!(odd["full_hash"], even["full_hash"]);
     assert_eq!(odd["specific_hash"], even["specific_hash"]);
 
+    // A second bank starts with the same Thumb body. Its supplied odd
+    // address must normalize against that bank, not the primary file.
+    let bank = scratch.path().join("bank.bin");
+    std::fs::write(&bank, code).unwrap();
+    let region = format!("ram:0x8000:rx:{}", bank.display());
+    let mut both = opts.to_vec();
+    both.extend(["--raw-region", region.as_str()]);
+    let query = run_query(&["0x8001"], &both);
+    assert!(query.status.success(), "{}", String::from_utf8_lossy(&query.stderr));
+    let mapped: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(mapped["address"], "0x8000", "{mapped}");
+    assert_eq!(mapped["full_hash"], even["full_hash"]);
+    assert_eq!(mapped["candidates"][0]["name"], "thumb_probe");
+
     let functions = |fid: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
             .arg("functions").arg(&binary).args(opts)

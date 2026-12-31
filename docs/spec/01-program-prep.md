@@ -219,6 +219,20 @@ replaces the base for later data addresses. Start records carry either CS:IP
 or a linear address. Data payload lengths do not set the address unit: an
 input profile decides where to map the unscaled addresses and what gaps mean.
 
+The CLI, console and browser share the AVR flash profile
+(`decompiler/crates/kuna-console/src/kuna_avrhex.rs (Flash::map)`). A leading
+colon after whitespace selects the record reader, unless the caller explicitly
+requests a raw image. `targets` reports which parts can hold all the bytes;
+the user selects the actual part, including its flash size. Addresses are flash
+bytes, halved once into `code` words after every record is joined, so a record
+may end mid-word. The same bytes are mapped by byte in `codebyte`, as far as the
+target's `LPM` reaches. Gaps and data memory stay unmapped: nothing reads there
+as zero, no value folds from there, and half a word is never decoded. The
+cross-reference walk still records an instruction's reference to a memory it
+names, mapped or not. A function selected as the source of references starts
+its own walk, even if the reset jump reaches it before any call does
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (mapped_operands)`).
+
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage)` is the
 real-binary `LoadImage` backend — the substitution for upstream's GPL-licensed
 BFD loader (`LoadImageBfd`), rebuilt on the permissive `object` crate with the C++
@@ -10680,7 +10694,11 @@ call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
 executable ranges; on a failed or zero-length decode it advances to the next
 instruction-alignment boundary rather than stopping, so a run of data costs
-resynchronization instead of the rest of the range. Those targets join the
+resynchronization instead of the rest of the range. When the sweep needs
+only direct calls, SLEIGH can omit non-call operations whose operands are
+all fixed. It still resolves the same constructors, context changes, labels
+and delay slots. Delayed instructions and the recursive descent get full
+p-code. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
 inventory can only grow.
@@ -13549,6 +13567,15 @@ are named as a serial run names them whatever the order, and on musl `libc.so`
 (and its stripped copy) and `libstdc++.so` for ARM the output is byte-identical
 with and without the chain.
 
+(kuna) **Relative skips** (always on). Hexagon `if (p0) jump` lifts to a p-code
+relative `CBRANCH` past its own `BRANCH`, to the end of the instruction. That is
+a way on to the next instruction although the last op is a `BRANCH`, so
+`classify` gives the jump a target and a fall-through, as any conditional branch
+has. Without the fall-through, a function whose return is behind such a jump
+looked like an endless loop, was taken for no-return, and its callers lost all
+the code after the call. A skip over a `RETURN` or `BRANCHIND` is one of the
+instruction's flows, in the form of ARM's `bxne lr`.
+
 (kuna) **Condition skips** (always on). SLEIGH lifts a predicated instruction (`ldrne`,
 `moveq`, `popeq {..,pc}`, `bxne r3`, an instruction in a Thumb `it` block) to a
 `CBRANCH` to the next instruction ahead of its own ops: the path where the
@@ -15021,7 +15048,7 @@ the C++ inheritance chain modeled by composition:
   while data and property addresses preserve it. Presentation converts an address with
   its own address space's word size; data-space `dat_<hex>` tokens retain the coordinate
   emitted in C rather than inheriting the code space's word size, and merge with a named
-  data label only when both the address space and presentation coordinate match. An
+  data label only when both the address space and byte offset match. An
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
@@ -15032,6 +15059,13 @@ the C++ inheritance chain modeled by composition:
   byte-backed without write access) and one segment; `get_readonly` reports only
   byte-backed regions without write access, so zero-filled regions read as zero
   bytes without folding into constants.
+  Each additional memory has its own non-executable regions and permissions.
+  `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
+  handles, not merely their indices. Flat section lists, segments and whole-image
+  walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  A hole in a secondary space ends a read; only instruction fetches in the primary
+  map can use padding. Emulated integer loads ask for the operand's own width,
+  so a final table entry needs no bytes from the next region.
 
 (kuna) **Image views for whole-image walks.**
 `decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the

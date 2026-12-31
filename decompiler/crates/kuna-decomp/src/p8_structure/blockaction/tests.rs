@@ -575,6 +575,23 @@ fn new_block_switch_stub_is_err() {
     assert!(new_block_switch_stub(false).is_err());
 }
 
+#[test]
+fn only_a_failure_of_the_final_structure_tree_is_reported() {
+    let mut data = cj_fd();
+    let mut ctx = ActionContext::default();
+    let mut finish = |data: &mut Funcdata| {
+        assert_eq!(ActionFinalStructure::boxed("blockrecovery").apply(data, &mut ctx), 0);
+        data.drain_pending_comments().into_iter().map(|(_, _, text)| text).collect::<Vec<_>>()
+    };
+    data.kuna_structure_failure = Some("stopped".to_string());
+    data.sblocks_clear();
+    assert!(finish(&mut data).is_empty(), "the tree that failed was built again");
+    data.kuna_structure_failure = Some("stopped".to_string());
+    let warned = finish(&mut data);
+    assert_eq!(warned.len(), 1);
+    assert!(warned[0].contains("structuring failed") && warned[0].contains("stopped"));
+}
+
 // ---------------------------------------------------------------------------
 // ConditionalJoin::execute (blockaction.cc:2094) — the node-join mutation path
 // ---------------------------------------------------------------------------

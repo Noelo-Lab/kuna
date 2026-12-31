@@ -511,17 +511,23 @@ always on). clang makes an eight-byte frame with `push rax`. The push covers the
 slot, so the size test above does not refine it, and a four-byte local in it is
 joined to the pushed value through a `PIECE`: one value over two locals. Where all
 writes that cover a stack range copy a register that neither passes an argument
-nor is kept for the caller, narrower writes stand beside them and nothing reads
-the whole, the range is cut at each end of a narrower access that no other
-narrower access crosses. The push itself is dropped (`forget`): its halves would print
-as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
-cut, where some path reads a byte of it before a narrower store has replaced that byte
-(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
-`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
-in an address-wide slot whose address goes to a call before a narrower store follows
-counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
-argument where the stated prototype has it or the model of an unstated function could: DWARF
-puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
+nor is kept for the caller, narrower writes stand beside them (beside a push, a
+narrower read is enough) and nothing reads the whole, the range is cut at each end of
+a narrower access that no other narrower access crosses. It is not cut at all where that
+would cut an object: a part belongs to the last address at or below it that goes somewhere
+(`taken`) and that is a multiple of the part's width, as the start of an object with such a
+member is. So in `p.a = n; p.b = m; use(&p);` the two halves stay one value, and a callee
+can read the second. Two `int`s whose addresses both go to calls are cut, and so is an
+`int` above a `short` in the middle of the slot. An array that the function indexes may be cut
+where the store over the whole slot is a push: chapter 06 joins its elements again. Kept whole,
+the slot starts below the array, and the array's own stores seemed to write the pushed value.
+The push itself is dropped (`forget`): its halves would print as first values of the
+locals, `v2 = v1 >> 0x20`, which no register gave them. A store that is no `push`
+instruction (`is_push`) made no room, so it stays, cut: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, GCC a parameter it got in `eax` with `mov [esp+4], eax`, and a callee
+may be all that reads it. A register passes an argument where the stated prototype has it
+or the model of an unstated function could: DWARF puts the parameters of an i386 `regparm`
+or `fastcall` function on the stack.
 
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
@@ -597,6 +603,19 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
 - a callee returning a struct into locked stack storage materializes the
   delayed CALL output and SUBPIECEs/PIECEs it into the range
   (`heritage.rs (Heritage::try_output_stack_guard)`).
+
+(kuna) For a register the user declared as data of the whole program (`data [register,...]` or
+`map address`;
+`kuna_registerdata.rs`), reading and changing are judged apart. What the convention alone
+assumes, preserved or killed, gives way to the declaration: the call is an *unknown effect*,
+as on any other global. An effect stated for the callee, a decoded body that proves the
+register untouched, and the output handling below still decide the value after the call; the
+value before it is then read by an `addrforce`d COPY in front of the call, since none of
+them says that the callee does not read it. In `state = 0; f(); state = 1;` the first
+assignment stays in every case. This holds for a range wholly inside the declared
+register. A wider range, a volatile register, another processor space, and a register that is
+global by the compiler spec or the engine alone, such as a small-data base or Go's `g`, are
+left as they were.
 
 A persistent RAM range needs no
 call guard when the callee's complete memory-effect summary proves every read
@@ -2100,6 +2119,30 @@ pointer the checks cannot follow (`kuna_storereach.rs (indexes_own_array)`). Onc
 windows are analyzed, `kuna_stackstoreguard.rs (prune_indexed)` removes each
 such `INDIRECT` whose STORE's analyzed window turned out not to reach its
 range. The frame resolution check above applies to this family too.
+
+All of this reads the pointer as one base plus an index. A pointer that moves
+by a choice of steps or by a run-time amount, as in a circular buffer (`q = p +
+1; if (q == t + 4) q -= n + 1; *p = x; p = q;`), has no such base: the window
+starts at the address on the one path discovery took, and chapter 06 finds no
+array it surely indexes. The guard went, and the elements read after the loop
+printed as their initial values. So when a guard is given up, or an `INDIRECT`
+is removed that such a store may still reach
+(`kuna_stackstoreguard.rs (walk_reaches)`), and
+`kuna_storereach.rs (unfollowed_walk)` finds a pointer of that kind, the drive
+analyzes the function once more with the walks of its stores
+(`Funcdata::follow_stack_store_walks`) and the four-element window. A walk
+(`kuna_storereach.rs (pointer_walk)`) is every stack address the pointer may
+start from, found through copies, merges and additions, and the greatest common
+divisor of its steps; there is none when the pointer may also start anywhere
+else, or is the stack pointer itself. Each start then opens a window, which
+also reaches the walk's next step however wide the structures it steps over
+are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
+reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that
+analysis does not hold the array the walk stays in, one more analysis lays it
+out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
+dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
+walk by one constant are, does not ask for the second analysis by itself
+(`tests/stages/kuna-walkstoreguard.xml`).
 
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
@@ -4149,6 +4192,16 @@ it now decompiles without that split
 (`tests/stages/kuna-lanedivide-freefanout.xml`). This is a correctness repair
 with no option.
 
+The size of a lane comes from the pieces that are read. While a call's arguments are not
+decided, it reads the low bytes of every register that may hold one, and upstream takes that
+read for a lane too. clang copies two 8-byte stack parameters to the slots of a call through
+`xmm0` (`movaps 32(%rsp),%xmm0; movups %xmm0,(%rsp)`). The call's read of four bytes cut the
+copy into four lanes, the call took the low one of each slot, and both parameters lost their
+upper halves. The same copy through `xmm8`, which holds no argument, was right. So where the
+register is also read whole, a piece that only undecided arguments read does not choose the lane
+size (`coreaction_render.rs (is_only_a_trial)`), and the copy is split into pointer-sized
+lanes. This is a correctness repair with no option (`tests/stages/kuna-lanedivide-trial.xml`).
+
 When `SplitDatatype` divides a constant, `kuna_constantbytes.rs` extracts
 byte ranges from its 64-bit payload and returns zero beyond that payload.
 For `PIECE` and `INT_ZEXT`, extraction respects the low operand's declared
@@ -4616,6 +4669,12 @@ iteration (a model with a delayed heritage space, or the `kuna_condexeret.rs` ex
 pass, 04 §4.4). kuna stores the COPY in the slot that actually reads the
 varnode (`condconst.rs (propagate_constant)`); on a trimmed RETURN that is slot
 1, as upstream.
+
+(kuna) A CALL keeps its read when only the low part of an incoming register is known
+and the callee was recovered to read more of that register (`condconst.rs
+(propagate_constant)`, `kuna_wholeinputarg.rs (callee_reads_more)`). After
+`if ((unsigned short)x == 0)` the register is still handed on whole, and `h(0)` for
+`h(x)` lost the upper half. The call later takes the whole register (04).
 
 A block whose last op is a CBRANCH is read as a two-way branch, so
 `condconst.rs (condconst_apply)` skips one carrying fewer than two out-edges rather
@@ -5422,14 +5481,47 @@ result in all four rounding modes.
 
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
-(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS and
-INT_LESSEQUAL. With `option opaquepredicate on` (default off, on in the
-`aggressive` preset, which `auto` selects for inputs under 500 KiB) a comparison that has the same result for every input is
-replaced by a `COPY` of that result, and constant-branch removal then deletes
-the arm that never runs. Control-flow obfuscation plants such comparisons in
+(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS,
+INT_LESSEQUAL, INT_SLESS and INT_SLESSEQUAL. With `option opaquepredicate on`
+(default off, on in the `aggressive` preset, which `auto` selects for inputs
+under 500 KiB) a comparison that has the same result for every input is replaced
+by a `COPY` of that result, and constant-branch removal then deletes the arm
+that never runs. Control-flow obfuscation plants such comparisons in
 front of real code: `x * (x + 1)` is always even, `x * x` is 0 or 1 modulo 4,
 `(x | y) - (x & y)` always equals `x ^ y`. The rule folds only on an exact
-proof, of which there are three.
+proof, of which there are four. A signed comparison is decided by the first
+only.
+
+*Value ranges* (`p3_dataflow/kuna_rangepredicate.rs`). Each side of the
+comparison gets a set of values it can have, kept as at most eight unsigned
+intervals; a set that needs more is replaced by the one interval around it. The
+set starts as everything up to the known-nonzero mask. It is narrowed by the
+operation that computes the value (`COPY`, extensions, a `SUBPIECE` at offset 0
+whose operand fits, `INT_NEGATE`, `INT_2COMP`, and `INT_ADD`, `INT_OR`,
+`INT_REM`, `INT_SREM`, `INT_DIV` or `INT_RIGHT` with a constant, up to six deep)
+and by the branches that must have been taken to reach the comparison. Those are
+found by walking up from its block: a block with one predecessor is reached only
+over that edge, so the condition of the predecessor's CBRANCH is known, and from
+a block with several predecessors the walk continues at its immediate dominator
+and learns nothing from the step. At most 32 blocks are visited. A condition
+says something about a value when it compares that same Varnode with a constant,
+through `BOOL_NEGATE`, a taken `BOOL_AND` or a `BOOL_OR` that was not taken. A
+branch says nothing about a value in global memory: two reads of a global with no
+write between them are one Varnode, but the second read of a flag another thread
+sets, or of a length the caller can still change, may return something else
+(`tests/stages/kuna-opaquepredicate-reread.xml`). For
+a signed comparison the sign bit of both sets is flipped, which turns signed
+order into unsigned order. The comparison is folded when the bounds of the two
+sets leave one result. After a loop that ends with `(int)i > 4` the test `i <= 4`
+is therefore false, while `i <= 5` stays
+(`tests/stages/kuna-opaquepredicate-range.xml`). A test whose result is compared
+with an `INT_SBORROW` or `INT_SCARRY` is the sign half of a signed jump that
+still has its CPU flags; it waits until the flag rules have made one signed
+comparison of both halves, since folding it alone would leave the overflow half
+behind. An empty set means the block cannot be reached under these conditions;
+it proves nothing here. A result that a `MULTIEQUAL` reads is decided without
+the branches: equal tests on several paths into a join become one test there,
+and a constant on one of the paths would keep a flag variable instead.
 
 *Low bits.* Bit `i` of a sum, difference, product, negation, left shift by a
 constant, or bitwise operation depends only on bits `0..=i` of its operands,
@@ -5467,8 +5559,8 @@ fit the layer it is met in — a product of two inputs, an `INT_AND` with a mask
 — is itself taken as an input, which only makes the claim proven stronger.
 
 *Bounds.* A free Varnode, a value wider than 8 bytes, a third input, or a
-tree of more than 48 operations proves nothing, and the comparison is left as
-it is. The rule does not fire inside jump-table recovery: the recovery copy of
+tree of more than 48 operations proves nothing by the last three proofs, and a
+comparison without any proof is left as it is. The rule does not fire inside jump-table recovery: the recovery copy of
 the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
@@ -5727,7 +5819,9 @@ dynamic-relocation slots whose value the linker itself computed (§1.2), which i
 what turns a call through a relocated GOT slot back into a named call, or when the
 read lies entirely inside the image's executable read-only memory (`litpoolconst`,
 §1.2), which is what renders an ARM literal-pool constant as its value — expands
-*volatile* access into its user-op form. An external-reference Varnode skips the
+*volatile* access into its user-op form. Both loader exceptions apply only to
+the primary image space, not to a separate memory at the same byte offset.
+An external-reference Varnode skips the
 entire read-only fill branch, including program-wide `readonly`, `dynrelocs` and
 `litpoolconst`: the mark says a loader supplies the run-time target, so file bytes
 cannot replace its symbolic identity. This is load-bearing for a PE IAT placed in

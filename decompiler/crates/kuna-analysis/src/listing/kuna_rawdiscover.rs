@@ -324,6 +324,10 @@ struct CallTargets<'a> {
 }
 
 impl PcodeEmit for CallTargets<'_> {
+    fn only_direct_calls(&self) -> bool {
+        true
+    }
+
     fn dump(&mut self, _addr: &Address, op: OpCode, _out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
         if op != OpCode::CPUI_CALL {
             return;

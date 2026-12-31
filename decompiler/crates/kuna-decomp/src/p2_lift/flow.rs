@@ -3387,7 +3387,7 @@ truncating the fall-through here"
                             let byte = crate::kuna_constselectjump::target_offset(value, word_size, align);
                             let target = Address::new(space.clone(), byte);
                             if self.outofbounds.contains(&target)
-                                || self.data.get_arch().get_load_image_value(&target, 1).is_err()
+                                || !self.data.get_arch().is_mapped_target(&target)
                             { return None; }
                             let limit = self.data.get_arch().max_jumptable_size as usize;
                             self.data.get_jump_table_mut(idx as int4)

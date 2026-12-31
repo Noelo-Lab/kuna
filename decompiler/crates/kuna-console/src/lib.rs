@@ -22,6 +22,7 @@ pub mod ifacedecomp;
 mod entry_selector;
 mod kuna_bootstrap;
 mod kuna_loadmap;
+pub mod kuna_avrhex;
 mod kuna_androidjni;
 mod kuna_ndkbinder;
 mod kuna_importslots;

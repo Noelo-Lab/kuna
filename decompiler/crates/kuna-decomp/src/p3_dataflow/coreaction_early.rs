@@ -416,6 +416,9 @@ impl Action for ActionHeritage {
         if data.get_arch().pass_through {
             crate::kuna_entryreads::capture(data);
         }
+        if data.get_arch().call_target_c {
+            crate::p4_calls::kuna_forwardedargs::capture(data);
+        }
         // (kuna) Expand a frame `rep movs` with a known count before the stack's
         // first heritage (`kuna_repframecopy.rs`).
         crate::p3_dataflow::kuna_repframecopy::expand_all(data);
@@ -610,27 +613,15 @@ impl Action for ActionVarnodeProps {
                 // regardless: its value was computed by the linker and the range
                 // is mprotected read-only before main, so the fold is a fact, not
                 // a policy. The range list is empty on every non-ELF path.
-                let dynreloc_fold = is_read_only
-                    && !cachereadonly
-                    && !data.get_arch().dynreloc_const.is_empty()
-                    && data
-                        .vbank()
-                        .get(vn)
-                        .is_some_and(|v| data.get_arch().dynreloc_const_contains(v.get_offset()));
-                // (kuna `litpoolconst`) The same narrow exception for the
-                // program's own instruction stream: an ARM immediate too wide to
-                // encode is parked in a literal pool in `.text` and loaded
-                // PC-relatively, and `r-x` memory cannot be written, so the word
-                // in the image IS the run-time value. The range list is empty on
-                // every path that has no object loader.
-                let litpool_fold = is_read_only
-                    && !cachereadonly
-                    && data
-                        .vbank()
-                        .get(vn)
-                        .is_some_and(|v| {
-                            data.get_arch().litpool_const_contains(v.get_offset(), vn_size as u32)
-                        });
+                // Both relocation and literal-pool ranges describe the primary
+                // image. A DATA read can have the same offset as an instruction.
+                let image_fold = is_read_only && !cachereadonly && data.vbank().get(vn).is_some_and(|v| {
+                    let arch = data.get_arch();
+                    arch.manage().get_default_code_space()
+                        .is_some_and(|space| std::rc::Rc::ptr_eq(space, v.get_space()))
+                        && (arch.dynreloc_const_contains(v.get_offset())
+                            || arch.litpool_const_contains(v.get_offset(), vn_size as u32))
+                });
                 // (kuna) A float sign or magnitude mask a logical operation
                 // reads is its constant whatever the policy; one too wide for
                 // a constant folds slice by slice (`kuna_signmask`). A range
@@ -647,7 +638,7 @@ impl Action for ActionVarnodeProps {
                 // A loader-resolved external reference's symbolic identity
                 // outranks every policy for folding its on-disk bytes.
                 if !is_external_ref
-                    && (cachereadonly || dynreloc_fold || litpool_fold || signmask_fold)
+                    && (cachereadonly || image_fold || signmask_fold)
                     && is_read_only
                 {
                     if data.fillin_read_only(vn).unwrap_or(false) {
@@ -936,6 +927,12 @@ impl Action for ActionRedundBranch {
         // The single-out **splice** path is realized (Funcdata::splice_block_basic
         // exists, though it itself `Err`s on a trailing branch op — STUB(W3-op));
         // the n-way `removeBranch` is a funcdata_block stub.
+        // (kuna) A chain of blocks is spliced one by one, so its ops are numbered once at its
+        // end, and loops and dominators once after all chains. Only the first splice can
+        // change the block order that this scan follows.
+        let mut ordered = false;
+        let mut stale = false;
+        let mut grown = None;
         let mut i: i32 = 0;
         while i < data.bblocks_get_size() {
             let bb = data.bblocks_get_block(i);
@@ -955,7 +952,17 @@ impl Action for ActionRedundBranch {
                     // splice_block_basic Errs when the spliced block ends in a
                     // branch op (STUB(W3-op)); a successful splice counts as a
                     // change and resets the scan, exactly as C++ `i = -1`.
-                    if data.splice_block_basic(bb).is_ok() {
+                    if let Some(done) = grown.take_if(|b| *b != bb) {
+                        data.bb_set_order(done);
+                    }
+                    if data.splice_block_only(bb).is_ok() {
+                        grown = Some(bb);
+                        if ordered {
+                            stale = true;
+                        } else {
+                            data.structure_reset();
+                            ordered = true;
+                        }
                         self.base.count += 1;
                         i = -1; // This removed one block, so reset i
                     }
@@ -975,6 +982,13 @@ impl Action for ActionRedundBranch {
                 i += 1;
                 continue;
             }
+            if let Some(done) = grown.take() {
+                data.bb_set_order(done);
+            }
+            if std::mem::take(&mut stale) {
+                data.structure_reset();
+            }
+            ordered = false; // Removing an edge can change the order
             // All exits go to `bl`, so the
             // branch decision is redundant: sever the duplicate edge (and drop the
             // now-decisionless CBRANCH).  C++ does NOT reset the scan here (unlike
@@ -986,6 +1000,12 @@ impl Action for ActionRedundBranch {
             }
             self.base.count += data.remove_branch(bb, 1).map(|_| 1).unwrap_or(0);
             i += 1;
+        }
+        if let Some(done) = grown {
+            data.bb_set_order(done);
+        }
+        if stale {
+            data.structure_reset();
         }
         0 // Indicate full rule was applied
     }

@@ -940,6 +940,12 @@ parameter list. For the standard input list the decision sequence is:
    has more active trials; likewise unused slots inside a partially-used
    aligned entry. Trials then sort into formal parameter order
    (`ParamTrial::cmp` — group, then entry, then justified offset/address).
+   (kuna) An entry that covers several groups counts for all of them. Upstream
+   counts its first group only, so a `double` in Hexagon's R3:R2 left R3 looking
+   like a hole. The synthetic trial there clashed with the pair, and every
+   argument behind it was dropped (`tests/stages/kuna-pair-arguments.xml` and
+   `kuna-pair-arguments-hexagon.xml`). Floating entries count this way only for
+   the hard-float ARM lists.
 2. **`force_exclusion_group`** — inside one exclusion group an *active* trial
    evicts every overlapping trial. If a group has only inactive candidates,
    `mark_best_inactive` keeps the most plausible one: +5 for a realistic
@@ -3189,6 +3195,17 @@ classified:
   extend an `int` argument themselves, so there the call writes the register
   and keeps `ext_i2((long)(int)n,7)`.
 
+- (kuna) **A register read in part and handed on is passed whole**
+  (`kuna_wholeinputarg.rs (widen_to_callee)`, always on). A caller that only reads `si`
+  and calls a function recovered to read `esi` passed `(unsigned short)a1`. Once the
+  argument lists are final, such an argument takes the width of the callee's parameter,
+  and so does the caller's own parameter (`kuna-cli/tests/handed_on_register_cli.rs`).
+  Where another part of the register is read as well, the call takes the low part of the
+  whole register, also where heritage already cut off the low byte or two. Only the register of the argument itself is
+  widened: `f(p,(unsigned char)a0)` reads `r0` for the parameter in `r1`.
+  A comparison of the low part, `(short)x == 0`,
+  puts no 0 in the call (`callee_reads_more`, `kuna-cli/tests/tested_part_cli.rs`).
+
 - **Callee-body evidence** (kuna, `decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleedeadarg.rs`):
   every test above reasons on the *caller's* side of the call, and on that side
   a live argument register at an unprototyped callee is exactly what a real
@@ -5386,9 +5403,18 @@ function pointers). On a hit,
 rewrites the op to a direct CALL with a fresh fspec annotation and immediately
 persists the lesson into P0:
 `decompiler/crates/kuna-decomp/src/p0_knowledge/overrides.rs
-(Override::insert_indirect_override)` keyed by the site address, so a restart
+(Override::insert_resolved_call)` keyed by the site address, so a restart
 re-lifts the site as a direct call from the start
 (`FlowInfo::setup_callind_specs` consults the override before building specs).
+(kuna) The lesson holds for the paths the resolving pass had. A multistage
+jump-table restart adds the other cases of a switch, and one of them can load a
+different function into the same register, while a direct call no longer reads
+the register that would show it. The re-flow after such a restart therefore
+starts without the resolved targets
+(`overrides.rs (Override::drop_outgrown_calls)`), and the next pass resolves
+each call again with every case in the graph, or leaves it indirect. A target
+the user stated (`override indirect`, `--assert callee`) stays, and so does a
+resolved one when a restart adds no path.
 (kuna) The discovered prototype is the callee symbol's, and a symbol whose
 declaration is parked only as pieces holds an unlocked one; a call whose inputs
 the early slot query above already locked keeps its own declaration as the
@@ -7707,6 +7733,8 @@ different predicate over the three pieces of evidence a call site actually has:
    shared with flow construction (`kuna_calleenoreturn.rs (is_no_return)`), so
    explicit marks, loader facts and enabled name rules have the same meaning.
    The probe stops at that call without decoding its callee or fall-through.
+   A jump or `RETURN` that a branch inside the same instruction can skip, as in
+   Hexagon's `if (p0) jumpr r31`, does not end the path (`internal_target`).
    A returning or unknown nested call, an unresolved indirect branch, a user op
    other than the `setISAMode` an ARM or MIPS return runs, an undecodable
    instruction or the instruction budget makes the summary *incomplete*, which
@@ -7737,6 +7765,14 @@ reuse an absence claim made under a different flow contract. Writes recorded
 before a terminal call remain conservative veto evidence, and explicit call
 effect overrides still take precedence. No no-return fact is inferred from a
 void declaration. Nothing is probed unless the rule is live.
+
+The callee walk (`kuna_rustabi.rs (walk_body)`) limits distinct writes, not
+assignments. Repeated flag writes need only one record per range. A register
+`STORE` usually rules out preservation throughout the space. Where the preceding
+op adds two literals into the address temporary and no local branch can enter
+at the store, only that byte range is written. For example, SH-4 `fipr` writes
+the fourth vector lane, not every integer register. A computed index still
+rules out the whole bank. Memory stores are not narrowed by this rule.
 
 A body that ends the walk at its bounds (192 instructions, 512 writes) is walked
 once more, up to 1,024 instructions and only to the first write of the register an
@@ -9561,6 +9597,10 @@ statement, so it works in a callee-first `decompile-all`, and in a drive of one
 function only for a callee it decompiles first
 (`crates/kuna-cli/tests/passthrough_overstated.rs`).
 
+A pair entry over registers the list already has, TriCore E4 after D4 and D5, is
+no further register for any of these rules (`general_arg_entries`). Counted as
+one, it passed the value of D4 twice (`tests/stages/kuna-pass-last.xml`).
+
 **Making the register visible.** At the end of `ActionFuncLink`, before the
 first heritage, a register no Varnode of the function touches gets a trial and a
 read on the CALL — the same thing the locked-prototype branch of `funcLinkInput`
@@ -10624,7 +10664,9 @@ a big-endian image). Those bytes hold no value the source could have passed, so
 the calls print `in7(1,0,0,0,0,6,7)` and `pr("...",1,2,3,4,5,6)`. A declared
 `char c` that clang stores with `movl %edi,(%rsp)` has undeclared bytes 1-3 too
 (the rest of `rdi` above `dil`), so its trial keeps one byte and the call prints
-`ic7(1,0,0,0,0,6,c)`. A slot whose upper bytes are computed, constant (gcc's
+`ic7(1,0,0,0,0,6,c)`. Where heritage cut the slot at the stored int (chapter 03,
+`kuna_pushedroom.rs`), the trial is that int alone, and the bytes above the `char`
+go the same way. A slot whose upper bytes are computed, constant (gcc's
 `push $0`, a zero-extending `movl %edi,%eax; push %rax`) or a register the
 caller may take as a parameter keeps its full width, as does a stored `long`.
 On a 32-bit target a 4-byte slot is never wider than an int, and an 8-byte trial
@@ -12650,6 +12692,38 @@ something is not scored again: a byte in EAX that a loop adds to XMM0 is an
 operand of the result, not the result. Nor is one that needed the retry pass of
 `kuna_condexeret.rs`, whose verdict stands. `tests/stages/kuna-return-scratch.xml`
 covers the CRC loop.
+
+### (kuna) Arguments in the registers of a pair (`kuna_multiregargs.rs`, `double.rs (RuleDoubleOut)`)
+
+TriCore's E4 is D4 and D5, and Hexagon's R1:R0 is R1 and R0. Such a pair holds one
+64-bit argument or two 32-bit ones. Heritage works on the widest access, so one
+64-bit write anywhere in the function made both registers one value: GCC loads the
+arguments of `take(9, 0)` with one write to E4, and a function `f(int a, int b)`
+that contains that call had one `unsigned long long` parameter.
+
+These rules apply to the pairs that the compiler specification splits
+(`<prefersplit>`) and whose halves are general-purpose parameters by themselves
+(`pair_cut`). No rule applies to a locked parameter list.
+
+- **The function's own parameters.** Heritage reads the two registers at entry
+  (`split_pair`, from `Heritage::entry_partition`).
+  `RuleDoubleOut::join_argument` joins them again when an operation takes the
+  pair as one value (`takes_whole`): an arithmetic, comparing, floating
+  or processor-specific operation, or a call whose callee states a parameter of
+  that width in that position. A pair that is only copied, stored or returned
+  stays two parameters, because `(long long)hi << 32 | lo` looks the same.
+- **The arguments of a call** (`pair_arguments`). The callee's recovered
+  parameters decide: a pair the callee takes in halves is split
+  (`split_pair_trials`), and two registers it takes as a pair are joined
+  (`join_pair_trials`). Without such a statement, a pair is split when its
+  registers were written one by one, unless both hold halves of one value. The
+  callee may state its parameters while the call is being scored, so the
+  comparison is repeated once the scoring is done.
+
+An operation on the lanes of a pair (Hexagon `vabsw`) is no evidence of one value:
+the integer division helper hands it both of its arguments.
+`tests/stages/kuna-pair-halves.xml` covers TriCore, and
+`tests/stages/kuna-pair-inputs.xml` covers Hexagon.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 

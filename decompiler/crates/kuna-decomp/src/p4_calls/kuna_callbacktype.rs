@@ -1291,13 +1291,21 @@ fn zero_at_every_return(arch: &Architecture, entry: &Address, window: Range, sto
         });
         let mut st = ZeroState { window: state, temps: HashMap::new() };
         let mut falls_through = true;
-        for (opc, out, ins) in &emit.ops {
+        // The furthest op a branch inside the instruction jumps to: an exit before it may
+        // be skipped.
+        let mut skipped_to = 0;
+        for (index, (opc, out, ins)) in (0..).zip(&emit.ops) {
             match opc {
                 OpCode::CPUI_BRANCHIND => return None,
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH if relative(ins) => {
+                    skipped_to = skipped_to.max(crate::kuna_rustabi::internal_target(index, &ins[0]));
+                }
                 OpCode::CPUI_RETURN => {
                     at_return = Some(at_return.map_or(st.window, |m| m & st.window));
-                    falls_through = false;
-                    break;
+                    if index >= skipped_to {
+                        falls_through = false;
+                        break;
+                    }
                 }
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                     st.window = 0;
@@ -1306,10 +1314,10 @@ fn zero_at_every_return(arch: &Architecture, entry: &Address, window: Range, sto
                         break;
                     }
                 }
-                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH if !relative(ins) => {
+                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => {
                     let sp = ins.first().and_then(|t| t.space.clone())?;
                     work.push((Address::new(sp, ins[0].offset), st.window));
-                    if *opc == OpCode::CPUI_BRANCH {
+                    if *opc == OpCode::CPUI_BRANCH && index >= skipped_to {
                         falls_through = false;
                         break;
                     }

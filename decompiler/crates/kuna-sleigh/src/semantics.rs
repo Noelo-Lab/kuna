@@ -1107,6 +1107,15 @@ impl OpTpl {
 }
 
 impl OpTpl {
+    /// A plain operation with no operand resolution, side loads, or label
+    /// references. BUILD, labels, and delay slots never reach `dump`.
+    pub(crate) fn fixed_non_call(&self) -> bool {
+        self.opc != OpCode::CPUI_CALL && self.input.iter().chain(&self.output).all(|vn| {
+            vn.space.type_ == ConstType::Spaceid && vn.space.value_spaceid.is_some()
+                && vn.offset.type_ == ConstType::Real && vn.size.type_ == ConstType::Real
+        })
+    }
+
     /// C++ `OpTpl(OpCode oc)`.
     pub fn new(oc: OpCode) -> OpTpl {
         OpTpl {

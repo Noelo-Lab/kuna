@@ -166,9 +166,9 @@ struct HeadlessState {
     /// The pointer type each parameter a headless record was installed over
     /// had just before: storage, size, type.
     priors: Vec<(Address, int4, Rc<crate::dtype::Datatype>)>,
-    /// The call inputs a record view cast was put on: call, slot and the type
-    /// the value had before the cast.
-    view_casts: Vec<(OpId, int4, Rc<crate::dtype::Datatype>)>,
+    /// The call inputs a record view cast was put on: call, slot, the type the
+    /// value had before the cast and the one it is cast to.
+    view_casts: Vec<(OpId, int4, [Rc<crate::dtype::Datatype>; 2])>,
 }
 
 pub struct Funcdata {
@@ -261,6 +261,9 @@ pub struct Funcdata {
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// ([`crate::kuna_flowgraph::capture`]).
     pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
+    /// (kuna) Why the current structure tree is incomplete, if it is. Reported once
+    /// the tree is final, since an earlier one can fail and be built again.
+    pub(crate) kuna_structure_failure: Option<String>,
     /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
     /// loaded the canary through.
     pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
@@ -428,6 +431,13 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) An earlier analysis gave a guard up over a pointer it could
+    /// not follow: follow the walks of this function's stores, and lay out what they may
+    /// write as one local.
+    stack_store_walks: std::cell::Cell<crate::p6_variables::kuna_storereach::StoreWalks>,
+    /// (kuna `stackstoreguard`) A guard was spoiled, or removed though its store may reach
+    /// the slot, over a pointer `pointer_pieces` cannot follow.
+    unfollowed_store_seen: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
     /// zero stores after it (`p6_variables/kuna_storereach.rs`).
     zero_run_seen: std::cell::Cell<bool>,
@@ -904,6 +914,9 @@ pub struct Funcdata {
     kuna_passthrough_variadic: bool,
     /// (kuna `passthrough`) The incoming registers the first heritage saw the body read.
     kuna_entry_reads: Option<crate::kuna_entryreads::EntryReads>,
+    /// (kuna `calltargettype`) What the argument registers of each indirect call may hold
+    /// ([`crate::p4_calls::kuna_forwardedargs`]).
+    kuna_forwardable: Option<Vec<(Address, Vec<(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)>)>>,
     /// (kuna `retinputhalf`) The return registers whose value the function moved
     /// out of its own register and back at some RETURN, noted while return
     /// recovery can still see the moves
@@ -1096,6 +1109,7 @@ impl Funcdata {
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_flow_graph: None,
+            kuna_structure_failure: None,
             kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -1143,6 +1157,8 @@ impl Funcdata {
             touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            stack_store_walks: Default::default(),
+            unfollowed_store_seen: std::cell::Cell::new(false),
             zero_run_seen: std::cell::Cell::new(false),
             zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
@@ -1272,6 +1288,7 @@ impl Funcdata {
             kuna_known_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
+            kuna_forwardable: None,
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
             kuna_goes_on_at_push: false,
@@ -2615,6 +2632,21 @@ impl Funcdata {
         self.kuna_passthrough_variadic = v;
     }
 
+    /// (kuna `calltargettype`) Record what the argument registers of each indirect call may hold.
+    pub fn kuna_set_forwardable(&mut self, held: Vec<(Address, Vec<(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)>)>) {
+        self.kuna_forwardable.get_or_insert(held);
+    }
+
+    /// (kuna `calltargettype`) What the argument registers of the indirect call at `at` may hold.
+    pub fn kuna_forwardable(&self, at: &Address) -> Option<&[(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)]> {
+        self.kuna_forwardable.iter().flatten().find(|(a, _)| a == at).map(|(_, held)| held.as_slice())
+    }
+
+    /// (kuna `calltargettype`) Have the argument registers been recorded?
+    pub fn kuna_has_forwardable(&self) -> bool {
+        self.kuna_forwardable.is_some()
+    }
+
     /// (kuna `passthrough`) Record what the first heritage saw the body read.
     pub fn kuna_set_entry_reads(&mut self, reads: crate::kuna_entryreads::EntryReads) {
         self.kuna_entry_reads = Some(reads);
@@ -3674,6 +3706,24 @@ impl Funcdata {
         self.stack_store_guard_spoiled.get()
     }
 
+    /// (kuna `stackstoreguard`) Follow the walks of guarded stores, in this and every later
+    /// pass of the function.
+    pub fn follow_stack_store_walks(&self, walks: crate::p6_variables::kuna_storereach::StoreWalks) {
+        self.stack_store_walks.set(walks);
+    }
+
+    pub fn note_unfollowed_store(&self) {
+        self.unfollowed_store_seen.set(true);
+    }
+
+    pub fn unfollowed_store_seen(&self) -> bool {
+        self.unfollowed_store_seen.get()
+    }
+
+    pub fn stack_store_walks(&self) -> crate::p6_variables::kuna_storereach::StoreWalks {
+        self.stack_store_walks.get()
+    }
+
     /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over
     /// the zero stores after it.
     pub(crate) fn note_zero_run(&self) {
@@ -4368,15 +4418,19 @@ impl Funcdata {
         self.kuna_headless.as_ref().map_or(&[], |h| &h.priors)
     }
     /// (kuna `structheadless`) Remember that input `slot` of the call `op` got a
-    /// record view cast, and the type `before` the value had without it.
-    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>) {
+    /// record view cast to `to`, and the type `before` the value had without it.
+    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>, to: Rc<crate::dtype::Datatype>) {
         let casts = &mut self.kuna_headless.get_or_insert_with(Default::default).view_casts;
         casts.retain(|(o, s, _)| !(*o == op && *s == slot));
-        casts.push((op, slot, before));
+        casts.push((op, slot, [before, to]));
     }
     /// (kuna `structheadless`) See [`Funcdata::kuna_note_view_cast`].
     pub fn kuna_view_cast_before(&self, op: OpId, slot: int4) -> Option<&Rc<crate::dtype::Datatype>> {
-        self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, t)| t)
+        self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, [t, _])| t)
+    }
+    /// (kuna `structheadless`) The two types of every [`Funcdata::kuna_note_view_cast`].
+    pub fn kuna_view_casts(&self) -> impl Iterator<Item = &[Rc<crate::dtype::Datatype>; 2]> {
+        self.kuna_headless.iter().flat_map(|h| h.view_casts.iter().map(|(_, _, types)| types))
     }
     /// (kuna `calltargettype`) Forget every recorded call target type.
     pub fn kuna_clear_call_target_types(&mut self) {
@@ -5579,6 +5633,7 @@ impl Funcdata {
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_structure_failure = None;
         self.kuna_flow_graph = None;
         self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
@@ -5701,6 +5756,7 @@ impl Funcdata {
         self.kuna_known_float_reads.clear();
         self.kuna_passthrough_variadic = false;
         self.kuna_entry_reads = None;
+        self.kuna_forwardable = None;
         self.kuna_moved_back_returns.clear();
         self.store_reach_committed.set(false);
         *self.store_reach_checks.borrow_mut() = Default::default();

@@ -1300,6 +1300,8 @@ impl Action for ActionParamDouble {
         // locked call in a function whose every pop is exact.
         self.base.count += crate::p4_calls::kuna_varargstale::split_tail_pieces(data);
         self.base.count += crate::p4_calls::kuna_varargstale::join_tail_halves(data);
+        // (kuna) A register pair the call passes as two arguments, or as one.
+        self.base.count += crate::p3_dataflow::kuna_multiregargs::pair_arguments(data, None);
         // C++ coreaction.cc:1641 — ActionParamDouble::apply. Over each call spec:
         //   - when fc->isInputActive(): walk active trials; for a checked,
         //     stack-relative, PIECE-written trial, splitTrial + reorder op inputs
@@ -1526,6 +1528,7 @@ impl Action for ActionActiveParam {
                 // can hold `&mut FuncCallSpecs` and `&mut Funcdata` at once, then
                 // put it back at the same index so the qlst stays index-stable for
                 // the remaining iterations.
+                crate::p3_dataflow::kuna_multiregargs::pair_arguments(data, Some(idx));
                 let call_op = data.get_call_specs(idx).get_op();
                 let before = aliascheck
                     .as_ref()
@@ -1629,6 +1632,7 @@ impl Action for ActionActiveParam {
         // call once no call scores trials any more.
         if finalized {
             self.base.count += crate::p4_calls::kuna_stackcookie::shed_frame_cookies(data);
+            self.base.count += crate::p4_calls::kuna_wholeinputarg::widen_to_callee(data);
         }
         0
     }

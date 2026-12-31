@@ -1977,6 +1977,26 @@ does not hold. What receives the type then depends on the target:
   (`with_declared_fields`). A field the calls disagree about keeps `void *`, and
   the field of a declared record keeps the type the declaration gives it.
 
+A constant target has no variable to declare, so its call is recorded alone and
+takes the cast below: `(*(int (*)(unsigned long))0x1230)(5)` for `call rax` with
+`rax` = 0x1230. The constant is printed as before, a Thumb mode bit included
+(`0x1231`). Where the image has a function at the address, `ActionDeindirect`
+(chapter 04) has made the call direct and there is nothing to cast.
+The type is withheld where an argument may be missing (`kuna_forwardedargs.rs`):
+for a call with no recovered argument, and for one whose next free argument
+register can still hold a value. That is either what the function's own caller put
+there or what the function computed. `f(a, b)` that returns `((T)0x1230)(a + 1)` leaves
+`b` in `rsi`, and no instruction says whether the target takes it. In `x - x % n` with
+`x = m + n`, recovery drops the `n` it passes to `__umodsi3`, since the sum reads it
+too. A copy counts whatever it copies, unless the call instruction makes it: a part of
+a function that is decompiled on its own passes on registers it never set.
+A tail jump leaves the function's own stack arguments for its target as well, so its
+type is withheld where one of them may be passed on and was not recovered. A prototype
+stated at the call settles every case, a declaration of the function
+without a parameter in that register the one of the caller's value.
+Calls through a variable are typed
+without this check.
+
 In C output, a target that keeps a pointer C cannot call -- its calls disagree,
 it meets a different function-pointer type, it is also used as data, or it is
 read from a field whose declaration says `void *` or `code *` -- is cast to its
@@ -2055,7 +2075,8 @@ the fields of a synthesized record declared from their calls, a declared
 `code *` field cast at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
 `kuna-calltargettype-armhf.xml` (a float call typed `float (*)(float)` in `s0`,
 an integer call, and a float held in `s0` as an integer, on AArch64 and ARMv7
-hard-float).
+hard-float), and by `kuna-calltargetconstant.xml` (constant targets, with a
+result in two registers and a float held as an integer left alone).
 
 **Constant pointers.** The other typerecovery action in `mainloop`,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
@@ -2426,11 +2447,42 @@ its dereferences, but `unsigned char *` for the buffer FreeRTOS's
 `xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
-Partial views meet at calls. A function that hands its own record parameter
-whole to a callee whose parameter is another synthesized record, one of the two
-a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
-from the default arm of `coreaction_casts.rs`), since C converts neither record
-pointer to the other implicitly. Joining the two into one record was measured
+Partial views meet at calls. A function that hands a record to a callee
+recovered with another type of pointer casts the argument
+(`kuna_structheadless.rs (view_cast)`, from the default arm of
+`coreaction_casts.rs`), since C converts neither to the other implicitly:
+`leaf((struct_1 *)a0)` for two records, `leaf((int *)a0)` for a callee that reads
+only words. This does not depend on the option. No cast is made to or from
+`void *`, between pointers of which none points at a record, for a null pointer,
+or where the callee stated no type.
+
+The object is then accessed as two types. gcc and clang assume at -O2 that this
+does not happen and reorder the accesses once the call is inlined, so the
+project header marks the definition of both records, and of the records inside
+them, with `__attribute__((may_alias))` (`project.rs (mark_viewed_records)`, macro
+`KUNA_ALIASED`, empty for a compiler without it). On a forward `typedef` alone gcc
+ignores the attribute. `decompile` and `decompile-all` print no such header: a
+reader who compiles their output with the `structdefs` preamble has to add the
+attribute or build with `-fno-strict-aliasing`. Neither is a remedy for the other
+casts kuna prints, such as `*(long *)&v1`, which still need that flag.
+
+The attribute does not follow a plain pointer taken from a member. With `long
+*q = &a->field_0x0` in one function and `int *p = &b->field_0x0` in the other,
+both compilers still reorder. The cast is therefore made only where both types
+hold the same kind of value wherever both hold one (`views_agree`): scalars of one
+width at one offset, both integers of either sign, or the same type; a byte agrees
+with anything, as C lets a character type read any object. A plain pointee stands
+for an array of itself over the whole record. Two records that disagree keep the
+type error, which a compiler reports, unless one is a headless record, which was
+cast before.
+
+A callee that later takes the type its callers pass (`calleevote`, below) leaves
+a cast to its former type at those calls, so each such caller is decompiled once
+more after the rounds (`Ledger::viewers`). Its cast therefore does not keep the
+callee on its own record when the callers pass one of the C library's
+(`kuna_calleevote.rs (keep_own_records)`).
+
+Joining two such records into one was measured
 and not kept: a caller that took its callees' members into its own record
 removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
 grew superseded the callees' views, so the convergence sweep decompiled 85
