@@ -193,6 +193,9 @@ mod call_array_extent;
 #[path = "sparc_delay_slot_storage.rs"]
 mod sparc_delay_slot_storage;
 
+#[path = "delay_slot_mapping.rs"]
+mod delay_slot_mapping;
+
 #[path = "call_wide.rs"]
 mod call_wide;
 

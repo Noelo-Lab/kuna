@@ -854,8 +854,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -990,6 +989,21 @@ count. A checked map can rule out bytes, not provide missing ones.
 length gets no reuse key: its encoding and incoming context alone do not
 determine its meaning. A missing selector stops that decode path as a bad
 instruction, leaving the function's other paths available.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.

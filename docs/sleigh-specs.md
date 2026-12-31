@@ -8,8 +8,9 @@ the places that have to change with them. Concrete examples are cited by commit.
 
 For the SLEIGH language itself (tokens, constructors, context, p-code semantics), read
 Ghidra's manual: <https://ghidra.re/ghidra_docs/languages/html/sleigh.html>. `slacomp`
-compiles the same language, so it applies unchanged. This page covers only what is
-specific to kuna.
+compiles the same language, so it applies unchanged, and adds one directive
+([Delay slots counted in instructions](#delay-slots-counted-in-instructions)). This
+page covers only what is specific to kuna.
 
 ## The files of a module
 
@@ -52,6 +53,38 @@ prints each instruction's bytes, disassembly and p-code before any analysis
 only into `decompile`, `decompile-all`, `decompile-project` and `functions`, with
 `--raw-image --target <id> --base <vma>`; `specs/Ghidra/Processors/Cortus/README.md`
 shows a full example.
+
+## Delay slots counted in instructions
+
+`delayslot(n)` takes instructions until they fill at least `n` bytes. `delayslot(1)`
+already takes one whole instruction, as in MIPS16. For two or more variable-width
+slots a byte minimum may not work: one six-byte instruction and two three-byte
+instructions occupy the same space. `delayslot_issues(n)` takes exactly `n` instructions:
+
+```
+:call dest is op=0x13; dest { link = inst_next; delayslot_issues(2); call dest; }
+```
+
+- `n` is a constant from 1 to 15. One constructor's main p-code section may split
+  a group into successive `delayslot_issues` directives totalling at most 15.
+  For example, `delayslot_issues(2); r0 = 1; delayslot_issues(1);` writes `r0`
+  after the second slot and before the third. Do not mix byte and issue counts
+  or distribute a group across different constructors.
+- Segments own their instructions in source order. A local branch that skips
+  a segment skips its effects, not its bytes. A loop around a segment runs
+  those same instructions again. To run the same slot on either path, join
+  the paths before a single directive.
+- In the branch's p-code, `inst_next` is the address after the last slot. In a
+  disassembly action (`[ reloc = inst_next + simm; ]`) it is the address after the branch's
+  own encoding. In both, a slot instruction sees the address after itself.
+- Decoding fails, and changes no context, when a slot is not fully mapped, has no
+  length, or has delay slots of its own. A counted slot may branch to a local
+  p-code label, but cannot jump, call or return to another instruction.
+- Each instruction of the group gets its own temporaries, so a condition the branch
+  computed before its slots survives a slot that uses the same constructor.
+
+Ghidra's compiler does not know the directive. Use `delayslot` in a module that must
+also compile there.
 
 ## Adding a module Ghidra does not have
 

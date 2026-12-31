@@ -53,11 +53,13 @@ pub enum PcodeOpc {
 }
 
 /// Constant-op constants the grammar passes to `pcode.createOpConst`
-/// (`BUILD`, `DELAY_SLOT`; slghparse.y:378,381).
+/// (`BUILD`, `DELAY_SLOT`; slghparse.y:378,381). `DelayIssues` is kuna's
+/// `delayslot_issues`, which counts whole instructions instead of bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstOp {
     Build,
     DelaySlot,
+    DelayIssues,
 }
 
 /// A symbol id in the driver's `SymbolTable` (alias of
@@ -1144,6 +1146,15 @@ impl SleighParser {
                 self.expect(d, TokenKind::Char1(b';'))?;
                 d.trace("pcode.createOpConst/DELAY");
                 Ok(d.pcode_create_op_const(ConstOp::DelaySlot, v))
+            }
+            TokenKind::DelayslotIssuesKey => {
+                self.next(d)?;
+                self.expect(d, TokenKind::Char1(b'('))?;
+                let v = self.expect_integer(d)?;
+                self.expect(d, TokenKind::Char1(b')'))?;
+                self.expect(d, TokenKind::Char1(b';'))?;
+                d.trace("pcode.createOpConst/DELAY_ISSUES");
+                Ok(d.pcode_create_op_const(ConstOp::DelayIssues, v))
             }
             TokenKind::GotoKey => {
                 self.next(d)?;
