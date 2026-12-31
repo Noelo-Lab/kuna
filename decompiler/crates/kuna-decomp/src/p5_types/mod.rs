@@ -37,6 +37,7 @@ pub mod kuna_roundingops; // (kuna) a rounding user op p-code has no operator fo
 pub mod kuna_floatglobals; // (kuna) a global the program only moves through float registers is a float
 pub mod kuna_floatbits; // (kuna) a helper that only works on a float's bits keeps the float
 pub mod kuna_zextreturn; // (kuna) a return the convention zero-extends only when unsigned is unsigned
+pub(crate) mod kuna_resultsign; // (kuna) a function that returns a negative number returns a signed one
 pub mod kuna_ptrfromuse; // (kuna) type a dereferenced-only function input as a pointer
 pub mod kuna_valuewitness; // (kuna) a Swift value witness table load through metadata is typed
 pub mod kuna_libcfit; // (kuna) a libc aggregate vote declines where the caller reads past its end

@@ -86,7 +86,7 @@ a100300000030504300000c38d742600a1003000008b1504300000c38d7426008b442404a3043000
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="varhomes #1: a value reloaded from its frame slot for each use lives in the slot" min="1" max="1">^unsigned int slot_home\(void\) // return-dupe$
+<stringmatch name="varhomes #1: a value reloaded from its frame slot for each use lives in the slot" min="1" max="1">^int4 slot_home\(void\) // return-dupe$
 ^\{$
 ^  int4 v1; // stack - 0x10$</stringmatch>
 <stringmatch name="varhomes #2: a value pushed from a saved register lives in the register" min="1" max="1">^  int4 v1; // ebx$</stringmatch>
@@ -100,7 +100,7 @@ a100300000030504300000c38d742600a1003000008b1504300000c38d7426008b442404a3043000
 <stringmatch name="varhomes #10: all lists the global" min="1" max="1">^  int4 v1; // esi \| ram 0x3000 \| stack - 0x8$</stringmatch>
 <stringmatch name="varhomes #11: the slot's statements are the same in both passes" min="2" max="2">^  v1 = make_value\(\);$
 ^  if \(!v1\)$
-^    return 0xffffffff;$
+^    return -1;$
 ^  sink\(v1\);$
 ^  sink\(v1\);$
 ^  return 0;$</stringmatch>

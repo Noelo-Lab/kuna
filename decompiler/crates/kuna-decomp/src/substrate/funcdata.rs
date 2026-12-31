@@ -836,6 +836,9 @@ pub struct Funcdata {
     kuna_float_return_withdrawn: bool,
     /// (kuna `voidret`) Whether a caller computes with what this function returns.
     kuna_return_computed_with: bool,
+    /// (kuna `signedness`) The returned values made the result signed
+    /// ([`crate::kuna_resultsign`]); inference had left the sign open or unsigned.
+    kuna_signed_result: bool,
     /// (kuna `floatbits`) An inference pass typed this function's return a
     /// float because its float-register input reaches it only through bit ops.
     kuna_float_bits_return: bool,
@@ -1263,6 +1266,7 @@ impl Funcdata {
             kuna_forced_return_planted: Vec::new(),
             kuna_float_return_withdrawn: false,
             kuna_return_computed_with: false,
+            kuna_signed_result: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
@@ -2905,6 +2909,16 @@ impl Funcdata {
     /// [`Self::take_active_output`].
     pub fn restore_active_output(&mut self, active: ParamActive) {
         self.activeoutput = Some(active);
+    }
+
+    /// (kuna `signedness`) Did the returned values make the result signed?
+    pub fn kuna_signed_result(&self) -> bool {
+        self.kuna_signed_result
+    }
+
+    /// (kuna `signedness`) Record what [`Self::kuna_signed_result`] answers.
+    pub fn kuna_set_signed_result(&mut self, signed: bool) {
+        self.kuna_signed_result = signed;
     }
 
     /// Number of sub-function call specifications (C++ `Funcdata::numCalls`,
