@@ -2863,6 +2863,7 @@ impl ArchContext {
         let Ok(loader) = loader.try_borrow() else { return true };
         let holds = |section: &kuna_sleigh::loadimage::LoadImageSection, addr: &Address| {
             addr.get_offset().wrapping_sub(section.address.get_offset()) < section.size
+                && addr.get_space().zip(section.address.get_space()).is_some_and(|(a, b)| Rc::ptr_eq(a, b))
         };
         loader.open_section_info();
         let mut verdict = true;

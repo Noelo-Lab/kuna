@@ -5767,7 +5767,9 @@ dynamic-relocation slots whose value the linker itself computed (§1.2), which i
 what turns a call through a relocated GOT slot back into a named call, or when the
 read lies entirely inside the image's executable read-only memory (`litpoolconst`,
 §1.2), which is what renders an ARM literal-pool constant as its value — expands
-*volatile* access into its user-op form. An external-reference Varnode skips the
+*volatile* access into its user-op form. Both loader exceptions apply only to
+the primary image space, not to a separate memory at the same byte offset.
+An external-reference Varnode skips the
 entire read-only fill branch, including program-wide `readonly`, `dynrelocs` and
 `litpoolconst`: the mark says a loader supplies the run-time target, so file bytes
 cannot replace its symbolic identity. This is load-bearing for a PE IAT placed in

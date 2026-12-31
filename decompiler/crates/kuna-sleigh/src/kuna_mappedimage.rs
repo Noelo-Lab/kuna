@@ -10,11 +10,16 @@
 //! [`MappedRegion`] as stated: backed regions from their own buffers,
 //! zero-filled regions as zeros, and every other address as unmapped.
 //!
-//! Each region is one section (`CODE` when executable, `NOLOAD` when
+//! Each primary region is one section (`CODE` when executable, `NOLOAD` when
 //! zero-filled, `READONLY` when byte-backed without write access) and one
 //! segment with its access. Only a byte-backed region without write access is
 //! read-only, so a load from a zero-filled region is never folded to the zeros
 //! it serves.
+//!
+//! Other address spaces can have independent maps at the same offsets.
+//! Only the primary map supplies decoder padding and the flat analysis views,
+//! including [`LoadImage::get_next_section`]. Use [`MappedLoadImage::spaces`]
+//! to enumerate regions with their spaces.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,8 +37,8 @@ enum MappedBacking {
     Zero(u64),
 }
 
-/// One region of a memory map, in byte addresses of the code space (already
-/// scaled by `word_size` from target address units).
+/// One region of a memory map, in byte offsets of its own space (already
+/// scaled by that space's `word_size` from target address units).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MappedRegion {
     address: u64,
@@ -209,10 +214,9 @@ impl MappedBytes {
         }
         true
     }
-}
 
-impl ImageBytes for MappedBytes {
-    fn fill_span(&self, dst: &mut [u8], start: u64) -> usize {
+    // Only a decoder fetch may read ahead into an unmapped gap or tail.
+    fn fill(&self, dst: &mut [u8], start: u64, pad: bool) -> usize {
         let mut done = 0usize;
         while done < dst.len() {
             let Some(addr) = start.checked_add(done as u64) else {
@@ -235,10 +239,8 @@ impl ImageBytes for MappedBytes {
                     }
                     done += run;
                 }
+                _ if done == 0 || !pad => return dst.len() - done,
                 Some(next) => {
-                    if done == 0 {
-                        return dst.len();
-                    }
                     let gap = usize::try_from(next.address - addr)
                         .unwrap_or(usize::MAX)
                         .min(dst.len() - done);
@@ -246,15 +248,18 @@ impl ImageBytes for MappedBytes {
                     done += gap;
                 }
                 None => {
-                    if done == 0 {
-                        return dst.len();
-                    }
                     dst[done..].fill(0);
                     return 0;
                 }
             }
         }
         0
+    }
+}
+
+impl ImageBytes for MappedBytes {
+    fn fill_span(&self, dst: &mut [u8], start: u64) -> usize {
+        self.fill(dst, start, true)
     }
 
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
@@ -273,6 +278,7 @@ pub struct MappedLoadImage {
     label: String,
     bytes: Arc<MappedBytes>,
     spaceid: Option<Rc<AddrSpace>>,
+    secondary: Vec<(Rc<AddrSpace>, Arc<MappedBytes>)>,
     cursection: Cell<usize>,
 }
 
@@ -283,26 +289,70 @@ impl MappedLoadImage {
             label: label.to_string(),
             bytes: Arc::new(bytes),
             spaceid: None,
+            secondary: Vec::new(),
             cursection: Cell::new(0),
         }
     }
 
-    /// Attach the image to the space its region addresses name.
+    /// Attach the primary map to its space. Switching to another engine's
+    /// space also detaches the old engine's secondary maps.
     pub fn attach_to_space(&mut self, id: Rc<AddrSpace>) {
+        if self
+            .spaceid
+            .as_ref()
+            .is_some_and(|old| !Rc::ptr_eq(old, &id))
+        {
+            self.secondary.clear();
+        }
         self.spaceid = Some(id);
     }
 
-    /// The regions, sorted by address.
+    /// Map another space from the same engine after attaching the primary.
+    /// Each space index can occur only once, as in a [`RangeList`].
+    pub fn add_space(&mut self, space: Rc<AddrSpace>, bytes: Arc<MappedBytes>) -> Result<(), String> {
+        let Some(primary) = self.spaceid.as_ref() else {
+            return Err("attach the primary space before adding another space".into());
+        };
+        if self
+            .spaces()
+            .any(|(id, _)| id.get_index() == space.get_index())
+        {
+            return Err(format!("space index {} is already mapped", space.get_index()));
+        }
+        for (id, map) in [(primary, &self.bytes), (&space, &bytes)] {
+            if map
+                .regions()
+                .last()
+                .is_some_and(|r| r.end() - 1 > id.get_highest())
+            {
+                return Err(format!("region exceeds the {} address space", id.get_name()));
+            }
+        }
+        self.secondary.push((space, bytes));
+        Ok(())
+    }
+
+    /// All attached maps, primary first, then in insertion order. Iterate
+    /// [`MappedBytes::regions`] on each map for space-qualified sections, or
+    /// clone its `Arc` to retain it after installing the loader.
+    pub fn spaces(&self) -> impl Iterator<Item = (&Rc<AddrSpace>, &Arc<MappedBytes>)> {
+        self.spaceid
+            .iter()
+            .map(|space| (space, &self.bytes))
+            .chain(self.secondary.iter().map(|(space, bytes)| (space, bytes)))
+    }
+
+    /// The primary regions, sorted by address.
     pub fn regions(&self) -> &[MappedRegion] {
         self.bytes.regions()
     }
 
-    /// The bytes the image serves, shared with every reader of the image.
+    /// The primary map, shared with readers of the flat image.
     pub fn bytes(&self) -> &Arc<MappedBytes> {
         &self.bytes
     }
 
-    /// The `(address, size, section_flags)` of every region, matching
+    /// The `(address, size, section_flags)` of every primary region, matching
     /// `ObjectLoadImage::section_snapshot`.
     pub fn section_snapshot(&self) -> Vec<(u64, u64, u32)> {
         self.bytes
@@ -325,8 +375,14 @@ impl LoadImage for MappedLoadImage {
     }
 
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
-        crate::loadimage::supplied_span(self.spaceid.as_ref(), addr, size, |lo, hi| {
-            self.bytes.supplied_covers(lo, hi)
+        let Some((space, bytes)) = addr
+            .get_space()
+            .and_then(|id| self.spaces().find(|(space, _)| Rc::ptr_eq(space, id)))
+        else {
+            return Some(false);
+        };
+        crate::loadimage::supplied_span(Some(space), addr, size, |lo, hi| {
+            bytes.supplied_covers(lo, hi)
         })
     }
 
@@ -337,16 +393,17 @@ impl LoadImage for MappedLoadImage {
                 ptr.len()
             )));
         };
-        match &self.spaceid {
-            Some(own) if Rc::ptr_eq(space, own) => {}
-            _ => {
-                return Err(KunaError::data_unavail(format!(
-                    "Trying to get loadimage bytes from space: {}",
-                    space.get_name()
-                )));
-            }
-        }
-        if self.bytes.fill_span(ptr, addr.get_offset()) != 0 {
+        let remaining = if self.spaceid.as_ref().is_some_and(|id| Rc::ptr_eq(id, space)) {
+            self.bytes.fill_span(ptr, addr.get_offset())
+        } else if let Some((_, bytes)) = self.secondary.iter().find(|(id, _)| Rc::ptr_eq(id, space)) {
+            bytes.fill(ptr, addr.get_offset(), false)
+        } else {
+            return Err(KunaError::data_unavail(format!(
+                "Trying to get loadimage bytes from space: {}",
+                space.get_name()
+            )));
+        };
+        if remaining != 0 {
             let mut errmsg = format!(
                 "Unable to load {} bytes at {}",
                 ptr.len(),
@@ -362,6 +419,8 @@ impl LoadImage for MappedLoadImage {
         self.cursection.set(0);
     }
 
+    /// Primary only: consumers pair these offsets with `shared_bytes`.
+    /// The last record is valid even though it returns `false`.
     fn get_next_section(&self, record: &mut LoadImageSection) -> bool {
         let index = self.cursection.get();
         let regions = self.bytes.regions();
@@ -389,16 +448,10 @@ impl LoadImage for MappedLoadImage {
     }
 
     fn get_readonly(&self, list: &mut RangeList) {
-        let Some(space) = self.spaceid.as_ref() else {
-            return;
-        };
-        for region in self
-            .bytes
-            .regions()
-            .iter()
-            .filter(|region| region.is_readonly())
-        {
-            list.insert_range(Rc::clone(space), region.address, region.end() - 1);
+        for (space, bytes) in self.spaces() {
+            for region in bytes.regions().iter().filter(|region| region.is_readonly()) {
+                list.insert_range(Rc::clone(space), region.address, region.end() - 1);
+            }
         }
     }
 
@@ -499,6 +552,119 @@ mod tests {
         assert_eq!(exec_sec_flags & section_flags::READONLY, 0);
         assert_ne!(exec_seg_flags & section_flags::CODE, 0);
         assert_ne!(exec_seg_flags & section_flags::NOLOAD, 0);
+    }
+
+    #[test]
+    fn independent_maps_share_offsets_but_not_coverage_or_permissions() {
+        let code = space("program", 1, 3);
+        let data = space("data", 2, 2);
+        let ports = space("ports", 3, 1);
+        let ext = space("external", 4, 2);
+        let mut image = MappedLoadImage::new(
+            "board",
+            MappedBytes::new(vec![MappedRegion::bytes(6, [7, 8, 9]).executable(true)]).unwrap(),
+        );
+        image.attach_to_space(Rc::clone(&code));
+        let ram = Arc::new(
+            MappedBytes::new(vec![
+                MappedRegion::bytes(6, [1, 2]).writable(true),
+                MappedRegion::bytes(8, [3, 4]),
+                MappedRegion::bytes(12, [5, 6]),
+            ])
+            .unwrap(),
+        );
+        let io = MappedBytes::new(vec![MappedRegion::zero_filled(6, 1).writable(false)]).unwrap();
+        let rom = MappedBytes::new(vec![MappedRegion::bytes(6, [11, 12])]).unwrap();
+        image.add_space(Rc::clone(&data), Arc::clone(&ram)).unwrap();
+        image.add_space(Rc::clone(&ports), Arc::new(io)).unwrap();
+        image.add_space(Rc::clone(&ext), Arc::new(rom)).unwrap();
+
+        let at = |id: &Rc<AddrSpace>| Address::new(Rc::clone(id), 6);
+        assert_eq!(image.load(3, &at(&code)).unwrap(), [7, 8, 9]);
+        assert_eq!(image.load(4, &at(&data)).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(image.load(1, &at(&ports)).unwrap(), [0]);
+        assert_eq!(image.load(2, &at(&ext)).unwrap(), [11, 12]);
+        assert_eq!(image.supplied_bytes(&at(&code), 4), Some(false));
+        assert_eq!(image.supplied_bytes(&at(&data), 4), Some(true));
+        assert_eq!(image.supplied_bytes(&at(&ports), 1), Some(false)); // zeros, not image bytes
+        assert_eq!(image.supplied_bytes(&at(&ext), 3), Some(false));
+        assert!(image.load(3, &at(&ext)).is_err());
+        let hole = Address::new(Rc::clone(&data), 10);
+        assert!(image.load(1, &hole).is_err());
+        assert!(image.load(8, &at(&data)).is_err());
+        assert_eq!(image.supplied_bytes(&at(&data), 8), Some(false));
+        let foreign = space("data", 2, 2);
+        assert!(image.load(1, &at(&foreign)).is_err());
+        assert_eq!(image.supplied_bytes(&at(&foreign), 1), Some(false));
+
+        let mut readonly = RangeList::new();
+        image.get_readonly(&mut readonly);
+        assert!(readonly.in_range(&at(&code), 3));
+        assert!(!readonly.in_range(&at(&data), 1));
+        assert!(readonly.in_range(&Address::new(Rc::clone(&data), 8), 2));
+        assert!(!readonly.in_range(&hole, 1));
+        assert!(!readonly.in_range(&at(&ports), 1));
+        assert!(readonly.in_range(&at(&ext), 2));
+        assert!(image
+            .spaces()
+            .any(|(id, map)| Rc::ptr_eq(id, &data) && Arc::ptr_eq(map, &ram)));
+
+        let mut flat = [0xff; 8];
+        assert_eq!(image.shared_bytes().unwrap().fill_span(&mut flat, 6), 0);
+        assert_eq!(flat, [7, 8, 9, 0, 0, 0, 0, 0]);
+        let code_flags = section_flags::CODE | section_flags::READONLY;
+        assert_eq!(image.section_snapshot(), [(6, 3, code_flags)]);
+        assert_eq!(image.get_segments(), [(6, 3, code_flags)]);
+        let mut record = LoadImageSection::default();
+        image.open_section_info();
+        assert!(!image.get_next_section(&mut record));
+        assert_eq!(record.address, at(&code));
+        assert_eq!((record.size, record.flags), (3, code_flags));
+        assert!(!image.get_next_section(&mut record));
+        assert_eq!(record.size, 0);
+        image.close_section_info();
+    }
+
+    fn space(name: &str, index: i32, word_size: u32) -> Rc<AddrSpace> {
+        use kuna_base::space::{addrspace_flags, spacetype};
+
+        Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR,
+            name,
+            false,
+            1,
+            word_size,
+            index,
+            addrspace_flags::hasphysical,
+            1,
+            1,
+        ))
+    }
+
+    #[test]
+    fn rejects_conflicting_maps_and_truncated_words() {
+        let code = space("program", 1, 3);
+        let data = space("data", 2, 2);
+        let word = Arc::new(MappedBytes::new(vec![MappedRegion::bytes(510, [1, 2])]).unwrap());
+        let mut image = MappedLoadImage::new("board", flash_and_ram());
+        assert!(image.add_space(Rc::clone(&data), Arc::clone(&word)).is_err());
+        image.attach_to_space(Rc::clone(&code));
+        assert!(image.add_space(Rc::clone(&data), Arc::clone(&word)).is_err());
+
+        let mut image = MappedLoadImage::new("board", MappedBytes::new(vec![]).unwrap());
+        image.attach_to_space(Rc::clone(&code));
+        assert!(image.add_space(Rc::clone(&code), Arc::clone(&word)).is_err());
+        let past_end = MappedBytes::new(vec![MappedRegion::bytes(511, [3, 4])]).unwrap();
+        assert!(image.add_space(Rc::clone(&data), Arc::new(past_end)).is_err());
+        image.add_space(Rc::clone(&data), Arc::clone(&word)).unwrap();
+        assert!(image.add_space(space("other", 2, 2), word).is_err());
+        let last = Address::new(data, 510);
+        assert_eq!(image.load(2, &last).unwrap(), [1, 2]);
+        assert_eq!(image.supplied_bytes(&last, 2), Some(true));
+        assert_eq!(image.supplied_bytes(&last, 3), Some(false));
+        assert!(image.load(3, &last).is_err());
+        image.attach_to_space(space("program", 1, 3));
+        assert!(image.load(1, &last).is_err());
     }
 
     #[test]

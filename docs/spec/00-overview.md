@@ -4040,10 +4040,12 @@ overlap in memory, none of them ending on the last byte of a 64-bit space
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros,
 unless a context assignment reads its tokens: the map does not supply those bytes);
-at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
-to the default code space (unified-space targets; Harvard architectures with
-separate data spaces are not modeled). Addresses arrive in target address units
-and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+at least one executable region is present; and at least one entry or vector table seeds discovery.
+Ordinary regions, entries and vector tables attach to the default code space.
+`LoadMap::data_region` places non-executable regions in another SLEIGH memory
+space. Each space has its own address units and overlap checks. For example,
+AVR code word `0x100` and byte `0x200` in `mem` have the same byte offset but
+can hold different bytes. `MappedBytes` and `ImageView` walks report byte offsets;
 32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
 executable ranges. Read-only and literal-pool folding apply only to byte-backed
 regions without write access, so zero-filled RAM or ROM regions never fold to
@@ -4068,7 +4070,7 @@ exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
 across any table points at the same handler; explicit `LoadEntry` names win over
 table names even after symbol-name sanitization, and the first table keeps any
 CMSIS name two tables would both claim.
-A memory-map program exposes its regions through
+A memory-map program exposes its primary regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,

@@ -8,14 +8,12 @@
 //! file, separate firmware images, or buffers built in memory without Kuna
 //! touching the filesystem.
 //!
-//! All regions attach to the target's default code space (suited to
-//! unified-address-space targets such as ARM, x86, RISC-V, MIPS, PowerPC and
-//! MSP430; on Harvard architectures with separate data spaces, RAM and
-//! peripheral spaces are not modeled here). Addresses in [`LoadMap`] are in
-//! the target's address units, as `bootstrap_from_raw`'s base and entries are,
-//! while sizes are in bytes; once loaded, `MappedBytes` and whole-image walks
-//! (`ImageView`) operate in byte offsets.
+//! Regions attach to the default code space unless [`LoadMap::data_region`]
+//! names another memory space. Addresses count the named space's address
+//! units, sizes count bytes. The flat whole-image view covers only the
+//! default code space and uses byte offsets.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The regions of memory an image occupies and the entries and vector tables
@@ -23,8 +21,10 @@ use std::sync::Arc;
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadMap {
-    /// The regions, which must not overlap in memory.
+    /// Non-overlapping regions in the default code space.
     pub regions: Vec<LoadRegion>,
+    /// Additional non-executable regions, grouped by SLEIGH memory space.
+    pub data_regions: BTreeMap<String, Vec<LoadRegion>>,
     /// Addresses where code starts, each inside an executable region.
     pub entries: Vec<LoadEntry>,
     /// Hardware vector tables whose handlers seed discovery alongside
@@ -41,6 +41,15 @@ impl LoadMap {
     /// Append a region to the map.
     pub fn region(mut self, region: LoadRegion) -> Self {
         self.regions.push(region);
+        self
+    }
+
+    /// Map data in a separate memory space, using the space's own address
+    /// units. For example, an AVR map can have flash at code word `0x100`
+    /// and `.data_region("mem", LoadRegion::bytes(0x200, [42]))` at the
+    /// same byte offset. Only regions within one space must be disjoint.
+    pub fn data_region(mut self, space: impl Into<String>, region: LoadRegion) -> Self {
+        self.data_regions.entry(space.into()).or_default().push(region);
         self
     }
 

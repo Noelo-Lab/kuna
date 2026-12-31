@@ -602,6 +602,9 @@ fn in_section_of_reads_the_section_that_holds_the_first_address() {
     assert!(!ctx.in_section_of(&addr(&ram, 0x1010), &addr(&ram, 0x9000)));
     assert!(!ctx.in_section_of(&addr(&ram, 0x9000), &addr(&ram, 0x1010)));
     assert!(ctx.in_section_of(&addr(&ram, 0x4000), &addr(&ram, 0x9000)), "no section holds it");
+    let data = space(3);
+    assert!(!ctx.in_section_of(&addr(&ram, 0x1010), &addr(&data, 0x1010)));
+    assert!(ctx.in_section_of(&addr(&data, 0x1010), &addr(&data, 0x9000)), "no DATA sections");
 }
 
 #[test]

@@ -15032,6 +15032,13 @@ the C++ inheritance chain modeled by composition:
   byte-backed without write access) and one segment; `get_readonly` reports only
   byte-backed regions without write access, so zero-filled regions read as zero
   bytes without folding into constants.
+  Each additional memory has its own non-executable regions and permissions.
+  `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
+  handles, not merely their indices. Flat section lists, segments and whole-image
+  walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  A hole in a secondary space ends a read; only instruction fetches in the primary
+  map can use padding. Emulated integer loads ask for the operand's own width,
+  so a final table entry needs no bytes from the next region.
 
 (kuna) **Image views for whole-image walks.**
 `decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the
