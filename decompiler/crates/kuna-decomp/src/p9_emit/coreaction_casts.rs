@@ -397,6 +397,11 @@ fn get_input_cast_op(
             let cast = strat
                 .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
                 .filter(|_| !(call && crate::p6_variables::kuna_libcslot::passes_as_its_record(&reqtype, &curtype)));
+            if opc == OpCode::CPUI_CALLIND && slot == 0 {
+                if let Some(ty) = crate::kuna_calltargettype::stated_target_cast(data, op, &curtype, cast.is_some()) {
+                    return Some(ty);
+                }
+            }
             crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))

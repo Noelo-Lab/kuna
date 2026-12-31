@@ -1992,6 +1992,14 @@ passes every parameter in the storage the type lays it out in. A call whose
 type could not be built (a float held as an integer, an argument printed as a
 member of the union it points at) stays a call of a `void *`.
 
+A prototype stated at the call casts a target that is already a function pointer
+of another type, too: with a slot declared `void (*hook)(void)` and `callproto
+0x1009 int invoke(int)`, that call reads `(*(int (*)(int))hook)(0x11)`, while the
+slot and its other calls keep their type (`stated_target_cast`, asked first for
+slot 0 of a CALLIND). A target of the stated type takes no cast, and neither
+does a call whose argument count or storage the statement does not match
+(`tests/stages/kuna-callprotocast.xml`).
+
 The types a call states name records the way the variables passed to it do,
 and a record that points back at itself (`struct variable`, whose
 `assign_func` takes a `struct variable *`) is held twice by the factory: the
