@@ -8265,7 +8265,8 @@ impl FuncCallSpecs {
         let site = self.op_addr(data);
         let shared = self.shares_site(data);
         if !shared {
-            data.get_override_mut().insert_indirect_override(site.clone(), newfd_entry);
+            // (kuna) Until a re-flow brings paths this pass does not have.
+            data.get_override_mut().insert_resolved_call(site.clone(), newfd_entry);
         }
 
         // Try our best to merge existing prototype with the one just handed.
