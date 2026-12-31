@@ -4204,7 +4204,8 @@ resumes on 4 and a Thumb listing that has decoded a 2-byte row resumes on 2.
 Before the first decoded row it is what the instruction set needs: 4 on AArch64,
 A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V. A row ends early where the code
 switches between A32 and Thumb (or MIPS32 and MIPS16) or a known function starts,
-and bytes that would decode across such a switch are a `.byte` row up to it.
+and bytes that would decode across a switch that a `$a` or `$t` mapping symbol marks
+are a `.byte` row up to it.
 In raw word-addressed images an undecoded row runs to the next CODE word.
 Staying on the grid is also what lets the literal pool below be recognized at
 all: a pool word is only folded when it starts a decoded row.

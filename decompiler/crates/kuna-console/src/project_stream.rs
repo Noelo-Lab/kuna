@@ -22,7 +22,7 @@ use std::io::{self, Write};
 
 use kuna_sleigh::loadimage::section_flags;
 
-use crate::disasm::{instruction_grid, mode_switch_within, resume_span};
+use crate::disasm::{crosses_marked_switch, instruction_grid, resume_span};
 use crate::engine::{ConsoleProgram, FunctionEntry};
 use crate::project::{self, AssemblyScratch, FuncResult};
 
@@ -296,7 +296,7 @@ fn sweep_one(
     }
     // Never decode across the next label (a mis-sync would otherwise swallow a
     // function label into an instruction's byte extent), a function's end, the
-    // section end or a switch between A32 and Thumb.
+    // section end or a switch between A32 and Thumb that a mapping symbol marks.
     let next_label = labels.range(addr + 1..).next().map(|(&a, _)| a);
     let next_end = ends.range(addr + 1..).next().map(|(&a, _)| a);
     let next_stop = next_label.into_iter().chain(next_end).fold(end, u64::min);
@@ -304,7 +304,7 @@ fn sweep_one(
         Ok(len)
             if len > 0
                 && addr + len as u64 <= next_stop
-                && mode_switch_within(prog, addr, len as u64).is_none() =>
+                && !crosses_marked_switch(prog, addr, len as u64) =>
         {
             scratch.flush_db(out);
             prog.read_bytes_into(addr, len as usize, &mut scratch.raw);

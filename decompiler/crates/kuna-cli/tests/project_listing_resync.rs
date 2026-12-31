@@ -102,6 +102,14 @@ fn an_arm_listing_does_not_step_over_a_switch_to_thumb() {
     );
 }
 
+/// The mode inferred for a stripped image switches inside the A32 `cmp`, which
+/// is no proof against an instruction that decodes.
+#[test]
+fn an_inferred_switch_does_not_split_an_arm_instruction() {
+    let rows = exported(Path::new(&fixture("modeguess_arm_le32")), &[]);
+    assert_eq!(rows[5..], ["1000c: cmp r1,#0x0", "10010: movw r3,#0x26c9", "10014: bx lr"], "{rows:?}");
+}
+
 #[test]
 fn a_compressed_riscv_listing_resumes_on_the_next_halfword() {
     assert_eq!(

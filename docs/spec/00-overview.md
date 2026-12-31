@@ -2524,7 +2524,9 @@ to four where the context at the address selects the uncompressed encoding (`TMo
 `ISA_MODE` or `vle` clear), or one word on a word-addressed raw image. Resuming one
 byte later, which is right only on x86 and other unaligned languages, put every
 AArch64 instruction after a data word off its address up to the next label. Data that
-decodes across a switch of instruction set prints as `db` up to the switch. `kuna
+decodes across a switch of instruction set prints as `db` up to the switch only where
+an ARM `$a` or `$t` mapping symbol marks it (`crosses_marked_switch`), because the
+switches inferred for a stripped image can fall inside a real A32 instruction. `kuna
 disassemble` uses the same step until it has decoded a row, and then the alignment its
 rows share, with the same early ends. The sweep is still linear: data that happens to
 decode prints as instructions, because the functions a run found are not proof that

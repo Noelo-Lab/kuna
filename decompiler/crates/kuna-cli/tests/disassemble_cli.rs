@@ -441,6 +441,16 @@ fn a_refused_row_ends_where_the_instruction_set_switches() {
     assert_eq!(columns(listed[1]), ("0x10012", "0868", "ldr r0,[r1,#0x0]".to_string()), "{text}");
 }
 
+/// A stripped image has only an inferred mode, here wrong two bytes into a real
+/// A32 function's first instruction: what decodes stays an instruction.
+#[test]
+fn an_inferred_switch_does_not_split_an_instruction() {
+    let text = listing(&[&fixture("modeguess_arm_le32"), "0x1000c", "--addr", "--count", "2"]);
+    let listed = rows(&text);
+    assert_eq!(columns(listed[0]), ("0x1000c", "000051e3", "cmp r1,#0x0".to_string()), "{text}");
+    assert_eq!(columns(listed[1]), ("0x10010", "c93602e3", "movw r3,#0x26c9".to_string()), "{text}");
+}
+
 /// After only 4-byte RISC-V rows the listing's grid is four, but a compressed
 /// function can start two bytes into the refused word.
 #[test]

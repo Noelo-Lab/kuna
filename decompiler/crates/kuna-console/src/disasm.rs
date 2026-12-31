@@ -571,7 +571,7 @@ fn decode_rows(
             .filter(|&n| {
                 !region.mapped_end.is_some_and(|m| addr.saturating_add(n as u64) > m)
             })
-            .filter(|&n| mode_switch_within(prog, addr, n as u64).is_none());
+            .filter(|&n| !crosses_marked_switch(prog, addr, n as u64));
         // The bytes are read back separately, so a row is only reported as an
         // instruction when BOTH the decode and the read succeeded — a row can
         // never claim a length it cannot show the bytes for.
@@ -677,31 +677,27 @@ fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
 /// coarse for (a compressed RISC-V entry after a run of 4-byte rows).
 pub(crate) fn resume_span(prog: &ConsoleProgram, addr: u64, grid: u64, end: Option<u64>) -> u64 {
     let span = recovery_span(addr, grid, end);
-    let span = mode_switch_within(prog, addr, span).unwrap_or(span);
+    if span == 1 {
+        return span;
+    }
+    let here = instruction_grid(prog, addr);
     (1..span)
         .find(|skip| {
             let at = addr + skip;
-            at.is_multiple_of(instruction_grid(prog, at)) && prog.function_named_at(at).is_some()
+            let there = instruction_grid(prog, at);
+            at.is_multiple_of(there) && (there != here || prog.function_named_at(at).is_some())
         })
         .unwrap_or(span)
 }
 
-/// How far into the `len` bytes at `addr` the context switches to an
-/// instruction set that can start an instruction there (A32 to Thumb, say). An
-/// instruction that decodes across such a switch is data in front of it.
-pub(crate) fn mode_switch_within(prog: &ConsoleProgram, addr: u64, len: u64) -> Option<u64> {
-    if len <= 2 || prog.arch().translate().get_alignment() != 2 || prog.code_unit_bytes() > 1 {
-        return None;
-    }
-    // One context over all of the bytes, the usual case, holds no switch.
-    let at = Address::new(Rc::clone(prog.arch().manage().get_default_code_space()?), addr);
-    if prog.arch().with_context_db(|db| db.get_context_bounds(&at).2) >= addr + (len - 1) {
-        return None;
-    }
-    let here = instruction_grid(prog, addr);
-    (1..len).filter(|skip| (addr + skip).is_multiple_of(2)).find(|skip| {
-        let there = instruction_grid(prog, addr + skip);
-        there != here && (addr + skip).is_multiple_of(there)
+/// Whether the `len` bytes at `addr` run into an instruction set that a `$a` or
+/// `$t` mapping symbol starts behind them, so that what decodes there is data.
+/// A switch the context only infers is no such proof: in a stripped image it
+/// can fall inside a real A32 instruction.
+pub(crate) fn crosses_marked_switch(prog: &ConsoleProgram, addr: u64, len: u64) -> bool {
+    prog.mode_symbols_within(addr, len).iter().any(|&at| {
+        let there = instruction_grid(prog, at);
+        at.is_multiple_of(there) && there != instruction_grid(prog, addr)
     })
 }
 

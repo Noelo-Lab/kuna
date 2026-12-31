@@ -14454,7 +14454,9 @@ that declares no alignment (`define alignment=1`) keeps the byte-at-a-time
 recovery. The row ends early where an instruction can start inside it: where the
 context switches the instruction set, as at Thumb code at 2 mod 4 that a `$t`
 symbol marks behind A32 data, or at a known function. An instruction that
-decodes across such a switch is listed as data up to it.
+decodes across a switch is listed as data up to it only where an ARM `$a` or `$t`
+symbol marks the switch (`crosses_marked_switch`): the mode inferred for a stripped
+image can change inside a real A32 instruction.
 
 (kuna) The walk also has to carry its own **end of mapped memory**, because the
 load image will not stop it. `LoadImage::load_fill` answers a read that STARTS on
