@@ -1752,12 +1752,12 @@ impl Funcdata {
     // jump-table recovery chain (funcdata_block.cc:444-704)
     // -----------------------------------------------------------------------
 
-    /// Search for a pre-existing jump-table whose op-address matches `op`, and
-    /// link it to `op` (C++ `Funcdata::linkJumpTable`, `funcdata_block.cc:444`).
+    /// Search for the pre-existing jump-table of `op`, and link it to `op`
+    /// (C++ `Funcdata::linkJumpTable`, `funcdata_block.cc:444`).
     /// Returns its index in `jumpvec`.
     pub fn link_jump_table(&mut self, op: OpId) -> Option<usize> {
         let addr = self.obank().get(op)?.get_addr().clone();
-        let idx = self.jumpvec_ref().iter().position(|jt| *jt.get_op_address() == addr)?;
+        let idx = self.find_jump_table_index(op)?;
         // The op's address is `addr` (same op-address).
         self.jumpvec_mut()[idx].set_indirect_op_addr(op, addr);
         Some(idx)
@@ -2705,6 +2705,7 @@ impl Funcdata {
             // A failed re-entry must preserve its followed singleton. An ordinary
             // restart uses the guarded targets established by the late model.
             if self.get_override().multistage_targets(&addr)
+                .filter(|_| !self.shares_transfer_address(op))
                 .is_some_and(|targets| jt.kuna_adopt_multistage_targets(targets, recovered.is_err())) {
                 Ok(())
             } else {
@@ -3401,10 +3402,7 @@ impl Funcdata {
                 if op.code() != OpCode::CPUI_BRANCHIND {
                     continue;
                 }
-                let addr = op.get_addr();
-                let Some(jt) = self.jumpvec_ref().iter().find(|jt| {
-                    jt.get_indirect_op() == Some(branch) || jt.get_op_address() == addr
-                }) else {
+                let Some(jt) = self.find_jump_table(branch) else {
                     continue; // no recovered table: leave today's behavior
                 };
                 if jt.get_default_block() >= 0 || jt.kuna_guard_count() > 0 {
@@ -4844,6 +4842,107 @@ mod tests {
         fd.obank_mut().mark_alive(op);
         fd.bb_insert_op(op, bl, None);
         op
+    }
+
+    /// Computed jumps at `pc`, in p-code order, each ending its own block.
+    fn computed_jumps<const N: usize>(fd: &mut Funcdata, pc: u64) -> [OpId; N] {
+        let ram = ramspace(fd);
+        std::array::from_fn(|_| {
+            let root = fd.bblocks_root_pub();
+            let bl = fd.bblocks_mut().new_block_basic(root);
+            term_op(fd, bl, OpCode::CPUI_BRANCHIND, pcodeop_flags::branch, addr(&ram, pc))
+        })
+    }
+
+    #[test]
+    fn jumps_of_one_instruction_keep_their_own_tables() {
+        let mut fd = build_fd();
+        let at = addr(&ramspace(&fd), 0x1010);
+        let [first, second] = computed_jumps(&mut fd, 0x1010);
+        assert!(fd.shares_transfer_address(first) && fd.shares_transfer_address(second));
+
+        let mut table = crate::jumptable::JumpTable::new(at.clone());
+        table.set_indirect_op_addr(first, at.clone());
+        fd.jumpvec_mut().push(table);
+        assert_eq!(fd.link_jump_table(first), Some(0));
+        // The second jump has none yet, and must not take over the first one's.
+        assert_eq!(fd.link_jump_table(second), None);
+        assert_eq!(fd.get_jump_table(0).get_indirect_op(), Some(first));
+
+        let mut table = crate::jumptable::JumpTable::new(at.clone());
+        table.set_indirect_op_addr(second, at);
+        fd.jumpvec_mut().push(table);
+        assert_eq!((fd.find_jump_table_index(first), fd.find_jump_table_index(second)), (Some(0), Some(1)));
+
+        // Removing one table, as for a jump that becomes a call, leaves the other.
+        fd.remove_jump_table(0);
+        assert_eq!((fd.find_jump_table_index(first), fd.find_jump_table_index(second)), (None, Some(0)));
+    }
+
+    #[test]
+    fn tables_rebuilt_after_a_restart_follow_the_new_jumps() {
+        let mut fd = build_fd();
+        let at = addr(&ramspace(&fd), 0x1010);
+        let old: [OpId; 2] = computed_jumps(&mut fd, 0x1010);
+        for op in old {
+            let mut table = crate::jumptable::JumpTable::new(at.clone());
+            table.set_indirect_op_addr(op, at.clone());
+            fd.jumpvec_mut().push(table);
+        }
+
+        // A restart drops tables and operations, and flow lifts the jumps again.
+        fd.clear_jump_tables();
+        for op in old {
+            fd.op_destroy(op);
+        }
+        let [first, second] = computed_jumps(&mut fd, 0x1010);
+        assert_eq!((fd.link_jump_table(first), fd.link_jump_table(second)), (None, None));
+
+        // Recovered in the other order, each still gets its own.
+        for op in [second, first] {
+            let mut table = crate::jumptable::JumpTable::new(at.clone());
+            table.set_indirect_op_addr(op, at.clone());
+            fd.jumpvec_mut().push(table);
+        }
+        assert_eq!((fd.link_jump_table(first), fd.link_jump_table(second)), (Some(1), Some(0)));
+    }
+
+    #[test]
+    fn a_single_jump_adopts_the_table_of_the_jump_it_replaces() {
+        let mut fd = build_fd();
+        let at = addr(&ramspace(&fd), 0x1010);
+        let [old] = computed_jumps(&mut fd, 0x1010);
+        let mut table = crate::jumptable::JumpTable::new(at.clone());
+        table.set_indirect_op_addr(old, at);
+        fd.jumpvec_mut().push(table);
+        fd.op_destroy(old);
+        // A jump elsewhere does not make the address ambiguous.
+        let [new] = computed_jumps(&mut fd, 0x1010);
+        let [other] = computed_jumps(&mut fd, 0x1020);
+        assert_eq!((fd.link_jump_table(new), fd.link_jump_table(other)), (Some(0), None));
+        assert_eq!(fd.get_jump_table(0).get_indirect_op(), Some(new));
+    }
+
+    #[test]
+    fn a_table_known_by_address_needs_a_single_jump_there() {
+        let mut fd = build_fd();
+        let ram = ramspace(&fd);
+        let [single] = computed_jumps(&mut fd, 0x1010);
+        let [first, second] = computed_jumps(&mut fd, 0x1020);
+        assert!(!fd.shares_transfer_address(single));
+        fd.install_jump_table(addr(&ram, 0x1010)).unwrap();
+        fd.install_jump_table(addr(&ram, 0x1020)).unwrap();
+        assert_eq!(fd.link_jump_table(single), Some(0));
+        assert_eq!(fd.get_jump_table(0).get_indirect_op(), Some(single));
+        assert_eq!((fd.link_jump_table(first), fd.link_jump_table(second)), (None, None));
+        assert_eq!(fd.get_jump_table(1).get_indirect_op(), None);
+
+        // One that became a call can be a jump again after a restart. Once it is
+        // gone, the address names the other.
+        fd.obank_mut().change_opcode(first, TypeOp::new(OpCode::CPUI_CALLIND, 0, "CALLIND"));
+        assert_eq!(fd.link_jump_table(second), None);
+        fd.op_destroy(first);
+        assert_eq!(fd.link_jump_table(second), Some(1));
     }
 
     #[test]

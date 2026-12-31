@@ -154,26 +154,20 @@ fn nzmask_int_right_wide_moderate_shift_ok() {
     assert_eq!(got, u64::MAX >> 6);
 }
 
-/// op.cc:657-669 — INT_SRIGHT with a constant shift count >= 64 on a small
-/// (<= 8 byte) value. The C++ does an unguarded `(fullmask >> sa) ^ fullmask`
-/// (op.cc:668) and relies on x86 masking sa to 6 bits; the Rust `op.rs:1172`
-/// plain `>> sa` panics in debug for sa >= 64. Second instance of the same
-/// missing-wrapping class as INT_RIGHT.
+/// (kuna) INT_SRIGHT by 64 or more leaves copies of the sign bit. The C++ mask
+/// `(fullmask >> sa) ^ fullmask` (op.cc:668) takes the count modulo 64 on x86 and
+/// calls every bit zero.
 #[test]
-fn nzmask_int_sright_const_shift_ge_64_diverges() {
+fn nzmask_int_sright_by_64_keeps_the_unknown_sign() {
     let m = build_manager();
     let mut vbank = VarnodeBank::new(&m, 0).unwrap();
     let mut bank = PcodeOpBank::new();
-    // 8-byte value with an unknown sign bit (nz=full), constant shift 64.
     let inp = freevn(&mut vbank, &m, 8, 0x1000); // nz=full -> sign bit unknown
-    let sh = konst(&mut vbank, &m, 8, 64); // shift amount == 64
+    let sh = konst(&mut vbank, &m, 8, 64);
     let outp = freevn(&mut vbank, &m, 8, 0x2000);
     let id = build_op(&mut bank, OpCode::CPUI_INT_SRIGHT, 0, Some(outp), &[inp, sh], &m);
     let op = bank.get(id).unwrap();
-    // C++ (x86): sa=64 masks to 0; pcode_right(full,64)=0; (full>>0)^full == 0;
-    // resmask == 0 | 0 == 0.
-    let got = get_nz_mask_local(op, &vbank, false, &no_loop);
-    assert_eq!(got, 0u64, "INT_SRIGHT sa>=64 must match x86-masked C++ result");
+    assert_eq!(get_nz_mask_local(op, &vbank, false, &no_loop), u64::MAX);
 }
 
 // ---------------------------------------------------------------------------
