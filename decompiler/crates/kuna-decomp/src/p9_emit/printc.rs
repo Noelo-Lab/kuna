@@ -3413,7 +3413,8 @@ impl PrintC {
     /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
     /// it, the definition the JSON `types` array lists: what this function's
     /// own calls through a field state is cast at those calls, never declared
-    /// here (`kuna_calltargettype`).
+    /// here (`kuna_calltargettype`); a finished batch declares the fields its
+    /// calls agree on, in this text too.
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the

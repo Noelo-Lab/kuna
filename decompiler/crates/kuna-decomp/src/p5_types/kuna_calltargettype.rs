@@ -48,9 +48,9 @@
 //!
 //! A field of a record the target is read from is not: its call is cast to the
 //! call's type at the call ([`bare_call`]), and a function printed alone prints
-//! the record as the factory holds it. A project export, which has every call it
-//! prints, drops the casts and declares the field where they all agree
-//! ([`FieldCall`]).
+//! the record as the factory holds it. A buffered whole-program run, which has
+//! every call it prints, drops the casts and declares the field where they all
+//! agree ([`FieldCall`]).
 //!
 //! A variable that feeds calls of different signatures has no single type, so
 //! it is left alone rather than guessed. So is one whose address is taken, a
@@ -90,7 +90,7 @@ use crate::funcdata::Funcdata;
 
 /// A call through a field of a synthesized record that C cannot call as the
 /// record declares it. Every such call is listed, one whose type is not known
-/// too, so that a project export declares the field only from all of them.
+/// too, so that a whole-program run declares the field only from all of them.
 #[derive(Debug, Clone)]
 pub struct FieldCall {
     pub op: OpId,

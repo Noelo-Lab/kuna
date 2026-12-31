@@ -224,12 +224,19 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
     }
 }
 
-/// The reconciliation of a batch whose header declares the globals and the
-/// records, a project export's: a field every call goes through at one type
-/// loses its casts ([`crate::kuna_calledfields`]), then a named global the
-/// functions read at two types is reconciled ([`crate::kuna_globaltypes`]), and
-/// each moves the calls' recorded sites with it, then the calls. A surface with
-/// no header keeps each function's own spelling and reconciles only the calls.
+/// The reconciliation of a buffered batch's final results: a field every call
+/// goes through at one type loses its casts ([`crate::kuna_calledfields`]), which
+/// moves the calls' recorded sites, then the calls. This batch prints no header,
+/// so each function keeps its own spelling of its globals.
+pub fn reconcile_document(results: &mut [FuncResult]) {
+    crate::kuna_calledfields::reconcile(results);
+    reconcile_pointer_arguments(results);
+}
+
+/// [`reconcile_document`] for a batch whose header declares the globals, a
+/// project export's: a named global the functions read at two types is
+/// reconciled too ([`crate::kuna_globaltypes`]), after the fields and before the
+/// calls, whose sites move with it.
 pub fn reconcile_export(results: &mut [FuncResult]) {
     crate::kuna_calledfields::reconcile(results);
     crate::kuna_globaltypes::reconcile(results);
@@ -489,7 +496,7 @@ fn decompile_batch(
     if opts.want_pointer_arguments && opts.header_carries_types {
         reconcile_export(&mut out);
     } else if opts.want_pointer_arguments {
-        reconcile_pointer_arguments(&mut out);
+        reconcile_document(&mut out);
     }
     out
 }

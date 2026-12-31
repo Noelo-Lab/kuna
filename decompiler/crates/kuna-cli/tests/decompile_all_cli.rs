@@ -11162,3 +11162,92 @@ fn an_export_declares_a_called_field_only_where_every_call_agrees() {
         assert!(out.status.success(), "{} does not compile:\n{}", dir.display(), String::from_utf8_lossy(&out.stderr));
     }
 }
+
+/// Every function of a `--json --tokens` document by its address, checked to be
+/// consistent: its `types` list the records its `code` defines, and its tokens
+/// spell its `code`.
+#[track_caller]
+fn consistent_functions(json: &str) -> std::collections::BTreeMap<u64, serde_json::Value> {
+    let doc: serde_json::Value = serde_json::from_str(json).unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for function in doc["functions"].as_array().unwrap() {
+        let name = &function["name"];
+        let code = function["code"].as_str().unwrap();
+        let types = function["types"].as_array().unwrap().iter().map(|t| t["definition"].as_str().unwrap().trim_end().to_string());
+        assert_eq!(types.filter(|d| d.starts_with("struct ")).collect::<Vec<_>>(), record_blocks(code), "{name}'s types");
+        assert_eq!(function["tokens_error"], serde_json::Value::Null, "{name}'s tokens");
+        let spelled: String = function["tokens"].as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap()).collect();
+        assert_eq!(spelled, code, "{name}'s tokens");
+        out.insert(function["address"].as_u64().unwrap(), function.clone());
+    }
+    out
+}
+
+/// (kuna `calltargettype`) `decompile-all` holds every call it prints, as an
+/// export does: a field every call goes through at one type (`notify`) is
+/// declared so in each function's preamble and `types`, and its calls print
+/// bare; one its calls disagree on (`release`) keeps `void *` and the casts. The
+/// token and line maps follow, `--jobs` and `decompile-graph` print the same,
+/// the bodies do not depend on `structdefs`, and a selection compares its own
+/// calls.
+#[test]
+fn a_whole_binary_answer_declares_a_called_field_only_where_every_call_agrees() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
+    let bin = bin.to_str().unwrap();
+    let sp = specs();
+    let run = |command: &str, options: &[&str]| {
+        let mut args = vec![command, bin, "--sleighpath", sp.as_str()];
+        args.extend_from_slice(options);
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna {command} {options:?} failed: {stderr}");
+        stdout
+    };
+    let cast_one = "  (*(void (*)(long))a0->field_0x20)(a0->field_0x28 + 1);";
+    let cast_two = "  (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);";
+    let notify_one = "  (*a0->field_0x18)(a0->field_0x28 + 3);";
+    let notify_two = "  (*a0->field_0x18)(a0->field_0x28 + 4);";
+    let (held, declared) = ("    void *field_0x20;", "    void (*field_0x18)(long);");
+    let agreed = [(0x1440, cast_one, held), (0x1470, cast_two, held), (0x14a0, notify_one, declared), (0x14d0, notify_two, declared)];
+    let check = |options: &[&str], want: &[(u64, &str, &str)]| {
+        let mut all = vec!["--json", "--tokens", "--option", "structdefs", "on"];
+        all.extend_from_slice(options);
+        let json = run("decompile-all", &all);
+        let functions = consistent_functions(&json);
+        for (address, call, field) in want {
+            let code = functions[address]["code"].as_str().unwrap();
+            for line in [call, field] {
+                assert!(code.lines().any(|l| l == *line), "{options:?} does not print `{line}`:\n{code}");
+            }
+            let one = run("decompile", &[&format!("0x{address:x}"), "--json", "--option", "structdefs", "on"]);
+            let one: serde_json::Value = serde_json::from_str(&one).unwrap();
+            assert_eq!(functions[address]["line_mappings"], one["functions"][0]["line_mappings"], "{options:?}: {address:#x}'s lines");
+        }
+        (json, functions)
+    };
+
+    let (_, functions) = check(&[], &agreed);
+    let finish = functions[&0x1500]["code"].as_str().unwrap();
+    assert!(finish.lines().any(|l| l == held), "finish prints another record:\n{finish}");
+    let text = run("decompile-all", &["--option", "structdefs", "on"]);
+    let bodies = run("decompile-all", &[]);
+    for function in functions.values() {
+        let code = function["code"].as_str().unwrap();
+        assert!(text.contains(code), "the text and the JSON print {} apart:\n{text}", function["name"]);
+        let body = code.rsplit_once("};\n\n").map_or(code, |(_, body)| body);
+        assert!(bodies.contains(body), "structdefs changes {}'s body:\n{bodies}", function["name"]);
+    }
+
+    let (serial, functions) = check(&["--option", "protoorder", "off"], &agreed);
+    let (pooled, _) = check(&["--option", "protoorder", "off", "--jobs", "2"], &agreed);
+    assert_eq!(serial, pooled, "--jobs 2 prints another document");
+    let graph: serde_json::Value = serde_json::from_str(&run("decompile-graph", &["--option", "structdefs", "on"])).unwrap();
+    for row in graph["functions"].as_array().unwrap().iter().filter(|row| row["codeC"].is_string()) {
+        assert_eq!(row["codeC"], functions[&row["address"].as_u64().unwrap()]["code"], "decompile-graph's {}", row["name"]);
+    }
+
+    check(&["--addr", "0x1440", "--addr", "0x1470"], &agreed[..2]);
+    let alone = "  (*a0->field_0x20)(a0->field_0x28 + 1);";
+    let selection = [(0x1440, alone, "    void (*field_0x20)(long);"), agreed[2]];
+    check(&["--addr", "0x1440", "--addr", "0x14a0"], &selection);
+    check(&["--addr", "0x1440", "--addr", "0x14a0", "--jobs", "2"], &selection);
+}

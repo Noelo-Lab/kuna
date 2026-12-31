@@ -1974,25 +1974,36 @@ does not hold. What receives the type then depends on the target:
   record as the factory holds it, `void *field_0x10;`. The field of a declared
   record keeps the type the declaration gives it, and its calls are cast the
   same way.
-- A project export holds every call it prints, so it can compare them
+- A buffered whole-program run (`decompile-project`, `decompile-all`,
+  `decompile-graph`) holds every call it prints, so it can compare them
   (`decompiler/crates/kuna-console/src/kuna_calledfields.rs`). Each call
   through a synthesized record's field is listed on the `Funcdata`
   (`note_field_calls`), one whose type could not be built too, and the printer
   records where each one's cast begins and the field declared with the cast's
-  type (`kuna_pointerargs::FieldSite`). The records reach the export with the
+  type (`kuna_pointerargs::FieldSite`). The records reach the final batch with the
   pointer arguments', through a `--jobs` worker's result frame and its structure
   renaming. Where every call through a field, by the record's name and the
   field's, states one declaration and its cast is where the render recorded it,
-  `reconcile` takes the casts out and the header declares the field
-  `void (*field_0x10)(void);`: the call reads `(*a0->field_0x10)();` and has the
-  type its cast gave it. Otherwise the field stays `void *` and every call keeps
-  its cast. So it does when the type names an enum or a typedef, which the
+  `reconcile` takes the casts out and every definition of the record declares
+  the field `void (*field_0x10)(void);`: the project header, and, with
+  `structdefs on`, each function's preamble and its JSON `types`. The call reads
+  `(*a0->field_0x10)();` and has the
+  type its cast gave it. No line is added or removed, and the token map follows
+  (`decompiler/crates/kuna-console/src/inspect.rs
+  (FuncDetail::follow_called_fields)`). Otherwise the field stays `void *` and
+  every call keeps its cast. So it does when the type names an enum or a typedef, which the
   header can define after the record (`declarable_in_record`). What is compared
-  is the calls the export prints: a selection's are its own functions', and the
+  is the calls the run prints: a selection's are its own functions', and the
   three cases above stay unseen, so the declaration says how the printed C calls
-  the field, not what the record's author declared. `--stream` writes each body
-  before the last call is known, and `decompile-all` prints no header, so both
-  keep the casts.
+  the field, not what the record's author declared. `decompile-project --stream`
+  writes each body before the last call is known, so it keeps the casts.
+  A declared type can name a record that a function printing the definition does
+  not itself use: libpng's `png_read_row` prints
+  `void (*field_0x110)(struct_29 *,struct_30 *,void *);` and no `struct_30`. The
+  preamble of the function whose call states the type defines it, as a declared
+  record's function-pointer member leaves its parameters' records to the
+  functions that use them (11 of 2,579 functions that name a synthesized
+  record, over the ten binaries below).
 
   Before, the preamble declared the fields the function's own calls agreed on
   and the header the fields its functions' calls agreed on, with every call
@@ -2091,10 +2102,14 @@ with the build before them, the `called object is not a function` errors fall
 from 63 to 0, and the casts of `decompile-all`, counted while a call through a
 synthesized record's field still printed bare, from 17,288 to 16,687 (38 added,
 636 removed, most by the record identity; casts on a call's target 28 to 44).
-`decompile-all` casts every such call now: on libz, libpng16 and libtiff
-(amd64 and arm64) under `decompile-all --json --option structdefs on`, the
-casts on a call's target go from 124 to 256, the 132 calls through a field
-that printed bare.
+Where the calls through such a field disagree they are cast now. Over ten
+Ubuntu 24.04 amd64 binaries (libz, libpng16, libtiff, libexpat, libssl, libcurl,
+libjq, sort, grep, diff) `decompile-all` prints 260 calls through a synthesized
+record's field: 247 were bare, 73 of those though another call states another
+type, and 174 are now, each with the type its field is declared with. Compiled
+one by one under their `structdefs` preambles, the 2,579 functions that name such
+a record give 7 `called object is not a function` errors where they gave 82, none
+of the 7 at a call through a field.
 One statement gains an error: in bash's `rl_bind_key` a register variable that
 also holds a keymap entry's function is now typed as that function pointer and
 indexed. The cost is gcc's incompatible-pointer-type warnings, 247 to 312: a

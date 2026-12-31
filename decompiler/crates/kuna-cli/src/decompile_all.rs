@@ -1006,10 +1006,12 @@ pub(crate) fn decompile_targets_pooled(
     cfg.want_pointer_arguments = true;
     cfg.want_tokens = args.omit.tokens;
     let mut pooled = jobs::run_pool(&cfg, &specs, &inventory)?;
-    if want_types && !jobs::Faults::from_env().calls_only() {
+    if jobs::Faults::from_env().calls_only() {
+        kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+    } else if want_types {
         kuna_console::project::reconcile_export(&mut pooled.results);
     } else {
-        kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+        kuna_console::project::reconcile_document(&mut pooled.results);
     }
     Ok(pooled)
 }

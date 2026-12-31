@@ -124,11 +124,11 @@ pub struct FieldSite {
     pub field: String,
     /// The field declared with the type the call is cast to,
     /// `void (*field_0x18)(long)`, or `None` when the render printed no cast or
-    /// a header cannot declare a field so: missing evidence, never agreement.
+    /// a definition cannot declare a field so: missing evidence, never agreement.
     pub declaration: Option<String>,
     /// Where the cast begins.
     pub position: Position,
-    /// The export dropped the cast, so its header must declare the field.
+    /// The batch dropped the cast, so its definitions must declare the field.
     pub bare: bool,
 }
 

@@ -1558,8 +1558,9 @@ export's batch, the one whose header declares the globals, reconciles a named
 global its functions print at two scalar types just before it reconciles
 calls (`project.rs (reconcile_export)`), after the calls through a synthesized
 record's field lose the casts they all agree on (`calltargettype`, chapter
-[05](05-types.md)); `decompile-all` and
-`decompile-graph`, which print no header, keep each function's own spelling.
+[05](05-types.md)). `decompile-all` and
+`decompile-graph`, which print no header, drop those casts too
+(`reconcile_document`) but keep each function's own spelling of its globals.
 libtiff's `tiffcp` reads `compression` as `short` in one function and
 `unsigned short` in another; libtiff reads `Fltsize` as a `float` in one
 function and as the `unsigned int` of its bits in another, and
@@ -5661,8 +5662,10 @@ forward-declaration block first, then bodies, an incomplete struct printing as
 _pad<hexoff>[N];`. Each record is the factory's, which is also what the JSON
 `types` array lists: what the function's own calls through a field state is
 cast at those calls (`calltargettype`, chapter [05](05-types.md)) and never
-declared here. A project export's header declares such a field where all the
-calls the export prints agree. The preamble is
+declared by the render. A project export's header declares such a field where all
+the calls the export prints agree, and so do the preambles and `types` of a
+buffered `decompile-all` or `decompile-graph`, once its batch is final. The
+preamble is
 emitted as whole lines rather than tokens, before
 `begin_function`, because a type definition has no `PcodeOp` or `Varnode` for
 the markup back-end to bind to. A `kuna decompile-project` export therefore
