@@ -4433,7 +4433,10 @@ satisfy the two-block merge condition
    provably identical or complementary —
    `decompiler/crates/kuna-decomp/src/substrate/expression.rs
    (BooleanExpressionMatch::verify_condition)` matches the boolean expressions
-   structurally (complement flips which path is "true");
+   structurally (complement flips which path is "true"). (kuna) Two conditions
+   that mask the lowest bit out of one value match as well, whatever copies and
+   negations follow the mask (`LowBit::of`): Hexagon tests a predicate as
+   `p0 & 1` or its complement, computed anew at each jump;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being

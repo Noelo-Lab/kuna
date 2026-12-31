@@ -440,6 +440,43 @@ pub struct BooleanExpressionMatch {
     matchflip: bool,
 }
 
+/// (kuna) The value whose lowest bit a condition is, or the complement of that bit.
+///
+/// Hexagon tests a predicate by its lowest bit: `if (p0)` is `p0 & 1`, `if (!p0)` its
+/// complement, each computed anew at the jump. Return recovery compares such conditions
+/// before the rules have simplified them.
+struct LowBit {
+    value: VarnodeId,
+    flip: bool,
+}
+
+impl LowBit {
+    /// How many ops [`of`](Self::of) looks through.
+    const MAX_STEPS: usize = 8;
+
+    /// `None` unless `vn` is 0 or 1 because the lowest bit was masked out.
+    fn of(mut vn: VarnodeId, vbank: &VarnodeBank, obank: &PcodeOpBank) -> Option<LowBit> {
+        let (mut masked, mut flip) = (false, false);
+        for _ in 0..Self::MAX_STEPS {
+            let Some(op) = vbank.get(vn).and_then(|v| v.get_def()).and_then(|def| obank.get(def)) else { break };
+            let constant = |n: uintb| {
+                op.get_in(1).and_then(|c| vbank.get(c)).is_some_and(|c| c.is_constant() && c.get_offset() == n)
+            };
+            match op.code() {
+                OpCode::CPUI_COPY => {}
+                OpCode::CPUI_INT_AND if constant(1) => masked = true,
+                OpCode::CPUI_BOOL_NEGATE if !masked => flip = !flip,
+                OpCode::CPUI_INT_XOR | OpCode::CPUI_BOOL_XOR if !masked && constant(1) => flip = !flip,
+                OpCode::CPUI_INT_EQUAL if !masked && constant(0) => flip = !flip,
+                OpCode::CPUI_INT_NOTEQUAL if !masked && constant(0) => {}
+                _ => break,
+            }
+            vn = op.get_in(0)?;
+        }
+        masked.then_some(LowBit { value: vn, flip })
+    }
+}
+
 impl BooleanExpressionMatch {
     /// Maximum depth to trace a boolean expression (C++
     /// `BooleanExpressionMatch::maxDepth = 1`).
@@ -456,10 +493,15 @@ impl BooleanExpressionMatch {
         let op_in1 = obank.get(op).expect("verifyCondition: stale op").get_in(1).expect("verifyCondition: null in");
         let iop_in1 = obank.get(iop).expect("verifyCondition: stale op").get_in(1).expect("verifyCondition: null in");
         let res = BooleanMatch::evaluate(op_in1, iop_in1, Self::MAX_DEPTH, vbank, obank);
-        if res == boolean_match::uncorrelated {
-            return false;
-        }
-        self.matchflip = res == boolean_match::complementary;
+        self.matchflip = if res == boolean_match::uncorrelated {
+            // (kuna) Two tests of the lowest bit of one value.
+            match (LowBit::of(op_in1, vbank, obank), LowBit::of(iop_in1, vbank, obank)) {
+                (Some(a), Some(b)) if a.value == b.value => a.flip != b.flip,
+                _ => return false,
+            }
+        } else {
+            res == boolean_match::complementary
+        };
         if obank.get(op).expect("verifyCondition").is_boolean_flip() {
             self.matchflip = !self.matchflip;
         }
