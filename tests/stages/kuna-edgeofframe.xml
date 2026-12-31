@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- Hand-written. The address of the four bytes below the return address, which the
+     function may use, is stored or passed as a pointer to eight:
+     edge:   lea -4(%rsp),%rax; mov %rax,(%rdi); ret
+     fits:   lea -8(%rsp),%rax; mov %rax,(%rdi); ret
+     above:  lea 8(%rsp),%rax;  mov %rax,(%rdi); ret  (the caller's, no local) -->
+<bytechunk space="ram" offset="0x1000">488d4424fc488907c3</bytechunk>
+<bytechunk space="ram" offset="0x1010">488d4424f8488907c3</bytechunk>
+<bytechunk space="ram" offset="0x1020">488d442408488907c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="edge"/>
+<symbol space="ram" offset="0x1010" name="fits"/>
+<symbol space="ram" offset="0x1020" name="above"/>
+</binaryimage>
+<script>
+<com>parse line extern void edge(long **p);</com>
+<com>parse line extern void fits(long **p);</com>
+<com>parse line extern void above(long **p);</com>
+<com>load function edge</com><com>decompile</com><com>print C</com>
+<com>load function fits</com><com>decompile</com><com>print C</com>
+<com>load function above</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="EDGE OF FRAME #1: the four bytes get a variable" min="1" max="1">^  char v1 \[4\]; // stack - 0x4</stringmatch>
+<stringmatch name="EDGE OF FRAME #2: its address is what is stored" min="1" max="1">^  \*p = \(int8 \*\)v1;</stringmatch>
+<stringmatch name="EDGE OF FRAME #3: no address is left without a declaration" min="0" max="0">&amp;Stack</stringmatch>
+<stringmatch name="EDGE OF FRAME #4: eight bytes that fit keep their type" min="1" max="1">^  int8 v1; // stack - 0x8</stringmatch>
+<stringmatch name="EDGE OF FRAME #5: the caller's side gets no local" min="1" max="1">__builtin_dwarf_cfa\(\)</stringmatch>
+</decompilertest>

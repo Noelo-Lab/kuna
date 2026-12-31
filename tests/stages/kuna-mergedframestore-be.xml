@@ -1,0 +1,14 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default">
+<!-- Hand-written big-endian counterpart of kuna-mergedframestore.xml.
+     lis r8,0x4433; ori r8,r8,0x2211; stw r8,-8(r1); addi r9,r1,-8; li r10,0;
+     cmpwi r10,0; beq +8; mr r9,r4; sth r3,2(r9); lwz r3,-8(r1); blr -->
+<bytechunk space="ram" offset="0x1000">3d004433610822119101fff83921fff8394000002c0a0000418200087c892378b06900028061fff84e800020</bytechunk>
+<symbol space="ram" offset="0x1000" name="low"/>
+</binaryimage>
+<script>
+<com>parse line extern unsigned int low(unsigned int a, unsigned int *p);</com>
+<com>load function low</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="MERGED FRAME STORE BE #1: a store at the higher address writes the lower half" min="1" max="1">CONCAT22\(0x4433,[^;]*\ba\b</stringmatch>
+</decompilertest>

@@ -184,6 +184,7 @@ export class KunaWorkerClient {
       fileName: session.fileName,
       mode: session.mode,
       language: session.language,
+      processor: session.processor,
     });
     this.checkGeneration(generation);
     if (this.session !== session) {
@@ -193,14 +194,25 @@ export class KunaWorkerClient {
     this.workerSession = session;
   }
 
+  /** The processors the Intel HEX file `bytes` can be read as (see kuna-web.js); the open binary stays open. */
+  async targets(bytes) {
+    const generation = this.generation;
+    await this.readyPromise;
+    this.checkGeneration(generation);
+    const result = await this.request('targets', { bytes });
+    this.checkGeneration(generation);
+    return result;
+  }
+
+  /** Open a binary. `processor` (one of `targets`) is for a file that names none. */
   async load(binaryBytes, {
-    fileName = 'binary', mode = 'auto', language = 'auto', assertions = [],
+    fileName = 'binary', mode = 'auto', language = 'auto', assertions = [], processor = null,
   } = {}) {
     const generation = this.generation;
     const bytes = binaryBytes instanceof Uint8Array
       ? binaryBytes
       : new Uint8Array(binaryBytes);
-    const session = { bytes, fileName, mode, language };
+    const session = { bytes, fileName, mode, language, processor };
     this.session = session;
     this.workerSession = null;
     await this.setWorkerSession(generation);
