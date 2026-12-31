@@ -160,3 +160,28 @@ fn a_call_observes_a_declared_register() {
         assert_eq!(body, expected, "{what}: {text}");
     }
 }
+
+/// A callee may set the register behind a return it can skip.
+#[test]
+fn a_write_behind_a_conditional_return_reaches_a_declared_register() {
+    // allocframe / r16 = #0 / call 0x1040 / r2 = #0x3000 / memw(r2) = r16 / dealloc_return
+    let worker: [u32; 6] = [0xa09d_c000, 0x7800_c010, 0x5a00_c01c, 0x7818_c002, 0xa182_d000, 0x961e_c01e];
+    // p0 = cmp.eq(r0,#0) / if (p0) jumpr:nt r31 / r16 = #5, or r1 = #5 / jumpr r31
+    let callee = |set: u32| [0x7500_c000, 0x535f_c000, set, 0x529f_c000];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skipped.bin");
+    for (set, after) in [(0x7800_c0b0, "dat_3000 = state;"), (0x7800_c0a1, "dat_3000 = 0;")] {
+        let mut code: Vec<u8> = worker.iter().flat_map(|w| w.to_le_bytes()).collect();
+        code.resize(0x40, 0);
+        code.extend(callee(set).iter().flat_map(|w| w.to_le_bytes()));
+        std::fs::write(&path, code).unwrap();
+        let (text, err, rc) = common::run_kuna(&[
+            "decompile", path.to_str().unwrap(), "0x1000", "--raw-image", "--target", "Hexagon:LE:32:default",
+            "--base", "0x1000", "--define-function", "0x1000-0x1018=worker", "--define-function",
+            "0x1040-0x1050=other", "--assert", "data [register,0x40] unsigned int state",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        let body: Vec<&str> = text.lines().map(str::trim).filter(|line| line.ends_with(';')).collect();
+        assert_eq!(body, ["state = 0;", "other(a0);", after], "{text}");
+    }
+}
