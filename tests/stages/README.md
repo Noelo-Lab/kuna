@@ -1225,6 +1225,10 @@ nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
 an address that is not a call.
 
+`kuna-callprotocast.xml` states a prototype at a call through a slot declared as
+another function pointer: that call casts the slot, and a slot that already has
+the stated type is called without a cast.
+
 `kuna-e500-call-slots.xml` compares disabled and automatic call-overlap guards
 for scalar arguments and results inside e500's wide registers, and decompiles a
 conditional tail-call wrapper with `exclusivecallret` off and on. The CLI tests
