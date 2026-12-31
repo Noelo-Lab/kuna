@@ -708,6 +708,17 @@ fn edge_in_vn(data: &Funcdata, op: OpId, inslot: int4) -> Option<VarnodeId> {
     }
 }
 
+/// A register copy of this union has one integer representation, regardless
+/// of the selected field. The storage itself keeps its declared type.
+pub(crate) fn union_integer(ty: &Datatype) -> Option<&Rc<Datatype>> {
+    let crate::dtype::DatatypeKind::Union { field } = &ty.kind else { return None };
+    let integer = &field.first()?.field_type;
+    (integer.get_size() == ty.get_size()
+        && matches!(integer.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT)
+        && field.iter().all(|f| f.offset == 0 && Rc::ptr_eq(&f.field_type, integer)))
+        .then_some(integer)
+}
+
 /// C++ `ActionInferTypes::propagateTypeEdge` (coreaction.cc:5328): try to push the
 /// incoming Varnode's temp type across one PcodeOp edge onto the outgoing Varnode.
 /// Returns whether the outgoing temp type was updated *and* the outgoing Varnode is
@@ -729,15 +740,18 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     );
     // (C++ coreaction.cc:5335-5341)  Always give the incoming union/relative-pointer
     // a chance to resolve so the field choice is cached for later facing lookups,
-    // but only adopt the resolved type for the propagation when `op` is not a MULTIEQUAL
-    // marker (a marker keeps the unresolved union flowing through both edges).
+    // preserving the whole type across markers unless the join input was
+    // resolved to the integer common to all fields.
     if alttype.needs_resolution() {
         let res_type = match data.resolve_in_flow(&alttype, op, inslot) {
             Ok(t) => t,
             Err(_) => Rc::clone(&alttype),
         };
         let is_marker = data.obank().get(op).map(|o| o.is_marker()).unwrap_or(false);
-        if !is_marker {
+        if !is_marker || (inslot >= 0 && outslot < 0
+            && data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_MULTIEQUAL)
+            && union_integer(&alttype).is_some_and(|t| Rc::ptr_eq(t, &res_type)))
+        {
             alttype = res_type;
         }
     }
@@ -844,7 +858,7 @@ fn spacebase_pointer(data: &Funcdata, alt_size: int4) -> Option<Rc<Datatype>> {
 
 /// C++ `getSpaceFromConst(op->getIn(0))`: the LOAD/STORE/SEGMENT space operand is
 /// a constant whose offset is the address-space manager index (LOSS-015 model).
-fn space_from_const(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<AddrSpace>> {
+pub(super) fn space_from_const(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<AddrSpace>> {
     let cvn = data.obank().get(op)?.get_in(slot)?;
     let idx = data.vbank().get(cvn)?.get_offset();
     let manage = data.get_arch().manage();
@@ -1496,7 +1510,7 @@ fn propagate_int_add(
 ///   - 1: "add a constant", `off` passed back
 ///   - 2: pointer does not propagate through
 ///   - 3: input data-type propagates through untransformed
-fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (int4, uintb) {
+fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4, unit: u32) -> (int4, uintb) {
     let o = match data.obank().get(op) {
         Some(o) => o,
         None => return (2, 0),
@@ -1516,9 +1530,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
             let off = (const_off.wrapping_mul(mult)) & calc_mask(const_size);
             return if off == 0 { (0, 0) } else { (1, off) };
         }
-        // cast: C++ `(mult % sz)` promotes int4 `sz` to the uintb of `mult`; `sz as uintb`
-        // is that same int4->uintb promotion (sz is the non-negative align size).
-        if sz != 0 && (mult % sz as uintb) != 0 {
+        if !whole_elements(mult, sz, unit) {
             return (2, 0);
         }
         return (3, 0);
@@ -1565,8 +1577,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
                                 // Multiplying by -1: assume a pointer difference.
                                 return (2, 0);
                             }
-                            // cast: int4->uintb promotion of `sz` in C++ `(mult % sz)`.
-                            if sz != 0 && (mult % sz as uintb) != 0 {
+                            if !whole_displacement(mult, sz, unit) {
                                 return (2, 0);
                             }
                         }
@@ -1574,7 +1585,7 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
                     }
                 }
             }
-            if sz == 1 {
+            if sz == unit as int4 {
                 return (3, 0);
             }
             return (2, 0);
@@ -1586,6 +1597,27 @@ fn propagate_add_pointer(data: &Funcdata, op: OpId, slot: int4, sz: int4) -> (in
         return if off == 0 { (0, 0) } else { (1, off) };
     }
     (2, 0)
+}
+
+/// An index counts addresses, whereas a pointee's aligned size counts bytes.
+/// Divide the size rather than multiplying a possibly full-width scale.
+fn whole_elements(scale: uintb, bytes: int4, unit: u32) -> bool {
+    unit != 0 && (bytes == 0 || (bytes as u32 % unit == 0 && scale % uintb::from(bytes as u32 / unit) == 0))
+}
+
+/// INT_MULT may span several records even if one record isn't addressable
+/// as a PTRADD step. Reduce `bytes | scale * unit` before testing the scale
+/// so even a full-width multiplier cannot overflow.
+fn whole_displacement(scale: uintb, bytes: int4, unit: u32) -> bool {
+    if unit == 0 || bytes == 0 {
+        return unit != 0;
+    }
+    let size = bytes as u32;
+    let (mut a, mut b) = (unit, size % unit);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    scale % uintb::from(size / a) == 0
 }
 
 /// C++ `TypeOpIntAdd::propagateAddIn2Out` (typeop.cc:1217): propagate a pointer
@@ -1602,7 +1634,22 @@ fn propagate_add_in2_out(
     let tlst = arch.types_impl()?;
     let ptr_to = alttype.get_ptr_to()?;
     let align = ptr_to.get_align_size();
-    let (command, offset) = propagate_add_pointer(data, op, inslot, align);
+    let word_size = alttype.get_word_size().unwrap_or(1);
+    let (command, offset) = propagate_add_pointer(data, op, inslot, align, word_size);
+    // A word address ordered against an absolute limit is a machine number.
+    // An integral stride alone cannot put that limit in the same C object.
+    if word_size > 1 && command == 3 {
+        let sum = data.obank().get(op)?.get_out()?;
+        for id in data.vbank().get(sum)?.descend_iter() {
+            let use_op = data.obank().get(id)?;
+            if matches!(use_op.code(), OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL
+                | OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL)
+                && (0..2).any(|i| use_op.get_in(i).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_constant()))
+            {
+                return None;
+            }
+        }
+    }
     if command == 2 {
         return None; // Doesn't look like a good pointer add
     }
@@ -1610,7 +1657,6 @@ fn propagate_add_in2_out(
     let mut parent: Option<Rc<Datatype>> = None;
     let mut parent_off: int8 = 0;
     if command != 3 {
-        let word_size = alttype.get_word_size().unwrap_or(1);
         // cast: `offset` is uintb (u64); C++ `addressToByteInt(uintb,...)` takes the
         // value reinterpreted as int8 — `offset as i64` is that same bit-reinterpret.
         let mut type_offset = AddrSpace::address_to_byte_int(offset as i64, word_size);
@@ -2196,6 +2242,18 @@ mod propagate_type_tests {
         f.set_default_alignment_map();
         f.set_max_basetype_size(8);
         f
+    }
+
+    #[test]
+    fn scaled_address_can_span_multiple_fractional_records() {
+        assert!(!whole_elements(3, 3, 2));
+        for (scale, expected) in [(2, false), (3, true), (4, false), (uintb::MAX - 1, false), (uintb::MAX, true)] {
+            assert_eq!(whole_displacement(scale, 3, 2), expected);
+        }
+        assert!(whole_displacement(3, 6, 4));
+        assert!(!whole_displacement(2, 6, 4));
+        assert!(whole_displacement(1, 0, 2));
+        assert!(!whole_displacement(1, 3, 0));
     }
 
     #[test]
