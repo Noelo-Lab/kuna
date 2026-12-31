@@ -241,6 +241,9 @@ The TriCore entry includes the signed circular step and the result of
 The TriCore entry includes the exact flags and saturation of its sums and
 differences. `slacomp` reproduced the previous digest on the unmodified sources
 and generated the replacement.
+The TriCore entry includes the interrupt enable bit and priority that `BISR`
+sets. `slacomp` reproduced the previous digest on the unmodified sources and
+generated the replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
