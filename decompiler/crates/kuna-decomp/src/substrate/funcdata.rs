@@ -5674,6 +5674,7 @@ impl Funcdata {
         self.kuna_known_float_reads.clear();
         self.kuna_passthrough_variadic = false;
         self.kuna_entry_reads = None;
+        self.kuna_forwardable = None;
         self.kuna_moved_back_returns.clear();
         self.store_reach_committed.set(false);
         *self.store_reach_checks.borrow_mut() = Default::default();

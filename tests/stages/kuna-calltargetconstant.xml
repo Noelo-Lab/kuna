@@ -15,6 +15,8 @@
         known:  mov edi,5; mov eax,0x100020 (res); call rax; ret
         load:   mov esi,[rdi]; lea edi,[rsi+3]; call 0x1230; ret
         zero:   mov esi,0; mov [rdi+4],esi; mov edi,5; call 0x1230; ret
+        late:   call [0x100140]; mov edi,5; mov esi,6; call 0x1230; ret
+        setup:  ret (0x100120, where the word at 0x100140 points)
 
     Pass 1 (off) is the bug. In pass 2 (on) nores and res may still hold an
     argument of their own caller in rsi, which the target could take, so they
@@ -25,7 +27,9 @@
     casts their calls (asserts 3, 4). load stays as it is with its declaration
     too: esi still holds a value the function loaded, which may be a second
     argument that recovery dropped (assert 8). zero is the same with a constant
-    (assert 9).
+    (assert 9). late has three parameters. Its first call destroys rdx until
+    the analysis reads the pointer, finds setup, whose convention keeps rdx, and
+    starts again. rdx then still holds the third parameter (assert 10).
 
     Assertions span the combined output of the three passes.
 -->
@@ -37,6 +41,10 @@
 4883ec08bf05000000b820001000ffd04883c408c39090909090909090909090
 4883ec088b378d7e03b830120000ffd04883c408c39090909090909090909090
 4883ec08be00000000897704bf05000000b830120000ffd04883c408c3909090
+4883ec08ff1556000000bf05000000be06000000b830120000ffd04883c408c3
+9090909090909090909090909090909090909090909090909090909090909090
+c390909090909090909090909090909090909090909090909090909090909090
+2001100000000000
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="nores"/>
 <symbol space="ram" offset="0x100020" name="res"/>
@@ -45,6 +53,8 @@
 <symbol space="ram" offset="0x100080" name="known"/>
 <symbol space="ram" offset="0x1000a0" name="load"/>
 <symbol space="ram" offset="0x1000c0" name="zero"/>
+<symbol space="ram" offset="0x1000e0" name="late"/>
+<symbol space="ram" offset="0x100120" name="setup"/>
 </binaryimage>
 <script>
 <com>option ctypes on</com>
@@ -69,6 +79,10 @@
 <com>lo fu load</com><com>decompile</com><com>print C</com>
 <com>parse line extern int4 zero(int4 *p);</com>
 <com>lo fu zero</com><com>decompile</com><com>print C</com>
+<com>option readonly on</com>
+<com>parse line extern void MSABI setup(void);</com>
+<com>parse line extern int4 late(int4 a, int4 b, int4 c);</com>
+<com>lo fu late</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="CALLTARGETCONSTANT #1: a call that may forward rsi stays untyped" min="2" max="2">^  \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
@@ -80,4 +94,5 @@
 <stringmatch name="CALLTARGETCONSTANT #7: a known function is called by name" min="2" max="2">^  res\(5\);</stringmatch>
 <stringmatch name="CALLTARGETCONSTANT #8: a register the function loaded may be an argument" min="1" max="1">return \(\*\(void \*\)0x1230\)\(v1 \+ 3\);</stringmatch>
 <stringmatch name="CALLTARGETCONSTANT #9: a register the function set may be an argument" min="1" max="1">return \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #10: so may one that is kept by a call resolved in the analysis" min="1" max="1">return \(\*\(void \*\)0x1230\)\(5,6\);</stringmatch>
 </decompilertest>
