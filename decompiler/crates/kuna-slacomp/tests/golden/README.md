@@ -254,7 +254,7 @@ loops. The pinned C++ compiler reproduces the previous digest on the previous
 sources and matches the Rust compiler on the updated ones.
 set-and-jump compounds require to be clear, the ends and starts of hardware
 loops, corrected results of scalar instructions, and instructions that were
-missing. The pinned C++ compiler
+missing, and corrected memory forms. The pinned C++ compiler
 reproduces the previous digest on the previous sources and matches the Rust
 compiler on the updated ones.
 

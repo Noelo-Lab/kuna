@@ -254,3 +254,35 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0xe782c320], 0xe2662884d51ef914, 0x81f13c5a),
     ]);
 }
+
+#[test]
+fn unpacking_loads_match_qemu() {
+    let sla = hexagon_sla();
+    // memd(r2+#0) = r5:4 comes before each load.
+    let cases: &[(&[u32], u64)] = &[
+        // r1:0 = memb_fifo(r2+#1)
+        (&[0x9082c020], 0xe255667788112233),
+        // r1:0 = memh_fifo(r2+#2)
+        (&[0x9042c020], 0x80f1556677881122),
+        // r1 = memubh(r2+#2)
+        (&[0x9062c021], 0x008000f111223344),
+        // r1:0 = memubh(r2+#4)
+        (&[0x90a2c020], 0x009a00bc00de0070),
+        // r1 = membh(r2+#2)
+        (&[0x9022c021], 0xff80fff111223344),
+        // r1:0 = membh(r2+#4)
+        (&[0x90e2c020], 0xff9affbcffde0070),
+        // r1:0 = membh(r3<<#1+##0x800100)
+        (&[0x84004, 0x9ce3d080], 0xff80fff1ffe2ffd3),
+    ];
+    let inputs = [("R1R0", 0x5566778811223344), ("R2", 0x800100), ("R3", 0), ("R5R4", 0x9abcde7080f1e2d3)];
+    let mut wrong = Vec::new();
+    for &(load, expected) in cases {
+        let words: Vec<u32> = [0xa1c2c400].iter().chain(load).copied().collect();
+        let actual = execute(&sla, &words, &inputs, &["R1R0"]).unwrap()[0];
+        if actual != expected {
+            wrong.push(format!("{load:x?}: {actual:#x}, not {expected:#x}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
