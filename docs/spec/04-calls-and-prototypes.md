@@ -7779,6 +7779,22 @@ takes a register is read only where the callee's own walk hands the register,
 unwritten, to a direct call: for the registers the scan carried past the callee,
 and for the argument registers after the one a reader it found reads.
 
+**(kuna) The function itself as the reader** (`kuna_argkeep.rs (keeps_for_itself)`).
+The scan also records an ordinary op that reads such a register before anything writes
+it: gcc compiles `mix(mix(a,b),c)` to `call mix; mov %rdx,%rsi; call mix`. If the
+callee leaves the register alone, the call neither kills it nor files an output trial
+for it. It gets the INDIRECT that a register the convention does not mention gets. The
+function reads its own value, and a later call still takes the register as an argument
+only when its body reads it. This covers every register the
+convention gives up at a call, also one that passes no argument, as i386 `ECX` and `EDX`.
+A register that
+both passes the first argument and returns a value by itself, as AArch64 `X0`, is left to
+the call's result, since a callee that leaves it alone may return its argument. `EAX` and
+`RAX` pass none, so there the value is kept if the callee makes no call of its own.
+A value kept there is still the function's result when the RETURN is what reads it
+(`kept_for_return`): `mov $2,%eax; call get_pc_thunk; ... ret` returns 2, so return
+recovery follows it through the INDIRECT instead of rejecting it as killed by the call.
+
 When the classification says `ScalarPair`, `build_call_output_pair` completes the
 stubbed multi-trial branch: the CALL gains the `join`-space output covering both
 registers and each half becomes a `SUBPIECE` of it, inserted after the call, with

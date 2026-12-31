@@ -1140,6 +1140,17 @@ pub fn classify_call_output_pair(
     CallPairRepr::ScalarPair
 }
 
+/// Is `[addr, addr+size)` in a register the convention returns a value in by itself, as
+/// `RAX` and `XMM0` on x86-64, and not `RDX`? Hexagon lists the pair `R1:R0`, and of its
+/// halves only `R0` counts. Without an output list, every register is.
+pub fn returned_alone(model: Option<&crate::fspec::ProtoModel>, addr: &Address, size: int4) -> bool {
+    model.and_then(|m| m.output_list()).is_none_or(|list| {
+        list.get_entry()
+            .iter()
+            .any(|e| e.get_join_record().is_none() && e.is_first_in_class() && e.justified_contain(addr, size) == 0)
+    })
+}
+
 /// Do the two used output trials `finalvn` hold the return value of a callee that
 /// returns only the first? Its decoded body leaves the second register alone, and does
 /// not leave the first one alone as well. The first must be the one the convention
@@ -1150,16 +1161,9 @@ pub fn returns_first_alone(
     finalvn: &[VarnodeId],
     callee_entry: &Address,
 ) -> bool {
-    let returned_alone = |addr: &Address, size: int4| {
-        model.and_then(|m| m.output_list()).is_none_or(|list| {
-            list.get_entry().iter().any(|e| {
-                e.get_join_record().is_none() && e.is_first_in_class() && e.justified_contain(addr, size) >= 0
-            })
-        })
-    };
     classify_call_output_pair(data, model, finalvn, Some(callee_entry)) == CallPairRepr::CalleeScalar
         && register_piece(data, finalvn[0]).is_some_and(|(addr, size)| {
-            returned_alone(&addr, size)
+            returned_alone(model, &addr, size)
                 && data
                     .kuna_callee_ret_writes(callee_entry)
                     .is_some_and(|w| !w.proves_untouched_for(model, &addr, size))

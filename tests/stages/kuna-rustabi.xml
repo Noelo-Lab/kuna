@@ -107,6 +107,6 @@
 <stringmatch name="RUSTABI #6: in both passes the call has an output and the payload is connected to it" min="2" max="2">v2 = prod\(a0\);</stringmatch>
 <stringmatch name="RUSTABI #7: in both passes the consumer reads the payload out of the call's result, not out of thin air" min="4" max="4">SUB124\(v2,8\)</stringmatch>
 <stringmatch name="RUSTABI #8: in both passes the discriminant guard reads the same call result" min="2" max="2">SUB128\(v2,0\) &amp; 1</stringmatch>
-<stringmatch name="RUSTABI #9: a callee proven never to write the second return register is not paired -- the reader is unchanged in BOTH passes" min="2" max="2">int8 v3; // rdx</stringmatch>
+<stringmatch name="RUSTABI #9: a callee proven never to write the second return register is not paired -- the reader takes its own third parameter in BOTH passes" min="2" max="2">^int8 pair_shaped_reader\(unsigned long a0,unsigned long a1,int8 a2\)$</stringmatch>
 <stringmatch name="RUSTABI #10: and its call keeps the register it returns in both passes" min="2" max="2">^  v[0-9]+ = scalar_callee\(a0\);$</stringmatch>
 </decompilertest>

@@ -3310,6 +3310,7 @@ impl AncestorRealistic {
                     if self.trial_killed_by_call
                         && !self.reader.is_some_and(|reader| {
                             crate::p4_calls::kuna_calleepreserves::preserved_for_reader(fd, op, reader)
+                                || crate::p4_calls::kuna_argkeep::kept_for_return(fd, op, reader)
                         })
                     {
                         return AncestorCmd::PopFail;

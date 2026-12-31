@@ -4543,3 +4543,14 @@ clang and LLD 23.1.7; 704 bytes, SHA-256
 `recursivefloat_i386.c` (Homebrew clang 22.1, recipe in the file). `last` returns what it
 got from itself or from a function pointer, and copies a double behind the call; `store`
 reads the result. Used by `kuna-cli/tests/x87_empty_return.rs`.
+
+## kept_register_x86_64
+
+```
+gcc -O2 -ffreestanding -nostdlib -static -fno-asynchronous-unwind-tables -fcf-protection=none \
+  -Wl,--build-id=none -Wl,-e,mix4 -Wl,-z,noseparate-code kept_register.c -o kept_register_x86_64
+```
+
+gcc 16.2.1; 1,136 bytes, SHA-256
+`6410733bf65f752f6edc4eb327cc864ab8f495ea8c06108be1c29731ca29bce4`. Used by
+`kuna-cli/tests/leftover_second_return.rs`.
