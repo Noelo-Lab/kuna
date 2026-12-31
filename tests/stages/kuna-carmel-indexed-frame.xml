@@ -16,5 +16,5 @@ fcffbf 9f02c6 0094b1 f45031 48002b 00ec2b fe008a 9e61c3 00ecab 00ec2b 8ea6b1 b4a
   <com>quit</com>
 </script>
 <stringmatch name="Carmel indexed frame: loop exits" min="1" max="1">if \(6 &lt;= v[0-9]+\) break;</stringmatch>
-<stringmatch name="Carmel indexed frame: final store" min="1" max="1">dat_1c010 = .*dat_1c002</stringmatch>
+<stringmatch name="Carmel indexed frame: final store" min="1" max="1">dat_e008 = .*dat_e001</stringmatch>
 </decompilertest>

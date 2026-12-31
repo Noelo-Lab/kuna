@@ -39,8 +39,8 @@
 </script>
 <stringmatch name="Carmel loop address store: start is a long" min="1" max="1">\*\(long\*\)0x260 *= lsa</stringmatch>
 <stringmatch name="Carmel loop address store: end is a long" min="1" max="1">\*\(long\*\)0x262 *= lea</stringmatch>
-<stringmatch name="Carmel loop address store: low halves precede zero-extended banks" min="1" max="1">^  dat_4c0 = \(int2\)lsa;$
-^  dat_4c2 = \(uint2\)\(\(uint1\)\(lsa &gt;&gt; 0x10\) &amp; 0xff\);$
-^  dat_4c4 = \(int2\)lea;$
-^  dat_4c6 = \(uint2\)\(\(uint1\)\(lea &gt;&gt; 0x10\) &amp; 0xff\);$</stringmatch>
+<stringmatch name="Carmel loop address store: low halves precede zero-extended banks" min="1" max="1">^  dat_260 = \(int2\)lsa;$
+^  dat_261 = \(uint2\)\(\(uint1\)\(lsa &gt;&gt; 0x10\) &amp; 0xff\);$
+^  dat_262 = \(int2\)lea;$
+^  dat_263 = \(uint2\)\(\(uint1\)\(lea &gt;&gt; 0x10\) &amp; 0xff\);$</stringmatch>
 </decompilertest>

@@ -513,7 +513,7 @@ fn a_pair_retires_once_per_iteration_even_with_a_possible_global_alias() {
         let c = repeated_words(&code, dialect, 0);
         let (before, rest) = c.split_once("do {").unwrap_or_else(|| panic!("{c}"));
         let (body, after) = rest.split_once("} while").unwrap();
-        assert!(before.contains("dat_1c00e =") && before.contains("dat_1c010 ="), "{c}");
+        assert!(before.contains("dat_e007 =") && before.contains("dat_e008 ="), "{c}");
         assert!(body.contains("*a0 = 0;") && body.contains("a0[1] = 0;") && body.contains("&a0[2]"), "{c}");
         assert!(!body.contains("if (") && !after.contains("*a0 =") && !c.contains("pendingReadyA"), "{c}");
         assert!(after.contains("pendingReadyN = 0;") && after.contains("pendingYoungN = 0;"), "{c}");

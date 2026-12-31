@@ -68,7 +68,7 @@ fc0034 580cc2
 <stringmatch name="Carmel half operations: a full test with two displacements" min="1" max="1">ifexe\(ce1\) *testbf1\(\*r6\+\+,\*\(r4\+=-0x4\)\)</stringmatch>
 <stringmatch name="Carmel half operations: a long word beside an indexed one" min="1" max="1">testbf0\(\*\(long\*\)\(r1\+=rn1\),a2\) *\|\| +addh\(a3,\*\(r5\+rn5\)\)</stringmatch>
 <stringmatch name="Carmel half operations: subh takes the next word at bit 16" min="1" max="1">= ADD5\(CONCAT14\(v[0-9]+,a2\),MUL5\(SEXT45\(\(int2\)a1\[1\]\),SEXT45\(-0x10000L\)\)\);</stringmatch>
-<stringmatch name="Carmel half operations: subl takes a word without its sign" min="1" max="1">= MINUS5\(CONCAT14\(v[0-9]+,a0\),ZEXT45\(\(uint2\)dat_48a\)\);</stringmatch>
+<stringmatch name="Carmel half operations: subl takes a word without its sign" min="1" max="1">= MINUS5\(CONCAT14\(v[0-9]+,a0\),ZEXT45\(\(uint2\)dat_245\)\);</stringmatch>
 <stringmatch name="Carmel half operations: a literal at bit 16" min="1" max="1">= MINUS5\(CONCAT14\(v[0-9]+,a0\),ZEXT45\(0x20000L\)\);</stringmatch>
 <stringmatch name="Carmel half operations: all bits of the mask" min="1" max="1">v1 = \(~a0 &amp; a1\) == 0;</stringmatch>
 <stringmatch name="Carmel half operations: any bit of the mask" min="1" max="1">v1 = \(\*\(volatile unsigned long \*\)0x300 &amp; a0\) == 0;</stringmatch>

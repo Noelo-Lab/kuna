@@ -73,5 +73,5 @@ a23130 00ec2b
 <stringmatch name="Carmel astatus: a pair names it first" min="1" max="1">push\(astatus, r5\)</stringmatch>
 <stringmatch name="Carmel astatus: a popped pair" min="1" max="1">pop\(astatus, r5\)</stringmatch>
 <stringmatch name="Carmel astatus: a store under a condition" min="1" max="1">ifexe\(ce1\).*= *astatus</stringmatch>
-<stringmatch name="Carmel astatus: a load keeps two bits" min="1" max="1">= dat_80 &amp; 3;</stringmatch>
+<stringmatch name="Carmel astatus: a load keeps two bits" min="1" max="1">= dat_40 &amp; 3;</stringmatch>
 </decompilertest>

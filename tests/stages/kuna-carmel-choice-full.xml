@@ -40,6 +40,6 @@
 <stringmatch name="Carmel full choice: save the previous address" min="1" max="1">v[0-9]+ = minmax;</stringmatch>
 <stringmatch name="Carmel full choice: the next issue has the old address" min="1" max="1">return v[0-9]+;</stringmatch>
 <stringmatch name="Carmel full choice: the address after a NOP" min="1" max="1">return minmax;</stringmatch>
-<stringmatch name="Carmel full choice: one read for each choice" min="2" max="2">a0 &lt; \(int2\)dat_80</stringmatch>
+<stringmatch name="Carmel full choice: one read for each choice" min="2" max="2">a0 &lt; \(int2\)dat_40</stringmatch>
 <stringmatch name="Carmel full choice: the selected DATA address" min="2" max="2">minmax = .* &amp; 0x40;</stringmatch>
 </decompilertest>

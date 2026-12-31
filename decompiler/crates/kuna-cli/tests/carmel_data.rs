@@ -522,7 +522,7 @@ fn a_code_only_image_places_the_words_it_names() {
     let raw = ["--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x0"];
     let note = "/* initial value is not in the image */";
     let words = |at: &[u32]| -> Vec<String> {
-        at.iter().map(|at| format!("volatile unsigned int dat_{:x} _at({at:#x}); {note}", at * 2)).collect()
+        at.iter().map(|at| format!("volatile unsigned int dat_{at:x} _at({at:#x}); {note}")).collect()
     };
     // The pipeline limits these stored longs, so each is written as two words.
     let (first, second, both) = ([0x40, 0x41, 0x48, 0x49], [0x40, 0x45, 0x4a, 0x4b], [0x40, 0x41, 0x45, 0x48, 0x49, 0x4a, 0x4b]);
@@ -538,7 +538,7 @@ fn a_code_only_image_places_the_words_it_names() {
         let h = std::fs::read_to_string(out.path().join(format!("{name}.h"))).unwrap();
         assert_eq!(placed(&c), words(expected), "{options:?}: {c}");
         for at in expected {
-            assert_eq!(h.matches(&format!("extern volatile unsigned int dat_{:x};", at * 2)).count(), 1, "{options:?}: {h}");
+            assert_eq!(h.matches(&format!("extern volatile unsigned int dat_{at:x};")).count(), 1, "{options:?}: {h}");
         }
         assert_eq!(h.matches("extern volatile unsigned int dat_").count(), expected.len(), "{options:?}: {h}");
         if options.contains(&"per-function") {
@@ -549,7 +549,7 @@ fn a_code_only_image_places_the_words_it_names() {
         for (at, used) in [(0x44, "0x0"), (0x40, "0x10")] {
             assert_eq!(c.contains(&format!(" *){at:#x}")), options.contains(&used), "{options:?}: {c}");
         }
-        assert!(!c.contains("dat_88"), "{options:?}: {c}");
+        assert!(!c.contains("dat_44"), "{options:?}: {c}");
     }
     std::fs::remove_file(file).unwrap();
 }
@@ -578,7 +578,7 @@ fn a_conditional_long_read_supplies_both_halves_once() {
         assert!(before.ends_with(" = *(volatile unsigned long") && !after.contains(" *)0x40"), "{c}");
         assert!(before.lines().rev().nth(1).unwrap().ends_with(" == 2) {"), "{c}");
         let stores = after.split_once('}').unwrap().0;
-        assert!(stores.contains("dat_90 = ") && stores.contains("dat_92 = "), "{c}");
+        assert!(stores.contains("dat_48 = ") && stores.contains("dat_49 = "), "{c}");
     }
     std::fs::remove_file(file).unwrap();
 }
@@ -601,11 +601,11 @@ fn a_second_read_sees_the_overwritten_high_word_without_changing_the_first() {
         "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x40", "--entry", "0x40", "--addr", "0x40",
     ]);
     let c = std::fs::read_to_string(out.path().join(format!("{name}.c"))).unwrap();
-    let (before, after) = c.split_once("dat_82 = ").unwrap_or_else(|| panic!("{c}"));
+    let (before, after) = c.split_once("dat_41 = ").unwrap_or_else(|| panic!("{c}"));
     for side in [before, after] {
         assert_eq!(side.matches(" *)0x40").count(), 1, "{c}");
     }
-    assert!(after.contains("dat_92 = ") && after.contains("dat_94 = "), "{c}");
+    assert!(after.contains("dat_49 = ") && after.contains("dat_4a = "), "{c}");
     std::fs::remove_file(file).unwrap();
 }
 
@@ -625,10 +625,10 @@ fn an_intervening_word_read_keeps_the_first_store_live() {
         "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x40", "--entry", "0x40", "--addr", "0x40",
     ]);
     let c = std::fs::read_to_string(out.path().join(format!("{name}.c"))).unwrap();
-    let (before, after) = c.split_once("dat_80;").unwrap_or_else(|| panic!("{c}"));
-    assert_eq!(before.matches("dat_80 = ").count(), 1, "{c}");
-    let (between, _) = after.split_once("dat_90 = ").unwrap_or_else(|| panic!("{c}"));
-    assert_eq!(between.matches("dat_80 = ").count(), 1, "{c}");
+    let (before, after) = c.split_once("dat_40;").unwrap_or_else(|| panic!("{c}"));
+    assert_eq!(before.matches("dat_40 = ").count(), 1, "{c}");
+    let (between, _) = after.split_once("dat_48 = ").unwrap_or_else(|| panic!("{c}"));
+    assert_eq!(between.matches("dat_40 = ").count(), 1, "{c}");
     std::fs::remove_file(file).unwrap();
 }
 
@@ -647,7 +647,7 @@ fn a_long_read_observes_the_last_word_write_and_precedes_the_next() {
         std::fs::write(&file, bytes).unwrap();
         let name = file.file_name().unwrap().to_str().unwrap();
         let raw = ["--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x40", "--entry", "0x40"];
-        for (word, options) in [("*(volatile int *)&w", &["--assert", "data [DATA,0x20] int w"][..]), ("dat_40", &[][..])] {
+        for (word, options) in [("*(volatile int *)&w", &["--assert", "data [DATA,0x20] int w"][..]), ("dat_20", &[][..])] {
             let (out, _) = export(&file, &[&raw[..], options].concat());
             let c = std::fs::read_to_string(out.path().join(format!("{name}.c"))).unwrap();
             let store = format!("  {word} = ");
@@ -835,11 +835,11 @@ fn a_located_image_places_words_beside_its_objects() {
     let name = file.file_name().unwrap().to_str().unwrap();
     let expected = [
         "int count _at(0x20) = -7;",
-        "volatile unsigned int dat_c0 _at(0x60) = 0xbeef;",
+        "volatile unsigned int dat_60 _at(0x60) = 0xbeef;",
         "volatile unsigned int _port _at(0x61); /* initial value is not in the image */",
-        "volatile unsigned int dat_c4 _at(0x62); /* initial value is not in the image */",
-        "volatile unsigned int dat_c8 _at(0x64); /* initial value is not in the image */",
-        "volatile unsigned int dat_ca _at(0x65); /* initial value is not in the image */",
+        "volatile unsigned int dat_62 _at(0x62); /* initial value is not in the image */",
+        "volatile unsigned int dat_64 _at(0x64); /* initial value is not in the image */",
+        "volatile unsigned int dat_65 _at(0x65); /* initial value is not in the image */",
     ];
     for options in [&[][..], &["--stream"], &["--jobs", "2"], &["--addr", "0x40"]] {
         let (out, _) = export(&file, options);
@@ -890,16 +890,16 @@ const PORT_CODE: [[u32; 2]; 12] = [
 
 /// What an export of `PORT_CODE` says about the ports. `both` for both functions.
 fn check_ports(c: &str, h: &str, both: bool) {
-    let copied = c.split_once(" = dat_8c;").unwrap_or_else(|| panic!("{c}")).0.rsplit(' ').next().unwrap();
+    let copied = c.split_once(" = dat_46;").unwrap_or_else(|| panic!("{c}")).0.rsplit(' ').next().unwrap();
     assert!(c.contains(&format!("ext_write(0x046,{copied});")), "{c}");
-    assert_eq!(c.matches("volatile unsigned int dat_8c _at(0x46);").count(), 1, "{c}");
+    assert_eq!(c.matches("volatile unsigned int dat_46 _at(0x46);").count(), 1, "{c}");
     // The write lands after the read of the same port.
     let read = c.find("ext_read(0x046);");
     assert_eq!(read.is_some(), both, "{c}");
     if let Some(read) = read {
         let (moved, set) = (c.find("ext_write(0x047,v").unwrap(), c.find("ext_write(0x046,0xffff);").unwrap());
         assert!(read < moved && moved < set, "{c}");
-        assert!(!c.contains("dat_8e") && !c.contains("_at(0x47)"), "{c}");
+        assert!(!c.contains("dat_47") && !c.contains("_at(0x47)"), "{c}");
     }
     // A write that the caller left has a computed port.
     let landed = c.lines().find(|line| line.ends_with("pendingExtReadyAt & 0x1ff,pendingExtReadyV);"));
@@ -1104,7 +1104,7 @@ fn an_io_word_is_not_the_data_word_with_its_low_bits() {
         }
         assert_eq!(c.matches("io_read(").count(), read.len(), "{options:?}: {c}");
         for word in read {
-            let from = c.split_once(" = dat_8e04;").unwrap_or_else(|| panic!("{c}")).0.rsplit(' ').next().unwrap();
+            let from = c.split_once(" = dat_4702;").unwrap_or_else(|| panic!("{c}")).0.rsplit(' ').next().unwrap();
             assert!(c.contains(&format!("io_write({word},{from});")) && c.contains(&format!("io_read({word})")), "{c}");
         }
         for wrong in ["Io0", "io_write_port(KUNA_ANY_ARGS)", "io_write_0x"] {
@@ -1718,7 +1718,7 @@ fn independent_raw_code_and_data_keep_word_sizes_and_permissions() {
             let folded = format!("ext_write(0x046,0x{word:x});");
             assert_eq!(c.contains(&folded), mode == "r", "{c}");
             if mode == "rw" {
-                assert!(c.contains("dat_8c") && c.contains("ext_write(0x046,"), "{c}");
+                assert!(c.contains("dat_46") && c.contains("ext_write(0x046,"), "{c}");
             }
         }
     }
@@ -1743,9 +1743,9 @@ fn raw_project_initializers_come_only_from_mapped_data_words() {
             "; /* initial value is not in the image */".to_owned()
         };
         let h = std::fs::read_to_string(out.path().join("program.bin.h")).unwrap();
-        assert!(h.contains("extern volatile unsigned int dat_8c;"), "{h}");
-        assert!(c.contains(&format!("volatile unsigned int dat_8c _at(0x46){initial}")), "{c}");
+        assert!(h.contains("extern volatile unsigned int dat_46;"), "{h}");
+        assert!(c.contains(&format!("volatile unsigned int dat_46 _at(0x46){initial}")), "{c}");
         let value = c.split_once("ext_write(0x046,").unwrap().1.split_once(')').unwrap().0;
-        assert!(value == "dat_8c" || c.contains(&format!("{value} = dat_8c;")), "{c}");
+        assert!(value == "dat_46" || c.contains(&format!("{value} = dat_46;")), "{c}");
     }
 }
