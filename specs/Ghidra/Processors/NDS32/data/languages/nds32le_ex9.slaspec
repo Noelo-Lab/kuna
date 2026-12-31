@@ -1,0 +1,5 @@
+@define ENDIAN "little"
+@define EX9_TABLE ""
+
+@include "nds32.sinc"
+@include "nds32_ex9.sinc"

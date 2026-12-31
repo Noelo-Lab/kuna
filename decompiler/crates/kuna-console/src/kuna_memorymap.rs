@@ -112,6 +112,7 @@ pub(crate) fn map_regions(
 /// and `thumb` allow Cortex-M vector tables in the language's data byte order.
 pub(crate) fn plan(
     map: &LoadMap,
+    view: bool,
     word_size: u64,
     highest: u64,
     arm32: bool,
@@ -134,7 +135,7 @@ pub(crate) fn plan(
         return Err("a memory map needs at least one executable region".into());
     }
 
-    if map.entries.is_empty() && map.vector_tables.is_empty() {
+    if !view && map.entries.is_empty() && map.vector_tables.is_empty() {
         return Err("a memory map needs at least one entry or one vector table".into());
     }
     let in_exec = |at: u64| {
@@ -349,7 +350,7 @@ mod tests {
     }
 
     fn refusal(map: &LoadMap) -> String {
-        plan(map, 1, u64::from(u32::MAX), true, true, false).unwrap_err()
+        plan(map, false, 1, u64::from(u32::MAX), true, true, false).unwrap_err()
     }
 
     fn resolved_name<'a>(planned: &'a MapPlan, at: u64) -> Option<&'a str> {
@@ -366,7 +367,7 @@ mod tests {
             vec![LoadRegion::bytes(0x1000, [0u8; 0x100]).executable(true)],
             &[(0x1001, Some("  reset  ")), (0x1000, None)],
         );
-        let plan = plan(&map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let plan = plan(&map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(plan.entries, vec![0x1000]);
         assert_eq!(plan.names.get(&0x1000).map(String::as_str), Some("reset"));
     }
@@ -377,7 +378,7 @@ mod tests {
             vec![LoadRegion::bytes(0x100, [0u8; 0x10]).executable(true)],
             &[(0x101, None)],
         );
-        let plan = plan(&map, 2, 0xffff, false, false, false).unwrap();
+        let plan = plan(&map, false, 2, 0xffff, false, false, false).unwrap();
         assert_eq!(plan.regions[0].address(), 0x200);
         assert_eq!(plan.entries, vec![0x202]);
     }
@@ -391,7 +392,7 @@ mod tests {
             ],
             &[(0x100, None)],
         );
-        let err = plan(&map, 2, 0xffff, false, false, false).unwrap_err();
+        let err = plan(&map, false, 2, 0xffff, false, false, false).unwrap_err();
         assert!(err.contains("0x100") && err.contains("0x104"), "{err}");
     }
 
@@ -404,7 +405,7 @@ mod tests {
             ],
             &[(0x1000, None)],
         );
-        let err = plan(&top, 1, u64::MAX, false, false, false).unwrap_err();
+        let err = plan(&top, false, 1, u64::MAX, false, false, false).unwrap_err();
         assert!(err.contains("last byte of the 64-bit address space"), "{err}");
         let past = map(
             vec![
@@ -413,7 +414,7 @@ mod tests {
             ],
             &[(0x1000, None)],
         );
-        let err = plan(&past, 1, u64::MAX, false, false, false).unwrap_err();
+        let err = plan(&past, false, 1, u64::MAX, false, false, false).unwrap_err();
         assert!(err.contains("outside the target address space"), "{err}");
 
         let blank = map(
@@ -429,7 +430,7 @@ mod tests {
         for i in 1..MAX_REGIONS {
             at_limit = at_limit.region(LoadRegion::zero_filled(0x2000 + (i as u64) * 0x10, 4));
         }
-        assert!(plan(&at_limit, 1, u64::from(u32::MAX), true, true, false).is_ok());
+        assert!(plan(&at_limit, false, 1, u64::from(u32::MAX), true, true, false).is_ok());
         let over_limit =
             at_limit.region(LoadRegion::zero_filled(0x2000 + (MAX_REGIONS as u64) * 0x10, 4));
         assert!(refusal(&over_limit).contains(&format!("at most {MAX_REGIONS}")));
@@ -475,7 +476,7 @@ mod tests {
             vec![flash(), LoadRegion::zero_filled(0x2000, 4).executable(true)],
             &[(0x1000, None), (0x2000, Some("ramfunc"))],
         );
-        let planned = plan(&code_in_ram, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let planned = plan(&code_in_ram, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(planned.executable, vec![(0x1000, 0x80), (0x2000, 4)]);
         assert_eq!(planned.entries, vec![0x1000, 0x2000]);
         let volatile_flash = map(vec![flash().volatile(true)], &[(0x1000, None)]);
@@ -489,7 +490,7 @@ mod tests {
             vec![flash()],
             &[(0x1001, Some("init")), (0x1000, Some("  init  "))],
         );
-        assert!(plan(&same_entry_same_name, 1, u64::from(u32::MAX), true, true, false).is_ok());
+        assert!(plan(&same_entry_same_name, false, 1, u64::from(u32::MAX), true, true, false).is_ok());
     }
 
     #[test]
@@ -501,7 +502,7 @@ mod tests {
         let map = LoadMap::new()
             .region(LoadRegion::bytes(0x1000, flash).executable(true))
             .vector_table(VectorTable::cortex_m(0x1000));
-        let planned = plan(&map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let planned = plan(&map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(planned.entries, vec![0x1040]);
         assert_eq!(
             resolved_name(&planned, 0x1040),
@@ -511,9 +512,9 @@ mod tests {
         assert!(planned.names.is_empty());
         assert_eq!(planned.table_names.len(), 1);
         assert_eq!(planned.vector_table_spans, vec![(0x1000, 0x1040)]);
-        let err = plan(&map, 1, u64::from(u32::MAX), false, false, false).unwrap_err();
+        let err = plan(&map, false, 1, u64::from(u32::MAX), false, false, false).unwrap_err();
         assert!(err.contains("32-bit ARM"), "{err}");
-        let err = plan(&map, 1, u64::from(u32::MAX), true, false, false).unwrap_err();
+        let err = plan(&map, false, 1, u64::from(u32::MAX), true, false, false).unwrap_err();
         assert!(err.contains("Thumb mode"), "{err}");
     }
 
@@ -528,7 +529,7 @@ mod tests {
         let map = LoadMap::new()
             .region(LoadRegion::bytes(0x1000, flash).executable(true))
             .vector_table(VectorTable::cortex_m(0x1000));
-        let planned = plan(&map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let planned = plan(&map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         let expected = [
             (1, Some("Reset_Handler")),
             (2, Some("NMI_Handler")),
@@ -584,7 +585,7 @@ mod tests {
             .region(LoadRegion::bytes(0x1000, two_tables_bytes()).executable(true))
             .vector_table(VectorTable::cortex_m(0x1000))
             .vector_table(VectorTable::cortex_m(0x1080));
-        let planned = plan(&map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let planned = plan(&map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(resolved_name(&planned, 0x1040), Some("Reset_Handler"));
         assert_eq!(resolved_name(&planned, 0x1050), Some("NMI_Handler"));
         assert_eq!(
@@ -616,7 +617,7 @@ mod tests {
             .entry(LoadEntry::new(0x10a1).named("NMI_Handler"))
             .vector_table(VectorTable::cortex_m(0x1000))
             .vector_table(VectorTable::cortex_m(0x1080));
-        let planned = plan(&map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let planned = plan(&map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(resolved_name(&planned, 0x1040), Some("boot_reset"));
         assert_eq!(resolved_name(&planned, 0x1070), Some("Reset_Handler"));
         assert_eq!(resolved_name(&planned, 0x1050), None);
@@ -634,7 +635,7 @@ mod tests {
             .region(LoadRegion::bytes(0x2000, [0u8; 0x40]).executable(true))
             .region(LoadRegion::zero_filled(0x3000, 0x40).executable(true))
             .vector_table(VectorTable::cortex_m(0x1000));
-        let planned = plan(&map, 1, u64::from(u32::MAX), true, true, true).unwrap();
+        let planned = plan(&map, false, 1, u64::from(u32::MAX), true, true, true).unwrap();
         assert_eq!(planned.entries, vec![0x2000, 0x3000, 0x2008]);
         assert_eq!(resolved_name(&planned, 0x2000), Some("Reset_Handler"));
         assert_eq!(resolved_name(&planned, 0x3000), Some("NMI_Handler"));
@@ -655,13 +656,13 @@ mod tests {
         let min_map = LoadMap::new()
             .region(LoadRegion::bytes(0x1000, flash.clone()).executable(true))
             .vector_table(VectorTable::cortex_m_with_slots(0x1000, 2));
-        let min_plan = plan(&min_map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let min_plan = plan(&min_map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(min_plan.vector_table_spans, vec![(0x1000, 0x1008)]);
 
         let max_map = LoadMap::new()
             .region(LoadRegion::bytes(0x1000, flash).executable(true))
             .vector_table(VectorTable::cortex_m_with_slots(0x1000, CORTEXM_MAX_SLOTS));
-        let max_plan = plan(&max_map, 1, u64::from(u32::MAX), true, true, false).unwrap();
+        let max_plan = plan(&max_map, false, 1, u64::from(u32::MAX), true, true, false).unwrap();
         assert_eq!(
             max_plan.vector_table_spans,
             vec![(0x1000, 0x1000 + u64::from(CORTEXM_MAX_SLOTS) * 4)]

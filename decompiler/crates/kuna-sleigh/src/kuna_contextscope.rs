@@ -71,13 +71,14 @@ impl Drop for ContextScope<'_> {
     }
 }
 
-/// Rolls back decoder context commits without copying untouched database entries.
+/// Rolls back decoder context commits without copying untouched database entries,
+/// unless [`Self::commit`] keeps them.
 /// Only decode operations and cache policy changes are allowed inside this scope;
 /// use ContextScope when changing defaults, registration or tracked registers.
 pub struct DecodeContextScope<'a> {
     database: &'a RefCell<Box<dyn ContextDatabase>>,
     cache: &'a RefCell<ContextCache>,
-    saved_cache: ContextCache,
+    saved_cache: Option<ContextCache>,
 }
 
 impl<'a> DecodeContextScope<'a> {
@@ -85,7 +86,7 @@ impl<'a> DecodeContextScope<'a> {
         database: &'a RefCell<Box<dyn ContextDatabase>>,
         cache: &'a RefCell<ContextCache>,
     ) -> Self {
-        let saved_cache = cache.borrow().clone();
+        let saved_cache = Some(cache.borrow().clone());
         database.borrow_mut().begin_decode_context();
         Self {
             database,
@@ -103,12 +104,20 @@ impl<'a> DecodeContextScope<'a> {
         cache.set_write_mask(word, mask & !(var.get_mask() << var.get_shift()));
         Ok(())
     }
+
+    /// Keep this scope's writes, subject to any enclosing scope.
+    pub(crate) fn commit(mut self) {
+        self.saved_cache = None;
+        self.database.borrow_mut().commit_decode_context();
+    }
 }
 
 impl Drop for DecodeContextScope<'_> {
     fn drop(&mut self) {
-        self.database.borrow_mut().rollback_decode_context();
-        self.cache.replace(std::mem::take(&mut self.saved_cache));
+        if let Some(cache) = self.saved_cache.take() {
+            self.database.borrow_mut().rollback_decode_context();
+            self.cache.replace(cache);
+        }
     }
 }
 

@@ -239,3 +239,14 @@ fn check(binary: &std::path::Path) {
     assert_eq!(status, 0, "{err}");
     assert!(code.starts_with("long double _free_top("), "{code}");
 }
+
+/// `last` returns the double that it got from itself or from a pointer, and `store` reads it.
+/// What `last` was found to return before its caller was known says nothing of the call of
+/// itself: its other path returns a float.
+#[test]
+fn a_recursive_function_returns_the_float_its_caller_reads() {
+    let (code, err, rc) = common::run_kuna(&["decompile-all", &common::fixture("recursivefloat_i386.o")]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(code.contains("long double last(int *a0)"), "{code}");
+    assert!(!code.contains("void last("), "{code}");
+}

@@ -19,6 +19,7 @@
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, uintb};
 
 use kuna_num::opcodes::OpCode;
@@ -1001,8 +1002,8 @@ fn gcd(a: i64, b: i64) -> i64 {
 
 /// Every load and store the caller makes through the pointer `family` holds,
 /// following constant offsets, indexing and copies, and where every address it
-/// derives points. `None` when there are too many to follow. The final flag
-/// says every index was modeled; unknown grids cannot rule out a whole access.
+/// derives points, in bytes. `None` for mixed address units or too many uses.
+/// The final flag says every index was modeled; an unknown grid cannot rule out an access.
 pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<(Vec<Access>, Vec<(i64, i64)>, bool)> {
     let mut place: crate::kuna_fasthash::FxHashMap<VarnodeId, (i64, i64)> =
         family.iter().map(|&v| (v, (0, 0))).collect();
@@ -1076,6 +1077,7 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
     let mut loose: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
     let mut edges: Vec<(VarnodeId, VarnodeId)> = Vec::new();
     let mut pointers: Vec<(OpId, VarnodeId, VarnodeId, bool)> = Vec::new();
+    let mut accessed = None;
     while let Some(v) = work.pop() {
         budget -= 1;
         if budget == 0 {
@@ -1086,6 +1088,12 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
         for r in node.descend_iter() {
             let Some(o) = data.obank().get(r) else { continue };
             let out = o.get_out();
+            if matches!(o.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE) && o.get_in(1) == Some(v) {
+                let unit = crate::kuna_structsynth::access_unit(data, o);
+                if *accessed.get_or_insert(unit) != unit {
+                    return None;
+                }
+            }
             let mut via = (32, false);
             let next = match o.code() {
                 OpCode::CPUI_LOAD if o.get_in(1) == Some(v) => {
@@ -1160,15 +1168,22 @@ pub(crate) fn accesses_through(data: &Funcdata, family: &[VarnodeId]) -> Option<
             }
         }
     }
+    // The arithmetic above counts addresses, and every reader counts bytes.
+    let unit = accessed.unwrap_or_else(|| {
+        data.get_arch().manage().get_default_data_space().map_or(1, |s| s.get_word_size())
+    });
+    let bytes = |(at, stride): (i64, i64)| {
+        (AddrSpace::address_to_byte_int(at, unit), AddrSpace::address_to_byte_int(stride, unit))
+    };
     let accesses = pointers
         .into_iter()
         .filter_map(|(op, ptr, value, store)| {
-            let (at, stride) = place[&ptr];
+            let (at, stride) = bytes(place[&ptr]);
             let size = data.vbank().get(value)?.get_size();
             Some(Access { op, value, at, stride, size, store, loose: loose.contains(&ptr) })
         })
         .collect();
-    Some((accesses, place.into_values().collect(), complete))
+    Some((accesses, place.into_values().map(bytes).collect(), complete))
 }
 
 enum Member {
@@ -1259,14 +1274,17 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
         if width <= 1 || !complete {
             return false;
         }
-        let byte_cursor = |a: &Access| a.size == 1 && a.stride.rem_euclid(width) != 0;
+        // The walk declined mixed address units, so one access suffices.
+        let Some(op) = accesses.first().and_then(|a| data.obank().get(a.op)) else { return false };
+        let unit = crate::kuna_structsynth::access_unit(data, op) as int4;
+        let cursor = |a: &Access| a.size == unit && a.stride.rem_euclid(width) != 0;
         let grid = |a: &Access| if a.loose { gcd(a.stride, width) } else { width };
-        // Reading an object's byte view or copying bytes into it does not
-        // establish its element type. Require a mutable byte cursor, with no
+        // Reading a view one address at a time or copying into it does not
+        // establish its element type. Require a mutable cursor, with no
         // whole-element access, before refusing the wider callee vote. A
         // scalar merge's unmodeled step cannot place a wide access off-grid.
-        return accesses.iter().any(|a| !a.store && byte_cursor(a))
-            && accesses.iter().any(|a| a.store && byte_cursor(a))
+        return accesses.iter().any(|a| !a.store && cursor(a))
+            && accesses.iter().any(|a| a.store && cursor(a))
             && !accesses.iter().any(|a| {
                 a.size > 0 && a.size as i64 % width == 0
                     && a.at.wrapping_add(base).rem_euclid(grid(a)) == 0

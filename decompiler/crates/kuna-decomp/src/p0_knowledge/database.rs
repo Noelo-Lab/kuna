@@ -2970,6 +2970,25 @@ impl Database {
         );
     }
 
+    /// (kuna) Take back the prototype pieces parked on FunctionSymbol `sid`,
+    /// along with any stated [`PrototypeSource`] and attached prototype
+    /// metadata (such as Go string-input and pointer-receiver metadata): the
+    /// undo of [`Database::set_function_proto_pieces`]. A caller's
+    /// `ActionDefaultParams` then derives the callee's prototype as if none
+    /// had been parked. Always bumps [`Self::kuna_generation`], leaves
+    /// unrelated function flags (`inline_func`, `no_return`, `extra_pop`,
+    /// `inject_id`) and `Symbol::dtype` intact, and is a no-op on a
+    /// non-Function symbol.
+    pub fn clear_function_proto_pieces(&mut self, sid: SymbolId) {
+        self.kuna_gen += 1;
+        if let SymbolKind::Function { proto_pieces, pointer_receiver, .. } =
+            &mut self.symbols[sid].kind
+        {
+            *proto_pieces = None;
+            *pointer_receiver = None;
+        }
+    }
+
     /// Withdraw a name-based library prototype after stronger import evidence arrives.
     pub fn clear_library_prototype_at(&mut self, addr: &Address) {
         self.kuna_gen += 1;
@@ -5989,6 +6008,179 @@ mod tests {
 
         db.set_function_proto_pieces(sid, pieces);
         assert!(db.stated_prototype(&addr).is_none(), "a later park has its own source");
+    }
+
+    /// Clearing a function's parked prototype removes the pieces, any stated
+    /// `PrototypeSource`, and any Go metadata tied to that prototype, bumps
+    /// `kuna_generation`, leaves unrelated function flags intact, is idempotent,
+    /// and is a no-op on non-function symbols.
+    #[test]
+    fn clear_function_proto_pieces_resets_park_and_source_and_bumps_generation() {
+        let m = build_manager();
+        let (mut db, g) = db_with_global(m.num_spaces());
+        let ram = space(&m, 2);
+        let addr = Address::new(Rc::clone(&ram), 0x2000);
+        let sid = db.add_function(g, &addr, "pkg.Type.Method", 1, dt(1)).unwrap();
+
+        // Unrelated function flags must survive a prototype clear.
+        db.set_function_inline(sid, true);
+        db.set_function_no_return(sid, true);
+        db.set_function_extra_pop(sid, 16);
+        db.set_function_inject_id(sid, 3);
+
+        // Idempotent when nothing is parked yet, still bumping kuna_gen.
+        let gen0 = db.kuna_generation();
+        db.clear_function_proto_pieces(sid);
+        assert!(db.kuna_generation() > gen0);
+        assert!(db.function_proto_pieces_of(sid).is_none());
+        assert!(db.stated_prototype(&addr).is_none());
+
+        // Park with Go string input, stated source, and Go pointer receiver.
+        let pieces = crate::fspec::PrototypePieces {
+            name: "pkg.Type.Method".into(),
+            intypes: vec![dt(8), dt(8)],
+            ..Default::default()
+        };
+        let go_input = crate::kuna_gostringinput::GoStringInput {
+            entry: addr.clone(),
+            name: "s".into(),
+            first_slot: 0,
+            storage: [addr.clone(), addr.clone()],
+        };
+        db.set_function_proto_with_go_string(sid, pieces.clone(), Some(go_input));
+        db.state_prototype_source(&addr, PrototypeSource::DebugInfo);
+        db.attach_go_pointer_receiver(
+            &addr,
+            crate::kuna_gopointermethod::Receiver {
+                symbol: "pkg.Type.Method".into(),
+                package: "pkg".into(),
+                type_name: "Type".into(),
+                method: "Method".into(),
+                argument: crate::dtype::type_metatype::TYPE_PTR,
+                result: crate::dtype::type_metatype::TYPE_INT,
+            },
+        );
+        assert!(db.function_proto_pieces_of(sid).is_some());
+        assert_eq!(db.stated_prototype(&addr).map(|(_, s)| s), Some(PrototypeSource::DebugInfo));
+        assert!(db.function_go_string_input(&addr).is_some());
+        assert!(db.go_pointer_receiver(&addr).is_some());
+        assert_eq!(db.build_callee_proto_pieces().len(), 1);
+
+        let before_clear = db.kuna_generation();
+        db.clear_function_proto_pieces(sid);
+        assert!(db.kuna_generation() > before_clear);
+        assert!(db.function_proto_pieces_of(sid).is_none());
+        assert!(db.function_proto_pieces(g, &addr).is_none());
+        assert!(db.function_proto_pieces_across_scopes(&addr).is_none());
+        assert!(db.stated_prototype(&addr).is_none());
+        assert!(db.function_go_string_input(&addr).is_none());
+        assert!(db.go_pointer_receiver(&addr).is_none());
+        assert!(db.build_callee_proto_pieces().is_empty());
+
+        // Unrelated function properties are untouched.
+        assert!(db.function_is_inline(g, &addr));
+        assert!(db.function_is_no_return(g, &addr));
+        assert_eq!(db.function_extra_pop_across_scopes(&addr), Some(16));
+        assert_eq!(db.function_inject_id_for_symbol(sid), 3);
+
+        // Second clear is idempotent and still bumps kuna_gen; naming a source
+        // while nothing is parked stays a no-op.
+        db.state_prototype_source(&addr, PrototypeSource::Declared);
+        assert!(db.stated_prototype(&addr).is_none());
+        let after_first = db.kuna_generation();
+        db.clear_function_proto_pieces(sid);
+        assert!(db.kuna_generation() > after_first);
+        assert!(db.stated_prototype(&addr).is_none());
+
+        // Clearing a nested-scope function and a non-function symbol.
+        let ns = db.find_create_scope(0x55, "ns", Some(g), 4).unwrap();
+        let nested_addr = Address::new(Rc::clone(&ram), 0x3000);
+        let nested_sid = db.add_function(ns, &nested_addr, "member", 1, dt(1)).unwrap();
+        db.set_function_proto_pieces(nested_sid, pieces);
+        db.state_prototype_source(&nested_addr, PrototypeSource::Declared);
+        assert_eq!(
+            db.stated_prototype(&nested_addr).map(|(_, s)| s),
+            Some(PrototypeSource::Declared),
+        );
+        db.clear_function_proto_pieces(nested_sid);
+        assert!(db.function_proto_pieces_across_scopes(&nested_addr).is_none());
+        assert!(db.stated_prototype(&nested_addr).is_none());
+
+        let data_sym = db.add_symbol(g, "global_var", dt(4)).unwrap();
+        let gen_before_non_fn = db.kuna_generation();
+        db.clear_function_proto_pieces(data_sym);
+        assert!(db.kuna_generation() > gen_before_non_fn);
+        assert!(matches!(db.symbol(data_sym).kind, SymbolKind::Plain));
+    }
+
+    /// Clearing a function in one address space does not disturb a distinct
+    /// function at the exact same byte offset in another space (Harvard /
+    /// `wordsize > 1` big-endian).
+    #[test]
+    fn clear_function_proto_pieces_isolates_harvard_and_word_addressed_spaces() {
+        let mut m = AddrSpaceManager::new();
+        m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        m.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let code = Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "code", false, 4, 1, 2, addrspace_flags::hasphysical, 1, 1,
+        ));
+        let rom = Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "rom", true, 4, 2, 3, addrspace_flags::hasphysical, 1, 1,
+        ));
+        m.insert_space(Rc::clone(&code)).unwrap();
+        m.insert_space(Rc::clone(&rom)).unwrap();
+        m.set_default_code_space(2).unwrap();
+
+        let (mut db, g) = db_with_global(m.num_spaces());
+        let code_addr = Address::new(Rc::clone(&code), 0x2000);
+        let rom_addr = Address::new(Rc::clone(&rom), 0x2000);
+        let code_sid = db.add_function(g, &code_addr, "pkg.A.Do", 1, dt(1)).unwrap();
+        let rom_sid = db.add_function(g, &rom_addr, "pkg.B.Do", 1, dt(1)).unwrap();
+
+        for (sid, addr, name) in [
+            (code_sid, &code_addr, "pkg.A.Do"),
+            (rom_sid, &rom_addr, "pkg.B.Do"),
+        ] {
+            let pieces = crate::fspec::PrototypePieces {
+                name: name.into(),
+                intypes: vec![dt(4)],
+                ..Default::default()
+            };
+            let go_input = crate::kuna_gostringinput::GoStringInput {
+                entry: addr.clone(),
+                name: "s".into(),
+                first_slot: 0,
+                storage: [addr.clone(), addr.clone()],
+            };
+            db.set_function_proto_with_go_string(sid, pieces, Some(go_input));
+            db.state_prototype_source(addr, PrototypeSource::DebugInfo);
+            db.attach_go_pointer_receiver(
+                addr,
+                crate::kuna_gopointermethod::Receiver {
+                    symbol: name.into(),
+                    package: "pkg".into(),
+                    type_name: "T".into(),
+                    method: "Do".into(),
+                    argument: crate::dtype::type_metatype::TYPE_PTR,
+                    result: crate::dtype::type_metatype::TYPE_INT,
+                },
+            );
+        }
+
+        db.clear_function_proto_pieces(code_sid);
+        assert!(db.function_proto_pieces_of(code_sid).is_none());
+        assert!(db.stated_prototype(&code_addr).is_none());
+        assert!(db.function_go_string_input(&code_addr).is_none());
+        assert!(db.go_pointer_receiver(&code_addr).is_none());
+
+        assert!(db.function_proto_pieces_of(rom_sid).is_some());
+        assert!(db.function_proto_pieces_across_scopes(&rom_addr).is_some());
+        assert_eq!(db.stated_prototype(&rom_addr).map(|(_, s)| s), Some(PrototypeSource::DebugInfo));
+        assert!(db.function_go_string_input(&rom_addr).is_some());
+        assert!(db.go_pointer_receiver(&rom_addr).is_some());
+        let snap = db.build_callee_proto_pieces();
+        assert_eq!(snap.len(), 1);
+        assert_eq!((snap[0].0, snap[0].1), (rom.get_index(), 0x2000));
     }
 
     /// `Database::kuna_gen` is what `Architecture::build_arch_handle` keys its
