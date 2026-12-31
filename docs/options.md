@@ -1241,6 +1241,9 @@ Three tiers:
 | a function that returns an int prints unsigned long long | [`pairleftover`](#pairleftover----on--off-default-on) |
 | return CONCAT44(v1,...) whose upper half is a quotient or an uninitialized variable | [`pairleftover`](#pairleftover----on--off-default-on) |
 | a TriCore function that divides by a constant returns 64 bits | [`pairleftover`](#pairleftover----on--off-default-on) |
+| a local is declared and read but never assigned | [`unsetreads`](#unsetreads----on--off-default-on) |
+| the result of a call is lost and a register variable is read in its place | [`unsetreads`](#unsetreads----on--off-default-on) |
+| a function reads an uninitialized variable the disassembly sets | [`unsetreads`](#unsetreads----on--off-default-on) |
 
 ## Toggleable transforms
 
@@ -3661,6 +3664,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** On by default. The same code can come from a function that replaces the lower word of a pair it also inspects (`g = r >> 32; return (r & ~0xffffffffull) | h;`), whose upper word is then lost. Set it off for such a function to get both registers back.
 - **Where / provenance:** P4/output-prototype · kuna · correctness-fix · kuna-pairleftover
 - **Example:** `option pairleftover off`
+
+### `unsetreads` -- on | off, default `on`
+
+- **Symptoms:** a local is declared and read but never assigned; the result of a call is lost and a register variable is read in its place; a function reads an uninitialized variable the disassembly sets.
+- **What it does:** Name the locals a function reads and never sets in one header warning, `Read but never set: v3 (r0), v9 (stack - 0x20)`. Such a local stands for a value the analysis lost: a call's result it did not connect, a register argument with no parameter, a stack slot a callee filled through its neighbour's address. The body looks complete all the same. Not named are parameters, globals, a local whose address is printed, and a register that is neither an argument register nor destroyed by a call when the function only adds a constant to it or loads through it (a GOT or TOC base, a thread pointer). JSON output lists the line under `warnings` with the kind `unset-read`. No other text changes.
+- **When to flip:** Leave it on: without the line such a value is wrong with no sign of it. When it appears, look at the named register or slot in the disassembly at its first use: usually a callee's result or an argument is missing, and stating the prototype (`--assert "prototype ..."`) repairs it. Set it off to compare text with a build that does not have the line.
+- **Where / provenance:** P9/warning-style · kuna · correctness-fix · kuna-unsetreads
+- **Example:** `option unsetreads off`
 
 ## Programmatic use
 

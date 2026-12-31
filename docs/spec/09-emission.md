@@ -1037,6 +1037,22 @@ warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
 
+**Locals read and never set (P9/`warning-style`, `option unsetreads on|off`).**
+A register or stack slot whose value the analysis lost prints as an ordinary
+local with no assignment, in a body that otherwise looks complete. One header
+warning names them all, `Read but never set: v3 (r0), v9 (stack - 0x20)`
+(`kuna_unsetreads.rs (warning)`), written by `printc.rs
+(PrintC::emit_comment_func_header)` after the warnings the analysis recorded.
+A local counts as set when a printed operation defines any of its instances, or
+when the C prints its address, since its writer can then be anywhere; phi nodes
+and call side effects set nothing. Pieces of one variable are taken together by
+name. Parameters and globals are not named, nor is the word that holds the
+return address (a program's entry point pops `argc` there), nor an environment
+register: one the calling convention neither passes an argument in nor lets a call destroy,
+when the function only adds a constant to it or loads through it, as with a GOT
+or TOC base or a thread pointer (`kuna_unsetreads.rs (is_environment)`).
+Pinned by `tests/stages/kuna-unsetreads.xml`.
+
 **Compact C (P9/`compact-c`, `option compactc off|comments|on`).** For a
 consumer that pays per token, `comments` leaves out the text that says how
 the code was printed rather than what it does
@@ -4687,7 +4703,7 @@ records ride `FuncResult::warnings` across the `--jobs` wire and the result
 store, and each address is mapped to the target's address units as
 `line_mappings` is. `kind` is the kind of an engine stem the slugs leave whole
 (`STEMS`: decode failures, flow truncation, out-of-bounds and unmapped flow,
-unrecovered jump tables, declined structuring), else the slug
+unrecovered jump tables, declined structuring, locals read and never set), else the slug
 `printc.rs (warning_slug)` gives the text, less its ` xN` count, so a slug added
 there is a kind at once; else a kuna warning's producer tag, else `other`.
 `message` is the stored text less its `WARNING: ` marker. Both warning styles

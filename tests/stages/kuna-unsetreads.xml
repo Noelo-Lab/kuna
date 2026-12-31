@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A local that is read and never set stands for a value the analysis lost.
+    Option `unsetreads` (default on) names them in one header warning.
+
+    lost   (0x100000): mov eax,r10d; add eax,r11d; ret. r10 and r11 pass no
+                       argument, so nothing in the C sets them.
+    thread (0x100010): mov rax,fs:[0x28]; ret. The base of thread storage is an
+                       environment register and is not named.
+    given  (0x100020): lea eax,[rdi+1]; ret. Nothing is missing.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4489d04401d8c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100010" readonly="true">
+64488b042528000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+8d4701c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="lost"/>
+<symbol space="ram" offset="0x100010" name="thread"/>
+<symbol space="ram" offset="0x100020" name="given"/>
+</binaryimage>
+<script>
+  <com>option warnstyle banner</com>
+  <com>lo fu lost</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu thread</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu given</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option unsetreads off</com>
+  <com>lo fu lost</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="UNSETREADS #1: the default names both locals with their registers, off prints nothing" min="1" max="1">/\* WARNING: Read but never set: v\d+ \(r1[01]d?\), v\d+ \(r1[01]d?\) \*/</stringmatch>
+<stringmatch name="UNSETREADS #2: a thread base, a parameter and the off pass get no line" min="1" max="1">Read but never set</stringmatch>
+<stringmatch name="UNSETREADS #3: every function still prints" min="4" max="4">return </stringmatch>
+</decompilertest>

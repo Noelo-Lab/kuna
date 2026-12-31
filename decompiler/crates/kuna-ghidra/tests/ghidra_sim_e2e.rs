@@ -1680,7 +1680,7 @@ fn ghidra_sim_custom_large_return_has_no_auto_hidden_param() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(long q)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(long q)"), "{c}");
 }
 
 #[test]
@@ -1706,7 +1706,7 @@ fn ghidra_sim_custom_large_return_with_no_formals_clears_hidden_input() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(void)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(void)"), "{c}");
 }
 
 

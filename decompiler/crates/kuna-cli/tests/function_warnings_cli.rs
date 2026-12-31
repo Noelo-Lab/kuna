@@ -191,12 +191,13 @@ fn an_empty_body_s_drained_warning_is_a_body_warning_in_every_language() {
 fn a_storage_or_asserted_comment_beside_a_bad_instruction_is_not_a_warning() {
     let image = common::fixture("followoverlap_x86_64");
     assert_eq!(instruction(&image, 0x401030), ("JZ".into(), "0x401033".into()));
-    let bad: Vec<(String, String, Value)> = [
+    let mut bad: Vec<(String, String, Value)> = [
         ("Control flow encountered bad instruction data", 0x401030),
         ("Bad instruction - Truncating control flow here", 0x401033),
     ]
     .map(|(message, address)| ("bad-instruction".into(), message.into(), json!(address)))
     .into();
+    bad.insert(1, ("unset-read".into(), "Read but never set: v1 (zf)".into(), json!(0x401030)));
     for style in ["inline", "banner"] {
         let doc = document(&[
             "decompile", &image, "audit_undecodable", "--json", "--option", "warnstyle", style,
