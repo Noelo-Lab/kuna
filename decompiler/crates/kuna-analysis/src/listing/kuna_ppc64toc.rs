@@ -84,7 +84,8 @@
 //! when one lands inside a stretch `r2` was away on.
 //!
 //! Only the access is filed: a load of a TOC word is a [`XrefKind::Read`] of
-//! the word, and nothing is said of what the loaded pointer points at.
+//! the word. A checked switch can use a sealed word as its table base
+//! ([`super::kuna_ppc64switch`]). It files jumps, not a second data row.
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -106,7 +107,7 @@ pub(super) struct Toc {
     r12: u64,
     /// The offset from `r1` of the slot the image's ABI saves `r2` in.
     save: u64,
-    value: u64,
+    pub(super) value: u64,
 }
 
 /// The TOC pointer of a PowerPC64 ELF image with one TOC base.
