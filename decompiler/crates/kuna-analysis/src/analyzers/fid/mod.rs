@@ -27,10 +27,8 @@
 //! [`Sleigh::instruction_mask`](kuna_sleigh::sleigh::Sleigh::instruction_mask)),
 //! looks the full hash up in a `.fid` database, and — when the bucket collapses to
 //! exactly one name ([`pick_unique_name`], conservative; never guesses on a tie) —
-//! emits a [`crate::pass::FidMatch`]. The engine's commit seam then **renames** the
-//! function (only if it still carries an engine `FUN_*`/`sub_*` placeholder — the
-//! label gate). Default-OFF, inert without the Listing AND without a DB — so
-//! the parity oracles are structurally untouched.
+//! emits a [`crate::pass::FidMatch`]. The engine can replace a placeholder
+//! or a generated ELF init/fini array name, retaining it as an alias.
 //!
 //! The database path is read from the `kuna_fid_db` environment variable; a real `--fidb
 //! <path>` flag is a deferred follow-on (`docs/history/fid-design.md` §7.2). Absent / empty
@@ -83,9 +81,8 @@ pub const FID_DB_ENV: &str = kuna_decomp::kuna_loadoptions::FID_DB_ENV;
 /// empty output when no Listing is built (`ctx.listing.is_none()`, the
 /// `--option listing on` flag is off) AND when no `.fid` database is configured
 /// (`FID_DB_ENV` unset / empty). A configured database that does not load or
-/// does not apply to the image is reported and not matched. Every emitted [`FidMatch`] is a
-/// *rename* fact the engine commit seam applies only to an engine `FUN_*`/`sub_*`
-/// placeholder (the label gate) — a real `.symtab`/DWARF name is never overwritten.
+/// does not apply to the image is reported and not matched. The engine
+/// protects supplied function names when applying a [`FidMatch`].
 #[derive(Default)]
 pub struct FidPass;
 

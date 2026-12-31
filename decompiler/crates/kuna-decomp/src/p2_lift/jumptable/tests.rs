@@ -816,3 +816,24 @@ fn ordinary_multistage_uses_the_late_guarded_targets_even_if_the_singleton_diffe
     assert!(table.kuna_adopt_multistage_targets(&guarded, false));
     assert_eq!(table.address_table(), &guarded);
 }
+
+#[test]
+fn a_second_recovery_stage_kept_by_address_needs_a_single_transfer_there() {
+    for (sibling, staged) in [(None, true), (Some(OpCode::CPUI_BRANCHIND), false), (Some(OpCode::CPUI_CALLIND), false)] {
+        let mut fd = build_fd();
+        let at = Address::new(ram_of(fd.get_arch().manage()), 0x1010);
+        let mut transfer = |code: OpCode| {
+            let op = fd.new_op(1, at.clone());
+            fd.op_set_opcode(op, TypeOp::new(code, 0, "transfer"));
+            op
+        };
+        let jump = transfer(OpCode::CPUI_BRANCHIND);
+        sibling.map(&mut transfer);
+        // As requested by a pass that saw one jump, before the restart.
+        fd.get_override_mut().insert_multistage_jump(at.clone());
+        let mut table = JumpTable::new(at.clone());
+        table.addresstable.push(at.clone());
+        table.set_indirect_op_addr(jump, at);
+        assert_eq!(table.check_for_multistage(&fd).unwrap(), staged, "{sibling:?}");
+    }
+}

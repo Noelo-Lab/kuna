@@ -1601,6 +1601,12 @@ pub struct CollapseStructure<'a> {
     loop_conds: Vec<(usize, BlockId)>,
     /// (kuna, `option loopcondhoist`) the rule made a choice upstream would not.
     rule_changed: bool,
+    /// (kuna, `option loopcondhoist`) the last scan left a loop condition for later.
+    cond_waits: bool,
+    /// (kuna, `option loopcondhoist`) nothing else is left to fold: no condition waits.
+    conds_due: bool,
+    /// (kuna) this structuring is the one that is printed, so it has to finish.
+    printed: bool,
     /// (kuna `nestedexit`) take a nested loop's other exit over its enclosing
     /// loop's head.
     nested_exit: bool,
@@ -1636,9 +1642,18 @@ impl<'a> CollapseStructure<'a> {
             loop_cond: None,
             loop_conds: Vec::new(),
             rule_changed: false,
+            cond_waits: false,
+            conds_due: false,
+            printed: false,
             nested_exit: false,
             nested_exit_seen: false,
         }
+    }
+
+    /// (kuna) Whether this structuring is the one that is printed.  Builder method.
+    pub fn with_printed(mut self, printed: bool) -> Self {
+        self.printed = printed;
+        self
     }
 
     /// (kuna, `option loopcondhoist`) Install the loop-condition rule.
@@ -2202,6 +2217,13 @@ impl<'a> CollapseStructure<'a> {
             }
         }
         if !self.clip_extra_roots()? {
+            // (kuna, `option loopcondhoist`) An inner loop that gotos took apart
+            // never becomes one block. The condition waiting for it goes now.
+            if self.printed && self.cond_waits {
+                self.conds_due = true;
+                self.finaltrace = false;
+                return Ok(None);
+            }
             return Err(KunaError::lowlevel("Could not finish collapsing block structure"));
         }
         Ok(None)
@@ -3040,6 +3062,16 @@ impl<'a> CollapseStructure<'a> {
         Ok(false)
     }
 
+    /// (kuna) Does out edge `i` of the switch `bl` go back to the top of a loop with
+    /// more in it than these two blocks? That top can look like a case once gotos took
+    /// its other entries. As one it would hide the loop's only back edge, and
+    /// [`TraceDAG`] would go round the loop for ever.
+    fn is_top_of_longer_loop(&self, bl: BlockId, i: int4) -> bool {
+        let switch = self.graph.block(bl);
+        let top = self.graph.block(switch.get_out(i));
+        switch.is_back_edge_out(i) && (0..top.size_out()).any(|j| top.get_out(j) != bl)
+    }
+
     /// Attempt to apply the BlockSwitch structure (C++
     /// `CollapseStructure::ruleBlockSwitch`, `blockaction.cc:1649`).
     fn rule_block_switch(&mut self, bl: BlockId) -> KunaResult<bool> {
@@ -3054,6 +3086,10 @@ impl<'a> CollapseStructure<'a> {
             let curbl = self.graph.block(bl).get_out(i);
             if curbl == bl {
                 exitblock = Some(curbl); // Exit back to top of switch (loop)
+                break;
+            }
+            if self.is_top_of_longer_loop(bl, i) {
+                exitblock = Some(curbl);
                 break;
             }
             if self.graph.block(curbl).size_out() > 1 {
@@ -3099,8 +3135,8 @@ impl<'a> CollapseStructure<'a> {
                 if self.graph.block(curbl).size_in() > 1 {
                     return Ok(false); // A case can only have the switch fall into it
                 }
-                if self.graph.block(curbl).is_goto_in(0) {
-                    return Ok(false); // In cannot be a goto
+                if self.graph.block(curbl).is_goto_in(0) || self.is_top_of_longer_loop(bl, i) {
+                    return Ok(false); // In cannot be a goto, nor the top of another loop
                 }
                 if self.graph.block(curbl).size_out() > 1 {
                     return Ok(false); // There can be at most 1 exit from a case
@@ -3273,6 +3309,7 @@ impl<'a> CollapseStructure<'a> {
     /// apply; if handed a particular `targetbl`, try simplifying from it first.
     /// Returns the count of \e isolated FlowBlocks.
     fn collapse_internal(&mut self, mut targetbl: Option<BlockId>) -> KunaResult<int4> {
+        self.cond_waits = false;
         self.component_marks_clear = false;
         let mut isolated_count;
         let mut deferred = smallvec::SmallVec::<[BlockId; 8]>::new();
@@ -3362,7 +3399,7 @@ impl<'a> CollapseStructure<'a> {
             // of its body in component order; folding its exit arm here drops it to
             // one out-edge and the loop prints as `while (true)`.  The other blocks
             // get a pass first, and a condition block whose loop still holds an
-            // unstructured loop waits for `select_goto`.
+            // unstructured loop waits for `select_goto`, until that has nothing left.
             if deferred.is_empty() {
                 break;
             }
@@ -3384,7 +3421,7 @@ impl<'a> CollapseStructure<'a> {
             }
             let mut skipped = false;
             for &bl in &deferred {
-                if conds.get(&bl) == Some(&true) {
+                if !self.conds_due && conds.get(&bl) == Some(&true) {
                     skipped |= self.ifnoexit_eligible(bl);
                 } else if self.rule_block_if_no_exit(bl) {
                     self.rule_changed |= skipped;
@@ -3395,6 +3432,7 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             self.rule_changed |= skipped;
+            self.cond_waits = skipped;
             break;
         }
         Ok(isolated_count)
@@ -4081,12 +4119,21 @@ pub struct ActionBlockStructure {
     region_failed: [bool; 3],
     /// The structure in place dropped a test from the complex set (`condfold`).
     relaxed: bool,
+    /// The last of the function's structurings, whose tree is printed.  The ones
+    /// before it only guide the passes in between, such as `ActionReturnSplit`,
+    /// which reads the jumps of an unfinished tree too.
+    printed: bool,
 }
 
 impl ActionBlockStructure {
     /// Construct in group `g`.
     pub fn boxed(g: impl Into<String>) -> Box<dyn Action> {
-        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 3], relaxed: false })
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 3], relaxed: false, printed: false })
+    }
+
+    /// The structuring whose tree is printed.
+    pub fn boxed_printed(g: impl Into<String>) -> Box<dyn Action> {
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 3], relaxed: false, printed: true })
     }
 }
 
@@ -4120,6 +4167,7 @@ fn collapse_once(
     guard_arm: bool,
     apply_index: u32,
     nested_exit: bool,
+    printed: bool,
 ) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool, bool)> {
     let (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges) = inputs;
     let sroot = data.sblocks_root();
@@ -4143,6 +4191,7 @@ fn collapse_once(
             .with_guard_arm(guard_arm)
             .with_loop_cond(loop_cond)
             .with_nested_exit(nested_exit)
+            .with_printed(printed)
             .with_complex_blocks(inner_complex)
             .with_condfold_sets(inner_condfold);
         let result = inner.collapse_all();
@@ -4157,6 +4206,7 @@ fn collapse_once(
         .with_guard_arm(guard_arm)
         .with_loop_cond(loop_cond)
         .with_nested_exit(nested_exit)
+        .with_printed(printed)
         .with_complex_blocks(complex_blocks)
         .with_condfold_sets(condfold_sets)
         .with_switch_blocks(switch_blocks)
@@ -4182,7 +4232,7 @@ impl Action for ActionBlockStructure {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 3], relaxed: false }))
+        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 3], relaxed: false, printed: self.printed }))
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // (kuna `loopcontinue auto`) when keeping the recorded jump statements'
@@ -4190,6 +4240,9 @@ impl Action for ActionBlockStructure {
         // into a loop head fold, then all tests fold) and keep the form with
         // the fewest gotos, the highest level on a tie.
         use crate::p8_structure::kuna_o0jumps as o0j;
+        if self.printed && data.sblocks_ref().unfinished {
+            data.sblocks_clear();
+        }
         crate::kuna_body::begin_structure(data);
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
         self.region_failed = [false; 3];
@@ -4472,6 +4525,7 @@ impl ActionBlockStructure {
             guard_arm,
             apply_index,
             false,
+            self.printed,
         );
         let (mut collapse_res, mut cc, mut flips, changed, mut nested_seen) = match once {
             Ok(once) => once,
@@ -4488,7 +4542,7 @@ impl ActionBlockStructure {
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false) {
+                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false, self.printed) {
                     Ok(plain) => plain,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4503,7 +4557,7 @@ impl ActionBlockStructure {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false) {
+                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false, self.printed) {
                         Ok(again) => (collapse_res, cc, flips, _, nested_seen) = again,
                         Err(error) => {
                             ctx.error = Some(error);
@@ -4522,7 +4576,7 @@ impl ActionBlockStructure {
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true) {
+                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true, self.printed) {
                     Ok(trial) => trial,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4536,7 +4590,7 @@ impl ActionBlockStructure {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false) {
+                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false, self.printed) {
                         Ok(again) => (collapse_res, cc, flips, _, _) = again,
                         Err(error) => {
                             ctx.error = Some(error);
@@ -4547,14 +4601,17 @@ impl ActionBlockStructure {
             }
         }
         // (kuna `foldentry`) A structuring that moved a jump is replaced by the one
-        // that prints every jump as written.
-        if collapse_res.is_ok() && !crate::p8_structure::kuna_foldentry::kept(data, "CollapseStructure") {
+        // that prints every jump as written. So is one that stopped half way, whose
+        // unfolded tests would print without their jumps.
+        if (self.printed && collapse_res.is_err())
+            || (collapse_res.is_ok() && !crate::p8_structure::kuna_foldentry::kept(data, "CollapseStructure"))
+        {
             data.reseed_sblocks_copy();
             let sroot = data.sblocks_root();
             crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
             let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
             let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
-            match collapse_once(data, None, inputs, false, apply_index, false) {
+            match collapse_once(data, None, inputs, false, apply_index, false, self.printed) {
                 Ok(again) => (collapse_res, cc, flips, _, _) = again,
                 Err(error) => {
                     ctx.error = Some(error);
@@ -4576,6 +4633,7 @@ impl ActionBlockStructure {
             // surface it as "no change made" rather than taking down the run, the
             // documented honest-partial-parity degradation.  See losses.
             let _ = e;
+            data.sblocks_mut().unfinished = true;
             return 0;
         }
         self.base_mut().count += cc;

@@ -44,7 +44,7 @@
       {
         "path": "functions[0].code",
         "op": "contains",
-        "value": "__printf_chk(2,\"kuna armlibcmain prompt\",envp,0)"
+        "value": "__printf_chk(2,\"kuna armlibcmain prompt\")"
       },
       {
         "path": "functions[0].code",
@@ -53,5 +53,5 @@
       }
     ]
   },
-  "notes": "This main forwards its third argument register to __printf_chk without ever touching it. A two-parameter prototype park deleted that parameter, and the forwarded value became a local declared `unsigned int v4; // r2` and assigned nowhere. The last two clauses pin it as a named parameter instead."
+  "notes": "This main never touches its third argument register before __printf_chk. A two-parameter prototype park deleted that parameter, and the value became a local declared `unsigned int v4; // r2` and assigned nowhere. The signature and the last clause pin it as a named parameter instead. The source passes no argument after the format, which has no conversion, so argclobber passes none."
 }

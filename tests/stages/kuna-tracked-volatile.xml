@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default:default">
+<!-- r0 = S8; jumpr r31 and S8 = r0; jumpr r31, one instruction per packet. -->
+<bytechunk space="ram" offset="0x100">00c0886e 00c09f52</bytechunk>
+<bytechunk space="ram" offset="0x200">08c00067 00c09f52</bytechunk>
+<symbol space="ram" offset="0x100" name="read_system"/>
+<symbol space="ram" offset="0x200" name="write_system"/>
+</binaryimage>
+<script>
+  <com>set track S8 0x11 0x100 0x101</com>
+  <com>set track S8 0x11 0x200 0x201</com>
+  <com>lo fu read_system</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu write_system</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Tracked volatile: read at point of use" min="1" max="1">return S8;</stringmatch>
+<stringmatch name="Tracked volatile: no entry write" min="0" max="0">S8 = 0x11;</stringmatch>
+<stringmatch name="Tracked volatile: keep the explicit write" min="1" max="1">S8 = </stringmatch>
+</decompilertest>
