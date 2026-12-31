@@ -5,8 +5,8 @@
 //! values use a `BTreeMap`; cached operations use `Rc<PcodeOpRaw>` and own their
 //! varnodes. [`PcodeEmitCache`] therefore borrows only the operation list.
 //!
-//! Load-image reads fetch eight bytes, apply the address space's byte order
-//! and requested-size adjustment, and propagate unavailable-data errors.
+//! Load-image reads fetch only the operand's bytes, apply the address
+//! space's byte order and propagate unavailable-data errors.
 //!
 //! Emulation over decompiler IR lives in `kuna-decomp`'s
 //! `p2_lift/kuna_emulatefunction.rs`, which combines the upstream
@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use kuna_base::address::{calc_mask, Address};
+use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::space::{spacetype, AddrSpace, AddrSpaceManager};
 use kuna_base::types::Wrap;
@@ -26,7 +26,6 @@ use kuna_num::pcoderaw::{PcodeOpRaw, VarnodeData};
 
 use crate::emulate::{Emulate, EmulateCore, PcodeEmitCache};
 use crate::loadimage::LoadImage;
-use crate::memstate::construct_value;
 
 /// \brief Emulate a \e snippet of PcodeOps out of a functional context
 ///
@@ -87,24 +86,9 @@ impl EmulateSnippet {
     /// \param sz is the number of bytes to pull from memory
     /// \return indicated bytes arranged as a constant value
     fn get_load_image_value(&self, spc: &Rc<AddrSpace>, off: u64, sz: i32) -> KunaResult<u64> {
-        // C++ loadFill((uint1 *)&res, sizeof(uintb), ...): a full 8-byte
-        // read regardless of sz; (a DataUnavailError is NOT caught here)
-        let mut buf = [0u8; 8];
         self.loader
             .borrow_mut()
-            .load_fill(&mut buf, &Address::new(Rc::clone(spc), off))?;
-        // host(LE)-order bytes + byte_swap when host and space endianness
-        // differ == construct in space order (HOST_ENDIAN pinned to 0;
-        // module docs)
-        let mut res = construct_value(&buf, 8, spc.is_big_endian());
-        // C++ `sz < sizeof(uintb)`: int4 vs size_t comparison (a negative
-        // sz would wrap and compare false; in-contract sz >= 1)
-        if spc.is_big_endian() && sz < 8 {
-            res >>= (8 - sz) * 8; // shift < 64 for sz >= 1
-        } else {
-            res &= calc_mask(sz);
-        }
-        Ok(res)
+            .load_value(&Address::new(Rc::clone(spc), off), sz)
     }
 
     /// The C++ `currentOp` dereference (null is C++ UB).
@@ -667,11 +651,10 @@ mod tests {
         assert_eq!(snippet.get_temp_value(0x80), 1);
     }
 
-    /// getLoadImageValue endianness handling: the 8-byte read, the
-    /// big-endian downshift for small sizes and the little-endian mask.
+    /// Keep the first bytes of the operand, in the space's byte order.
     #[test]
     fn test_emulateutil_snippet_load_image_value() {
-        // little endian: mask the low sz bytes
+        // Little endian.
         let env = build_snippet_env();
         let m = &env.manager;
         let addr = Address::new(Rc::clone(&env.ram), 0x1000);
@@ -688,7 +671,7 @@ mod tests {
         run(&mut snippet).unwrap();
         assert_eq!(snippet.get_temp_value(0x80), 0x44332211);
 
-        // big endian: the value is shifted down from the top of the uintb
+        // Big endian.
         let manager_be = Rc::new(test_manager(true));
         let ram_be = Rc::clone(manager_be.get_space_by_name("ram").unwrap());
         let loader_be = Rc::new(RefCell::new(TestLoader {

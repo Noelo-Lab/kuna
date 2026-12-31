@@ -173,8 +173,8 @@ kuna_wasm <binary> <spec-root> inspect <name|0xADDR> [--mode M] [--language L] [
 kuna_wasm <binary> <spec-root> read <0xADDR> <LEN> [--assert D]...
 kuna_wasm <binary> <spec-root> xrefs <name|0xADDR> [--mode M] [--assert D]...
 kuna_wasm <binary> <spec-root> strings [--mode M] [--assert D]...
-kuna_wasm <binary> <spec-root> data <0xADDR> [LEN] [--assert D]...
-kuna_wasm <binary> <spec-root> uses <0xADDR> <LEN> [--mode M] [--assert D]...
+kuna_wasm <binary> <spec-root> data <[SPACE:]0xADDR> [LEN] [--assert D]...
+kuna_wasm <binary> <spec-root> uses <[SPACE:]0xADDR> <LEN> [--mode M] [--assert D]...
 ```
 
 Because every request is a fresh process, the page's edit session IS its directive list: it
@@ -198,6 +198,38 @@ for byte below the definitions of the types the function names (the `kuna decomp
 --option structdefs on` preamble, then a blank line; `types` lists the same set). Like
 `decompile`, a name keeps the discovery walk on and an address skips `fast_funcdisc`.
 `decompile` itself keeps the CLI's default and prints no preamble.
+
+**Address units.** The Rust library's `kuna_wasm::run_program` also accepts a
+configured `ConsoleProgram` from `Bootstrap::memory_map`. For example, on an
+AVR memory map, `read mem:0x200 2` reads two bytes of data, while `read 0x200 2`
+reads the flash word at byte offset `0x400`. The page does not load raw maps.
+On a word-addressed target, every
+address counts the target's words, in requests, directives and results alike: an address
+one command returns is what another takes. `size`, `span`, `LEN` and `file_offset` are
+always bytes, so an address plus a `size` is not the next address there; an instruction's
+`offset` is a difference of addresses, in words. What starts inside a word, as a string
+can, has that word's address and `<key>_byte_offset`, its distance from the word's first
+byte (`address_byte_offset`), a member left out when it is zero. On such a target
+`target` adds `code_unit_bytes`, the bytes of a code-space word, and `space_unit_bytes`,
+those of a word of each memory by name (for example `code` counts pairs of bytes and `mem` counts bytes on AVR),
+`code_space`, the name of the memory an address with no space is in, and `data_space`,
+that of the one data pointers are to when it is another. Object files (ELF, PE, Mach-O)
+and maps with only byte-sized units omit these members. A map can mix byte-addressed
+code with word-addressed data: on RV64, `csreg:0x300` starts at byte `0x1800`.
+
+An address with no space is a code-space one, as those of functions, instructions,
+sections and strings are. `read`, `data` and `uses` also take `SPACE:0xADDR` (`mem:0x200`), a
+word of the named memory, and then return `space` and its `unit_bytes`. Where the
+target keeps its data in a space of its own, the rows
+of `globals` carry the `space` their address is in, which a token's `global` shares.
+A read stops at the first gap in that memory, a start in a gap reads `size: 0`, and an
+unknown space or an address outside it is an error. `data` has a `section` only in the
+code space; in another it has `more_before` and `more_after`, whether the image holds the
+byte on either side of `bytes`. The `to` of a `uses` row is in the space the request
+names, and outside the code space only instructions that name that memory are uses, never
+a read through a pointer word. `data` has no pointer `targets` where the data has a space
+of its own, since nothing there says which words are pointers.
+
 Compact JSON, every address a number plus an `_hex` twin:
 
 ```
@@ -208,7 +240,7 @@ Compact JSON, every address a number plus an `_hex` twin:
    variables:[{name, type, kind:"arg"|"stack"|"register", arg_index, stack_offset, size,
                line_numbers, addresses, addresses_hex}],
    types:[{name, definition, size}],
-   globals:[{name, address, address_hex, declaration, size}],
+   globals:[{name, address, address_hex, space?, declaration, size}],
    tokens:[{line, col, len, kind, color, text,
             address?, address_hex?, callee?, callee_hex?, var?, decl?, type?,
             global?, global_hex?}],
@@ -287,7 +319,7 @@ under the name the code prints, as offsets from the stack pointer at entry: the 
 variable lives in, so the slot an unoptimized prologue saves an argument to is here and
 not there.
 
-`read <0xADDR> <LEN>` returns `{binary, address, address_hex, size, bytes, file_offset,
+`read <[SPACE:]0xADDR> <LEN>` returns `{binary, address, address_hex, size, bytes, file_offset,
 assertions}`: up to 64 KiB, stopping where the mapped run holding the address ends (the
 loader would zero-fill past it; an unmapped start is `size: 0`, not an error), overlays
 applied, loaded with the discovery walk off. `xrefs <name|0xADDR>` answers from `kuna xrefs`' reference walk
@@ -298,26 +330,28 @@ kind, instruction}], data_refs:[…as callees…], assertions}` — a caller's `
 calling function's entry and `from` the calling instruction; callees are calls and jumps
 that leave the function (`kind` `call`/`jump`), data refs are `data` (address taken),
 `read` and `write`; all three lists are in instruction order. `strings` lists the rows
-`kuna strings --encoding all` finds (minimum length 5, any ending) with who uses each:
+`kuna strings --encoding all` finds in an object file, and those it would find in a
+memory map's code space (minimum length 5, any ending), with who uses each:
 `{binary, scanned, count, strings:[{address, address_hex, text, length, encoding,
 section, in_code, uses:[{name, address, address_hex, at, at_hex, kind, instruction,
 via}]}], assertions}`. A use is a `data`, `read` or `write` reference into the literal
 from the same reference walk, built once for the whole image, `address` naming the
-function that holds the instruction `at`. It also counts the uses of a pointer-aligned word in an
+function that holds the instruction `at`. With unified code and data it also counts
+uses of a pointer-aligned word in an
 initialized data section that holds the address of a string outside code (`static const
 char *secret = "flag{…}"` is read through `secret`, never by its own address); `via` is
 then that word's `{name, address, address_hex}`, else null. These are code that happens to
 read as text, so none of them is a use: a branch into a literal, a reference to a
 function's entry or its Thumb address, a word pointing into code (a jump table, a function
-pointer), and a load or store into a literal inside code (a literal pool; firmware keeps
-its strings in code and uses them by address). `in_code` marks a row inside an executable
-section.
+pointer). `in_code` marks a row inside an executable section. A load or store there
+counts only when the target separates code and data, the access explicitly names
+code memory and no decoded instruction starts at the referenced byte.
 
-`data <0xADDR> [LEN]` is the Data tab's window, loaded with the discovery walk off, as
+`data <[SPACE:]0xADDR> [LEN]` is the Data tab's window, loaded with the discovery walk off, as
 `read` is: `{binary, address, address_hex, start, start_hex, size, span, bytes,
 pointer_size, target, section, items:[{name, address, address_hex, size, type,
 declaration, layout}], targets:[{at, at_hex, to, to_hex, name, offset, text}],
-assertions}`. With a length the window is `[ADDR, ADDR+LEN)`; without one it starts 128
+assertions}`. With a length the window spans `LEN` bytes from `ADDR`; without one it starts 128
 bytes ahead of the item holding the address and spans at least 512 bytes, both ends widened
 to whole items; either way at most 16 KiB and never outside the section holding the
 address (`section` is that `list` row, null outside every section). `bytes` (`size` of the
@@ -335,7 +369,7 @@ printable text that starts there (`text`, outside code). The symbol table types 
 only by its size, so the types come from the student: the Data tab's *Change type* is a
 `data` directive like any other.
 
-`uses <0xADDR> <LEN>` lists the instructions that use the data in `[ADDR, ADDR+LEN)`, from
+`uses <[SPACE:]0xADDR> <LEN>` lists the instructions that use the `LEN` bytes from `ADDR`, from
 the reference walk `strings` builds: `{binary, address, address_hex, size, uses:[{to,
 to_hex, name, address, address_hex, at, at_hex, kind, instruction, via}], assertions}`,
 `to` the byte the instruction names (`data`, `read` or `write`, as for a string), in

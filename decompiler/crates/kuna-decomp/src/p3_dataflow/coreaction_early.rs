@@ -416,6 +416,9 @@ impl Action for ActionHeritage {
         if data.get_arch().pass_through {
             crate::kuna_entryreads::capture(data);
         }
+        if data.get_arch().call_target_c {
+            crate::p4_calls::kuna_forwardedargs::capture(data);
+        }
         // (kuna) Expand a frame `rep movs` with a known count before the stack's
         // first heritage (`kuna_repframecopy.rs`).
         crate::p3_dataflow::kuna_repframecopy::expand_all(data);
@@ -610,27 +613,15 @@ impl Action for ActionVarnodeProps {
                 // regardless: its value was computed by the linker and the range
                 // is mprotected read-only before main, so the fold is a fact, not
                 // a policy. The range list is empty on every non-ELF path.
-                let dynreloc_fold = is_read_only
-                    && !cachereadonly
-                    && !data.get_arch().dynreloc_const.is_empty()
-                    && data
-                        .vbank()
-                        .get(vn)
-                        .is_some_and(|v| data.get_arch().dynreloc_const_contains(v.get_offset()));
-                // (kuna `litpoolconst`) The same narrow exception for the
-                // program's own instruction stream: an ARM immediate too wide to
-                // encode is parked in a literal pool in `.text` and loaded
-                // PC-relatively, and `r-x` memory cannot be written, so the word
-                // in the image IS the run-time value. The range list is empty on
-                // every path that has no object loader.
-                let litpool_fold = is_read_only
-                    && !cachereadonly
-                    && data
-                        .vbank()
-                        .get(vn)
-                        .is_some_and(|v| {
-                            data.get_arch().litpool_const_contains(v.get_offset(), vn_size as u32)
-                        });
+                // Both relocation and literal-pool ranges describe the primary
+                // image. A DATA read can have the same offset as an instruction.
+                let image_fold = is_read_only && !cachereadonly && data.vbank().get(vn).is_some_and(|v| {
+                    let arch = data.get_arch();
+                    arch.manage().get_default_code_space()
+                        .is_some_and(|space| std::rc::Rc::ptr_eq(space, v.get_space()))
+                        && (arch.dynreloc_const_contains(v.get_offset())
+                            || arch.litpool_const_contains(v.get_offset(), vn_size as u32))
+                });
                 // (kuna) A float sign or magnitude mask a logical operation
                 // reads is its constant whatever the policy; one too wide for
                 // a constant folds slice by slice (`kuna_signmask`). A range
@@ -647,7 +638,7 @@ impl Action for ActionVarnodeProps {
                 // A loader-resolved external reference's symbolic identity
                 // outranks every policy for folding its on-disk bytes.
                 if !is_external_ref
-                    && (cachereadonly || dynreloc_fold || litpool_fold || signmask_fold)
+                    && (cachereadonly || image_fold || signmask_fold)
                     && is_read_only
                 {
                     if data.fillin_read_only(vn).unwrap_or(false) {

@@ -4326,7 +4326,7 @@ impl JumpBasicModel {
         let spc = Rc::clone(fd.get_arch().manage().get_default_data_space()?);
         let is_rodata = |c: uintb| -> bool {
             let addr = Address::new(Rc::clone(&spc), c);
-            fd.get_arch().get_load_image_value(&addr, 4).is_ok()
+            fd.get_arch().get_load_image_value(&addr, 1).is_ok()
         };
         // BFS the COPY/CAST/MULTIEQUAL/ADD-const tree, collecting read-only
         // constant candidates; a non-invariant branch is simply not explored
@@ -4394,7 +4394,7 @@ impl JumpBasicModel {
         let c = *candidates.iter().next().unwrap();
         // Re-confirm (cheap; the candidate already passed is_rodata).
         let addr = Address::new(spc, c);
-        if fd.get_arch().get_load_image_value(&addr, 4).is_ok() {
+        if fd.get_arch().get_load_image_value(&addr, 1).is_ok() {
             Some(c)
         } else {
             None
@@ -4727,11 +4727,11 @@ impl JumpBasicModel {
             return;
         }
         let guards = self.unbounded_guards(fd);
-        if guards.is_empty()
-            || !self
-                .row_dispatch(fd, indop, &guards)
-                .is_some_and(|rows| Self::rows_strand(fd, &rows))
-        {
+        if guards.is_empty() {
+            return;
+        }
+        let Some(original) = self.row_dispatch(fd, indop, &guards) else { return };
+        if !Self::rows_strand(fd, &original) {
             return;
         }
         let index = self.varnode_index;
@@ -4763,6 +4763,49 @@ impl JumpBasicModel {
         }
         self.varnode_index = index;
         self.jrange = Some(jrange);
+        if original.iter().any(|(dest, _)| dest.is_none()) {
+            self.exclude_guarded_rows(fd, &guards, &original);
+        }
+    }
+
+    /// A map can send a value outside the image but guard the table load.
+    /// When the map itself is unsafe as a selector, keep the original indices,
+    /// including the ones after the hole. Only omit a row when the guard can
+    /// be proved false without consulting writable memory or the missing row.
+    fn exclude_guarded_rows(
+        &mut self,
+        fd: &Funcdata,
+        guards: &[usize],
+        rows: &[(Option<Address>, bool)],
+    ) {
+        let mut jr = self.jrange().clone_box();
+        let Some(vn) = jr.get_start_varnode() else { return };
+        let mut more = jr.initialize_for_reading();
+        let mut kept = Vec::with_capacity(rows.len());
+        for &(_, dispatched) in rows {
+            if !more {
+                return;
+            }
+            let index = jr.get_value();
+            if dispatched {
+                kept.push(index);
+            } else {
+                let mut proof = EmulateFunction::new(fd);
+                proof.set_readonly_image_required(true);
+                for &(seed, value) in &self.loop_carried_seeds {
+                    proof.seed_varnode_value(seed, value);
+                }
+                proof.seed_varnode_value(vn, index);
+                if self.passes_guards(fd, &mut proof, guards) {
+                    return;
+                }
+            }
+            let Ok(next) = jr.next() else { return };
+            more = next;
+        }
+        if !more && !kept.is_empty() {
+            self.set_exact_domain(kept);
+        }
     }
 
     /// (kuna) Move the normalized variable away from the BRANCHIND, to the
@@ -5362,7 +5405,7 @@ impl JumpModel for JumpBasicModel {
 impl JumpBasicModel {
     /// The number of leading rows of a non-empty `addresstable` the sanity
     /// check keeps: none when the first is zero, else up to the first row that
-    /// is zero, or far from the first with no load-image data behind it.
+    /// is zero, or far from the first with no memory behind it.
     fn reasonable_rows(fd: &Funcdata, addresstable: &[Address]) -> usize {
         let addr0 = addresstable[0].get_offset();
         if addr0 == 0 {
@@ -5375,7 +5418,7 @@ impl JumpBasicModel {
                 break;
             }
             let diff = if addr0 < oi { oi.wsub(addr0) } else { addr0.wsub(oi) };
-            if diff > 0xffff && fd.get_arch().get_load_image_value(&addresstable[i], 4).is_err() {
+            if diff > 0xffff && !fd.get_arch().is_mapped_target(&addresstable[i]) {
                 break;
             }
             i += 1;
@@ -5443,9 +5486,8 @@ impl JumpBasicModel {
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }
 
-    /// (kuna `switchrunonguard`) Replace the range with the `kept` values and
-    /// ask for the table to be built again from them.
-    fn keep_values(&mut self, kept: Vec<uintb>) {
+    /// Retain the selector and its path, but enumerate only these indices.
+    fn set_exact_domain(&mut self, kept: Vec<uintb>) {
         let (vn, op) = (self.jrange().get_start_varnode(), self.jrange().get_start_op());
         let mut exact = JumpValuesRange::new();
         exact.set_values(kept);
@@ -5456,6 +5498,11 @@ impl JumpBasicModel {
             exact.set_start_op(op);
         }
         self.jrange = Some(Box::new(exact));
+    }
+
+    /// (kuna `switchrunonguard`) The cut comes after address recovery.
+    fn keep_values(&mut self, kept: Vec<uintb>) {
+        self.set_exact_domain(kept);
         self.rebuild = true;
     }
 
@@ -7217,7 +7264,7 @@ impl JumpTable {
             let offset = target.get_offset();
             offset != 0
                 && offset.abs_diff(jump) <= 0xffff
-                && fd.get_arch().get_load_image_value(target, 4).is_ok()
+                && fd.get_arch().is_mapped_target(target)
         }) {
             return false;
         }

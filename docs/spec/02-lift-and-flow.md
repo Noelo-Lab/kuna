@@ -731,6 +731,20 @@ a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
 The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
+The operand of a BRANCHIND, CALLIND or RETURN counts addressable units of the
+code space, while an `Address` and the target of a direct BRANCH or CALL hold a
+byte offset. On AVR8, `ijmp` with word `0x1234` in `Z` goes to byte `0x2468`.
+Jump-table recovery (§2.3) scales the operand, and so does the raw p-code
+emulator
+(`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_branchind)`,
+`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_callind)`).
+A saved link needs the same units. In the AVR8, PIC12/16/17, CP1600 and
+word-addressed Toy specs, the `returnWord` operand takes `inst_next` from
+**pattern** arithmetic, which counts words. P-code `inst_next` is a byte
+offset; narrowing it to PC width before dividing loses the top bit. The
+fixed-width Toy delayed call adds one word for its slot, which the pattern
+has not counted yet. Byte-addressed Toy keeps p-code `inst_next`.
+
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
 `visited` map's byte extents on the function as its decoded ranges
 (`flow.rs (decoded_ranges)`, `Funcdata::flow_ranges`): every instruction the flow
@@ -1044,7 +1058,8 @@ context writes. The transfer's p-code sees `inst_next` after the group.
 The listing still measures the transfer's own encoding.
 
 A `fetch` context action selects a noncontiguous part of an encoding by
-its word address in the current instruction space. Only a span backed in full by
+its word address in the current instruction space. The same address in a
+different space cannot supply the entry. Only a span backed in full by
 the image can set its presence bit. An absent span clears all its fields, so a
 specification can print the reference without claiming a lift. Neither
 outcome admits reuse keyed only on the primary instruction. Instruction masks
@@ -3316,13 +3331,13 @@ the case targets.
    variable below may be chosen (`jumptable.rs
    (JumpBasicModel::labels_reach_sign_bit)`, labels from `jumptable.rs
    (JumpBasicModel::backup_value)`). A byte map holding 0xf0 that the switch
-   dispatches therefore keeps its table over `mode`. The rows this search
-   emulates read the load image through its 512-byte staging window, and a
-   read whose first byte is unmapped succeeds only inside that window, so a
-   stray row past the image could read as zero or fail depending on the reads
-   before it. The search saves the window first and puts it back when it is
-   done (`LoadImage::read_window`, `LoadImage::restore_read_window`), so the
-   table built afterwards reads exactly what it would have read without it.
+   dispatches therefore keeps its table over `mode`. If a rejected map
+   value would read outside the image, the original index range can still
+   be used: `JumpBasicModel::exclude_guarded_rows` proves each rejected
+   value branches away using only the index, constants and immutable data.
+   It keeps the exact indices, including those following a hole. A missing
+   word that the code can read still prevents recovery. A mapped zero is a
+   different case: it can end the table at the sanity check below.
 4. **Accept or rescue.** If the chosen range exceeds `max_jumptable_size`
    (1024, `architecture.rs (reset_defaults_internal)`; settable per run as the
    catalogued `option jumptablemax <n>`: upstream's `OptionJumpTableMax`, parsed
@@ -3354,10 +3369,16 @@ the case targets.
    emulator (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_emulatefunction.rs
    (EmulateFunction::emulate_path)`), masking each result by the architecture's
    function-pointer alignment; with `option jumpload` the table LOADs are also
-   recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
+   recorded as `jumptable.rs (LoadTable)` entries. Emulated image loads
+   (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
+   read exactly the operand's bytes in the addressed space's byte order. A
+   complete entry can end at a gap. When the loader reports coverage, no part
+   of an entry may come from instruction-fetch padding, and mapped zero-filled
+   memory supplies no entry either. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
-   null target or far target (> 0xffff from the first) with no loaded data
-   behind it, or (kuna) at the first one whose segment is not executable
+   null target or far target (> 0xffff from the first) with no memory
+   behind it (its first byte decides, so a one-byte `ret` may end the image), or
+   (kuna) at the first one whose segment is not executable
    (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
    table, as the small numbers of a dynamic section do behind an interpreter's
    labels. Only a table that no guard bounds ends there (`unguarded`): a row that
@@ -3370,6 +3391,12 @@ the case targets.
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+   Whether a target exists is a separate question from what its bytes are
+   (`decompiler/crates/kuna-decomp/src/substrate/context.rs
+   (ArchContext::is_mapped_target)`): its first byte must be mapped in the
+   target's own address space, as upstream requires. Zero-filled memory
+   qualifies, because startup code can copy instructions there. An instruction
+   that then runs past the mapped bytes ends only its own path.
 
    **A table read in part (always on).** (kuna) The code's own bound can admit
    more rows than the sanity pass keeps. That is normal where a mask is wider than

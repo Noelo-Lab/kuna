@@ -1994,11 +1994,30 @@ kuna functions payload.bin --json --raw-image \
   --entry 0x4001 --isa thumb
 ```
 
-The whole nonempty file is one contiguous executable `CODE` mapping. Base and
+The primary file is one contiguous executable mapping. Repeat
+`--raw-region SPACE:BASE:MODE:FILE` to add independent dumps. Use the target's
+exact SLEIGH space name, a hexadecimal base in that space's address units, and
+`r` for read-only bytes, `rw` for writable data, or `rx` for executable code.
+Only the default code space accepts `rx`. Regions in one space cannot overlap;
+the same number in another space refers to different bytes. Use `rw` for RAM
+snapshots so the decompiler does not treat their contents as constants.
+
+```sh
+kuna decompile flash.bin 0x100 --addr --raw-image --target avr8:LE:16:default:gcc \
+  --base 0x100 --raw-region mem:0x200:rw:sram.bin --raw-region code:0x400:rx:boot.bin
+```
+
+Here flash starts at code byte `0x200`, SRAM at data byte `0x200`, and the
+second code bank at code byte `0x800`. Multi-region `read --json` names the
+backing dump in `source_file`; `provenance` offsets count bytes in that file.
+A listing stops at the boundary of the selected dump. `fid query` accepts the
+same `--raw-region` mappings as `functions` and hashes selected code banks only.
+
+Base and
 entry values use the selected language's address units, so address `1` in a
 two-byte word-addressed code space selects file byte offset `2`. The mapping is
-checked for arithmetic and address-space overflow, and an entry outside its
-half-open range is rejected. Duplicate entries collapse. ARM32 raw input requires
+checked for arithmetic and address-space overflow, and an entry outside all
+executable ranges is rejected. Duplicate entries collapse. ARM32 raw input requires
 `--isa arm|thumb`; odd ARM function pointers are normalized to their underlying
 even byte address before validation. Other addresses retain every input bit, so
 an odd ARM data or property address still selects the odd byte.
@@ -5169,7 +5188,7 @@ binary and attempt recompilation:
   globals plus every `dat_<hex>` the `.c` references, with raw bytes. Data-tail addresses
   use their source address space's units; a `dat_<hex>` label retains the coordinate
   printed in C, and aliases a named symbol only in the same address space at the same
-  displayed coordinate.
+  byte offset.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
   decompiled from, not every CODE section. For each selected function that is its

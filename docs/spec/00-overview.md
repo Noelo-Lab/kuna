@@ -743,13 +743,15 @@ Four front-ends drive one engine assembly:
   listing's own: the fixed flow targets already harvested for the literal-pool
   fold (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs)`), restricted to
   the listed span, because a branch out of the range says nothing about the range.
+  A constant load can identify a pool only in the memory it reads. Its pointer
+  counts that memory's words; a direct storage operand already counts bytes.
   `--follow` (`decompiler/crates/kuna-console/src/disasm.rs (follow_rows)`) then
   decodes from every address flow from the start reaches, to a fixpoint over
   whatever the newly decoded rows themselves name: one re-anchor is not enough,
   because the instruction at a jumped-to address is commonly another jump over
   another decoy byte. A run steps forward while the instruction has a
   fall-through successor — the `xref_control_flow` last-op rule
-  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs::harvest)`), where a
+  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefSink)`), where a
   `goto` whose destination is the instruction's own fall-through is not a dead
   end, since SLEIGH gives the x86 `E8 00000000` get-PC idiom its own `goto`
   constructor — and stops at an address an earlier run already decoded, so no
@@ -2543,7 +2545,14 @@ globals a selected tail leaves out still bound a bare `dat_<hex>` label's dump, 
 a label it prints reads as it does in a tail that keeps them all. A streamed
 export gathers the names as each body is written, before it drops the text, and
 the operands as its sweep runs.
-The ranges exist only once the decompile has run, so a selected streamed export
+
+A `dat_<hex>` suffix is a byte offset. The data tail matches names, bounds
+dumps and reads bytes at that offset in the data space. Only the displayed
+address and the comparison with disassembly operands use the listing's
+units. For example, a raw CP1600 store at word 4 names `dat_8` in C, and
+its assembly data label is `dat_8:  ; 0x4`.
+
+The selected code ranges exist only once the decompile has run, so a selected streamed export
 sweeps during finalization instead of alongside the decompile. Its sweep is still
 the non-stream one without the variable comments, and its `.streaming` reads `asm:
 pending` until then. A whole-image export, streamed or not, is unchanged byte for
@@ -4040,10 +4049,16 @@ overlap in memory, none of them ending on the last byte of a 64-bit space
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros,
 unless a context assignment reads its tokens: the map does not supply those bytes);
-at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
-to the default code space (unified-space targets; Harvard architectures with
-separate data spaces are not modeled). Addresses arrive in target address units
-and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+at least one executable region is present; and at least one entry or vector table seeds discovery.
+`Bootstrap::raw_regions` resolves `--raw-region SPACE:BASE:MODE:FILE` after the
+target selects its code space. Code banks join the primary file in that space;
+other dumps use `LoadMap::data_region`. A raw view for listing and byte queries
+does not require entries and performs no discovery.
+Ordinary regions, entries and vector tables attach to the default code space.
+`LoadMap::data_region` places non-executable regions in another SLEIGH memory
+space. Each space has its own address units and overlap checks. For example,
+AVR code word `0x100` and byte `0x200` in `mem` have the same byte offset but
+can hold different bytes. `MappedBytes` and `ImageView` walks report byte offsets;
 32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
 executable ranges. Read-only and literal-pool folding apply only to byte-backed
 regions without write access, so zero-filled RAM or ROM regions never fold to
@@ -4068,11 +4083,17 @@ exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
 across any table points at the same handler; explicit `LoadEntry` names win over
 table names even after symbol-name sanitization, and the first table keeps any
 CMSIS name two tables would both claim.
-A memory-map program exposes its regions through
+A memory-map program exposes its primary regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
+An access to a separate memory is indexed by that memory and its byte
+offset. An AVR `lds` from `mem` does not reference the flash byte at the
+same offset. When the default data and code spaces differ, a bare integer
+does not establish which memory it names. Direct storage operands outside
+the register file and constant load or store pointers do; the latter count
+the addressed memory's words.
 
 (kuna) **Pointer-slot scan.** `decompiler/crates/kuna-console/src/inspect.rs (pointer_slots)`
 scans an `ImageView` at a caller-supplied byte width (`1..=8`) for words at

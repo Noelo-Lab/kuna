@@ -105,6 +105,32 @@ fn entry_is_read_in_address_units_and_never_replayed_by_primary_bytes() {
 }
 
 #[test]
+fn table_bytes_come_from_the_instruction_space() {
+    let source = SOURCE.replace(
+        "define space register",
+        "define space aux type=ram_space size=2 wordsize=2;\ndefine space register",
+    );
+    let (mut engine, pc) = machine(&source);
+    let aux = Rc::clone(engine.base().manager().get_space_by_name("aux").unwrap());
+    let bank = |entry: [u8; 6]| {
+        let mut code = [0; 32];
+        code[..2].copy_from_slice(&[0x51, 2]);
+        MappedBytes::new(vec![MappedRegion::bytes(0, code), MappedRegion::bytes(0x8c, entry)]).unwrap()
+    };
+    let mut image = MappedLoadImage::new("banks", bank([0; 6]));
+    image.attach_to_space(Rc::clone(pc.get_space().unwrap()));
+    let second = bank([0x34, 0x12, 0xc0, 0xab, 0x56, 0x7e]);
+    image.add_space(Rc::clone(&aux), second.into()).unwrap();
+    engine.set_loader(Box::new(image));
+    let mut writes = Writes::default();
+    for (at, expected) in [(pc, "zero"), (Address::new(aux, 0), "wide")] {
+        assert_eq!(engine.print_assembly_structured(&at).unwrap().mnemonic, expected);
+        engine.one_instruction(&mut writes, &at).unwrap();
+    }
+    assert_eq!(writes.0, [0, 7]);
+}
+
+#[test]
 fn a_checked_map_can_veto_an_entry_but_cannot_supply_it() {
     let source = SOURCE.replace("tag=(17,24) noflow;", "tableBase=(49,63);")
         .replace("0x40 + 3 * ix", "tableBase + 3 * ix");

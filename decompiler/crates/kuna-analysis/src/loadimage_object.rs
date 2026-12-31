@@ -2890,6 +2890,12 @@ impl LoadImage for ObjectLoadImage {
         windowed_load_fill(&*self.bytes, &self.buffer, &self.bufoffset, ptr, addr)
     }
 
+    fn mapped_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        let start = addr.get_offset();
+        Some(self.in_code_space(addr) && start.checked_add(u64::from(size))
+            .is_some_and(|end| self.bytes.mapped_covers(start, end)))
+    }
+
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
         let start = addr.get_offset();
         Some(self.in_code_space(addr) && start.checked_add(u64::from(size))
@@ -3891,6 +3897,8 @@ mod tests {
             let end = off + u64::from(len);
             assert_eq!(shared.mapped_covers(off, end), mapped, "{off:#x}+{len}");
             assert_eq!(shared.supplied_covers(off, end), supplied, "{off:#x}+{len}");
+            assert_eq!(owner.mapped_bytes(&addr, len), Some(mapped), "{off:#x}+{len}");
+            assert_eq!(reader.mapped_bytes(&addr, len), Some(mapped), "{off:#x}+{len}");
             assert_eq!(owner.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
             assert_eq!(reader.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
         }

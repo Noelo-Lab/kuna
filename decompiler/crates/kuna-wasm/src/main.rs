@@ -4,7 +4,7 @@
 //!   kuna_wasm <binary> <spec-root> list [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> decompile [<name>|0x<addr>] [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> inspect <name>|0x<addr> [OPTIONS]
-//!   kuna_wasm <binary> <spec-root> read 0x<addr> <len> [OPTIONS]
+//!   kuna_wasm <binary> <spec-root> read [<space>:]0x<addr> <len> [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> xrefs <name>|0x<addr> [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> strings [OPTIONS]
 //!   kuna_wasm <binary> <spec-root> project [<display-name>] [OPTIONS]

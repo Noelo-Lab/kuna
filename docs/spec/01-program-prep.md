@@ -10680,7 +10680,11 @@ call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
 executable ranges; on a failed or zero-length decode it advances to the next
 instruction-alignment boundary rather than stopping, so a run of data costs
-resynchronization instead of the rest of the range. Those targets join the
+resynchronization instead of the rest of the range. When the sweep needs
+only direct calls, SLEIGH can omit non-call operations whose operands are
+all fixed. It still resolves the same constructors, context changes, labels
+and delay slots. Delayed instructions and the recursive descent get full
+p-code. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
 inventory can only grow.
@@ -15021,7 +15025,7 @@ the C++ inheritance chain modeled by composition:
   while data and property addresses preserve it. Presentation converts an address with
   its own address space's word size; data-space `dat_<hex>` tokens retain the coordinate
   emitted in C rather than inheriting the code space's word size, and merge with a named
-  data label only when both the address space and presentation coordinate match. An
+  data label only when both the address space and byte offset match. An
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
@@ -15032,6 +15036,13 @@ the C++ inheritance chain modeled by composition:
   byte-backed without write access) and one segment; `get_readonly` reports only
   byte-backed regions without write access, so zero-filled regions read as zero
   bytes without folding into constants.
+  Each additional memory has its own non-executable regions and permissions.
+  `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
+  handles, not merely their indices. Flat section lists, segments and whole-image
+  walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  A hole in a secondary space ends a read; only instruction fetches in the primary
+  map can use padding. Emulated integer loads ask for the operand's own width,
+  so a final table entry needs no bytes from the next region.
 
 (kuna) **Image views for whole-image walks.**
 `decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the
