@@ -48,6 +48,6 @@ a03531 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Carmel nested call: only the unchanged stride survives" min="1" max="1">^ +return a0;$</stringmatch>
+<stringmatch name="Carmel nested call: only the unchanged stride survives" min="1" max="1">^ +v\d+ = a0;$</stringmatch>
 <stringmatch name="Carmel nested call: all callers return a value" min="3" max="3">^ +return .+;$</stringmatch>
 </decompilertest>

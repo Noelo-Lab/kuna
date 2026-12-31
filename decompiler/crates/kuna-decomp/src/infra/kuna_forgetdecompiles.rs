@@ -90,6 +90,7 @@ impl Architecture {
         self.kuna_protoorder_types.clear();
         self.kuna_protoorder_variadic.clear();
         self.kuna_returned_outputs.clear();
+        self.kuna_callee_parameters.clear();
         self.kuna_callret_types.clear();
         self.kuna_narrowret.clear();
         self.kuna_callret_refused.clear();

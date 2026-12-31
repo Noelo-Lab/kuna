@@ -931,19 +931,22 @@ fn a_stated_pointer_parameter_is_kept() {
     std::fs::remove_file(file).unwrap();
 }
 
-/// A selection keeps its address order, and does not declare or describe a
-/// callee that it leaves out.
+/// A selection passes what a callee it leaves out reads, and neither declares nor
+/// prints that callee.
 #[test]
-fn a_selection_learns_nothing_about_an_unselected_callee() {
-    for (name, bytes) in [("select-ieee", ieee695(&forwards_a_half())), ("select-tiof", tiof(&forwards_a_half()))] {
+fn a_selection_reads_an_unselected_callee_without_printing_it() {
+    // 0x4c is a second function to select.
+    let code = [forwards_a_half(), RETURN.to_vec()].concat();
+    for (name, bytes) in [("select-ieee", ieee695(&code)), ("select-tiof", tiof(&code))] {
         let file = write(name, &bytes);
         let (c, h, _) = export(&file, &["--addr", "0x40"]);
-        assert_eq!(arguments(&c, "sub_48"), ["7"], "{name}: {c}");
+        assert_eq!(arguments(&c, "sub_48"), ["7", "a1"], "{name}: {c}");
         assert!(!h.contains("sub_48") && !c.contains("// Function: sub_48"), "{name}: {h}\n{c}");
-        for selection in [&["--addr", "0x40"][..], &["--addr", "0x40", "--addr", "0x48"]] {
-            let off = [selection, &["--option", "protoorder", "off"]].concat();
-            assert_eq!(export(&file, selection), export(&file, &off), "{name}: {selection:?}");
-        }
+        let (c, _, _) = export(&file, &["--addr", "0x40", "--option", "protoorder", "off"]);
+        assert_eq!(arguments(&c, "sub_48"), ["7"], "{name}: {c}");
+        let ordered = ["--define-function", "0x4c", "--addr", "0x40", "--addr", "0x4c", "--option", "protoorder", "cycles"];
+        let (c, _, _) = export(&file, &ordered);
+        assert_eq!(arguments(&c, "sub_48"), ["7", "a1"], "{name}: {c}");
         // Named, the option orders a selection, for which it needs the graph.
         let named = ["--addr", "0x40", "--addr", "0x48", "--option", "protoorder", "cycles"];
         let (c, _, err) = export(&file, &named);
@@ -2408,6 +2411,40 @@ fn a_register_that_a_nested_block_leaves_alone_lives_across_the_call() {
         let set = result == "a0" || c.lines().any(|line| line.trim() == assignment);
         assert_eq!(set, kept, "{name}: {h}\n{c}");
     }
+}
+
+/// `sub_40` adds `a1` to `a0` and calls `sub_48`, which does the same: it hands
+/// `a1` on without setting it.
+#[test]
+fn a_function_decompiled_alone_passes_what_its_callee_reads() {
+    let code = "020c9300ec2b0600800082cfc000be00ec2b00d82b00ec2b020c9300ec2b00d82b00ec2b";
+    let bytes: Vec<u8> = (0..code.len()).step_by(2).map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap()).collect();
+    let alone = |name: &str, bytes: &[u8], options: &[&str]| {
+        let file = write(name, bytes);
+        let mut argv = vec!["decompile", file.to_str().unwrap(), "0x40", "--addr"];
+        argv.extend(&RAW[..5]);
+        argv.extend(options);
+        let (c, stderr, status) = common::run_kuna(&argv);
+        assert_eq!(status, 0, "{stderr}\n{c}");
+        std::fs::remove_file(file).unwrap();
+        c
+    };
+    let c = alone("alone", &bytes, &[]);
+    assert!(c.lines().any(|line| line.trim().starts_with("sub_48(") && line.ends_with(",a1);")), "{c}");
+    assert!(!c.contains("Arguments guessed"), "{c}");
+    // Without the callee's code nothing says that it takes a1.
+    let cut = &bytes[..8 * 3];
+    let c = alone("alone-cut", cut, &[]);
+    assert!(c.contains("Arguments guessed from the call, the code is not loaded: sub_48"), "{c}");
+    // sub_48 is `goabs(*(long*)0x22c)`: the function in the table may take the 7.
+    let table = [&SEVEN[..], &call(6), &RETURN, &[N, N], &[0xb8022c, 0xcf4001]].concat();
+    let c = alone("alone-table", &raw(&table), &[]);
+    assert!(c.contains("Arguments guessed from the call, the parameters are not known: sub_48"), "{c}");
+    assert!(c.contains("sub_48(7"), "{c}");
+    let prototype = "prototype 0x48 void sub_48(long a0, long a1)";
+    let declared = ["--define-function", "0x48", "--assert-strict", "--assert", prototype];
+    let c = alone("alone-declared", cut, &declared);
+    assert!(!c.contains("Arguments guessed") && c.contains(",a1);"), "{c}");
 }
 
 /// ccarm code of `int data(int *q) { int *p = slot(q + 1); return p[1] + p[2]; }` and of

@@ -1491,7 +1491,11 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         )?;
         return Ok(AllRun { funcs: pooled.results, discovered, assertions, stated, interior, declared, code });
     }
-    if explicit && prog.arch().protoorder.is_on() && !whole {
+    if explicit
+        && prog.arch().protoorder.is_on()
+        && !whole
+        && !kuna_decomp::decompile_drive::arguments_by_position(prog.arch())
+    {
         eprintln!(
             "note: --option protoorder: {} of this binary's entries selected; a callee \
              outside the selection is not decompiled, so it states nothing",

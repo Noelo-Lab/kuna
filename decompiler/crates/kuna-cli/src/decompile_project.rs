@@ -549,7 +549,7 @@ pub(crate) fn decompile_project(
         )?;
         (pooled.results, pooled.types)
     } else if callee_first {
-        if explicit && !whole {
+        if explicit && !whole && !kuna_decomp::decompile_drive::arguments_by_position(prog.arch()) {
             eprintln!(
                 "note: --option protoorder: {} of this binary's entries selected; a callee \
                  outside the selection is not decompiled, so it states nothing",

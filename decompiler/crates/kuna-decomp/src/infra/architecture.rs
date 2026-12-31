@@ -1842,6 +1842,11 @@ pub struct Architecture {
     /// parameters stay the call site's own.  Copied per function by
     /// `kuna_passthrough::seed_returned_outputs`.
     pub kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
+    /// (kuna `protoorder`) The callees read for a function decompiled without a
+    /// callee-first order that holds them (`decompile_drive::bootstrap_callee_tree`),
+    /// each once.
+    pub kuna_callee_parameters:
+        std::collections::HashMap<(int4, uintb), crate::decompile_drive::CalleeParameters>,
     /// (kuna `protoorder`) A batch drive with no callee-first order behind it
     /// (a narrowed `decompile-all`, `kuna decompile --json`) states its tail
     /// callees first as a single-function drive does.  Driver state, not an
@@ -3359,6 +3364,7 @@ impl Architecture {
             kuna_protoorder_types: std::collections::HashMap::new(),
             kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
+            kuna_callee_parameters: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),

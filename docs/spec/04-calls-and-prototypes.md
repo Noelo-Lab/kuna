@@ -250,7 +250,26 @@ a, double b, int k) { if (k > 4) { a = b * b + 1; a = a * b - 2; } return a;
 }`, is recovered as taking and returning a double, as with `armfloatreturn`
 alone, so its callers now compile and compute the wrong value.
 
-A single-function run has no callee-first order behind it. Where the target's
+A single-function run has no callee-first order behind it. Where the compiler
+spec declares its argument registers `positional="all"` (Carmel), the call site
+says too little: a used register means that those before it are arguments even if
+the caller left them alone, and a register it set may be scratch. So the drive
+first decompiles the functions below the one asked for, callees first, and states
+their `protoorder` types (`bootstrap_callee_tree`): at most 64, at most 8 calls
+deep, in at most half of the time left and 20 seconds. The members of a call cycle
+are read once each, in the order `protoorder cycles` reads them. A callee
+this could not settle, or one with such a limit below it, is named in the caller's
+header: `Arguments guessed from the call, the parameters are not known: sub_429e`.
+So is a callee that shows no parameters but calls through a table
+(`goabs(*0x22c)`), where the call passes something: the function in the table may
+take it. `decompile`, its `--json`
+form and a `decompile-all` narrowed to selected functions all do this. A selection
+in callee-first order does it for the callees it leaves out; a whole run in that
+order has none. Where a callee's code is not in the image and
+nothing declares its prototype, every run names it in the caller's header:
+`Arguments guessed from the call, the code is not loaded: sub_a716`.
+
+Where the target's
 compiler spec states preferred register splits (AArch64's `q` registers), the
 drive states the `protoorder` types of the direct callees its own call sites pass
 preferred-split storage to — at most 32 per drive, deadline-bounded and without
