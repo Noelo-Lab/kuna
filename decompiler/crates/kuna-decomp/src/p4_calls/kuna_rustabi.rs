@@ -685,6 +685,8 @@ pub struct ProbeUserOps {
     pub fastfail_swi: Option<u32>,
     /// The `setISAMode` user-op id, when the language defines one.
     pub mode_switch: Option<u32>,
+    /// User ops that write nothing if they return.
+    pub inert: [Option<u32>; 4],
 }
 
 /// Recording sink for [`probe_callee_return_writes`] (the probe's `PcodeEmit`).
@@ -1210,7 +1212,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
             fastfail_swi: userops.fastfail_swi,
             mode_switch: userops.mode_switch,
             reads: watch.map(|_| Vec::new()),
-            inert: watch.map_or_else(Vec::new, |w| w.inert.to_vec()),
+            inert: watch.map_or_else(|| userops.inert.into_iter().flatten().collect(), |w| w.inert.to_vec()),
             ..ProbeEmit::default()
         };
         let len = match tr.one_instruction(&mut emit, &at) {
@@ -1453,6 +1455,7 @@ pub(crate) fn probe_user_ops(arch: &crate::architecture::Architecture) -> ProbeU
             .userops
             .get_op_by_name(MODE_SWITCH_USEROP.as_bytes())
             .map(|uo| uo.get_index() as u32),
+        inert: [None; 4],
     }
 }
 

@@ -47,13 +47,18 @@ fn split(text: &str) -> (String, Vec<(u64, bool, &str)>) {
 #[test]
 fn the_c_is_unchanged_and_each_instruction_stands_once() {
     let words = |words: &[u32]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
-    for (target, code) in [
-        (X64, CHOICE.to_vec()),
+    // a2 = gm; a1 = gn; a2 += a1 || nop; *(long*)0xe007 = a2; return || nop
+    let packets = [
+        0xb8e009u32, 0xc36229, 0xb8e00b, 0xc36225, 0x930d22, 0x2bec00, 0x8ae007, 0xc361e2, 0x2bd800, 0x2bec00,
+    ].iter().flat_map(|word| word.to_le_bytes()[..3].to_vec()).collect::<Vec<u8>>();
+    for (target, unit, code) in [
+        ("Carmel:LE:24:default", 3, packets),
+        (X64, 1, CHOICE.to_vec()),
         // beq a0,zero,0x1010; move v0,a1 in its slot; jr ra; addiu v0,v0,1 in its slot;
         // 0x1010: jr ra; li v0,7 in its slot
-        ("MIPS:BE:32:default", words(&[0x1080_0003, 0x00a0_1025, 0x03e0_0008, 0x2442_0001, 0x03e0_0008, 0x2402_0007])),
+        ("MIPS:BE:32:default", 1, words(&[0x1080_0003, 0x00a0_1025, 0x03e0_0008, 0x2442_0001, 0x03e0_0008, 0x2402_0007])),
     ] {
-        let end = format!("0x1000-{:#x}", 0x1000 + code.len());
+        let end = format!("0x1000-{:#x}", 0x1000 + code.len() / unit);
         let listed = ok(run("disassemble", target, &code, &[&end, "--json"]));
         let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
         let mut expected: Vec<(u64, String)> = listed["instructions"].as_array().unwrap().iter()
@@ -98,7 +103,6 @@ fn a_conditional_branch_stands_above_its_condition() {
     };
     assert!(line_of(0x1002).starts_with("if (") && line_of(0x100c).contains("while ("), "{text}");
 }
-
 #[test]
 fn a_request_that_has_no_such_text_is_refused() {
     for (command, args, reason) in [

@@ -295,3 +295,35 @@ fn both_dialects_compute_the_same_at_the_extremes() {
     let run = common::process::required_output(&mut Command::new(dir.path().join("both")));
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
 }
+
+/// `compiled-entry.assert` leaves nothing of the caller to land, and no mode to ask for.
+#[test]
+fn a_function_entered_as_compiled_code_has_no_entry_state() {
+    const N: u32 = 0x2bec00;
+    // a2 = gm; a1 = gn; a2 += a1; *(long*)0xe007 = a2; return
+    let code = [0xb8e009, 0xc36229, 0xb8e00b, 0xc36225, 0x930d22, N, 0x8ae007, 0xc361e2, 0x2bd800, N];
+    let bytes: Vec<u8> = code.iter().flat_map(|w: &u32| w.to_le_bytes()[..3].to_vec()).collect();
+    let facts = format!("@{}", common::repo_root().join("specs/Ghidra/Processors/Carmel/compiled-entry.assert").display());
+    let file = common::scratch_file("carmel-compiled-entry", "bin");
+    std::fs::write(&file, &bytes).unwrap();
+    for dialect in ["portable", "tasking"] {
+        let run = |more: &[&str]| {
+            let mut argv = vec![
+                "decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0",
+                "--entry", "0", "--define-function", "0x0-0xa=f", "--option", "carmelc", dialect, "--assert-strict",
+            ];
+            argv.extend(more);
+            let (c, stderr, status) = common::run_kuna(&argv);
+            assert_eq!(status, 0, "{stderr}");
+            c
+        };
+        assert!(dialect == "tasking" || run(&[]).contains("pending"));
+        let c = run(&["--assert", &facts]);
+        let (stated, code) = c.split_once("*/").unwrap();
+        assert!(stated.contains("at the entry of every function: ecfg = 0, pacfg = 0, wbReadyN = 0"), "{c}");
+        assert!(!code.contains("pending") && !code.contains("ecfg"), "{dialect}: {c}");
+        let c = run(&["--assert", &facts, "--assert", "entry-register f lateD1 0x10001"]);
+        assert!(c.contains("over the above, lateD1 = 0x10001 at the entry of f"), "{c}");
+    }
+    std::fs::remove_file(&file).unwrap();
+}

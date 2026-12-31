@@ -110,7 +110,10 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         .collect();
     callees.sort_unstable();
     callees.dedup();
-    let userops = crate::kuna_rustabi::probe_user_ops(arch);
+    let userops = crate::kuna_rustabi::ProbeUserOps {
+        inert: crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::stop_ids(arch),
+        ..crate::kuna_rustabi::probe_user_ops(arch)
+    };
     for callee in callees {
         let Some(space) = callee.get_space().map(|space| space.get_index()) else { continue };
         for &register in &stated {

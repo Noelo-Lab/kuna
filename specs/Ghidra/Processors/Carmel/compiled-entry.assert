@@ -1,0 +1,30 @@
+# What holds at the entry of every function of a program that keeps to the
+# conventions of the TASKING compiler. It states facts about all callers:
+# kuna does not check them. See "Functions entered as compiled code" in README.md.
+
+# The modes the compiler assumes: no saturation, no shift at a store, linear pointers.
+entry-register * ecfg 0
+entry-register * pacfg 0
+
+# No store, port write, pointer or mode word is still on its way.
+entry-register * wbReadyN 0
+entry-register * wbYoungN 0
+entry-register * d2P0 0
+entry-register * d2P1 0
+entry-register * lateD1 0
+entry-register * lateD2 0
+entry-register * lateDA 0
+entry-register * lateOF 0
+entry-register * extYoungAt 0
+entry-register * extMiddleAt 0
+entry-register * extReadyAt 0
+entry-register * ofValid 0
+
+# No loop register or saved status has just been changed.
+entry-register * lsaAge 0
+entry-register * leaAge 0
+entry-register * lcAge 0
+entry-register * statusAge 0
+entry-register * countAge 0
+entry-register * startAge 0
+entry-register * onePass 0

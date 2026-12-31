@@ -295,61 +295,61 @@
 0287              pull_absorb
 0288              insert_absorb
 
-0288                  prefercomplement
-0289                  structuretransform
-0290        !         armfloatargs
-0291        !         callguards
-0292                  returnselector
-0293                  teststep
-0294        !         assignhigh
-0295        !         mergerequired
-0296        !         markexplicit
-0297        !         markimplied
-0298        !         mergemultientry
-0299        !         mergecopy
-0300        !         dominantcopy
-0301        !         dynamicsymbols
-0302        !         markindirectonly
-0303        !         mergeadjacent
-0304        !         mergetype
-0305        !         hideshadow
-0306        !         copymarker
-0307        !         placecallguards
-0308                  typevote
-0309                  headsink
-0310                  testsink
-0311                  latedonothing
-0312                  blockstructure
-0313                  prefercomplement
-0314                  structuretransform
-0315                  branchflip
-0316                  presentcompareform
-0317        !         outputprototype
-0318        !         inputprototype
-0319        !         mapglobals
-0320        !         dynamicsymbols
-0321        !         namevars
-0322                  calltargettype
-0323        !         setcasts
-0324                  finalstructure
-0325                  postinc
-0326                  gotoreduce
-0327                  taildup
-0328                  ifelseflatten
-0329                  crossjumprevert
-0330                  dedupitetail
-0331                  fatalchain
-0332                  retshape
-0333                  tailform
-0334                  armtail
-0335                  flaghoist
-0336                  tailjoin
-0337                  boolret
-0338                  iteregion
-0339                  iteboolean
-0340                  nestand
-0341                  condnest
-0342                  paramcopyhoist
-0343                  lowerswitchkeep
-0344        !         prototypewarnings
-0345                  stop
+0289                  prefercomplement
+0290                  structuretransform
+0291        !         armfloatargs
+0292        !         callguards
+0293                  returnselector
+0294                  teststep
+0295        !         assignhigh
+0296        !         mergerequired
+0297        !         markexplicit
+0298        !         markimplied
+0299        !         mergemultientry
+0300        !         mergecopy
+0301        !         dominantcopy
+0302        !         dynamicsymbols
+0303        !         markindirectonly
+0304        !         mergeadjacent
+0305        !         mergetype
+0306        !         hideshadow
+0307        !         copymarker
+0308        !         placecallguards
+0309                  typevote
+0310                  headsink
+0311                  testsink
+0312                  latedonothing
+0313                  blockstructure
+0314                  prefercomplement
+0315                  structuretransform
+0316                  branchflip
+0317                  presentcompareform
+0318        !         outputprototype
+0319        !         inputprototype
+0320        !         mapglobals
+0321        !         dynamicsymbols
+0322        !         namevars
+0323                  calltargettype
+0324        !         setcasts
+0325                  finalstructure
+0326                  postinc
+0327                  gotoreduce
+0328                  taildup
+0329                  ifelseflatten
+0330                  crossjumprevert
+0331                  dedupitetail
+0332                  fatalchain
+0333                  retshape
+0334                  tailform
+0335                  armtail
+0336                  flaghoist
+0337                  tailjoin
+0338                  boolret
+0339                  iteregion
+0340                  iteboolean
+0341                  nestand
+0342                  condnest
+0343                  paramcopyhoist
+0344                  lowerswitchkeep
+0345        !         prototypewarnings
+0346                  stop

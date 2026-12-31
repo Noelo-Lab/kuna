@@ -430,7 +430,11 @@ pub(crate) struct Stops([Option<u64>; 4]);
 
 /// The ids of these operations.
 pub(crate) fn stops(arch: &Architecture) -> Vec<u32> {
-    Stops::new(arch).0.into_iter().flatten().map(|id| id as u32).collect()
+    stop_ids(arch).into_iter().flatten().collect()
+}
+
+pub(crate) fn stop_ids(arch: &Architecture) -> [Option<u32>; 4] {
+    Stops::new(arch).0.map(|id| id.map(|id| id as u32))
 }
 
 impl Stops {

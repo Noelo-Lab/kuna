@@ -575,3 +575,25 @@ condition bits (ALU1, MAC1, ALU2, MAC2 from high to low). Unresolved
 references, unidentified operations and unsupported combinations have no
 p-code. A listing is not evidence that the entire program can be lifted.
 See `tests/stages/kuna-carmel-cliw.xml` for an image and its C result.
+
+## Functions entered as compiled code
+
+A function can be entered with stores, pointers and mode words of its caller
+still on their way, and in any mode. The C of each function therefore starts by
+landing them (`pendingP0`, `pendingReadyN`), and its sums ask for `ecfg` and its pointer steps for
+`activeMode`. Code from the TASKING compiler never does this: nothing is in
+flight at a call or a return, and `ecfg` and `pacfg` are 0. If that is so
+for the callers of all functions, say it. It is never so for an interrupt handler,
+which starts in whatever state the interrupted code had:
+
+```sh
+kuna decompile-project carmel.bin --raw-image --target Carmel:LE:24:default --base 0 \
+    --addr 0x100 --assert @specs/Ghidra/Processors/Carmel/compiled-entry.assert -o out
+```
+
+`compiled-entry.assert` has one `entry-register * <register> 0` for each. The
+header of the project lists them, because kuna cannot check them. Hand-written
+code can break them. State what a function is entered with instead, and that
+holds for it: `--assert 'entry-register 0x100 ecfg 13'`. To leave its entry
+open, decompile it without the file. What a function changes itself, and what a
+call may change, is not stated: behind an indirect call `ecfg` is unknown again.
