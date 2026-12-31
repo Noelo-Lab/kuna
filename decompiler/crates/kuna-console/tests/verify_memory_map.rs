@@ -177,6 +177,15 @@ fn avr_flash_and_data_at_the_same_byte_offset_are_independent() {
     let data = Address::new(mem, 0x200);
     assert_eq!(prog.read_bytes(0x200, flash.len()).unwrap(), flash);
     assert_eq!(prog.read_bytes_at(&data, 1).unwrap(), [0x2a]);
+    let view = prog.image_view().unwrap();
+    let refs = function_xrefs_in(&prog, &view, 0x200);
+    assert!(refs.callers.is_empty(), "{refs:?}");
+    let [load] = refs.data_refs.as_slice() else { panic!("{refs:?}") };
+    assert_eq!((load.space.as_deref(), load.address, load.kind), (Some("mem"), 0x200, "read"));
+    // A zero-filled device is memory too, though the image states no value for it.
+    let refs = function_xrefs_in(&prog, &view, 0x206);
+    let [load] = refs.data_refs.as_slice() else { panic!("{refs:?}") };
+    assert_eq!((load.space.as_deref(), load.address, load.kind), (Some("mem"), 0x202, "read"));
     assert!(prog.read_bytes_at(&data, 2).is_none());
     assert_eq!(prog.sections().len(), 1);
     prog.arch_mut().readonlypropagate = false;
@@ -186,6 +195,28 @@ fn avr_flash_and_data_at_the_same_byte_offset_are_independent() {
     let c = decompile(&mut prog, "read_byte");
     assert!(c.contains("0x2a"), "{c}");
     assert_eq!(volatile_accesses(&mut prog, "read_device"), [(0x206, false, 0x202)]);
+}
+
+#[test]
+fn avr_elf_data_access_does_not_name_flash() {
+    // ELF32 ET_EXEC with a single RX segment at byte 0x200. No synthetic
+    // relocatable layout: the flash entry and the LDS operand must coincide.
+    let mut bytes = vec![0u8; 0x100];
+    bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    for (offset, value) in [(16, 2u16), (18, object::elf::EM_AVR), (40, 52), (42, 32), (44, 1)] {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (offset, value) in [(20, 1u32), (24, 0x200), (28, 52), (52, 1), (56, 0x100),
+        (60, 0x200), (64, 0x200), (68, 6), (72, 6), (76, 5), (80, 2)] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0x80, 0x91, 0, 2, 8, 0x95]); // LDS r24,0x200; RET
+    let file = object::File::parse(&*bytes).unwrap();
+    let prog = Bootstrap::new(&specs()).target("avr8:LE:16:atmega256").object_bytes("read.elf", &bytes).unwrap();
+    let arch = prog.arch();
+    let index = xrefs::build_in(&ObjectView::new(&file), arch, arch.translate(), &[0x200]);
+    assert!(index.is_decoded(0x200) && index.is_decoded(0x204));
+    assert!(index.refs_to(0x200).is_empty(), "{:?}", index.refs_to(0x200));
 }
 
 #[test]

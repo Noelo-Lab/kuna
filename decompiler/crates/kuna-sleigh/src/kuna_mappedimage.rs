@@ -604,6 +604,7 @@ mod tests {
         assert!(image.load(3, &at(&ext)).is_err());
         let hole = Address::new(Rc::clone(&data), 10);
         assert!(image.load(1, &hole).is_err());
+        assert_eq!(image.mapped_bytes(&hole, 1), Some(false));
         assert!(image.load(8, &at(&data)).is_err());
         assert_eq!(image.supplied_bytes(&at(&data), 8), Some(false));
         let foreign = space("data", 2, 2);
