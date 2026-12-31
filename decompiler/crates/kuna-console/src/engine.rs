@@ -2641,6 +2641,11 @@ impl ConsoleProgram {
         self.mapped_spaces.len() > 1
     }
 
+    /// (kuna) Whether the image is a memory map with regions in `space`.
+    pub(crate) fn maps_space(&self, space: &AddrSpace) -> bool {
+        self.mapped_spaces.iter().any(|(index, _)| *index == space.get_index())
+    }
+
     /// (kuna) The `size` bytes at `address` as runs of bytes the image holds and
     /// runs it does not, in address order. Only a memory map is divided; another
     /// image holds all of them or, as far as this says, none. With `backed`, a

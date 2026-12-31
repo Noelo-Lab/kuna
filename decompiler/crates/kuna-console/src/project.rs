@@ -4808,13 +4808,18 @@ pub(crate) fn emit_data_tail(
         let byte_vma = address.get_offset();
         let Some(space) = address.get_space() else { continue };
         let key = (byte_vma, space.get_index());
+        // The processor spec names every CSR or port; without a dump of that
+        // memory the tail has nothing to show for one.
+        let default = [code_space_index, data_space.map(|s| s.get_index())].contains(&Some(key.1));
+        if !default && !tokens.contains_key(&key) && !prog.maps_space(space) {
+            continue;
+        }
         let kept = match scope {
             Some(scope) if !tokens.contains_key(&key) => {
                 // An operand's number says nothing of a third memory.
-                let pointed = [code_space_index, data_space.map(|s| s.get_index())].contains(&Some(key.1));
                 let rank =
                     scope.rank(&name, byte_vma, type_size.max(1) as u64, prog.output_unit_bytes(space));
-                if pointed || rank == 2 { rank } else { 0 }
+                if default || rank == 2 { rank } else { 0 }
             }
             _ => 2,
         };
