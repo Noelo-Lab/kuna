@@ -254,6 +254,12 @@ fn rename_result(
                 call.expression = text(&call.expression)?;
             }
         }
+        for site in &mut record.fields {
+            site.record = text(&site.record)?;
+            if let Some(declaration) = &mut site.declaration {
+                *declaration = text(declaration)?;
+            }
+        }
     }
     out.proto = match r.proto.as_deref() {
         Some(proto) => Some(text(proto)?),
@@ -266,11 +272,8 @@ fn rename_result(
         t.name = text(&t.name)?;
         t.definition = text(&t.definition)?;
     }
-    for f in &mut out.field_calls {
-        f.record = text(&f.record)?;
-        if let Some(declaration) = &mut f.declaration {
-            *declaration = text(declaration)?;
-        }
+    for name in &mut out.viewed_records {
+        *name = text(name)?;
     }
     Some(out)
 }

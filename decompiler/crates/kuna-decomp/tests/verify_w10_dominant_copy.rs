@@ -130,7 +130,7 @@ fn w10_dc_condconst_conn_hoist_is_real_v1_eq_x() {
 
 /// TEST B — a NON-dominant single-source body is NOT over-merged.
 ///
-/// boolless has its own merge-trim COPY (`v1 = dat_52;`) but NO multi-source
+/// boolless has its own merge-trim COPY (`v1 = dat_INTMEM_52;`) but NO multi-source
 /// dominant-copy group; the hoist must leave its byte output exactly equal to the
 /// C++ oracle.  Anti-mis-hoist: a wrong `count <= 1` guard or a spurious fold
 /// would perturb boolless.  It must stay byte-identical to the C++ B5 oracle.
@@ -140,15 +140,16 @@ fn w10_dc_boolless_not_over_merged_byte_identical() {
         eprintln!("SKIP: rust decomp_test_dbg / specs unavailable");
         return;
     };
-    // (Header gap adjusted for the kuna DIV-34 brace-placement default.)
-    const CPP: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_52;\n  if (dat_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
+    // (Header gap adjusted for the kuna DIV-34 brace-placement default, and the
+    // global named with its memory, as kuna does on a target that has several.)
+    const CPP: &str = "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_INTMEM_52;\n  if (dat_INTMEM_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
     assert_eq!(
         normalize_sources(&block).trim_end(),
         normalize_sources(CPP).trim_end(),
         "the dominant-copy hoist must not perturb boolless (source diagnostics normalized):\n--- rust ---\n{block}\n--- cpp ---\n{CPP}"
     );
-    assert!(block.contains("dat_52"), "the global must stay dat_52:\n{block}");
-    assert!(!block.contains("dat_52 = "), "dat_52 must remain read-only (not a hoist target):\n{block}");
+    assert!(block.contains("dat_INTMEM_52"), "the global must stay dat_INTMEM_52:\n{block}");
+    assert!(!block.contains("dat_INTMEM_52 = "), "dat_INTMEM_52 must remain read-only (not a hoist target):\n{block}");
 }
 
 /// TEST C — distinct sources into the merged local both survive grouping.

@@ -1,4 +1,7 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "andes_instruction_table.rs"]
+mod andes_instruction_table;
+
 #[path = "arm_coprocessor_selectors.rs"]
 mod arm_coprocessor_selectors;
 
@@ -19,6 +22,8 @@ mod hexagon_shift;
 
 #[path = "hexagon_vhist.rs"]
 mod hexagon_vhist;
+#[path = "indirect_control_flow.rs"]
+mod indirect_control_flow;
 
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
@@ -50,6 +55,11 @@ mod tricore_dvstep;
 mod tricore_circular;
 #[path = "tricore_arithmetic.rs"]
 mod tricore_arithmetic;
+
+#[path = "tricore_shifts.rs"]
+mod tricore_shifts;
+#[path = "tricore_products.rs"]
+mod tricore_products;
 
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;

@@ -31,8 +31,8 @@ import { Session, cliCommand, TEXT_LIMITS, directiveTextProblem, declarationProb
 import {
   validateIdent, validateCType, parseSignature, parseRustSignature, buildPrototype, typeSize, resizeNote, knownTypes, normalizeType,
 } from './ctype.js';
-import { hashBytes, SessionStore } from './persist.js';
-import { entryOffset, bare } from './addr.js';
+import { hashBytes, sessionKey, SessionStore } from './persist.js';
+import { entryOffset, bare, addrHex as hexAddr, AddressUnits, BYTES, wordOf } from './addr.js';
 import { createDialogs } from './dialogs.js';
 import { createRail } from './rail.js';
 import {
@@ -44,9 +44,9 @@ import { frameModel, renderFrame, slotIndex } from './stack-frame.js';
 import { commentStart } from './tags.js';
 import { renderXrefs, renderLocalCalls, localCallees, renderRefsDialog, useKind } from './xrefs-view.js';
 import { renderStringList, stringRefsModel } from './strings-view.js';
-import { dataModel, renderData as dataRowsHtml, usesOf, useWords, sectionWords, declType, placeOf, rowOf, dataSections, sizeWords } from './data-view.js';
+import { dataModel, renderData as dataRowsHtml, usesOf, useWords, sectionWords, SPACE_WORDS, declType, placeOf, rowOf, dataSections, sizeWords } from './data-view.js';
 import { helpHtml } from './help.js';
-import { decodeBase64, pastedName } from './base64.js';
+import { decodeBase64, isIntelHex, pastedName } from './base64.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -104,6 +104,7 @@ const state = {
   charWidth: 0,
   data: null,
   codeView: 'c',
+  units: BYTES,
 };
 const CACHE_MAX = 32;
 
@@ -301,11 +302,11 @@ const nameOfAddr = (addrHex) => displayName(state.byAddr.get(addrHex) || { addre
 
 /** Save the session: the student's own, or (`state.slot` 'shared') a live session joined from someone else, kept apart. */
 function persist() {
-  const hash = state.binary?.hash;
-  if (!hash) return;
+  const key = state.binary?.key;
+  if (!key) return;
   const where = state.slot === 'shared' ? sharedStore : store;
-  if (session.size) where.save(hash, state.binary.name, JSON.stringify(session.toJSON()));
-  else where.remove(hash);
+  if (session.size) where.save(key, state.binary.name, JSON.stringify(session.toJSON()));
+  else where.remove(key);
 }
 
 // ── startup ────────────────────────────────────────────────────────────────
@@ -491,19 +492,23 @@ function markSelectedRow(addrHex) {
 }
 
 /**
- * Load `source` (a File, or `{name, bytes}`) and list its functions. `keep`
- * reopens the function that was showing (a mode/language change).
+ * Load `source` (a File, or `{name, bytes, processor}`) and list its functions.
+ * `keep` reopens the function that was showing (a mode/language change).
  */
 async function indexBinary(source, { keep = null, shared = null } = {}) {
   if (!source || !state.kuna) return;
   const op = beginOperation('load', { clearSession: true });
   const name = source.name || 'binary';
+  const processor = source.processor || null;
   setStatus(`Opening ${name}…`);
   resetList();
   showEmpty(true);
   state.inventory = null;
   state.current = null;
   state.cache.clear();
+  state.xrefs.clear();
+  state.xrefRaw.clear();
+  state.dataRefs.clear();
   state.data = null;
   if (state.view === 'data') setView(state.codeView);
   let bytes;
@@ -514,22 +519,23 @@ async function indexBinary(source, { keep = null, shared = null } = {}) {
     bytes = source.bytes || new Uint8Array(await source.arrayBuffer());
     const hash = source.hash || await hashBytes(bytes);
     if (!isCurrent(op)) return;
+    const key = sessionKey(hash, processor);
     state.offerShared = false;
     if (shared) {
       session = shared;
       state.restored = null;
-    } else if (hash !== state.binary?.hash) {
-      session = restoreSession(hash, bytes, name);
+    } else if (key !== state.binary?.key) {
+      session = restoreSession(key, processor ? null : bytes, name);
       state.slot = 'own';
       state.restored = session.size ? { count: session.size, mark: session.mark(), toasted: false } : null;
       state.offerShared = true;
     } else {
       state.restored = null;
     }
-    state.binary = { name, bytes, format: null, hash };
+    state.binary = { name, bytes, format: null, hash, key, processor };
     setStatus(`Finding the functions in ${name}…`, 'busy', `${bytes.length.toLocaleString()} bytes`);
     const load = (assertions) => state.kuna.load(bytes, {
-      fileName: name, mode: els.mode.value, language: els.lang.value, assertions,
+      fileName: name, mode: els.mode.value, language: els.lang.value, assertions, processor,
     });
     globals = listAssertions();
     try {
@@ -563,6 +569,7 @@ async function indexBinary(source, { keep = null, shared = null } = {}) {
   }
   state.binary.format = inventory.format;
   state.inventory = inventory;
+  state.units = new AddressUnits(inventory.target);
   session.recordOutcomes(inventory.assertions, globals);
   syncPatchButton();
   state.byAddr.clear();
@@ -587,17 +594,17 @@ async function indexBinary(source, { keep = null, shared = null } = {}) {
   }
   if (state.offerShared) {
     state.offerShared = false;
-    const copy = collab?.active ? null : sharedCopy(state.binary.hash);
+    const copy = collab?.active ? null : sharedCopy(state.binary.key);
     if (copy && JSON.stringify(copy.toJSON()) !== JSON.stringify(session.toJSON())) {
-      const hash = state.binary.hash;
+      const { key } = state.binary;
       toast(`There are also ${copy.size} change${copy.size === 1 ? '' : 's'} to ${name} from a live session you were in.`, {
         ms: 15000, detail: 'They are saved apart from yours.',
-        action: { label: 'Use those instead', run: () => useSharedCopy(copy, hash) },
+        action: { label: 'Use those instead', run: () => useSharedCopy(copy, key) },
       });
     }
   }
   const dt = Math.round(performance.now() - t0);
-  setStatus(`Opened ${name}`, 'ok', `${inventory.format} · ${inventory.functions.length} functions found in ${dt} ms`);
+  setStatus(`Opened ${name}`, 'ok', `${inventory.format}${processor ? ` · ${processor}` : ''} · ${inventory.functions.length} functions found in ${dt} ms`);
   finishOperation(op);
   const fromHash = state.byAddr.get((location.hash || '').slice(1).toLowerCase());
   const first = (keep && state.byAddr.get(keep)) || fromHash || state.firstFn;
@@ -643,11 +650,11 @@ function loadStrings() {
     renderStrings();
     return;
   }
-  const hash = state.binary.hash;
+  const { key } = state.binary;
   state.strings = { loading: true };
   renderStrings();
   whenIdle(async () => {
-    if (!state.strings?.loading || state.binary?.hash !== hash) return;
+    if (!state.strings?.loading || state.binary?.key !== key) return;
     const op = beginOperation('strings');
     op.onCancel = () => {
       state.strings = op.explicit ? { stopped: true } : null;
@@ -659,7 +666,10 @@ function loadStrings() {
     try {
       const doc = await state.kuna.strings();
       if (!isCurrent(op)) return;
-      for (const s of doc.strings) s.address_hex = s.address_hex.toLowerCase();
+      for (const s of doc.strings) {
+        s.address_hex = state.units.place(s);
+        for (const u of s.uses || []) if (u.via) u.via.address_hex = state.units.place(u.via);
+      }
       state.strings = { doc };
       const n = doc.strings.length;
       setStatus(`Found ${n.toLocaleString('en-US')} string${n === 1 ? '' : 's'} in ${state.binary.name}`, 'ok',
@@ -807,9 +817,9 @@ els.strNone.addEventListener('click', (e) => {
 });
 
 /** The student's own stored session for a binary (moving one an earlier version stored under its FNV key). */
-function restoreSession(hash, bytes = null, name = 'binary') {
+function restoreSession(key, bytes = null, name = 'binary') {
   try {
-    const text = store.loadMoving(hash, bytes, name);
+    const text = store.loadMoving(key, bytes, name);
     return text ? Session.fromJSON(JSON.parse(text)) : new Session();
   } catch (_) {
     return new Session();
@@ -817,9 +827,9 @@ function restoreSession(hash, bytes = null, name = 'binary') {
 }
 
 /** A live session's copy saved for a binary (kept apart from the student's own), or null. */
-function sharedCopy(hash) {
+function sharedCopy(key) {
   try {
-    const text = sharedStore.load(hash);
+    const text = sharedStore.load(key);
     const copy = text ? Session.fromJSON(JSON.parse(text)) : null;
     return copy?.size ? copy : null;
   } catch (_) {
@@ -837,16 +847,77 @@ function listAssertions() {
   return { ...req, texts: req.texts.filter((d) => !d.startsWith('function ')) };
 }
 
+let openings = 0;
+/** What went wrong with the last file; opening another takes it off the screen. */
+let openError = null;
+
+/**
+ * Open a program someone picked, dropped or pasted. An Intel HEX file does not
+ * say which processor its code is for, so that is asked first; until it is
+ * answered the program already open stays open. `mine` is the turn this one
+ * took in `openings`; a later one replaces it.
+ */
+async function openProgram(name, bytes, mine = ++openings) {
+  const latest = () => mine === openings;
+  openError?.remove();
+  dialogs.close();
+  let processor = null;
+  if (isIntelHex(bytes)) {
+    const stopped = active?.kind === 'load' ? () => indexBinary(state.binary) : state.opening && openFunction.bind(null, state.opening, { replace: true });
+    processor = await askProcessor(name, bytes, latest);
+    if (!latest()) return;
+    if (!processor) {
+      if (!active) stopped?.();
+      return;
+    }
+  }
+  if (collab && !(await collab.confirmLeave(name))) return;
+  if (latest()) indexBinary({ name, bytes, processor });
+}
+
+/** Ask which processor the Intel HEX file `bytes` is for: one of the engine's targets, or null (cancelled, or not a usable file). */
+async function askProcessor(name, bytes, latest) {
+  const op = beginOperation('processor');
+  setStatus(`Reading ${name}…`);
+  let doc;
+  try {
+    doc = await state.kuna.targets(bytes);
+  } catch (e) {
+    if (!isCurrent(op) || e instanceof KunaWorkerCancelledError) return null;
+    finishOperation(op);
+    setStatus(`Could not open ${name}`, 'err', e.message);
+    openError = toast(`Could not open ${name}.`, { kind: 'err', detail: errorLine(e) });
+    return null;
+  }
+  if (!finishOperation(op)) return null;
+  setStatus(`Choose the processor for ${name}`, 'ok');
+  const size = doc.segments.reduce((n, s) => n + s.size, 0);
+  const parts = doc.segments.length === 1 ? 'one block' : `${doc.segments.length} separate blocks`;
+  const res = await dialogs.openPopover({
+    title: `Open ${name}`, submitLabel: 'Open',
+    note: `An Intel HEX file does not say which processor its code is for. This one holds ${sizeWords(size)} of flash in ${parts}.`,
+    fields: [{
+      name: 'processor', label: 'Processor', placeholder: 'Choose a processor…',
+      options: doc.targets.map((t) => ({ value: t.id, label: t.fits ? t.name : `${t.name}: too small for this file`, disabled: !t.fits })),
+      validate: (v) => (v ? '' : 'Choose the processor the program was built for'),
+    }],
+  });
+  if (!res && latest()) setStatus(`${name} was not opened`, 'ok');
+  return res?.processor || null;
+}
+
 /** Read a picked or dropped file, then open it. Reading comes first: see the input handler. */
 async function openFile(f) {
   if (!f || !state.kuna) return;
-  if (collab && !(await collab.confirmLeave(f.name))) return;
+  const mine = ++openings;
+  let bytes;
   try {
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    indexBinary({ name: f.name, bytes });
+    bytes = new Uint8Array(await f.arrayBuffer());
   } catch (e) {
-    setStatus(`Could not read ${f.name}`, 'err', e.message);
+    if (mine === openings) setStatus(`Could not read ${f.name}`, 'err', e.message);
+    return;
   }
+  if (mine === openings) openProgram(f.name, bytes, mine);
 }
 
 // Read before clearing the input: current Chrome returns an empty buffer for a read still pending when its input is cleared.
@@ -895,11 +966,8 @@ window.addEventListener('drop', (e) => {
 });
 
 /** Open `bytes` decoded from pasted base64 text. */
-async function openPasted(bytes) {
-  if (!state.kuna) return;
-  const name = pastedName(bytes);
-  if (collab && !(await collab.confirmLeave(name))) return;
-  indexBinary({ name, bytes });
+function openPasted(bytes) {
+  if (state.kuna) openProgram(pastedName(bytes), bytes);
 }
 
 /** Ask for base64 text and open the program it encodes. */
@@ -1073,7 +1141,7 @@ function showFunction(fn, data, { focusAddr = null, keep = false, key = null } =
   let endLine = codeLines.length;
   while (endLine > 1 && codeLines[endLine - 1].trim() !== '}') endLine--;
   const inferred = state.prefs.asmInfer && data.hasInstructions
-    ? inferLines(data.instructions, arch.family || 'x86', { sigLine: preamble + 1, endLine }) : null;
+    ? inferLines(data.instructions, arch.family || 'x86', { sigLine: preamble + 1, endLine, unit: state.units.code }) : null;
   const index = buildIndex(data, segs, { inferred });
   const frame = data.hasInstructions ? frameModel(data, arch) : null;
   if (frame?.supported) Object.assign(index, slotIndex(frame));
@@ -1100,21 +1168,27 @@ function showFunction(fn, data, { focusAddr = null, keep = false, key = null } =
   renderVisible();
   setHint(null);
   renderRail();
-  if (state.refsOpen) loadRefs();
+  if (state.refsOpen || state.units.words) loadRefs();
   if (focusAddr) selectTarget({ addr: focusAddr }, null);
   collab?.whereChanged();
 }
 
+/** An address or place as the page writes it (`CODE:0x10` → `0x10`), or null. */
+function placeText(text) {
+  const at = state.units.parse(hexAddr(text) ?? text);
+  return at && state.units.format(at.space, at.offset);
+}
+
 /**
- * The globals a function's code names: `globalOf` (name → address) and
- * `globalAt` (address → name), from the tokens that carry a global's address
+ * The globals a function's code names: `globalOf` (name → place) and
+ * `globalAt` (place → name), from the tokens that carry a global's address
  * and the `globals` the engine lists.
  */
 function globalMaps(data) {
   const globalOf = new Map();
   const globalAt = new Map();
   const add = (name, hex) => {
-    const a = hex ? '0x' + BigInt(hex).toString(16) : null;
+    const a = hex ? placeText(hex) : null;
     if (!name || !a) return;
     if (!globalOf.has(name)) globalOf.set(name, a);
     if (!globalAt.has(a)) globalAt.set(a, name);
@@ -1126,17 +1200,18 @@ function globalMaps(data) {
 
 /** The section holding `hex`, from the inventory, or null. */
 function sectionAt(hex) {
-  const a = BigInt(hex);
+  const { space, offset } = state.units.parse(hex);
+  if (space !== null) return null;
   return sections().find((s) => {
-    const start = BigInt(s.address_hex ?? s.address);
-    return a >= start && a < start + BigInt(s.size);
+    const start = state.units.offset(s);
+    return offset >= start && offset < start + BigInt(s.size);
   }) || null;
 }
 
 /** For the assembly's links: the name of the data at `hex` ('' when it has none), or null when `hex` is not data. */
 function dataAt(hex) {
   const sec = sectionAt(hex);
-  if (!sec || sec.executable) return null;
+  if (state.units.parse(hex).space === null && (!sec || sec.executable)) return null;
   return state.current?.globalAt?.get(hex) ?? '';
 }
 
@@ -1229,6 +1304,7 @@ const RENDER = {
 function cContext() {
   return {
     fnByName: state.byName,
+    words: state.units.words,
     globalsByName: new Map((state.current.data.globals || []).map((g) => [g.name, g.address_hex])),
   };
 }
@@ -1326,13 +1402,15 @@ function asmContext(data) {
     slotOf: cur.frame?.supported ? (reg, disp) => cur.frame.slotOf(reg, disp) : null,
     inferred: cur.inferred,
     dataAt,
+    units: state.units,
+    refsAt: (hex) => state.dataRefs.get(refsKey(data.address_hex))?.filter((r) => r.at_hex === hex),
   };
 }
 
 /** Instruction addresses with at least one patched byte. */
 function patchedInsns(data) {
   const out = new Set();
-  if (!session.bytes.size) return out;
+  if (!patches().size) return out;
   for (const insn of data.instructions) {
     const base = BigInt(insn.address_hex);
     for (let k = 0; k < insn.size; k++) {
@@ -1453,11 +1531,11 @@ const asmText = (insn) => spellInsn(insn, state.prefs.asmSpelling).text;
 /** `29 bytes into main` (or `before main` for code above the entry); the raw offset goes in a title. */
 function intoWords(addrHex) {
   const { data, fn } = state.current;
-  const d = Number(BigInt(addrHex) - BigInt(data.address_hex));
+  const d = Number(BigInt(addrHex) - BigInt(data.address_hex)) * state.units.code;
   return d >= 0 ? `${d} byte${d === 1 ? '' : 's'} into ${displayName(fn)}` : `${-d} bytes before ${displayName(fn)}`;
 }
 
-const INVENTED = /^(?:v\d+|a\d+|param_\d+|local_[0-9a-f]+|[a-z]{1,3}Var\d+|dat_[0-9a-f]+|DAT_[0-9a-f]+|sub_[0-9a-f]+|FUN_[0-9a-f]+)$/i;
+const INVENTED = /^(?:v\d+|a\d+|param_\d+|local_[0-9a-f]+|[a-z]{1,3}Var\d+|dat_(?:[a-z][a-z0-9]*_)?[0-9a-f]+|DAT_[0-9a-f]+|sub_[0-9a-f]+|FUN_[0-9a-f]+)$/i;
 
 /** `undefined8` → `8 bytes of unknown type`; other types as written. */
 function typeWords(type) {
@@ -1859,9 +1937,10 @@ function ensureShown(tab) {
   if (!isShown(tab)) setTab(tab);
 }
 
-/** Jump to an address: an instruction here, or the function that holds it. */
+/** Jump to a place: an instruction here, the function that holds it, or data. */
 function gotoAddr(hex) {
   if (!state.current) return;
+  if (state.units.parse(hex).space !== null || wordOf(hex) !== hex) { showData(hex); return; }
   if (state.current.index.addrToInsn.has(hex)) {
     ensureShown('asm');
     selectTarget({ addr: hex }, null);
@@ -1872,11 +1951,20 @@ function gotoAddr(hex) {
   else showData(hex);
 }
 
+/** Open the code a branch goes to; where no listed function holds it, as a function that starts there. */
+function openCode(hex) {
+  if (!state.current.index.addrToInsn.has(hex) && !state.byAddr.has(hex) && !containingFunction(hex)) {
+    state.byAddr.set(hex, { address_hex: hex, name: `sub_${bare(hex)}`, aliases: [], size: 0, kind: 'func' });
+  }
+  gotoAddr(hex);
+}
+
 function containingFunction(hex) {
-  const a = BigInt(hex);
+  const { space, offset } = state.units.parse(hex);
+  if (space !== null) return null;
   for (const fn of state.byAddr.values()) {
-    const start = BigInt(fn.address_hex);
-    if (a >= start && a < start + BigInt(fn.size || 0)) return fn;
+    const start = state.units.offset(fn);
+    if (offset >= start && offset < start + BigInt(fn.size || 0)) return fn;
   }
   return null;
 }
@@ -1925,7 +2013,8 @@ els.asmcode.addEventListener('click', (e) => {
   const xt = e.target.closest('a.xt');
   if (xt) {
     e.preventDefault();
-    gotoAddr(xt.dataset.goto);
+    if (xt.dataset.code) openCode(xt.dataset.goto);
+    else gotoAddr(xt.dataset.goto);
     return;
   }
   const row = e.target.closest('.d2-ar');
@@ -2482,11 +2571,13 @@ function typeOptions() {
   return knownTypes({ types: data?.types, known: state.inventory?.known_types, typedefs: session.typedefTags() });
 }
 
-/** How wide pointers and `long` are on this target (LLP64 on Windows). */
+/** How wide pointers and `long` are on this target (LLP64 on Windows; `sizes`: what the engine says of a word-addressed one). */
 function sizeModel() {
   const target = state.current?.data.target || state.inventory?.target;
+  const sizes = target?.type_bytes || null;
   return {
-    bits: target?.bits || 64,
+    sizes,
+    bits: sizes ? sizes.pointer * 8 : target?.bits || 64,
     llp64: /:windows\b/i.test(target?.archid || '') || /PE/.test(state.binary?.format || ''),
   };
 }
@@ -2645,8 +2736,12 @@ async function commentSelected() {
 
 async function goToDialog() {
   if (!state.inventory) return;
+  const { words, spaces, dataSpace } = state.units;
+  const other = dataSpace || [...spaces.keys()][0];
   const res = await dialogs.openPopover({
-    title: 'Go to', submitLabel: 'Go', fields: [{
+    title: 'Go to', submitLabel: 'Go',
+    note: words && other ? `An address counts words of the code. Write another memory's as ${other}:0x20.` : undefined,
+    fields: [{
       name: 'where', label: 'A function name or an address', value: '',
       list: state.rows.map((r) => displayName(r.fn)),
       validate: (v) => (v.trim() ? null : 'a name or an address'),
@@ -2656,7 +2751,8 @@ async function goToDialog() {
   const q = res.where.trim();
   const byShown = state.rows.find((r) => displayName(r.fn) === q)?.fn || state.byName.get(q);
   if (byShown) return openFunction(byShown);
-  if (/^(0x)?[0-9a-f]+$/i.test(q)) return gotoAddr('0x' + BigInt('0x' + q.replace(/^0x/i, '')).toString(16));
+  const place = placeText(q);
+  if (place) return gotoAddr(place);
   toast(`There is no function called ${q}.`, { kind: 'warn' });
 }
 
@@ -2668,7 +2764,7 @@ function sessionChanged() {
   collab?.localChanged();
   persist();
   if (state.data?.model) {
-    state.data.model = buildDataModel(state.data.doc);
+    state.data.model = buildDataModel(state.data.doc, state.data.marks);
     if (state.view === 'data') renderDataPane();
     queueMicrotask(() => whenIdle(reloadData));
   }
@@ -3025,7 +3121,7 @@ importEl.addEventListener('change', async () => {
   let counts = null;
   const bindTo = state.current?.data.address_hex ?? null;
   const ok = await applyEdit(() => {
-    counts = session.importText(text, { resolveFunc, bindTo });
+    counts = session.importText(text, { resolveFunc, bindTo, words: state.units.words });
   }, { label: 'import' });
   if (counts) {
     toast(`Imported ${counts.added} change${counts.added === 1 ? '' : 's'} from ${file.name}.`, {
@@ -3040,7 +3136,7 @@ function exportSession(s = session) {
   if (!state.binary) return;
   const nameOf = (a) => s.functionName(a) || state.byAddr.get(a)?.name || a;
   const target = state.current ? nameOf(state.current.data.address_hex) : 'main';
-  const text = s.toFileText({ binary: state.binary.name, hash: state.binary.hash, target, nameOf });
+  const text = s.toFileText({ binary: state.binary.name, hash: state.binary.hash, target, nameOf, processor: state.binary.processor });
   download(new Blob([text], { type: 'text/plain' }), `${state.binary.name}.kuna`);
 }
 
@@ -3091,7 +3187,7 @@ async function editEntry(key) {
   });
   if (!res) return;
   const bindTo = rec.func ?? state.current?.data.address_hex ?? null;
-  return applyEdit(() => session.replaceWith(key, res.text, { resolveFunc, bindTo }), { label: 'edit' });
+  return applyEdit(() => session.replaceWith(key, res.text, { resolveFunc, bindTo, words: state.units.words }), { label: 'edit' });
 }
 
 const rail = createRail({
@@ -3124,6 +3220,10 @@ const rail = createRail({
       case 'export': exportSession(); break;
       case 'import': importEl.click(); break;
       case 'copy-cli': {
+        if (state.binary.processor) {
+          toast('The command line cannot open Intel HEX files.', { kind: 'warn' });
+          break;
+        }
         const cmd = cliCommand(state.binary.name, state.current ? displayName(state.current.fn) : 'main');
         try {
           await navigator.clipboard.writeText(cmd);
@@ -3163,6 +3263,16 @@ function sections() {
   return state.inventory?.sections || [];
 }
 
+const NO_PATCHES = new Map();
+
+/**
+ * The session's patched bytes. A program whose addresses count words is a
+ * memory image, whose bytes the engine does not replace.
+ */
+function patches() {
+  return state.units.words ? NO_PATCHES : session.bytes;
+}
+
 /** The byte the file (or, lacking sections, the engine's first answer) holds at `a`. */
 function origByte(a) {
   const fromFile = originalByteAt(a, { fileBytes: state.binary?.bytes, sections: sections() });
@@ -3188,7 +3298,7 @@ function bytesCells() {
   } else {
     const { data } = state.current;
     cells = functionCells(data.instructions, {
-      entry: data.address_hex, size: data.size, fileBytes: state.binary?.bytes, sections: sections(), patches: session.bytes,
+      entry: data.address_hex, size: data.size, fileBytes: state.binary?.bytes, sections: sections(), patches: patches(), units: state.units,
     });
   }
   bytesState.memo = { ...key, cells };
@@ -3196,6 +3306,7 @@ function bytesCells() {
 }
 
 const BYTES_INFO = 'Click a byte and type two hex digits to change it. Changes are applied to the decompiled code right away.';
+const NO_PATCH_INFO = 'The decompiler cannot change the bytes of this kind of program.';
 
 function renderBytes() {
   if (state.dataView) return renderData();
@@ -3203,14 +3314,14 @@ function renderBytes() {
   const cells = bytesCells();
   const selected = new Set();
   if (state.sel?.addr) selected.add(index.insnIndex.get(state.sel.addr));
-  const off = fileOffsetFor(data.address_hex, sections());
+  const off = fileOffsetFor(data.address_hex, sections(), state.units);
   const patched = cells.filter((c) => c.patched).length;
   const where = off === null
-    ? (sections().length ? 'These bytes are not stored in the file, so a patched copy cannot include them.' : '')
+    ? (sections().length && !state.units.words ? 'These bytes are not stored in the file, so a patched copy cannot include them.' : '')
     : `${cells.length} bytes, starting ${off.toLocaleString()} bytes into the file.`;
-  els.bytesbar.innerHTML = `<span class="d2-info">${escapeHtml(BYTES_INFO)}</span>` +
+  els.bytesbar.innerHTML = `<span class="d2-info">${escapeHtml(state.units.words ? NO_PATCH_INFO : BYTES_INFO)}</span>` +
     `<span title="file offset 0x${off === null ? '' : off.toString(16)}">${escapeHtml(where)}${patched ? ` <b>${patched} changed</b>` : ''}</span>`;
-  els.hexdump.innerHTML = renderHex(hexRows(cells), { sections: sections(), selected, editAddr: bytesState.edit });
+  els.hexdump.innerHTML = renderHex(hexRows(cells, state.units.rowBytes()), { sections: sections(), selected, editAddr: bytesState.edit, units: state.units });
   sync.refresh('bytes');
 }
 
@@ -3218,42 +3329,52 @@ const DATA_SPAN = 256;
 
 /** Cells for the data view: the page's file copy (or the engine's read) plus patches. */
 function dataCells() {
-  const { start, bytes } = state.dataView;
+  const { space, start, bytes } = state.dataView;
   return [...bytes].map((b, i) => {
     const a = start + BigInt(i);
-    const patched = session.bytes.has(a);
-    return { addr: a, hex: '0x' + a.toString(16), value: patched ? session.bytes.get(a) : b, orig: b, patched, insn: null, first: false, gap: false };
+    const patched = patches().has(a);
+    return { addr: a, hex: state.units.format(space, a), value: patched ? session.bytes.get(a) : b, orig: b, patched, insn: null, first: false, gap: false };
   });
 }
 
 function renderData() {
-  const { focus, source } = state.dataView;
+  const { space, focus, source } = state.dataView;
+  const { units } = state;
   const cells = bytesCells();
-  els.bytesbar.innerHTML = `<span class="d2-info">Data at <b>${escapeHtml(bare('0x' + focus.toString(16)))}</b>: ${cells.length} bytes read from ${escapeHtml(source)}.</span>` +
+  els.bytesbar.innerHTML = `<span class="d2-info">Data at <b>${escapeHtml(bare(units.format(space, focus)))}</b>: ${cells.length} bytes read from ${escapeHtml(source)}.</span>` +
     `<button class="d2-btn small" data-act="data-back">Back to ${escapeHtml(state.current ? displayName(state.current.fn) : 'the function')}</button>`;
-  els.hexdump.innerHTML = renderHex(hexRows(cells), { sections: sections(), editAddr: bytesState.edit ?? focus });
+  els.hexdump.innerHTML = renderHex(hexRows(cells, units.rowBytes(space)), { sections: sections(), editAddr: bytesState.edit ?? focus, units, space });
 }
 
 /**
  * Show the bytes at a non-code address: from the file when it backs them, else
  * `read` without directives — the cells overlay the session's patches, and
- * Backspace restores the byte this read reports.
+ * Backspace restores the byte this read reports. A read stops at the first
+ * gap, so one that ends before the address starts again at its word.
  */
 async function showDataAt(hex) {
-  const focus = BigInt(hex);
-  const start = focus - (focus % 16n);
-  const off = fileOffsetFor(start, sections());
+  const { units } = state;
+  const { space, offset: focus } = units.parse(hex);
+  let start = focus - (focus % BigInt(units.rowBytes(space)));
+  const off = space === null ? fileOffsetFor(start, sections(), units) : null;
   if (off !== null && state.binary) {
-    state.dataView = { start, focus, bytes: state.binary.bytes.subarray(off, off + DATA_SPAN), source: 'the file' };
+    state.dataView = { space, start, focus, bytes: state.binary.bytes.subarray(off, off + DATA_SPAN), source: 'the file' };
   } else if (!state.caps.inspect) {
     toast(`${bare(hex)} is not inside a function, and this version of the decompiler cannot show raw bytes.`, { kind: 'warn' });
     return;
   } else {
     const op = beginOperation('read');
     try {
-      const res = await state.kuna.read('0x' + start.toString(16), DATA_SPAN, { assertions: [] });
+      const read = (at) => state.kuna.read(units.format(space, at), DATA_SPAN, { assertions: [] });
+      let res = await read(start);
       if (!isCurrent(op)) return;
-      state.dataView = { start, focus, bytes: parseHex(res.bytes) || new Uint8Array(), source: 'the engine' };
+      const word = focus - (focus % BigInt(units.bytesOf(space)));
+      if (word > start && start + BigInt(res.size) <= focus) {
+        start = word;
+        res = await read(start);
+        if (!isCurrent(op)) return;
+      }
+      state.dataView = { space, start, focus, bytes: parseHex(res.bytes) || new Uint8Array(), source: 'the engine' };
     } catch (e) {
       if (!isCurrent(op) || e instanceof KunaWorkerCancelledError) return;
       toast(`Could not read the bytes at ${bare(hex)}.`, { kind: 'warn', detail: errorLine(e) });
@@ -3298,7 +3419,7 @@ const fnNameAt = (hex) => (state.byAddr.has(hex) ? displayName(state.byAddr.get(
 function knownGlobals() {
   const out = new Map();
   const add = (g) => {
-    const a = (g.address_hex || '').toLowerCase();
+    const a = placeText(g.address_hex);
     if (a && !out.has(a)) out.set(a, g);
   };
   for (const g of state.current?.data.globals || []) add(g);
@@ -3306,13 +3427,16 @@ function knownGlobals() {
   return [...out.values()];
 }
 
-function buildDataModel(doc) {
-  const { bits, llp64 } = sizeModel();
+function buildDataModel(doc, marks = []) {
+  const { bits, llp64, sizes } = sizeModel();
   return dataModel(doc, {
     known: knownGlobals(),
     fnAt: fnNameAt,
-    longSize: llp64 || bits === 32 ? 4 : 8,
+    longSize: sizes?.long ?? (llp64 || bits === 32 ? 4 : 8),
+    intSize: sizes?.int,
+    marks,
     knownTypes: new Map((state.inventory?.known_types || []).map((t) => [t.name, t.size])),
+    units: state.units,
   });
 }
 
@@ -3333,7 +3457,8 @@ const pageFn = () => state.current?.fn.address_hex || state.opening?.address_hex
  */
 function showData(hex, { push = true } = {}) {
   if (!state.inventory) return;
-  const target = hexOf(hex);
+  const target = placeText(hex);
+  if (!target) return;
   if (!state.caps.inspect) {
     toast(`${bare(target)} is not inside a function, and this version of the decompiler cannot show data.`, { kind: 'warn' });
     return;
@@ -3343,8 +3468,8 @@ function showData(hex, { push = true } = {}) {
     pushHistory(pageFn(), false, { view: 'data', data: target });
   }
   const d = state.data;
-  const a = BigInt(target);
-  if (d?.model && !d.loading && d.key === dataKeyOf(dataRequest()) && a >= d.model.start && a < d.model.end) {
+  const { space, offset: a } = state.units.parse(target);
+  if (d?.model && !d.loading && d.key === dataKeyOf(dataRequest()) && d.model.space === space && a >= d.model.start && a < d.model.end) {
     selectDataAt(a);
     openDataView({ reveal: true });
     return;
@@ -3357,7 +3482,8 @@ function loadData(target, { len = null, reveal = true } = {}) {
   const prev = state.data;
   const req = dataRequest();
   const key = dataKeyOf(req);
-  state.data = { ...(prev || { model: null, open: new Set() }), hex: target, focus: BigInt(target), key, loading: true, error: null };
+  const focus = state.units.parse(target).offset;
+  state.data = { ...(prev || { model: null, open: new Set() }), hex: target, focus, key, loading: true, error: null };
   openDataView();
   const run = async () => {
     if (state.data?.hex !== target || !state.data.loading || !state.binary) return;
@@ -3374,14 +3500,14 @@ function loadData(target, { len = null, reveal = true } = {}) {
     };
     setStatus(`Reading the data at ${bare(target)}…`);
     try {
-      const doc = await withDirectives((list) => state.kuna.data(target, len, { assertions: list }), req);
+      const doc = await withDirectives((list) => state.kuna.data(wordOf(target), len, { assertions: list }), req);
       if (!isCurrent(op)) return;
       session.recordOutcomes(doc.assertions, req);
       state.data = {
-        hex: target, focus: BigInt(target), key, doc, model: buildDataModel(doc), loading: false, error: null,
+        hex: target, focus, key, doc, model: buildDataModel(doc), marks: [], loading: false, error: null,
         open: state.data?.open || new Set(), sel: null, uses: null,
       };
-      selectDataAt(BigInt(target), { render: false });
+      selectDataAt(focus, { render: false });
       setStatus(`Showing the data at ${bare(target)}`, 'ok');
     } catch (e) {
       if (!isCurrent(op) || e instanceof KunaWorkerCancelledError) return;
@@ -3408,10 +3534,21 @@ function reloadData() {
 function selectDataAt(addr, { render = true } = {}) {
   const d = state.data;
   if (!d?.model) return;
-  const place = placeOf(d.model, addr);
+  let place = placeOf(d.model, addr);
+  if (state.units.words && place?.row.kind === 'missing' && place.row.addr !== addr) {
+    markData([addr]);
+    place = placeOf(d.model, addr);
+  }
   d.sel = place?.key || null;
   for (const k of place?.open || []) d.open.add(k);
   if (render) renderDataPane({ reveal: true });
+}
+
+/** Give each of `addrs` a row of its own where the file holds no bytes. */
+function markData(addrs) {
+  const d = state.data;
+  d.marks = [...d.marks, ...addrs];
+  d.model = buildDataModel(d.doc, d.marks);
 }
 
 function openDataView({ reveal = false } = {}) {
@@ -3440,12 +3577,12 @@ function dataEmptyHtml() {
   if (secs.length) {
     html += '<p>Or look through a section of the program:</p><ul class="dv-glist dv-slist">' +
       secs.map((s) => `<li><a href="#" class="dv-link" data-act="dv-go" data-to="${escapeHtml(s.address_hex)}">${escapeHtml(s.name || bare(s.address_hex))}</a> ` +
-        `<span class="d2muted">${escapeHtml(`${sectionWords(s)} · ${sizeWords(s.size)}`)}</span></li>`).join('') + '</ul>';
+        `<span class="d2muted">${escapeHtml(`${sectionWords(s, state.units)} · ${sizeWords(s.size)}`)}</span></li>`).join('') + '</ul>';
   }
   return html + '</div>';
 }
 
-const sectionEnd = (sec) => (sec ? BigInt(sec.address_hex ?? sec.address) + BigInt(sec.size) : null);
+const sectionEnd = (sec) => (sec ? state.units.offset(sec) + BigInt(sec.size) : null);
 
 /** The data sections just before and after `sec` in the program (none of them code), or nulls. */
 function neighbourSections(sec) {
@@ -3467,14 +3604,17 @@ function renderDataPane({ reveal = false } = {}) {
   const sec = model.section;
   const keep = els.dataList.scrollTop;
   const [prev, next] = neighbourSections(sec);
+  const place = (a) => state.units.format(model.space, a);
   const more = (to, label) => `<button class="d2-link dv-more" data-act="dv-more" data-to="${to}">${escapeHtml(label)}</button>`;
-  const before = sec && model.start > BigInt(sec.address_hex ?? sec.address)
-    ? more(hexOf(model.start - 1n), `Show the data before ${bare(hexOf(model.start))}`)
-    : prev ? more(hexOf(sectionEnd(prev) - 1n), `Previous section: ${prev.name || bare(prev.address_hex)}`) : '';
-  const after = sec && model.end < sectionEnd(sec)
-    ? more(hexOf(model.end), `Show the data after ${bare(hexOf(model.end - 1n))}`)
+  const before = sec ? model.start > state.units.offset(sec) : d.doc.more_before;
+  const beforeHtml = before
+    ? more(place(model.start - 1n), `Show the data before ${bare(place(model.start))}`)
+    : prev ? more(place(sectionEnd(prev) - 1n), `Previous section: ${prev.name || bare(prev.address_hex)}`) : '';
+  const after = sec ? model.end < sectionEnd(sec) : d.doc.more_after;
+  const afterHtml = after
+    ? more(place(model.end), `Show the data after ${bare(wordOf(place(model.end - 1n)))}`)
     : next ? more(next.address_hex, `Next section: ${next.name || bare(next.address_hex)}`) : '';
-  els.dataList.innerHTML = before + dataRowsHtml(model, { selected: d.sel, open: d.open, sections: dataSections(sections()) }) + after;
+  els.dataList.innerHTML = beforeHtml + dataRowsHtml(model, { selected: d.sel, open: d.open, sections: dataSections(sections()) }) + afterHtml;
   els.dataList.classList.toggle('dv-busy', !!d.loading);
   renderDataBar();
   const sel = d.sel ? els.dataList.querySelector(`.dv-row[data-key="${CSS.escape(d.sel)}"]`) : null;
@@ -3489,9 +3629,10 @@ function renderDataBar() {
   const pick = dataSelection();
   if (!d?.model) { els.dataBar.innerHTML = ''; return; }
   const sec = d.model.section;
+  const { space } = d.model;
   const where = sec ? ` in ${sec.name || 'a section'}` : '';
   if (!pick) {
-    els.dataBar.innerHTML = `<span class="dv-what">${escapeHtml(sec?.name || 'Memory')}: ${escapeHtml(sectionWords(sec))}</span>`;
+    els.dataBar.innerHTML = `<span class="dv-what">${escapeHtml(sec?.name || space || 'Memory')}: ${escapeHtml(space ? SPACE_WORDS : sectionWords(sec, state.units))}</span>`;
     return;
   }
   const { row, top } = pick;
@@ -3500,13 +3641,15 @@ function renderDataBar() {
     : row.name ? `${base}${row.name.startsWith('[') ? '' : '.'}${row.name}` : `${base} + ${hexOf(row.addr - top.addr)}`;
   const size = `${row.size} byte${row.size === 1 ? '' : 's'}`;
   const typed = row.type && !/ bytes?$/.test(row.type) && row.type !== 'text' && row.type !== 'pointer';
+  const missing = state.units.words && row.kind === 'missing';
   let html = `<span class="dv-what">${name ? `<b>${escapeHtml(name)}</b> ` : ''}${typed ? `<code>${escapeHtml(row.type)}</code> · ` : ''}` +
-    `${escapeHtml(size)} at ${escapeHtml(bare(row.hex))}${escapeHtml(where)}</span>`;
+    `${escapeHtml(missing ? `${bare(row.hex)} is not in the file` : `${size} at ${bare(row.hex)}${where}`)}</span>`;
   html += `<span class="dv-used">${usedByHtml(row)}</span>`;
-  const canName = top.kind === 'item' || top.kind === 'text' || top.kind === 'bytes' || top.kind === 'pointer' || top.kind === 'uninit' || top.kind === 'zeros';
+  const canName = top.kind === 'item' || top.kind === 'text' || top.kind === 'bytes' || top.kind === 'pointer' || top.kind === 'uninit' || top.kind === 'zeros' ||
+    (missing && d.model.space !== null);
   html += '<span class="d2-grow"></span><span class="dv-acts">' +
     (canName ? `<button class="d2-btn small" data-act="dv-rename" title="Give it a name (N)">Rename</button><button class="d2-btn small" data-act="dv-retype" title="Say what type it is (Y)">Change type</button>` : '') +
-    `<button class="d2-btn small" data-act="dv-bytes" title="See and change its bytes">Show bytes</button></span>`;
+    (missing ? '' : `<button class="d2-btn small" data-act="dv-bytes" title="${state.units.words ? 'See its bytes' : 'See and change its bytes'}">Show bytes</button>`) + '</span>';
   els.dataBar.innerHTML = html;
 }
 
@@ -3517,8 +3660,8 @@ function usedByHtml(row) {
   if (!u || u.loading) return '<span class="d2muted">Finding the code that uses it…</span>';
   if (u.error) return `<span class="d2muted">Could not find the code that uses it.</span> <button class="d2-link" data-act="dv-uses-retry">Try again</button>`;
   if (u.stopped) return '<button class="d2-link" data-act="dv-uses-retry">Find the code that uses it</button>';
-  const groups = usesOf(u.list, row.addr, row.size, nameOfUser);
-  if (!groups.length) return '<span class="d2muted">No code uses it directly</span>';
+  const groups = usesOf(u.list, row.addr, row.size, nameOfUser, state.data.model);
+  if (!groups.length) return '<span class="d2muted">No direct references found</span>';
   return 'Used by ' + groups.map((g) => `<a href="#" class="dv-link" data-act="dv-use" data-fn="${escapeHtml(g.fn)}" data-sites="${escapeHtml(g.sites.join(' '))}" ` +
     `title="${escapeHtml(`${g.name} ${useWords(g.kinds)}${g.via ? ` through the pointer ${g.via}` : ''}. Click to see where`)}">${escapeHtml(g.name)}</a>` +
     `${g.sites.length > 1 ? ` <span class="d2muted">×${g.sites.length}</span>` : ''}`).join(', ');
@@ -3529,7 +3672,7 @@ function loadUses() {
   const d = state.data;
   if (!d?.model || d.uses || d.loading || state.view !== 'data') return;
   d.uses = { loading: true };
-  const start = hexOf(d.model.start);
+  const start = state.units.format(d.model.space, d.model.start);
   const len = Number(d.model.end - d.model.start);
   const req = dataRequest();
   whenIdle(async () => {
@@ -3545,6 +3688,11 @@ function loadUses() {
       const doc = await withDirectives((list) => state.kuna.uses(start, len, { assertions: list }), req);
       if (!isCurrent(op)) return;
       d.uses = { list: doc.uses || [] };
+      if (state.data === d && state.units.words && d.model.rows.some((r) => r.kind === 'missing')) {
+        const { space } = d.model;
+        markData(d.uses.list.map((u) => state.units.parse(state.units.place(u, 'to', space)).offset));
+        if (state.view === 'data') renderDataPane();
+      }
     } catch (e) {
       if (!isCurrent(op) || e instanceof KunaWorkerCancelledError) return;
       d.uses = { error: errorLine(e) };
@@ -3584,12 +3732,17 @@ function dataEdit(focusType = false) {
   const pick = dataSelection();
   if (!pick || needsC('Naming data')) return;
   const { top } = pick;
+  if (top.hex !== wordOf(top.hex)) {
+    toast(`${bare(top.hex)} starts inside a word, and only data that starts at a word can be named.`, { kind: 'warn' });
+    return;
+  }
+  const plain = `dat_${bare(top.hex).replace(/\W/g, '_')}`;
   const el = els.dataBar.querySelector(focusType ? '[data-act=dv-retype]' : '[data-act=dv-rename]') || els.dataList;
   if (top.kind === 'item') {
     return dataDialog({ addr: top.hex, name: top.name, declaration: top.item?.declaration, unknownSize: top.layout?.kind === 'unknown' ? top.size : 0, el, typeFirst: focusType });
   }
-  const guess = top.kind === 'text' ? `char[${top.size}]` : top.kind === 'pointer' ? 'void *' : top.size === 1 ? 'char' : `unsigned char[${top.size}]`;
-  return dataDialog({ addr: top.hex, name: `dat_${bare(top.hex)}`, declaration: `${guess} dat_${bare(top.hex)}`, el, typeFirst: focusType });
+  const guess = top.kind === 'text' ? `char[${top.size}]` : top.kind === 'pointer' ? 'void *' : top.kind === 'missing' ? 'unsigned char' : top.size === 1 ? 'char' : `unsigned char[${top.size}]`;
+  return dataDialog({ addr: top.hex, name: plain, declaration: `${guess} ${plain}`, el, typeFirst: focusType });
 }
 
 els.dataList.addEventListener('click', (e) => {
@@ -3675,7 +3828,7 @@ function dataKey(e) {
 }
 
 function patchButtons(insn) {
-  if (!insn || !state.current?.data.hasInstructions) return '';
+  if (!insn || !state.current?.data.hasInstructions || state.units.words) return '';
   const nop = nopFill(state.current.arch, insn.size);
   const base = BigInt(insn.address_hex);
   let any = false;
@@ -3739,7 +3892,7 @@ document.addEventListener('click', (e) => {
 els.hexdump.addEventListener('click', (e) => {
   const cell = e.target.closest('.hb[data-a]');
   if (!cell || !state.current) return;
-  bytesState.edit = BigInt(cell.dataset.a);
+  bytesState.edit = state.units.parse(cell.dataset.a).offset;
   bytesState.digits = '';
   if (cell.dataset.i !== undefined) {
     const insn = state.current.data.instructions[Number(cell.dataset.i)];
@@ -3757,6 +3910,11 @@ function hexKey(e) {
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
     const next = cells[at + (e.key === 'ArrowRight' ? 1 : -1)];
     if (next) { bytesState.edit = next.addr; bytesState.digits = ''; renderBytes(); }
+    return true;
+  }
+  if (state.units.words) {
+    if (e.key !== 'Backspace' && !/^[0-9a-f]$/i.test(e.key)) return false;
+    toast(NO_PATCH_INFO, { kind: 'warn' });
     return true;
   }
   if (e.key === 'Backspace') {
@@ -3861,6 +4019,26 @@ els.patch.addEventListener('click', () => {
 // ── references and help ────────────────────────────────────────────────────
 
 state.xrefs = new Map();
+/** A word-addressed function's data references, by `refsKey`: what its assembly links. */
+state.dataRefs = new Map();
+
+/** Write each reference's address as a place and each call's target as a word, and show the open function's in its assembly. */
+function noteRefs(addr, key, res) {
+  if (!state.units.words) return;
+  const worded = (rows, target) => (rows || []).map((r) => ({ ...r, instruction: r.instruction + state.units.wordNote(r.instruction, [target(r)]) }));
+  res.callees = worded(res.callees, (r) => r.address_hex);
+  res.callers = worded(res.callers, () => addr);
+  res.data_refs = (res.data_refs || []).map((r) => ({ ...r, address_hex: state.units.place(r) }))
+    .filter((r) => state.units.parse(r.address_hex));
+  state.dataRefs.set(key, res.data_refs);
+  if (state.current?.data.address_hex !== addr) return;
+  state.rendered.delete('asm');
+  const top = els.asmcode.scrollTop;
+  renderVisible();
+  els.asmcode.scrollTop = top;
+}
+
+const callsHere = () => localCallees(state.current.data, state.byAddr, { words: state.units.words });
 
 /** References depend on the program-wide directives (renames, patches), so they key the cache. */
 function refsKey(addrHex) {
@@ -3874,7 +4052,7 @@ function refsHtmlFor(addrHex) {
   const cached = state.xrefs.get(refsKey(addrHex));
   if (cached) return cached;
   const note = state.caps.inspect ? '' : 'Finding callers needs a newer version of the decompiler.';
-  return renderLocalCalls(localCallees(state.current.data, state.byAddr), { nameOf: refsNameOf, note });
+  return renderLocalCalls(callsHere(), { nameOf: refsNameOf, note });
 }
 
 /** Ask the engine who calls the open function (once per session state), when nothing else is running. */
@@ -3890,6 +4068,7 @@ function loadRefs() {
   whenIdle(async () => {
     if (state.current?.data.address_hex !== addr) return;
     const op = beginOperation('xrefs');
+    op.onCancel = () => { if (!op.explicit && state.units.words) queueMicrotask(loadRefs); };
     let html;
     try {
       const res = await withDirectives(
@@ -3897,10 +4076,11 @@ function loadRefs() {
         state.caps.assert ? session.prepare({ func: null }) : NO_DIRECTIVES,
       );
       if (!isCurrent(op)) return;
+      noteRefs(addr, key, res);
       html = renderXrefs(res, { nameOf: refsNameOf });
     } catch (e) {
       if (!isCurrent(op) || e instanceof KunaWorkerCancelledError) return;
-      html = renderLocalCalls(localCallees(state.current.data, state.byAddr), {
+      html = renderLocalCalls(callsHere(), {
         nameOf: refsNameOf, note: `Could not find the callers: ${errorLine(e)}`,
       });
     } finally {
@@ -3915,17 +4095,33 @@ function loadRefs() {
 
 state.xrefRaw = new Map();
 
-/** The engine's `xrefs` document for `addr` under the session's global changes (cached). */
-function fetchXrefs(addr) {
+/** Who uses the `size` bytes of data at `place`, as an `xrefs` document's callers. */
+async function dataUsers(place, size, list) {
+  const { units } = state;
+  const { space, offset } = units.parse(place);
+  const inside = Number(offset % BigInt(units.bytesOf(space)));
+  const doc = await state.kuna.uses(wordOf(place), inside + size, { assertions: list });
+  const uses = (doc.uses || []).filter((u) => units.parse(units.place(u, 'to', space)).offset >= offset);
+  return { callers: uses.map((u) => ({ ...u, from_hex: u.at_hex })), assertions: doc.assertions };
+}
+
+/**
+ * The engine's `xrefs` document for `addr` under the session's global changes
+ * (cached). Where addresses count words, `xrefs` answers for functions and
+ * `uses` for the `size` bytes of data there.
+ */
+function fetchXrefs(addr, size = 1) {
   const key = refsKey(addr);
+  const isData = state.units.words && !state.byAddr.has(addr);
   if (state.xrefRaw.has(key)) return state.xrefRaw.get(key);
   const p = new Promise((resolve, reject) => whenIdle(async () => {
     const op = beginOperation('xrefs');
     try {
       const res = await withDirectives(
-        (list) => state.kuna.xrefs(addr, { assertions: list }),
+        (list) => (isData ? dataUsers(addr, size, list) : state.kuna.xrefs(addr, { assertions: list })),
         state.caps.assert ? session.prepare({ func: null }) : NO_DIRECTIVES,
       );
+      if (!isData) noteRefs(addr, key, res);
       if (!state.xrefs.has(key) && state.byAddr.has(addr)) state.xrefs.set(key, renderXrefs(res, { nameOf: refsNameOf }));
       resolve(res);
     } catch (e) {
@@ -3954,6 +4150,11 @@ function xrefsSubject() {
   }
   if (state.sel?.addr) {
     const insn = cur.index.addrToInsn.get(state.sel.addr);
+    if (state.units.words) {
+      const fn = insn?.targets_hex?.find((hex) => state.byAddr.has(hex));
+      const ref = asmContext(cur.data).refsAt(state.sel.addr)?.[0];
+      return fn ? { fn } : ref ? { data: ref.address_hex } : { fn: cur.data.address_hex };
+    }
     const m = /\b0x([0-9a-f]{4,})\b/i.exec(insn?.operands || '');
     if (m) {
       const hex = '0x' + BigInt('0x' + m[1]).toString(16);
@@ -4000,7 +4201,7 @@ function xrefsModel(subject, res, err) {
   }
   const fn = state.byAddr.get(subject.fn);
   const own = subject.fn === cur.data.address_hex;
-  const calls = res ? calleeRows(res.callees || []) : own ? calleeRows(localCallees(cur.data, state.byAddr)) : [];
+  const calls = res ? calleeRows(res.callees || []) : own ? calleeRows(callsHere()) : [];
   const sections = [
     engine('Called by', callerRows(res?.callers || []), 'Nothing in this program calls it directly.'),
     { heading: 'Calls', kind: 'sites', rows: calls, empty: 'It calls no other functions.', loading: !res && !own && !err ? 'Looking through the program…' : '' },
@@ -4037,7 +4238,8 @@ function openXrefs() {
   if (!els.xrefsDialog.open) els.xrefsDialog.showModal();
   showXrefs(subject);
   if (!target || !state.caps.inspect) return;
-  fetchXrefs(target).then(
+  const size = state.current.data.globals.find((g) => g.address_hex === target)?.size;
+  fetchXrefs(target, size || state.units.bytesOf(state.units.parse(target).space)).then(
     (res) => { if (still() && state.current?.data.address_hex === fnAddr) showXrefs(subject, res); },
     (e) => { if (still() && !(e instanceof KunaWorkerCancelledError)) showXrefs(subject, null, errorLine(e)); },
   );
@@ -4162,12 +4364,12 @@ function download(blob, name) {
  * `still()` says whether the join still wants it (it may fail meanwhile).
  * What was running stops first, so an edit it undoes is saved where it belongs.
  */
-async function openShared({ name, bytes, hash, session: shared, mode, open = null, slot = 'own', still = () => true }) {
+async function openShared({ name, bytes, hash, processor = null, session: shared, mode, open = null, slot = 'own', still = () => true }) {
   if (!still()) return false;
   supersede('load', { clearSession: true });
   if (mode && [...els.mode.options].some((o) => o.value === mode)) els.mode.value = mode;
   state.slot = slot;
-  await indexBinary({ name, bytes, hash }, { shared, keep: open });
+  await indexBinary({ name, bytes, hash, processor }, { shared, keep: open });
   return state.binary?.bytes === bytes && !!state.inventory;
 }
 
@@ -4183,34 +4385,34 @@ function endShared() {
   const wasShared = state.slot === 'shared';
   state.slot = 'own';
   if (!wasShared || !state.binary) return;
-  const { hash, bytes, name } = state.binary;
-  const own = restoreSession(hash, bytes, name);
+  const { hash, key, bytes, name, processor } = state.binary;
+  const own = restoreSession(key, processor ? null : bytes, name);
   if (!own.size) {
     persist();
-    sharedStore.remove(hash);
+    sharedStore.remove(key);
     return;
   }
   const kept = session;
   session = own;
   sessionChanged();
-  if (active?.kind === 'load') indexBinary({ name, bytes, hash }, { shared: own });
+  if (active?.kind === 'load') indexBinary({ name, bytes, hash, processor }, { shared: own });
   else if (state.current && state.caps.assert) reinspect({ label: 'your own changes', done: 'Your own changes are back' });
   toast(`Your own changes to ${name} are back.`, {
     ms: 15000, detail: 'The session\'s changes are kept apart.',
-    action: { label: 'Use the session\'s changes instead', run: () => useSharedCopy(kept, hash) },
+    action: { label: 'Use the session\'s changes instead', run: () => useSharedCopy(kept, key) },
   });
 }
 
-/** Replace the student's own changes to the program with `hash` by a live session's `kept` (asked first). */
-async function useSharedCopy(kept, hash) {
-  const still = () => state.binary?.hash === hash && !collab?.active;
+/** Replace the student's own changes to the program saved under `key` by a live session's `kept` (asked first). */
+async function useSharedCopy(kept, key) {
+  const still = () => state.binary?.key === key && !collab?.active;
   if (!still()) {
-    toast(state.binary?.hash === hash ? 'Leave the session first.' : 'Those were the session\'s changes to another program.', { kind: 'warn' });
+    toast(state.binary?.key === key ? 'Leave the session first.' : 'Those were the session\'s changes to another program.', { kind: 'warn' });
     return;
   }
   if (!(await dialogs.confirmBox(`Replace your own ${session.size} change${session.size === 1 ? '' : 's'} to ${state.binary.name} with the session's ${kept.size}? You can save yours first with Export changes.`, { confirmLabel: 'Replace mine' }))) return;
   if (!still()) return;
-  sharedStore.remove(hash);
+  sharedStore.remove(key);
   session = kept;
   session.orderOf = null;
   sessionChanged();
@@ -4284,8 +4486,8 @@ const collabApi = {
   goTo: goToAnchor,
   selectionAnchor,
   /** The student's own stored changes to the program with `hash` (its `bytes` find what an earlier version stored); null when there are none. */
-  ownSession: (hash, bytes = null, name = 'binary') => {
-    const own = restoreSession(hash, bytes, name);
+  ownSession: (hash, bytes = null, name = 'binary', processor = null) => {
+    const own = restoreSession(sessionKey(hash, processor), processor ? null : bytes, name);
     return own.size ? own : null;
   },
   exportSession,

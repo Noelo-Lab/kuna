@@ -25,7 +25,7 @@
 //! zero is a record field, where a function reached through a pointer takes the
 //! generic `void *` its contract declares (`fields`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -125,6 +125,9 @@ pub struct CallSite {
     pub caller: uintb,
     pub at: uintb,
     pub args: Vec<Option<Typed>>,
+    /// An argument is cast to the type the callee's own recovery gave its
+    /// parameter ([`crate::kuna_structheadless::view_cast`]).
+    pub viewed: bool,
 }
 
 /// The types every caller agreed on, for the callee's own inputs.
@@ -253,6 +256,13 @@ impl Ledger {
 }
 
 impl Ledger {
+    /// The callers that cast an argument to what one of `callees` took it as. The
+    /// cast is stale once the callee is printed with another type.
+    pub fn viewers<'a>(&'a self, callees: impl IntoIterator<Item = &'a (int4, uintb)>) -> BTreeSet<uintb> {
+        let sites = callees.into_iter().filter_map(|key| self.sites.get(key)).flatten();
+        sites.filter(|site| site.viewed).map(|site| site.caller).collect()
+    }
+
     /// (`callerptr`) Is the statement about the function at `key` made of
     /// pointer-class votes alone?
     pub fn pointers_only(&self, key: (int4, uintb)) -> bool {
@@ -440,12 +450,14 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
         let at = o.get_addr().get_offset();
         let ins: Vec<Option<VarnodeId>> = (1..o.num_input()).map(|s| o.get_in(s)).collect();
         let mut args = Vec::with_capacity(ins.len());
+        let mut viewed = false;
         for (s, vn) in ins.into_iter().enumerate() {
             let (Some(vn), Some((addr, size))) = (vn, storage.get(s).cloned()) else {
                 args.push(None);
                 continue;
             };
             let before = fd.kuna_view_cast_before(op, s as int4 + 1).cloned();
+            viewed |= before.is_some();
             let vn = before
                 .as_ref()
                 .and_then(|_| fd.vbank().get(vn)?.get_def())
@@ -464,7 +476,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
                 Typed { addr, size, ct, frame, null, proven, by_class: false, made }
             }));
         }
-        calls.push((callee, CallSite { caller: me.1, at, args }));
+        calls.push((callee, CallSite { caller: me.1, at, args, viewed }));
     }
     let ledger = &mut arch.kuna_calleevote;
     ledger.file_calls(me.1, calls.into_iter().filter_map(|(callee, site)| Some((key_of(&callee)?, site))));
@@ -560,7 +572,9 @@ pub fn decide(
 /// not compile: sulogin's `main` hands `sushell` its `passwd` as the `struct_2`
 /// `sushell` reads past its start. A caller that printed no cast (dpkg's
 /// `secure_remove`, decompiled before `secure_unlink_statted` had a type)
-/// passes the record the vote states.
+/// passes the record the vote states. Neither counts a caller whose cast is a
+/// recorded view of the argument, which the driver decompiles again
+/// ([`Ledger::viewers`]).
 fn keep_own_records(
     ledger: &Ledger,
     key: (int4, uintb),
@@ -569,8 +583,9 @@ fn keep_own_records(
     printed_by: &mut dyn FnMut(&[uintb], &str) -> bool,
 ) -> bool {
     let Some(own) = ledger.own.get(&key) else { return false };
-    let callers: Vec<uintb> =
-        ledger.sites.get(&key).map(|s| s.iter().map(|c| c.caller).filter(|&c| c != key.1).collect()).unwrap_or_default();
+    let viewers = ledger.viewers([&key]);
+    let sites = ledger.sites.get(&key).into_iter().flatten().map(|c| c.caller);
+    let callers: Vec<uintb> = sites.filter(|c| *c != key.1 && !viewers.contains(c)).collect();
     let before = stated.inputs.len();
     stated.inputs.retain(|t| {
         if t.by_class || !t.ct.get_ptr_to().is_some_and(|r| crate::kuna_libcfit::laid_out(&r, types)) {

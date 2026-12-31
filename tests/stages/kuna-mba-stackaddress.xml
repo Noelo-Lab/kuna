@@ -1,0 +1,79 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8b55fc81f27b5d3075488d45e04883c00801c2488d45e04883c00829c2b814000000b90a00000081fa7b5d30750f45c15dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="slot"/>
+<bytechunk space="ram" offset="0x100040" readonly="true">554889e548897df8488975f048b83efb038001000000483345f0488d4dd04801c8488945c8488b45f8480345c8488945c0488b45c8483345c04883e82e488945c848b80000000000000080483345c0480345c8488945b8488b45b8482b45c848b900000000000000804831c848b93efb03800100000048334df0488d55d04801d14829c85dc3</bytechunk>
+<symbol space="ram" offset="0x100040" name="key"/>
+<bytechunk space="ram" offset="0x1000d0" readonly="true">554889e548897df8488975f048b83efb038001000000483345f8480345f0488945e848b8ffffffff00000000482345e8482b45f048b9ffffffff000000004821c848b93efb0380000000004831c848b9ffffffff0000000048234de84801c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000d0" name="low"/>
+<bytechunk space="ram" offset="0x100140" readonly="true">554889e548897df848b89200000000000080483345f848b900000000000000804801c84835920000005dc3</bytechunk>
+<symbol space="ram" offset="0x100140" name="flip"/>
+<bytechunk space="ram" offset="0x100170" readonly="true">554889e5897dfc8975f88b55fc0355f88b75f8b814000000b90a00000039f20f4cc15dc3</bytechunk>
+<symbol space="ram" offset="0x100170" name="less"/>
+<bytechunk space="ram" offset="0x1001a0" readonly="true">554889e548897df8488b45f8488d4de04809c8488b4df8488d55e04821d14801c85dc3</bytechunk>
+<symbol space="ram" offset="0x1001a0" name="kept"/>
+<bytechunk space="ram" offset="0x1001d0" readonly="true">554889e54156534881ecc0000000488d9d6fffffff4883e3c04c8db530ffffff4889df4c89f6e8150000004c29f34889d84881c4c00000005b415e5dc30f1f00554889e55dc3</bytechunk>
+<symbol space="ram" offset="0x1001d0" name="skipped"/>
+<symbol space="ram" offset="0x100210" name="use"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int slot(unsigned int x);</com>
+<com>parse line extern unsigned long key(unsigned long x, unsigned long y);</com>
+<com>parse line extern unsigned long low(unsigned long x, unsigned long k);</com>
+<com>parse line extern unsigned long flip(unsigned long x);</com>
+<com>parse line extern int less(int x, int k);</com>
+<com>parse line extern unsigned long kept(unsigned long x);</com>
+<com>lo fu slot</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu key</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu low</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu less</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu kept</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu skipped</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu slot</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu key</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu low</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu less</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu kept</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu skipped</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps the slot address added and taken away" min="1" max="1">^  if \(\(\(x \^ 0x75305d7b\) \+ .*0x75305d7b\)</stringmatch>
+<stringmatch name="mba tests the parameter alone" min="1" max="1">^  if \(x\)</stringmatch>
+<stringmatch name="mba drops the key and returns the parameter, as it does for the flipped top bit" min="2" max="2">^  return x;</stringmatch>
+<stringmatch name="mba reads the masked key as the low half of the parameter" min="1" max="1">^  return .*\(x &amp; 0xffffffff\)</stringmatch>
+<stringmatch name="a signed comparison prints alike in both passes" min="2" max="2">^  if \(x \+ k &lt; k\)</stringmatch>
+<stringmatch name="a stack address that would stay prints alike in both passes" min="2" max="2">^  return \(x \| .*\) \+ \(x &amp; .*\);</stringmatch>
+<stringmatch name="the distance to a buffer rounded up inside the frame is no constant in either pass" min="2" max="2">^  return v1 - v2;</stringmatch>
+</decompilertest>

@@ -147,8 +147,10 @@ impl XrefKind {
 pub struct Xref {
     /// VMA of the referencing instruction.
     pub from: u64,
-    /// VMA of the referenced location.
+    /// Byte offset in the target space.
     pub to: u64,
+    /// Secondary memory's space index. None denotes the image's primary space.
+    pub secondary: Option<i32>,
     /// What kind of reference this is.
     pub kind: XrefKind,
     /// The referencing instruction's disassembly (`"CALL 0x00001030"`), empty if
@@ -215,6 +217,11 @@ pub struct XrefIndex {
     /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
     /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
     called_spans: Vec<(u64, u64, u32)>,
+    /// (kuna) `picpool`: the executable sections a pointer stored in data may
+    /// name Thumb code in with bit 0 set, sorted and disjoint; empty except on
+    /// a 32-bit ARM image whose sections are the runtime ones
+    /// ([`XrefIndex::stored_pointer`]).
+    thumb_code: Vec<(u64, u64)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -329,7 +336,7 @@ impl XrefIndex {
             .map(|r| Arc::clone(&r.instruction)).filter(|text| !text.is_empty())
             .unwrap_or_else(|| arch.manage().get_default_code_space()
                 .map(|space| assembly(arch.translate(), from, space)).unwrap_or_default().into());
-        let at = self.insert(Xref { from, to, kind: XrefKind::Call, instruction });
+        let at = self.insert(Xref { from, to, secondary: None, kind: XrefKind::Call, instruction });
         let rows = self.by_source_function.entry(function).or_default();
         if let Err(i) = rows.binary_search(&at) {
             rows.insert(i, at);
@@ -340,8 +347,8 @@ impl XrefIndex {
     /// there is none. Inserting shifts every later index, so this is for the rare
     /// edge added after the walk.
     fn insert(&mut self, edge: Xref) -> usize {
-        let key = (edge.to, edge.from, edge.kind);
-        match self.refs.binary_search_by_key(&key, |r| (r.to, r.from, r.kind)) {
+        let key = (edge.secondary, edge.to, edge.from, edge.kind);
+        match self.refs.binary_search_by_key(&key, |r| (r.secondary, r.to, r.from, r.kind)) {
             Ok(at) => at,
             Err(at) => {
                 for i in self.by_source.iter_mut().chain(self.by_source_function.values_mut().flatten()) {
@@ -367,16 +374,24 @@ impl XrefIndex {
     /// Everything that references `vma` — call sites, branches, and data
     /// references — sorted by source VMA.
     pub fn refs_to(&self, vma: u64) -> &[Xref] {
-        let lo = self.refs.partition_point(|r| r.to < vma);
-        let len = self.refs[lo..].iter().take_while(|r| r.to == vma).count();
+        let lo = self.refs.partition_point(|r| r.secondary.is_none() && r.to < vma);
+        let len = self.refs[lo..].iter().take_while(|r| r.secondary.is_none() && r.to == vma).count();
         &self.refs[lo..lo + len]
     }
 
     /// Every reference to an address in `range`, in target then source order.
     pub fn refs_into(&self, range: std::ops::Range<u64>) -> impl Iterator<Item = &Xref> {
-        let lo = self.refs.partition_point(|r| r.to < range.start);
-        let len = self.refs[lo..].partition_point(|r| r.to < range.end);
+        let lo = self.refs.partition_point(|r| r.secondary.is_none() && r.to < range.start);
+        let len = self.refs[lo..].partition_point(|r| r.secondary.is_none() && r.to < range.end);
         self.refs[lo..lo + len].iter()
+    }
+
+    /// [`Self::refs_into`] over byte offsets of the secondary memory with space
+    /// index `space`. A primary address with the same number is another place.
+    pub fn refs_into_secondary(&self, space: i32, range: std::ops::Range<u64>) -> &[Xref] {
+        let lo = self.refs.partition_point(|r| (r.secondary, r.to) < (Some(space), range.start));
+        let hi = self.refs.partition_point(|r| (r.secondary, r.to) < (Some(space), range.end));
+        &self.refs[lo..hi.max(lo)]
     }
 
     /// Everything that references the *callable* `vma` names, rather than the
@@ -579,6 +594,31 @@ impl XrefIndex {
         self.decoded.contains(&vma)
     }
 
+    /// (kuna) `picpool`: the address a pointer the image stores in its data
+    /// names, filed as the walk files the Thumb pointers it composes
+    /// (`thumb_target`). On 32-bit ARM a stored pointer to Thumb code holds
+    /// the code's address with bit 0 set, and no instruction starts at an odd
+    /// address. So an odd `v` whose even half lies in an executable section is
+    ///
+    /// - a Thumb pointer, filed at that even half, where the walk decoded an
+    ///   instruction or knows a function entry there;
+    /// - `None` where it knows neither: `v` may name Thumb code at the even
+    ///   half or a byte at `v`, and nothing the walk saw tells which. A caller
+    ///   lists such a pointer as stored and says so.
+    ///
+    /// An odd `v` whose even half lies outside the executable sections is the
+    /// address of a byte, such as a string's at an odd address. No instruction
+    /// or function entry can be there, so it is filed as stored, as is every
+    /// even `v`, and every `v` of another architecture or of an image whose
+    /// section addresses are not the runtime ones.
+    pub fn stored_pointer(&self, v: u64) -> Option<u64> {
+        let entry = v & !1;
+        if v & 1 == 0 || !in_range(&self.thumb_code, entry) {
+            return Some(v);
+        }
+        (self.decoded.contains(&entry) || self.funcs.contains(&entry)).then_some(entry)
+    }
+
     /// Does a decoded direct call or branch target `vma` outside the sections the
     /// walk decodes? A call through a slot does not count: its target is the slot.
     pub fn is_stopped_flow_target(&self, vma: u64) -> bool {
@@ -739,7 +779,7 @@ impl XrefIndex {
             return Vec::new();
         };
         let translate = arch.translate();
-        let data_space = arch.manage().get_default_data_space().cloned();
+        let data_space = arch.manage().get_default_data_space().filter(|s| Rc::ptr_eq(s, &code_space)).cloned();
         let exec = super::ExecutableCoverage::from_view(view).ranges;
         let mapped = range_union(crate::kuna_imageview::mapped_ranges(view));
         let preserved = kuna_switchtable::preserved_registers(arch);
@@ -1077,6 +1117,7 @@ fn descend_once(
         return Ok(empty());
     };
 
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
     let coverage = super::ExecutableCoverage::from_view(view);
     let exec = &coverage.ranges;
     // A relocatable object is laid out synthetically by the loader, so the raw
@@ -1115,10 +1156,14 @@ fn descend_once(
         seed_set.retain(|&s| in_range(&exec_set, s));
     }
 
-    // The space a direct memory operand lives in (`ram` on every vendored
-    // processor). `None` when the program has no data space: no varnode can
-    // match it, so the direct-access projection simply contributes nothing.
-    let data_space = arch.manage().get_default_data_space().cloned();
+    // Pool, table and veneer readers all use the primary image's byte ranges.
+    // Never give them a different memory to match against those ranges.
+    let data_space = arch.manage().get_default_data_space();
+    let split = data_space.is_some_and(|d| !Rc::ptr_eq(d, &code_space));
+    let data_space = data_space.filter(|_| !split).cloned();
+    let secondary_map = view.object().is_none() && (0..arch.manage().num_spaces()).any(|id| {
+        arch.manage().get_space(id).is_some_and(|s| !Rc::ptr_eq(s, &code_space) && is_processor_memory(s))
+    });
 
     // (kuna) `picbase`: the module's PIC base register, when the program has one
     // this can prove. Detected before the walk because the base a function
@@ -1208,7 +1253,7 @@ fn descend_once(
         within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
-    let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
+    let pic_image = pool.as_ref().filter(|_| !split).map(|pool| kuna_picpool::Image {
         pool,
         mapped: &mapped,
         extended: view
@@ -1222,7 +1267,7 @@ fn descend_once(
     // (kuna) `regcarry`: the register space a carried constant lives in.
     let carry_machine = CarryMachine::new(
         view,
-        arch.manage().get_space_by_name("register"),
+        arch.manage().get_space_by_name("register").filter(|_| !split),
         data_space.as_ref(),
         &preserved,
         &mapped,
@@ -1605,7 +1650,7 @@ fn descend_once(
                         fingerprint_contexts.as_ref(),
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
-                        st.refs.iter().filter(|r| matches!(r.kind, XrefKind::Data | XrefKind::Read)).map(|r| r.to).collect(),
+                        st.refs.iter().filter(|r| r.secondary.is_none() && matches!(r.kind, XrefKind::Data | XrefKind::Read)).map(|r| r.to).collect(),
                     );
                     if let Some(file) = view.object().filter(|_| !interior_walks) {
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
@@ -1913,6 +1958,7 @@ fn descend_once(
                     .map(|op| RawOp { opcode: op.opcode, in0: op.ins.first().cloned() }),
             );
             let mut c = classify(&raw, vma, len);
+            c.follow_pc_read(pc_reads.as_ref(), translate, &code_space, vma, seeds);
             if stub_sites.contains(&vma) {
                 c.flow = FlowType {
                     kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,
@@ -1945,7 +1991,12 @@ fn descend_once(
                 flow.jumps.extend(c.branches().iter().map(|&to| (vma, to)));
             }
             let formed = pcform.as_ref().map_or_else(Formed::default, |p| p.formed(vma, len));
-            let mut drefs = if mapped.is_empty() {
+            // A bare immediate cannot identify a memory on a split map.
+            let mut spaced = Vec::new();
+            if split || secondary_map {
+                mapped_operands(arch, cap.ops(), &code_space, split, &mapped, &mut spaced);
+            }
+            let mut drefs = if split || mapped.is_empty() {
                 Vec::new()
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
@@ -2000,7 +2051,7 @@ fn descend_once(
                 [t] if Some(*t) == condition => true,
                 flows => flows.iter().all(|&t| Some(t) == skip),
             };
-            let mut text = if only_skip && drefs.is_empty() && pointer.is_none() {
+            let mut text = if only_skip && drefs.is_empty() && spaced.is_empty() && pointer.is_none() {
                 String::new()
             } else {
                 assembly(translate, vma, &code_space)
@@ -2277,6 +2328,9 @@ fn descend_once(
             for &(to, kind) in &drefs {
                 st.file(vma, to, kind, &text);
             }
+            for (secondary, to, kind) in spaced {
+                st.file_in(vma, secondary, to, kind, &text);
+            }
             // (kuna) `ppc64toc`: what the TOC pass reads of this instruction.
             if let Some(toc) = &toc {
                 // A conditional return (`beqlr`) is a branch to its own end.
@@ -2477,6 +2531,9 @@ fn descend_once(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    if arm && sections_are_runtime {
+        index.thumb_code = exec_set;
+    }
     called_spans.sort_unstable();
     for span in called_spans {
         match index.called_spans.last_mut() {
@@ -2915,7 +2972,11 @@ impl State {
     }
 
     fn file(&mut self, from: u64, to: u64, kind: XrefKind, instruction: &str) {
-        if kind == XrefKind::Read {
+        self.file_in(from, None, to, kind, instruction);
+    }
+
+    fn file_in(&mut self, from: u64, secondary: Option<i32>, to: u64, kind: XrefKind, instruction: &str) {
+        if secondary.is_none() && kind == XrefKind::Read {
             if let Some(reads) = &mut self.reads {
                 reads.insert(to);
             }
@@ -2928,7 +2989,7 @@ impl State {
                 text
             }
         };
-        self.refs.push(Xref { from, to, kind, instruction });
+        self.refs.push(Xref { from, to, secondary, kind, instruction });
     }
 
     /// Withdraw every `Data` row whose `(from, to)` is in `pairs`, in one pass.
@@ -2999,8 +3060,8 @@ impl State {
             |owners| owners.get(&vma).copied(),
         );
         let mut refs = std::mem::take(&mut self.refs);
-        refs.sort_by_key(|r| (r.to, r.from, r.kind));
-        refs.dedup_by_key(|r| (r.to, r.from, r.kind));
+        refs.sort_by_key(|r| (r.secondary, r.to, r.from, r.kind));
+        refs.dedup_by_key(|r| (r.secondary, r.to, r.from, r.kind));
         refs.shrink_to_fit();
         let mut by_source: Vec<usize> = (0..refs.len()).collect();
         by_source.sort_unstable_by_key(|&i| (refs[i].from, refs[i].to, refs[i].kind));
@@ -3075,6 +3136,7 @@ impl State {
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
             called_spans: Vec::new(),
+            thumb_code: Vec::new(),
         }
     }
 }
@@ -3142,6 +3204,7 @@ fn empty() -> XrefIndex {
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
         called_spans: Vec::new(),
+        thumb_code: Vec::new(),
     }
 }
 
@@ -3180,6 +3243,67 @@ fn branch_cases(
         }
     }
     read
+}
+
+/// A memory the processor addresses: no register file, overlay or container
+/// for what is not in memory.
+fn is_processor_memory(space: &AddrSpace) -> bool {
+    space.get_type() == spacetype::IPTR_PROCESSOR
+        && space.get_delay() != 0
+        && !space.is_other_space()
+        && !space.is_overlay()
+}
+
+/// Storage offsets are bytes; a constant LOAD/STORE pointer counts target words.
+fn mapped_operands(
+    arch: &Architecture,
+    ops: &[FullOp],
+    code: &Rc<AddrSpace>,
+    split: bool,
+    mapped: &[(u64, u64)],
+    out: &mut Vec<(Option<i32>, u64, XrefKind)>,
+) {
+    let mut record = |space: &Rc<AddrSpace>, offset, kind, direct_size: Option<u32>| {
+        if !is_processor_memory(space) {
+            return;
+        }
+        // Some processors place the register file in memory. A register
+        // operand is not an explicit load/store through that memory.
+        if direct_size.is_some_and(|size| !arch.translate().get_register_name(space, offset, size as i32).is_empty()) {
+            return;
+        }
+        if Rc::ptr_eq(space, code) {
+            if split && in_range(mapped, offset) {
+                out.push((None, offset, kind));
+            }
+        } else {
+            // The operand names the memory, whether or not the image holds it.
+            out.push((Some(space.get_index()), offset, kind));
+        }
+    };
+    for op in ops {
+        if let Some(v) = &op.out {
+            if let Some(space) = &v.space {
+                record(space, v.offset, XrefKind::Write, Some(v.size));
+            }
+        }
+        let indirect = matches!(op.opcode, OpCode::CPUI_LOAD | OpCode::CPUI_STORE);
+        for (i, v) in op.ins.iter().enumerate() {
+            if i == 0 && matches!(op.opcode, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL) {
+                continue;
+            }
+            let Some(space) = &v.space else { continue };
+            if indirect && i == 1 && space.get_type() == spacetype::IPTR_CONSTANT {
+                let Ok(id) = i32::try_from(op.ins[0].offset) else { continue };
+                let Some(target) = arch.manage().get_space(id) else { continue };
+                let Some(offset) = v.offset.checked_mul(u64::from(target.get_word_size())) else { continue };
+                let kind = if op.opcode == OpCode::CPUI_LOAD { XrefKind::Read } else { XrefKind::Write };
+                record(target, offset, kind, None);
+            } else {
+                record(space, v.offset, XrefKind::Read, Some(v.size));
+            }
+        }
+    }
 }
 
 /// Whether the instruction at `vma` is predicated: its p-code holds a `CBRANCH`.
@@ -4062,7 +4186,7 @@ mod tests {
     /// somewhere else. Both addresses must answer with both references, and
     /// neither may report the veneer's own forwarding jump as a caller.
     fn import_index() -> XrefIndex {
-        let mk = |from, to, kind| Xref { from, to, kind, instruction: "".into() };
+        let mk = |from, to, kind| Xref { from, to, secondary: None, kind, instruction: "".into() };
         let edges = [
             mk(0x1102, 0x1030, XrefKind::Call), // a direct call to the veneer
             mk(0x1030, 0x4008, XrefKind::Jump), // the veneer's own jmp [slot]
@@ -4446,5 +4570,27 @@ mod tests {
         assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
         assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
         assert!(!under_data(&markers, 0xff0, 4), "below every marker");
+    }
+
+    /// `.text` is `[0x1000, 0x1100)` on a 32-bit ARM image, where the walk
+    /// decoded an instruction at 0x1040 and knows a function at 0x1060: a
+    /// stored pointer one past either is that code's, at its even address; one
+    /// past 0x1080, where it decoded nothing, is undecided. An even pointer,
+    /// an odd one into data and any pointer of another architecture's walk are
+    /// filed as stored.
+    #[test]
+    fn a_stored_thumb_pointer_is_filed_at_its_code_or_undecided() {
+        let mut index = empty();
+        index.thumb_code = vec![(0x1000, 0x1100)];
+        index.decoded.insert(0x1040);
+        index.funcs.insert(0x1060);
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1040));
+        assert_eq!(index.stored_pointer(0x1061), Some(0x1060));
+        assert_eq!(index.stored_pointer(0x1081), None);
+        assert_eq!(index.stored_pointer(0x1080), Some(0x1080));
+        assert_eq!(index.stored_pointer(0x2001), Some(0x2001));
+        index.thumb_code.clear();
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1041));
+        assert_eq!(index.stored_pointer(0x1081), Some(0x1081));
     }
 }

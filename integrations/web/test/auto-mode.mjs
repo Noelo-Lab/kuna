@@ -55,6 +55,11 @@ assertArgs(
     '--assert', 'function 0x1161=summation'],
   'xrefs with a function rename',
 );
+assertArgs(
+  wasmCommandArgs('list', undefined, 'auto', 'auto', ['data 0x200 char x'], 'avr8:LE:16:default'),
+  ['/work/input.bin', '/specs', 'list', '--mode', 'auto', '--language', 'auto', '--target', 'avr8:LE:16:default', '--assert', 'data 0x200 char x'],
+  'the processor of a file that names none',
+);
 for (const [command, arg] of [['list', undefined], ['decompile', 'main'], ['project', 'sample.elf']]) {
   assertArgs(
     wasmCommandArgs(command, arg, 'auto', 'auto', []),

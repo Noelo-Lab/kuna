@@ -1,0 +1,51 @@
+<decompilertest>
+<!-- Instructions of TriCore 1.6.2 that ended a function as bad data.
+     tricore-gcc -mtc162 -O2:
+       unsigned swap(unsigned x) { return __builtin_bswap32(x); }
+       unsigned count(unsigned x) { return __builtin_popcount(x); }
+       unsigned status(void) { return *(volatile unsigned *)0xf0118000; }
+     compiles to SHUFFLE, POPCNT.W and LHA. The other three use one instruction each through
+     GNU C inline assembly, as the vendor's intrinsics do:
+       mirror: SHUFFLE of 0x12345678 with -229, which also reverses the bits of each byte
+       byte(crc, x): CRC32.B; word(crc, x): CRC32L.W
+     QEMU gives 0x1e6a2c48 for mirror. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+8fb4e120 0090 4b042022 0090 c5ff0614 4802 0090
+7b402321 1b826725 8fb2f120 0090 4b456020 0090 4b457020 0090
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="swap"/>
+<symbol space="ram" offset="0x1006" name="count"/>
+<symbol space="ram" offset="0x100c" name="status"/>
+<symbol space="ram" offset="0x1014" name="mirror"/>
+<symbol space="ram" offset="0x1022" name="byte"/>
+<symbol space="ram" offset="0x1028" name="word"/>
+</binaryimage>
+<script>
+  <com>lo fu swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu mirror</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TC162 #1: SHUFFLE 27 swaps the bytes" min="1" max="1">^  return a0 &lt;&lt; 0x18 \| \(a0 &gt;&gt; 8 &amp; 0xff\) &lt;&lt; 0x10 \| \(a0 &gt;&gt; 0x10 &amp; 0xff\) &lt;&lt; 8 \| a0 &gt;&gt; 0x18;$</stringmatch>
+<stringmatch name="TC162 #2: POPCNT.W counts the set bits" min="1" max="1">^  return POPCOUNT\(a0\);$</stringmatch>
+<stringmatch name="TC162 #3: LHA loads the upper bits of an address" min="1" max="1">^  return .*f0118000;$</stringmatch>
+<stringmatch name="TC162 #4: SHUFFLE with bit 8 set reverses each byte" min="1" max="1">^  return 0x1e6a2c48;$</stringmatch>
+<stringmatch name="TC162 #5: CRC32.B takes one byte" min="1" max="1">^  return crc32b\(a0,.*a1\);$</stringmatch>
+<stringmatch name="TC162 #6: CRC32L.W takes a word" min="1" max="1">^  return crc32l\(a0,a1\);$</stringmatch>
+</decompilertest>

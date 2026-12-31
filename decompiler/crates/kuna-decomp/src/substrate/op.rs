@@ -50,6 +50,8 @@
 //!   need the block graph; they are boundary-noted (`// STUB(W3-block)`) and live
 //!   in `funcdata`/`funcdata_op` rather than here, or take a block accessor.
 
+use std::cell::RefCell;
+
 use super::kuna_opindex::OpIndex;
 
 use kuna_base::address::{
@@ -60,7 +62,8 @@ use kuna_base::types::{int4, uint4, uintb, uintm, Wrap};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, TypeOp, VarnodeId};
-use crate::varnode::VarnodeBank;
+use crate::kuna_fasthash::FxHashMap;
+use crate::varnode::{Varnode, VarnodeBank};
 
 /// Boolean attributes (flags) that can be placed on a [`PcodeOp`].
 ///
@@ -1230,13 +1233,25 @@ pub fn get_nz_mask_local(
     cliploop: bool,
     is_loop_in: &dyn Fn(int4) -> bool,
 ) -> uintb {
+    get_nz_mask_local_from(op, vbank, |_, vn| vn.get_nz_mask(), cliploop, is_loop_in)
+}
+
+pub(crate) fn get_nz_mask_local_from(
+    op: &PcodeOp,
+    vbank: &VarnodeBank,
+    nz_mask_of: impl Fn(VarnodeId, &Varnode) -> uintb,
+    cliploop: bool,
+    is_loop_in: &dyn Fn(int4) -> bool,
+) -> uintb {
     // Local helpers reading the i-th input varnode through the bank.
     let in_vn = |i: int4| {
         vbank
             .get(op.get_in(i).expect("getNZMaskLocal: null input (C++ UB)"))
             .expect("getNZMaskLocal: stale input id")
     };
-    let in_nz = |i: int4| -> uintb { in_vn(i).get_nz_mask() };
+    let in_nz = |i: int4| -> uintb {
+        nz_mask_of(op.get_in(i).expect("getNZMaskLocal: null input (C++ UB)"), in_vn(i))
+    };
     let in_size = |i: int4| -> int4 { in_vn(i).get_size() };
     let in_is_const = |i: int4| -> bool { in_vn(i).is_constant() };
     let in_offset = |i: int4| -> uintb { in_vn(i).get_offset() };
@@ -1711,6 +1726,8 @@ pub fn gather_pieces_inner(
 // PcodeOpBank — container of all PcodeOps for a function
 // ---------------------------------------------------------------------------
 
+const SCANNED_READERS: usize = 16;
+
 /// \brief Container class for PcodeOps associated with a single function
 ///
 /// Port of the C++ `class PcodeOpBank` (`op.hh:296-359`).  The op arena lives
@@ -1744,6 +1761,8 @@ pub struct PcodeOpBank {
     useroplist: IntrusiveList,
     /// List of retired PcodeOps (C++ `deadandgone`)
     deadandgone: Vec<OpId>,
+    piece_epoch: u64,
+    no_piece_readers: RefCell<FxHashMap<VarnodeId, (u64, u64)>>,
     /// Counter for producing unique ids for each op (C++ `uintm uniqid`)
     uniqid: uintm,
 }
@@ -1769,6 +1788,8 @@ impl PcodeOpBank {
             returnlist: IntrusiveList::default(),
             useroplist: IntrusiveList::default(),
             deadandgone: Vec::new(),
+            piece_epoch: 0,
+            no_piece_readers: RefCell::default(),
             uniqid: 0,
         }
     }
@@ -1925,7 +1946,36 @@ impl PcodeOpBank {
             self.remove_from_code_list(op);
         }
         self.arena[op].set_opcode(newopc);
+        if self.arena[op].code() == OpCode::CPUI_PIECE {
+            self.piece_epoch += 1;
+        }
         self.add_to_code_list(op);
+    }
+
+    pub(crate) fn first_piece_reader(&self, vn: VarnodeId, read: &Varnode) -> Option<OpId> {
+        if self.piece_epoch == 0 {
+            return None;
+        }
+        let is_piece = |op: OpId| {
+            self.get(op)
+                .is_some_and(|o| o.opcode.is_some() && o.code() == OpCode::CPUI_PIECE)
+        };
+        let count = read.num_descend();
+        if count <= SCANNED_READERS {
+            return read.descend_iter().find(|&op| is_piece(op));
+        }
+        let (generation, epoch) = (read.dirty_gen(), self.piece_epoch);
+        let unchecked = match self.no_piece_readers.borrow().get(&vn) {
+            Some(&(then, at)) if at == epoch => usize::try_from(generation.wrapping_sub(then))
+                .map_or(count, |added| added.min(count)),
+            _ => count,
+        };
+        if read.descend_iter().skip(count - unchecked).any(is_piece) {
+            return read.descend_iter().find(|&op| is_piece(op));
+        }
+        let checked = (generation, epoch);
+        self.no_piece_readers.borrow_mut().insert(vn, checked);
+        None
     }
 
     /// Mark `op` alive: move it from the dead list to the alive list
@@ -2185,6 +2235,8 @@ impl PcodeOpBank {
         self.deadlist.clear();
         self.clear_code_lists();
         self.deadandgone.clear();
+        self.piece_epoch = 0;
+        self.no_piece_readers.get_mut().clear();
         self.uniqid = 0;
     }
 }

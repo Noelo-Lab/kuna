@@ -2075,10 +2075,44 @@ fn raw_project_preserves_byte_addressed_data_coordinates() {
     assert!(c.contains("dat_100"), "{c}");
     let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
     assert!(data_tail.contains("foo:  ; 0x80"), "{data_tail}");
-    assert!(data_tail.contains("dat_100:  ; 0x100"), "{data_tail}");
+    assert!(data_tail.contains("dat_100:  ; mem:0x100"), "{data_tail}");
     assert!(data_tail.contains("  00000100:"), "{data_tail}");
     assert!(!data_tail.contains("foo:  ; 0x80 = dat_100"), "{data_tail}");
-    assert!(!data_tail.contains("dat_100:  ; 0x80"), "{data_tail}");
+    assert!(!data_tail.contains("dat_100:  ; mem:0x80"), "{data_tail}");
+    std::fs::remove_dir_all(out_dir).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+/// AVR code word 0x100 and data byte 0x100 are different storage. The image
+/// holds only the first, so neither label may take the other's name or bytes.
+#[test]
+fn raw_project_separates_code_and_data_at_one_coordinate() {
+    let path = common::scratch_file("raw-avr-coincident", "bin");
+    let mut image = vec![0u8; 0x202];
+    image[..6].copy_from_slice(&[0x80, 0x91, 0x00, 0x01, 0x08, 0x95]); // lds r24,0x100; ret
+    image[0x100] = 0xa5;
+    image[0x200..].copy_from_slice(&[0x34, 0x12]);
+    std::fs::write(&path, image).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = specs();
+    let out_dir = common::scratch_file("raw-avr-coincident-project", "dir");
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-project", &binary, "-o", out_dir.to_str().unwrap(), "--raw-image",
+        "--target", "avr8:LE:16:default", "--base", "0", "--entry", "0",
+        "--assert", "data 0x100 unsigned short foo", "--sleighpath", &sp,
+    ]);
+    assert!(ok, "coincident raw project failed: {stderr}\n{stdout}");
+    let asm_path = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "asm"))
+        .expect("project asm file");
+    let asm = std::fs::read_to_string(asm_path).unwrap();
+    let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
+    assert!(data_tail.contains("\nfoo:  ; 0x100\n  00000100: 34 12 "), "{data_tail}");
+    assert!(data_tail.contains("\ndat_100:  ; mem:0x100\n  00000100: ??"), "{data_tail}");
+    // A named I/O register does not read the code at its number either.
+    assert!(data_tail.contains("\nPINF:  ; mem:0x20\n  00000020: ??"), "{data_tail}");
     std::fs::remove_dir_all(out_dir).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -5932,8 +5966,11 @@ int main(void) {
 /// that clang -O2 passes to one `fprintf` through the register a string also
 /// takes.  The printed functions are compiled with the option off and on, with
 /// gcc and clang, and each build must print what the fixture binary prints.
-/// `ops_run` is checked by spelling only: kuna spells a code pointer `void *`,
-/// so a call through one is not C in either arm.  `cell_val` is left out of the
+/// `ops_run` is checked by spelling only: its call through the field is cast to
+/// the call's type with the option off, where the field is `long`, and is bare
+/// with it on, where the field is a code pointer declared with that type
+/// (`calltargettype`).
+/// `cell_val` is left out of the
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
@@ -5993,7 +6030,7 @@ int main(void) {
     const CELL: &str = "cell 4 -12 2.5\n";
     const PCTX: &str = " 42| 99|  7|path| 2a|z|(none) NULL(none) 0\n";
     const WANT: &str = "buf 1054690 4 1  fie\nent 10 -1 13 -2\nrange 1600 1 0\ncell 4 -12 2.5\n 42| 99|  7|path| 2a|z|(none) NULL(none) 0\nslot 10\n";
-    let changed: [(&str, &str); 6] = [
+    let changed: [(&str, &str); 7] = [
         ("    long field_0x0;\n    long field_0x8;", "    void *field_0x0;\n    long field_0x8;"),
         (
             "memmove((void *)a0->field_0x0,(void *)(a0->field_0x0 + (a0->field_0x8 - a0->field_0x10)),a0->field_0x10);",
@@ -6003,6 +6040,7 @@ int main(void) {
         ("    long field_0x10;\n    long field_0x18;", "    long *field_0x10;\n    long *field_0x18;"),
         ("a0->field_0x0 = a0->field_0x0 + 8;", "a0->field_0x0 = &a0->field_0x0[1];"),
         ("v1 = (*(long (*)(unsigned long))a0->field_0x8)(a0->field_0x10);", "v1 = (*a0->field_0x8)(a0->field_0x10);"),
+        ("    long field_0x8;\n    unsigned long field_0x10;", "    long (*field_0x8)(unsigned long);\n    unsigned long field_0x10;"),
     ];
     let index_stays_a_number = "    int field_0x0;\n    char field_0x4[4];\n    long field_0x8;";
     let number_stays_a_number = "    long field_0x0;\n    char *field_0x8;\n    unsigned int field_0x10;";
@@ -6114,21 +6152,33 @@ int main(void) {
 fn first_definitions(printed: &str) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut out = String::new();
-    let mut lines = printed.lines();
+    for (_, item) in printed_items(printed) {
+        if !(item.starts_with("typedef ") || item.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `text` line by line, with each record definition, a `struct NAME {` line
+/// through its `};`, taken as one item; `true` marks those.
+fn printed_items(text: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
     while let Some(line) = lines.next() {
-        let mut item = format!("{line}\n");
-        if line.starts_with("struct ") && line.ends_with('{') {
+        let record = line.starts_with("struct ") && line.ends_with(" {");
+        let mut item = line.to_string();
+        if record {
             for l in lines.by_ref() {
-                item.push_str(l);
                 item.push('\n');
+                item.push_str(l);
                 if l == "};" {
                     break;
                 }
             }
         }
-        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
-            out.push_str(&item);
-        }
+        out.push((record, item));
     }
     out
 }
@@ -8468,6 +8518,8 @@ int main(void) {
                     "s = (a0) ? after_colon(a0) : fallback_name();",
                 ),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
+                // The table is a record once `table_of` returns one, and `lookup` takes a `long *`.
+                ("    a1 = lookup(*a0,a1);", "    a1 = lookup((long *)*a0,a1);"),
             ],
             &[
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
@@ -8475,7 +8527,6 @@ int main(void) {
                 "  mark(a0);\n",
                 "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
@@ -10982,5 +11033,243 @@ fn a_float_result_held_as_bits_round_trips() {
             got, "4011000000000000 c00a000000000000 40880000 c0500000 1025 1024 c00a000000000000",
             "{cc}: the printed C computes something else:\n{printed}"
         );
+    }
+}
+
+/// Every record definition of `text` ([`printed_items`]), in order.
+fn record_blocks(text: &str) -> Vec<String> {
+    printed_items(text).into_iter().filter_map(|(record, item)| record.then_some(item)).collect()
+}
+
+/// The one definition `text` gives the record `function`'s first parameter
+/// points to, its name read off `function`'s prototype or signature and put
+/// as `R`, since every answer numbers its own records.
+#[track_caller]
+fn record_of(text: &str, function: &str) -> String {
+    let call = format!(" {function}(");
+    let signature = text.lines().find(|l| l.contains(&call)).unwrap_or_else(|| panic!("no {function} in:\n{text}"));
+    let name = signature.split_once(&call).and_then(|(_, rest)| rest.split_once(" *")).map(|(n, _)| n);
+    let name = name.unwrap_or_else(|| panic!("{function} takes no record: {signature}"));
+    let head = format!("struct {name} {{");
+    let defs: Vec<String> = record_blocks(text).into_iter().filter(|b| b.lines().next() == Some(head.as_str())).collect();
+    assert_eq!(defs.len(), 1, "{function}'s {name} has {} definitions in:\n{text}", defs.len());
+    defs[0].replacen(&head, "struct R {", 1)
+}
+
+/// (kuna `calltargettype`) A function printed alone, as text and as `--json`
+/// (its `code` and its `types`), prints its record as `structsynth` holds it,
+/// the called field `void *`, and casts the call through it. A project export
+/// declares the field with the call's type and prints the call bare where every
+/// call it prints through the field agrees (`notify`, or any one function's
+/// selection), and keeps `void *` and the casts where they do not (`release`)
+/// or where the bodies are written first (`--stream`). Each export compiles.
+#[test]
+fn an_export_declares_a_called_field_only_where_every_call_agrees() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
+    let bin = bin.to_str().unwrap();
+    let sp = specs();
+    let calls = [
+        ("0x1440", "release_one", "field_0x20", "long", "a0->field_0x28 + 1", false),
+        ("0x1470", "release_two", "field_0x20", "long,long", "a0->field_0x28 + 1,a1 + 2", false),
+        ("0x14a0", "notify_one", "field_0x18", "long", "a0->field_0x28 + 3", true),
+        ("0x14d0", "notify_two", "field_0x18", "long", "a0->field_0x28 + 4", true),
+    ];
+    // How a call and its field print: cast and `void *`, or bare and declared.
+    let held = |field: &str, params: &str, args: &str| {
+        (format!("  (*(void (*)({params}))a0->{field})({args});"), format!("    void *{field};"))
+    };
+    let declared = |field: &str, params: &str, args: &str| {
+        (format!("  (*a0->{field})({args});"), format!("    void (*{field})({params});"))
+    };
+    let mut alone = Vec::new();
+    for (addr, name, field, params, args, _) in calls {
+        let (call, field) = held(field, params, args);
+        let base = ["decompile", bin, addr, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"];
+        let (text, stderr, ok) = run_kuna(&base);
+        assert!(ok, "kuna decompile {addr} failed: {stderr}");
+        let mut with_json = base.to_vec();
+        with_json.push("--json");
+        let (json, stderr, ok) = run_kuna(&with_json);
+        assert!(ok, "kuna decompile {addr} --json failed: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let function = &doc["functions"][0];
+        let code = function["code"].as_str().unwrap();
+        let listed: Vec<String> = function["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["definition"].as_str().unwrap().trim_end().to_string())
+            .filter(|d| d.starts_with("struct "))
+            .collect();
+        let printed = record_blocks(&text);
+        assert_eq!(printed.len(), 1, "{addr} prints one record:\n{text}");
+        assert!(printed[0].lines().any(|l| l == field), "{addr} does not print `{field}`:\n{text}");
+        assert!(!printed[0].contains("(*field_"), "{addr} declares a field from its own call:\n{text}");
+        assert_eq!(record_blocks(code), printed, "{addr}: the JSON code and the text print other records");
+        assert_eq!(listed, printed, "{addr}: the JSON types list other records than the code prints");
+        for (surface, c) in [("text", text.as_str()), ("json", code)] {
+            assert!(c.lines().any(|l| l == call), "{addr} on {surface} does not print `{call}`:\n{c}");
+        }
+        alone.push(record_of(&text, name));
+    }
+    let export = |selection: &[&str]| -> (PathBuf, String, String) {
+        let dir = common::scratch_file("calltarget_fields", "kuna");
+        let mut args = vec!["decompile-project", bin, "-o", dir.to_str().unwrap(), "--sleighpath", sp.as_str()];
+        args.extend_from_slice(selection);
+        let (_stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-project {selection:?} failed: {stderr}");
+        let read = |ext: &str| std::fs::read_to_string(dir.join(format!("calltarget_fields_x86_64.so.{ext}"))).unwrap();
+        let (header, body) = (read("h"), read("c"));
+        (dir, header, body)
+    };
+    let mut exports = Vec::new();
+    for (options, reconciled) in [(&[][..], true), (&["--jobs", "2"][..], true), (&["--stream"][..], false)] {
+        let (dir, header, body) = export(options);
+        for ((_, name, field, params, args, agrees), record) in calls.into_iter().zip(&alone) {
+            let (_, plain) = held(field, params, args);
+            let spelled = if reconciled && agrees { declared(field, params, args) } else { held(field, params, args) };
+            assert_eq!(record_of(&header, name), record.replace(&plain, &spelled.1), "{options:?}: {name}'s record");
+            assert!(body.lines().any(|l| l == spelled.0), "{options:?} does not print `{}`:\n{body}", spelled.0);
+        }
+        exports.push(dir);
+    }
+    for ((addr, name, field, params, args, _), record) in calls.into_iter().zip(&alone) {
+        let (dir, header, body) = export(&["--addr", addr]);
+        let (_, plain) = held(field, params, args);
+        let (call, field) = declared(field, params, args);
+        assert_eq!(record_of(&header, name), record.replace(&plain, &field), "a selection of {addr}");
+        assert!(body.lines().any(|l| l == call), "a selection of {addr} does not print `{call}`:\n{body}");
+        exports.push(dir);
+    }
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_declares_a_called_field_only_where_every_call_agrees: skipping the compile (no `cc`)");
+        return;
+    }
+    // Before, both `release` bodies called the `void *` field bare: "called object type
+    // 'void' is not a function or function pointer".
+    // The demotions turn implicit-function-declaration back into a warning, so
+    // the error flag comes after them.
+    for dir in exports {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg("-Werror=implicit-function-declaration")
+            .arg(dir.join("calltarget_fields_x86_64.so.c"))
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{} does not compile:\n{}", dir.display(), String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Every function of a `--json --tokens` document by its address, checked to be
+/// consistent: its `types` list the records its `code` defines, and its tokens
+/// spell its `code`.
+#[track_caller]
+fn consistent_functions(json: &str) -> std::collections::BTreeMap<u64, serde_json::Value> {
+    let doc: serde_json::Value = serde_json::from_str(json).unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for function in doc["functions"].as_array().unwrap() {
+        let name = &function["name"];
+        let code = function["code"].as_str().unwrap();
+        let types = function["types"].as_array().unwrap().iter().map(|t| t["definition"].as_str().unwrap().trim_end().to_string());
+        assert_eq!(types.filter(|d| d.starts_with("struct ")).collect::<Vec<_>>(), record_blocks(code), "{name}'s types");
+        assert_eq!(function["tokens_error"], serde_json::Value::Null, "{name}'s tokens");
+        let spelled: String = function["tokens"].as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap()).collect();
+        assert_eq!(spelled, code, "{name}'s tokens");
+        out.insert(function["address"].as_u64().unwrap(), function.clone());
+    }
+    out
+}
+
+/// (kuna `calltargettype`) `decompile-all` holds every call it prints, as an
+/// export does: a field every call goes through at one type (`notify`) is
+/// declared so in each function's preamble and `types`, and its calls print
+/// bare; one its calls disagree on (`release`) keeps `void *` and the casts. The
+/// token and line maps follow, `--jobs` and `decompile-graph` print the same,
+/// the bodies do not depend on `structdefs`, and a selection compares its own
+/// calls.
+#[test]
+fn a_whole_binary_answer_declares_a_called_field_only_where_every_call_agrees() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
+    let bin = bin.to_str().unwrap();
+    let sp = specs();
+    let run = |command: &str, options: &[&str]| {
+        let mut args = vec![command, bin, "--sleighpath", sp.as_str()];
+        args.extend_from_slice(options);
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna {command} {options:?} failed: {stderr}");
+        stdout
+    };
+    let cast_one = "  (*(void (*)(long))a0->field_0x20)(a0->field_0x28 + 1);";
+    let cast_two = "  (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);";
+    let notify_one = "  (*a0->field_0x18)(a0->field_0x28 + 3);";
+    let notify_two = "  (*a0->field_0x18)(a0->field_0x28 + 4);";
+    let (held, declared) = ("    void *field_0x20;", "    void (*field_0x18)(long);");
+    let agreed = [(0x1440, cast_one, held), (0x1470, cast_two, held), (0x14a0, notify_one, declared), (0x14d0, notify_two, declared)];
+    let check = |options: &[&str], want: &[(u64, &str, &str)]| {
+        let mut all = vec!["--json", "--tokens", "--option", "structdefs", "on"];
+        all.extend_from_slice(options);
+        let json = run("decompile-all", &all);
+        let functions = consistent_functions(&json);
+        for (address, call, field) in want {
+            let code = functions[address]["code"].as_str().unwrap();
+            for line in [call, field] {
+                assert!(code.lines().any(|l| l == *line), "{options:?} does not print `{line}`:\n{code}");
+            }
+            let one = run("decompile", &[&format!("0x{address:x}"), "--json", "--option", "structdefs", "on"]);
+            let one: serde_json::Value = serde_json::from_str(&one).unwrap();
+            assert_eq!(functions[address]["line_mappings"], one["functions"][0]["line_mappings"], "{options:?}: {address:#x}'s lines");
+        }
+        (json, functions)
+    };
+
+    let (_, functions) = check(&[], &agreed);
+    let finish = functions[&0x1500]["code"].as_str().unwrap();
+    assert!(finish.lines().any(|l| l == held), "finish prints another record:\n{finish}");
+    let text = run("decompile-all", &["--option", "structdefs", "on"]);
+    let bodies = run("decompile-all", &[]);
+    for function in functions.values() {
+        let code = function["code"].as_str().unwrap();
+        assert!(text.contains(code), "the text and the JSON print {} apart:\n{text}", function["name"]);
+        let body = code.rsplit_once("};\n\n").map_or(code, |(_, body)| body);
+        assert!(bodies.contains(body), "structdefs changes {}'s body:\n{bodies}", function["name"]);
+    }
+
+    let (serial, functions) = check(&["--option", "protoorder", "off"], &agreed);
+    let (pooled, _) = check(&["--option", "protoorder", "off", "--jobs", "2"], &agreed);
+    assert_eq!(serial, pooled, "--jobs 2 prints another document");
+    let graph: serde_json::Value = serde_json::from_str(&run("decompile-graph", &["--option", "structdefs", "on"])).unwrap();
+    for row in graph["functions"].as_array().unwrap().iter().filter(|row| row["codeC"].is_string()) {
+        assert_eq!(row["codeC"], functions[&row["address"].as_u64().unwrap()]["code"], "decompile-graph's {}", row["name"]);
+    }
+
+    check(&["--addr", "0x1440", "--addr", "0x1470"], &agreed[..2]);
+    let alone = "  (*a0->field_0x20)(a0->field_0x28 + 1);";
+    let selection = [(0x1440, alone, "    void (*field_0x20)(long);"), agreed[2]];
+    check(&["--addr", "0x1440", "--addr", "0x14a0"], &selection);
+    check(&["--addr", "0x1440", "--addr", "0x14a0", "--jobs", "2"], &selection);
+}
+
+/// (kuna `calltargettype`) The cast of an argument is not the cast of the call's
+/// target (`sized`), and a call printed at each of two returns states its type
+/// twice (`fetch`): neither keeps a field from its declaration, and no print of
+/// the call keeps a cast the others lost.
+#[test]
+fn a_cast_argument_and_a_duplicated_return_leave_a_called_field_declared() {
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_sites_x86_64.so");
+    let sp = specs();
+    let dir = common::scratch_file("calltarget_sites", "kuna");
+    let (bin, out) = (bin.to_str().unwrap(), dir.to_str().unwrap());
+    let (all, stderr, ok) = run_kuna(&["decompile-all", bin, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    let (_, stderr, ok) = run_kuna(&["decompile-project", bin, "-o", out, "--sleighpath", sp.as_str()]);
+    assert!(ok, "kuna decompile-project failed: {stderr}");
+    let read = |ext: &str| std::fs::read_to_string(dir.join(format!("calltarget_sites_x86_64.so.{ext}"))).unwrap();
+    for (surface, text) in [("decompile-all", all), ("decompile-project", read("h") + &read("c"))] {
+        assert!(text.contains("    void (*field_0x18)(long);\n"), "{surface} does not declare `notify`:\n{text}");
+        assert!(text.contains("  (*a0->field_0x18)((long)(8 - a0->field_0x14));\n"), "{surface}: sized\n{text}");
+        assert!(text.lines().any(|l| l.starts_with("    void (*field_0x20)(struct_")), "{surface} does not declare `post`:\n{text}");
+        assert_eq!(text.matches("(*a0->field_0x20)(a0,").count(), 2, "{surface}: fetch\n{text}");
+        assert!(!text.contains("))a0->field_"), "{surface} casts a call through a declared field:\n{text}");
     }
 }

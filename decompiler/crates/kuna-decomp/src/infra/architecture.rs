@@ -257,6 +257,15 @@ impl CommentDatabase {
         self.comments.retain(keep);
     }
 
+    pub(crate) fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
+        self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
+    }
+
+    pub(crate) fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
+        self.retain_comments(|c| &c.func_addr != function);
+        self.comments.extend(comments);
+    }
+
     /// Clear all stored comments (C++ `CommentDatabase::clear`).
     pub fn clear(&mut self) {
         self.comments.clear();
@@ -307,6 +316,11 @@ pub struct Architecture {
 
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
+        std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
+    /// (kuna) Register values stated for a function's entry, which only that function's
+    /// own decompile reads ([`crate::kuna_entryregister`]).
+    pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
 
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
@@ -801,7 +815,7 @@ pub struct Architecture {
     /// (option `globalarrayanchor`).
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (option `opaquepredicate`).
-    pub opaque_predicate: bool,
+    pub opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode,
     /// (kuna) Refuse to split a shared RETURN block that stores to GLOBALS, so
     /// a 72-store epilogue is not cloned into each predecessor (option
     /// `retsplitglobal`).  See [`crate::p8_structure::kuna_retsplitglobal`].
@@ -988,6 +1002,9 @@ pub struct Architecture {
     pub recover_lowered_switch: bool,
     /// (kuna deobf) Which deobfuscation techniques run (option `deobfuscate`).
     pub deobfuscate: crate::kuna_deobf::Selection,
+    /// (kuna mba) When mixed boolean-arithmetic is simplified (option `mba`).
+    pub mba: crate::kuna_mba::MbaMode,
+    pub(crate) kuna_mba_withdrawn: bool,
     /// (kuna deobf) Recovered bodies by entry offset (restarts re-flow); an
     /// option that changes what a deobfuscator recovers clears it.
     pub deobf_bodies: std::collections::BTreeMap<u64, Rc<crate::kuna_body::RecoveredBody>>,
@@ -1078,6 +1095,9 @@ pub struct Architecture {
     /// read that value (option `narrowret`).  See
     /// [`crate::p4_calls::kuna_narrowret`].
     pub narrow_ret: bool,
+    /// (kuna) Return only the lower register of a pair whose upper word is a leftover
+    /// (option `pairleftover`).  See [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) Also narrow a register-local web whose values are all sign
     /// extensions of a narrower part (option `regsigned`).  See
     /// [`crate::p3_dataflow::kuna_regnarrow`].
@@ -2873,6 +2893,7 @@ impl Architecture {
             input_arm_isa_override: false,
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
+            stated_entry_registers: std::collections::BTreeMap::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -3012,7 +3033,7 @@ impl Architecture {
             lowered_switch_compiled: false, // (kuna) option loweredswitch auto; reset_defaults sets the shipped default
             sparc_struct_return: false,
             global_array_anchor: false,
-            opaque_predicate: false,
+            opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode::Off,
             ret_split_global: false,
             ret_split_limit: None,
             stack_addr_arg_trial: false,
@@ -3066,6 +3087,8 @@ impl Architecture {
             recover_array_stride: false,
             recover_lowered_switch: false,
             deobfuscate: crate::kuna_deobf::Selection::Only(Vec::new()), // (kuna) option deobfuscate; reset_defaults sets the shipped default
+            mba: crate::kuna_mba::MbaMode::Off, // (kuna) option mba; reset_defaults sets the shipped default
+            kuna_mba_withdrawn: false,
             deobf_bodies: std::collections::BTreeMap::new(),
             deobf_reported: false,
             devirt_vm_sections: None,
@@ -3090,6 +3113,7 @@ impl Architecture {
             narrow_args_callers: true,
             narrow_locals: true,
             narrow_ret: true,
+            pair_leftover: true,
             narrow_signed: false,
             flag_width: true,
             vararg_shared_float: false,
@@ -3463,6 +3487,7 @@ impl Architecture {
         self.switch_selector_guard = false; // (kuna) option switchselector, default-off: re-rolling a parameter-dispatch cascade into a switch is the better default; ON narrows `loweredswitch` to cascades whose selector the function itself computes
         self.msvc_str_append = false; // (kuna) option msvcstrappend, default-off: it deletes the inlined fast path's stores and renames the grow call, and no MSVC C++ corpus in the tree can measure it
         self.linux_syscall = crate::kuna_linuxsyscall::LinuxSyscallMode::Auto; // (kuna) default `auto`: name an x86 `int 0x80` only on an image the loader identified as a Linux ELF; `on` acts on any x86 image, `off` keeps the swi() call
+        self.opaque_predicate = crate::kuna_opaquepredicate::OpaquePredicateMode::Auto;
         self.sparc_struct_return = true; // (kuna) GH-6882: gated on the SPARC-only IllegalInstructionTrap user-op, so inert on every other language
         self.ret_split_global = true; // (kuna) DIV-PENDING default-on: a shared RETURN block that stores to GLOBALS is not the bare epilogue `ActionReturnSplit::isSplittable` assumes, so it is no longer cloned into every predecessor. One-directional (it can only decline a split) and byte-identical (0/675) on the datatest corpus; restore the upstream predicate with `option retsplitglobal off`
         self.ret_split_limit = Some(crate::p8_structure::kuna_retsplitlimit::DEFAULT_LIMIT); // (kuna) GH-1034 default-on: a return block whose split would clone more than 2^20 ops keeps its gotos
@@ -3502,6 +3527,7 @@ impl Architecture {
         self.recover_array_stride = true; // (kuna) DIV-3 default-on (GH-8724)
         self.recover_lowered_switch = true; // (kuna) default-on (angr port)
         self.deobfuscate = crate::kuna_deobf::Selection::Auto; // (kuna) option deobfuscate default auto: each technique acts where it detects its obfuscation
+        self.mba = crate::kuna_mba::MbaMode::Auto; // (kuna) option mba default auto: opt-in, runs only where the deobfuscate list names mba or devirtualize
         self.lowered_switch_linear = false; // (kuna) `loweredswitch linear` is opt-in: a linear chain also reads as a hand-written if/else-if
         self.lowered_switch_tree = false; // (kuna) `loweredswitch tree` is opt-in: the 16-case cap is the structurer's fail-safe
         self.lowered_switch_compiled = true; // (kuna) `loweredswitch auto` default: in unoptimized functions the compiled test layout decides switch vs if-chain
@@ -3515,6 +3541,7 @@ impl Architecture {
         self.narrow_signed = false; // (kuna) option regsigned default-off: rebuilding a sign-extended register-local web at its low 1, 2 or 4 bytes moves decbench type_match by +0 to +4 perfect functions and adds casts elsewhere
         self.narrow_locals = true; // (kuna) option regnarrow default-on: a register-local web whose values the nonzero-bit analysis proves fit a low 1, 2 or 4 bytes, entered only through zero extensions, masks, constants and copies, is rebuilt at that width
         self.flag_width = true; // (kuna) option flagwidth default-on: a 0/1 flag kept in a byte-addressable register and tested at 32 bits or wider is not rebuilt as a one-bit bool
+        self.pair_leftover = true; // (kuna) option pairleftover default-on
         self.narrow_ret = true; // (kuna) option narrowret default-on: a call to a callee that returns a narrow value zero-extended reads that value
         self.vararg_shared_float = false; // (kuna) default-off: the register-choice reading holds only for -O0 code (post-RA scheduling defeats it at -O1+)
         self.call_overlap = crate::kuna_calloverlap::LEVEL_AUTO;
@@ -4294,6 +4321,11 @@ impl Architecture {
         // split XMM/ZMM vector lanes.
         ctx.lanerecords = self.lanerecords.clone();
         ctx.split_records = self.split_records.clone();
+        if !self.split_records.is_empty() {
+            let mut names = Vec::new();
+            self.translate.get_user_op_names(&mut names);
+            ctx.lane_userops = (0..).zip(&names).filter(|(_, n)| n.starts_with('v')).map(|(i, _)| i).collect();
+        }
         // Share the engine's OpBehavior emulation table with `glb` (the C++
         // `Architecture` owns the `TypeOp`s, so `glb->inst[opc]->getBehavior()`
         // reaches them directly).  The `Rc<dyn OpBehavior>` entries are cheap
@@ -4373,6 +4405,11 @@ impl Architecture {
         ctx.x87_empty_storage = crate::p4_calls::kuna_x87emptyreturn::storage(self);
         ctx.retsysreg_userops = ids(crate::kuna_retsysreg::STATE_USEROP_NAMES);
         ctx.retsysreg_cop_userops = ids(crate::kuna_retsysreg::COP_USEROP_NAMES);
+        ctx.context_restore_userops = ids(crate::p4_calls::kuna_restoredreturn::RESTORE_USEROP_NAMES);
+        ctx.context_save_userops = ids(crate::p4_calls::kuna_restoredreturn::SAVE_USEROP_NAMES);
+        ctx.context_load_userops = ids(crate::p4_calls::kuna_restoredreturn::LOAD_USEROP_NAMES);
+        ctx.context_store_userops = ids(crate::p4_calls::kuna_restoredreturn::STORE_USEROP_NAMES);
+        ctx.exception_return_userops = ids(crate::p4_calls::kuna_restoredreturn::EXCEPTION_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
@@ -4425,6 +4462,7 @@ impl Architecture {
         // so the live flag drives both the DIV default and the toggle).
         ctx.global_array_anchor = self.global_array_anchor;
         ctx.opaque_predicate = self.opaque_predicate;
+        ctx.deobfuscate_mba = self.simplifies_mba();
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
         ctx.ret_branch = self.ret_branch; // (kuna) retbranch
@@ -4529,6 +4567,7 @@ impl Architecture {
         ctx.kuna_custom_reg_models = Rc::clone(&self.kuna_custom_reg_models);
         ctx.narrow_args = self.narrow_args; // narrowargs
         ctx.narrow_locals = self.narrow_locals; // regnarrow
+        ctx.pair_leftover = self.pair_leftover;
         ctx.narrow_ret = self.narrow_ret; // narrowret
         ctx.narrow_signed = self.narrow_signed; // regsigned
         ctx.flag_width = self.flag_width; // flagwidth
@@ -4821,6 +4860,19 @@ impl Architecture {
                     let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                     *ctx.tracked_sets.clear_range(entry, &end) = track;
                 }
+            }
+        }
+        // A nested drive recovers a callee for its caller, so it does not read them.
+        let stated = entry.filter(|_| self.kuna_drive_publishes())
+            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        if let Some((entry, stated)) = stated {
+            let mut track = ctx.tracked_sets.get_value(entry).clone();
+            crate::kuna_entryregister::merge(&mut track, stated);
+            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            if let Some(stop) = entry.get_offset().checked_add(1) {
+                let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
+                *ctx.tracked_sets.clear_range(entry, &end) = track;
+                ctx.entry_registers = stated.clone();
             }
         }
         Rc::new(ctx)
@@ -6042,6 +6094,11 @@ impl Architecture {
         self.proto_models.keys().map(|s| s.as_str())
     }
 
+    /// The `<returnaddress>` storage of the compiler specification, if it names one.
+    pub fn default_return_address(&self) -> Option<&kuna_num::pcoderaw::VarnodeData> {
+        self.default_return_addr.as_ref()
+    }
+
     /// The default prototype model (C++ `glb->defaultfp`).  `None` until a
     /// cspec is parsed / [`build_default_proto`](Architecture::build_default_proto).
     pub fn default_fp(&self) -> Option<&Rc<ProtoModel>> {
@@ -6624,6 +6681,17 @@ impl Architecture {
         }
 
         self.translate.translate_base_mut().section_instruction_stride = section_stride;
+
+        // C data pointers use the address width and unit of the processor's
+        // data space, which need not match those of an instruction address.
+        if let Some(data) = find_child(&pspec, "data_space") {
+            let name = attr_str(&data, "space")
+                .ok_or_else(|| KunaError::lowlevel("<data_space> has no space"))?;
+            let index = self.manage().get_space_by_name(&name)
+                .ok_or_else(|| KunaError::lowlevel(format!("data space \"{name}\" not found")))?
+                .get_index();
+            self.translate.manager_mut().set_default_data_space(index)?;
+        }
 
         // C++ parseProcessorConfig dispatch — ELEM_REGISTER_DATA branch
         // (architecture.cc:1202 -> decodeRegisterData).  Seed the lanerecords
