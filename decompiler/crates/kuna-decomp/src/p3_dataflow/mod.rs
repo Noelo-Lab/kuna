@@ -99,6 +99,7 @@ pub(crate) mod kuna_floatnegpiece;
 pub(crate) mod kuna_globalarrayanchor;
 pub(crate) mod kuna_globalfieldstore;
 pub(crate) mod kuna_stackreadscope;
+mod kuna_truncatedstack;
 pub(crate) mod kuna_inputrefinement;
 pub(crate) mod kuna_revisitrefine;
 pub(crate) mod kuna_revisitcalls;

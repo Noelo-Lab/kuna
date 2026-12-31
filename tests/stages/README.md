@@ -1225,7 +1225,8 @@ nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
 an address that is not a call.
 
-`kuna-e500-call-slots.xml` compares disabled and automatic call-overlap guards
+`kuna-e500-call-slots.xml` checks the first stack argument at `8(r1)` after
+`stwu` allocates the frame. It compares disabled and automatic call-overlap guards
 for scalar arguments and results inside e500's wide registers, and decompiles a
 conditional tail-call wrapper with `exclusivecallret` off and on. The CLI tests
 cover both byte orders and execute the recovered wrappers.

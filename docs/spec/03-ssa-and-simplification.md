@@ -3518,6 +3518,18 @@ operands are never widened. Upstream sets sub-variable flow's aggressive mode
 for a pointer-flow value; kuna does not, since the mark says nothing about the
 upper bits of the full register.
 
+On e500, `stwu r1,-32(r1)` shares a wide sum between the back-chain
+store and the stack register update. That sum can outlive the synthetic
+LOAD used to find a call's stack pointer. In a truncated space,
+`RuleLoadVarnode` can resolve this placeholder from the low address-width
+bytes of `PIECE(upper, input_sp) + constant`. The low input must be the
+active logical stack pointer. The offset wraps at the address width.
+The call keeps its model's original input recovery delay after the
+placeholder is removed, so a later stack heritage pass can register the
+ninth scalar argument at `8(r1)`. Ordinary memory accesses, including
+accesses through copies of the pointer, still simplify together
+(`kuna_truncatedstack.rs (placeholder_offset)`).
+
 Octeon memory user operations identify only their first payload input as an
 address. On N32, `RulePtrFlow` applies the same narrowing to that input; atomic
 values, returned old values and other consumers of the original GPR retain
