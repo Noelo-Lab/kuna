@@ -2388,3 +2388,5 @@ bare statement.
 
 `kuna-structunfinished.xml` checks that blocks which cannot all be folded are printed with
 gotos, and not as the unfinished structure, where two tests had lost their jumps.
+`kuna-word-frame-guard.xml` checks that a CP1600 pop reads the second stack
+word after a masked index can overwrite it.

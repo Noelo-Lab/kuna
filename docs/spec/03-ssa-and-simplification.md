@@ -1633,6 +1633,11 @@ STOREs already recorded by indexed stack-pointer discovery qualify; globals and
 unknown pointers retain the explicit `full` policy. The gate lives in
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stackstoreguard.rs`.
 
+On a word-addressed stack, pointer displacements, index steps and value-set
+bounds count words. The guard and the local array layout compare them in bytes
+with each stack slot. An indexed write to the second of two words can therefore
+change the value returned by a later pop (`kuna-word-frame-guard.xml`).
+
 Before heritage, `kuna_stackbytecopy.rs` expands a short frame byte-copy loop
 whose control flow and scalar setup prove that it exits after two to four
 iterations. The loop must consist of one basic block with one byte LOAD and
