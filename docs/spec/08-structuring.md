@@ -71,7 +71,10 @@ become gotos — so it is transcribed in exactly the upstream order:
 7. `rule_block_inf_loop` — a single-out block falling into itself.
 8. `rule_block_switch` — a switch-out head whose cases share a determinable
    exit block (a loop-back, multi-in, or multi-out successor, else the common
-   successor of all single-out cases), with no goto touching the exit;
+   successor of all single-out cases), with no goto touching the exit. The top
+   of a loop that holds more than the switch is the exit and never a case, also
+   when gotos took its other entries: inside the switch it would hide the
+   loop's only back edge, and the trace for likely gotos would never end;
    `blockaction.rs (CollapseStructure::check_switch_skips)` first converts a
    non-default case edge that jumps straight to the exit into a goto when a
    default exists elsewhere (the `case N: goto done;` skip shape).
@@ -166,7 +169,9 @@ error(); }` stays an infinite loop. With a condition block known,
 `ruleBlockIfNoExit` scan skips it in a first pass over the other blocks; while
 its loop still holds an unstructured inner loop it skips it in the second pass
 too, so `select_goto` resolves the inner loop before the outer condition can be
-folded away. Each deferred scan marks the proper ancestors of live loops,
+folded away. An inner loop taken apart by gotos never becomes one block, so in the
+structuring that is printed the wait ends when `select_goto` has nothing left to
+mark: the conditions are then folded like any other block. Each deferred scan marks the proper ancestors of live loops,
 stopping at the first ancestor already marked. Conditions now in the same
 component share the protection if any one of their loops has a live inner
 loop. The marks expire after the scan because folding changes the components.
@@ -822,10 +827,16 @@ whole-DAG trace produced nothing, `blockaction.rs
 (CollapseStructure::clip_extra_roots)` tries the last unblocking move —
 marking as gotos the cross-over edges out of a region reachable only from an
 *extra* root component (a second entry point); if even that finds nothing
-the engine errors ("Could not finish collapsing block structure"), which
-`ActionBlockStructure` degrades to "no change made" rather than aborting the
-decompilation — the printer then falls back to flat block output for the
-function.
+the engine errors ("Could not finish collapsing block structure"). In the
+unfinished tree a two-way branch nothing has folded would print its test
+without a jump, so the last `ActionBlockStructure`, whose tree is printed,
+structures the function again with every edge but a switch's own as a goto
+(`kuna_foldentry.rs (mark_every_jump)`). If that fails too, "no change made" is
+reported and what it left is printed. The structurings before it keep the
+unfinished tree, marked `BlockGraph::unfinished`: only the passes in between
+read it, and `ActionReturnSplit` gives each of its jumps to a shared return a
+`return` of its own. When no pass changed the function since, the last
+structuring drops that tree and starts again.
 
 **When this path still runs.** Since DIV-12 the region structurer (§8.2) is
 the default S8 engine, and on the entire reducible corpus the two produce
@@ -1065,7 +1076,10 @@ then iterates until one component remains, each round trying in order:
 4. `match_pending_inf_loop` — completes a switch-bodied loop fold queued by
    the cyclic pass below. A retry borrows the saved address set and can stop
    at a live switch. Pending heads remain in address order and members are
-   still collected in component order, with the head first.
+   still collected in component order, with the head first. They are printed one
+   after the other, so the fold waits until each live edge leads to the next
+   member, or from the last one to the head: a test not folded yet would print
+   without its jump.
 5. `region_structurer.rs (RegionStructurer::match_cyclic_schemas)` — loops,
    innermost first: `try_fold_loop` folds a loop whose body has already
    collapsed to a single block with at most one structural exit into a

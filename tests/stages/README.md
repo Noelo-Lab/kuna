@@ -1139,6 +1139,10 @@ instead of a `switch` with only a `default` arm.
 The conditions around a one-destination jump, and the code behind them, are still
 printed (#4, #5).
 
+`kuna-switchlooptop.xml` checks that the top of a loop does not become a case of the
+switch at the loop's bottom when a goto took the loop's other entry. Before, the
+decompiler ran until memory ran out.
+
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
 and callees, covering zero extension, sign extension, signedness and store canaries.
@@ -2301,6 +2305,9 @@ one copies the 16 bits.
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
 
+`kuna-loopbodytest.xml` checks that a loop around a switch keeps the test at its top. Before,
+the test was printed as a bare statement inside `while( true )`.
+
 `kuna-splitparam.xml` checks that a structure copied into a parameter field by field
 keeps the parameter's name: `v.a = p->a;` (#1), the field read on the other path (#2),
 the fields after the join (#3), a constant (#4) and the structure passed on (#5). No
@@ -2322,3 +2329,10 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
+the loop inside it apart. Before, the condition waited for that loop and was printed as a
+bare statement.
+
+`kuna-structunfinished.xml` checks that blocks which cannot all be folded are printed with
+gotos, and not as the unfinished structure, where two tests had lost their jumps.
