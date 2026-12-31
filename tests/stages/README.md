@@ -2322,3 +2322,9 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-loongarchvalues.xml` checks the values of eight LoongArch instructions: `fmax.d`
+returns the number beside a NaN, `fmadd.d` adds its third register, `fcmp.cne.d` is false
+for unordered operands and `movcf2gr` returns the flag alone, `bytepick.d` and `revh.d`
+place every byte, `ldle.d` loads eight, an `ll.d`/`sc.d` retry loop is one store, and
+`sc.w` returns whether it stored.
