@@ -72,6 +72,19 @@ print as before.
 `kuna-syscallregs-hexagon.xml` checks option `syscallregs` on clang -O2 Hexagon code:
 `trap0(#1)` prints the system call number and arguments and returns the kernel's
 result. Without the option, and for `trap0(#9)` always, a trap stays an unknown call.
+`kuna-tricore-context.xml` checks TriCore's context instructions: a register that `rslcx`
+or `ldlcx` reloads no longer keeps the caller's stale value, nested pairs read
+separate areas, and an interrupt handler that ends in `rslcx; rfe` returns nothing.
+
+`kuna-tricore-context-pairs.xml` checks that an eight-byte result computed before `svlcx` keeps
+both halves on every returning path, and that a D3 used as scratch is no high half.
+
+`kuna-tricore-context-arguments.xml` checks that a call after `rslcx` passes only the registers its
+callee takes, and that saving the upper context keeps no argument or result.
+`kuna-tricore-context-forwarding.xml` checks a callee that only jumps to the one that reads it.
+
+`kuna-tricore-context-external.xml` checks the same call where the callee is unknown: it passes what
+it would without the save and the restore.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
@@ -1520,6 +1533,8 @@ writeup, not here.
 | `kuna-switchcond.xml` | kuna-owned (bash `man2html` `scan_format`, invalid C) | P8 region structurer (a folded switch keeps one successor; no statement in a condition slot) | default correctness fix (no option) |
 | `kuna-dropjump.xml` | kuna-owned (a null test before a switch whose `continue` arms run the loop increment printed nowhere; channel_still_open's shape) | P8 region structurer (a continue case is entered only from the switch; a fold that moves a jump off a component other than its first is not kept, `kuna_foldentry.rs`) | default correctness fix (no option), single pass |
 | `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
+| `kuna-x86-one-source.xml` | kuna-owned (29 SSE and MMX instructions that only write their destination also read it, so a `void` call before a `pshuflw` was given a result: libpng `png_init_read_transformations`) | P2 lift, the x86 description (`ia.sinc`) | default correctness fix (no option), single pass |
+| `kuna-callkeep-long.xml` | kuna-owned (the same as `kuna-callkeep.xml` for a callee of 301 instructions: zlib's `send_tree`) | P4 callee-body proof for the return storage (the walk that stops at the first write reads up to 1,024 instructions, `kuna_rustabi.rs`) | default correctness fix (no option), single pass |
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 | `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
 | `kuna-signmask.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 5 (a float negated or masked by a sign mask in read-only memory printed as an 8-byte integer built from the mask's lanes: `unsigned long neg(unsigned int *a0) { return CONCAT44(dat_2004,*a0 ^ dat_2000); }`) | P3 read-only folding of float masks (`kuna_signmask.rs`), P4 return recovery through logical operations (`kuna_floatlane.rs`), P5 the float-register vote through a sign mask (`kuna_floatreg.rs`) | default correctness fix (no option), single pass |
@@ -1581,6 +1596,7 @@ writeup, not here.
 | `kuna-declorder.xml` | A function with ten or more locals declared them in string order, `v1, v10, v11, v2, ...` (authored C, gcc -O0) | P9 naming-policy, local declaration order | `option declorder natural\|name` |
 | `kuna-stringcalls.xml` | MSVC expands `strlen`, `strcmp`, `strcpy` and `strcat` inline, which printed as byte loops, `-(unsigned int)v3 \| 1` and `builtin_memcpy(a0,(void *)0x401200,0xc)`; a string moved inside its own buffer, a masked index, two copies that would overlap as one, two fills side by side and the body of `strlen` stay as they are (hand-written i386 in the compiler's instruction shapes, nasm) | P3 simplification-quiescence, inlined string routines | `option stringcalls off\|auto\|on` |
 | `kuna-strlenscan.xml` | gcc 9 expands `strlen` inline as `repnz scasb`, which printed as a do/while over the string and `~count - 1` (authored C, Ubuntu 20.04 gcc 9.4 -O1) | P3 simplification-quiescence, inline string length | `option strlenscan on\|off` |
+| `kuna-highbyteret.xml` | a call result read only from its second byte (`movzbl %ah,%eax`, `(u8)(f() >> 8)`) printed the call without a value and then a local that nothing assigns (hand-assembled x86-64) | P4 return recovery from call output trials (04) | default correctness fix (no option) |
 | `kuna-opaquepredicate.xml` | a branch on a comparison that is constant for every input (`x * (x + 1) & 1`, `x * x & 3`, `(x \| y) - (x & y) != (x ^ y)`) kept its dead arm (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on\|off` |
 | `kuna-returnreg-lowhalf.xml` | a function that receives an argument in the register it returns in, and reads its low half (`x0`, `w0`), printed a local for the half that nothing assigned (authored C, clang -O1, AArch64) | P6 merging of address-tied storage (06) | default correctness fix (no option) |
 | `kuna-returnreg-lowhalf-x64.xml` | the low half of a call's result, tested or kept in part while the function joins its return values in the same register, printed as a local nothing assigned (`rax`, `eax`; authored C, clang -O1) | P6 merging of address-tied storage (06) | default correctness fix (no option) |
@@ -1589,6 +1605,8 @@ writeup, not here.
 | `kuna-leftover-packformat.xml` | a call whose `format` parameter is not printf's (`PyArg_ParseTuple(args,"ii",&a,&b)`) keeps the arguments after a format without a `%` (hand-assembled x86-64) | P4 active-input-trial-scoring (04) | `argclobber` (default on) |
 | `kuna-keptarg.xml` | a function that leaves its argument in the return register on one path and calls on another printed `void` beside callers that use the result (`x0`; authored C, clang -O1, AArch64) | P4 return recovery from caller reads (04) | default correctness fix (no option) |
 | `kuna-keptarg-arm.xml` | the same functions on ARM, where every `bx lr` copies `r0` onto itself | P4 return recovery from caller reads (04) | default correctness fix (no option) |
+| `kuna-opaquepredicate-realigned.xml` | in a function that realigns its stack (`and esp,-32`) a comparison of an argument's address with a local's was folded as always false, although it depends on the caller, and the arm was lost; the same test in a frame that does not realign is still folded (hand-assembled x86) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on` |
+| `kuna-loopcondhoist-held.xml` | the condition of a loop around loops whose jumps back all became gotos printed as the statement `(!step(4));` with no jump, and the code behind it after an endless loop (hand-assembled x86-64) | P8 structuring, loop conditions in `CollapseStructure` | default correctness fix (no option) |
 | `kuna-rettriangle.xml` | `returndup` split the shared return after a one-block `if`, printing `if (c) f(); return 0;` as `if (!c) return 0; f(); return 0;` (authored C, gcc -O0, stack-protected) | P8 goto-quality, return duplication | `option rettriangle on\|off` |
 | `kuna-retshape-guards.xml` | an optimized function printed its source's `if (a \|\| b \|\| c) return 0;` as three guards with the same `return 0` (authored C, gcc -O2, the fixture loaded whole); two guards each checking a call's result stay two | P8 goto-quality, print-tree edit after final structuring | `option returndup auto\|record` |
 | `kuna-guardfold.xml` | an optimized function printed its source's `if (bits > 16 \|\| s->bits + bits > 32) return -2;` as two guards with the load and the sum between them (authored C, gcc -O2, the fixture loaded whole); a test comparing a named entry with a parameter keeps its own guard, and Rust output (no comma operand) keeps both guards | P8 goto-quality, print-tree edit after final structuring | `option guardfold on\|off` |
@@ -2313,6 +2331,12 @@ a `MEMORY_BASIC_INFORMATION` cleared member by member goes to
 Main printed `char FindFileData [320]` read through casts and eight scalars, and fails
 all but #2.
 
+`kuna-callerbalance.xml` checks a clean-room i386 PE whose functions call imports that
+nothing declares, through a thunk or through the slot. In four functions the stack pointer
+at the `ret` proves what each callee pops, so the locals and arguments after the call are
+read at the right depth (#1 to #4). In the eight others it proves nothing, and they keep
+the text the solver's guess gave (#5 to #11).
+
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
 (#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed
@@ -2437,3 +2461,20 @@ word after a masked index can overwrite it.
 bytes is stepped by 8 bytes in C too, not by one record.
 `kuna-pointer-compare-reversal.xml` checks that a test which structuring reverses keeps
 the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
+`kuna-choicestore.xml` checks that a value is read behind a store that may change it,
+where two choices in a row move the store's pointer.
+`kuna-zero-shift.xml` checks on x86-64 that functions with a declared prototype
+return 0 for zero shifted left, right or arithmetically right by an unknown count,
+and that one shifted by the same count keeps its shift.
+
+`kuna-zero-shift-effects.xml` checks that a call and a volatile read stay when the
+count they made is no longer used, and that a zero stored through a declared
+`int4 *` keeps that type.
+
+`kuna-zero-shift-prototype.xml` checks that a shift of zero stays when it shows an
+undeclared prototype: its count is a parameter, directly, derived or spilled to the
+frame, or its result reaches the return through a merge, a copy, the frame or an
+op that would fold with it. One that shows neither folds, also when the return
+reads it through an op that stays.
+`kuna-zero-shift-sub.xml` checks on MIPS, where `$zero` is a constant from the start,
+that one subtracted from the returned value stays too.

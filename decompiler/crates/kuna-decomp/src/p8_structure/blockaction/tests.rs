@@ -478,6 +478,31 @@ fn cross_edge_forces_goto_and_terminates() {
     assert_fully_collapsed(&g, root);
 }
 
+#[test]
+fn held_loop_conditions_fold_once_no_jump_is_left_to_cut() {
+    use crate::p8_structure::kuna_loopcond::Rule;
+
+    let successors: [&[usize]; 9] = [&[1], &[2], &[1, 3], &[5, 4], &[], &[6], &[3, 7], &[5, 8], &[2, 6]];
+    for flips in 0..1 << successors.len() {
+        let (mut g, root, b) = build_graph(successors.len());
+        g.set_start_block(root, b[0]);
+        for (from, to) in successors.iter().enumerate() {
+            let mut to = to.to_vec();
+            if flips & (1 << from) != 0 {
+                to.reverse();
+            }
+            for at in to {
+                g.add_edge(b[from], b[at]);
+            }
+        }
+        label_loops_and_doms(&mut g, root);
+
+        let mut collapse = CollapseStructure::new(&mut g, root).with_loop_cond(Some(Rule::Prefer));
+        assert!(collapse.collapse_all().is_ok(), "stopped early with flips {flips:#b}");
+        assert_fully_collapsed(&g, root);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // LoopBody ordering / comparators
 // ---------------------------------------------------------------------------

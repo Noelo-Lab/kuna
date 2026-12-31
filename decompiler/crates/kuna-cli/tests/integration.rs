@@ -156,6 +156,9 @@ mod thumb_forwarded_return;
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
+#[path = "odd_sign_extension_cli.rs"]
+mod odd_sign_extension_cli;
+
 #[path = "thumbswitch_guards.rs"]
 mod thumbswitch_guards;
 
@@ -862,6 +865,9 @@ mod xrefs_unread_tables;
 
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
+
+#[path = "pair_in_place_cli.rs"]
+mod pair_in_place_cli;
 
 #[path = "zext_pair_returns.rs"]
 mod zext_pair_returns;

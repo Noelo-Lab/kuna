@@ -1207,6 +1207,9 @@ impl Rule for RuleScarry {
 /// `RuleTrivialShift` — `V << 0 => V`, `V << #64 => 0` (C++ `RuleTrivialShift`).
 /// (kuna) `V s>> #64 => V s>> #63`: every bit is the sign bit either way, and C
 /// defines no shift by the width of the promoted operand.
+///
+/// kuna also folds `0 << V => 0`, which holds for every count and direction,
+/// unless the shift shows an undeclared prototype ([`crate::kuna_zeroshift`]).
 #[derive(Clone, Default)]
 pub struct RuleTrivialShift;
 
@@ -1225,13 +1228,21 @@ impl Rule for RuleTrivialShift {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        let in0 = op_in(data, op, 0).expect("RuleTrivialShift: null in0");
+        if vn_is_constant(data, in0)
+            && vn_offset(data, in0) == 0
+            && !crate::kuna_zeroshift::shows_prototype(data, op)
+        {
+            data.op_remove_input(op, 1);
+            set_opcode(data, op, OpCode::CPUI_COPY);
+            return 1;
+        }
         let constvn = op_in(data, op, 1).expect("RuleTrivialShift: null in1");
         if !vn_is_constant(data, constvn) {
             return 0; // Must shift by a constant
         }
         let val = vn_offset(data, constvn);
         if val != 0 {
-            let in0 = op_in(data, op, 0).expect("RuleTrivialShift: null in0");
             let bits = (8 * vn_size(data, in0)) as uintb;
             if val < bits {
                 return 0;
@@ -2784,6 +2795,44 @@ mod tests {
         let in0 = op_in(&fd, op, 0).unwrap();
         assert!(vn_is_constant(&fd, in0));
         assert_eq!(vn_offset(&fd, in0), 0);
+    }
+
+    #[test]
+    fn trivial_shift_of_zero_ignores_the_count() {
+        for opc in [OpCode::CPUI_INT_LEFT, OpCode::CPUI_INT_RIGHT, OpCode::CPUI_INT_SRIGHT] {
+            for (value, folds) in [(0, 1), (1, 0), (0x8000_0000, 0)] {
+                let mut fd = build_fd();
+                let v = fd.new_constant(4, value);
+                let amt = make_input(&mut fd, 0x104, 1);
+                let op = mk_op(&mut fd, 2, opc);
+                wire(&mut fd, op, v, 0);
+                wire(&mut fd, op, amt, 1);
+                assert_eq!(RuleTrivialShift.apply_op(op, &mut fd), folds, "{opc:?} {value:#x}");
+                assert_eq!(op_in(&fd, op, 0), Some(v));
+                if folds == 1 {
+                    assert_eq!(op_code(&fd, op), OpCode::CPUI_COPY);
+                    assert_eq!(op_num_input(&fd, op), 1);
+                } else {
+                    assert_eq!(op_code(&fd, op), opc);
+                    assert_eq!(op_in(&fd, op, 1), Some(amt));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trivial_shift_of_zero_stays_when_its_readers_are_too_many() {
+        for (readers, folds) in [(200, 1), (300, 0)] {
+            let mut fd = build_fd();
+            let zero = fd.new_constant(4, 0);
+            let amt = make_input(&mut fd, 0x104, 1);
+            let (op, out) = def_op(&mut fd, OpCode::CPUI_INT_LEFT, &[zero, amt], 4);
+            let other = make_input(&mut fd, 0x108, 4);
+            for _ in 0..readers {
+                def_op(&mut fd, OpCode::CPUI_INT_NOTEQUAL, &[out, other], 1);
+            }
+            assert_eq!(RuleTrivialShift.apply_op(op, &mut fd), folds, "{readers} readers");
+        }
     }
 
     #[test]

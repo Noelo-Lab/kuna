@@ -357,14 +357,10 @@ which drops one in-edge slot from every phi of a joined exit block — stop at t
 placeholder, leaving the phis behind it with one input more than their block has
 in-edges. Skipping the phi is the only correct choice — a phi's input must be
 defined on the incoming edge, so there is nowhere in the phi's own block the
-placeholder could legally go — but it has a visible cost: `mov rax,rsp` merges
-the unaffected input stack pointer into the same HighVariable as the register
-that copies it, and `HighVariable::has_name` (chapter 06) refuses to name a high
-carrying the stack pointer, so with no placeholder the leaf is printed from the
-member's own storage and renders a bare register or `Unique<hex>` name rather
-than `&Stack00000000`. Annotating the raw stack pointer on a phi's *incoming
-edge* would recover the frame-relative spelling, but upstream does not do it and
-it would be a new decision point, not part of this invariant.
+placeholder could legally go. The entry stack pointer has no variable of its own
+(`HighVariable::has_name`, chapter 06), so the read can still print as a bare
+register or `Unique<hex>` rather than `&Stack00000000`. The forced merge copies
+that value on the incoming edge so the phi itself has a variable (chapter 06).
 
 **Materializing an input over existing pieces (kuna, DIV-50).** The input a
 stack-empty read materializes may land on storage that already holds input
@@ -999,7 +995,7 @@ varnode and not to a `STORE`
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs (wrote_memory)`).
 
 A callee that itself makes a call had no complete walk at all, since the walk
-stops at a returning call. When its walk stopped there and nowhere else, the
+stops at a returning call. When its walk stopped there or at its bounds, and nowhere else, the
 callee's call tree answers instead, read as one walk over the union of its
 bodies (`kuna_callkeep.rs (read_tree)`): each body is read past its returning
 direct calls, and their targets join the tree, at most four calls deep and
@@ -1397,8 +1393,16 @@ lowest offset and the union of the traversal flags
 spill records taken back, while a slot was walked with less than its join. A
 slot written in one state is walked once, as before. Of 999 Tigress
 `Virtualize` samples this accounts for 63 of the 83 whose printed C computed
-something else, 57 of them with `--VirtualizeDispatch=direct`. A guard
-is born covering the **entire space**
+something else, 57 of them with `--VirtualizeDispatch=direct`.
+
+A phi joins its paths in the same way (`Meeting::Phi`). The walk goes through a phi
+once, so after `if (a) p++; if (b) p++; p[i & 7] = c;` the STORE had the base of the
+path taken first, which may be `buf + 1`. Its window then began behind `buf[0]`, and a
+later `buf[0]` printed the value from before the STORE. A path that comes back to the
+phi through the phi itself is the step of a loop and is left out. The walk is repeated
+at most eight times, which is enough for seven such choices in a row.
+
+A guard is born covering the **entire space**
 (`LoadGuard::set`: minimum 0, maximum the space's highest offset). A STORE
 whose pointer is still a free varnode cannot be classified yet: it is
 conservatively marked and queued (`heritage.rs (Heritage::protect_free_stores)`),
@@ -2614,7 +2618,7 @@ group):
 |---|---|---|
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_1.rs` | dead-op pruning, term ordering, bit-mask algebra, SUBPIECE motion through phis/INDIRECTs | `RuleEarlyRemoval` (the all-opcode dead-op reaper, gated by §3.1's dead-definition gate), `RuleCollectTerms`, `RuleAndMask`/`RuleShiftBitops`, `RulePullsubMulti`/`RulePushMulti`, `RuleIntLessEqual` (§3.5 compareform), `RuleRangeMeld`, `RulePiece2Zext` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_2.rs` | logical ops through extensions/pieces, double-op fusion, zext elimination | `RuleAndCommute`, `RuleAndCompare`, `RuleDoubleShift`, `RuleConcatShift`, `RuleLeftRight`, `RuleZextEliminate`, `RuleBooleanUndistribute`, `RuleFloatRange` |
-| `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs` | boolean normalization, phi/INDIRECT collapse, constant folding, reassociation | `RuleMultiCollapse`, `RuleIndirectCollapse`, `RuleCollapseConstants` (the OpBehavior constant evaluator), `RulePropagateCopy`, `RuleAddMultCollapse`, `RuleSborrow`, `RuleShift2Mult` |
+| `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs` | boolean normalization, phi/INDIRECT collapse, constant folding, reassociation | `RuleMultiCollapse`, `RuleIndirectCollapse`, `RuleCollapseConstants` (the OpBehavior constant evaluator), `RulePropagateCopy`, `RuleAddMultCollapse`, `RuleSborrow`, `RuleShift2Mult`, `RuleTrivialShift` (a zero count, a count past the width, and in kuna a zero operand with any count unless `kuna_zeroshift.rs (shows_prototype)` finds that the count may be an undeclared parameter or the result reaches an undeclared return) |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_4.rs` | the SUBPIECE/ZEXT/CONCAT commuting family, piece reassembly, stack-var promotion | `RuleSubCommute`, `RuleConcatZext`, `RuleSubCancel`, `RuleHumptyDumpty`/`RuleDumptyHump`, `RuleLoadVarnode`/`RuleStoreVarnode` (oppool2, group `stackvars`), `RuleSwitchSingle`, `RuleCondNegate` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_5.rs` | comparisons against extremal constants, equation solving, the pointer-recovery trio | `RuleLess2Zero`, `RuleSLess2Zero`, `RuleEqual2Constant`, and oppool2's `RulePtrArith`/`RuleStructOffset0`/`RulePushPtr` (all no-ops until `ActionStartTypes` flips `has_type_recovery_started` — chapter 05 owns what they build) |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_6.rs` | pointer-op undo, division strength-reduction inversion, cleanup arithmetic | `RulePtraddUndo`/`RulePtrsubUndo`, `RuleDivOpt`/`RuleDivTermAdd`/`RuleSubNormal` (recover `/`, `%` from magic-number multiplies), cleanup-pool `RuleMultNegOne`/`RuleAddUnsigned`/`RuleSubRight`/`RulePieceStructure` |
@@ -4493,7 +4497,11 @@ satisfy the two-block merge condition
    provably identical or complementary —
    `decompiler/crates/kuna-decomp/src/substrate/expression.rs
    (BooleanExpressionMatch::verify_condition)` matches the boolean expressions
-   structurally (complement flips which path is "true");
+   structurally (complement flips which path is "true"). Two tests of
+   `flags & mask` can compute the AND separately if both inputs are the
+   same SSA values or equal constants. This does not extend to address-tied,
+   persistent or volatile inputs, or inputs defined by a marker such as
+   MULTIEQUAL. Two polls of the same address need not read the same value;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
@@ -5465,7 +5473,13 @@ the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
 the last entry from the recovered table. A comparison that some assignment
-distinguishes, such as `x * (x + 2) & 1`, is left alone too. Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
+distinguishes, such as `x * (x + 2) & 1`, is left alone too. So is one that
+reads the address of a stack slot in a function that realigns its frame
+(`and esp,-32`) or rounds an address to more than the entry alignment
+(`kuna_framealign.rs (frame_distances_are_exact)`): the rounded address has one
+fixed offset here, but its distance to the rest of the frame depends on the
+caller, so `(unsigned)&a - 80 == (unsigned)loc` is true for some callers and
+false for others (`tests/stages/kuna-opaquepredicate-realigned.xml`). Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
 folds on the same proof, including when it is one half of a flag-derived
 `<=`. The option is off by default because the predicate is part
 of what the binary does: with it folded, the output no longer shows that the
@@ -5817,7 +5831,9 @@ address keep the existing removal rules.
 **Block-graph cleanup** (mainloop tail): `ActionUnreachable` deletes blocks
 flow cannot reach (`Funcdata::remove_unreachable_blocks`); `ActionDoNothing`
 (repeat-apply) and `ActionLateDoNothing` splice out empty do-nothing blocks
-early and late; `ActionRedundBranch` removes a branch whose target join adds
+early and late (the late one keeps one of two empty arms, since without either
+their branch would lead twice to one block, and no `if` around it could be
+structured); `ActionRedundBranch` removes a branch whose target join adds
 nothing (the redundant-join splice); and `ActionDeterminedBranch` converts a
 CBRANCH whose condition has simplified to a constant into an unconditional
 branch, severing the dead edge

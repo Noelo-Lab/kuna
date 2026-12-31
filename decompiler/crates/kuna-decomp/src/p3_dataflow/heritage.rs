@@ -2142,8 +2142,17 @@ impl Heritage {
                     }
                 }
             }
+            // (kuna) The function reads the register after the call, and the callee leaves it
+            // alone: the value crosses the call as in a register the convention does not
+            // mention. See [`crate::p4_calls::kuna_argkeep::keeps_for_itself`].
+            let kept = !preserved
+                && (effecttype == effect_type::KILLEDBYCALL
+                    || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
+                && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
+            } else if kept {
+                effecttype = effect_type::UNKNOWN_EFFECT;
             }
             if effecttype == effect_type::UNKNOWN_EFFECT
                 && crate::p4_calls::kuna_msvcbyval::constructs(&constructed, op, &spc, addr.get_offset(), size)
@@ -2164,7 +2173,7 @@ impl Heritage {
             // tracks whether this range became a fresh output trial (controls the
             // `markIndirectCreation` in0 flag).
             let mut possibleoutput = false;
-            if !preserved && fc.is_output_active() && tryregister {
+            if !preserved && !kept && fc.is_output_active() && tryregister {
                 let output_character = fc.proto().characterize_as_output(&trans_addr, size);
                 if output_character != Containment::NoContainment {
                     if effecttype != effect_type::KILLEDBYCALL && fc.proto().is_auto_killed_by_call() {
@@ -5802,6 +5811,7 @@ impl Heritage {
         free_stores: &mut Vec<crate::context::OpId>,
         check_free_stores: bool,
     ) -> bool {
+        use super::kuna_spillstate::{Meeting, SpillStates};
         use kuna_num::opcodes::OpCode;
 
         /// One node of the DFS over stack-pointer descendants (C++
@@ -5821,8 +5831,9 @@ impl Heritage {
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
         let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
-        let mut states = super::kuna_spillstate::SpillStates::default();
+        let mut states = SpillStates::default();
         let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
+        let new_stores = self.store_guard.len();
 
         let num_sb = spc.num_spacebase();
         loop {
@@ -5852,7 +5863,7 @@ impl Heritage {
                                 continue;
                             }
                             self.pointer_spills.push((slot, size));
-                            let (offset, traversals) = states.walk((slot, size), (offset, traversals));
+                            let (offset, traversals) = states.walk(Meeting::Slot(slot, size), (offset, traversals));
                             let at = Address::new(Rc::clone(spc), slot);
                             let reads: Vec<crate::context::VarnodeId> = fd
                                 .vbank()
@@ -5876,13 +5887,18 @@ impl Heritage {
                     let cur_spilled = cur.spilled;
 
                     let out_vn = fd.obank().get(op).and_then(|o| o.get_out());
+                    let code = fd.obank().get(op).expect("discover: stale op").code();
                     if let Some(ov) = out_vn {
+                        // (kuna) A path that comes round through the phi itself is a step of a loop.
+                        if code == OpCode::CPUI_MULTIEQUAL && !path.iter().any(|node| node.vn == ov) {
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            states.meet(Meeting::Phi(ov), state);
+                        }
                         let marked = fd.vbank().get(ov).map(|v| v.is_mark()).unwrap_or(false);
                         if marked {
                             continue; // Don't revisit Varnodes
                         }
                     }
-                    let code = fd.obank().get(op).expect("discover: stale op").code();
 
                     // Helper to push the next node onto the path (or flag unknown
                     // stack storage if the output has no further descendants but
@@ -5909,7 +5925,7 @@ impl Heritage {
                                 unknown_stack_storage = true;
                                 if let Some(v) = fd.vbank().get(ov).filter(|v| Rc::ptr_eq(v.get_space(), spc)) {
                                     spills.push((v.get_offset(), v.get_size(), $newoff, $newtrav));
-                                    states.meet((v.get_offset(), v.get_size()), ($newoff, $newtrav));
+                                    states.meet(Meeting::Slot(v.get_offset(), v.get_size()), ($newoff, $newtrav));
                                     if !cur_spilled {
                                         self.direct_spills.push(v.get_offset());
                                     }
@@ -5996,7 +6012,9 @@ impl Heritage {
                                 Some(v) => v,
                                 None => continue,
                             };
-                            descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let (offset, traversals) = states.walk(Meeting::Phi(ov), state);
+                            descend_into!(ov, offset, traversals);
                         }
                         OpCode::CPUI_LOAD => {
                             // If ANY path had a traversal (non-constant ADD or MULTIEQUAL),
@@ -6042,7 +6060,8 @@ impl Heritage {
             if !states.repeat() {
                 break;
             }
-            for guard in self.load_guard.split_off(found.0) {
+            let stores = self.store_guard.split_off(new_stores);
+            for guard in self.load_guard.split_off(found.0).into_iter().chain(stores) {
                 fd.op_clear_spacebase_ptr(guard.op);
             }
             self.pointer_spills.truncate(found.1);

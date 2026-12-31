@@ -523,6 +523,36 @@ TC176x targets are unchanged.
 On the TC29x target the peripheral register blocks its processor spec lists are volatile
 too. Data RAM, program RAM and flash are not.
 
+TriCore `SH.H` and `SHA.H` take a signed five-bit count for both halves, and `SHA`
+sets C when it shifts a one out. `BMERGE` and `BSPLIT` are opaque, but their result is
+the output of the operation. A variable
+shift computes both directions, each with a count from 0 to 31, so the printed C never
+shifts by a negative count or by 32.
+
+TriCore `MUL`, `MADD` and `MSUB` extend both factors before they multiply. Shift,
+rounding, accumulation and saturation then work on the exact value: 64 bits for a word
+product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 times -1
+saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
+of the manual states.
+
+TriCore `ITOF` and `UTOF` are float casts. The conversions to an integer are not casts:
+`FTOI`, `FTOIZ`, `FTOU` and `FTOUZ` give 0 for a NaN and the nearest limit for a value out
+of range, and `FTOI` and `FTOU` round as PSW.RM says, ties to even after reset. They stay
+opaque, as do `FTOQ31`, `FTOQ31Z`, `Q31TOF`, `PACK` and `UNPACK`, with their result as output.
+`QSEED.F` is opaque too: it gives an estimate of the reciprocal square root, which code
+refines with further products.
+
+`LDLCX` and `LDUCX` load the registers of a TriCore context from the area they
+address. `STLCX` and `STUCX` stay named operations on their area: sixteen visible
+stores would make every argument register a parameter. `SVLCX` and `BISR` take their area from
+a free list, and `RSLCX` returns one to it, so those areas have no address in the
+function: `restoreLowerContext()` stands for the released area, and each register
+is a load at its place in it. A load that nothing reads disappears.
+
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand
@@ -566,6 +596,14 @@ with the linear sum and none with the mask. In 16-bit protected mode an address
 is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
+
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
+(`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
+source and the immediate alone, as the VEX forms do. With the destination among
+the inputs, an instruction after a call read the register's old value, and the
+call was given a result (`tests/stages/kuna-x86-one-source.xml`).
 
 An x86-64 REX prefix applies only as the last prefix before the opcode. The CPU
 ignores one that a legacy prefix follows (`0x66`, `0x67`, `F2`, `F3`, `F0`, or a
@@ -1134,7 +1172,9 @@ middle of an already-decoded instruction is a *reinterpretation* (warn, or
 throw under `error_reinterpreted`). An artificial halt
 (`flow.rs (FlowInfo::artificial_halt)`) is a synthesized RETURN annotated with
 its cause (`unimplemented`/`badinstruction`/`noreturn`/`missing`), so the CFG
-always terminates cleanly and the printer can attribute the truncation.
+always terminates cleanly and the printer can attribute the truncation. The
+function keeps whether its flow met either decode error
+(`decompile_drive.rs (generate_flow_once)`), as C++ `followFlow` does.
 
 **(kuna) A decode-failure halt says so (`kuna_decodehalt.rs`, always on).**
 Three of the four halt causes are decode failures rather than program returns:

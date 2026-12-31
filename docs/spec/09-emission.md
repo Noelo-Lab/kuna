@@ -2718,6 +2718,10 @@ one byte) asks the cast question of the element, so it prints `(int)b[0]`
 where it printed the functional `ZEXT14(b[0])`
 (`printc.rs (sext_zext_facing_types)`).
 
+(kuna) The sign extension of a value of 3, 5, 6 or 7 bytes prints as shifts, `(int)(x << 8) >> 8`
+(`printc.rs (odd_sign_extension)`). C has no such integer: `undefined3` is an `unsigned int`, and
+`(int)CONCAT12(a,b)` lost the sign. `kuna-cli/tests/odd_sign_extension_cli.rs` pins it.
+
 **Which symbols enter the partial walk.** Upstream routes *every* partial cover
 of a mapped Symbol through that walk — the walk itself decides, per type, what
 token describes the access — and kuna does the same: STRUCT, UNION and ARRAY
@@ -2944,7 +2948,10 @@ the translator's register-name shortcut disabled. Copy propagation can merge
 the input stack pointer with register and unique-space members; printing each
 member's own address would otherwise make one value appear under unrelated,
 undeclared names such as `RAX` and `Unique10000064`. This spelling change does
-not synthesize the definition that may be absent after the merge.
+not synthesize the definition that may be absent after the merge. At a join,
+P6 first copies an incoming entry stack pointer on its edge (§6.4). The
+variable that changes after the join has its own name, so only the read of
+the stack pointer uses this spelling.
 
 The same leaf serves the **spacebase** arm of `printc.rs
 (PrintC::op_ptrsub_ir)`. A `PTRSUB(sp, off)` is a reference into the stack (or

@@ -1399,7 +1399,15 @@ fn generate_flow_once(
     // addresses to the basic-block out-edges (the `target` surface is
     // `FlowInfo::target`).  Drive it before the FlowInfo is consumed.
     let target_snapshot = flow.target_index_snapshot();
+    let ran_into = [
+        (flow.has_unimplemented(), funcdata_flags::unimplemented_present),
+        (flow.has_bad_data(), funcdata_flags::baddata_present),
+    ];
     let mut data = flow.data;
+    // C++ followFlow ends with these two flags. A function that is followed again answers anew.
+    for (seen, flag) in ran_into {
+        if seen { data.set_flag_raw(flag) } else { data.clear_flag_raw(flag) }
+    }
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
     // A callee followed inside a caller's contract is held to the caller's
