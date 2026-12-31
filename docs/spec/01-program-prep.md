@@ -219,6 +219,20 @@ replaces the base for later data addresses. Start records carry either CS:IP
 or a linear address. Data payload lengths do not set the address unit: an
 input profile decides where to map the unscaled addresses and what gaps mean.
 
+The CLI, console and browser share the AVR flash profile
+(`decompiler/crates/kuna-console/src/kuna_avrhex.rs (Flash::map)`). A leading
+colon after whitespace selects the record reader, unless the caller explicitly
+requests a raw image. `targets` reports which parts can hold all the bytes;
+the user selects the actual part, including its flash size. Addresses are flash
+bytes, halved once into `code` words after every record is joined, so a record
+may end mid-word. The same bytes are mapped by byte in `codebyte`, as far as the
+target's `LPM` reaches. Gaps and data memory stay unmapped: nothing reads there
+as zero, no value folds from there, and half a word is never decoded. The
+cross-reference walk still records an instruction's reference to a memory it
+names, mapped or not. A function selected as the source of references starts
+its own walk, even if the reset jump reaches it before any call does
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (mapped_operands)`).
+
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage)` is the
 real-binary `LoadImage` backend — the substitution for upstream's GPL-licensed
 BFD loader (`LoadImageBfd`), rebuilt on the permissive `object` crate with the C++
@@ -473,6 +487,14 @@ register that a function only hands on to a call is not shown as its parameter. 
 method declared `stdcall` whose caller has registers in use can show those too. A
 record of more than 4 bytes, which Delphi passes by its address in a register, goes
 on the stack where a prototype declares it by value. A delayed import has no name.
+
+One more limit is older than this rule and holds for every 32-bit PE. A call through an
+import's thunk (`jmp [slot]`) whose import has no declaration is taken to pop nothing,
+because the guess that counts the caller's pushes (`kuna_calleepopslot.rs
+(guess_extra_pop)`) is made for a call through the slot itself. Only a function whose own
+returns prove every pop in it escapes this (chapter 04, `kuna_callerbalance.rs
+(correct_guesses)`). Using the guess for thunks is no fix: it takes the outgoing arguments
+a GCC frame stores before a `__cdecl` import for pushes that the import pops.
 
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
@@ -1913,7 +1935,10 @@ container and is painted as such; `ARM` may interwork on every container; and
 machine `0x1c2` is read as its container family names it — `THUMB` on a PE,
 painted wholly Thumb, and `ARMTHUMB_MIXED` on a TE, interworking — a decision
 made once there rather than in each loader. Where the policy leaves the mode to
-the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk
+the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk,
+and so does an ELF's odd `e_entry` where no function or mapping symbol states an
+instruction set, the image is not Thumb throughout, and no Thumb `main` lies before
+the entry, whose own paint reaches it (`elf_bare_thumb_entry` there),
 (`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_thumb_flow)`,
 always on), run at the deferred analysis commit after image-scoped overlays so
 it follows the effective instruction stream: it seeds `TMode=1` over each
@@ -10669,7 +10694,11 @@ call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
 executable ranges; on a failed or zero-length decode it advances to the next
 instruction-alignment boundary rather than stopping, so a run of data costs
-resynchronization instead of the rest of the range. Those targets join the
+resynchronization instead of the rest of the range. When the sweep needs
+only direct calls, SLEIGH can omit non-call operations whose operands are
+all fixed. It still resolves the same constructors, context changes, labels
+and delay slots. Delayed instructions and the recursive descent get full
+p-code. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
 inventory can only grow.
@@ -11211,6 +11240,15 @@ for `tailcallentry`), or when the bracket rule above refuses it; then nothing is
 and its body is consumed, as for the undecoded exception filters and handlers between
 the blocks of an MSVC function. The block is real code all the same, so the resumed walk
 (above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
+
+**(kuna) A candidate inside a Hexagon packet starts where its packet does**
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_packetstart.rs (start)`, always on
+with `aif`). The instructions of a packet run together, so none but the first can be an
+entry. The last instruction of each packet notes in `ReturnAddr` where the packet ends;
+an instruction in front of the candidate that does not is part of its packet. The entry
+goes to the first of them. If one is already part of another function, the candidate is
+refused. A packet has at most four instructions; a longer one is data, and the candidate
+stays.
 
 Compilers also keep data in `.text` in front of a function, and most of it decodes as
 code that runs into the function: switch tables, strings, the floating-point factors
@@ -13529,6 +13567,15 @@ are named as a serial run names them whatever the order, and on musl `libc.so`
 (and its stripped copy) and `libstdc++.so` for ARM the output is byte-identical
 with and without the chain.
 
+(kuna) **Relative skips** (always on). Hexagon `if (p0) jump` lifts to a p-code
+relative `CBRANCH` past its own `BRANCH`, to the end of the instruction. That is
+a way on to the next instruction although the last op is a `BRANCH`, so
+`classify` gives the jump a target and a fall-through, as any conditional branch
+has. Without the fall-through, a function whose return is behind such a jump
+looked like an endless loop, was taken for no-return, and its callers lost all
+the code after the call. A skip over a `RETURN` or `BRANCHIND` is one of the
+instruction's flows, in the form of ARM's `bxne lr`.
+
 (kuna) **Condition skips** (always on). SLEIGH lifts a predicated instruction (`ldrne`,
 `moveq`, `popeq {..,pc}`, `bxne r3`, an instruction in a Thumb `it` block) to a
 `CBRANCH` to the next instruction ahead of its own ops: the path where the
@@ -14594,7 +14641,10 @@ from the Known-flagged functions, then sweep the call graph to a fixpoint with
 no-return only when its last *real* instruction — trailing NOP padding skipped,
 closing exactly the blind spot above — is a CALL or tail JMP to a terminal-set
 member, AND no RETURN exists in the body, AND no computed jump exists, AND every
-static branch target stays inside the reachable body or is itself terminal. A
+static branch target stays inside the reachable body or is itself terminal, AND no
+path goes on in code the Listing has not read. It reads nothing after a wait for an
+interrupt (x86 `HLT`) or from bytes it cannot decode, so a return there does not
+show, and the reachability walk below decides. A
 conditional last instruction (a `jcc`, a predicated call), or one that both calls
 and branches (a SPARC call and its continuation), does not qualify: only direct
 call targets are callees, and the rule cannot tell whether a branch edge bypasses
@@ -14606,7 +14656,7 @@ which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
 
-On Go AMD64 ELF, `pclntab/kuna_gomcall.rs` independently identifies the
+In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that
 the entry lies within the Listing's executable ranges. The saved goroutine
 context can resume its caller. The propagation sweep skips that address
@@ -14998,7 +15048,7 @@ the C++ inheritance chain modeled by composition:
   while data and property addresses preserve it. Presentation converts an address with
   its own address space's word size; data-space `dat_<hex>` tokens retain the coordinate
   emitted in C rather than inheriting the code space's word size, and merge with a named
-  data label only when both the address space and presentation coordinate match. An
+  data label only when both the address space and byte offset match. An
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
@@ -15009,6 +15059,13 @@ the C++ inheritance chain modeled by composition:
   byte-backed without write access) and one segment; `get_readonly` reports only
   byte-backed regions without write access, so zero-filled regions read as zero
   bytes without folding into constants.
+  Each additional memory has its own non-executable regions and permissions.
+  `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
+  handles, not merely their indices. Flat section lists, segments and whole-image
+  walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  A hole in a secondary space ends a read; only instruction fetches in the primary
+  map can use padding. Emulated integer loads ask for the operand's own width,
+  so a final table entry needs no bytes from the next region.
 
 (kuna) **Image views for whole-image walks.**
 `decompiler/crates/kuna-analysis/src/kuna_imageview.rs (ImageView)` lets the

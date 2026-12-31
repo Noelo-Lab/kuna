@@ -1150,6 +1150,7 @@ struct ResolvedCtx {
 /// C++ `SleighBuilder : PcodeBuilder`: walks the parse tree and prepares data
 /// for final p-code emission (through the `PcodeCacher`).
 struct SleighBuilder<'a> {
+    only_direct_calls: bool,
     /// C++ `PcodeBuilder::labelbase`.
     labelbase: u32,
     /// C++ `PcodeBuilder::labelcount`.
@@ -1202,8 +1203,10 @@ impl<'a> SleighBuilder<'a> {
         self.uniqueoffset = (addr.get_offset() & u64::from(self.uniquemask)) << 8;
     }
 
-    /// C++ `SleighBuilder::generateLocation`.
-    fn generate_location(&self, vntpl: &VarnodeTpl) -> KunaResult<(VarnodeData, bool)> {
+    /// C++ `SleighBuilder::generateLocation`, resolved into pool slot `slot`.
+    /// Returns whether the operand is dynamic. Fill the slot directly to
+    /// avoid copying a temporary varnode for every operand.
+    fn generate_location(&mut self, vntpl: &VarnodeTpl, slot: usize) -> KunaResult<bool> {
         let (dynamic, space, size, raw) = crate::kuna_handleview::location(vntpl, &self.walker())?;
         let offset = if Rc::ptr_eq(&space, &self.const_space) {
             raw & calc_mask(size as i32)
@@ -1212,7 +1215,11 @@ impl<'a> SleighBuilder<'a> {
         } else {
             space.wrap_offset(raw)
         };
-        Ok((VarnodeData { space: Some(space), size, offset }, dynamic))
+        let vn = &mut self.cache.pool[slot];
+        vn.space = Some(space);
+        vn.offset = offset;
+        vn.size = size;
+        Ok(dynamic)
     }
 
     /// C++ `SleighBuilder::generatePointer`.
@@ -1343,23 +1350,15 @@ impl PcodeBuilder for SleighBuilder<'_> {
 
     /// C++ `SleighBuilder::dump(OpTpl *op)`.
     fn dump(&mut self, op: &OpTpl) -> KunaResult<()> {
+        if self.only_direct_calls && op.fixed_non_call() {
+            return Ok(());
+        }
         let isize = op.num_input();
-        let invars = self.cache.pool.len();
+        let invars = self.cache.allocate_varnodes(isize as u32);
         for i in 0..isize {
             let vn = op.get_in(i);
-            let (tmp, dynamic) = self.generate_location(vn)?;
             let slot = invars + i as usize;
-            if slot == self.cache.pool.len() {
-                self.cache.pool.push(tmp);
-                if dynamic {
-                    // The load needs its own operands. Leave the remaining
-                    // inputs together before appending the load's operands.
-                    self.cache.allocate_varnodes((isize - i - 1) as u32);
-                }
-            } else {
-                self.cache.pool[slot] = tmp;
-            }
-            if dynamic {
+            if self.generate_location(vn, slot)? {
                 let loadvars = self.cache.allocate_varnodes(2);
                 let load_op = self.cache.issued.len();
                 self.cache.issued.push(PcodeData {
@@ -1393,10 +1392,12 @@ impl PcodeBuilder for SleighBuilder<'_> {
             isize,
         });
         if let Some(outvn) = op.get_out() {
-            let (tmp, dynamic) = self.generate_location(outvn)?;
-            if dynamic {
-                let storevars = self.cache.allocate_varnodes(3);
-                self.cache.pool[storevars + 2] = tmp;
+            let out = self.cache.allocate_varnodes(1);
+            if self.generate_location(outvn, out)? {
+                // Reuse the output slot as the start of the STORE inputs.
+                let storevars = out;
+                self.cache.allocate_varnodes(2);
+                self.cache.pool.swap(out, storevars + 2);
                 self.cache.issued[thisop].outvar = Some(storevars + 2);
                 let store_op = self.cache.issued.len();
                 self.cache.issued.push(PcodeData {
@@ -1415,8 +1416,6 @@ impl PcodeBuilder for SleighBuilder<'_> {
                     self.generate_pointer_add(store_op, outvn)?;
                 }
             } else {
-                let out = self.cache.pool.len();
-                self.cache.pool.push(tmp);
                 self.cache.issued[thisop].outvar = Some(out);
             }
         }
@@ -2623,7 +2622,9 @@ impl SymbolWalkerChange for ParserWalkerChange<'_> {
         if loader.supplied_bytes(&addr, dst.len() as u32) != Some(true) {
             return Ok(false);
         }
-        if let Some(bytes) = loader.shared_bytes() {
+        // Only a windowed loader needs the flat image to avoid changing
+        // its read history. Other loaders can select a bank by address.
+        if let Some(bytes) = loader.read_window().and_then(|_| loader.shared_bytes()) {
             return Ok(bytes.fill_span(dst, start) == 0);
         }
         loader.load_fill(dst, &addr).map(|()| true)
@@ -2976,6 +2977,9 @@ impl Sleigh {
         // walker over the main context, baseState
         let mut builder = SleighBuilder {
             uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
+
+            // Delayed-call rewrites inspect neighboring operations.
+            only_direct_calls: contexts.len() == 1 && emit.only_direct_calls(),
             labelbase: 0,
             labelcount: 0,
             cur: WalkCursor::new(),

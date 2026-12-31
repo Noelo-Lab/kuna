@@ -102,8 +102,8 @@ c0c206ef e1c003ef 80c261ef 00c09f52
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="HEXFLOAT #1: a double product" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* a2;</stringmatch>
-<stringmatch name="HEXFLOAT #2: a product and a sum" min="1" max="1">return .*CONCAT44\(a1,a0\) \}\)\.to \* .*CONCAT44\(a3,a2\) \}\)\.to \+ a4;</stringmatch>
+<stringmatch name="HEXFLOAT #1: a double product" min="1" max="1">return a0 \* a1;</stringmatch>
+<stringmatch name="HEXFLOAT #2: a product and a sum" min="1" max="1">return a0 \* a1 \+ a2;</stringmatch>
 <stringmatch name="HEXFLOAT #3: a float quotient" min="2" max="2">return a0 / a1;</stringmatch>
 <stringmatch name="HEXFLOAT #4: the fast division and four near misses keep their estimate" min="5" max="5">reciprocal\(</stringmatch>
 <stringmatch name="HEXFLOAT #5: other middle products are no multiplication" min="1" max="1">dfmpyhh\(</stringmatch>

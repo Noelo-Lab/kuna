@@ -172,7 +172,7 @@ pub fn pointer_from_use(
 /// when at least one terminal use is a LOAD/STORE address and no use refuses.
 /// Breadth first makes the hop cap a property of the graph -- everything within
 /// [`HOP_CAP`] hops of the input is seen -- rather than of the traversal order.
-fn walk_is_base(data: &Funcdata, start: VarnodeId) -> bool {
+pub(super) fn walk_is_base(data: &Funcdata, start: VarnodeId) -> bool {
     let mut seen: HashSet<VarnodeId> = HashSet::new();
     // Breadth first, so a Varnode is recorded at its SHORTEST hop distance from
     // the input.  With a depth-first order the cap would depend on which path

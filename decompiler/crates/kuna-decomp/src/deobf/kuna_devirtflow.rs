@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use kuna_num::opcodes::OpCode;
 
+use super::kuna_devirtalias::renew_overwritten;
 use super::kuna_symemu::{merge_ite, split_over_symbols, symbol_pin, Emulator, Exit, InsnTrace, LiftedInsn, SymTarget, SymValues, VpcSource, FETCH_WINDOW};
 use super::kuna_symexpr::{ExprArena, ExprId, VarId, VarKind};
 use super::kuna_symstate::{live_pages, Diff, Loc, SymImage, State, SymLoc, PAGE_BYTES};
@@ -245,6 +246,8 @@ pub struct Abi {
     pub return_reg: u64,
     /// Registers (offset, size) an external call may clobber, besides the return register.
     pub clobbers: Vec<(u64, u8)>,
+    pub vector_clobbers: Vec<(u64, u8)>,
+    pub x87_stack: Vec<(u64, u8)>,
     pub flag_regs: (u64, u64),
     /// Registers the VPC heuristic considers (general purpose).
     pub gprs: Vec<u64>,
@@ -269,6 +272,9 @@ pub struct Abi {
     pub fixed_regs: Vec<(u64, u8, u64)>,
     /// Registers an external call may read.
     pub args: Vec<(u64, u8)>,
+    pub vector_args: Vec<(u64, u8)>,
+    pub vector_returns: Vec<(u64, u8)>,
+    pub x87_args: Vec<(u64, u8)>,
 }
 
 #[derive(Default)]
@@ -334,8 +340,10 @@ pub struct Explorer<'a> {
     forget_fresh: BTreeSet<NodeKey>,
     /// Nodes that paths reached after different external calls.
     fresh_epoch: BTreeSet<NodeKey>,
+    overwritten_apart: BTreeSet<NodeKey>,
     /// Nodes that paths reached with different copies of image memory.
     forget_copies: BTreeSet<NodeKey>,
+    regs_lost_apart: BTreeMap<NodeKey, BTreeSet<(u64, u8)>>,
     /// Symbolized locations some path reached with a value that is not one
     /// of a few constants: their recorded constants are not all they hold.
     sym_open: BTreeSet<(NodeKey, SymLoc)>,
@@ -513,7 +521,9 @@ impl<'a> Explorer<'a> {
             arm_ctxs: Vec::new(),
             forget_fresh: BTreeSet::new(),
             fresh_epoch: BTreeSet::new(),
+            overwritten_apart: BTreeSet::new(),
             forget_copies: BTreeSet::new(),
+            regs_lost_apart: BTreeMap::new(),
             sym_open: BTreeSet::new(),
             own_syms: BTreeMap::new(),
             call_epochs: 0,
@@ -640,7 +650,7 @@ impl<'a> Explorer<'a> {
                     if a.size != ps {
                         continue;
                     }
-                    let Some(v) = trace.op_out.get(a.op_index).copied().flatten() else { continue };
+                    let Some(v) = trace.loaded_value(a) else { continue };
                     if let Some((vb, p)) = self.arena.affine(v) {
                         if self.bytecode_pointer(&state, vb, p) {
                             promising = true;
@@ -958,7 +968,8 @@ impl<'a> Explorer<'a> {
         emu.track_sp = Some((self.abi.sp, self.abi.ptr_size));
         emu.watch_base = if self.config.trace.is_some() { self.sp0 } else { None };
         emu.stack_base = if self.abi.stack_args > 0 { self.sp0 } else { None };
-        emu.vpc = self.data_vpc.map(|(b, o)| VpcSource::Cell(b, o));
+        emu.frame = self.sp0;
+        emu.vpc =self.data_vpc.map(|(b, o)| VpcSource::Cell(b, o));
         while let Some(id) = worklist.pop_front() {
             if cfg.nodes.len() > self.config.max_nodes {
                 self.log.push("node limit reached".into());
@@ -1104,10 +1115,22 @@ impl<'a> Explorer<'a> {
             if entry.global_epoch != state.global_epoch && self.fresh_epoch.insert(key) {
                 self.new_syms += 1;
             }
+            if entry.region_epochs != state.region_epochs && self.overwritten_apart.insert(key) {
+                self.new_syms += 1;
+            }
             // Paths that copied different image memory disagree on every
             // unwritten byte of the copies: the node starts without them.
             if entry.copies != state.copies && self.forget_copies.insert(key) {
                 self.new_syms += 1;
+            }
+            let lost_apart = entry.regs_lost_apart(&state);
+            if !lost_apart.is_empty() {
+                let recorded = self.regs_lost_apart.entry(key).or_default();
+                let before = recorded.len();
+                recorded.extend(lost_apart);
+                if recorded.len() > before {
+                    self.new_syms += 1;
+                }
             }
             // The VPC is part of the key and never symbolized, as long as the
             // incoming path's VPC is the one the key names.
@@ -1134,7 +1157,6 @@ impl<'a> Explorer<'a> {
                 if self.exhausted() {
                     return id;
                 }
-                let sides = [a, b].map(|v| self.side_values(v, key, &d.loc));
                 if let Loc::Reg { off } = d.loc.loc {
                     if vpc_keyed && vpc_reg.is_some_and(|r| off >= r && off < r + self.abi.ptr_size as u64) {
                         continue;
@@ -1162,55 +1184,22 @@ impl<'a> Explorer<'a> {
                     }
                 }
                 // A difference inside a location already recorded is that location.
-                let set = self.to_symbolize.entry(key).or_default();
-                let mut d = d;
-                if let Some(cover) = set.keys().find(|l| covers(l, &d.loc)).copied() {
-                    d.loc = cover;
+                let cover = self.to_symbolize.get(&key).and_then(|set| set.keys().find(|l| covers(l, &d.loc)).copied());
+                let (mut d, mut a, mut b) = (d, a, b);
+                if let Some(loc) = cover.filter(|l| *l != d.loc) {
+                    a = read_loc(&mut entry, &mut self.arena, self.target, &loc);
+                    b = read_loc(&mut state, &mut self.arena, self.target, &loc);
+                    let ((za, oa), (zb, ob)) = (self.arena.known_bits(a), self.arena.known_bits(b));
+                    d = Diff { loc, known: (za & zb, oa & ob), ..d };
                 }
-                let is_new = !set.contains_key(&d.loc);
-                let k = self.sym_known.entry((key, d.loc)).or_insert(d.known);
-                let mut narrowed = (k.0 & d.known.0, k.1 & d.known.1);
-                let shrank = narrowed != *k;
-                if shrank {
-                    let n = self.sym_shrinks.entry((key, d.loc)).or_insert(0);
-                    *n = n.saturating_add(1);
-                    if *n >= 2 {
-                        let lost = (k.0 & !narrowed.0) | (k.1 & !narrowed.1);
-                        let keep = (1u128 << lost.trailing_zeros().min(127)) - 1;
-                        narrowed = (narrowed.0 & keep, narrowed.1 & keep);
-                    }
-                }
-                *k = narrowed;
-                let values = set.entry(d.loc).or_default();
-                let mut grew = false;
-                let mut open = false;
-                for side in sides {
-                    match side {
-                        Some(vs) => {
-                            for v in vs {
-                                if values.contains(&v) {
-                                    continue;
-                                }
-                                if values.len() < MAX_SYM_VALUES {
-                                    values.insert(v);
-                                    grew = true;
-                                } else {
-                                    open = true;
-                                }
-                            }
-                        }
-                        None => open = true,
-                    }
-                }
-                // The constants seen stand for every value the location
-                // takes only while no path brought anything else.
-                if open && self.sym_open.insert((key, d.loc)) {
-                    grew = true;
-                }
-                if is_new || grew || shrank {
-                    self.new_syms += 1;
-                    if self.stats.rounds > 3 && self.log.len() < 400 {
-                        self.log.push(format!("  round {} new sym at {:#x}/{:?}: {:?} new={is_new} grew={grew} shrank={shrank} known={:x?}", self.stats.rounds, key.addr, key.ctx, d.loc, d.known));
+                let recorded = self.to_symbolize.get(&key).into_iter().flat_map(BTreeMap::keys);
+                let overlapping: Vec<SymLoc> = recorded.filter(|l| **l != d.loc && overlap(l, &d.loc)).copied().collect();
+                self.record_values(key, d.loc, d.known, &[a, b]);
+                for loc in overlapping {
+                    let held = read_loc(&mut entry, &mut self.arena, self.target, &loc);
+                    let brought = read_loc(&mut state, &mut self.arena, self.target, &loc);
+                    if held != brought {
+                        self.record_values(key, loc, self.arena.known_bits(brought), &[brought]);
                     }
                 }
             }
@@ -1225,8 +1214,16 @@ impl<'a> Explorer<'a> {
             self.call_epochs += 1;
             self.clobber_call(&mut state, None);
         }
+        if let Some(frame) = self.sp0.filter(|_| self.overwritten_apart.contains(&key)) {
+            self.call_epochs += 1;
+            renew_overwritten(&mut state, frame, self.call_epochs);
+        }
         if self.forget_copies.contains(&key) {
             state.copies.clear();
+        }
+        if let Some(lost_apart) = self.regs_lost_apart.get(&key) {
+            self.call_epochs += 1;
+            state.lose_unwritten_regs(lost_apart.iter().copied(), self.call_epochs);
         }
         if let Some(locs) = self.to_symbolize.get(&key) {
             let with_known: Vec<(SymLoc, (u128, u128))> =
@@ -1277,6 +1274,57 @@ impl<'a> Explorer<'a> {
         }
         worklist.push_back(id);
         id
+    }
+
+    fn record_values(&mut self, key: NodeKey, loc: SymLoc, known: (u128, u128), values: &[ExprId]) {
+        let sides: Vec<Option<Vec<u128>>> = values.iter().map(|v| self.side_values(*v, key, &loc)).collect();
+        let set = self.to_symbolize.entry(key).or_default();
+        let is_new = !set.contains_key(&loc);
+        let k = self.sym_known.entry((key, loc)).or_insert(known);
+        let mut narrowed = (k.0 & known.0, k.1 & known.1);
+        let shrank = narrowed != *k;
+        if shrank {
+            let n = self.sym_shrinks.entry((key, loc)).or_insert(0);
+            *n = n.saturating_add(1);
+            if *n >= 2 {
+                let lost = (k.0 & !narrowed.0) | (k.1 & !narrowed.1);
+                let keep = (1u128 << lost.trailing_zeros().min(127)) - 1;
+                narrowed = (narrowed.0 & keep, narrowed.1 & keep);
+            }
+        }
+        *k = narrowed;
+        let values = set.entry(loc).or_default();
+        let mut grew = false;
+        let mut open = false;
+        for side in sides {
+            match side {
+                Some(vs) => {
+                    for v in vs {
+                        if values.contains(&v) {
+                            continue;
+                        }
+                        if values.len() < MAX_SYM_VALUES {
+                            values.insert(v);
+                            grew = true;
+                        } else {
+                            open = true;
+                        }
+                    }
+                }
+                None => open = true,
+            }
+        }
+        // The constants seen stand for every value the location
+        // takes only while no path brought anything else.
+        if open && self.sym_open.insert((key, loc)) {
+            grew = true;
+        }
+        if is_new || grew || shrank {
+            self.new_syms += 1;
+            if self.stats.rounds > 3 && self.log.len() < 400 {
+                self.log.push(format!("  round {} new sym at {:#x}/{:?}: {loc:?} new={is_new} grew={grew} shrank={shrank} known={known:x?}", self.stats.rounds, key.addr, key.ctx));
+            }
+        }
     }
 
     /// The differences of a merge outside the VPC cell, which the key names:
@@ -1883,7 +1931,7 @@ impl<'a> Explorer<'a> {
                     continue;
                 }
                 if a.size == ps && !t.forked {
-                    if let Some(c) = t.op_out.get(a.op_index).copied().flatten().and_then(|v| self.arena.is_const(v)) {
+                    if let Some(c) = t.loaded_value(a).and_then(|v| self.arena.is_const(v)) {
                         cell_loads.push((addr, c as u64));
                     }
                 }
@@ -2734,6 +2782,11 @@ impl<'a> Explorer<'a> {
             let u = self.arena.var(super::kuna_symexpr::VarInfo::new(VarKind::CallClobber { site, offset: off }, size, boolean));
             state.write_reg(off, u, size);
         }
+        let written = |ranges: &[(u64, u8)]| -> Vec<(u64, u8)> { ranges.iter().copied().filter(|&(off, size)| !kept(off, size)).collect() };
+        let vectors = written(&self.abi.vector_clobbers);
+        state.lose_regs(&vectors, self.call_epochs);
+        state.lose_regs(&written(&self.abi.x87_stack), self.call_epochs);
+        clobbered.extend(vectors);
         self.last_clobbers = Some(clobbered);
         state.stack_stores.clear();
         let nsp = match probed {
@@ -3084,14 +3137,21 @@ pub fn fuse_signed_compares(arena: &mut ExprArena, atoms: &mut Vec<ExprId>, targ
     }
 }
 
+fn starts_in_one_space(a: &SymLoc, b: &SymLoc) -> Option<(i128, i128)> {
+    match (a.loc, b.loc) {
+        (Loc::Reg { off: a }, Loc::Reg { off: b }) => Some((a as i128, b as i128)),
+        (Loc::Mem { base: in_a, off: a }, Loc::Mem { base: in_b, off: b }) if in_a == in_b => Some((a, b)),
+        _ => None,
+    }
+}
+
 /// Does `outer` contain every byte of `inner`?
 fn covers(outer: &SymLoc, inner: &SymLoc) -> bool {
-    let (o0, i0) = match (outer.loc, inner.loc) {
-        (Loc::Reg { off: a }, Loc::Reg { off: b }) => (a as i128, b as i128),
-        (Loc::Mem { base: ba, off: a }, Loc::Mem { base: bb, off: b }) if ba == bb => (a, b),
-        _ => return false,
-    };
-    o0 <= i0 && i0 + inner.size as i128 <= o0 + outer.size as i128
+    starts_in_one_space(outer, inner).is_some_and(|(o0, i0)| o0 <= i0 && i0 + inner.size as i128 <= o0 + outer.size as i128)
+}
+
+fn overlap(a: &SymLoc, b: &SymLoc) -> bool {
+    starts_in_one_space(a, b).is_some_and(|(a0, b0)| a0 < b0 + b.size as i128 && b0 < a0 + a.size as i128)
 }
 
 /// A copy routine's effect on its destination (`State::copy_in`, or the

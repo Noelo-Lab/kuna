@@ -397,6 +397,11 @@ fn get_input_cast_op(
             let cast = strat
                 .cast_standard(&reqtype, &curtype, false, care_ptr_uint)
                 .filter(|_| !(call && crate::p6_variables::kuna_libcslot::passes_as_its_record(&reqtype, &curtype)));
+            if opc == OpCode::CPUI_CALLIND && slot == 0 {
+                if let Some(ty) = crate::kuna_calltargettype::stated_target_cast(data, op, &curtype, cast.is_some()) {
+                    return Some(ty);
+                }
+            }
             crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
@@ -1197,8 +1202,9 @@ fn get_output_token_piece(data: &mut Funcdata, op: OpId) -> Rc<Datatype> {
     };
     let out_size = data.vbank().get(outvn).map(|v| v.get_size()).unwrap_or(1);
     let dt = data.vn_high_type_def_facing(outvn);
-    let meta = dt.get_metatype();
-    if meta == type_metatype::TYPE_INT || meta == type_metatype::TYPE_UINT {
+    // (kuna) A `CONCAT44(hi,lo)` is unsigned however its result is used, so a
+    // signed shift, comparison or conversion of one needs its cast.
+    if dt.get_metatype() == type_metatype::TYPE_UINT {
         return dt;
     }
     match data.get_arch().types_rc() {
@@ -1594,7 +1600,7 @@ impl Funcdata {
         let ct = match get_input_cast(self, strat, op, slot) {
             Some(c) => {
                 if let Some(before) = crate::kuna_structheadless::view_cast_before(self, op, slot, &c) {
-                    self.kuna_note_view_cast(op, slot, before);
+                    self.kuna_note_view_cast(op, slot, before, Rc::clone(&c));
                 }
                 c
             }

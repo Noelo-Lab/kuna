@@ -59,7 +59,6 @@ use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::type_class;
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
 use crate::p4_calls::kuna_calleereadarg::{PendingReadArg, Slot};
@@ -240,9 +239,10 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingImportArg> 
         return None;
     }
     let mut row: Vec<Option<Slot>> = Vec::new();
-    for e in fc.proto().model().input().get_entry().iter().filter(|e| {
-        e.get_type() == type_class::TYPECLASS_GENERAL && e.get_space().get_name() == "register"
-    }) {
+    for e in crate::p4_calls::kuna_passthrough::general_arg_entries(fc.proto().model())
+        .into_iter()
+        .filter(|e| e.get_space().get_name() == "register")
+    {
         let found = (0..active.get_num_trials()).find(|&i| {
             let t = active.get_trial(i);
             t.get_address().get_space().is_some_and(|s| s.get_name() == "register")

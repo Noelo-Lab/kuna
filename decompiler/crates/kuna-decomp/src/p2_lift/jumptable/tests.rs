@@ -409,6 +409,38 @@ fn isprune_unwritten_is_pruned() {
     assert!(JumpBasic::isprune(&fd, r));
 }
 
+fn jump_on_repeated_doubling(fd: &mut Funcdata, doublings: u32) -> OpId {
+    let mut value = mk_input(fd, 0x10);
+    for _ in 0..doublings {
+        let add = mk_op(fd, 2, 0x100, OpCode::CPUI_INT_ADD);
+        fd.op_set_input(add, value, 0).unwrap();
+        fd.op_set_input(add, value, 1).unwrap();
+        value = fd.new_unique_out(4, add).unwrap();
+    }
+    let jump = mk_op(fd, 1, 0x104, OpCode::CPUI_BRANCHIND);
+    fd.op_set_input(jump, value, 0).unwrap();
+    jump
+}
+
+#[test]
+fn determining_varnodes_are_common_to_every_path_of_a_shared_value() {
+    let mut fd = build_fd();
+    let doublings = 10;
+    let jump = jump_on_repeated_doubling(&mut fd, doublings);
+    let mut meld = PathMeld::new();
+    JumpBasic::find_determining_varnodes(&mut fd, &mut meld, jump, 0).unwrap();
+    assert_eq!(meld.num_common_varnode(), doublings as int4 + 1);
+}
+
+#[test]
+fn determining_varnodes_give_up_when_shared_values_multiply_the_paths() {
+    let mut fd = build_fd();
+    let jump = jump_on_repeated_doubling(&mut fd, MAX_DETERMINING_PATHS.ilog2() + 1);
+    let mut meld = PathMeld::new();
+    let err = JumpBasic::find_determining_varnodes(&mut fd, &mut meld, jump, 0).unwrap_err();
+    assert!(err.explain().contains("too many paths"));
+}
+
 #[test]
 fn duplicate_varnodes_detects_uniformity() {
     let mut fd = build_fd();

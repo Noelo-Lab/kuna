@@ -419,7 +419,7 @@ impl JumpModel for JumpModelConstSelect {
         Ok(false)
     }
 
-    /// Every destination must have loadable bytes behind it, or the table is
+    /// Every destination must have memory behind it, or the table is
     /// declined whole and the branch keeps the upstream `CALLIND` rendering:
     /// unlike a recovered LOAD table there is no partial answer worth keeping,
     /// and decoding an unmapped address is worse than reporting a call.
@@ -434,12 +434,7 @@ impl JumpModel for JumpModelConstSelect {
         if addresstable.is_empty() {
             return Ok(false);
         }
-        for a in addresstable.iter() {
-            if fd.get_arch().get_load_image_value(a, 4).is_err() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(addresstable.iter().all(|a| fd.get_arch().is_mapped_target(a)))
     }
 
     fn clone_box(&self) -> Box<dyn JumpModel> {

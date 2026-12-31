@@ -743,13 +743,15 @@ Four front-ends drive one engine assembly:
   listing's own: the fixed flow targets already harvested for the literal-pool
   fold (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs)`), restricted to
   the listed span, because a branch out of the range says nothing about the range.
+  A constant load can identify a pool only in the memory it reads. Its pointer
+  counts that memory's words; a direct storage operand already counts bytes.
   `--follow` (`decompiler/crates/kuna-console/src/disasm.rs (follow_rows)`) then
   decodes from every address flow from the start reaches, to a fixpoint over
   whatever the newly decoded rows themselves name: one re-anchor is not enough,
   because the instruction at a jumped-to address is commonly another jump over
   another decoy byte. A run steps forward while the instruction has a
   fall-through successor — the `xref_control_flow` last-op rule
-  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefs::harvest)`), where a
+  (`decompiler/crates/kuna-console/src/engine.rs (FixedRefSink)`), where a
   `goto` whose destination is the instruction's own fall-through is not a dead
   end, since SLEIGH gives the x86 `E8 00000000` get-PC idiom its own `goto`
   constructor — and stops at an address an earlier run already decoded, so no
@@ -2543,7 +2545,14 @@ globals a selected tail leaves out still bound a bare `dat_<hex>` label's dump, 
 a label it prints reads as it does in a tail that keeps them all. A streamed
 export gathers the names as each body is written, before it drops the text, and
 the operands as its sweep runs.
-The ranges exist only once the decompile has run, so a selected streamed export
+
+A `dat_<hex>` suffix is a byte offset. The data tail matches names, bounds
+dumps and reads bytes at that offset in the data space. Only the displayed
+address and the comparison with disassembly operands use the listing's
+units. For example, a raw CP1600 store at word 4 names `dat_8` in C, and
+its assembly data label is `dat_8:  ; 0x4`.
+
+The selected code ranges exist only once the decompile has run, so a selected streamed export
 sweeps during finalization instead of alongside the decompile. Its sweep is still
 the non-stream one without the variable comments, and its `.streaming` reads `asm:
 pending` until then. A whole-image export, streamed or not, is unchanged byte for
@@ -2812,6 +2821,7 @@ lowering) and applied by
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
+| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -4039,10 +4049,16 @@ overlap in memory, none of them ending on the last byte of a 64-bit space
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
 though an entry the caller places in one is still decoded, reading zeros,
 unless a context assignment reads its tokens: the map does not supply those bytes);
-at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
-to the default code space (unified-space targets; Harvard architectures with
-separate data spaces are not modeled). Addresses arrive in target address units
-and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+at least one executable region is present; and at least one entry or vector table seeds discovery.
+`Bootstrap::raw_regions` resolves `--raw-region SPACE:BASE:MODE:FILE` after the
+target selects its code space. Code banks join the primary file in that space;
+other dumps use `LoadMap::data_region`. A raw view for listing and byte queries
+does not require entries and performs no discovery.
+Ordinary regions, entries and vector tables attach to the default code space.
+`LoadMap::data_region` places non-executable regions in another SLEIGH memory
+space. Each space has its own address units and overlap checks. For example,
+AVR code word `0x100` and byte `0x200` in `mem` have the same byte offset but
+can hold different bytes. `MappedBytes` and `ImageView` walks report byte offsets;
 32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
 executable ranges. Read-only and literal-pool folding apply only to byte-backed
 regions without write access, so zero-filled RAM or ROM regions never fold to
@@ -4067,11 +4083,17 @@ exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
 across any table points at the same handler; explicit `LoadEntry` names win over
 table names even after symbol-name sanitization, and the first table keeps any
 CMSIS name two tables would both claim.
-A memory-map program exposes its regions through
+A memory-map program exposes its primary regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
+An access to a separate memory is indexed by that memory and its byte
+offset. An AVR `lds` from `mem` does not reference the flash byte at the
+same offset. When the default data and code spaces differ, a bare integer
+does not establish which memory it names. Direct storage operands outside
+the register file and constant load or store pointers do; the latter count
+the addressed memory's words.
 
 (kuna) **Pointer-slot scan.** `decompiler/crates/kuna-console/src/inspect.rs (pointer_slots)`
 scans an `ImageView` at a caller-supplied byte width (`1..=8`) for words at
@@ -4723,6 +4745,24 @@ entry's snapshot at this copy rather than written into the track base at load, s
 live track base already pins at the entry keeps the user's value while the other
 seeds are added.
 
+(kuna) `entry-register` values (`decompiler/crates/kuna-console/src/kuna_entryregister.rs`)
+are kept apart from both, in `Architecture::stated_entry_registers`, because the analyses
+of other functions read the track base. They join the snapshot of the one entry they name,
+in a drive no other drive contains, so a callee recovered for its caller's sake is recovered
+without them. A run of several functions decompiles the named one without the values first,
+and records for the others what that drive found
+(`decompiler/crates/kuna-console/src/project.rs (record_for_others)`). A stated value replaces the tracked bytes it
+covers and goes first, which is the entry `tracked_value` returns and the one whose COPY
+`ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
+stands for what the storage already holds and is not printed
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+the function that recovers where an indirect jump goes keeps the register it returns through
+as an input (`returned_through`): a return is recognized by that input, not by its value.
+For the same reason `returnbranch` does not read a RETURN whose register still holds, or
+holds again, the value stated for it as a jump to a known address
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (forget_entry_values)`).
+
 Two of those snapshots — the global-symbol query and the callee-prototype list —
 are whole-database derivations, so re-deriving them once per function dominates
 per-function cost as soon as the symbol table is large. On an 18 MB Windows PE
@@ -4923,7 +4963,7 @@ study summarized in `docs/history.md`; every row below is re-verified against th
 | rule pools → themselves | local fixpoint | any rule fires; opcode change rewinds the per-op rule walk | — | `decompiler/crates/kuna-decomp/src/infra/action.rs (ActionPool::process_op)` |
 | P2 → P2, jump-table recovery | reduced sub-query | `BRANCHIND` with unrecovered targets mid flow-follow | recovered table → `jumpvec`; the cloned partial is discarded | `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_jumptable_pipeline)`, driven from `decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (generate_ops_with_jumptables)` |
 | Band B → P3/P2, dead-code delay | restart + persisted hint | a free varnode reappears at an already-heritaged address after dead code was removed | `Override::insert_deadcode_delay` (+1) in P0 | `decompiler/crates/kuna-decomp/src/p3_dataflow/heritage.rs (bump_deadcode_delay)`; suppressed during jump-table recovery (the `is_jumptable_recovery_on` guards at its call sites) |
-| P4 → Band B, late prototype | restart + persisted hint | a resolved indirect call's prototype cannot be merged in place (`late_restriction` fails) | `Override::insert_indirect_override` — the re-flow rebuilds the CALLIND as a direct CALL | `decompiler/crates/kuna-decomp/src/p4_calls/fspec.rs (FuncCallSpecs::deindirect, FuncCallSpecs::force_set)` |
+| P4 → Band B, late prototype | restart + persisted hint | a resolved indirect call's prototype cannot be merged in place (`late_restriction` fails) | `Override::insert_resolved_call` — the re-flow rebuilds the CALLIND as a direct CALL, unless a multistage jump table added paths | `decompiler/crates/kuna-decomp/src/p4_calls/fspec.rs (FuncCallSpecs::deindirect, FuncCallSpecs::force_set)` |
 | (angr) P2 → P2, lowered switch | detect-then-restart, two halves | a comparison cascade recognized as a compiler-lowered switch after simplification | the recovered cascade record, in a store shared by both halves | detect in fullloop writes + requests restart, install in mainloop (before heritage) reads on the restarted run — `decompiler/crates/kuna-decomp/src/p2_lift/kuna_loweredswitch.rs (ActionLowerSwitchDetect, ActionLowerSwitchInstall)` |
 | P5 → P2, determined branch | in-loop re-entry | constant folding decides a conditional branch, removing a CFG edge | the simplified ops themselves | `decompiler/crates/kuna-decomp/src/p3_dataflow/coreaction_early.rs (ActionDeterminedBranch)`, inside mainloop |
 | (kuna/angr) P7/P8 structuring fallback | degraded re-run | the region structurer cannot collapse the graph to a single root | nothing; `sblocks` is re-seeded clean | `decompiler/crates/kuna-decomp/src/p8_structure/blockaction.rs (ActionBlockStructure)` falls back to `CollapseStructure` after `decompiler/crates/kuna-decomp/src/p8_structure/region_structurer.rs (run_region_structurer)` declines |

@@ -105,6 +105,9 @@ pub struct FuncResult {
     /// (kuna `calltargettype`) The calls through fields of synthesized records,
     /// which the project header declares where they all agree.
     pub field_calls: Vec<kuna_decomp::kuna_calltargettype::FieldDecl>,
+    /// (kuna `structheadless`) The records a call argument is cast from or to,
+    /// whose definitions the project header marks as aliased.
+    pub viewed_records: Vec<String>,
     pub line_mappings: Vec<LineMapping>,
     /// (kuna, issue #197) Every OTHER name this entry carries — a generic
     /// `sub_<addr>` placeholder, an ELF weak/strong twin, a PE
@@ -303,6 +306,79 @@ pub struct DecompileOptions {
     /// returns its results ([`decompile_targets_with`]) reconciles them itself;
     /// a pulled caller owns that step.
     pub want_pointer_arguments: bool,
+}
+
+/// Record what the decompile `fd` of the function at `entry` found that the
+/// decompiles of other functions read.
+fn record_for_others(
+    prog: &mut ConsoleProgram,
+    entry: &Address,
+    name: &str,
+    byte_address: u64,
+    fd: &mut Funcdata,
+    opts: &DecompileOptions,
+) {
+    // (kuna `narrowargs callers`) Record what this function passes at each call.
+    if prog.arch().kuna_callerargs.recording {
+        kuna_decomp::kuna_callerargs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleereginputs custom`) Record what this function read on
+    // entry and the calls it printed, for the two-sided decision.
+    if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+        kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `protoorder`) State what this function's recovery found for its callers.
+    if opts.park_recovered_proto {
+        let mode = prog.arch().protoorder;
+        let outcome = kuna_decomp::kuna_protoorder::park_recovered(
+            prog.arch_mut(),
+            entry,
+            name,
+            fd,
+            fd.get_func_proto(),
+            mode,
+        );
+        if protoorder_trace() {
+            match &outcome {
+                Ok(r) => eprintln!(
+                    "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
+                    r.pieces.intypes.len(),
+                    r.trimmed
+                ),
+                Err(reason) => eprintln!(
+                    "[protoorder] decline {name} @0x{byte_address:x} {}",
+                    reason.as_str()
+                ),
+            }
+        }
+    }
+    // (kuna `callrettype`) State what this function returns for its callers.
+    if opts.park_recovered_proto {
+        kuna_decomp::kuna_callrettype::record(prog.arch_mut(), entry, fd);
+        // (kuna `narrowret`) And the narrow value it returns zero-extended.
+        kuna_decomp::kuna_narrowret::record(prog.arch_mut(), entry, fd);
+        // (kuna `voidret`) And whether it returns nothing a caller reads.
+        kuna_decomp::kuna_voidret::record(prog.arch_mut(), entry, fd);
+        // (kuna `elemptr`) And which of its pointers are indexed buffers.
+        kuna_decomp::kuna_elemptr::state(prog.arch_mut(), entry, fd);
+        // (kuna `gottailcall`) And whether a tail call to it loses nothing.
+        kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleevote`) Record what this function passes at each call.
+    if prog.arch().kuna_calleevote.recording {
+        kuna_decomp::kuna_calleevote::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `structmerge flow`) And which pointers it passes on unchanged.
+    if prog.arch().kuna_structflow.recording {
+        kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `callbacktype`) Record every constant it hands to a
+    // declared callback slot.
+    if prog.arch().kuna_callbacktype.recording {
+        kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `elemptr`) Record what this function said about each global.
+    kuna_decomp::kuna_elemptr::record(prog.arch_mut(), fd);
 }
 
 /// Decompile each `(name, entry)` target in turn against the already-loaded
@@ -736,6 +812,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -782,6 +859,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -816,6 +894,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -858,10 +937,7 @@ pub fn decompile_pulled(
         // decompile below; the park needs the address afterwards.
         let park_entry = entry.clone();
         let replay = crate::assertions::has_symbol_scoped(prog, &name, single_target);
-        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
-        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
-        prog.arch_mut().kuna_record_names = replay;
-        let step = {
+        let drive = |prog: &mut ConsoleProgram| {
             let (arch, extent) = prog.arch_and_declared_extents();
             crate::decompile_step::decompile_one_prefollowed(
                 arch,
@@ -883,6 +959,21 @@ pub fn decompile_pulled(
                 &|vma, _| raw_return_override_owners.binary_search(&vma).is_err().then(|| extent(vma)),
             )
         };
+        // What other functions learn of this one is what holds without the register
+        // values stated for its entry, so with other functions in the run it is
+        // decompiled without them first.
+        let unstated = (!single_target)
+            .then(|| prog.arch_mut().stated_entry_registers.remove(&entry))
+            .flatten()
+            .map(|stated| {
+                let plain = drive(prog).result.ok();
+                prog.arch_mut().stated_entry_registers.insert(entry.clone(), stated);
+                plain
+            });
+        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
+        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        prog.arch_mut().kuna_record_names = replay;
+        let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
         // (kuna `--assert`) The symbol-scoped second pass. `name`/`type` name a
         // LOCAL, and a local does not exist until a decompile has produced it --
@@ -979,67 +1070,15 @@ pub fn decompile_pulled(
                 // would otherwise abort the WHOLE binary and discard every function
                 // already decompiled. Containing it here honors the per-function
                 // isolation contract (one bad function → one `error` record).
-                // (kuna `narrowargs callers`) Record what this function passes at each call.
-                if prog.arch().kuna_callerargs.recording {
-                    kuna_decomp::kuna_callerargs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleereginputs custom`) Record what this function read on
-                // entry and the calls it printed, for the two-sided decision.
-                if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
-                    kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `protoorder`) State what this function's recovery found for its callers.
-                if opts.park_recovered_proto {
-                    let mode = prog.arch().protoorder;
-                    let outcome = kuna_decomp::kuna_protoorder::park_recovered(
-                        prog.arch_mut(),
-                        &park_entry,
-                        &name,
-                        &fd,
-                        fd.get_func_proto(),
-                        mode,
-                    );
-                    if protoorder_trace() {
-                        match &outcome {
-                            Ok(r) => eprintln!(
-                                "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
-                                r.pieces.intypes.len(),
-                                r.trimmed
-                            ),
-                            Err(reason) => eprintln!(
-                                "[protoorder] decline {name} @0x{byte_address:x} {}",
-                                reason.as_str()
-                            ),
-                        }
+                match unstated {
+                    None => record_for_others(prog, &park_entry, &name, byte_address, &mut fd, opts),
+                    Some(Some(mut plain)) => {
+                        crate::kuna_entryregister::check_signature(prog, &park_entry, &plain, &fd);
+                        record_for_others(prog, &park_entry, &name, byte_address, &mut plain, opts);
                     }
+                    // As for a function that does not decompile, there is nothing to record.
+                    Some(None) => {}
                 }
-                // (kuna `callrettype`) State what this function returns for its callers.
-                if opts.park_recovered_proto {
-                    kuna_decomp::kuna_callrettype::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `narrowret`) And the narrow value it returns zero-extended.
-                    kuna_decomp::kuna_narrowret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `voidret`) And whether it returns nothing a caller reads.
-                    kuna_decomp::kuna_voidret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `elemptr`) And which of its pointers are indexed buffers.
-                    kuna_decomp::kuna_elemptr::state(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `gottailcall`) And whether a tail call to it loses nothing.
-                    kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleevote`) Record what this function passes at each call.
-                if prog.arch().kuna_calleevote.recording {
-                    kuna_decomp::kuna_calleevote::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `structmerge flow`) And which pointers it passes on unchanged.
-                if prog.arch().kuna_structflow.recording {
-                    kuna_decomp::kuna_structflow::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `callbacktype`) Record every constant it hands to a
-                // declared callback slot.
-                if prog.arch().kuna_callbacktype.recording {
-                    kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `elemptr`) Record what this function said about each global.
-                kuna_decomp::kuna_elemptr::record(prog.arch_mut(), &fd);
                 let original_display = fd.get_display_name().to_string();
                 if header_carries_types {
                     if let Some(display) = crate::kuna_projectfunctionnames::display(prog.arch(), &fd) {
@@ -1103,6 +1142,7 @@ pub fn decompile_pulled(
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
+                    let viewed_records = kuna_decomp::kuna_structheadless::viewed_records(&fd);
                     let mut variables =
                         if no_vars { Vec::new() } else { extract_variables(prog.arch(), &fd) };
                     // (kuna `structdefs`) The layout side of the same function:
@@ -1154,7 +1194,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1167,7 +1207,7 @@ pub fn decompile_pulled(
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 let flow = crate::kuna_coverage::output_flow(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1201,6 +1241,7 @@ pub fn decompile_pulled(
                         types,
                         globals,
                         field_calls,
+                        viewed_records,
                         line_mappings,
                         aliases,
                         object_location,
@@ -1233,6 +1274,7 @@ pub fn decompile_pulled(
                         stack_objects: Vec::new(),
                         globals: Vec::new(),
                         field_calls: Vec::new(),
+                        viewed_records: Vec::new(),
                         line_mappings: Vec::new(),
                         aliases,
                         object_location,
@@ -1266,6 +1308,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1928,7 +1971,7 @@ pub fn build_header_with_names(
     names: &GlobalAliasNames,
 ) -> Result<String, String> {
     let guard = sanitize_guard(file_name);
-    let types = &declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let types = &mark_viewed_records(declare_called_fields(&prune_unreferenced_synth_types(types, results), results), results);
     validate_callwide_header(prelude, types, results.iter())?;
     let globals = global_declarations(results, names, &[prelude, types]);
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
@@ -2345,6 +2388,37 @@ fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
     out
 }
 
+/// (kuna `structheadless`) Mark the records that a call argument is cast from or
+/// to. The callee then accesses the caller's object as another type, and gcc and
+/// clang reorder such accesses at -O2 once the call is inlined, unless one of the
+/// two types is allowed to alias. The attribute counts only on the definition.
+fn mark_viewed_records(types: String, results: &[FuncResult]) -> String {
+    let viewed: BTreeSet<&str> = results.iter().flat_map(|r| r.viewed_records.iter().map(String::as_str)).collect();
+    if viewed.is_empty() {
+        return types;
+    }
+    let mut out = String::with_capacity(types.len() + 160);
+    let mut marking = false;
+    for line in types.split_inclusive('\n') {
+        let head = line.strip_prefix("struct ").or_else(|| line.strip_prefix("union "));
+        if let Some(name) = head.and_then(|l| l.trim_end().strip_suffix(" {")) {
+            marking = viewed.contains(name);
+        }
+        match line.strip_prefix('}').and_then(|l| l.trim_end().strip_suffix(';')).filter(|_| std::mem::take(&mut marking)) {
+            Some(rest) => {
+                out.push('}');
+                out.push_str(rest);
+                out.push_str(" KUNA_ALIASED;\n");
+            }
+            None => out.push_str(line),
+        }
+    }
+    if out.len() == types.len() {
+        return types;
+    }
+    format!("/* a call passes one of these where another type of pointer is expected */\n#if defined(__GNUC__)\n#define KUNA_ALIASED __attribute__((may_alias))\n#else\n#define KUNA_ALIASED\n#endif\n{out}")
+}
+
 /// (kuna `structsynth`) Drop the `struct_N` definitions this export does not use.
 ///
 /// The type block is the whole factory in dependency order, and the factory
@@ -2485,8 +2559,8 @@ pub fn build_c(file_name: &str, results: &[FuncResult]) -> String {
 /// `dat_` + 1+ lowercase-hex chars, and the char after the hex run must not
 /// be an identifier char either (so a user symbol like `dat_foo` or
 /// `dat_12x3` never false-positives — the printer's tokens are exact by
-/// construction). Returns the presentation coordinates exactly as printed;
-/// they are not engine byte offsets on a word-addressed target.
+/// construction). The suffix is an engine byte offset even on a target
+/// whose assembly uses word addresses.
 pub fn collect_dat_addrs(results: &[FuncResult]) -> BTreeSet<u64> {
     fn is_ident(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b == b'_'
@@ -2659,7 +2733,7 @@ fn finish_asm(
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_identifier, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
+        contains_identifier, mark_viewed_records, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
         FuncResult,
     };
 
@@ -4048,6 +4122,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: vec![],
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![],
             aliases: vec![],
             object_location: None,
@@ -4214,6 +4289,26 @@ mod tests {
             &[streamed("void sub_1000(long a0);", "long")],
         );
         assert!(!none.contains("struct struct_0 {"), "{none}");
+    }
+
+    /// (kuna `structheadless`) Only the definition of a record that a call
+    /// argument is cast from or to takes the attribute, after any it has.
+    #[test]
+    fn a_viewed_record_is_marked_on_its_definition() {
+        let types = concat!(
+            "typedef struct struct_0 struct_0;\n",
+            "struct struct_0 {\n    int field_0x0;\n};\n\n",
+            "struct struct_10 {\n    struct_0 *field_0x0;\n};\n\n",
+            "union both {\n    int a;\n} __attribute__((packed));\n",
+        );
+        let mut result = streamed("void sub_1000(struct_0 *a0);", "struct_0 *");
+        assert_eq!(mark_viewed_records(types.into(), std::slice::from_ref(&result)), types);
+        result.viewed_records = vec!["struct_0".into(), "both".into(), "opaque".into()];
+        let marked = mark_viewed_records(types.into(), &[result]);
+        assert!(marked.contains("struct struct_0 {\n    int field_0x0;\n} KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.contains("struct struct_10 {\n    struct_0 *field_0x0;\n};\n"), "{marked}");
+        assert!(marked.contains("} __attribute__((packed)) KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.find("#define KUNA_ALIASED").unwrap() < marked.find("typedef struct").unwrap(), "{marked}");
     }
 
     /// (kuna `structsynth`) The one-pass prune keeps and drops exactly what the
@@ -4552,12 +4647,11 @@ struct DataLabel {
     name: String,
     type_size: Option<i64>,
     dat_alias: bool,
-    address: Option<Address>,
     /// Printed when nonzero; a narrowed tail's [`crate::kuna_asmscope::TailScope::rank`].
     kept: u8,
 }
 
-/// `; --- data ---`: address-sorted deduped labels (named globals ∪ `dat_`
+/// `; --- data ---`: labels sorted by byte offset and space (named globals ∪ `dat_`
 /// tokens), each with a raw-byte dump (16/line + printable-ASCII column) or an
 /// `?? (uninitialized/unmapped)` line for image-backed-less ranges (.bss).
 /// `scope`, when given, prints only the named globals it keeps and the ones at
@@ -4578,25 +4672,25 @@ pub(crate) fn emit_data_tail(
     let code_space_index = manage.get_default_code_space().map(|space| space.get_index());
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
     for (name, address, type_size) in prog.global_data_symbol_addresses() {
-        let display_vma = prog.output_address_offset(&address);
-        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
+        let byte_vma = address.get_offset();
+        let Some(space) = address.get_space() else { continue };
+        let space_index = space.get_index();
         let kept = match scope {
-            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&display_vma) => {
-                scope.rank(&name, [display_vma, address.get_offset()], type_size.max(1) as u64)
+            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&byte_vma) => {
+                scope.rank(&name, byte_vma, type_size.max(1) as u64, prog.output_unit_bytes(space))
             }
             _ => 2,
         };
-        // First named symbol at a displayed address wins (global_data_symbols
+        // First named symbol at a byte address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
         let label = DataLabel {
             name,
             type_size: Some(type_size),
             dat_alias: false,
-            address: Some(address),
             kept,
         };
-        match data.entry((display_vma, space_index)) {
+        match data.entry((byte_vma, space_index)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(label);
             }
@@ -4607,17 +4701,16 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    for &display_vma in dat_addrs {
-        data.entry((display_vma, data_space_index))
+    for &byte_vma in dat_addrs {
+        data.entry((byte_vma, data_space_index))
             .and_modify(|l| {
                 l.dat_alias = true;
                 l.kept = 2;
             })
             .or_insert_with(|| DataLabel {
-                name: format!("dat_{display_vma:x}"),
+                name: format!("dat_{byte_vma:x}"),
                 type_size: None,
                 dat_alias: false,
-                address: None,
                 kept: 2,
             });
     }
@@ -4628,8 +4721,9 @@ pub(crate) fn emit_data_tail(
             name: stated.name.clone(),
             type_size: None,
             dat_alias: false,
-            address: None,
-            kept: scope.map_or(2, |scope| scope.rank(&stated.name, [vma, vma], 1)),
+            kept: scope.map_or(2, |scope| {
+                scope.rank(&stated.name, vma, 1, data_space.map_or(1, |space| prog.output_unit_bytes(space)))
+            }),
         });
     }
     if !data.values().any(|label| label.kept > 0) {
@@ -4637,8 +4731,10 @@ pub(crate) fn emit_data_tail(
     }
 
     out.push_str("\n; --- data ---\n");
-    for (&(display_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
-        let byte_vma = label.address.as_ref().map_or(display_vma, Address::get_offset);
+    for (&(byte_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
+        let space = manage.get_space(space_index);
+        let unit = space.map_or(1, |s| prog.output_unit_bytes(s));
+        let display_vma = byte_vma / unit;
         // Size: a typed symbol's datatype size; a bare `dat_` gets
         // min(gap to the next label / containing-section end, 32), floor 1.
         // Only labels of its own space bound it, and sections lie in the code space.
@@ -4647,8 +4743,8 @@ pub(crate) fn emit_data_tail(
             _ => {
                 let next_label = data
                     .range(
-                        (display_vma.saturating_add(1), i32::MIN)
-                            ..=(display_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
+                        (byte_vma.saturating_add(1), i32::MIN)
+                            ..=(byte_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
                     )
                     .find(|((_, space), _)| *space == space_index)
                     .map(|(&(addr, _), _)| addr);
@@ -4656,22 +4752,12 @@ pub(crate) fn emit_data_tail(
                     .iter()
                     .filter(|_| code_space_index == Some(space_index))
                     .find(|&&(sv, ss, _)| byte_vma >= sv && byte_vma < sv.saturating_add(ss))
-                    .map(|&(sv, ss, _)| sv.saturating_add(ss))
-                    .map(|byte_end| {
-                        label
-                            .address
-                            .as_ref()
-                            .and_then(Address::get_space)
-                            .cloned()
-                            .map_or(byte_end, |space| {
-                                prog.output_address_offset(&Address::new(space, byte_end))
-                            })
-                    });
+                    .map(|&(sv, ss, _)| sv.saturating_add(ss));
                 let bound = [next_label, sec_end]
                     .into_iter()
                     .flatten()
-                    .filter(|&b| b > display_vma)
-                    .map(|b| b - display_vma)
+                    .filter(|&b| b > byte_vma)
+                    .map(|b| b - byte_vma)
                     .min()
                     .unwrap_or(DAT_SIZE_CAP);
                 bound.clamp(1, DAT_SIZE_CAP)
@@ -4680,18 +4766,13 @@ pub(crate) fn emit_data_tail(
         out.push('\n');
         if label.dat_alias {
             out.push_str(&format!(
-                "{}:  ; 0x{display_vma:x} = dat_{display_vma:x}\n",
+                "{}:  ; 0x{display_vma:x} = dat_{byte_vma:x}\n",
                 label.name
             ));
         } else {
             out.push_str(&format!("{}:  ; 0x{display_vma:x}\n", label.name));
         }
-        let bytes = match label.address.as_ref() {
-            Some(address) => prog.read_bytes_at(address, size as usize),
-            None => data_space.and_then(|space| {
-                prog.read_bytes_at(&Address::new(space.clone(), byte_vma), size as usize)
-            }),
-        };
+        let bytes = space.and_then(|s| prog.read_bytes_at(&Address::new(s.clone(), byte_vma), size as usize));
         match bytes {
             Some(bytes) => {
                 for (row, chunk) in bytes.chunks(16).enumerate() {
@@ -4702,17 +4783,7 @@ pub(crate) fn emit_data_tail(
                         .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
                         .collect();
                     let byte_offset = byte_vma + row as u64 * 16;
-                    let display_offset = match label.address.as_ref() {
-                        Some(address) => {
-                            let space = address
-                                .get_space()
-                                .cloned()
-                                .expect("mapped data label has an address space");
-                            let row_address = Address::new(space, byte_offset);
-                            prog.output_address_offset(&row_address)
-                        }
-                        None => display_vma + row as u64 * 16,
-                    };
+                    let display_offset = byte_offset / unit;
                     out.push_str(&format!("  {display_offset:08x}: {hex:<47}  |{ascii}|\n"));
                 }
             }
@@ -4753,7 +4824,7 @@ pub struct ReadmeFacts {
     /// The loader's description line.  `None` before the program is loaded, and
     /// every program-derived row then prints `pending`.
     pub description: Option<String>,
-    /// The image entry point, resolved through the inventory so an ARM entry
+    /// The entry in code units, resolved through the inventory so an ARM entry
     /// carrying the Thumb mode bit prints at the even address the rest of the
     /// export uses.
     pub entry: Option<u64>,
@@ -4794,7 +4865,8 @@ impl ReadmeFacts {
             description: Some(prog.description().to_string()),
             entry: metadata
                 .and_then(|value| value.entry)
-                .map(|vma| prog.find_entry_at(vma).map_or(vma, |entry| entry.addr.get_offset())),
+                .map(|vma| prog.find_entry_at(vma).map_or(vma, |entry| entry.addr.get_offset()))
+                .map(|entry| prog.output_code_offset(entry)),
             sections: metadata
                 .map(|value| {
                     value

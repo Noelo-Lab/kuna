@@ -491,6 +491,46 @@ TC176x targets are unchanged.
 On the TC29x target the peripheral register blocks its processor spec lists are volatile
 too. Data RAM, program RAM and flash are not.
 
+TriCore `SH.H` and `SHA.H` take a signed five-bit count for both halves, and `SHA`
+sets C when it shifts a one out. `BMERGE` and `BSPLIT` are opaque, but their result is
+the output of the operation. A variable
+shift computes both directions, each with a count from 0 to 31, so the printed C never
+shifts by a negative count or by 32.
+
+TriCore `MUL`, `MADD` and `MSUB` extend both factors before they multiply. Shift,
+rounding, accumulation and saturation then work on the exact value: 64 bits for a word
+product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 times -1
+saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
+of the manual states.
+
+TriCore `ITOF` and `UTOF` are float casts. The conversions to an integer are not casts:
+`FTOI`, `FTOIZ`, `FTOU` and `FTOUZ` give 0 for a NaN and the nearest limit for a value out
+of range, and `FTOI` and `FTOU` round as PSW.RM says, ties to even after reset. They stay
+opaque, as do `FTOQ31`, `FTOQ31Z`, `Q31TOF`, `PACK` and `UNPACK`, with their result as output.
+`QSEED.F` is opaque too: it gives an estimate of the reciprocal square root, which code
+refines with further products.
+
+`LDLCX` and `LDUCX` load the registers of a TriCore context from the area they
+address. `STLCX` and `STUCX` stay named operations on their area: sixteen visible
+stores would make every argument register a parameter. `SVLCX` and `BISR` take their area from
+a free list, and `RSLCX` returns one to it, so those areas have no address in the
+function: `restoreLowerContext()` stands for the released area, and each register
+is a load at its place in it. A load that nothing reads disappears.
+
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
+On AVR, relative jumps, branches and saved return words wrap at the end
+of the selected flash, not at the end of the file. The decode context
+`flashMask` gives the last word, `0xfff` through `0x1ffff` for powers of
+two from 8 through 256 KiB. With no device selected (zero mask), only
+`RJMP` and `RCALL` on two-byte PCs default to wrapping at 4 Kiwords
+(GH-1951, GH-8844). On a 32 KiB device a call two words
+past the next word at `0x3800` reaches word `0x3803`, not `0x803`. The
+assembler spelling is the byte offset `0x7006`. See
+`tests/stages/kuna-avr-flash.xml`.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand
@@ -534,6 +574,14 @@ with the linear sum and none with the mask. In 16-bit protected mode an address
 is selector*0x10000 + offset, so a near branch keeps the selector and wraps the
 offset, as upstream computes it. This is a SLEIGH correctness repair, without
 an inference option.
+
+Twenty-nine SSE and MMX instructions only write their destination: `PABSB/W/D`,
+`PSHUFHW/LW/W`, `RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`,
+`MOVMSKPD/PS`, `LDDQU`, `MOVNTDQA` and `MOVDQ2Q`
+(`specs/Ghidra/Processors/x86/data/languages/ia.sinc`). Their user ops take the
+source and the immediate alone, as the VEX forms do. With the destination among
+the inputs, an instruction after a call read the register's old value, and the
+call was given a result (`tests/stages/kuna-x86-one-source.xml`).
 
 An x86-64 REX prefix applies only as the last prefix before the opcode. The CPU
 ignores one that a legacy prefix follows (`0x66`, `0x67`, `F2`, `F3`, `F0`, or a
@@ -692,6 +740,20 @@ skips the call to reach one of them, as in a nullified PA-RISC call with
 a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
 The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
+
+The operand of a BRANCHIND, CALLIND or RETURN counts addressable units of the
+code space, while an `Address` and the target of a direct BRANCH or CALL hold a
+byte offset. On AVR8, `ijmp` with word `0x1234` in `Z` goes to byte `0x2468`.
+Jump-table recovery (§2.3) scales the operand, and so does the raw p-code
+emulator
+(`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_branchind)`,
+`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_callind)`).
+A saved link needs the same units. In the AVR8, PIC12/16/17, CP1600 and
+word-addressed Toy specs, the `returnWord` operand takes `inst_next` from
+**pattern** arithmetic, which counts words. P-code `inst_next` is a byte
+offset; narrowing it to PC width before dividing loses the top bit. The
+fixed-width Toy delayed call adds one word for its slot, which the pattern
+has not counted yet. Byte-addressed Toy keeps p-code `inst_next`.
 
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
 `visited` map's byte extents on the function as its decoded ranges
@@ -1006,7 +1068,8 @@ context writes. The transfer's p-code sees `inst_next` after the group.
 The listing still measures the transfer's own encoding.
 
 A `fetch` context action selects a noncontiguous part of an encoding by
-its word address in the current instruction space. Only a span backed in full by
+its word address in the current instruction space. The same address in a
+different space cannot supply the entry. Only a span backed in full by
 the image can set its presence bit. An absent span clears all its fields, so a
 specification can print the reference without claiming a lift. Neither
 outcome admits reuse keyed only on the primary instruction. Instruction masks
@@ -1102,7 +1165,9 @@ middle of an already-decoded instruction is a *reinterpretation* (warn, or
 throw under `error_reinterpreted`). An artificial halt
 (`flow.rs (FlowInfo::artificial_halt)`) is a synthesized RETURN annotated with
 its cause (`unimplemented`/`badinstruction`/`noreturn`/`missing`), so the CFG
-always terminates cleanly and the printer can attribute the truncation.
+always terminates cleanly and the printer can attribute the truncation. The
+function keeps whether its flow met either decode error
+(`decompile_drive.rs (generate_flow_once)`), as C++ `followFlow` does.
 
 **(kuna) A decode-failure halt says so (`kuna_decodehalt.rs`, always on).**
 Three of the four halt causes are decode failures rather than program returns:
@@ -3094,7 +3159,12 @@ the case targets.
    (`jumptable.rs (JumpBasic::find_determining_varnodes)`). The
    `jumptable.rs (PathMeld)` intersects all paths into the sequence of Varnodes
    *common to every path* — the candidates for the switch variable — ordered
-   from the branch backwards.
+   from the branch backwards. (kuna) A value that several inputs share is walked
+   once for each of them, so a chain of such values multiplies the paths. After
+   1,048,576 paths (`MAX_DETERMINING_PATHS`) the walk fails, and the jump keeps no
+   table. The limit is far above what a hash inlined into the index needs: six
+   xorshift rounds take 2^19 paths and keep their table
+   (`tests/stages/kuna-switch-inlinedhash.xml`).
 2. **Guards.** `jumptable.rs (JumpBasicModel::analyze_guards)` walks up the
    CFG from the branch through at most 2 dominating CBRANCHes; each guard's
    branch condition is pulled back through at most 2 defining ops
@@ -3133,7 +3203,12 @@ the case targets.
    (JumpBasicModel::calc_range)` seeds a range from what the Varnode itself
    proves (a constant; a boolean output = {0,1}; an AND-mask bound + power-of-2
    stride from the non-zero mask) and intersects every matching guard range;
-   ranges still larger than 0x10000 are assumed positive. After that existing
+   ranges still larger than 0x10000 are assumed positive. (kuna) A shift or a division
+   by a constant bounds the Varnode as well when it leaves fewer than 256 values
+   (`jumptable.rs (JumpBasic::cut_down)`): gcc checks no bound for the eight cases of
+   `switch (x >> 29)`, and the table was not recovered
+   (`kuna-cli/tests/shifted_index_cli.rs`). A check of the shifted value bounds it further
+   (`jumptable.rs (JumpBasicModel::cut_by_guard)`): behind `x <= 0xb3`, `x >> 4` has 12 rows. After that existing
    domain narrowing, matching guards are intersected again by
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_switchguardrange.rs (intersect)`.
    Two circular guard ranges whose first intersection needed two intervals may
@@ -3150,7 +3225,11 @@ the case targets.
    `find_smallest_normal` picks the candidate with the smallest reaching range
    as the normalized variable — refusing a 1-byte, 256-value candidate unless a
    table LOAD lies between it and the branch (a bare byte is not evidence of a
-   switch). One special case: if the meld is a single read-only Varnode, the
+   switch). (kuna) Upstream takes an index behind a signed check for positive.
+   Where the index is masked, the mask gives the rows: for `x <= 5`, `x & 7`
+   has 8, and -1 takes the last (`kuna-cli/tests/negative_index_cli.rs`), also where
+   clang extends or checks the masked index again. The
+   counter of a loop is taken for positive as before. One special case: if the meld is a single read-only Varnode, the
    "switch" is a jump through a read-only pointer; its value is read from the
    load image and the table has one entry. (kuna) So does a single Varnode
    computed from read-only words and constants alone (`jumptable.rs
@@ -3276,13 +3355,13 @@ the case targets.
    variable below may be chosen (`jumptable.rs
    (JumpBasicModel::labels_reach_sign_bit)`, labels from `jumptable.rs
    (JumpBasicModel::backup_value)`). A byte map holding 0xf0 that the switch
-   dispatches therefore keeps its table over `mode`. The rows this search
-   emulates read the load image through its 512-byte staging window, and a
-   read whose first byte is unmapped succeeds only inside that window, so a
-   stray row past the image could read as zero or fail depending on the reads
-   before it. The search saves the window first and puts it back when it is
-   done (`LoadImage::read_window`, `LoadImage::restore_read_window`), so the
-   table built afterwards reads exactly what it would have read without it.
+   dispatches therefore keeps its table over `mode`. If a rejected map
+   value would read outside the image, the original index range can still
+   be used: `JumpBasicModel::exclude_guarded_rows` proves each rejected
+   value branches away using only the index, constants and immutable data.
+   It keeps the exact indices, including those following a hole. A missing
+   word that the code can read still prevents recovery. A mapped zero is a
+   different case: it can end the table at the sanity check below.
 4. **Accept or rescue.** If the chosen range exceeds `max_jumptable_size`
    (1024, `architecture.rs (reset_defaults_internal)`; settable per run as the
    catalogued `option jumptablemax <n>`: upstream's `OptionJumpTableMax`, parsed
@@ -3314,10 +3393,16 @@ the case targets.
    emulator (`decompiler/crates/kuna-decomp/src/p2_lift/kuna_emulatefunction.rs
    (EmulateFunction::emulate_path)`), masking each result by the architecture's
    function-pointer alignment; with `option jumpload` the table LOADs are also
-   recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
+   recorded as `jumptable.rs (LoadTable)` entries. Emulated image loads
+   (`decompiler/crates/kuna-sleigh/src/loadimage.rs (LoadImage::load_value)`)
+   read exactly the operand's bytes in the addressed space's byte order. A
+   complete entry can end at a gap. When the loader reports coverage, no part
+   of an entry may come from instruction-fetch padding, and mapped zero-filled
+   memory supplies no entry either. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
-   null target or far target (> 0xffff from the first) with no loaded data
-   behind it, or (kuna) at the first one whose segment is not executable
+   null target or far target (> 0xffff from the first) with no memory
+   behind it (its first byte decides, so a one-byte `ret` may end the image), or
+   (kuna) at the first one whose segment is not executable
    (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
    table, as the small numbers of a dynamic section do behind an interpreter's
    labels. Only a table that no guard bounds ends there (`unguarded`): a row that
@@ -3330,6 +3415,12 @@ the case targets.
    guard is marked *partial* — recovered as far as flow allows, revisited by
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
+   Whether a target exists is a separate question from what its bytes are
+   (`decompiler/crates/kuna-decomp/src/substrate/context.rs
+   (ArchContext::is_mapped_target)`): its first byte must be mapped in the
+   target's own address space, as upstream requires. Zero-filled memory
+   qualifies, because startup code can copy instructions there. An instruction
+   that then runs past the mapped bytes ends only its own path.
 
    **A table read in part (always on).** (kuna) The code's own bound can admit
    more rows than the sanity pass keeps. That is normal where a mask is wider than
@@ -3751,7 +3842,7 @@ a distinct default destination.
 (kuna) A range check is not folded into the switch where its way out brings a value of its own to
 a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
 it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
-register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
+register is no such value, at a low address too. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.
@@ -4658,6 +4749,17 @@ path (the meld guarantees straight-line evaluation). Its one (kuna) extension
 is the pre-seeding hook (`seed_varnode_value`) that lets `switchsharedcase`
 inject the loop-carried table base — a register value that exists in no load
 image — before each path walk.
+
+### SH-4 vector lanes
+
+`fipr` pairs corresponding lanes of two vectors and writes the fourth lane of
+the destination. `ftrv` multiplies each matrix row by the same four input
+lanes before replacing all four outputs. `SuperH4.sinc` addresses `fr0` through
+`fr3` at offsets 0, 4, 8, 12 within `fv0` on big-endian SH-4, but 4, 0, 12, 8
+on little-endian SH-4 because each double has its halves reversed. The same
+layout applies to the other three vectors. The matrix registers `xf0` through
+`xf15` are addressed by name. See `kuna-sh4-vector-le.xml` and
+`kuna-sh4-vector-be.xml`.
 
 ## 2.6 Cleanup-call removal
 

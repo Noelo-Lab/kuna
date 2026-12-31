@@ -71,7 +71,6 @@ use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::type_class;
 use crate::fspec::{FuncCallSpecs, ParamEntry};
 use crate::funcdata::Funcdata;
 
@@ -111,15 +110,9 @@ pub fn mark(call: &mut FuncCallSpecs) {
     if !call.proto().has_model() || !(0..active.get_num_trials()).any(|i| active.get_trial(i).is_copied_const()) {
         return;
     }
-    let entries: Vec<ParamEntry> = call
-        .proto()
-        .model()
-        .input()
-        .get_entry()
-        .iter()
-        .filter(|e| {
-            e.get_type() == type_class::TYPECLASS_GENERAL && e.is_exclusion() && e.get_space().get_name() == "register"
-        })
+    let entries: Vec<ParamEntry> = crate::p4_calls::kuna_passthrough::general_arg_entries(call.proto().model())
+        .into_iter()
+        .filter(|e| e.is_exclusion() && e.get_space().get_name() == "register")
         .cloned()
         .collect();
     if let Some(index) = candidate(call, &entries) {

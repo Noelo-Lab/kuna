@@ -28,7 +28,7 @@ func main() {
 }
 "#;
 
-fn build_fixture(source: &Path, output: &Path, stripped: bool) {
+fn build_fixture(source: &Path, output: &Path, (os, arch): (&str, &str), stripped: bool) {
     let mut command = Command::new("go");
     command.args(["build", "-trimpath"]);
     if stripped {
@@ -38,8 +38,8 @@ fn build_fixture(source: &Path, output: &Path, stripped: bool) {
         .arg("-o")
         .arg(output)
         .arg(source)
-        .env("GOOS", "linux")
-        .env("GOARCH", "amd64")
+        .env("GOOS", os)
+        .env("GOARCH", arch)
         .env("CGO_ENABLED", "0")
         .env("GO111MODULE", "off")
         .output()
@@ -51,7 +51,9 @@ fn build_fixture(source: &Path, output: &Path, stripped: bool) {
     );
 }
 
-fn verify_scheduler_edges(image: &Path, specs: &[String]) {
+/// The scheduler's entry and what returns through it are no no-return functions, and
+/// with `raw` the P-code of `Gosched` goes on after the call.
+fn verify_scheduler_edges(image: &Path, specs: &[String], raw: bool) {
     let mut prog = bootstrap_from_object(image.to_str().unwrap(), "", specs)
         .expect("bootstrap Go scheduler fixture");
     for option in [
@@ -69,9 +71,14 @@ fn verify_scheduler_edges(image: &Path, specs: &[String]) {
             .symboltab
             .function_is_no_return_across_scopes(&entry)
     };
-    assert!(!is_no_return("runtime.mcall"));
+    for name in ["runtime.mcall", "runtime.Gosched", "main.Yield"] {
+        assert!(!is_no_return(name), "{name} in {}", image.display());
+    }
     assert!(is_no_return("runtime.goexit0"));
 
+    if !raw {
+        return;
+    }
     let commands = ["load function runtime.Gosched", "decompile", "print raw"];
     let mut status = ConsoleCommands::into_status(commands.map(str::to_owned).into());
     register_decomp_commands(&mut status);
@@ -110,10 +117,17 @@ fn go_scheduler_resumes_while_exit_callbacks_remain_terminal() {
         .canonicalize()
         .unwrap();
     let specs = [specs.to_str().unwrap().to_owned()];
-    for stripped in [false, true] {
-        let image = common::scratch_file("go-mcall", "elf");
-        build_fixture(&source, &image, stripped);
-        verify_scheduler_edges(&image, &specs);
+    let linux = ("linux", "amd64");
+    for (target, stripped) in [
+        (linux, false),
+        (linux, true),
+        (("linux", "arm64"), false),
+        (("windows", "amd64"), false),
+        (("darwin", "arm64"), false),
+    ] {
+        let image = common::scratch_file("go-mcall", "bin");
+        build_fixture(&source, &image, target, stripped);
+        verify_scheduler_edges(&image, &specs, target == linux);
         std::fs::remove_file(image).unwrap();
     }
     std::fs::remove_file(source).unwrap();

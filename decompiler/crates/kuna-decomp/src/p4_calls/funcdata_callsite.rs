@@ -152,6 +152,11 @@ pub fn check_input_trial_use(
                 v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
         };
+        let reloaded = {
+            let fc = data.get_call_specs(idx);
+            let t = fc.active_input().get_trial(i);
+            crate::p4_calls::kuna_restoredreturn::reloaded_argument(data, fc, vn, t.get_address(), t.get_size())
+        };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
 
         let (trial_start, trial_end) = {
@@ -355,6 +360,14 @@ pub fn check_input_trial_use(
             crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if !matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Value) {
+            // (kuna) A register that a context restore gives back is no argument setup.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Untaken) {
+                trial.mark_no_use();
+            } else {
+                trial.mark_inactive();
+            }
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();
@@ -776,8 +789,17 @@ pub fn build_output_from_trials(
         return; // Nothing is a formal output
     }
 
+    // (kuna) The callee writes the first register of the pair and leaves the second
+    // alone: it returns the first by itself, and what the caller reads in the second
+    // is older than the call.
+    let single = n == 1 || crate::kuna_rustabi::returns_first_alone(
+        data,
+        crate::kuna_rustabi::call_model(fc.proto()),
+        &finalvn,
+        fc.get_entry_address(),
+    );
     let mut deletedops: Vec<OpId> = Vec::new();
-    if n == 1 {
+    if single {
         // A single, properly justified output: move it to the CALL's output.
         let finaloutvn = finalvn[0];
         if let Some(indop) = data.vbank().get(finaloutvn).and_then(|v| v.get_def()) {

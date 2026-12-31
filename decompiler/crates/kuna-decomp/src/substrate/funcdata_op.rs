@@ -1107,7 +1107,21 @@ impl Funcdata {
 
         let res = val.wrapping_add(diff as u64) & kuna_base::address::calc_mask(size);
         let newvn = self.new_constant(size, res);
-        // newvn->copySymbol(vn);  -- STUB(W4): type/symbol propagation (see op_set_input).
+        // newvn->copySymbol(vn);  -- pointer types only: a flip after inference would
+        // otherwise leave `0x10000 <= p`. A relative pointer's offset would be stale.
+        let pointer = self
+            .vbank()
+            .get(vn)
+            .filter(|v| {
+                v.get_type().get_metatype() == crate::dtype::type_metatype::TYPE_PTR && !v.get_type().is_pointer_rel()
+            })
+            .map(|v| (Rc::clone(v.get_type()), v.get_flags()));
+        if let Some((ty, flags)) = pointer {
+            let limit = self.vbank_mut().get_mut(newvn).expect("replace_lessequal: new constant");
+            limit.copy_symbol_fields(ty, flags);
+            // Do not look up a string or global at the adjusted limit.
+            limit.set_synthetic_literal(true);
+        }
         // opSetInput(op,newvn,i);
         self.op_set_input(op, newvn, i)?;
         // (kuna) provenance recorder.

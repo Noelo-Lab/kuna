@@ -1,0 +1,59 @@
+<decompilertest>
+<!-- Two arguments in the registers of a pair.
+     tricore-gcc -mtc162 -O2 -fno-optimize-sibling-calls:
+       int apart(int a, int b, int c) { int r = a - b * c; take(9, 0); return r; }
+       void single(void) { take(9, 0); one(7); take(8, 0); one(5); }
+       int states(int a) { return apart(9, 0, a); }
+       int second(int unused, int b) { take(9, 0); return b; }
+       void take(int a, int b) { s1 = a; s2 = b; }
+       void one(int a) { s1 = a; }
+     take(9, 0) loads D4 and D5 with one write to E4. The script declares apart
+     with a 64-bit parameter for the last two functions. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+e256 5a64 fb900040 6d003700 02f2 0090
+fb900040 6d003100 8274 6d003700 fb800040 6d002a00 8254 6d003000 0090
+</bytechunk>
+<bytechunk space="ram" offset="0x105c" readonly="true">
+0246 fb900040 6dffcfff 0090
+025f fb900040 6d000400 02f2 0090
+911000f0 59f40c08 911000f0 59f50808 0090
+911000f0 59f40c08 0090
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="apart"/>
+<symbol space="ram" offset="0x1010" name="single"/>
+<symbol space="ram" offset="0x105c" name="states"/>
+<symbol space="ram" offset="0x1068" name="second"/>
+<symbol space="ram" offset="0x1076" name="take"/>
+<symbol space="ram" offset="0x1088" name="one"/>
+</binaryimage>
+<script>
+  <com>lo fu single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu states</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int4 apart(int8 pair,int4 c);</com>
+  <com>lo fu apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu states</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PAIRHALVES #1: a call that sets only D4 passes one argument" min="1" max="1">^  one\(7\);$</stringmatch>
+<stringmatch name="PAIRHALVES #2: two arguments loaded by one write stay two" min="5" max="5">^  take\([98],0\);$</stringmatch>
+<stringmatch name="PAIRHALVES #3: D4 and D5 are two arguments of the function" min="1" max="1">^int4 apart\(int4 a0,int4 a1,int4 a2\)$</stringmatch>
+<stringmatch name="PAIRHALVES #4: D5 alone is the second argument" min="1" max="1">^unsigned int second\(unsigned int a0,unsigned int a1\)$</stringmatch>
+<stringmatch name="PAIRHALVES #5: a call follows the callee that takes the halves" min="1" max="1">^  return apart\(9,0,a0\);$</stringmatch>
+<stringmatch name="PAIRHALVES #6: a declared 64-bit parameter keeps the pair" min="1" max="1">^int4 apart\(int8 pair,int4 c\)$</stringmatch>
+<stringmatch name="PAIRHALVES #7: a call follows the declaration" min="1" max="1">^  apart\(9,a0\);$</stringmatch>
+</decompilertest>

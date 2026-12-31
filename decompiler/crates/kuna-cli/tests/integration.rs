@@ -68,6 +68,8 @@ mod archive_members_cli;
 mod assert_callee;
 #[path = "varhomes_copied_back.rs"]
 mod varhomes_copied_back;
+#[path = "assert_entry_register.rs"]
+mod assert_entry_register;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -154,6 +156,9 @@ mod thumb_forwarded_return;
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
+#[path = "odd_sign_extension_cli.rs"]
+mod odd_sign_extension_cli;
+
 #[path = "thumbswitch_guards.rs"]
 mod thumbswitch_guards;
 
@@ -201,6 +206,9 @@ mod call_wide;
 
 #[path = "call_result_high_word_reads.rs"]
 mod call_result_high_word_reads;
+
+#[path = "leftover_second_return.rs"]
+mod leftover_second_return;
 
 #[path = "call_result_pair_returns.rs"]
 mod call_result_pair_returns;
@@ -320,11 +328,17 @@ mod decompile_project_cli;
 #[path = "direct_call_return.rs"]
 mod direct_call_return;
 
+#[path = "avr_hex.rs"]
+mod avr_hex;
+
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;
+
+#[path = "negative_index_cli.rs"]
+mod negative_index_cli;
 
 #[path = "elf_definition_selectors.rs"]
 mod elf_definition_selectors;
@@ -337,6 +351,9 @@ mod elfv1_entries;
 
 #[path = "pe_without_entry.rs"]
 mod pe_without_entry;
+
+#[path = "tested_part_cli.rs"]
+mod tested_part_cli;
 
 #[path = "elfv1_imports.rs"]
 mod elfv1_imports;
@@ -704,6 +721,9 @@ mod local_reference_json;
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
 
+#[path = "handed_on_register_cli.rs"]
+mod handed_on_register_cli;
+
 #[path = "stack_object_lifetimes.rs"]
 mod stack_object_lifetimes;
 
@@ -854,6 +874,9 @@ mod xrefs_unread_tables;
 
 #[path = "zero_extended_returns.rs"]
 mod zero_extended_returns;
+
+#[path = "pair_in_place_cli.rs"]
+mod pair_in_place_cli;
 
 #[path = "zext_pair_returns.rs"]
 mod zext_pair_returns;
@@ -1128,6 +1151,9 @@ mod rust_integer_conversions;
 #[path = "rust_boolean_conversions.rs"]
 mod rust_boolean_conversions;
 
+#[path = "shifted_index_cli.rs"]
+mod shifted_index_cli;
+
 #[path = "rust_boolean_expressions.rs"]
 mod rust_boolean_expressions;
 
@@ -1226,6 +1252,8 @@ mod post_call_resume;
 
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
+#[path = "raw_regions.rs"]
+mod raw_regions;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;
@@ -1254,8 +1282,16 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "hexagon_conditional_jump.rs"]
+mod hexagon_conditional_jump;
 
 #[path = "hexagon_object.rs"]
 mod hexagon_object;
 #[path = "context_bytes.rs"]
 mod context_bytes;
+#[path = "hexagon_packet_start.rs"]
+mod hexagon_packet_start;
+#[path = "view_casts.rs"]
+mod view_casts;
+#[path = "constant_call_target.rs"]
+mod constant_call_target;
