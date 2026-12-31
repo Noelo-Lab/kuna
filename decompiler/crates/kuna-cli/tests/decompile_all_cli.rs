@@ -3939,6 +3939,46 @@ fn a_pointer_handed_on_past_an_int_call_round_trips() {
     }
 }
 
+/// The caller reads AL. The callee fills BH but not BL, copies the register
+/// and takes AH. The global store also reads AL, so the caller decides whether
+/// this is a result. The undefined low byte must not veto the defined high one.
+#[test]
+fn a_high_byte_result_does_not_depend_on_the_low_byte() {
+    let path = common::scratch_file("return-high-byte", "bin");
+    #[rustfmt::skip]
+    let image: [u8; 29] = [
+        0xe8,7,0,0,0, 0x0f,0xb6,0xc0, 0x83,0xc0,3, 0xc3, // call; movzx eax,al; add eax,3; ret
+        0x53, 0xb7,7, 0x48,0x89,0xd8, 0x88,0xe0, 0x5b,   // push rbx; mov bh,7; mov rax,rbx; mov al,ah; pop rbx
+        0x88,4,0x25,4,0x40,0x40,0, 0xc3,                 // mov [0x404004],al; ret
+    ];
+    let decompile = |code: &[u8]| {
+        std::fs::write(&path, code).unwrap();
+        let (printed, err, ok) = run_kuna(&[
+            "decompile-all", path.to_str().unwrap(), "--sleighpath", &specs(), "--raw-image",
+            "--target", "x86:LE:64:default:gcc", "--base", "0x400000", "--addr", "0x400000",
+            "--addr", "0x40000c", "--option", "protoorder", "cycles",
+        ]);
+        assert!(ok, "{err}");
+        printed
+    };
+    for mov in [[0x48, 0x89, 0xd8], [0x90, 0x89, 0xd8], [0x48, 0x63, 0xc3]] {
+        // Full register copy, zero-extending mov eax,ebx, or movsxd rax,ebx.
+        let mut code = image;
+        code[15..18].copy_from_slice(&mov);
+        let printed = decompile(&code);
+        let src = format!("#include <stdio.h>\nchar dat_404004; char sub_40000c(void);\n{printed}\n\
+            int main(void) {{ int v = sub_400000(); printf(\"%d %d\", v, dat_404004); }}");
+        for (cc, got) in compile_and_run_each("return-high-byte", &src) {
+            assert_eq!(got, "10 7", "{cc}: {printed}");
+        }
+    }
+    let mut low = image;
+    low[19] = 0xc0; // mov al,al reads the untouched BL instead of BH
+    let printed = decompile(&low);
+    assert!(printed.contains("void sub_40000c(void)"), "{printed}");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// `floatret_twopath_gcc_O1`: `wrap` tests `pick`'s `int` and returns one of
 /// two `getname` calls' pointers, both paths ending at one `ret`, and `main`
 /// reads all of `rax`. Heritage refines the planted `rax` at the `eax` the body
@@ -5762,6 +5802,9 @@ fn a_zero_extended_narrow_load_round_trips_through_the_printed_c() {
     }
 }
 
+// The x86-64 cast fixtures use signed plain char. The host compiler may default to unsigned.
+const CAST_FIXTURE_CHAR_FLAG: &str = "-fsigned-char";
+
 /// (kuna `castimplied`) A cast C's own conversion already performs is left out,
 /// and a cast that changes the value stays.  The fixture widens values into libc
 /// arguments, into variables of the wider type, out through `return`, and under
@@ -5856,6 +5899,7 @@ int main(void) {
                 )
                 .unwrap();
                 let out = Command::new(cc)
+                    .arg(CAST_FIXTURE_CHAR_FLAG)
                     .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
                     .capped_output()
@@ -6315,6 +6359,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(["-std=gnu11", level, "-w", "-Wno-error=int-conversion", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                         .args(common::CC_GCC15_DEMOTE)
                         .capped_output()
@@ -6341,8 +6386,8 @@ int main(void) {
 /// operand of `+ - * / % & | ^` beside a 64-bit operand of the cast's type, beside
 /// a literal the `literal` value prints with its `L`/`UL` suffix, and a widening
 /// into an assignment, a store or a prototyped argument of the cast's type or
-/// width.  A shift, a comparison, an unsigned widening beside a signed operand, a
-/// negated unsigned literal and one widened value read by both operands of an op
+/// width.  A shift, a comparison, an unsigned widening beside a signed operand
+/// and one widened value read by both operands of an op
 /// (`(long)i * (long)i`) keep their cast, and a 32-bit sum or product beside a long
 /// of the same operator keeps its parentheses.  Beside a chain of its own operator,
 /// which prints without parentheses and which C regroups (`(long)a + ((long)b + x)`
@@ -6514,10 +6559,10 @@ int main(void) {
         ("par_mul", "return (long)(a1 * a2) * ((long *)a0)[1];", "return (a1 * a2) * ((long *)a0)[1];", "return (a1 * a2) * ((long *)a0)[1];"),
         ("chain_mul", "return (long)a2 * (long)a1 * *a0;", "return (long)a2 * a1 * *a0;", "return (long)a2 * a1 * *a0;"),
     ];
-    // Kept by every value: a comparison operand, and a widening beside a negated
-    // unsigned literal (`keep_neglit`, whose constant kuna prints with the option
-    // off too in a form C reads as +2^31, so it is not called below).
-    let kept = [("keep_less", "*a0 < (long)a1"), ("keep_neglit", "return (long)a0 + ")];
+    let every_fixture: Pins = &[
+        ("keep_less", "*a0 < (long)a1", "*a0 < (long)a1", "*a0 < (long)a1"),
+        ("keep_neglit", "return (long)a0 + -0x80000000L;", "return a0 + -0x80000000L;", "return a0 + -0x80000000L;"),
+    ];
     let sp = specs();
     let compilers: Vec<&str> = ["gcc", "clang"]
         .into_iter()
@@ -6542,14 +6587,10 @@ int main(void) {
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
-            for &(func, off, on, literal) in pins {
+            for &(func, off, on, literal) in pins.iter().chain(every_fixture) {
                 let want = [off, on, literal][arm];
                 let text = castsign_function(&stdout, func);
                 assert!(text.contains(want), "{fixture} option {opt}: {func} does not print `{want}`:\n{text}");
-            }
-            for (func, want) in kept {
-                let text = castsign_function(&stdout, func);
-                assert!(text.contains(want), "{fixture} option {opt}: {func} lost `{want}`:\n{text}");
             }
             for cc in &compilers {
                 for level in ["-O0", "-O2"] {
@@ -6566,6 +6607,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(common::CC_GCC15_DEMOTE)
                         .args([
                             "-std=gnu11", level, "-w", "-fno-strict-aliasing", "-fwrapv", "-Wno-error=int-conversion", "-Werror=incompatible-pointer-types",

@@ -76,6 +76,7 @@ use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, int8, uint4, uintb};
 
 use crate::dtype::{type_metatype, Datatype};
+use crate::kuna_wideliteral::negation_needs_long_suffix;
 use crate::options::{BraceStyle, NamespaceStrategy};
 use crate::prettyprint::{
     BraceStyle as EmitBraceStyle, Emit, EmitBase, EmitMarkup, EmitNoMarkup, EmitPrettyPrint,
@@ -2630,7 +2631,21 @@ impl PrintC {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
                     crate::kuna_langgo::identifier(&atom.name)
                 } else { atom.name.clone() };
-                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup)
+                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup);
+                if let Some(crate::kuna_pointerargs::Emitted::UnionField(op, start)) =
+                    self.pointer_candidate.as_ref().map(|c| &c.emitted)
+                {
+                    if atom.op == Some(op_key(*op)) {
+                        let start = *start;
+                        if let (Some(mut c), PrintEmit::NoMarkup(emit), Some(record)) =
+                            (self.pointer_candidate.take(), &self.emit, self.pointer_record.as_mut())
+                        {
+                            c.call.site = crate::kuna_pointerargs::Site::UnionAddress;
+                            c.call.expression = emit.output()[start..].to_owned();
+                            record.calls.push(c.call);
+                        }
+                    }
+                }
             }
             TagType::BitFieldToken => {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
@@ -3643,7 +3658,7 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        let kind = crate::kuna_pointerargs::parameter_kind(&ty).filter(|_| back.is_empty());
                         if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
@@ -7269,6 +7284,11 @@ impl PrintC {
             (Some(a), Some(b)) if a == b => {}
             _ => return false,
         }
+        // `r[2] >>= 3` has no place for the cast that keeps the sign of an element or a field.
+        let is_cast = |(_, walk): (String, PartialWalk)| walk.finalcast.is_some() && !walk.stack.is_empty();
+        if super::kuna_piecesign::reads_sign(opc) && self.piece_walk(fd, arch, in0, op, 0, true).is_some_and(is_cast) {
+            return false;
+        }
         // Compound assignment cannot guard an overshift or cast its signed shiftee.
         if opc == OpCode::CPUI_INT_LEFT
             && self.out_lang == crate::kuna_lang::OutLang::C
@@ -7902,10 +7922,28 @@ impl PrintC {
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
+                    if self.divides_wide_signed(fd, arch, op, slot) {
+                        self.push_op(&tokens::TYPECAST, Some(op_key(op)));
+                        self.push_atom(&Atom::syntax("__int128", TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+                    }
                     self.push_vn_ir(fd, arch, v, op);
                 }
             }
         }
+    }
+
+    /// Is input `slot` an operand of a signed sixteen-byte division `op`? Every such value prints
+    /// as `unsigned __int128`, at which C would divide unsigned. An array is no operand C can cast
+    /// to it, unless it is read as a number (`*(unsigned __int128 *)v`, [`Self::wide_piece`]).
+    fn divides_wide_signed(&self, fd: &Funcdata, arch: &Architecture, op: OpId, slot: int4) -> bool {
+        let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
+        self.out_lang == crate::kuna_lang::OutLang::C
+            && !self.options.nocasts
+            && arch.types().get_size_of_pointer() == 8
+            && fd.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_INT_SDIV | OpCode::CPUI_INT_SREM))
+            && fd.vbank().get(vn).is_some_and(|v| v.get_size() == 16)
+            && (self.local_byte_array_name(fd, arch, vn).is_none()
+                || self.options.partial_access && self.wide_piece(fd, arch, vn, op, slot, true).is_some())
     }
 
     fn emit_rust_signed_text(
@@ -12122,9 +12160,14 @@ impl PrintC {
         }
 
         if allow_cast && finalcast.is_none() && !stack.is_empty() {
-            if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
-                if super::kuna_piecesign::changes_sign(value, member) {
-                    finalcast = Some(std::rc::Rc::clone(value));
+            let value = if fd.obank().get(op).is_some_and(|o| super::kuna_piecesign::reads_sign(o.code())) {
+                crate::kuna_declhightype::merged_type(fd, vn)
+            } else {
+                fd.vbank().get(vn).map(|v| std::rc::Rc::clone(v.get_type()))
+            };
+            if let (Some(member), Some(value)) = (&ct, value) {
+                if super::kuna_piecesign::changes_sign(&value, member) {
+                    finalcast = Some(value);
                 } else {
                     finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
@@ -13783,7 +13826,18 @@ impl PrintC {
             if !valueon {
                 // Printing an ampersand.
                 let tok = self.lang_token(&tokens::ADDRESSOF);
-            self.push_op(tok, Some(op_key(op)));
+                self.push_op(tok, Some(op_key(op)));
+                // `&` prints when the member operator is pushed. The field
+                // token ends the argument before any enclosing calls close.
+                if let (Some(c), PrintEmit::NoMarkup(emit)) = (&mut self.pointer_candidate, &mut self.emit) {
+                    use crate::kuna_pointerargs::Emitted;
+                    if matches!(c.emitted, Emitted::Name(id) if id == op)
+                        && fieldtype.as_ref().is_some_and(|ty| ty.get_metatype() == crate::dtype::type_metatype::TYPE_UNION)
+                    {
+                        c.emitted = Emitted::UnionField(op, emit.output().len());
+                        c.call.position = emit.position();
+                    }
+                }
                 if flex {
                     // EMIT  &( ).name
                     self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
@@ -14368,6 +14422,19 @@ impl PrintC {
         } else {
             (false, false)
         };
+        let force_sized = force_sized
+            || self.lang().caps.integer_suffixes
+                && fd.vbank().get(vn).is_some_and(|v| {
+                    let (negated, magnitude, format) = resolve_integer_format(
+                        v.get_offset(),
+                        v.get_size(),
+                        sign,
+                        display_fmt,
+                        self.context.is_set(modifiers::FORCE_HEX),
+                        self.context.is_set(modifiers::FORCE_DEC),
+                    );
+                    v.get_size() > 4 && negation_needs_long_suffix(negated, magnitude, format)
+                });
         // C++ `sizeSuffix` (printc.cc:2412-2415): "LL" when long and int are
         // the same width, otherwise "L".
         let size_suffix = if force_sized {
@@ -15359,8 +15426,25 @@ pub(crate) fn compose_type_body(
         DatatypeKind::Struct { field, bitfield } => {
             out.push_str(&format!("struct {name} {{\n"));
             let have_bits = !bitfield.is_empty();
+            // Both lists are in memory order. A container can start before
+            // an ordinary field even though the bits it holds come after it.
+            let mut bits = bitfield.iter().enumerate().peekable();
+            let mut emit_before = |out: &mut String, limit: i64| {
+                while let Some((i, bf)) = bits.next_if(|(_, bf)| bf.bits().memory_range().start < limit) {
+                    if i == 0 {
+                        out.push_str("    /* bitfields (byte layout approximate; padding omitted) */\n");
+                    }
+                    let name = sanitize_type_name(&bf.name);
+                    out.push_str(&format!(
+                        "    {} : {};\n",
+                        field_decl_text(&bf.field_type, &name, rt.clone()),
+                        bf.num_bits
+                    ));
+                }
+            };
             let mut cur: int4 = 0;
             for f in field {
+                emit_before(&mut out, i64::from(f.offset) * 8);
                 if !have_bits && f.offset > cur {
                     out.push_str(&format!(
                         "    undefined1 _pad{:x}[{}];\n",
@@ -15375,19 +15459,8 @@ pub(crate) fn compose_type_body(
                 ));
                 cur = cur.max(f.offset + f.field_type.get_size());
             }
-            if have_bits {
-                out.push_str(
-                    "    /* bitfields (byte layout approximate; padding omitted) */\n",
-                );
-                for bf in bitfield {
-                    let bname = sanitize_type_name(&bf.name);
-                    out.push_str(&format!(
-                        "    {} : {};\n",
-                        field_decl_text(&bf.field_type, &bname, rt.clone()),
-                        bf.num_bits
-                    ));
-                }
-            } else if ct.get_size() > cur {
+            emit_before(&mut out, i64::MAX);
+            if !have_bits && ct.get_size() > cur {
                 out.push_str(&format!(
                     "    undefined1 _pad{:x}[{}];\n",
                     cur,
