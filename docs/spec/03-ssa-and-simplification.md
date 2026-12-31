@@ -2529,6 +2529,10 @@ group):
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_7.rs` | signed div/mod idioms, segments, pointer flow, predication, float compares | `RuleSignDiv2`, `RuleSignMod2nOpt`, `RuleModOpt`, `RuleSegment`, `RulePtrFlow`, `RuleConditionalMove` (group `conditionalexe`), `RuleFloatCast`, `RuleIgnoreNan` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_8.rs` | int↔float conversion recovery, bit-counting booleans, float sign ops, compare splitting | `RuleUnsigned2Float`, `RuleThreeWayCompare`, `RulePopcountBoolXor`, `RuleLzcountShiftBool`, `RuleFloatSign`, `RuleOrCompare`, `RuleFuncPtrEncoding`, `RulePiecePathology` (group `protorecovery`), cleanup-pool `RuleExpandLoad` |
 
+`RuleSborrow` always folds the signed overflow bit of `x - x` to false
+when both inputs are the same SSA value. Two reads of the same register
+separated by a write need not be the same value.
+
 `RulePiecePathology` keeps a function from returning bits a call left
 undefined. A call whose prototype declares an output narrower than its register
 writes only that output; the convention's `killedbycall` clobber of the rest
@@ -3947,6 +3951,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+Splitting a STORE of a loaded value frees the pointer computation of the LOAD and
+then the STORE's. When both read the same pointer (`*p = *p`), freeing the first
+also frees where the second starts, so `RootPointer::free_pointer_chain` moves the
+STORE's start past each Varnode it frees; upstream continues from the freed one.
 A constant for a register stays whole where its type is text: the string analysis takes a
 number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
 constant to memory is split, because `strcpy(buf, "null")` compiles to that.
@@ -4809,6 +4817,38 @@ loop with `~v3 - 1`. `kuna-cli/tests/strlenscan_round_trip.rs` prints gcc 9
 -O1/-Os x86-64 and -O1 i386 builds with the option off and on, and compiles the
 x86-64 ones beside the source, with buffers whose bytes past the terminator are
 not zero, to check each printed function computes the same values.
+
+**Divide steps** (`option divsteps`, values `off`, `on` and `always`, default
+**on**) — `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divsteps.rs
+(ActionDivSteps)`, in the fullloop tail right after `strlenscan`. TriCore 1.3
+divides a word with `DVINIT`, four `DVSTEP` and, for signed operands, `DVADJ`.
+SLEIGH lifts each step as an eight-round loop inside one instruction, so `a % 7`
+printed as four loops. The pass takes a loop of one block whose operations all
+sit at one address, whose counter leaves after a fixed number of rounds, and
+which carries one remainder and one quotient. It evaluates a round over sums of
+those two values, the quotient's top bit and the divisor, for both outcomes of
+the comparison and, for a signed step, each pair of operand signs. The result
+must be a step of restoring division: the divisor is taken off the shifted
+remainder exactly when it fits, and the outcome enters the quotient.
+
+Loops form a division when each starts with the pair the previous one leaves,
+all have one divisor, the first remainder is zero (or the dividend's sign), and
+the rounds consume every dividend bit, at the top of a zero-filled word for the
+byte and halfword `DVINIT`. The remainder then never exceeds the dividend bits
+read so far, so the shift cannot wrap. For a signed division the values computed
+after the last step must be the corrected quotient and remainder, evaluated for
+each sign and for a remainder of `-|d|` and any other. Then `INT_DIV`/`INT_REM`
+or their signed forms take their place and the back edges are removed. The
+sequences are matched again after each rewrite, because one division may read the
+result of another (`a % 7 % 5`).
+
+The hardware gives a result for a zero divisor and for the most negative word
+divided by -1, where C has none. Under `on` the divisor must be a constant other
+than those, or a branch above the steps must be decided by it and lead elsewhere
+for them. `always` drops this condition, like the C of a `DIV` instruction.
+Three steps, a second divisor, a remainder read between steps and a signed
+sequence without its correction keep their loops.
+`tests/stages/kuna-divsteps.xml` shows each of these cases.
 
 **Inline copies, fills and compares** (`option repstring`, values `off`, `on`
 and `frame`, default **frame**) —

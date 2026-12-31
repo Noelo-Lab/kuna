@@ -740,6 +740,10 @@ pub fn universal_sched_with(
             // passes above: mainloop has settled the count and the searched byte
             // to constants, and the repeating fullloop folds what it leaves.
             act!(Box::new(crate::kuna_strlenscan::ActionStrlenScan::new(false, "returnsplit"))),
+            // (kuna) divsteps (option `divsteps`): a complete TriCore divide-step
+            // sequence, one loop per instruction, collapsed into the division by
+            // removing the loops' back edges.
+            act!(Box::new(crate::kuna_divsteps::ActionDivSteps::new("returnsplit"))),
             // (kuna) repstring (option `repstring`): the same loop shape for
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.

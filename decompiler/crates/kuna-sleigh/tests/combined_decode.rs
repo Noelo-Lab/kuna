@@ -131,6 +131,136 @@ fn compare(spec: &str, bytes: &[u8], context: &[(&str, u32)], offsets: &[u64]) -
     (old_reads.get(), new_reads.get())
 }
 
+const HEXAGON: &str = "Hexagon/data/languages/hexagon.sla";
+
+#[test]
+fn packet_end_uses_one_external_decode_for_all_sections() {
+    // { r0 = add(r1,#1); r1 = add(r0,#2) }
+    let bytes = [0x20, 0x40, 1, 0xb0, 0x41, 0xc0, 0, 0xb0];
+    let (sleigh, reads) = engine(HEXAGON, &bytes, &[]);
+    let mut ops = Ops::default();
+    sleigh.one_instruction(&mut ops, &addr(&sleigh, 0)).unwrap();
+    let mut key = None;
+    let before = reads.get();
+    let len = sleigh
+        .one_instruction_reusable(&mut ops, &mut Text::default(), &addr(&sleigh, 4), &mut key)
+        .unwrap();
+    assert_eq!(len, 4);
+    assert_eq!(reads.get() - before, 2);
+    assert!(key.is_none(), "the preceding word is not part of a local decode key");
+}
+
+#[test]
+fn packet_end_requires_the_entire_referenced_word() {
+    #[derive(Debug)]
+    struct Gap;
+    impl kuna_sleigh::loadimage::ImageBytes for Gap {
+        fn fill_span(&self, _: &mut [u8], _: u64) -> usize {
+            unreachable!("the decoder reads the load image")
+        }
+        fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
+            hi <= BASE + 3 || lo >= BASE + 4
+        }
+    }
+
+    let bytes = [0x20, 0x40, 1, 0xb0, 0x41, 0xc0, 0, 0xb0];
+    // Retain a real packet context, then check the end against a mapping
+    // that no longer covers the final byte of the first instruction.
+    let (sleigh, _) = engine(HEXAGON, &bytes, &[]);
+    sleigh.one_instruction(&mut Ops::default(), &addr(&sleigh, 0)).unwrap();
+    let mut ops = Ops::default();
+    let error = sleigh.one_instruction_checked(&mut ops, &addr(&sleigh, 4), &Gap).unwrap_err();
+    assert!(matches!(error, KunaError::DataUnavail { .. }), "{error:?}");
+    assert!(ops.0.is_empty());
+}
+
+fn execute_packet(words: &[u32], inputs: &[(&str, u64)], expected: &[(&str, u64)]) -> u64 {
+    use kuna_sleigh::{
+        emulate::{BreakTableCallBack, Emulate, EmulatePcodeCache},
+        memstate::{MemoryHashOverlay, MemoryState},
+    };
+    use std::cell::RefCell;
+
+    // The emulator fetches the next instruction after the last step.
+    let bytes: Vec<_> = words.iter().copied().chain([0x529fc000]).flat_map(u32::to_le_bytes).collect();
+    let (sleigh, _) = engine(HEXAGON, &bytes, &[]);
+    let start = addr(&sleigh, 0);
+    let manager = sleigh.base().manager_rc();
+    let trans: Rc<dyn Translate> = Rc::new(sleigh);
+    let mut state = MemoryState::new(Rc::clone(&trans));
+    for name in ["ram", "register", "unique"] {
+        let space = Rc::clone(manager.get_space_by_name(name).unwrap());
+        state.set_memory_bank(Rc::new(RefCell::new(MemoryHashOverlay::new(
+            space, 8, 64, 64, None,
+        ))));
+    }
+    for &(name, value) in inputs {
+        state.set_value_by_name(name, value).unwrap();
+    }
+    let state = Rc::new(RefCell::new(state));
+    let breaks = Rc::new(RefCell::new(BreakTableCallBack::new(Rc::clone(&trans))));
+    let mut emulator = EmulatePcodeCache::new(trans, manager, Rc::clone(&state), breaks);
+    emulator.set_execute_address(&start).unwrap();
+    for (i, _) in words.iter().enumerate() {
+        emulator.execute_instruction().unwrap();
+        if i + 1 < words.len() {
+            for &(name, value) in inputs {
+                assert_eq!(state.borrow().get_value_by_name(name).unwrap(), value, "early {name}");
+            }
+        }
+    }
+    for &(name, value) in expected {
+        assert_eq!(state.borrow().get_value_by_name(name).unwrap(), value, "{name}");
+    }
+    emulator.get_execute_address().get_offset()
+}
+
+#[test]
+fn packet_call_commits_its_partner_and_links_past_the_packet() {
+    // The first word supplies a mapped target for the backwards call.
+    // { r0 = add(r1,#1) } { call -4; r0 = add(r1,#17) }
+    let next = execute_packet(
+        &[0xb001c020, 0x5bff7ffe, 0xb001c220],
+        &[("R1", 5), ("LR", 0)],
+        &[("R0", 22), ("LR", BASE + 12)],
+    );
+    assert_eq!(next, BASE);
+}
+
+#[test]
+fn packet_reads_old_registers_before_committing_scalar_and_pair_results() {
+    let inputs = [("R0", 10), ("R1", 30)];
+    // { r0 = add(r1,#1); r1 = add(r0,#2) }
+    execute_packet(&[0xb0014020, 0xb000c041], &inputs, &[("R0", 31), ("R1", 12)]);
+    // { r1 = #7; r3:2 = combine(r1,r0) }
+    execute_packet(&[0x780040e1, 0xf501c002], &inputs, &[("R1", 7), ("R3", 30), ("R2", 10)]);
+    // { r0 = ##0x12345678; r1 = add(r0,#17) } uses an extender before
+    // the middle word and commits that word from the packet end.
+    execute_packet(
+        &[0x01235159, 0x78004700, 0xb000c221],
+        &inputs,
+        &[("R0", 0x12345678), ("R1", 27)],
+    );
+    // Four cyclic reads with the last two adds packed into a duplex word.
+    execute_packet(
+        &[0xb0024021, 0xb0034022, 0x31103103],
+        &[("R0", 10), ("R1", 20), ("R2", 30), ("R3", 40)],
+        &[("R0", 21), ("R1", 31), ("R2", 41), ("R3", 11)],
+    );
+}
+
+#[test]
+fn packet_predicates_distinguish_sampled_and_forwarded_values() {
+    // { p0 = cmp.eq(r0,#0); if (p0[.new]) r1 = #9 }
+    for (r0, old, new) in [(0, 0, 0xff), (1, 0xff, 0)] {
+        let inputs = [("R0", r0), ("R1", 42), ("P0", old)];
+        for (word, guard) in [(0x7e00c121, old), (0x7e00e121, new)] {
+            let value = if guard == 0 { 42 } else { 9 };
+            execute_packet(&[0x75004000, word], &inputs, &[("P0", new), ("R1", value)]);
+        }
+    }
+}
+
 #[test]
 fn plain_arm_instructions_need_one_parse_each() {
     let (old, new) = compare(

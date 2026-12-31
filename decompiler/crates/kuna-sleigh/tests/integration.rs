@@ -14,6 +14,9 @@ mod combined_decode;
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "hexagon_vhist.rs"]
+mod hexagon_vhist;
+
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
 
@@ -35,6 +38,8 @@ mod sparc_delay_slot_condition;
 #[path = "sparc_float_to_integer.rs"]
 mod sparc_float_to_integer;
 
+#[path = "tricore_dvstep.rs"]
+mod tricore_dvstep;
 #[path = "tricore_circular.rs"]
 mod tricore_circular;
 

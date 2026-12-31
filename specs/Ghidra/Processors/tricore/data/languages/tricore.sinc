@@ -2041,8 +2041,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV E[c], D[a], D[b] (RR)
 :div Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x201
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0) || ((Rd1215 == 0xFFFFFFFF) && (Rd0811 == 0x80000000));
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 s/ Rd1215;
 	local divmod = Rd0811 s% Rd1215;
 	Ree2831 = divres;
@@ -2052,8 +2053,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV.U E[c], D[a], D[b] (RR)
 :div.u Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x211
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 / Rd1215;
 	local divmod = Rd0811 % Rd1215;
 	Ree2831 = divres;
@@ -2081,21 +2083,15 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DVADJ E[c], E[d], D[b] (RRR)
 :dvadj Ree2831/Reo2831,Ree2427/Reo2427,Rd1215 is PCPMode=0 & Rd1215 & op0007=0x6b & op0811=0x0 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & op1623=0xd0
 {
-	#TODO  divide sequence
-	local q_sign = Reo2427[31,1] ^ Rd1215[31,1];
-	local x_sign = Reo2427[31,1];
-	local eq_pos = x_sign & (Reo2427 == Rd1215);
-	local eq_neg = x_sign & (Reo2427 == -Rd1215);
-	local quotient:4;
-	ternary(quotient, ((q_sign & ~eq_neg) | eq_pos), Ree2427 + 1, Ree2427);
-	local remainder:4;
-	ternary(remainder, (eq_pos | eq_neg), 0, Reo2427);
-	local absReo2427:4; int_abs(absReo2427, Reo2427);
-	local absRd1215:4; int_abs(absRd1215, Rd1215);
-	local _gt = absReo2427 > absRd1215;
-	local _eq = !x_sign && (absReo2427 == absRd1215);
-	ternary(Reo2831, (_eq | _gt) != 0, 0, remainder);
-	ternary(Ree2831, (_eq | _gt) != 0, 0, quotient);
+	local divisor = Rd1215;
+	local quotient = Ree2427;
+	local remainder = Reo2427;
+	local negative = remainder s< 0;
+	local eq_pos = negative && (remainder == divisor);
+	local eq_neg = negative && (remainder == -divisor);
+	local differ = negative != (divisor s< 0);
+	Ree2831 = quotient + zext((differ && !eq_neg) || eq_pos);
+	Reo2831 = remainder * zext(!(eq_pos || eq_neg));
 }
 @endif
 
@@ -2230,22 +2226,19 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DVSTEP.U E[c], E[d], D[b] (RRR)
 :dvstep.u Ree2831/Reo2831,Ree2427/Reo2427,Rd1215 is PCPMode=0 & Rd1215 & op0007=0x6b & op0811=0x0 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & op1623=0xe0
 {
-	#TODO  divide sequence
 	local divisor = Rd1215;
 	local dividend_quotient = Ree2427;
 	local remainder = Reo2427;
-	local temp:4 = 0;
 	local index:1 = 0;
     <loop_start>
 	remainder = (remainder << 1) | zext(dividend_quotient[31,1]);
-	dividend_quotient = dividend_quotient << 1;
-	temp = remainder - divisor;
-	ternary(remainder, temp s< 0, remainder, temp);
-	dividend_quotient = dividend_quotient | zext(!(temp s< 0));
+	local fits = remainder >= divisor;
+	remainder = remainder - divisor * zext(fits);
+	dividend_quotient = (dividend_quotient << 1) | zext(fits);
 	index = index + 1;
 	if (index < 8) goto <loop_start>;
-	Reo2427 = remainder;
-	Ree2427 = dividend_quotient;
+	Reo2831 = remainder;
+	Ree2831 = dividend_quotient;
 }
 @endif
 

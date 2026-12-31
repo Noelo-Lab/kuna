@@ -15357,8 +15357,25 @@ pub(crate) fn compose_type_body(
         DatatypeKind::Struct { field, bitfield } => {
             out.push_str(&format!("struct {name} {{\n"));
             let have_bits = !bitfield.is_empty();
+            // Both lists are in memory order. A container can start before
+            // an ordinary field even though the bits it holds come after it.
+            let mut bits = bitfield.iter().enumerate().peekable();
+            let mut emit_before = |out: &mut String, limit: i64| {
+                while let Some((i, bf)) = bits.next_if(|(_, bf)| bf.bits().memory_range().start < limit) {
+                    if i == 0 {
+                        out.push_str("    /* bitfields (byte layout approximate; padding omitted) */\n");
+                    }
+                    let name = sanitize_type_name(&bf.name);
+                    out.push_str(&format!(
+                        "    {} : {};\n",
+                        field_decl_text(&bf.field_type, &name, rt.clone()),
+                        bf.num_bits
+                    ));
+                }
+            };
             let mut cur: int4 = 0;
             for f in field {
+                emit_before(&mut out, i64::from(f.offset) * 8);
                 if !have_bits && f.offset > cur {
                     out.push_str(&format!(
                         "    undefined1 _pad{:x}[{}];\n",
@@ -15373,19 +15390,8 @@ pub(crate) fn compose_type_body(
                 ));
                 cur = cur.max(f.offset + f.field_type.get_size());
             }
-            if have_bits {
-                out.push_str(
-                    "    /* bitfields (byte layout approximate; padding omitted) */\n",
-                );
-                for bf in bitfield {
-                    let bname = sanitize_type_name(&bf.name);
-                    out.push_str(&format!(
-                        "    {} : {};\n",
-                        field_decl_text(&bf.field_type, &bname, rt.clone()),
-                        bf.num_bits
-                    ));
-                }
-            } else if ct.get_size() > cur {
+            emit_before(&mut out, i64::MAX);
+            if !have_bits && ct.get_size() > cur {
                 out.push_str(&format!(
                     "    undefined1 _pad{:x}[{}];\n",
                     cur,
