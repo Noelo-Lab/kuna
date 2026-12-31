@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- 1000: { r0 = extract(r0,#8,#4) }   { jumpr r31 }
+     1008: { r1:0 = vasrw(r1:0,r2) }    { jumpr r31 }
+     1010: { r0 = asl(r0,r1) }          { jumpr r31 }
+     A count in a register is its signed low 7 bits. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+80c8808d 00c09f52 00c200c3 00c09f52 80c140c6 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="field"/>
+<symbol space="ram" offset="0x1008" name="shift_words"/>
+<symbol space="ram" offset="0x1010" name="shift"/>
+</binaryimage>
+<script>
+  <com>load function field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shift_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXSHIFT #1: a signed bitfield is sign-extended" min="1" max="1">return \((int1|signed char)\)\(a0 &gt;&gt; 4\);</stringmatch>
+<stringmatch name="HEXSHIFT #2: a word pair shifts right by the count, not by its negation" min="1" max="1">\(a1 &gt;&gt; v1\).*\(a0 &gt;&gt; v1\)</stringmatch>
+<stringmatch name="HEXSHIFT #3: both counts are the signed low 7 bits" min="2" max="2">&lt;&lt; 0x19\) &gt;&gt; 0x19;</stringmatch>
+<stringmatch name="HEXSHIFT #4: a left shift by a negative count goes right" min="1" max="1">\(a0 &gt;&gt; -v1\).*\(a0 &lt;&lt; v1\)</stringmatch>
+</decompilertest>

@@ -8,9 +8,11 @@ import { Session, stripComment, shellQuote, cliCommand, isGlobalRaw } from '../d
 import {
   validateIdent, validateCType, cDeclare, parseSignature, buildPrototype, typeSize, knownTypes, normalizeType,
 } from '../decompile/ctype.js';
-import { SessionStore, fnv1a32, hashBytes, legacyKey } from '../decompile/persist.js';
+import { SessionStore, fnv1a32, hashBytes, legacyKey, sessionKey } from '../decompile/persist.js';
 
 const checks = [];
+assert.equal(sessionKey('sha256:ab'), 'sha256:ab', 'a file that names its processor keeps its key');
+assert.notEqual(sessionKey('sha256:ab', 'avr8:LE:16:default'), sessionKey('sha256:ab', 'avr8:LE:16:default@32'));
 const MAIN = '0x1198';
 const SUM = '0x1161';
 const names = new Map([[MAIN, 'main'], [SUM, 'sum_to']]);

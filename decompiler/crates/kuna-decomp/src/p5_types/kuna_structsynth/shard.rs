@@ -757,7 +757,7 @@ struct HookMark {
 impl MintMark {
     /// The factory, the statements and the hook of `arch` as they stand now.
     pub fn take(arch: &crate::architecture::Architecture) -> MintMark {
-        MintMark::at(arch.types(), arch.kuna_protoorder_types.len(), arch.struct_synth_shard.as_ref())
+        MintMark::at(arch.types(), statements(arch), arch.struct_synth_shard.as_ref())
     }
 
     fn at(types: &dyn TypeFactory, stated: usize, hook: Option<&ShardHandle>) -> MintMark {
@@ -767,6 +767,11 @@ impl MintMark {
             hook: hook.map(|hook| hook.borrow().mark()),
         }
     }
+}
+
+/// How many callee statements there are, those of variadic callees among them.
+fn statements(arch: &crate::architecture::Architecture) -> usize {
+    arch.kuna_protoorder_types.len() + arch.kuna_protoorder_variadic.len()
 }
 
 /// Destroy the structures minted since `mark`, so that a drive that replaces
@@ -791,9 +796,12 @@ pub fn discard_since(arch: &crate::architecture::Architecture, mark: &MintMark) 
     let stated = arch.kuna_protoorder_types.values().flat_map(|statement| {
         statement.inputs.iter().map(|(_, _, ct)| ct).chain(statement.output.iter().map(|(_, _, ct)| ct))
     });
+    let variadic = arch.kuna_protoorder_variadic.values().flat_map(|named| {
+        named.params.iter().chain(&named.output).map(|(_, _, ct)| ct)
+    });
     let returned = arch.kuna_returned_outputs.values().map(|output| &output.2);
-    let held: Vec<&Rc<Datatype>> = stated.chain(returned).collect();
-    discard_held(arch.types_impl(), mark, arch.kuna_protoorder_types.len(), &held, arch.struct_synth_shard.as_ref())
+    let held: Vec<&Rc<Datatype>> = stated.chain(variadic).chain(returned).collect();
+    discard_held(arch.types_impl(), mark, statements(arch), &held, arch.struct_synth_shard.as_ref())
 }
 
 /// [`discard_since`] on a factory and a hook, with the number of callee

@@ -23,7 +23,7 @@ fn json(args: &[&str]) -> Value {
 /// lines, ordinals, frame offsets and settings.
 const NOT_ADDRESSES: &[&str] = &[
     "addend", "arg_index", "backtraces", "byte_length", "bytes", "calleeOrder", "cases", "code_bytes", "count",
-    "data_refs_count", "decompiled_bytes", "decompiled_functions", "edgeCount", "executable_bytes", "file_size",
+    "data_refs_count", "decompiled_bytes", "decompiled_functions", "edgeCount", "executable_bytes", "file_size", "flash_bytes",
     "functionCount", "functions", "index", "instruction_count", "instructions", "jumptablemax", "length",
     "lifted_bytes", "line", "line_number", "max_size", "maxinstruction", "min_length", "min_size", "no_callers",
     "offset", "ordinal", "reachable_from_entry", "read", "schemaVersion", "size", "slot", "stack_offset", "total",
@@ -75,6 +75,7 @@ fn every_numeric_address_has_its_hex_string() {
     let switch = fixture("pe_switchdelta_x86_64.exe");
     let relocated = fixture("i386_pie_nl");
     let crypto = fixture("cryptoconst_x86_64");
+    let flash = repo_root().join("integrations/web/test/fixtures/flash.hex").to_str().unwrap().to_string();
     let runs: &[&[&str]] = &[
         &["functions", &fauxware, "--json"],
         &["functions", &fauxware, "--summary", "--json", "--option", "maxinstruction", "5"],
@@ -90,6 +91,8 @@ fn every_numeric_address_has_its_hex_string() {
         &["raw-pcode", &fauxware, "main", "--follow", "--json"],
         &["strings", &fauxware, "--json"],
         &["crypto", &crypto, "--json"],
+        &["targets", &flash, "--json"],
+        &["decompile-graph", &flash, "--target", "avr8:LE:16:default@32"],
     ];
     for args in runs {
         let (mut paired, mut missing) = (0, Vec::new());
