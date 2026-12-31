@@ -522,6 +522,7 @@ impl Provenance {
             ("start_hex".into(), hex(s.vma)),
             ("size".into(), number(s.size)),
             ("file_offset".into(), number(s.file_offset)),
+            ("file_offset_hex".into(), hex(s.file_offset)),
             ("file_size".into(), number(s.file_size)),
             ("permissions".into(), s.perms.map_or(Json::Null, |p| Json::Str(p.spelled()))),
         ])

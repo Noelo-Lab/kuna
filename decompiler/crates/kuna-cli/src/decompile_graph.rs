@@ -43,11 +43,11 @@ use crate::decompile_all::{
     synth_base, Args, DriverDefaults,
 };
 use crate::callgraph::CallGraph;
-use crate::jsonfmt::{dumps_indent2, Json};
+use crate::jsonfmt::{address_fields, dumps_indent2, Json};
 
 /// The document shape. Bumped whenever a field is added, removed or changes
 /// meaning, so a consumer can refuse a document it does not understand.
-const SCHEMA_VERSION: u64 = 4;
+const SCHEMA_VERSION: u64 = 5;
 
 /// `kuna decompile-graph` entry point.
 ///
@@ -277,24 +277,19 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
         _ => 0,
     };
 
+    let name = binary_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut binary = vec![
+        ("name".into(), Json::Str(name)),
+        ("label".into(), Json::Str(label.to_string())),
+        ("sourcePath".into(), Json::Str(binary_path.to_string_lossy().into_owned())),
+    ];
+    binary.extend(address_fields("analysisImageBase", "Hex", analysis_image_base(&file)));
+    binary.push(("functionCount".into(), number(entries.len() as u64)));
+    binary.push(("edgeCount".into(), number(edge_count as u64)));
+
     let document = Json::Object(vec![
         ("schemaVersion".into(), number(SCHEMA_VERSION)),
-        (
-            "binary".into(),
-            Json::Object(vec![
-                (
-                    "name".into(),
-                    Json::Str(
-                        binary_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                    ),
-                ),
-                ("label".into(), Json::Str(label.to_string())),
-                ("sourcePath".into(), Json::Str(binary_path.to_string_lossy().into_owned())),
-                ("analysisImageBase".into(), analysis_image_base(&file).map_or(Json::Null, number)),
-                ("functionCount".into(), number(entries.len() as u64)),
-                ("edgeCount".into(), number(edge_count as u64)),
-            ]),
-        ),
+        ("binary".into(), Json::Object(binary)),
         ("functions".into(), functions),
         ("edges".into(), edges),
     ]);
@@ -323,8 +318,8 @@ fn function_json(
     let address = entry.addr.get_offset();
     let kind = function_kind(prog, classifier, entry, executable);
     let code = result.and_then(|r| r.code.as_ref());
-    Json::Object(vec![
-        ("address".into(), number(address)),
+    let mut row = Vec::from(address_fields("address", "Hex", Some(address)));
+    row.extend([
         ("name".into(), Json::Str(entry.name.clone())),
         ("size".into(), number(entry.size)),
         ("kind".into(), Json::Str(kind.into())),
@@ -355,9 +350,10 @@ fn function_json(
                 .map_or(Json::Null, |value| Json::Str(value.clone())),
         ),
         ("hasIndirectCalls".into(), Json::Bool(graph.has_indirect_calls(address))),
-        ("forwardsTo".into(), forwards_to(prog, graph, address).map_or(Json::Null, number)),
-        ("isEntryPoint".into(), Json::Bool(image_entry == Some(address))),
-    ])
+    ]);
+    row.extend(address_fields("forwardsTo", "Hex", forwards_to(prog, graph, address)));
+    row.push(("isEntryPoint".into(), Json::Bool(image_entry == Some(address))));
+    Json::Object(row)
 }
 
 /// What the row is, in this document's five-value vocabulary. The first three
@@ -458,12 +454,11 @@ fn edges_json(graph: &CallGraph, known: &BTreeSet<u64>) -> Json {
             .filter(|(callee, _)| known.contains(callee))
             .enumerate()
         {
-            edges.push(Json::Object(vec![
-                ("callerAddress".into(), number(caller)),
-                ("calleeAddress".into(), number(callee)),
-                ("kind".into(), Json::Str(kind.as_str().into())),
-                ("calleeOrder".into(), number(order as u64)),
-            ]));
+            let mut edge = Vec::from(address_fields("callerAddress", "Hex", Some(caller)));
+            edge.extend(address_fields("calleeAddress", "Hex", Some(callee)));
+            edge.push(("kind".into(), Json::Str(kind.as_str().into())));
+            edge.push(("calleeOrder".into(), number(order as u64)));
+            edges.push(Json::Object(edge));
         }
     }
     Json::Array(edges)

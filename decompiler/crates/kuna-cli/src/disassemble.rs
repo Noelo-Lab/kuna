@@ -454,16 +454,21 @@ fn require_mapped(args: &DisArgs, prog: &ConsoleProgram, region: &Region) -> Res
     if prog.vma_bytes_mapped(region.start) {
         return Ok(());
     }
+    let decimal = prog.decimal_address_hint(region.start).unwrap_or_default();
     if args.raw_base.is_some() {
         return Err(format!(
-            "no bytes mapped at 0x{:x} in raw image {}",
-            region.address(region.start), args.binary
+            "no bytes mapped at 0x{:x} in raw image {}{}",
+            region.address(region.start),
+            args.binary,
+            decimal
         ));
     }
     Err(format!(
         "no bytes mapped at 0x{:x} in {}: no loaded segment covers it \
-         (a packed image maps none of its original addresses -- `kuna unpack` first)",
-        region.address(region.start), args.binary
+         (a packed image maps none of its original addresses -- `kuna unpack` first){}",
+        region.address(region.start),
+        args.binary,
+        decimal
     ))
 }
 

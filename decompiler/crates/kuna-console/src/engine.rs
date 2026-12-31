@@ -80,7 +80,7 @@ use kuna_sleigh::loadimage_xml::LoadImageXml;
 use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
 
-use crate::entry_selector::ObjectSectionLocation;
+use crate::entry_selector::{parse_number, ObjectSectionLocation};
 pub use kuna_analysis::kuna_namesource::{NameOrigin, NameSource};
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
@@ -1791,6 +1791,7 @@ impl ConsoleProgram {
                             suggestion: nearest_spelling(&entries, want),
                             named_entries: named_entry_count(&entries),
                             data: self.data_name(want),
+                            decimal: parse_number(want).and_then(|vma| self.decimal_address_hint(vma)),
                         });
                     }
                 }
@@ -1850,6 +1851,7 @@ impl ConsoleProgram {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
                     rebased: self.rebased_vma(raw),
+                    decimal: self.decimal_address_hint(raw),
                 })
             }
         }
@@ -1888,6 +1890,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             })?;
         let known = self.entry_at_exact_address(address);
         if self.entry_bytes_mapped(address) {
@@ -1925,6 +1928,7 @@ impl ConsoleProgram {
             selector,
             relocatable: !self.object_sections.is_empty(),
             rebased: None,
+            decimal: None,
         })
     }
 
@@ -1985,6 +1989,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             });
         }
         let candidates = sections
@@ -2024,6 +2029,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             }),
             1 => Ok(candidates.remove(0)),
             _ => Err(EntryLookupError::Ambiguous {

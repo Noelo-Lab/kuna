@@ -46,7 +46,7 @@ use regex::Regex;
 use crate::args::take_value as take;
 use crate::callgraph::CallGraph;
 use crate::jobs;
-use crate::jsonfmt::{dumps_indent2, Json};
+use crate::jsonfmt::{address_fields, dumps_indent2, Json};
 use crate::listfile::{ListReader, Listed};
 #[cfg(test)]
 use crate::loadtime::last_option_value;
@@ -2620,11 +2620,12 @@ fn stack_object_json(object: &kuna_decomp::kuna_stackobjectinfo::StackObjectInfo
         ("size".into(), Json::Number(object.size.to_string())),
         ("defined".into(), Json::Bool(object.defined)),
         ("uses".into(), Json::Array(object.uses.iter().map(|use_| {
-            Json::Object(vec![
-                ("address".into(), Json::Number(use_.address.to_string())),
+            let mut record = Vec::from(address_fields("address", "_hex", Some(use_.address)));
+            record.extend([
                 ("slot".into(), Json::Number(use_.slot.to_string())),
                 ("type".into(), Json::Str(use_.type_name.clone())),
-            ])
+            ]);
+            Json::Object(record)
         }).collect())),
     ])
 }
@@ -2811,12 +2812,13 @@ fn assertions_json(outcomes: &[kuna_console::assertions::Outcome]) -> Json {
 }
 
 fn warning_json(warning: &kuna_decomp::kuna_functionwarnings::Warning) -> Json {
-    Json::Object(vec![
+    let mut record = vec![
         ("kind".into(), Json::Str(warning.kind())),
         ("message".into(), Json::Str(warning.message())),
         ("line".into(), Json::Number(warning.line.to_string())),
-        ("address".into(), warning.address.map_or(Json::Null, |a| Json::Number(a.to_string()))),
-    ])
+    ];
+    record.extend(address_fields("address", "_hex", warning.address));
+    Json::Object(record)
 }
 
 /// One of a record's `ranges`, half-open as `[start, end)`.
@@ -3074,9 +3076,9 @@ mod provenance_json_tests {
         assert_eq!(
             doc["functions"][0]["warnings"],
             serde_json::json!([
-                {"kind": "no-return", "message": "Subroutine does not return", "line": 1, "address": 0x401000},
-                {"kind": "out-of-bounds", "message": "Function flows out of bounds", "line": 4, "address": 0x401010},
-                {"kind": "structuring-declined", "message": "structured blocks unavailable", "line": 5, "address": null},
+                {"kind": "no-return", "message": "Subroutine does not return", "line": 1, "address": 0x401000, "address_hex": "0x401000"},
+                {"kind": "out-of-bounds", "message": "Function flows out of bounds", "line": 4, "address": 0x401010, "address_hex": "0x401010"},
+                {"kind": "structuring-declined", "message": "structured blocks unavailable", "line": 5, "address": null, "address_hex": null},
             ])
         );
         assert_eq!(doc["functions"][1]["warnings"], serde_json::json!([]));
@@ -3760,7 +3762,7 @@ fn usage_decompile_all() {
          decompile-many).  --json emits {{binary,count,functions:[{{name,address,code,error,warnings,variables,..}}]}};\n\
          without it, concatenated C with `// Function:` headers.  A record's\n\
          `warnings` lists the engine warnings its code carries as comments, as\n\
-         {{kind,message,line,address}}, each at the address it was recorded\n\
+         {{kind,message,line,address,address_hex}}, each at the address it was recorded\n\
          at (a header warning at the entry); `error` is set only for a failed\n\
          function.\n\
          --omit KEY[,KEY].. (with --json) leaves those record collections out of\n\

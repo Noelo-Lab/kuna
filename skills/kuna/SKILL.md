@@ -203,6 +203,7 @@ Read the actual error and apply a relevant suggested correction before retrying.
 |---|---|
 | Packed image (UPX or NEOLite) | Run `kuna unpack ./challenge -o ./challenge.unpacked`, then analyze the output. |
 | Entry section not flagged executable | If the bytes are code, retry with `--define-function 0xADDR` using the reported address. Unpack packed images first. |
+| Unmapped address copied from `--json` | Pass the `address_hex` string: numbers in JSON are decimal, and address arguments are read as hexadecimal. |
 | Known headerless image | Use `--raw-image` with the correct target, base, and entry, as below. Do not infer these from a damaged header alone. |
 | Archive (`.tgz`, `.zip`) | Extract it and analyze the executable inside. |
 
