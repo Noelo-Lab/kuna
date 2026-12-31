@@ -1137,6 +1137,10 @@ pub(crate) fn report_rejected_assertions(
             eprintln!("warning: --assert {:?}: {warning}", outcome.directive);
         }
     }
+    let skipped = outcomes.iter().filter(|o| o.status == "skipped").count();
+    if skipped > 0 {
+        eprintln!("note: {skipped} --assert directive(s) are about functions this run does not decompile");
+    }
     let mut any = false;
     for outcome in outcomes.iter().filter(|o| o.status == "rejected") {
         let reason = outcome.detail.as_deref().unwrap_or("no reason given");

@@ -70,6 +70,8 @@ mod assert_callee;
 mod varhomes_copied_back;
 #[path = "assert_entry_register.rs"]
 mod assert_entry_register;
+#[path = "assert_function_names.rs"]
+mod assert_function_names;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]

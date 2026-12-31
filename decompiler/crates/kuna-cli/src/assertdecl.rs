@@ -107,6 +107,27 @@ pub(crate) enum Slot {
 pub(crate) struct ConsoleForm {
     pub(crate) slot: Slot,
     pub(crate) line: String,
+    /// The line only asks whether this function exists: the directive is about the inside
+    /// of it, and the run decompiles another one.
+    pub(crate) elsewhere: Option<String>,
+}
+
+/// The line that asks whether the program has the function `func`.
+pub(crate) fn named_line(func: &str) -> String {
+    format!("function named {func}")
+}
+
+/// The other function whose signature `d` states, if it is qualified with one.
+pub(crate) fn callee_of<'a>(d: &'a Directive, target: Option<&str>) -> Option<&'a str> {
+    match &d.body {
+        Body::Param { func, .. } | Body::Return { func, .. } => func.as_deref().filter(|&f| target != Some(f)),
+        _ => None,
+    }
+}
+
+/// The form of a directive about the inside of `func`, which this run does not decompile.
+fn elsewhere(func: String) -> ConsoleForm {
+    ConsoleForm { slot: Slot::Jump, line: named_line(&func), elsewhere: Some(func) }
 }
 
 /// The function a directive names, when that is NOT the function this run
@@ -126,7 +147,7 @@ fn names_another(func: &Option<String>, target: Option<&str>) -> Option<String> 
 /// function instead is what made `--assert 'param callee::0 ECX char *maze'`
 /// rename the caller's parameters
 /// (`docs/re-needs/qualified-parameter-assertions-modify.md`).
-fn unbindable(func: &str) -> String {
+pub(crate) fn unbindable(func: &str) -> String {
     format!(
         "names {func}, which this run did not decompile (decompile {func}, or use \
          a directive that crosses functions: prototype, param, return)"
@@ -189,7 +210,7 @@ pub(crate) fn console_form(
             None => (Slot::Function, format!("map return {storage} {decl}")),
         },
         Body::Comment { func, addr, text } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Function, format!("comment instruction {addr:#x} {text}")),
         },
         Body::JumpTable { addr, targets } => {
@@ -201,15 +222,15 @@ pub(crate) fn console_form(
             (Slot::Jump, line)
         }
         Body::Flow { func, addr, kind } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Function, format!("override flow {addr:#x} {kind}")),
         },
         Body::Callee { func, addr, callee } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Function, format!("override indirect {addr:#x} {callee}")),
         },
         Body::CallProto { func, addr, decl } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Function, format!("override prototype {addr:#x} {}", semicolon(decl))),
         },
         Body::Bytes { addr, data } => {
@@ -219,23 +240,23 @@ pub(crate) fn console_form(
         Body::Readonly { addr, size } => (Slot::Image, format!("readonly {addr:#x} {size}")),
         Body::Volatile { addr, size } => (Slot::Image, format!("volatile {addr:#x} {size}")),
         Body::Name { func, symbol, newname } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Symbol, format!("rename {symbol} {newname}")),
         },
         Body::Type { func, symbol, decl } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Symbol, format!("retype {symbol} {decl}")),
         },
         Body::Format { func, addr, format, value } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Symbol, kuna_console::kuna_constformat::console_line(*addr, format, *value)),
         },
         Body::Isolate { func, symbol } => match names_another(func, target) {
-            Some(f) => return Err(unbindable(&f)),
+            Some(f) => return Ok(elsewhere(f)),
             None => (Slot::Symbol, format!("isolate {symbol}")),
         },
     };
-    Ok(ConsoleForm { slot, line })
+    Ok(ConsoleForm { slot, line, elsewhere: None })
 }
 
 fn semicolon(decl: &str) -> String {
@@ -669,7 +690,7 @@ mod tests {
     /// Rejecting says so; applying it to the SELECTED function silently is the
     /// bug.
     #[test]
-    fn a_qualified_body_directive_naming_another_function_is_rejected() {
+    fn a_qualified_body_directive_naming_another_function_does_not_reach_the_selected_one() {
         for spec in [
             "name sub_401c50::v2 credbuf",
             "type sub_401c50::v2 char[16]",
@@ -678,10 +699,10 @@ mod tests {
             "callproto sub_401c50::0x401c60 void f(void)",
         ] {
             let d = one(spec);
-            let detail = console_form(&d, Some("sub_402020")).expect_err("does not bind");
-            assert!(detail.contains("sub_401c50"), "{spec}: {detail}");
+            let form = console_form(&d, Some("sub_402020")).expect("asks for the function");
+            assert_eq!((form.elsewhere.as_deref(), form.slot), (Some("sub_401c50"), Slot::Jump), "{spec}");
             // The same directive against its own function still lowers.
-            assert!(console_form(&d, Some("sub_401c50")).is_ok(), "{spec}");
+            assert!(console_form(&d, Some("sub_401c50")).is_ok_and(|form| form.elsewhere.is_none()), "{spec}");
         }
     }
 

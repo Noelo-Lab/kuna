@@ -1507,7 +1507,7 @@ $ kuna decompile ./bm3.exe 0x401757 --addr --assert 'flow 0x40176f call'
 
 **Every directive's fate is reported.** `--json` grows an `assertions` array — one
 row per directive, in the order you gave them, carrying the directive text, its
-phase and sub-phase, `applied` or `rejected`, and a reason:
+phase and sub-phase, `applied`, `skipped` or `rejected`, and a reason:
 
 ```json
 {"directive": "name v9 credbuf", "kind": "name", "phase": "P9",
@@ -1518,6 +1518,12 @@ phase and sub-phase, `applied` or `rejected`, and a reason:
 `warnings` lists evidence against a directive that did not stop it applying,
 such as a caller that fills a declared function's argument registers otherwise
 than its `prototype` says.
+
+A directive qualified with a function (`<func>::`) that the program does not have is
+rejected. `prototype 0x1124 void send(int n)` does not name that function `send`, so
+`param send::0 …` needs `function 0x1124=send` as well. A directive about the inside of a
+function that exists, but that this run does not decompile, is `skipped`. That is no
+rejection, and `--assert-strict` accepts it.
 
 A rejection is also printed on stderr, on both surfaces. It is **not** fatal by
 default — a batch of forty renames against a re-decompiled binary must not lose the
