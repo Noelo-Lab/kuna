@@ -2819,6 +2819,7 @@ lowering) and applied by
 | `function <start>[-<end>][=<name>]` | `function bounds` | P1, the `--define-function` spelling |
 | `typedef <C declaration>` | `parse line` | P5 type-propagation |
 | `prototype <func> <C declaration>` | `map prototype` | P4 prototype-source |
+| `keeps <func> <register>...` | `map keeps` | P4 prototype-source |
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |

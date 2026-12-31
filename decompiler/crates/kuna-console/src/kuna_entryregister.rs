@@ -96,8 +96,8 @@ pub(crate) fn without_own<T>(
 }
 
 /// The comment that a file of C opens with when it was decompiled under values
-/// stated for every function: those, and the ones stated for single functions.
-/// Empty if there are none. `outcomes` are those of `directives`, in order.
+/// stated for every function: those, and the ones stated for single functions. It
+/// also lists the registers that `keeps` directives name. Empty if there are none. `outcomes` are those of `directives`, in order.
 pub fn file_comment(directives: &[Directive], outcomes: &[Outcome]) -> String {
     let mut stated: Vec<(&str, String)> = Vec::new();
     for (directive, _) in directives.iter().zip(outcomes).filter(|(_, outcome)| outcome.status == "applied") {
@@ -109,11 +109,13 @@ pub fn file_comment(directives: &[Directive], outcomes: &[Outcome]) -> String {
             None => stated.push((func, fact)),
         }
     }
-    let Some(every) = stated.iter().position(|(name, _)| *name == EVERY) else { return String::new() };
+    let kept = crate::kuna_keeps::listing(directives, outcomes);
+    let mut text = String::from("/* Stated by --assert, not found in the program:\n");
+    let Some(every) = stated.iter().position(|(name, _)| *name == EVERY) else {
+        return if kept.is_empty() { kept } else { text + &kept + "*/\n\n" };
+    };
     let (_, facts) = stated.remove(every);
-    let mut text = format!(
-        "/* Stated by --assert, not found in the program:\n   at the entry of every function: {facts}\n"
-    );
+    text += &format!("   at the entry of every function: {facts}\n");
     let mut single: Vec<(String, String)> = Vec::new();
     for (name, facts) in stated {
         match single.iter_mut().find(|(_, same)| *same == facts) {
@@ -124,7 +126,7 @@ pub fn file_comment(directives: &[Directive], outcomes: &[Outcome]) -> String {
     for (names, facts) in single {
         text += &format!("   over the above, {facts} at the entry of {names}\n");
     }
-    text + "*/\n\n"
+    text + &kept + "*/\n\n"
 }
 
 /// [`file_comment`] for what `prog` was told.
@@ -142,7 +144,7 @@ fn storage_for(arch: &Architecture, register: &str, value: u64) -> Result<Varnod
 }
 
 /// The register `name`, as written or in either case, if a value can be stated for it.
-fn storage(arch: &Architecture, name: &str) -> Result<VarnodeData, String> {
+pub(crate) fn storage(arch: &Architecture, name: &str) -> Result<VarnodeData, String> {
     let loc = [name.to_owned(), name.to_uppercase(), name.to_lowercase()]
         .iter()
         .find_map(|name| arch.get_register_varnode(name.as_bytes()).ok())

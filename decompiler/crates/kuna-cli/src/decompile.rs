@@ -1375,10 +1375,12 @@ fn usage() {
          \n\
          --assert <directive | @file> (repeatable) states a fact the engine could not\n\
          derive.  The vocabulary is function, typedef, prototype, data, data-name,\n\
-         import, entry-register, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
+         import, entry-register, keeps, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
          readonly, volatile, mmio-mask, bytes -- for instance `prototype login int login(char *user,char *pw)`,\n\
          `type v2 char[16]`,\n\
          `name v2 credbuf`, `readonly 0x404028+8`, `flow 0x1405 return`.\n\
+         `keeps <func> <register>...` says that <func> returns with these registers as\n\
+         they were, for a callee whose code does not show it.\n\
          `format <addr> hex|dec|oct|bin|char [<value>]` sets the form the constant\n\
          read at <addr> is printed in; `isolate <symbol>` keeps a local from being\n\
          merged with another.\n\

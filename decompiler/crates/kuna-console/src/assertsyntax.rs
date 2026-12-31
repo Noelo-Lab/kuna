@@ -409,6 +409,15 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             let register = register.strip_prefix('%').unwrap_or(register).to_string();
             Body::EntryRegister { func: func.to_string(), register, value }
         }
+        "keeps" => {
+            let mut words = rest.split_whitespace();
+            let func = words.next().unwrap_or_default().to_string();
+            let registers: Vec<String> = words.map(|name| name.strip_prefix('%').unwrap_or(name).to_string()).collect();
+            if registers.is_empty() {
+                return Err(bad("keeps takes <func> and one or more registers"));
+            }
+            Body::Keeps { func, registers }
+        }
         "import" => {
             let (addr, name) = take_token(rest);
             let addr = parse_vma(addr).ok_or_else(|| bad("import needs a hex <slot>"))?;
@@ -594,7 +603,7 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
         other => {
             return Err(format!(
                 "--assert {raw:?}: unknown directive {other:?} (want one of \
-                 function, typedef, prototype, callproto, data, data-name, import, entry-register, param, return, comment, flow, \
+                 function, typedef, prototype, callproto, data, data-name, import, entry-register, keeps, param, return, comment, flow, \
                  jumptable, callee, name, type, format, isolate, readonly, volatile, mmio-mask, bytes)"
             ))
         }

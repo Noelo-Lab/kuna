@@ -314,6 +314,10 @@ pub struct Architecture {
     /// Bounded ARM decode facts retained for inventory-seeded reference queries.
     pub arm_inventory_modes: Vec<(u64, u64, u32)>,
 
+    /// (kuna) By entry, the registers a function is stated to return with as they were
+    /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
@@ -2895,6 +2899,7 @@ impl Architecture {
         let mut arch = Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
+            stated_kept_registers: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
@@ -4802,6 +4807,7 @@ impl Architecture {
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
+        ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
