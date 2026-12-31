@@ -503,6 +503,11 @@ product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 ti
 saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
 of the manual states.
 
+TriCore `ITOF` and `UTOF` are float casts. The conversions to an integer are not casts:
+`FTOI`, `FTOIZ`, `FTOU` and `FTOUZ` give 0 for a NaN and the nearest limit for a value out
+of range, and `FTOI` and `FTOU` round as PSW.RM says, ties to even after reset. They stay
+opaque, as do `FTOQ31`, `FTOQ31Z`, `Q31TOF`, `PACK` and `UNPACK`, with their result as output.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand
