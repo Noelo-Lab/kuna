@@ -4458,3 +4458,14 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 
 Its two variadic functions hand their named parameters and a `va_list` on to a function that
 takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+## `object_hexagon.o`, `object_pic_hexagon.o`: references in an object file
+
+```
+clang --target=hexagon-unknown-elf -mv66 -O2 -c object_hexagon.c -o object_hexagon.o
+clang --target=hexagon-unknown-elf -mv66 -O2 -fPIC -c object_hexagon.c -o object_pic_hexagon.o
+```
+
+clang 23.1.7; 1,452 and 1,608 bytes, SHA-256
+`28199a928a9fbef4a7f98f9752111ac9df06a52a2e1967093d795f26596afe9c` and
+`bd1054f0c8f38852d41cfbcaff74792259fddd8e3e4e1fca867987699fe7070e`. Used by `kuna-cli/tests/hexagon_object.rs`.

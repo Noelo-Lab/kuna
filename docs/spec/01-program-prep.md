@@ -1118,7 +1118,11 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   branches, the absolute (`ADDR16*`, including the 64-bit `DS`, `HIGHER` and
   `HIGHEST` forms), PC-relative (`REL16*`) and TOC-relative halves, and the
   `REL32`/`REL64`/`UADDR*` data words, and 32-bit SPARC `WDISP30`/`WPLT30`/
-  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. A PowerPC64 ELFv1 object names each
+  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. Hexagon objects take branches, 16-bit halves,
+  data words, and constants split between an `immext` and the instruction it
+  extends (`reloc_hexagon.rs`); references through the global offset table use a
+  synthetic one behind the sections. The small-data forms (`GPREL16`) are left
+  alone, since only the linker places the area they count from. A PowerPC64 ELFv1 object names each
   function by its `.opd` descriptor: the function symbol is registered at the
   code the descriptor's `R_PPC64_ADDR64` points at, a branch relocated against a
   descriptor's symbol, or against `.opd` plus a descriptor's offset (a call to a
