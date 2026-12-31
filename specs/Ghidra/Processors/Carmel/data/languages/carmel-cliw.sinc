@@ -265,8 +265,8 @@ ClA2: ClAluFields is clA2Op & clA2First & clA2Second & clA2Dest & otherEnables &
 ClMove: "nop" is clMove<2 { }
 ClChannel: "ce1" is rightSide=0 { }
 ClChannel: "ce2" is rightSide=1 { }
-ClMove: ClChannel "= 0" is clMove=2 & ClChannel & ClBit { <<STATUS>> est = est & ~ClBit; }
-ClMove: ClChannel "= 1" is clMove=3 & ClChannel & ClBit { <<STATUS>> est = est | ClBit; }
+ClMove: ClChannel "= 0" is clMove=2 & ClChannel & ClBit { <<STATUS>> ceWritten = 1; est = est & ~ClBit; }
+ClMove: ClChannel "= 1" is clMove=3 & ClChannel & ClBit { <<STATUS>> ceWritten = 1; est = est | ClBit; }
 ClFF: ff1 is rightSide=0 & ff1 { export ff1; }
 ClFF: ff2 is rightSide=1 & ff2 { export ff2; }
 ClMove: ClFF "=" ClPick is clMove>=4 & ClPick & ClFF

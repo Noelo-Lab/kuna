@@ -203,6 +203,10 @@ define register offset=0x1760 size=2 [ estNow estPrior estOlder ];
 # those that this issue found, so a write of est counts one clock later. Only
 # a condition instruction and a mode-zero lookup replace them.
 define register offset=0x1766 size=2 ceNext;
+# Written beside each change of ccfg1, ccfg2, ctbl or a CE bit, except for what
+# a condition gets from its table. Nothing reads it: a function that never
+# names it leaves the conditions of its caller alone.
+define register offset=0x1768 size=1 ceWritten;
 # est before this issue looks up its dynamic conditions.
 define register offset=0x1d00 size=2 estFound;
 macro gateAdvance(count, following) {
@@ -276,10 +280,12 @@ macro loadedGate(config, table, channel) {
 }
 
 macro loadConfig(dst, word, table, channel) {
+    ceWritten = 1;
     dst = word & 0x3fff;
     loadedGate(dst, table, channel);
 }
 macro loadTable(word) {
+    ceWritten = 1;
     ctbl = word;
     loadedGate(ccfg1, ctbl, 0:1);
     loadedGate(ccfg2, ctbl >> 8, 1:1);
@@ -346,6 +352,7 @@ macro dataEst(out) {
 }
 # All of est in EX. Call it after every flag that the issue writes.
 macro loadEst(word) {
+    ceWritten = 1;
     est = word & 0x7fff;
 }
 macro latePacfg(word) {

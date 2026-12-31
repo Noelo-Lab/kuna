@@ -3,7 +3,7 @@
 //! store is observed. There are no instruction or issue counts here.
 
 use super::{Loc, Prefix, read_known};
-use crate::{architecture::Architecture, context::{BlockId, OpId}, dtype::{Datatype, type_metatype}, funcdata::Funcdata};
+use crate::{architecture::Architecture, context::{BlockId, OpId, VarnodeId}, dtype::{Datatype, type_metatype}, funcdata::Funcdata, p4_calls::kuna_loopkeep};
 use kuna_base::{address::Address, error::KunaResult};
 use kuna_num::opcodes::OpCode;
 use std::collections::{BTreeMap, VecDeque};
@@ -635,7 +635,7 @@ fn quiet_through_calls(
     let Some(rest) = left.checked_sub(1) else { return 0 };
     *left = rest;
     known.insert(at.get_offset(), 0);
-    let Some(body) = body.or_else(|| lift(at, crate::p4_calls::kuna_loopkeep::MAX_INSTRUCTIONS)) else { return 0 };
+    let Some(body) = body.or_else(|| lift(at, kuna_loopkeep::MAX_INSTRUCTIONS)) else { return 0 };
     let calls = body.call_specs().iter().map(|fc| {
         let quiet = quiet_through_calls(fc.get_entry_address(), None, lift, heads, operands, known, left);
         (fc.get_op(), Leaf { exits: None, quiet })
@@ -736,6 +736,77 @@ fn copy(data: &mut Funcdata, field: &Field, place: Place) -> KunaResult<()> {
     Ok(())
 }
 
+/// The conditions behind a call that changes none. A mode with bit 13 set keeps
+/// its CE bit, any other looks it up in every clock, so that bit is as unknown as
+/// the flags. A return takes at least six clocks: each entry of the early history
+/// is then of the same bits and modes, whatever the caller did just before. `est`
+/// stays killed: its CE bits would carry the word that the caller got on entry into
+/// each later use of a flag.
+fn keep_conditions(data: &mut Funcdata, arch: &Architecture, call: OpId) -> KunaResult<()> {
+    use OpCode::*;
+    let Some([est, next, history, first, second]) = ["est", "ceNext", "gateHistory", "ccfg1", "ccfg2"]
+        .map(|name| Field::unsigned(arch, name, name)).into_iter().collect::<Option<Vec<_>>>()
+        .and_then(|all| <[Field; 5]>::try_from(all).ok()) else { return Ok(()) };
+    let at = data.obank().get(call).unwrap().get_addr().clone();
+    // The callee reads the modes, so they are not marked as unaffected: a write of the
+    // caller would look dead. What they were before the call is what they are behind it.
+    let [saved_est, first, second] = {
+        let mut save = |field: &Field| {
+            let id = data.new_op(1, at.clone());
+            data.op_set_opcode_code(id, CPUI_COPY);
+            let word = data.new_varnode(2, &field.private, None);
+            data.op_set_input(id, word, 0)?;
+            let vn = data.new_unique_out(2, id)?;
+            data.op_insert_before(id, call);
+            KunaResult::Ok(vn)
+        };
+        [save(&est)?, save(&first)?, save(&second)?]
+    };
+    let mut last = call;
+    let mut op = |data: &mut Funcdata, code, a: VarnodeId, b: Result<VarnodeId, u64>, out: Option<&Field>| {
+        let id = data.new_op(2, at.clone());
+        data.op_set_opcode_code(id, code);
+        let b = b.unwrap_or_else(|value| data.new_constant(2, value));
+        data.op_set_input(id, a, 0)?;
+        data.op_set_input(id, b, 1)?;
+        let vn = match out {
+            Some(field) => data.new_varnode_out(2, &field.private, id)?,
+            None => data.new_unique_out(2, id)?,
+        };
+        data.op_insert_after(id, last);
+        last = id;
+        KunaResult::Ok(vn)
+    };
+    let held1 = op(data, CPUI_INT_RIGHT, first, Err(1), None)?;
+    let held1 = op(data, CPUI_INT_AND, held1, Err(0x1000), None)?;
+    let held2 = op(data, CPUI_INT_AND, second, Err(0x2000), None)?;
+    let mode1 = op(data, CPUI_INT_RIGHT, first, Err(12), None)?;
+    let mode1 = op(data, CPUI_INT_AND, mode1, Err(1), None)?;
+    let mode2 = op(data, CPUI_INT_RIGHT, second, Err(11), None)?;
+    let mode2 = op(data, CPUI_INT_AND, mode2, Err(2), None)?;
+    let held = op(data, CPUI_INT_OR, held1, Ok(held2), None)?;
+    let looked_up = op(data, CPUI_INT_XOR, held, Err(0xffff), None)?;
+    let word = data.new_varnode(2, &est.private, None);
+    let rest = op(data, CPUI_INT_AND, word, Ok(looked_up), None)?;
+    let kept = op(data, CPUI_INT_AND, saved_est, Ok(held), None)?;
+    let word = op(data, CPUI_INT_OR, rest, Ok(kept), None)?;
+    op(data, CPUI_INT_OR, word, Err(0), Some(&next))?;
+    // Join each channel with its own mode, and spread the two bits by shifts: a product
+    // would hide which channel a guard reads, and keep the other one alive.
+    let bit1 = op(data, CPUI_INT_RIGHT, word, Err(12), None)?;
+    let bit1 = op(data, CPUI_INT_AND, bit1, Err(1), None)?;
+    let pass1 = op(data, CPUI_INT_OR, bit1, Ok(mode1), None)?;
+    let bit2 = op(data, CPUI_INT_RIGHT, word, Err(12), None)?;
+    let bit2 = op(data, CPUI_INT_AND, bit2, Err(2), None)?;
+    let pass2 = op(data, CPUI_INT_OR, bit2, Ok(mode2), None)?;
+    let mut pass = op(data, CPUI_INT_OR, pass1, Ok(pass2), None)?;
+    for (width, out) in [(2, None), (4, None), (8, Some(&history))] {
+        let older = op(data, CPUI_INT_LEFT, pass, Err(width), None)?;
+        pass = op(data, CPUI_INT_OR, pass, Ok(older), out)?;
+    }
+    Ok(())
+}
+
 // A pending register needs its last saved value, and one with two writes
 // in flight also needs the value before that. Unknown masks may name any bit.
 // Behind the pointers comes the word that landed in sp, with the bit of sp.
@@ -769,6 +840,14 @@ pub(crate) fn apply(
     mut lift: impl FnMut(&Address, u32) -> Option<Funcdata>,
 ) -> KunaResult<()> {
     if data.bblocks_get_size() == 0 { return Ok(()); }
+    // Only the callers of this function ask for the mark, and they read its instructions.
+    if let Some(mark) = Field::unsigned(arch, kuna_loopkeep::CONDITION, kuna_loopkeep::CONDITION) {
+        let marks: Vec<OpId> = data.obank().iter_alive().filter(|&id| {
+            data.obank().get(id).and_then(|op| op.get_out()).and_then(|vn| data.vbank().get(vn))
+                .is_some_and(|vn| vn.get_addr() == &mark.private)
+        }).collect();
+        for id in marks { data.op_destroy(id); }
+    }
     let Some(groups) = groups(arch) else { return Ok(()) };
     let Some(operands) = Operands::new(arch) else { return Ok(()) };
     let Some(snapshots) = SNAPSHOTS.iter().map(|name| Field::unsigned(arch, name, name)).collect::<Option<Vec<_>>>()
@@ -779,7 +858,7 @@ pub(crate) fn apply(
     let mut quiet = BTreeMap::new();
     for fc in data.call_specs() {
         let id = fc.get_op();
-        let Some(at) = crate::p4_calls::kuna_loopkeep::target(data, fc) else { continue };
+        let Some(at) = kuna_loopkeep::target(data, fc) else { continue };
         if at.is_invalid() || at == data.get_address()
             || at.get_space().map(|s| s.get_index()) != data.get_address().get_space().map(|s| s.get_index())
         { continue; }
@@ -792,7 +871,7 @@ pub(crate) fn apply(
             let small = lift(at, LEAF_INSTRUCTIONS);
             let exits = small.as_ref().and_then(|fd| returning(fd, &groups, &operands, stops));
             let quiet = if kept {
-                let mut left = crate::p4_calls::kuna_loopkeep::MAX_BODIES;
+                let mut left = kuna_loopkeep::MAX_BODIES;
                 quiet_through_calls(
                     at, small, &mut lift, groups.each_ref().map(Group::count_location), &operands, &mut quiet, &mut left,
                 )
@@ -801,6 +880,9 @@ pub(crate) fn apply(
         });
         if leaf.exits.is_some() || leaf.quiet != 0 { calls.insert(id, leaf); }
     }
+    let keeping: Vec<OpId> = data.call_specs().iter().filter(|fc| {
+        kuna_loopkeep::target(data, fc).is_some_and(|at| data.kuna_loopkeep.keeps_conditions(at))
+    }).map(|fc| fc.get_op()).collect();
     let plan = proof(data, &groups, &operands, Some(&calls), stops)
         .unwrap_or_else(|| conservative(data, &groups, &operands, Some(&calls)));
     let held = kuna_keptregisters::find(data, &operands, &groups, &plan, stops, &mut lift);
@@ -824,6 +906,7 @@ pub(crate) fn apply(
         }
     }
     for exit in &plan.escapes {
+        if keeping.contains(&exit.id) { keep_conditions(data, arch, exit.id)?; }
         // Those of the caller are out of date behind a call: read est itself.
         for field in snapshots.iter().filter(|_| exit.call) {
             copy(data, field, Place::After(exit.id, Some(0)))?;
@@ -999,7 +1082,7 @@ mod tests {
     #[test]
     fn the_walk_over_nested_ages_stops_at_its_own_bound() {
         use OpCode::*;
-        const MAX: usize = crate::p4_calls::kuna_loopkeep::MAX_BODIES;
+        const MAX: usize = kuna_loopkeep::MAX_BODIES;
         let heads = std::array::from_fn(|i| Loc(2, 0x100 + 4 * i as u64, 2));
         let operands = Operands(std::array::from_fn(|i| Loc(2, 2 * i as u64, 2)));
         for (calls, quiet) in [(0, true), (MAX - 1, true), (MAX, false), (100_000, false)] {

@@ -12,6 +12,7 @@ ConditionSetting: ConditionMode^"("^firstFlag^"," MiddleFlag^"," thirdFlag^"," c
 }
 
 macro setChannels(config, table, mask, bits, invert) {
+    ceWritten = 1;
     ctbl = (ctbl & ~mask) | (((table * 0x101) ^ invert) & mask);
     if ((config & 0x2000) == 0) goto <done>;
     local value:2;

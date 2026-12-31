@@ -220,6 +220,7 @@
         <register name="ff12"/>
         <register name="est"/>
         <register name="ceNext"/>
+        <register name="gateHistory"/>
         <register name="pacfg"/>
       </killedbycall>
       <!-- link saves r7 in the word sp points at on entry, so that word is local too. -->

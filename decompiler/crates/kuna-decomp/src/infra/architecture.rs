@@ -1804,9 +1804,10 @@ pub struct Architecture {
         (int4, uintb),
         Option<std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>>,
     >,
-    /// Per-image cache of the callees that never name a hardware loop register
+    /// Per-image cache of the callees that never name a hardware loop register, or
+    /// the mark of a changed condition: entry and first register asked for
     /// ([`crate::p4_calls::kuna_loopkeep::seed`]).
-    pub(crate) kuna_loopkeep_cache: std::collections::HashMap<(int4, uintb), bool>,
+    pub(crate) kuna_loopkeep_cache: std::collections::HashMap<(int4, uintb, uintb), bool>,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,

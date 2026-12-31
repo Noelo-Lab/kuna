@@ -6908,6 +6908,40 @@ fn a_move_of_est_to_data_behind_a_call_takes_what_the_callee_left() {
 }
 
 #[test]
+fn a_callee_that_writes_no_condition_returns_a_history_of_the_current_ones() {
+    // C computes gateHistory behind such a call from est and the modes. The caller writes
+    // CE1 up to three issues before the call, or in a slot of it (`at` 1 to 3).
+    for (mode, value) in [0x2888, 0x3888, 0x1888].into_iter().flat_map(|m| [(m, false), (m, true)]) {
+        for (at, before, slots) in (-3..=3).flat_map(|w| (0..3).flat_map(move |b| (0..=5).map(move |s| (w, b, s)))) {
+            let mut code = vec![NOP; 24];
+            code[3] = [0x800000 | (20 - 6), 0xcf8200 | 3 << 11];
+            code[(3 + at) as usize][0] = if at == 0 { code[3][0] } else if value { 0x30d658 } else { 0x30c658 };
+            code[10 + before] = [0x2bd800 | (slots as u32) << 1, NOP[1]];
+            let init = [("ccfg1", mode), ("ccfg2", 0x2888), ("ctbl", 0), ("est", u64::from(!value) << 12),
+                ("gateHistory", if value { 0 } else { 0xffff }), ("sp", 0x500)];
+            let m = Machine::new(&code, &init, &[]).run(4 + before + 1);
+            let (est, modes) = (m.get("est"), m.get("ccfg1") >> 12 & 1 | m.get("ccfg2") >> 11 & 2);
+            assert_eq!(m.get("gateHistory") & 0x3ff, ((est >> 12 & 3 | modes) * 0x5555) & 0x3ff,
+                "mode {mode:x}, CE {value} at {at}, {before} issues, return {{{slots}}}");
+            assert_eq!(m.get("ceNext") >> 12 & 3 | modes, est >> 12 & 3 | modes);
+        }
+    }
+    // Mode zero asks the table in every clock: a flag that the callee changes stops the caller's step.
+    for stopped in [false, true] {
+        let mut code = vec![NOP; 24];
+        code[0] = [0x800000 | 20, 0xcf8200];
+        code[1] = on_side(0, 0x31a4e3); // ifexe(ce1) a3l = *r1++
+        if stopped { code[10] = [0x30c640, NOP[1]]; } // clearbit(est, 0)
+        code[12] = [0x2bd800, NOP[1]];
+        // C1 three times; the table is true only for 7.
+        let init = [("ccfg1", 0x0222), ("ccfg2", 0x3888), ("ctbl", 0x80), ("est", 0x1001), ("estNow", 0x9001),
+            ("estPrior", 0x9001), ("gateHistory", 0xffff), ("sp", 0x500), ("r1", 0x400)];
+        let m = Machine::new(&code, &init, &[]).run(5);
+        assert_eq!(m.get("r1"), 0x400 + u64::from(!stopped));
+    }
+}
+
+#[test]
 fn a_literal_condition_word_acts_like_a_loaded_one_at_every_distance() {
     for place in [0xc2, 0xc3, 0xc4] {
         for channel in 0..2 {

@@ -1,0 +1,184 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Each caller sets ce1 in the slot of a call, by setbit(est, 12), and steps
+     r2 with ifexe(ce1) a3l = *r2++ in the first issue behind it. ce1 was false.
+     kept: quiet only counts, so ce1 still decides, and it is true now.
+     changed: other clears ce1. through: outer calls other.
+     late: early clears it behind if (eq1) return.
+     modes: a write of ccfg1 in front of the call stays, though another follows. -->
+<bytechunk space="CODE" offset="0x0">
+c00080 008acf
+58d630 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="kept"/>
+<bytechunk space="CODE" offset="0xc0">
+c00080 008acf
+58d630 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="changed"/>
+<bytechunk space="CODE" offset="0x180">
+600080 008acf
+58d630 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x180" name="through"/>
+<bytechunk space="CODE" offset="0x390">
+400080 008acf
+58d630 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x390" name="late"/>
+<bytechunk space="CODE" offset="0x450">
+70e02b 00ec2b
+00ec2b 00ec2b
+58c630 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x450" name="early"/>
+<bytechunk space="CODE" offset="0x60">
+f000 8060 e0cd
+9e0080 0082cf
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c300 8058 e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x60" name="modes"/>
+<bytechunk space="CODE" offset="0x240">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x240" name="quiet"/>
+<bytechunk space="CODE" offset="0x300">
+58c630 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x300" name="other"/>
+<bytechunk space="CODE" offset="0x2a0">
+00ec2b 00ec2b
+1e0080 0082cf
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x2a0" name="outer"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track estNow 0x8000</com>
+  <com>set track estPrior 0x8000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track ceNext 0</com>
+  <com>set track est 0</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function changed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function modes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel kept condition: a quiet callee leaves the one of the slot" min="1" max="1">^  v[0-9]+ = \(unsigned int \*\)\(v[0-9]+ \+ 1\);$</stringmatch>
+<stringmatch name="Carmel kept condition: one that writes it does not" min="6" max="6">^  if \((\([\w ]+\))?v[0-9]+ &lt;&lt; 2 &amp; 0x100U?\)( \{)?$</stringmatch>
+<stringmatch name="Carmel kept condition: the callee reads the mode of its caller" min="2" max="2">^  ccfg1 = 0x[0-9a-f]+U?;$</stringmatch>
+</decompilertest>

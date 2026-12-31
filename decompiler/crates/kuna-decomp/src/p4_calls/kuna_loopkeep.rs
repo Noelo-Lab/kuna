@@ -46,8 +46,10 @@ const REGISTERS: [&str; 16] = [
     "lsa1", "lsa2", "lsa3", "lsa4", "lea1", "lea2", "lea3", "lea4",
 ];
 
-/// Instructions read of one callee. Asked only for calls of a function that
-/// jumps through `lsa`; the double division alone has 382.
+/// The lift writes it beside each change of a mode, a table or a CE bit.
+pub(crate) const CONDITION: &str = "ceWritten";
+
+/// Instructions read of one callee; the double division alone has 382.
 pub(crate) const MAX_INSTRUCTIONS: u32 = 512;
 
 /// Bodies read for one callee, its own and those of its direct calls. The walk
@@ -79,12 +81,18 @@ pub(crate) struct Kept {
     /// Sorted, with adjacent registers joined.
     registers: Vec<(int4, uintb, int4)>,
     callees: Vec<(int4, uintb)>,
+    /// Those proven not to change a condition of their caller.
+    conditions: Vec<(int4, uintb)>,
 }
 
 impl Kept {
     pub(crate) fn by(&self, entry: &Address) -> bool {
         !self.callees.is_empty()
             && entry.get_space().is_some_and(|s| self.callees.contains(&(s.get_index(), entry.get_offset())))
+    }
+
+    pub(crate) fn keeps_conditions(&self, entry: &Address) -> bool {
+        key(entry).is_some_and(|at| self.conditions.contains(&at))
     }
 
     fn covers(&self, at: &Address, size: int4) -> bool {
@@ -99,8 +107,8 @@ fn key(at: &Address) -> Option<(int4, uintb)> {
     Some((at.get_space()?.get_index(), at.get_offset()))
 }
 
-fn registers(arch: &Architecture) -> Option<Vec<(int4, uintb, int4)>> {
-    REGISTERS.iter().map(|name| {
+fn registers(arch: &Architecture, names: &[&str]) -> Option<Vec<(int4, uintb, int4)>> {
+    names.iter().map(|name| {
         let reg = arch.translate().get_register_data(name).ok()?;
         Some((reg.space?.get_index(), reg.offset, reg.size as int4))
     }).collect()
@@ -120,7 +128,7 @@ pub(crate) fn target<'a>(data: &'a Funcdata, call: &'a FuncCallSpecs) -> Option<
 /// Are the body at `entry` and those of its direct calls read to their returns
 /// without naming one of `registers`?
 fn leaves_alone(arch: &mut Architecture, entry: &Address, registers: &[(int4, uintb, int4)]) -> bool {
-    let Some(first) = key(entry) else { return false };
+    let Some(first) = key(entry).map(|(space, at)| (space, at, registers[0].1)) else { return false };
     if let Some(&kept) = arch.kuna_loopkeep_cache.get(&first) { return kept; }
     let inert = crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::stops(arch);
     let (mut seen, mut work) = (Vec::new(), vec![entry.clone()]);
@@ -153,13 +161,28 @@ fn join(mut registers: Vec<(int4, uintb, int4)>) -> Vec<(int4, uintb, int4)> {
     registers
 }
 
-/// Read the direct callees of `data` if it jumps through `lsa`, even after flow resolved the jump.
+/// The known callees of `data` that leave `registers` alone.
+fn keepers(arch: &mut Architecture, data: &Funcdata, registers: &[(int4, uintb, int4)]) -> Vec<(int4, uintb)> {
+    let mut callees = Vec::new();
+    for call in data.call_specs() {
+        let Some(entry) = target(data, call) else { continue };
+        let Some(key) = key(entry) else { continue };
+        if !callees.contains(&key) && leaves_alone(arch, entry, registers) { callees.push(key); }
+    }
+    callees
+}
+
+/// Read the direct callees of `data` for what they do to a condition and, if it
+/// jumps through `lsa`, even after flow resolved the jump, to the loop registers.
 pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     if !arch.archid.starts_with("Carmel:") { return; }
     let direct = data.kuna_loopkeep.direct;
     data.kuna_loopkeep = Kept { direct, ..Kept::default() };
     if data.num_calls() == 0 { return; }
-    let Some(registers) = registers(arch) else { return };
+    let Some(registers) = registers(arch, &REGISTERS) else { return };
+    if let Some(mark) = self::registers(arch, &[CONDITION]) {
+        data.kuna_loopkeep.conditions = keepers(arch, data, &mark);
+    }
     let start = registers[2];
     let (mut jumps, mut open) = (direct, false);
     for id in data.obank().iter_alive() {
@@ -175,13 +198,8 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     }
     data.kuna_loopkeep.open = open;
     if !jumps { return; }
-    let mut callees = Vec::new();
-    for call in data.call_specs() {
-        let Some(entry) = target(data, call) else { continue };
-        let Some(key) = key(entry) else { continue };
-        if !callees.contains(&key) && leaves_alone(arch, entry, &registers) { callees.push(key); }
-    }
-    data.kuna_loopkeep = Kept { direct, registers: join(registers), callees, open };
+    data.kuna_loopkeep.callees = keepers(arch, data, &registers);
+    data.kuna_loopkeep.registers = join(registers);
 }
 
 /// Is a constant call target in `data` still only that of a loop's first pass?
@@ -245,7 +263,7 @@ fn holds(assumed: &BTreeMap<(int4, uintb), Address>, found: &Sites) -> bool {
 /// in the function has a constant target that leaves the loop alone or in known states.
 pub(crate) fn settle(arch: &mut Architecture, data: &mut Funcdata, more: bool) -> bool {
     if !arch.archid.starts_with("Carmel:") || data.kuna_loop_targets.withdrawn { return false; }
-    let Some(registers) = registers(arch) else { return false };
+    let Some(registers) = registers(arch, &REGISTERS) else { return false };
     let (found, open) = sites(data, registers[2]);
     if !holds(&data.kuna_loop_targets.targets, &found) {
         data.kuna_loop_targets = Assumed { withdrawn: true, ..Assumed::default() };

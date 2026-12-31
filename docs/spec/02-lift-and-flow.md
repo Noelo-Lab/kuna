@@ -271,9 +271,33 @@ was measured in full mode for a load, a pop, an exchange, `setbit`,
 a step obeys the first value for exactly one issue. A condition instruction
 right behind a pop hides the popped bit. Results see each bit in the next
 issue. See `tests/stages/kuna-carmel-est-gate.xml`.
-A callee can leave other CE bits behind. `ceNext` is therefore killed by a
-call like `est`, and the first issue behind the call does not take the bits
-of its caller. See `tests/stages/kuna-carmel-gate-call.xml`.
+A callee can leave other CE bits behind. `ceNext` and `gateHistory` are
+therefore killed by a call like `est`: a guarded step in the first five issues
+behind the call obeys a condition that the caller does not know, not the one
+it had before. Nor do the flags of a word loaded in a slot of the call reach a
+branch behind it, which would count as another use of an argument. See
+`tests/stages/kuna-carmel-gate-call.xml` and
+`tests/stages/kuna-carmel-gate-behind-call.xml`.
+
+A callee that changes no mode, table or CE bit leaves the CE bits of its
+caller. The lift writes `ceWritten` beside each such change, and
+`kuna_loopkeep.rs (keeps_conditions)` accepts a direct callee whose tree, read
+like one for the loop registers below, never names it. `kuna_carmeleffects.rs (keep_conditions)`
+then gives `ceNext` and `gateHistory` their values behind the call, from `est`
+and the modes in front of it. `est` itself stays killed, so a guard from the
+sixth issue on is unknown until a CE bit is written. So is one behind
+a second call, if no CE bit was written since the first. A callee with a repeat
+block is not read, because its jump through `lsa` has no fixed target. The modes themselves are not marked
+as unaffected: the callee reads them, and a write of the caller in front of
+the call would look dead. A channel with bit 13 of its
+configuration set keeps its CE bit. Any other channel looks it up in every
+clock, so a flag of the callee counts and the bit stays unknown.
+The history is not the one before the call. It is that of the bits and modes
+as they are now, also for a CE bit written in the last slot of the call.
+`return {n}` is one issue, has n more in its slots and loses 5 - n clocks, so
+six clocks pass from it to the first issue behind the call, for each n, while
+a guarded step looks back at most five. See
+`tests/stages/kuna-carmel-gate-kept.xml`.
 
 Mode zero, which a condition instruction cannot write, looks the condition
 up in every issue like the dynamic mode but stops the access like the full
@@ -582,12 +606,12 @@ can still be known empty through clears, copies and shifts. Only a test
 that is constant within its own block can rule out a path when deciding
 which words to carry (`kuna_carmeleffects.rs (fallback)`). In this case
 all fields count as used. Flag snapshots and early condition
-history do not cross calls and returns in C. Behind a call no snapshot is
-valid (`kuna_carmeleffects.rs (SNAPSHOTS)`): a move of `est` to DATA in the
-first two issues reads what the callee left in `est`, not a word of the
-caller. See `tests/stages/kuna-carmel-est-behind-call.xml`. A guarded step in
-the first four issues behind a call still obeys the early conditions of the
-caller, which can be wrong. At entry C has no value for either.
+history do not cross calls and returns in C. Behind a call the early
+conditions are unknown, and no snapshot is valid (`kuna_carmeleffects.rs
+(SNAPSHOTS)`): a move of `est` to DATA in the first two issues reads what the
+callee left in `est`, not a word of the caller. See
+`tests/stages/kuna-carmel-est-behind-call.xml`. At entry both are read as the
+caller left them, and C has no value for them.
 The ages of loop writes advance with the issues. A set bit in the low
 three bits means a write can still affect a push after the transfer. The
 corresponding old words travel with their levels, newest first. A write

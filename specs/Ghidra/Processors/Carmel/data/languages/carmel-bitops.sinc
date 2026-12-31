@@ -201,14 +201,17 @@ with Word : pred=1 & bitBusy=0 & modeBusy=0 {
 EstEdit: "" is poppedEst=1 { }
 EstEdit: "" is poppedEst=0 & bitName=0 & modeBit {
  <<STATUS>>
+    ceWritten = 1;
     est = est & ~(1:2 << modeBit);
 }
 EstEdit: "" is poppedEst=0 & bitName=1 & modeBit {
  <<STATUS>>
+    ceWritten = 1;
     est = (est | (1:2 << modeBit)) & 0x7fff;
 }
 EstEdit: "" is poppedEst=0 & bitName=2 & modeBit {
  <<STATUS>>
+    ceWritten = 1;
     local mask:2 = (1:2 << modeBit) & 0x7fff;
     est = (est & ~mask) | (~estNow & mask);
 }
