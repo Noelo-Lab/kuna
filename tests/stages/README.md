@@ -106,6 +106,10 @@ loop, and 0 around it, and the loop prints as a `while` with no guard. A loop
 whose skip edge passes another value, one with a call between the loop and the
 use, one whose memory was written before the guard, and one whose value is held
 over a later write of the memory keep theirs.
+`kuna-edgeofframe.xml` stores the address of the last four bytes of the frame as a
+pointer to eight: they get a variable instead of an undeclared `&Stack` name. An
+address whose eight bytes fit keeps its type, and one on the caller's side gets no
+local.
 
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose
