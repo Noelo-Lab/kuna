@@ -6345,21 +6345,33 @@ impl Funcdata {
     }
 
     /// C++ `Merge::allocateCopyTrim` (`merge.cc:411`): build a COPY of `in_vn`
-    /// into a fresh unique, returning the new (unattached) COPY op.  The union
-    /// `needsResolution` arm is the conservative default (no union types in the
-    /// merged tree).
+    /// into a fresh unique, returning the new (unattached) COPY op.
     pub(crate) fn build_copy_trim_op(
         &mut self,
         in_vn: VarnodeId,
         addr: Address,
-        _trim_op: OpId,
+        readers: &[OpId],
     ) -> KunaResult<OpId> {
         let copy_op = self.new_op(1, addr);
         self.op_set_opcode(copy_op, crate::typeop::type_op_for(OpCode::CPUI_COPY));
-        let (ct, size) = {
-            let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
-            (Rc::clone(v.get_type()), v.get_size())
-        };
+        let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
+        let size = v.get_size();
+        // Do not put the storage type back on a join whose inputs resolved
+        // to integers. A shared temporary must suit every redirected read.
+        let integer = crate::p5_types::coreaction_infertypes::union_integer(v.get_type()).filter(|integer| {
+            use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+            !readers.is_empty() && readers.iter().all(|&id| {
+                let Some(op) = self.obank.get(id) else { return false };
+                let Some(out) = op.get_out().and_then(|out| self.vbank.get(out)) else { return false };
+                match op.code() {
+                    OpCode::CPUI_MULTIEQUAL => out.get_size() == size
+                        && matches!(out.get_type().get_metatype(), TYPE_INT | TYPE_UINT),
+                    OpCode::CPUI_COPY => Rc::ptr_eq(out.get_type(), integer),
+                    _ => false,
+                }
+            })
+        });
+        let ct = Rc::clone(integer.unwrap_or_else(|| v.get_type()));
         let out_vn = self.new_unique(size, Some(ct));
         self.op_set_output(copy_op, out_vn)?;
         self.op_set_input(copy_op, in_vn, 0)?;
