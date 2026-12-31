@@ -1,0 +1,90 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A double that is a constant on one path and a call's result on another (hand-written from
+    libtiff's LogL10toY and jansson's json_number_value, gcc -O2):
+
+      double zero(int a)   { if (!a) return 0; return ext(a); }      movi d0,#0
+      double one(int a)    { if (!a) return 1.0; return ext(a); }    fmov d0,#1.0
+      double joined(int a) { return a ? ext(a) : 0; }                both paths meet before the ret
+      double sum(int a, double x, double y) { if (!a) return x + y; return ext(a); }    fadd d0,d0,d1
+
+    Stage: P4 calls (p4_calls/kuna_zerofillreturn.rs (zero_fill)).
+    A write of d0 clears the upper half of q0. The rule dropped that half only where every path
+    clears it, and nothing says what a call leaves there, so these returned 16 bytes:
+    `undefined16 one(..)` with `return ZEXT816(0x3ff0000000000000);`, which C converts to 4.6e18
+    where the declaration says double.
+
+    The controls keep 16 bytes. lanes (movi v0.4s,#0) and loaded (ldr q0) write all of them. tail,
+    word and pair start a vector whose upper half is zero: a load (ldr d0), a move from a general
+    register (fmov d0,x1), and the move that GCC puts behind an operation (fadd d0; fmov d0,d0).
+    The callee of known is declared to return 16 bytes.
+-->
+<bytechunk space="ram" offset="0x100000">
+6000003500e4002fc0035fd60000621e3c0000146000003500106e1ec0035fd6
+0000621e37000014fd7bbfa9fd030091800000340000621e3200009402000014
+00e4002ffd7bc1a8c0035fd6600000350004004fc0035fd62a00001460000035
+2000c03dc0035fd6260000146000003500e4002fc0035fd62600001460000035
+0028611ec0035fd60000621e1d00001460000035200040fdc0035fd60000621e
+18000014600000352000679ec0035fd60000621e13000014800000350028611e
+0040601ec0035fd60000621e0d000014
+</bytechunk>
+<bytechunk space="ram" offset="0x100100">
+0008601ec0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x100110">
+2000c03dc0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="zero"/>
+<symbol space="ram" offset="0x100014" name="one"/>
+<symbol space="ram" offset="0x100028" name="joined"/>
+<symbol space="ram" offset="0x10004c" name="lanes"/>
+<symbol space="ram" offset="0x10005c" name="loaded"/>
+<symbol space="ram" offset="0x10006c" name="known"/>
+<symbol space="ram" offset="0x10007c" name="sum"/>
+<symbol space="ram" offset="0x100090" name="tail"/>
+<symbol space="ram" offset="0x1000a4" name="word"/>
+<symbol space="ram" offset="0x1000b8" name="pair"/>
+<symbol space="ram" offset="0x100100" name="ext"/>
+<symbol space="ram" offset="0x100110" name="wide"/>
+</binaryimage>
+<script>
+  <com>parse line extern float16 wide(int4 a);</com>
+  <com>lo fu zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lanes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu loaded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu known</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="a double beside a call's result is returned in d0" min="4" max="4">(float8|uint8|unsigned long) (zero|one|joined|sum)\(</stringmatch>
+<stringmatch name="no constant is returned as 16 bytes beside an unknown call" min="0" max="0">return ZEXT816\(0x3ff</stringmatch>
+<stringmatch name="a 16-byte constant or load keeps the result 16 bytes wide" min="2" max="2">undefined16 (lanes|loaded)\(</stringmatch>
+<stringmatch name="a load or a move that clears the upper half keeps the result 16 bytes wide" min="3" max="3">undefined16 (tail|word|pair)\(</stringmatch>
+<stringmatch name="so does a callee that returns 16 bytes" min="1" max="1">(undefined16|float16) known\(</stringmatch>
+</decompilertest>

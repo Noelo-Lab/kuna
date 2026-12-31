@@ -1,0 +1,25 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- Hand-written. All three start with mov rax,[rdi].
+     lookup: mov rdx,[rax+8]; mov edx,[rdx+4]; add edx,[rax+32]; mov eax,edx; ret
+     scalar: mov edx,[rax+8]; add edx,[rax+32]; mov eax,edx; ret
+     indexed: like lookup, but the last load indexes [rax+4*rsi+32]. -->
+<bytechunk space="ram" offset="0x1000">488b07488b50088b520403502089d0c3</bytechunk>
+<bytechunk space="ram" offset="0x1040">488b078b500803502089d0c3</bytechunk>
+<bytechunk space="ram" offset="0x1080">488b07488b50088b52040354b02089d0c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="lookup"/>
+<symbol space="ram" offset="0x1040" name="scalar"/>
+<symbol space="ram" offset="0x1080" name="indexed"/>
+</binaryimage>
+<script>
+<com>option structsynth off</com>
+<com>load function lookup</com><com>decompile</com><com>print C</com>
+<com>option structsynth locals</com>
+<com>load function lookup</com><com>decompile</com><com>print C</com>
+<com>load function scalar</com><com>decompile</com><com>print C</com>
+<com>load function indexed</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="HANDLE #1: the indirect record keeps its field offsets" min="1" max="1">\(\*a0\)-&gt;field_0x8.*\(\*a0\)-&gt;field_0x20</stringmatch>
+<stringmatch name="HANDLE #2: scalar and indexed loads do not give the caller a record" min="2" max="2">(scalar|indexed)\(int8 \*a0</stringmatch>
+<stringmatch name="HANDLE #3: off keeps the two integer displacements" min="1" max="1">\*\(int8 \*\)\(\*a0 \+ 8\).*\*\(int4 \*\)\(\*a0 \+ 0x20\)</stringmatch>
+</decompilertest>

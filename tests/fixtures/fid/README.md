@@ -20,6 +20,28 @@ The same `lib.o`/`lib.c`/`lib.fid` are mirrored into
 (the `cargo test` fixtures home — the consistency gate `verify_fid_build.rs` reads
 them there).
 
+## AArch64 array signatures
+
+`initarray.fid` holds the two function names from the project's synthetic
+`initarray.c`. The CLI and stage tests match them against the original stripped
+`initarray_aarch64_lld`. To reproduce the database from the repository root
+with LLVM 21 and the AArch64 specs built, give a temporary copy the two symbols
+at their offsets in `.text` and run the FID generator. The control image
+`initarray_symbols` has the same code with literal `_INIT_0` and `_FINI_0`
+function symbols to check that supplied names are protected.
+
+```sh
+p=decompiler/crates/kuna-analysis/tests/fixtures/initarray_aarch64_lld
+d=$(mktemp -d "$PWD/array-test.XXXXXX")
+llvm-objcopy --add-symbol count_up=.text:0,global,function \
+  --add-symbol count_down=.text:0x14,global,function "$p" "$d/named"
+kuna fid build "$d/named" -o "$d/initarray.fid" --lang AARCH64:LE:64:v8A --cspec default
+cmp "$d/initarray.fid" tests/fixtures/fid/initarray.fid
+llvm-objcopy --add-symbol _INIT_0=.text:0,global,function \
+  --add-symbol _FINI_0=.text:0x14,global,function "$p" "$d/initarray_symbols"
+cmp "$d/initarray_symbols" tests/fixtures/fid/initarray_symbols
+```
+
 ## Build (in the `kuna-dev` container)
 
 The vendored `lib.o` is **x86-64** (`x86:LE:64:default`), the architecture the FID
