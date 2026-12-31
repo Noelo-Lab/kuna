@@ -369,6 +369,11 @@ pub trait FlowEnvironment {
     /// A PC-capture transfer to an interior the loader assigned to this function.
     fn is_ppc_pc_capture(&self, _fd: &Funcdata, _op: OpId) -> bool { false }
 
+    /// (kuna) Is the call at `site` of `dest` only a read of the PC?
+    fn pc_read(&self, _site: &Address, _dest: &Address) -> crate::kuna_pcread::PcRead {
+        crate::kuna_pcread::PcRead::No
+    }
+
     /// (kuna) GH-8817: is `op` a V850 `jmp [reg]` CALLIND to reclassify as
     /// BRANCHIND? (C++ `kunaIsV850IndirectJmp`).
     ///
@@ -1810,7 +1815,12 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                     let destaddr = self.branch_in0_addr(curop);
                     let popret = !destaddr.is_constant()
                         && self.env.pops_return_address(&destaddr);
-                    if self.env.is_ppc_pc_capture(&self.data, curop) {
+                    let site = self.data.obank().get(curop).expect("xref_control_flow: stale call op").get_addr().clone();
+                    let pc_read = self.env.pc_read(&site, &destaddr);
+                    if self.env.is_ppc_pc_capture(&self.data, curop) || pc_read.is_data() {
+                        if let Some(note) = pc_read.note() {
+                            self.data.warning(note, &site);
+                        }
                         self.follow_call_as_branch(curop, &destaddr, maxtime, &mut cursor, startbasic)?;
                     } else if !destaddr.is_constant()
                         && (popret || self.env.is_return_discarding_trampoline(&destaddr))
@@ -1827,13 +1837,6 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         // which claims it (the fragment is a known function
                         // entry precisely because it is a CALL target) and ends
                         // the caller at a synthetic tail call.
-                        let site = self
-                            .data
-                            .obank()
-                            .get(curop)
-                            .expect("call-transfer: stale call op")
-                            .get_addr()
-                            .clone();
                         let mut destbuf = String::new();
                         let _ = destaddr.print_raw(&mut destbuf);
                         let kind = if popret { "callpopret" } else { "calltrampoline" };
