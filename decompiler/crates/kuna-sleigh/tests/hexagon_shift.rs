@@ -252,5 +252,78 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0xe7c2c320], 0x48666c84f71e0914, 0x81f13c5a),
         // r1:0 += vmpybu(r2,r3)
         (&[0xe782c320], 0xe2662884d51ef914, 0x81f13c5a),
+        // p0 = and(p1,!p2)
+        (&[0x6b62c100], 0x9566778811223344, 0x81f13c0c),
+        // p0 = or(p1,!p2)
+        (&[0x6be2c100], 0x9566778811223344, 0x81f13c3e),
+        // p1 = and(p3,!p1)
+        (&[0x6b61c301], 0x9566778811223344, 0x81f1815a),
+        // r1:0 = vavgh(r3:2,r5:4):crnd
+        (&[0xd342c480], 0xaf48e2730078b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4)
+        (&[0xd362c400], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4)
+        (&[0xd362c460], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguw(r3:2,r5:4):rnd
+        (&[0xd362c480], 0xaf48e2738078316a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4)
+        (&[0xd342c4a0], 0xaf48e2738077b16a, 0x81f13c5a),
+        // r1:0 = vavguh(r3:2,r5:4):rnd
+        (&[0xd342c4c0], 0xaf48e2738078b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4)
+        (&[0xd342c400], 0xaec8e1f37ff7b16a, 0x81f13c5a),
+        // r1:0 = vavgub(r3:2,r5:4):rnd
+        (&[0xd342c420], 0xafc8e2f380f8b16a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):rnd
+        (&[0xd362c420], 0xaf48e2730078316a, 0x81f13c5a),
+        // r1:0 = vavgw(r3:2,r5:4):crnd
+        (&[0xd362c440], 0xaf48e2730078316a, 0x81f13c5a),
     ]);
+}
+
+#[test]
+fn unpacking_loads_match_qemu() {
+    let sla = hexagon_sla();
+    // memd(r2+#0) = r5:4 comes before each load.
+    let cases: &[(&[u32], u64)] = &[
+        // r1:0 = memb_fifo(r2+#1)
+        (&[0x9082c020], 0xe255667788112233),
+        // r1:0 = memh_fifo(r2+#2)
+        (&[0x9042c020], 0x80f1556677881122),
+        // r1 = memubh(r2+#2)
+        (&[0x9062c021], 0x008000f111223344),
+        // r1:0 = memubh(r2+#4)
+        (&[0x90a2c020], 0x009a00bc00de0070),
+        // r1 = membh(r2+#2)
+        (&[0x9022c021], 0xff80fff111223344),
+        // r1:0 = membh(r2+#4)
+        (&[0x90e2c020], 0xff9affbcffde0070),
+        // r1:0 = membh(r3<<#1+##0x800100)
+        (&[0x84004, 0x9ce3d080], 0xff80fff1ffe2ffd3),
+    ];
+    let inputs = [("R1R0", 0x5566778811223344), ("R2", 0x800100), ("R3", 0), ("R5R4", 0x9abcde7080f1e2d3)];
+    let mut wrong = Vec::new();
+    for &(load, expected) in cases {
+        let words: Vec<u32> = [0xa1c2c400].iter().chain(load).copied().collect();
+        let actual = execute(&sla, &words, &inputs, &["R1R0"]).unwrap()[0];
+        if actual != expected {
+            wrong.push(format!("{load:x?}: {actual:#x}, not {expected:#x}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two instructions of a packet have different conditions, and the pointer
+/// follows the condition of its own load.
+#[test]
+fn an_address_advances_under_the_condition_of_its_instruction() {
+    let sla = hexagon_sla();
+    // { if (p1) r3 = add(r4,r5); if (!p2) r6 = memw(r17++#4) }
+    let words = [0xfb044523, 0x9b91ec26];
+    for (p1, p2, r17) in [(0xff, 0xff, 0x100), (0xff, 0, 0x104), (0, 0xff, 0x100), (0, 0, 0x104)] {
+        let inputs = [("P1", p1), ("P2", p2), ("R3", 7), ("R4", 1), ("R5", 2), ("R6", 9), ("R17", 0x100)];
+        let r3 = if p1 == 0 { 7 } else { 3 };
+        let r6 = if p2 == 0 { 0 } else { 9 };
+        assert_eq!(execute(&sla, &words, &inputs, &["R3", "R6", "R17"]).unwrap(), [r3, r6, r17], "{p1} {p2}");
+    }
 }

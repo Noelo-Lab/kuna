@@ -716,6 +716,11 @@ impl ParamEntry {
             // Adjust for right justified (big endian)
             res = &res + ((spaceused - sz) as i64);
         }
+        // A short object in joined registers needs its own pieces. The
+        // address alone still names the full entry, even at offset zero.
+        if self.joinrec.is_some() && sz != spaceused {
+            manager.renormalize_join_address(&mut res, sz)?;
+        }
         Ok(res)
     }
 

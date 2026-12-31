@@ -492,7 +492,7 @@ define pcodeop sffixupr;
 #    1  1  1  0  1  1  1  1  0  1  1  s  s  s  s  s  P  P  0  t  t  t  t  t  1  u  u  x  x  x  x  x
 
 :sfmpy+=^":scale" Rd5,rs5,rt5,pu0506 EndPacket	is iclass=14 & op2127=0x7b & op13=0 & op7=1 & pu0506 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = multiplyAddScale(Rd5, rs5, rt5);
+	Rd5 = multiplyAddScale(rd5, rs5, rt5, pu0506);
 	build EndPacket;
 }
 
@@ -549,7 +549,7 @@ define pcodeop sffixupr;
 :dfclass Pd2,rss5,Uimm8_0509 EndPacket	is iclass=13 & op2127=0x64 & op1013=0 & op0204=4 & Uimm8_0509 & rss5 & Pd2 & $(END_PACKET) {
 	float:8 = float2float(rss5);
 	result:1 = isClassifiedFloat(float,Uimm8_0509);
-	Pd2 = Pd2 & result;
+	Pd2 = Pd2 & ((result != 0) * 0xff);
 	build EndPacket;
 }
 
@@ -847,7 +847,7 @@ unimpl
 #    1  1  1  0  1  0  1  0  1  1  1  s  s  s  s  s  P  P  0  t  t  t  t  t  0  u  u  x  x  x  x  x
 
 :dfmpy+=^":scale" Rdd5,rss5,rtt5,pu0506 EndPacket	is iclass=14 & op2127=0x57 & op13=0 & op7=0 & pu0506 & rss5 & rtt5 & Rdd5 & rdd5 & $(END_PACKET) {
-	Rdd5 = multiplyAddScale(Rdd5, rss5, rtt5);
+	Rdd5 = multiplyAddScale(rdd5, rss5, rtt5, pu0506);
 	build EndPacket;
 }
 

@@ -531,6 +531,13 @@ impl SubvariableFlow {
         (Some(res), inworklist)
     }
 
+    fn stands_for_itself(&self, vn: VarnodeId) -> bool {
+        self.varmap.get(&vn).is_some_and(|&id| {
+            let node = self.rv(id);
+            node.def.is_none() && node.replacement == Some(vn)
+        })
+    }
+
     // -------------------------------------------------------------------------
     // createOp / createOpDown (subflow.cc:159-197)
     // -------------------------------------------------------------------------
@@ -1053,7 +1060,10 @@ impl SubvariableFlow {
             let outvn = data.read_op(op).expect("stale op").get_out();
             let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark()
+                    && !is_call
+                    && !self.stands_for_itself(ov)
+                {
                     continue;
                 }
             }
@@ -1850,7 +1860,10 @@ impl SubvariableFlow {
             let outvn = data.read_op(op).expect("stale op").get_out();
             let is_call = data.read_op(op).expect("stale op").is_call();
             if let Some(ov) = outvn {
-                if data.read_vn(ov).expect("vn").is_mark() && !is_call {
+                if data.read_vn(ov).expect("vn").is_mark()
+                    && !is_call
+                    && !self.stands_for_itself(ov)
+                {
                     continue;
                 }
             }
@@ -4783,7 +4796,7 @@ impl SplitDatatype {
             data.op_destroy(cop);
         }
         data.op_destroy(load_op);
-        root.free_pointer_chain(data);
+        root.free_pointer_chain(data, None);
         Ok(true)
     }
 
@@ -4931,9 +4944,9 @@ impl SplitDatatype {
 
         if let Some(lop) = load_op {
             data.op_destroy(lop);
-            load_root.free_pointer_chain(data);
+            load_root.free_pointer_chain(data, Some(&mut store_root));
         }
-        store_root.free_pointer_chain(data);
+        store_root.free_pointer_chain(data, None);
         crate::kuna_aggregatefields::discard_unused_truncations(data, in_vn);
         Ok(true)
     }
@@ -5138,7 +5151,11 @@ impl RootPointer {
 
     /// Remove the now-dead pointer chain (C++
     /// `SplitDatatype::RootPointer::freePointerChain`, subflow.cc:2199).
-    fn free_pointer_chain(&mut self, data: &mut Funcdata) {
+    ///
+    /// (kuna) `other` is the root whose own chain is freed next. When both start
+    /// at the same Varnode (`*p = *p`), the walk moves `other` past what it frees;
+    /// upstream leaves it on the freed Varnode.
+    fn free_pointer_chain(&mut self, data: &mut Funcdata, mut other: Option<&mut RootPointer>) {
         let mut first = self.first_pointer.expect("firstPointer");
         while first != self.pointer
             && !data.vbank().get(first).expect("stale first").is_addr_tied()
@@ -5146,6 +5163,11 @@ impl RootPointer {
         {
             let tmp_op = data.vbank().get(first).expect("stale first").get_def().expect("first def");
             first = data.obank().get(tmp_op).expect("stale tmp").get_in(0).expect("tmp in0");
+            if let Some(other) = other.as_deref_mut() {
+                if other.first_pointer == data.obank().get(tmp_op).expect("stale tmp").get_out() {
+                    other.first_pointer = Some(first);
+                }
+            }
             data.op_destroy(tmp_op);
         }
         self.first_pointer = Some(first);
@@ -6983,6 +7005,55 @@ mod tests {
         let vn = fd.vbank_mut().set_def(vn, info, &mut no_replace()).unwrap();
         fd.obank_mut().get_mut(defop).unwrap().set_output(Some(vn));
         vn
+    }
+
+    #[test]
+    fn a_comparison_whose_result_stands_for_itself_reads_the_narrowed_argument() {
+        let mut fd = build_fd();
+        let block = {
+            let root = fd.bblocks_ref().root.unwrap();
+            fd.bblocks_mut().new_block_basic(root)
+        };
+        let emit = |fd: &mut Funcdata, opc: OpCode, size: int4, inputs: &[VarnodeId]| {
+            let at = Address::new(ram(fd), 0x1000);
+            let op = fd.new_op(inputs.len() as int4, at);
+            fd.op_set_opcode_code(op, opc);
+            for (slot, &vn) in inputs.iter().enumerate() {
+                fd.op_set_input(op, vn, slot as int4).unwrap();
+            }
+            let out = fd.new_unique_out(size, op).unwrap();
+            fd.op_insert_end(op, block);
+            fd.vbank_mut().get_mut(out).unwrap().set_consume(0xff);
+            (op, out)
+        };
+        let argument = mk_input(&mut fd, 0x40, 2);
+        fd.vbank_mut().get_mut(argument).unwrap().set_consume(0xff);
+        let bit = fd.new_constant(2, 1);
+        let one = fd.new_constant(2, 1);
+        let zero = fd.new_constant(4, 0);
+        let (_, masked) = emit(&mut fd, OpCode::CPUI_INT_AND, 2, &[argument, bit]);
+        let (compare, flag) = emit(&mut fd, OpCode::CPUI_INT_NOTEQUAL, 1, &[masked, one]);
+        let (extend, wide) = emit(&mut fd, OpCode::CPUI_INT_ZEXT, 2, &[flag]);
+        let (_, sum) = emit(&mut fd, OpCode::CPUI_INT_ADD, 2, &[masked, wide]);
+        emit(&mut fd, OpCode::CPUI_SUBPIECE, 1, &[sum, zero]);
+        fd.calc_nz_mask();
+
+        assert_eq!(RuleSubvarZext::new("test").apply_op(extend, &mut fd), 1);
+
+        let mut leaves = vec![fd.obank().get(compare).unwrap().get_in(0).unwrap()];
+        while let Some(id) = leaves.pop() {
+            let vn = fd.vbank().get(id).unwrap();
+            match vn.get_def() {
+                Some(def) => {
+                    let def = fd.obank().get(def).unwrap();
+                    leaves.extend((0..def.num_input()).filter_map(|slot| def.get_in(slot)));
+                }
+                None => assert!(
+                    vn.is_constant() || vn.get_addr().get_space().unwrap().get_name() == "ram",
+                    "the comparison still reads the location the argument was moved from"
+                ),
+            }
+        }
     }
 
     #[test]

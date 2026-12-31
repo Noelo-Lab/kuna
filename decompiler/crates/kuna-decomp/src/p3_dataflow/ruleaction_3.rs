@@ -1011,12 +1011,9 @@ impl Rule for RuleSborrow {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        // (svn/avn are dereferenced only in the descend loop below, so read them
-        // after the trivial-case early-out — the C++ never touches getOut() on
-        // the trivial path either.)
         let bvn = op_in(data, op, 1).expect("RuleSborrow: null in1");
-        // Check for trivial case: sborrow(V,0) => false
-        if vn_is_constant(data, bvn) && vn_offset(data, bvn) == 0 {
+        // Neither subtracting zero nor subtracting an SSA value from itself can overflow.
+        if (vn_is_constant(data, bvn) && vn_offset(data, bvn) == 0) || op_in(data, op, 0) == Some(bvn) {
             set_opcode(data, op, OpCode::CPUI_COPY);
             let z = data.new_constant(1, 0);
             data.op_set_input(op, z, 0).expect("RuleSborrow: opSetInput");

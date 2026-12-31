@@ -6816,6 +6816,59 @@ is b_31=1 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1718=0b00 & b_1015=0b000
 	Rd_GPR64 = trunc(fcvt_srnd64);
 }
 
+# FCVT{A,M,N,P,Z}U from S or D to 32 bits: the constructors above with an unsigned result.
+# P-code converts to signed integers only, so this converts to 8 bytes and takes the low 4.
+# That is right for a rounded value from 0 up and below 2^32. The instruction saturates
+# outside of that, which `trunc` does not say for the signed forms either.
+
+:^fcvt_smnemonic Rd_GPR32, Rn_FPR32
+is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1720=0b0010 & b_16=1 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR32 & Rd_GPR64
+{
+	local whole:8 = trunc(round(Rn_FPR32));
+	Rd_GPR32 = whole:4;
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
+}
+
+:^fcvt_smnemonic Rd_GPR32, Rn_FPR64
+is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1720=0b0010 & b_16=1 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR64 & Rd_GPR64
+{
+	local whole:8 = trunc(round(Rn_FPR64));
+	Rd_GPR32 = whole:4;
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
+}
+
+:^fcvt_smnemonic Rd_GPR32, Rn_FPR32
+is b_31=0 & b_2430=0b0011110 & b_2223=0b00 & b_21=1 & b_1718=0b00 & b_16=1 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR32 & fcvt_srnd32 & Rd_GPR64
+{
+	local whole:8 = trunc(fcvt_srnd32);
+	Rd_GPR32 = whole:4;
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
+}
+
+:^fcvt_smnemonic Rd_GPR32, Rn_FPR64
+is b_31=0 & b_2430=0b0011110 & b_2223=0b01 & b_21=1 & b_1718=0b00 & b_16=1 & b_1015=0b000000 & fcvt_smnemonic & Rd_GPR32 & Rn_FPR64 & fcvt_srnd64 & Rd_GPR64
+{
+	local whole:8 = trunc(fcvt_srnd64);
+	Rd_GPR32 = whole:4;
+	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
+}
+
+:^fcvt_vmnemonic Rd_FPR32, Rn_FPR32
+is b_3031=0b01 & b_29=1 & b_2328=0b111100 & b_22=0 & b_1021=0b100001110010 & fcvt_vmnemonic & Rd_FPR32 & Rn_FPR32 & Zd
+{
+	local whole:8 = trunc(round(Rn_FPR32));
+	Rd_FPR32 = whole:4;
+	zext_zs(Zd); # zero upper 28 bytes of Zd
+}
+
+:^fcvt_vmnemonic Rd_FPR32, Rn_FPR32
+is b_3031=0b01 & b_29=1 & b_2428=0b11110 & b_22=0 & b_1321=0b100001101 & b_1011=0b10 & fcvt_vmnemonic & Rd_FPR32 & Rn_FPR32 & fcvt_vrnd32 & Zd
+{
+	local whole:8 = trunc(fcvt_vrnd32);
+	Rd_FPR32 = whole:4;
+	zext_zs(Zd); # zero upper 28 bytes of Zd
+}
+
 # C7.2.79 FCVTN, FCVTN2 page C7-2196 line 128262 MATCH x0e216800/mask=xbfbffc00
 # CONSTRUCT x0e616800/mask=xfffffc00 MATCHED 1 DOCUMENTED OPCODES
 # SMACRO ARG1 ARG2 =var =$float2float@8:8
@@ -7268,7 +7321,8 @@ is sf=1 & b_3030=0 & s=0 & b_2428=0x1e & ftype=3 & b_2121=0 & mode=3 & fpOpcode=
 is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=1 & b_2121=0 & mode=3 & fpOpcode=1 & b_15=1 & FBitsOp & FBits64 & Rn_FPR64 & Rd_GPR32 & Rd_GPR64
 {
 	local tmp1:8 = Rn_FPR64 f* FBits64;
-	Rd_GPR32 = trunc(tmp1);
+	local whole:8 = trunc(tmp1);
+	Rd_GPR32 = whole:4;
 	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
@@ -7282,7 +7336,8 @@ is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=1 & b_2121=0 & mode=3 & fpOpcode=
 is sf=0 & b_3030=0 & s=0 & b_2428=0x1e & ftype=0 & b_2121=0 & mode=3 & fpOpcode=1 & b_15=1 & FBitsOp & FBits32 & Rn_FPR32 & Rd_GPR32 & Rd_GPR64
 {
 	local tmp1:4 = Rn_FPR32 f* FBits32;
-	Rd_GPR32 = trunc(tmp1);
+	local whole:8 = trunc(tmp1);
+	Rd_GPR32 = whole:4;
 	Rd_GPR64 = zext(Rd_GPR32); # zero upper 28 bytes of Rd_GPR64
 }
 
