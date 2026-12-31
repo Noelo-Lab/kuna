@@ -166,9 +166,9 @@ struct HeadlessState {
     /// The pointer type each parameter a headless record was installed over
     /// had just before: storage, size, type.
     priors: Vec<(Address, int4, Rc<crate::dtype::Datatype>)>,
-    /// The call inputs a record view cast was put on: call, slot and the type
-    /// the value had before the cast.
-    view_casts: Vec<(OpId, int4, Rc<crate::dtype::Datatype>)>,
+    /// The call inputs a record view cast was put on: call, slot, the type the
+    /// value had before the cast and the one it is cast to.
+    view_casts: Vec<(OpId, int4, [Rc<crate::dtype::Datatype>; 2])>,
 }
 
 pub struct Funcdata {
@@ -4324,15 +4324,19 @@ impl Funcdata {
         self.kuna_headless.as_ref().map_or(&[], |h| &h.priors)
     }
     /// (kuna `structheadless`) Remember that input `slot` of the call `op` got a
-    /// record view cast, and the type `before` the value had without it.
-    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>) {
+    /// record view cast to `to`, and the type `before` the value had without it.
+    pub fn kuna_note_view_cast(&mut self, op: OpId, slot: int4, before: Rc<crate::dtype::Datatype>, to: Rc<crate::dtype::Datatype>) {
         let casts = &mut self.kuna_headless.get_or_insert_with(Default::default).view_casts;
         casts.retain(|(o, s, _)| !(*o == op && *s == slot));
-        casts.push((op, slot, before));
+        casts.push((op, slot, [before, to]));
     }
     /// (kuna `structheadless`) See [`Funcdata::kuna_note_view_cast`].
     pub fn kuna_view_cast_before(&self, op: OpId, slot: int4) -> Option<&Rc<crate::dtype::Datatype>> {
-        self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, t)| t)
+        self.kuna_headless.as_ref()?.view_casts.iter().find(|(o, s, _)| *o == op && *s == slot).map(|(_, _, [t, _])| t)
+    }
+    /// (kuna `structheadless`) The two types of every [`Funcdata::kuna_note_view_cast`].
+    pub fn kuna_view_casts(&self) -> impl Iterator<Item = &[Rc<crate::dtype::Datatype>; 2]> {
+        self.kuna_headless.iter().flat_map(|h| h.view_casts.iter().map(|(_, _, types)| types))
     }
     /// (kuna `calltargettype`) Forget every recorded call target type.
     pub fn kuna_clear_call_target_types(&mut self) {

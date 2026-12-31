@@ -2390,11 +2390,40 @@ its dereferences, but `unsigned char *` for the buffer FreeRTOS's
 `xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
-Partial views meet at calls. A function that hands its own record parameter
-whole to a callee whose parameter is another synthesized record, one of the two
-a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
-from the default arm of `coreaction_casts.rs`), since C converts neither record
-pointer to the other implicitly. Joining the two into one record was measured
+Partial views meet at calls. A function that hands a record to a callee
+recovered with another type of pointer casts the argument
+(`kuna_structheadless.rs (view_cast)`, from the default arm of
+`coreaction_casts.rs`), since C converts neither to the other implicitly:
+`leaf((struct_1 *)a0)` for two records, `leaf((int *)a0)` for a callee that reads
+only words. This does not depend on the option. No cast is made to or from
+`void *`, between pointers of which none points at a record, for a null pointer,
+or where the callee stated no type.
+
+The object is then accessed as two types. gcc and clang assume at -O2 that this
+does not happen and reorder the accesses once the call is inlined, so the
+project header marks the definition of both records, and of the records inside
+them, with `__attribute__((may_alias))` (`project.rs (mark_viewed_records)`, macro
+`KUNA_ALIASED`, empty for a compiler without it). On a forward `typedef` alone gcc
+ignores the attribute. `decompile` and `decompile-all` print no such header: a
+reader who compiles their output with the `structdefs` preamble has to add the
+attribute or build with `-fno-strict-aliasing`. Neither is a remedy for the other
+casts kuna prints, such as `*(long *)&v1`, which still need that flag.
+
+The attribute does not follow a plain pointer taken from a member. With `long
+*q = &a->field_0x0` in one function and `int *p = &b->field_0x0` in the other,
+both compilers still reorder. The cast is therefore made only where both types
+hold the same kind of value wherever both hold one (`views_agree`): scalars of one
+width at one offset, both integers of either sign, or the same type; a byte agrees
+with anything, as C lets a character type read any object. A plain pointee stands
+for an array of itself over the whole record. Two records that disagree keep the
+type error, which a compiler reports, unless one is a headless record, which was
+cast before.
+
+A callee that later takes the type its callers pass (`calleevote`, below) leaves
+a cast to its former type at those calls, so each such caller is decompiled once
+more after the rounds (`Ledger::viewers`).
+
+Joining two such records into one was measured
 and not kept: a caller that took its callees' members into its own record
 removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
 grew superseded the callees' views, so the convergence sweep decompiled 85

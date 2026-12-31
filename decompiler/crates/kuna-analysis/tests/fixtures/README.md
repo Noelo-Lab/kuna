@@ -4458,3 +4458,8 @@ zig cc -target x86_64-linux-gnu -O1 -g0 -fPIC -shared -nostdlib -Wl,-Bsymbolic -
 
 Its two variadic functions hand their named parameters and a `va_list` on to a function that
 takes them. Used by `kuna-cli/tests/calleereadarg_forwarded.rs`.
+
+`viewcast_x86_64` is built from `viewcast_x86_64.c` by the gcc command in its first line (gcc 15.2.0,
+SHA-256 `6f6db374eb2d84f98bd0262296bca834b94dc1180218c9fec39ade11c5b688d4`). Its functions touch
+different members of one record, so each takes it as another type. Used by
+`kuna-cli/tests/view_casts.rs`.

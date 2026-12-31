@@ -1233,3 +1233,5 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "view_casts.rs"]
+mod view_casts;

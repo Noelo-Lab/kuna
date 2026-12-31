@@ -128,7 +128,7 @@ fn ledger(passed: &[(uintb, Rc<Datatype>)]) -> Ledger {
     l.own.insert(CALLEE, vec![typed(&r, 0x38, &ptr_to(voidt()))]);
     let sites = passed
         .iter()
-        .map(|(caller, ct)| CallSite { caller: *caller, at: caller + 5, args: vec![Some(typed(&r, 0x38, ct))] })
+        .map(|(caller, ct)| CallSite { caller: *caller, at: caller + 5, args: vec![Some(typed(&r, 0x38, ct))], viewed: false })
         .collect();
     l.sites.insert(CALLEE, sites);
     l
@@ -218,6 +218,7 @@ fn a_recursive_call_is_not_a_vote() {
         caller: CALLEE.1,
         at: CALLEE.1 + 0x20,
         args: vec![Some(typed(&r, 0x38, &ptr_to(voidt())))],
+        viewed: false,
     });
     let expect = |_k: (int4, uintb)| Some(vec![0x6605]);
     assert_eq!(decide_ledger(&l, 8, &expect).len(), 1);
@@ -229,7 +230,7 @@ fn a_different_storage_states_nothing() {
     let mut l = ledger(&[]);
     l.sites.insert(
         CALLEE,
-        vec![CallSite { caller: 0x6600, at: 0x6605, args: vec![Some(typed(&r, 0x30, &ptr_to(record("struct_2"))))] }],
+        vec![CallSite { caller: 0x6600, at: 0x6605, args: vec![Some(typed(&r, 0x30, &ptr_to(record("struct_2"))))], viewed: false }],
     );
     assert!(decide_ledger(&l, 8, &all_calls(&l)).is_empty());
 }
@@ -470,7 +471,7 @@ fn integer_ledger(passed: Vec<Typed>) -> Ledger {
     let sites = passed
         .into_iter()
         .enumerate()
-        .map(|(i, a)| CallSite { caller: 0x6600 + 0x200 * i as uintb, at: 0x6605 + 0x200 * i as uintb, args: vec![Some(a)] })
+        .map(|(i, a)| CallSite { caller: 0x6600 + 0x200 * i as uintb, at: 0x6605 + 0x200 * i as uintb, args: vec![Some(a)], viewed: false })
         .collect();
     l.sites.insert(CALLEE, sites);
     l
@@ -545,6 +546,7 @@ fn a_committed_vote_repeating_the_own_type_beside_a_pointer_vote_is_pointers_onl
             Some(Typed { proven: true, ..typed(&r, 0x38, &text) }),
             Some(Typed { proven: true, ..typed(&r, 0x30, &ptr_to(record(rec))) }),
         ],
+        viewed: false,
     };
     l.sites.insert(CALLEE, vec![site(0x6600, "struct_2"), site(0x6800, "struct_3")]);
     let got = decide_ledger_with(&l, 8, false, Some(&ptr_to(voidt())), &all_calls(&l));
@@ -608,10 +610,10 @@ fn filing_calls_matches_the_scan_of_every_recorded_call() {
                 let calls: Vec<((int4, uintb), CallSite)> = (0..next(5))
                     .map(|i| {
                         let callee = (next(2) as int4, 0x1000 + next(12) * 0x10);
-                        (callee, CallSite { caller, at: caller + 4 * i + step, args: Vec::new() })
+                        (callee, CallSite { caller, at: caller + 4 * i + step, args: Vec::new(), viewed: false })
                     })
                     .collect();
-                let copy = calls.iter().map(|(k, s)| (*k, CallSite { caller: s.caller, at: s.at, args: Vec::new() })).collect();
+                let copy = calls.iter().map(|(k, s)| (*k, CallSite { caller: s.caller, at: s.at, args: Vec::new(), viewed: false })).collect();
                 l.file_calls(caller, calls);
                 scan(&mut reference, caller, copy);
             }
@@ -691,4 +693,12 @@ fn a_laid_out_record_does_not_replace_the_callees_own_struct() {
         !keep_own_records(&l, CALLEE, &mut uncast, &types, &mut |_, _| false),
         "dpkg secure_remove: a caller that spells no cast passes the record the vote states"
     );
+}
+
+#[test]
+fn a_caller_that_casts_an_argument_is_a_viewer_of_its_callee() {
+    let mut l = ledger(&[(0x6600, ptr_to(record("struct_2"))), (0x6800, ptr_to(record("struct_3")))]);
+    l.sites.get_mut(&CALLEE).unwrap()[1].viewed = true;
+    assert_eq!(l.viewers(&[CALLEE]).into_iter().collect::<Vec<_>>(), [0x6800]);
+    assert!(l.viewers(&[(CALLEE.0, CALLEE.1 + 0x10)]).is_empty());
 }

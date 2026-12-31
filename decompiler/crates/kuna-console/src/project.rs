@@ -105,6 +105,9 @@ pub struct FuncResult {
     /// (kuna `calltargettype`) The calls through fields of synthesized records,
     /// which the project header declares where they all agree.
     pub field_calls: Vec<kuna_decomp::kuna_calltargettype::FieldDecl>,
+    /// (kuna `structheadless`) The records a call argument is cast from or to,
+    /// whose definitions the project header marks as aliased.
+    pub viewed_records: Vec<String>,
     pub line_mappings: Vec<LineMapping>,
     /// (kuna, issue #197) Every OTHER name this entry carries — a generic
     /// `sub_<addr>` placeholder, an ELF weak/strong twin, a PE
@@ -736,6 +739,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -782,6 +786,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -816,6 +821,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1103,6 +1109,7 @@ pub fn decompile_pulled(
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
+                    let viewed_records = kuna_decomp::kuna_structheadless::viewed_records(&fd);
                     let mut variables =
                         if no_vars { Vec::new() } else { extract_variables(prog.arch(), &fd) };
                     // (kuna `structdefs`) The layout side of the same function:
@@ -1154,7 +1161,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1167,7 +1174,7 @@ pub fn decompile_pulled(
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 let flow = crate::kuna_coverage::output_flow(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1201,6 +1208,7 @@ pub fn decompile_pulled(
                         types,
                         globals,
                         field_calls,
+                        viewed_records,
                         line_mappings,
                         aliases,
                         object_location,
@@ -1233,6 +1241,7 @@ pub fn decompile_pulled(
                         stack_objects: Vec::new(),
                         globals: Vec::new(),
                         field_calls: Vec::new(),
+                        viewed_records: Vec::new(),
                         line_mappings: Vec::new(),
                         aliases,
                         object_location,
@@ -1266,6 +1275,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1928,7 +1938,7 @@ pub fn build_header_with_names(
     names: &GlobalAliasNames,
 ) -> Result<String, String> {
     let guard = sanitize_guard(file_name);
-    let types = &declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let types = &mark_viewed_records(declare_called_fields(&prune_unreferenced_synth_types(types, results), results), results);
     validate_callwide_header(prelude, types, results.iter())?;
     let globals = global_declarations(results, names, &[prelude, types]);
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
@@ -2345,6 +2355,37 @@ fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
     out
 }
 
+/// (kuna `structheadless`) Mark the records that a call argument is cast from or
+/// to. The callee then accesses the caller's object as another type, and gcc and
+/// clang reorder such accesses at -O2 once the call is inlined, unless one of the
+/// two types is allowed to alias. The attribute counts only on the definition.
+fn mark_viewed_records(types: String, results: &[FuncResult]) -> String {
+    let viewed: BTreeSet<&str> = results.iter().flat_map(|r| r.viewed_records.iter().map(String::as_str)).collect();
+    if viewed.is_empty() {
+        return types;
+    }
+    let mut out = String::with_capacity(types.len() + 160);
+    let mut marking = false;
+    for line in types.split_inclusive('\n') {
+        let head = line.strip_prefix("struct ").or_else(|| line.strip_prefix("union "));
+        if let Some(name) = head.and_then(|l| l.trim_end().strip_suffix(" {")) {
+            marking = viewed.contains(name);
+        }
+        match line.strip_prefix('}').and_then(|l| l.trim_end().strip_suffix(';')).filter(|_| std::mem::take(&mut marking)) {
+            Some(rest) => {
+                out.push('}');
+                out.push_str(rest);
+                out.push_str(" KUNA_ALIASED;\n");
+            }
+            None => out.push_str(line),
+        }
+    }
+    if out.len() == types.len() {
+        return types;
+    }
+    format!("/* a call passes one of these where another type of pointer is expected */\n#if defined(__GNUC__)\n#define KUNA_ALIASED __attribute__((may_alias))\n#else\n#define KUNA_ALIASED\n#endif\n{out}")
+}
+
 /// (kuna `structsynth`) Drop the `struct_N` definitions this export does not use.
 ///
 /// The type block is the whole factory in dependency order, and the factory
@@ -2659,7 +2700,7 @@ fn finish_asm(
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_identifier, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
+        contains_identifier, mark_viewed_records, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
         FuncResult,
     };
 
@@ -4048,6 +4089,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: vec![],
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![],
             aliases: vec![],
             object_location: None,
@@ -4214,6 +4256,26 @@ mod tests {
             &[streamed("void sub_1000(long a0);", "long")],
         );
         assert!(!none.contains("struct struct_0 {"), "{none}");
+    }
+
+    /// (kuna `structheadless`) Only the definition of a record that a call
+    /// argument is cast from or to takes the attribute, after any it has.
+    #[test]
+    fn a_viewed_record_is_marked_on_its_definition() {
+        let types = concat!(
+            "typedef struct struct_0 struct_0;\n",
+            "struct struct_0 {\n    int field_0x0;\n};\n\n",
+            "struct struct_10 {\n    struct_0 *field_0x0;\n};\n\n",
+            "union both {\n    int a;\n} __attribute__((packed));\n",
+        );
+        let mut result = streamed("void sub_1000(struct_0 *a0);", "struct_0 *");
+        assert_eq!(mark_viewed_records(types.into(), std::slice::from_ref(&result)), types);
+        result.viewed_records = vec!["struct_0".into(), "both".into(), "opaque".into()];
+        let marked = mark_viewed_records(types.into(), &[result]);
+        assert!(marked.contains("struct struct_0 {\n    int field_0x0;\n} KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.contains("struct struct_10 {\n    struct_0 *field_0x0;\n};\n"), "{marked}");
+        assert!(marked.contains("} __attribute__((packed)) KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.find("#define KUNA_ALIASED").unwrap() < marked.find("typedef struct").unwrap(), "{marked}");
     }
 
     /// (kuna `structsynth`) The one-pass prune keeps and drops exactly what the

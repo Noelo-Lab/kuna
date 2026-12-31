@@ -719,6 +719,7 @@ fn callee_vote_rounds(
     }
     let index_of: BTreeMap<u64, usize> =
         targets.iter().enumerate().filter_map(|(i, t)| vote_key(t).map(|k| (k.1, i))).collect();
+    let mut retyped = BTreeSet::new();
     for round in 0..CALLEE_VOTE_ROUNDS {
         // A caller the run holds no body for is taken to spell the name.
         let mut printed_by = |callers: &[u64], name: &str| {
@@ -804,9 +805,29 @@ fn callee_vote_rounds(
                 }
                 _ => {
                     prog.arch_mut().kuna_calleevote.keep(key);
+                    retyped.insert(key);
                     slots.put(index, redo.again);
                 }
             }
+        }
+    }
+    // A caller that cast its argument to what the callee took it as before names
+    // a type the callee no longer has.
+    let viewers = prog.arch().kuna_calleevote.viewers(&retyped);
+    for &(index, park) in plan {
+        if vote_key(&targets[index]).is_none_or(|k| !viewers.contains(&k.1)) {
+            continue;
+        }
+        let redo = Redo::of(prog, &targets[index], park, base);
+        redone += 1;
+        let kept = slots.get(index).is_none_or(|first| {
+            same_arity(&first, &redo.again) && kuna_console::project::redo_replaces(&first, &redo.again)
+        });
+        let narrow = vote_key(&targets[index]).is_some_and(|k| narrow_changed(prog, k, redo.before.narrow()));
+        if kept && !narrow {
+            slots.put(index, redo.again);
+        } else {
+            redo.discard(prog);
         }
     }
     if kuna_decomp::kuna_calleevote::trace() {

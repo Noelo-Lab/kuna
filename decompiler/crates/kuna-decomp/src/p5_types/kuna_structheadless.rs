@@ -267,49 +267,165 @@ fn minted_word(vote: &Datatype, member: &Datatype, ptr_size: kuna_base::types::i
 }
 
 /// The type input `slot` of the call `op` has without its cast, when `ct`, the
-/// cast about to be put on it, is the record view cast [`view_cast`] asks for:
-/// what the caller passes, which `calleevote` states rather than the callee's
-/// own record.
+/// cast about to be put on it, is the one [`view_cast`] asks for: what the
+/// caller passes, which `calleevote` states rather than the callee's own type.
 pub(crate) fn view_cast_before(
     data: &mut Funcdata,
     op: crate::context::OpId,
     slot: kuna_base::types::int4,
     ct: &std::rc::Rc<Datatype>,
 ) -> Option<std::rc::Rc<Datatype>> {
-    if !data.get_arch().struct_headless.fires() {
-        return None;
-    }
     let o = data.obank().get(op).filter(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))?;
     let vn = o.get_in(slot)?;
     let cur = data.vn_high_type_read_facing(vn, op);
     view_cast(data, op, slot, &cur).filter(|v| std::rc::Rc::ptr_eq(v, ct)).map(|_| cur)
 }
 
-/// The cast a call argument needs where the callee states a synthesized record
-/// the argument is not, one of the two a headless record: a pointer to another
-/// record, or to anything but `void`, does not convert to it implicitly in C.
-/// Two functions reading different members of one object hold two partial
-/// views of it, and the call names the callee's.
+/// The cast a call argument needs where the callee was recovered with a pointer
+/// that C does not convert the argument to, one of the two to a record. Two
+/// functions reading different members of one object hold two partial views of
+/// it, and one that reads only its first words holds an array of them. The call
+/// names the callee's.
+///
+/// The object is then accessed as two types, so the header marks the records
+/// ([`viewed_records`]). That does not reach a plain pointer taken from a member:
+/// `&a0->field_0x0` as a `long *` on one side and as an `int *` on the other still
+/// lets a compiler reorder the accesses. Without a headless record, the two views
+/// must hold the same kind of value wherever both hold one ([`views_agree`]); the
+/// call keeps its type error otherwise.
 pub(crate) fn view_cast(
     data: &Funcdata,
     op: crate::context::OpId,
     slot: kuna_base::types::int4,
     cur: &Datatype,
 ) -> Option<std::rc::Rc<Datatype>> {
-    use crate::dtype::type_metatype;
-    if !data.get_arch().struct_headless.fires() || slot < 1 {
+    use crate::dtype::type_metatype::{TYPE_ARRAY, TYPE_CODE, TYPE_PTR, TYPE_STRUCT, TYPE_UNION, TYPE_VOID};
+    if slot < 1 || cur.get_metatype() != TYPE_PTR {
+        return None;
+    }
+    let vn = data.obank().get(op)?.get_in(slot)?;
+    if data.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() == 0) {
         return None;
     }
     let stated = crate::kuna_protoorder::stated_type_at(data, op, slot)?;
-    if !crate::kuna_structsynth::points_at_synthesized_record(&stated) || cur.get_metatype() != type_metatype::TYPE_PTR {
-        return None;
-    }
-    if !crate::kuna_structsynth::points_at_headless_record(&stated) && !crate::kuna_structsynth::points_at_headless_record(cur) {
-        return None;
-    }
     let (want, have) = (stated.get_ptr_to()?, cur.get_ptr_to()?);
-    let same = std::rc::Rc::ptr_eq(&want, &have) || want.type_order(&have).is_ok_and(|o| o == 0);
-    (!same && !matches!(have.get_metatype(), type_metatype::TYPE_VOID)).then_some(stated)
+    let is = |metas: &[crate::dtype::type_metatype]| {
+        metas.contains(&want.get_metatype()) || metas.contains(&have.get_metatype())
+    };
+    if !is(&[TYPE_STRUCT, TYPE_UNION]) || is(&[TYPE_VOID, TYPE_CODE]) || same_pointee(&want, &have) {
+        return None;
+    }
+    let headless = data.get_arch().struct_headless.fires()
+        && crate::kuna_structsynth::points_at_synthesized_record(&stated)
+        && (crate::kuna_structsynth::points_at_headless_record(&stated)
+            || crate::kuna_structsynth::points_at_headless_record(cur));
+    (headless || !is(&[TYPE_ARRAY]) && views_agree(&want, &have)).then_some(stated)
+}
+
+fn same_pointee(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>) -> bool {
+    std::rc::Rc::ptr_eq(a, b)
+        || crate::kuna_calltargettype::same_record(a, b)
+        || a.type_order(b).is_ok_and(|o| o == 0)
+}
+
+/// The scalar of `ty` that holds the byte at `off`, and where it starts. `None`
+/// for a byte no member holds, and the union itself for one inside a union.
+fn scalar_at(
+    ty: &std::rc::Rc<Datatype>,
+    off: kuna_base::types::int4,
+) -> Option<(std::rc::Rc<Datatype>, kuna_base::types::int4)> {
+    use crate::dtype::type_metatype::{TYPE_ARRAY, TYPE_STRUCT};
+    let (mut ty, mut start) = (std::rc::Rc::clone(ty), 0);
+    loop {
+        let (inner, at) = match ty.get_metatype() {
+            TYPE_STRUCT => {
+                let field = (0..).map_while(|i| ty.get_field(i)).find(|f| {
+                    start + f.offset <= off && off < start + f.offset + f.field_type.get_size()
+                })?;
+                (std::rc::Rc::clone(&field.field_type), start + field.offset)
+            }
+            TYPE_ARRAY => {
+                let element = ty.get_array_base()?;
+                let size = element.get_size();
+                if size < 1 {
+                    return None;
+                }
+                let at = start + (off - start) / size * size;
+                (element, at)
+            }
+            _ => return Some((ty, start)),
+        };
+        (ty, start) = (inner, at);
+    }
+}
+
+/// Do two views of one object hold the same kind of value at every byte both hold
+/// one at? A scalar stands for an array of itself. C lets a byte be read as any
+/// type, and an integer as its signed or unsigned variant.
+fn views_agree(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>) -> bool {
+    use crate::dtype::type_metatype::{TYPE_INT, TYPE_PTR, TYPE_STRUCT, TYPE_UINT, TYPE_UNION, TYPE_UNKNOWN, TYPE_VOID};
+    let record = |t: &Datatype| matches!(t.get_metatype(), TYPE_STRUCT | TYPE_UNION);
+    let end = match (record(a), record(b)) {
+        (true, true) => a.get_size().min(b.get_size()),
+        (true, false) => a.get_size(),
+        _ => b.get_size(),
+    };
+    let at = |t: &std::rc::Rc<Datatype>, off| {
+        if record(t) {
+            return scalar_at(t, off);
+        }
+        let size = t.get_size().max(1);
+        Some((std::rc::Rc::clone(t), off / size * size))
+    };
+    let integer = |t: &Datatype| matches!(t.get_metatype(), TYPE_INT | TYPE_UINT | TYPE_UNKNOWN);
+    let mut off = 0;
+    while off < end {
+        let (Some((x, i)), Some((y, j))) = (at(a, off), at(b, off)) else {
+            off += 1;
+            continue;
+        };
+        let void = |t: &Datatype| t.get_ptr_to().is_some_and(|to| to.get_metatype() == TYPE_VOID);
+        let same = x.get_size() == y.get_size()
+            && i == j
+            && (same_pointee(&x, &y)
+                || integer(&x) && integer(&y)
+                || x.get_metatype() == TYPE_PTR && y.get_metatype() == TYPE_PTR && (void(&x) || void(&y)));
+        let byte = |t: &Datatype| t.get_size() == 1 && integer(t);
+        if !same && !byte(&x) && !byte(&y) {
+            return false;
+        }
+        off = (i + x.get_size().max(1)).min(j + y.get_size().max(1)).max(off + 1);
+    }
+    true
+}
+
+/// The names of the records `data` converts a call argument from or to, and of the
+/// records they contain, which a pointer to a member reaches without them. One
+/// object is accessed as two types, which C lets a compiler assume does not
+/// happen, so the project header marks them.
+pub fn viewed_records(data: &Funcdata) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for to in data.kuna_view_casts().flatten().filter_map(|ty| ty.get_ptr_to()) {
+        collect_records(&to, &mut names);
+    }
+    names.into_iter().collect()
+}
+
+fn collect_records(ty: &Datatype, names: &mut std::collections::BTreeSet<String>) {
+    use crate::dtype::type_metatype::{TYPE_ARRAY, TYPE_STRUCT, TYPE_UNION};
+    match ty.get_metatype() {
+        TYPE_ARRAY => {
+            if let Some(element) = ty.get_array_base() {
+                collect_records(&element, names);
+            }
+        }
+        TYPE_STRUCT | TYPE_UNION if names.insert(ty.get_name().to_string()) => {
+            for field in (0..).map_while(|i| ty.get_field(i)) {
+                collect_records(&field.field_type, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Do these offsets read as a record past its start: two or more, none of them
@@ -325,6 +441,9 @@ pub(crate) fn is_headless<'a>(mut offsets: impl Iterator<Item = &'a kuna_base::t
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dtype::{type_metatype, DatatypeKind, TypeField};
+    use kuna_base::types::int4;
+    use std::rc::Rc;
 
     #[test]
     fn option_parses_every_mode_and_rejects_anything_else() {
@@ -426,5 +545,63 @@ mod tests {
         assert!(!is_headless([0x18].iter()));
         assert!(!is_headless([0, 8].iter()));
         assert!(!is_headless([].iter()));
+    }
+
+    fn record(fields: &[(int4, &Rc<Datatype>)], size: int4) -> Rc<Datatype> {
+        let mut t = Datatype::new(size, type_metatype::TYPE_STRUCT);
+        t.name = format!("rec_{size}_{}", fields.len());
+        let field = fields.iter().map(|(offset, ty)| TypeField::new(*offset, *offset, format!("f{offset}"), Rc::clone(ty)));
+        t.kind = DatatypeKind::Struct { field: field.collect(), bitfield: Vec::new() };
+        Rc::new(t)
+    }
+
+    fn array(of: &Rc<Datatype>, n: int4) -> Rc<Datatype> {
+        let mut t = Datatype::new(of.get_size() * n, type_metatype::TYPE_ARRAY);
+        t.kind = DatatypeKind::Array { arrayof: Rc::clone(of), arraysize: n };
+        Rc::new(t)
+    }
+
+    #[test]
+    fn views_agree_where_both_hold_the_same_kind_of_value() {
+        let base = |size, meta| Rc::new(Datatype::new(size, meta));
+        let (int, uint) = (base(4, type_metatype::TYPE_INT), base(4, type_metatype::TYPE_UINT));
+        let (short, long) = (base(2, type_metatype::TYPE_INT), base(8, type_metatype::TYPE_INT));
+        let float = base(4, type_metatype::TYPE_FLOAT);
+        let filler = array(&base(1, type_metatype::TYPE_UNKNOWN), 4);
+        let whole = record(&[(0, &int), (4, &uint), (8, &long)], 16);
+        // Another view with filler for what it does not read, and signs of its own.
+        assert!(views_agree(&whole, &record(&[(0, &uint), (4, &filler), (8, &long)], 16)));
+        // A shorter one, and a hole.
+        assert!(views_agree(&whole, &record(&[(4, &int)], 8)));
+        // Values of another width, class or place.
+        assert!(!views_agree(&whole, &record(&[(0, &long)], 8)));
+        assert!(!views_agree(&whole, &record(&[(0, &short)], 2)));
+        assert!(!views_agree(&whole, &record(&[(4, &float)], 8)));
+        assert!(!views_agree(&record(&[(0, &long)], 8), &record(&[(4, &long)], 12)));
+        // A scalar is an array of itself, over the whole record.
+        let ints = record(&[(0, &int), (4, &uint), (8, &filler)], 12);
+        assert!(views_agree(&int, &ints) && views_agree(&ints, &int));
+        assert!(!views_agree(&int, &whole) && !views_agree(&whole, &int));
+        assert!(!views_agree(&long, &ints) && !views_agree(&float, &ints));
+        assert!(views_agree(&base(1, type_metatype::TYPE_INT), &whole));
+        // Members of a member array and of a nested record.
+        let inner = record(&[(0, &int), (4, &int)], 8);
+        let nested = record(&[(0, &long), (8, &array(&inner, 2))], 24);
+        assert!(views_agree(&nested, &record(&[(8, &array(&int, 4))], 24)));
+        assert!(!views_agree(&nested, &record(&[(0, &long), (8, &int), (12, &short)], 14)));
+        // Two pointers, by what they point at.
+        let (ints, longs) = (ptr_to(Rc::clone(&int)), ptr_to(Rc::clone(&long)));
+        let (a, b) = (record(&[(0, &Rc::new(ints))], 8), record(&[(0, &Rc::new(longs))], 8));
+        let void = record(&[(0, &Rc::new(ptr_to(base(0, type_metatype::TYPE_VOID))))], 8);
+        assert!(!views_agree(&a, &b));
+        assert!(views_agree(&a, &void) && !views_agree(&a, &record(&[(0, &long)], 8)));
+        // A union may hold either.
+        let mut either = Datatype::new(8, type_metatype::TYPE_UNION);
+        either.name = "either".into();
+        assert!(!views_agree(&whole, &Rc::new(either)));
+
+        let mut names = std::collections::BTreeSet::new();
+        collect_records(&nested, &mut names);
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), [nested.get_name(), inner.get_name()]);
     }
 }

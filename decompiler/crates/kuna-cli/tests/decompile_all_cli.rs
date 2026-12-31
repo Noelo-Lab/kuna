@@ -8426,6 +8426,8 @@ int main(void) {
                     "s = (a0) ? after_colon(a0) : fallback_name();",
                 ),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
+                // The table is a record once `table_of` returns one, and `lookup` takes a `long *`.
+                ("    a1 = lookup(*a0,a1);", "    a1 = lookup((long *)*a0,a1);"),
             ],
             &[
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
@@ -8433,7 +8435,6 @@ int main(void) {
                 "  mark(a0);\n",
                 "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",
