@@ -721,6 +721,7 @@ impl Funcdata {
         let sroot = sb.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
         sb.root = Some(sroot);
         *self.sblocks_mut() = sb;
+        self.kuna_structure_failure = None;
     }
 
     /// Clear any jump-table information, preserving overrides

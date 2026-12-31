@@ -4610,11 +4610,8 @@ impl ActionBlockStructure {
             data.block_basic_negate_lastop(bb);
         }
         crate::kuna_body::record_structure_flips(data, &flips);
-        if let Err(e) = collapse_res {
-            // A still-un-ported collapse sub-stub (switch/node-creation) aborts;
-            // surface it as "no change made" rather than taking down the run, the
-            // documented honest-partial-parity degradation.  See losses.
-            let _ = e;
+        data.kuna_structure_failure = collapse_res.err().map(|error| error.explain().to_string());
+        if data.kuna_structure_failure.is_some() {
             data.sblocks_mut().unfinished = true;
             return 0;
         }
@@ -4651,6 +4648,11 @@ impl Action for ActionFinalStructure {
         Some(Box::new(ActionFinalStructure { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+        if let Some(error) = data.kuna_structure_failure.take() {
+            data.warning_header(&format!(
+                "structuring failed, the control flow below may be incomplete: {error}"
+            ));
+        }
         // graph.orderBlocks(): put the residual top-level components in final
         // printing order — the entry component first, RETURN-terminated components
         // last, the rest by reverse-post-order index.  Without it a function whose

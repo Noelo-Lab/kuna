@@ -261,6 +261,9 @@ pub struct Funcdata {
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// ([`crate::kuna_flowgraph::capture`]).
     pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
+    /// (kuna) Why the current structure tree is incomplete, if it is. Reported once
+    /// the tree is final, since an earlier one can fail and be built again.
+    pub(crate) kuna_structure_failure: Option<String>,
     /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
     /// loaded the canary through.
     pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
@@ -1106,6 +1109,7 @@ impl Funcdata {
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_flow_graph: None,
+            kuna_structure_failure: None,
             kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -5629,6 +5633,7 @@ impl Funcdata {
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_structure_failure = None;
         self.kuna_flow_graph = None;
         self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
