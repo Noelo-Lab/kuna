@@ -20,14 +20,17 @@ define endian=little;
 define space ram type=ram_space size=4 default;
 define space register type=register_space size=4;
 define register offset=0 size=4 [ r0 contextreg ];
-define context contextreg selector=(0,0) noflow;
-define token octet(8) op=(0,7);
+define context contextreg selector=(0,0) noflow valid=(1,1) noflow target=(2,17) noflow;
+define token octet(8) op=(0,7) off=(0,3) refop=(4,7);
 define token pair(16) following=(15,15);
 choice: "clear" is selector=0 & op=0x51 { r0 = 0; }
 choice: "set"   is selector=1 & op=0x51 { r0 = 1; }
 choice: "wide"  is selector=0 & op=0x52; op=0 { r0 = 2; }
 :^choice is choice [ selector = following; ] { build choice; }
 :stop is op=0 { r0 = 3; }
+indexed: "missing" is refop=0xd & valid=0 unimpl
+indexed: "use" is refop=0xd & valid=1 & target { r0 = target; }
+:^indexed is off & indexed [ fetch(0x1000 + off, valid, target); ] { build indexed; }
 "#;
 
 #[derive(Default)]
@@ -87,6 +90,7 @@ fn a_selector_must_be_file_data_on_every_decode_path() {
         (0x1001, &[0x80, 0x51, 0, 0x52, 0, 0x51], 10, RW),
         (0x100b, &[0x51, 0x80, 0x52], 7, RW),
         (0x1020, &[0x51], 1, RW),
+        (0x1040, &[0xd0, 0xd2, 0xd6, 0xd7, 0xdb], 5, RW),
     ]);
     let cases = [
         (0x1000, Some((1, 1))),  // the selector starts the next segment
@@ -97,6 +101,11 @@ fn a_selector_must_be_file_data_on_every_decode_path() {
         (0x100b, Some((1, 1))),
         (0x100d, None),          // consuming the zero tail does not supply it
         (0x1020, None),          // a hole
+        (0x1040, Some((1, 0x8051))), // fetched across two segments
+        (0x1041, Some((1, 0x0051))), // includes a file-backed zero
+        (0x1042, None),              // includes the first tail byte
+        (0x1043, None),              // wholly in the zero-filled tail
+        (0x1044, Some((1, 0x8051))), // beyond the tail
     ];
     let open = || {
         let mut image = ObjectLoadImage::from_bytes("test", &bytes).unwrap();

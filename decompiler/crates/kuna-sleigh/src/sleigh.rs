@@ -170,6 +170,8 @@ pub struct ParserContext {
     context: Vec<u32>,
     /// Exclusive end of token reads in decode-time context assignments.
     context_end: Cell<i32>,
+    /// Even an absent indexed encoding cannot be inferred from primary bytes.
+    fetched: bool,
     /// Changes to SLEIGH context slated by this instruction (C++
     /// `contextcommit`).
     contextcommit: Vec<ContextSet>,
@@ -206,6 +208,7 @@ impl ParserContext {
             buf: [0u8; MAX_INSTRUCTION_LEN as usize],
             context: vec![0u32; contextsize.max(0) as usize],
             context_end: Cell::new(0),
+            fetched: false,
             contextcommit: Vec::new(),
             addr: Address::new_invalid(),
             naddr: Address::new_invalid(),
@@ -237,6 +240,7 @@ impl ParserContext {
         self.context.resize(contextsize.max(0) as usize, 0);
         self.context.fill(0);
         self.context_end.set(0);
+        self.fetched = false;
         self.contextcommit.clear();
         self.set_addr(addr);
         self.naddr = Address::new_invalid();
@@ -722,6 +726,7 @@ impl SymbolWalker for ParserWalker<'_> {
 /// mutably; reads share the immutable `ParserWalker` body via [`ParserWalkerChange::as_reader`].
 struct ParserWalkerChange<'a> {
     ctx: &'a mut ParserContext,
+    image: Option<&'a dyn ImageBytes>,
     table: &'a SymbolTable,
     engine: &'a Sleigh,
     cur: WalkCursor,
@@ -733,7 +738,7 @@ impl<'a> ParserWalkerChange<'a> {
         table: &'a SymbolTable,
         engine: &'a Sleigh,
     ) -> ParserWalkerChange<'a> {
-        ParserWalkerChange { ctx, table, engine, cur: WalkCursor::new() }
+        ParserWalkerChange { ctx, table, engine, image: None, cur: WalkCursor::new() }
     }
 
     /// Read-only context view; navigation detaches from the current cursor.
@@ -2015,6 +2020,7 @@ impl Sleigh {
             .root
             .ok_or_else(|| KunaError::sleigh("SLEIGH not initialized (no root)"))?;
         let mut walker = ParserWalkerChange::new(pos, table, self);
+        walker.image = image;
         walker.deallocate_state();
         walker.set_offset(0);
         let subtable = subtable_ref(table, root)?;
@@ -2598,6 +2604,31 @@ impl SymbolWalker for ParserWalkerChange<'_> {
 }
 
 impl SymbolWalkerChange for ParserWalkerChange<'_> {
+    fn fetch_context_bytes(&mut self, word: i64, dst: &mut [u8]) -> KunaResult<bool> {
+        self.ctx.fetched = true;
+        let space = self.ctx.get_cur_space();
+        // SLEIGH expressions carry address bits in i64, including the high
+        // half of a 64-bit space. Check scaling and the whole byte span.
+        let Some(start) = (word as u64).checked_mul(u64::from(space.get_word_size())) else {
+            return Ok(false);
+        };
+        let Some(end) = start.checked_add(dst.len() as u64) else { return Ok(false) };
+        if end - 1 > space.get_highest() || self.image.is_some_and(|i| !i.supplied_covers(start, end)) {
+            return Ok(false);
+        }
+        // The checked map may veto a fetch but cannot substitute its bytes
+        // for the loader's. Bypass the decoder's sequential read window.
+        let addr = Address::new(space, start);
+        let mut loader = self.engine.loader.borrow_mut();
+        if loader.supplied_bytes(&addr, dst.len() as u32) != Some(true) {
+            return Ok(false);
+        }
+        if let Some(bytes) = loader.shared_bytes() {
+            return Ok(bytes.fill_span(dst, start) == 0);
+        }
+        loader.load_fill(dst, &addr).map(|()| true)
+    }
+
     fn set_context_word(&mut self, i: i32, val: u32, mask: u32) {
         self.ctx.set_context_word(i, val, mask);
     }
@@ -3011,6 +3042,7 @@ impl Sleigh {
         *self.pcode_cacher.borrow_mut() = cache;
         let context_free = contexts.len() == 1 && contexts[0].ctx.contextcommit.is_empty()
             && contexts[0].ctx.get_delay_slot() == 0
+            && !contexts[0].ctx.fetched
             && contexts[0].ctx.context_end.get() <= contexts[0].ctx.get_length();
         let rendered = assembly.as_ref().and_then(|_| {
             let pos = &contexts[0].ctx;

@@ -86,6 +86,42 @@ instructions occupy the same space. `delayslot_issues(n)` takes exactly `n` inst
 Ghidra's compiler does not know the directive. Use `delayslot` in a module that must
 also compile there.
 
+## Indexed instruction encodings
+
+If an instruction selects a second part of its encoding from a table in
+instruction space, a local context action can read it without advancing
+`inst_next`. For example, with two-byte instruction words and a table at
+word `0x40`, entry 3 starts at byte `0x8c`:
+
+```sleigh
+define context contextreg present=(0,0) noflow opcode=(1,8) noflow
+                          argument=(9,24) noflow mode=(25,32) noflow;
+:use index,operation is index & operation
+    [ fetch(0x40 + 2 * index, present, opcode, argument, mode); ]
+    { build operation; }
+```
+
+`fetch` is a Kuna extension, not a reserved word. A specification with a
+symbol named `fetch` cannot use this action. The address uses the current
+instruction space's address units. It may use instruction bits, `inst_start` or an
+incoming context field, not a processor register. The address cannot
+depend on `inst_next` or `inst_next2`, even through an operand. Expression
+arithmetic wraps as usual before the conversion to a byte address. The
+conversion and the byte range must both fit the instruction space. As in
+an image map, the exclusive end must fit in 64 bits.
+The first destination is a presence bit. Each remaining destination takes
+one to four consecutive bytes in instruction-space byte order, up to 16
+bytes in total. Fields must be disjoint and `noflow`.
+
+Only a complete entry supplied by the image sets `present`. A gap, a
+zero-filled region without backing bytes, an address outside the space, or a
+loader unable to certify the bytes clears **every** destination. A file
+containing actual zero bytes still supplies those bytes. Use a subtable
+row with `present=0` and `unimpl` to show a reference when the image lacks
+the entry. Test `present=1` on the other rows. A condition shared by every
+row also constrains the parent, **before** its context actions run. Use a
+p-code load instead for data read at execution time.
+
 ## Adding a module Ghidra does not have
 
 Cortus APS3 is the reference: four files and a README (`d3617d648`), and one stage

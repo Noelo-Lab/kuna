@@ -1005,6 +1005,14 @@ slot cannot supply a padded immediate, and rejecting the group undoes its
 context writes. The transfer's p-code sees `inst_next` after the group.
 The listing still measures the transfer's own encoding.
 
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
+
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
 Symbol validation, context operations, assembly rendering and handle templates
