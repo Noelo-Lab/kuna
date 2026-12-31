@@ -771,6 +771,8 @@ mod switch_default_pointer;
 #[path = "switch_return_paths.rs"]
 mod switch_return_paths;
 
+#[path = "nso_homebrew.rs"]
+mod nso_homebrew;
 #[path = "syscall_memory_cli.rs"]
 mod syscall_memory_cli;
 

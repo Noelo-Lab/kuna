@@ -1,0 +1,13 @@
+{
+  "minimal": {
+    "adjust": 44,
+    "nnMain": 8
+  },
+  "segments": {
+    "current": 8200,
+    "nnMain": 8,
+    "seed": 8192,
+    "table": 4124,
+    "totals": 8384
+  }
+}
