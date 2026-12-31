@@ -12871,6 +12871,7 @@ impl PrintC {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
+            self.globalref.record_volatile(arch, &vaddr, size);
             kuna_global_data_name(fd, arch, &vaddr)
         } else {
             let mut s = String::new();
@@ -15416,6 +15417,27 @@ pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
     }
 }
 
+/// (kuna) The name the printer gives the data at byte `offset` of `space` that
+/// no symbol covers. Outside the default data space it carries the space, since
+/// another memory has data at the same offset ([`crate::kuna_dataspace`]).
+pub fn data_name_in(arch: &Architecture, space: &kuna_base::space::AddrSpace, offset: u64) -> String {
+    let manage = arch.manage();
+    if manage.get_default_data_space().is_some_and(|data| data.get_index() == space.get_index()) {
+        return global_data_name(arch, offset);
+    }
+    let style = arch.kuna_name_style();
+    match crate::kuna_dataspace::qualifier(manage, space) {
+        Some(space) if style != crate::database::KunaNameStyle::Ghidra => format!("dat_{space}_{offset:x}"),
+        _ => kuna_address_data_name(style, offset),
+    }
+}
+
+/// (kuna) `<type> <name>` as the exported C declares it; an empty `name` gives
+/// the type alone, as a cast spells it.
+pub fn declaration_of(arch: &Architecture, ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str) -> String {
+    declaration_text(ct, name, RealTypeCtx::from_arch(arch, arch.print().out_lang()))
+}
+
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
 /// builder [`declarator_parts`] — the same front/name spacing rule the emit
 /// loop uses (`a `*` front glues to the identifier with no space).
@@ -15887,10 +15909,12 @@ fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> St
 /// states names in the default data space alone.
 fn kuna_global_data_name(fd: &Funcdata, arch: &Architecture, loc: &kuna_base::address::Address) -> String {
     let index = |space: &std::rc::Rc<kuna_base::space::AddrSpace>| space.get_index();
-    if loc.get_space().map(index) == arch.manage().get_default_data_space().map(index) {
-        return body_data_name(fd, arch, loc.get_offset());
+    match loc.get_space() {
+        Some(space) if Some(index(space)) != arch.manage().get_default_data_space().map(index) => {
+            data_name_in(arch, space, loc.get_offset())
+        }
+        _ => body_data_name(fd, arch, loc.get_offset()),
     }
-    kuna_address_data_name(arch.kuna_name_style(), loc.get_offset())
 }
 
 /// [`global_data_name`] as the body of `fd` spells it: a caller's name that a

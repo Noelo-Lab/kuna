@@ -2239,6 +2239,7 @@ mod tests {
                 elem: true,
                 integer: true,
                 read_as: Vec::new(),
+                space: Some(kuna_decomp::kuna_dataspace::DataSpace { name: "mem".into(), unit: 2 }),
             }],
             field_calls: vec![
                 kuna_decomp::kuna_calltargettype::FieldDecl {
@@ -2563,7 +2564,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES23\x01\x65\0\0\0".as_slice(),
+            b"KUNAJOBRES24\x01\x65\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",

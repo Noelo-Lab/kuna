@@ -44,7 +44,8 @@ pub(super) fn discover(
     let hint = field.get(arch, space, seeds[0]);
     let scratch = translate.context_scope()?;
     let mut changed_context = false;
-    let mut entries = sweep_call_targets(translate, space, ranges, None, || {
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
+    let mut entries = sweep_call_targets(translate, space, ranges, None, pc_reads.as_ref(), || {
         if !changed_context {
             changed_context = !translate.last_context_commits().is_empty();
         }
@@ -53,7 +54,7 @@ pub(super) fn discover(
     entries.sort_unstable();
     entries.dedup();
     let mut walk = Walk {
-        translate, space, field, hint,
+        translate, space, field, hint, pc_reads: pc_reads.as_ref(), seeds,
         ops: Vec::new(), functions: Vec::new(), pending: Vec::new(),
         visited: FxHashSet::default(), visited_functions: FxHashSet::default(), call_modes: Vec::new(),
     };
@@ -175,6 +176,8 @@ struct Walk<'a> {
     space: &'a Rc<AddrSpace>,
     field: ModeField,
     hint: u32,
+    pc_reads: Option<&'a kuna_decomp::kuna_pcread::Facts>,
+    seeds: &'a [u64],
     ops: Vec<RawOp>,
     functions: Vec<Item>,
     pending: Vec<Item>,
@@ -239,7 +242,8 @@ impl Walk<'_> {
                 if proof.is_some() && !contains_span(coverage, addr, u64::from(len)) {
                     continue;
                 }
-                let flow = classify(&self.ops, addr, len);
+                let mut flow = classify(&self.ops, addr, len);
+                flow.follow_pc_read(self.pc_reads, self.translate, self.space, addr, self.seeds);
                 let mut callee = None;
                 if !flow.calls().is_empty() {
                     let commits = self.translate.last_context_commits();

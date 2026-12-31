@@ -301,6 +301,9 @@ mod dos_exit_cli;
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
 
+#[path = "pc_read_calls.rs"]
+mod pc_read_calls;
+
 #[path = "raw_arm_discovery.rs"]
 mod raw_arm_discovery;
 
@@ -1254,6 +1257,8 @@ mod post_call_resume;
 mod avr_ptr_machine_cast;
 #[path = "raw_regions.rs"]
 mod raw_regions;
+#[path = "harvard_data.rs"]
+mod harvard_data;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;

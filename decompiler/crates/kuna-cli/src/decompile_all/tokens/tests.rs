@@ -85,6 +85,7 @@ fn function(tokens: Vec<CodeToken>) -> FuncResult {
             elem: false,
             integer: true,
             read_as: Vec::new(),
+            space: None,
         }],
         field_calls: Vec::new(),
         viewed_records: Vec::new(),

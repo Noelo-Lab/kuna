@@ -112,6 +112,11 @@ pub trait DatabaseArch {
     /// registration in `kuna_stages.cc`); the architecture porter wires this to
     /// the `option namestyle` toggle.
     fn name_style_angr(&self) -> bool;
+    /// (kuna) The generated name of the data at `addr`, which carries the space
+    /// of a memory other than the default data space.
+    fn global_data_name(&self, addr: &Address) -> String {
+        kuna_global_data_name(addr)
+    }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the (recursive) data-type
     /// name prefix `buildVariableName` prepends in the ghidra naming style
     /// (`iVar`/`<type>Ram`, etc).  STUB(W6): the real per-type renderer lives in
@@ -3903,7 +3908,7 @@ impl Database {
             } else {
                 if arch.name_style_angr() {
                     // (kuna) angr-style: global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(addr));
+                    return self.make_name_unique(scope, &arch.global_data_name(addr));
                 }
                 if let Some(c) = ct {
                     s.push_str(&arch.type_name_base(c));
@@ -4020,7 +4025,7 @@ impl Database {
                     .is_empty()
                 {
                     // global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(&naddr));
+                    return self.make_name_unique(scope, &arch.global_data_name(&naddr));
                 }
             }
             // everything else -> vN

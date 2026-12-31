@@ -2041,6 +2041,8 @@ exact SLEIGH space name, a hexadecimal base in that space's address units, and
 Only the default code space accepts `rx`. Regions in one space cannot overlap;
 the same number in another space refers to different bytes. Use `rw` for RAM
 snapshots so the decompiler does not treat their contents as constants.
+`decompile-project` defines the objects whose bytes a data region holds with
+those initial values, for `r` and `rw` alike.
 
 ```sh
 kuna decompile flash.bin 0x100 --addr --raw-image --target avr8:LE:16:default:gcc \
@@ -5211,6 +5213,14 @@ binary and attempt recompilation:
   `decompile-all`'s CODE-backed target policy and one-record-per-entry
   enumeration above, so data import slots are not rendered as functions and a
   function carrying several names cannot produce several identical definitions.
+  On a target that keeps data in memories apart from its code, the objects the header
+  declares there and the ones a `data` directive types follow the functions, each with
+  its initial value, when the image holds all of its bytes:
+  `unsigned char table[4] = {0x12, 0x34, 0x56, 0x78}; /* EXTMEM:0x200 */`. Bytes held in
+  part, or that C cannot spell at that type, are given in a comment, and an object
+  without any, or in volatile storage, keeps only its declaration. A selection
+  defines only what its functions name. With `--layout per-function`, `<name>.c` is
+  written for these definitions alone.
 - `<name>.h` — include guard + a generated recompile prelude (core scalar and
   `undefined`-family typedefs), the recovered user-defined type definitions, an
   `extern` declaration for every global the `.c` names by address (`&dat_2b080`, from
@@ -5218,7 +5228,9 @@ binary and attempt recompilation:
   function, token-identical to the `.c` definition line. A global two functions use at
   two types is declared once, never as a scalar that disagrees with a direct `dat_<addr>`
   read or write elsewhere in the program (a record wins; direct accesses at two types
-  leave it undeclared), with the other types listed in a comment on its line.
+  leave it undeclared), with the other types listed in a comment on its line. On a
+  target with several memories the comment also gives the global's place
+  (`/* EXTMEM:0x200 */`).
   These are recovered signatures, not source-language declarations invented by the
   exporter. In particular, a `main` whose return register is not recovered can appear
   as `void main(void)`, which strict C compilers reject because `main` is a reserved
@@ -5230,13 +5242,15 @@ binary and attempt recompilation:
   storage, undecodable bytes as `db` lines up to the next address an instruction can
   start at (4-byte steps on AArch64, A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V,
   one byte on x86, one word on a word-addressed raw image, and never past a switch
-  between A32 and Thumb; on a DOS program, a
-  `; end of <name>` line where a function's flow ends short of the next label, as its
-  `size` does; the bytes after it are still decoded), and a `; --- data ---` tail
-  labeling named globals plus every `dat_<hex>` the `.c` references, with raw bytes. Data-tail addresses
-  use their source address space's units; a `dat_<hex>` label retains the coordinate
-  printed in C, and aliases a named symbol only in the same address space at the same
-  byte offset.
+  between A32 and Thumb; on a DOS program, a `; end of <name>` line
+  where a function's flow ends short of the next label, as its `size` does; the bytes
+  after it are still decoded), and a `; --- data ---` tail labeling named
+  globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
+  each part the image does not hold. Data-tail addresses
+  use their source address space's units, and name the space when it is apart from the
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
+  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
   decompiled from, not every CODE section. For each selected function that is its
