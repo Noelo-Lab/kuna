@@ -182,11 +182,28 @@ pub(super) fn delta_targets(
     cases: Option<usize>,
     max_entries: usize,
 ) -> Vec<u64> {
+    let mut out = delta_run(table, base, from, pool, exec, cases.unwrap_or(max_entries).min(max_entries));
+    if out.len() < MIN_ENTRIES {
+        out.clear();
+    }
+    out
+}
+
+/// Read a bounded run before applying the minimum length, so a reader
+/// with a one-word ceiling can distinguish a valid prefix from bad data.
+pub(super) fn delta_run(
+    table: u64,
+    base: u64,
+    from: u64,
+    pool: &PoolImage,
+    exec: &[(u64, u64)],
+    limit: usize,
+) -> Vec<u64> {
     let Some(&section) = exec.iter().find(|&&(lo, hi)| from >= lo && from < hi) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for i in 0..cases.unwrap_or(max_entries).min(max_entries) as u64 {
+    for i in 0..limit as u64 {
         let Some(at) = table.checked_add(i * 4) else { break };
         let Some(delta) = pool.word32_at(at) else { break };
         let word = base.wrapping_add(delta as i64 as u64);
@@ -194,9 +211,6 @@ pub(super) fn delta_targets(
             break;
         }
         out.push(word);
-    }
-    if out.len() < MIN_ENTRIES {
-        out.clear();
     }
     out
 }

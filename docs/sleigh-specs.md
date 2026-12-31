@@ -8,8 +8,9 @@ the places that have to change with them. Concrete examples are cited by commit.
 
 For the SLEIGH language itself (tokens, constructors, context, p-code semantics), read
 Ghidra's manual: <https://ghidra.re/ghidra_docs/languages/html/sleigh.html>. `slacomp`
-compiles the same language, so it applies unchanged. This page covers only what is
-specific to kuna.
+compiles the same language, so it applies unchanged, and adds one directive
+([Delay slots counted in instructions](#delay-slots-counted-in-instructions)). This
+page covers only what is specific to kuna.
 
 ## The files of a module
 
@@ -52,6 +53,140 @@ prints each instruction's bytes, disassembly and p-code before any analysis
 only into `decompile`, `decompile-all`, `decompile-project` and `functions`, with
 `--raw-image --target <id> --base <vma>`; `specs/Ghidra/Processors/Cortus/README.md`
 shows a full example.
+
+## Delay slots counted in instructions
+
+`delayslot(n)` takes instructions until they fill at least `n` bytes. `delayslot(1)`
+already takes one whole instruction, as in MIPS16. For two or more variable-width
+slots a byte minimum may not work: one six-byte instruction and two three-byte
+instructions occupy the same space. `delayslot_issues(n)` takes exactly `n` instructions:
+
+```
+:call dest is op=0x13; dest { link = inst_next; delayslot_issues(2); call dest; }
+```
+
+- `n` is a constant from 1 to 15. One constructor's main p-code section may split
+  a group into successive `delayslot_issues` directives totalling at most 15.
+  For example, `delayslot_issues(2); r0 = 1; delayslot_issues(1);` writes `r0`
+  after the second slot and before the third. Do not mix byte and issue counts
+  or distribute a group across different constructors.
+- Segments own their instructions in source order. A local branch that skips
+  a segment skips its effects, not its bytes. A loop around a segment runs
+  those same instructions again. To run the same slot on either path, join
+  the paths before a single directive.
+- In the branch's p-code, `inst_next` is the address after the last slot. In a
+  disassembly action (`[ reloc = inst_next + simm; ]`) it is the address after the branch's
+  own encoding. In both, a slot instruction sees the address after itself.
+- Decoding fails, and changes no context, when a slot is not fully mapped, has no
+  length, or has delay slots of its own. A counted slot may branch to a local
+  p-code label, but cannot jump, call or return to another instruction.
+- Each instruction of the group gets its own temporaries, so a condition the branch
+  computed before its slots survives a slot that uses the same constructor.
+
+Ghidra's compiler does not know the directive. Use `delayslot` in a module that must
+also compile there.
+
+## Indexed instruction encodings
+
+If an instruction selects a second part of its encoding from a table in
+instruction space, a local context action can read it without advancing
+`inst_next`. For example, with two-byte instruction words and a table at
+word `0x40`, entry 3 starts at byte `0x8c`:
+
+```sleigh
+define context contextreg present=(0,0) noflow opcode=(1,8) noflow
+                          argument=(9,24) noflow mode=(25,32) noflow;
+:use index,operation is index & operation
+    [ fetch(0x40 + 2 * index, present, opcode, argument, mode); ]
+    { build operation; }
+```
+
+`fetch` is a Kuna extension, not a reserved word. A specification with a
+symbol named `fetch` cannot use this action. The address uses the current
+instruction space's address units. It may use instruction bits, `inst_start` or an
+incoming context field, not a processor register. The address cannot
+depend on `inst_next` or `inst_next2`, even through an operand. Expression
+arithmetic wraps as usual before the conversion to a byte address. The
+conversion and the byte range must both fit the instruction space. As in
+an image map, the exclusive end must fit in 64 bits.
+The first destination is a presence bit. Each remaining destination takes
+one to four consecutive bytes in instruction-space byte order, up to 16
+bytes in total. Fields must be disjoint and `noflow`.
+
+Only a complete entry supplied by the image sets `present`. A gap, a
+zero-filled region without backing bytes, an address outside the space, or a
+loader unable to certify the bytes clears **every** destination. A file
+containing actual zero bytes still supplies those bytes. Use a subtable
+row with `present=0` and `unimpl` to show a reference when the image lacks
+the entry. Test `present=1` on the other rows. A condition shared by every
+row also constrains the parent, **before** its context actions run. Use a
+p-code load instead for data read at execution time.
+
+### NDS32 `EX9.IT`
+
+`EX9.IT` executes one 32-bit word of a table whose base is in the ITB register.
+Decoding cannot read a register, so `NDS32:LE:32:default` and
+`NDS32:BE:32:default` print the index and lift an opaque `ex9` operation. If you
+know the base, and the program does not change it, select `NDS32:LE:32:ex9` or
+`NDS32:BE:32:ex9` and state it in a private copy of the module. Under
+`<processor_spec>` in the copy's `nds32.pspec`, for a table at `0x540000`:
+
+```xml
+<context_data>
+  <context_set space="ram">
+    <set name="ex9_known" val="1"/>
+    <set name="ex9_base" val="0x540000"/>
+  </context_set>
+</context_data>
+```
+
+```sh
+mkdir -p my-specs/Ghidra/Processors
+cp -r specs/Ghidra/Processors/NDS32 my-specs/Ghidra/Processors/
+# Edit my-specs/Ghidra/Processors/NDS32/data/languages/nds32.pspec, then:
+kuna specs my-specs/Ghidra/Processors/NDS32/data/languages/nds32le_ex9.slaspec
+KUNA_SPECS=my-specs kuna decompile fw.bin 0x500000 --raw-image \
+    --target NDS32:LE:32:ex9 --base 0x500000
+```
+
+Add `first` and `last` to `context_set` when parts of the image use different
+tables. In a console session, `set context ex9_known 1` and
+`set context ex9_base 0x540000` do the same.
+
+The loaded image must hold the table. Entries are big-endian in both languages,
+and the two low bits of the base are ignored. An entry decodes at the address of
+its `EX9.IT`, so an indexed `JAL` links to that address plus 2. An indexed `J` or
+`JAL` holds target bits 24 to 1 and takes bits 31 to 25 from that address. `EX9.IT`
+stays opaque when the base is not stated, the image lacks any byte of the entry,
+or the entry is a 16-bit instruction. An unsupported 32-bit entry stops
+decoding just as it would in the instruction stream.
+
+### Andes EXEC.IT tables
+
+Andes compilers can replace a repeated 32-bit instruction with a two-byte
+`exec.it` that names an entry in a table. The `uitb` register holds the table's
+address, which startup code normally sets once. Kuna does not guess it: by default
+`exec.it` is a jump into the `ExecTable` overlay. To decode the entries, copy
+`specs/Ghidra/Processors/RISCV/data/languages` (with its `.sla` files) and add
+the address, **shifted right by two**, to the `<context_set>` in the copy's
+`RV32.pspec`. For a table at `0x20ead4`:
+
+```xml
+<set name="xtable" val="1"/>
+<set name="uitb" val="0x83ab5"/>
+```
+
+```sh
+kuna decompile firmware.elf main --target RISCV:LE:32:AndeStar_v5:gcc --sleighpath COPY
+```
+
+In an ELF file the table is at `_ITB_BASE_` or `_EXECIT_BASE_` if the symbol was kept.
+Otherwise look for the write to `uitb`. Load a raw image at the address its
+code runs from: a call in the table holds the low 21 bits of its target,
+not an offset. An entry the image lacks prints as
+`exec.it ?`, and one Kuna has no table row for prints as `exec.it .word VALUE`.
+Both are unimplemented. Examples without a row include branches, `jalr`,
+atomics, and floating-point, DSP and vector instructions.
 
 ## Adding a module Ghidra does not have
 

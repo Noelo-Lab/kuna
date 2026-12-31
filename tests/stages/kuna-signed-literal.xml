@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">48b800000074ffffffff480fafc7c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="scaled_down"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern long scaled_down(long x);</com>
+<com>lo fu scaled_down</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="a negated hexadecimal constant past int is a long" min="1" max="1">^  return x \* -0x8c000000L;</stringmatch>
+</decompilertest>

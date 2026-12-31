@@ -63,11 +63,15 @@ pub(crate) fn pointed_format_count(
     size: int4,
     point: &Address,
 ) -> Option<usize> {
-    let bytes = read_format(data, &pointer_target(data, value, size, point)?)?;
+    let bytes = pointed_format(data, value, size, point)?;
     if !bytes.contains(&b'%') {
         return Some(0);
     }
     printf_argument_count(&bytes)
+}
+
+pub(super) fn pointed_format(data: &Funcdata, value: u64, size: int4, point: &Address) -> Option<Vec<u8>> {
+    read_format(data, &pointer_target(data, value, size, point)?)
 }
 
 /// A constant format whose complete bytes, including the terminator, are
