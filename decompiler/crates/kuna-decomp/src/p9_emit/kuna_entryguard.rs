@@ -63,6 +63,35 @@ struct Guard {
     name: String,
 }
 
+/// What a function needs from its entry, for the one line of the TASKING dialect. The
+/// functions that supply a register have its name, `entryR2()`.
+#[derive(Default)]
+struct Needs {
+    /// Registers that the function gives back.
+    kept: Vec<&'static str>,
+    /// Registers that no parameter brings.
+    passed: Vec<&'static str>,
+    /// Variables that the caller sets.
+    set: Vec<String>,
+}
+
+impl std::fmt::Display for Needs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        if !self.kept.is_empty() {
+            parts.push(format!("The environment supplies the caller's {}.", self.kept.join(", ")));
+        }
+        if !self.passed.is_empty() {
+            let who = if self.kept.is_empty() { "The environment" } else { "It also" };
+            parts.push(format!("{who} supplies {}, which no parameter brings.", self.passed.join(", ")));
+        }
+        if !self.set.is_empty() {
+            parts.push(format!("The caller sets {}.", self.set.join(", ")));
+        }
+        f.write_str(&parts.join(" "))
+    }
+}
+
 /// The accumulator whose guard byte `addr`, `size` bytes, ends with. The value ends
 /// where the accumulator does, whatever the prototype passes in it.
 fn number(translate: &dyn Translate, addr: &Address, size: i32) -> Option<usize> {
@@ -124,6 +153,8 @@ impl PrintC {
             self.emit.print(super::kuna_entrysaved::UNKNOWN, SyntaxHighlight::FuncnameColor);
             self.emit.print("();", SyntaxHighlight::NoColor);
         }
+        let mut values = Vec::new();
+        let mut needs = Needs::default();
         for guard in guards {
             let state = STATE[guard.number];
             if let Some(ty) = arch.pipeline_register_type(state) {
@@ -136,8 +167,12 @@ impl PrintC {
                      supplies the rest in {}().", guard.number, low.name,
                 ),
             };
+            needs.set.push(format!("{state} (bits 39 to 32 of a{})", guard.number));
+            if let Some(low) = low(&guard) {
+                needs.passed.push(low.register);
+            }
             let low = low(&guard).and_then(|low| taken.get(low.name)).map_or("", String::as_str);
-            self.emit_entry_value(fd, guard.high, &guard.name, &what, value(guard.form, state, low));
+            values.push((guard.high, guard.name, what, value(guard.form, state, low)));
         }
         for saved in saved {
             let names: Vec<String> = saved.providers().map(|p| format!("{}()", p.name)).collect();
@@ -155,21 +190,36 @@ impl PrintC {
                      supplies what the caller leaves there in {}.", saved.register, names.join(" and "),
                 )
             };
+            if saved.preserved { &mut needs.kept } else { &mut needs.passed }.push(saved.register);
             let value = saved.value(&taken);
-            self.emit_entry_value(fd, saved.high, &saved.name, &what, value);
+            values.push((saved.high, saved.name, what, value));
+        }
+        // One line says it for all of them in the TASKING dialect. The warnings of a function stay whole.
+        let line = (arch.tasking_c && !values.is_empty()).then(|| format!("/* WARNING: {INCOMPLETE}. {needs} */"));
+        if let Some(line) = &line {
+            self.emit.tag_line();
+            self.emit.print(line, SyntaxHighlight::CommentColor);
+        }
+        for (high, name, what, value) in values {
+            match &line {
+                Some(line) => self.record_entry_warning(fd, &what, line),
+                None => {
+                    self.emit.tag_line();
+                    self.emit_entry_warning(fd, &what);
+                }
+            }
+            self.emit_entry_value(fd, high, &name, value);
         }
     }
 
-    /// Set the local `name` from state that the caller supplies, and say `what` supplies it.
+    /// Set the local `name` from state that the caller supplies.
     fn emit_entry_value(
-        &mut self, fd: &Funcdata, high: HighVariableId, name: &str, what: &str,
+        &mut self, fd: &Funcdata, high: HighVariableId, name: &str,
         (value, call): (String, Option<(&'static str, i32)>),
     ) {
         if let Some((name, size)) = call {
             self.unit_calls.record_sized(name, size);
         }
-        self.emit.tag_line();
-        self.emit_entry_warning(fd, what);
         let mut markup = MarkupRef::none();
         markup.symref = fd.kuna_high_symbol_wire_id(high);
         self.emit.tag_line();
@@ -182,8 +232,13 @@ impl PrintC {
         let message = format!("WARNING: {INCOMPLETE}. {what}");
         let token = format!("/* {message} */");
         self.emit.print(&token, SyntaxHighlight::CommentColor);
+        self.record_entry_warning(fd, what, &token);
+    }
+
+    fn record_entry_warning(&mut self, fd: &Funcdata, what: &str, token: &str) {
+        let message = format!("WARNING: {INCOMPLETE}. {what}");
         let address = fd.get_address().get_offset();
-        self.record_warning(crate::kuna_functionwarnings::Warning::new(Some(address), &message), &token);
+        self.record_warning(crate::kuna_functionwarnings::Warning::new(Some(address), &message), token);
     }
 
     /// The locals to set, in the order of their accumulators, and the accumulators that the

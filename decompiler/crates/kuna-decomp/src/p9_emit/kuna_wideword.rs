@@ -294,7 +294,11 @@ impl PrintC {
     /// `out`, the bytes of `vn` from `offset`. C has no type of 1 or 3 bytes:
     /// for those only the low bits of the result are meaningful.
     fn push_wide_piece(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, vn: VarnodeId, offset: u64, out: VarnodeId) {
-        let (ty, width) = (fd.vn_type_def_facing(out), size(fd, out));
+        let (mut ty, width) = (fd.vn_type_def_facing(out), size(fd, out));
+        // The variable is declared by all that it holds, such as a pointer that shares it.
+        if fd.get_arch().tasking_c && ty.get_metatype() != type_metatype::TYPE_PTR && fd.vbank().get(out).is_some_and(|v| !v.is_implied()) {
+            if let Some(whole) = super::printc::high_pointer_type(fd, out).filter(|t| t.get_metatype() == type_metatype::TYPE_PTR && t.get_size() == width) { ty = whole; }
+        }
         let float = width == 4 && self.is_stored_float(fd, arch, op, -1);
         let (vn, reader, offset) = unshifted(fd, vn, op, offset, width);
         let (vn, reader) = if size(fd, vn) == 6 { below_casts(fd, vn, reader) } else { (vn, reader) };

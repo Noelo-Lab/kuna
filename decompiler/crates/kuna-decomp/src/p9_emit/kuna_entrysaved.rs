@@ -54,7 +54,7 @@ use crate::varnode::varnode_flags;
 pub(super) struct Provider {
     pub name: &'static str,
     /// The register, as the assembler names it.
-    register: &'static str,
+    pub(super) register: &'static str,
     ty: &'static str,
     size: i32,
     /// The local that keeps the result of a part of an accumulator.

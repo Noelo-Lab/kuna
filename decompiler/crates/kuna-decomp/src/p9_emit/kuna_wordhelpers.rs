@@ -545,6 +545,26 @@ pub(super) fn excess(fd: &Funcdata, op: OpId) -> Option<Excess> {
     possible.then_some(Excess { size, signed })
 }
 
+/// An integer that no pointer converts to without a cast.
+pub(super) fn is_word(ty: &Datatype) -> bool {
+    matches!(ty.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN)
+}
+
+/// The first member of `union` that has a pointer of `size` bytes at `at`, itself or inside.
+pub(super) fn pointer_member(union: &Datatype, at: i64, size: i32) -> Option<i32> {
+    fn holds(ty: &Datatype, at: i64, size: i32, depth: u32) -> bool {
+        if at < 0 || at + i64::from(size) > i64::from(ty.get_size()) || depth == 8 { return false; }
+        match ty.get_metatype() {
+            type_metatype::TYPE_PTR => at == 0 && ty.get_size() == size,
+            type_metatype::TYPE_STRUCT | type_metatype::TYPE_UNION => fields(ty).any(|f| holds(&f.field_type, at - i64::from(f.offset), size, depth + 1)),
+            type_metatype::TYPE_ARRAY => ty.get_array_base().is_some_and(|one| holds(&one, at % i64::from(one.get_align_size().max(1)), size, depth + 1)),
+            _ => false,
+        }
+    }
+    fn fields(ty: &Datatype) -> impl Iterator<Item = &crate::dtype::TypeField> { (0..).map_while(|i| ty.get_field(i)) }
+    fields(union).position(|f| holds(&f.field_type, at - i64::from(f.offset), size, 0)).map(|i| i as i32)
+}
+
 /// Whether `vn` is the value a parameter of its own size has on entry.
 fn is_parameter(fd: &Funcdata, vn: VarnodeId) -> bool {
     let proto = fd.get_func_proto();
@@ -608,7 +628,54 @@ fn only_an_unsigned_word_beside_a_negative_int_needs_a_long() {
     }
 }
 
+/// The width that a line of [`DeclarationLines`] does not go beyond by more than a name.
+const LINE: usize = 90;
+
+/// Locals of one base type share a line in the TASKING dialect, `int v1,*v2;`, in the
+/// order of the first one of each type. There is no comment with the register.
+#[derive(Default)]
+pub(super) struct DeclarationLines(Vec<(String, Vec<(String, String, MarkupRef)>)>);
+
+impl DeclarationLines {
+    pub(super) fn add(&mut self, declared: &str, name: &str, markup: MarkupRef) {
+        let base = declared.trim_end_matches(['*', ' ']);
+        let stars = declared[base.len()..].trim().to_owned();
+        let at = self.0.iter().position(|(ty, _)| ty == base).unwrap_or_else(|| {
+            self.0.push((base.to_owned(), Vec::new()));
+            self.0.len() - 1
+        });
+        self.0[at].1.push((stars, name.to_owned(), markup));
+    }
+}
+
 impl PrintC {
+    pub(super) fn emit_declaration_lines(&mut self, lines: &DeclarationLines) {
+        let plain = prettyprint::SyntaxHighlight::NoColor;
+        for (base, locals) in &lines.0 {
+            // The columns used in the open line, if there is one.
+            let mut open: Option<usize> = None;
+            for (stars, name, markup) in locals {
+                if open.is_some_and(|used| used >= LINE) {
+                    self.emit.print(";", plain);
+                    open = None;
+                }
+                if open.is_some() {
+                    self.emit.print(",", plain);
+                } else {
+                    self.emit.tag_line();
+                    self.emit.tag_type(base, prettyprint::SyntaxHighlight::TypeColor, markup);
+                    self.emit.print(" ", plain);
+                }
+                let id = self.emit.begin_var_decl(markup);
+                self.emit.print(stars, plain);
+                self.emit.tag_variable(name, prettyprint::SyntaxHighlight::VarColor, markup);
+                self.emit.end_var_decl(id);
+                open = Some(open.unwrap_or(base.len()) + stars.len() + name.len() + 1);
+            }
+            self.emit.print(";", plain);
+        }
+    }
+
     /// [`long_arm`] for the conditional that the assignments `arms` print as.
     pub(super) fn long_assignment(&self, fd: &Funcdata, arch: &Architecture, arms: [OpId; 2]) -> Option<OpId> {
         if !self.prints_words() {
@@ -633,6 +700,19 @@ impl PrintC {
 
     fn overflows(&self, op: OpId) -> bool {
         self.wrapping.get(&op).is_some_and(|wrap| wrap.overflows)
+    }
+
+    /// The type of the pointer of `size` bytes that the copy `op` puts in `vn`. A parameter in a
+    /// pointer register is declared as one even if the body never uses it so.
+    pub(super) fn assigned_pointer(&self, fd: &Funcdata, vn: VarnodeId, op: OpId, size: i32) -> Option<Rc<Datatype>> {
+        let copy = fd.obank().get(op).filter(|o| self.prints_words() && o.code() == OpCode::CPUI_COPY && o.get_out() == Some(vn))?;
+        let value = copy.get_in(0)?;
+        let v = fd.vbank().get(value).filter(|v| !v.is_constant() && v.get_size() == size)?;
+        let proto = fd.get_func_proto();
+        let declared = || (0..proto.num_params()).filter_map(|i| proto.get_param(i))
+            .find(|param| param.get_address() == *v.get_addr() && param.get_size() == size).and_then(|param| param.get_type().cloned());
+        let ty = if v.is_input() && proto.has_store() { declared() } else { None }.unwrap_or_else(|| fd.vn_type_read_facing(value, op));
+        (ty.get_metatype() == type_metatype::TYPE_PTR).then_some(ty)
     }
 
     /// The bits to drop from `op`'s printed result ([`excess`], [`wrapping`]).

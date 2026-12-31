@@ -4245,6 +4245,8 @@ impl PrintC {
         }
         crate::kuna_declorder::order_decls(&mut decls, arch.decl_order, arch.name_style_angr);
         let mut source_comments = self.storage_comments(fd, arch, decls.iter().map(|(high, _)| *high));
+        // (kuna `carmelc tasking`) One line for the locals of a type.
+        let mut lines = (self.prints_words() && arch.tasking_c).then(super::kuna_wordhelpers::DeclarationLines::default);
         for (high, name) in &decls {
             // C++ `emitVarDecl(sym)` always writes the declared symbol's id
             // (prettyprint.cc:154 `writeUnsignedInteger(ATTRIB_SYMREF, sym->getId())`),
@@ -4328,6 +4330,10 @@ impl PrintC {
                 ty: declared,
             });
             self.pointer_decls.record(name, &decl_type, &decl_back, array_count.is_some());
+            if let Some(lines) = lines.as_mut().filter(|_| array_count.is_none() && decl_back.is_empty()) {
+                lines.add(&decl_type, name, markup);
+                continue;
+            }
             self.emit.tag_line();
             let id = self.emit.begin_var_decl(&markup);
             match self.lang().forms.decl {
@@ -4369,6 +4375,9 @@ impl PrintC {
                     self.emit.tag_comment(&format!("// {ctext}"), SyntaxHighlight::CommentColor, &spc, off);
                 }
             }
+        }
+        if let Some(lines) = &lines {
+            self.emit_declaration_lines(lines);
         }
         // Blank separating line before the body (C++ emits a tag_line after the
         // last decl; the body's first statement then starts on its own line).
@@ -12458,6 +12467,10 @@ impl PrintC {
                 } else {
                     None
                 };
+                let field = self.assigned_pointer(fd, vn, op, sz)
+                    .and_then(|_| super::kuna_wordhelpers::pointer_member(&cur, off, sz))
+                    .and_then(|n| cur.get_field(n).map(|f| (n, f.offset, f.name.clone(), f.ident, std::rc::Rc::clone(&f.field_type))))
+                    .or(field);
                 match field {
                     Some((_n, foff, fname, fident, ftype)) => {
                         // newoff = offset - field->offset; truncation must fit the
@@ -12645,6 +12658,11 @@ impl PrintC {
         };
         if let Some(member) = member.as_ref().filter(|_| overlapped) {
             self.push_volatile_view(member, op);
+        } else if let Some(pointer) = member.as_ref().filter(|member| super::kuna_wordhelpers::is_word(member))
+            .and_then(|member| self.assigned_pointer(fd, vn, op, member.get_size()))
+        {
+            self.push_word_view(&pointer, op);
+            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
         }
         self.push_partial_path(name, &stack, vn, op);
         if let Some(fc) = &final_cast_open {
@@ -15899,7 +15917,7 @@ fn ptrsub_resolves(ptype: &crate::dtype::Datatype) -> bool {
 /// variable's type, and one member of the variable may still carry a
 /// narrower pointer (`unsigned int *` for a global also assigned a
 /// `struct_N *`), which cannot name the member.
-fn high_pointer_type(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+pub(super) fn high_pointer_type(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
     let high = fd.vbank().get(vn)?.get_high()?;
     if let Some(t) = fd.high_bank().get(high).and_then(|h| h.kuna_symbol_type()) {
         return Some(std::rc::Rc::clone(t));
