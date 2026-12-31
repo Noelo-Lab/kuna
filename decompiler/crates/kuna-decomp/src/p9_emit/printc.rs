@@ -76,6 +76,7 @@ use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, int8, uint4, uintb};
 
 use crate::dtype::{type_metatype, Datatype};
+use crate::kuna_wideliteral::negation_needs_long_suffix;
 use crate::options::{BraceStyle, NamespaceStrategy};
 use crate::prettyprint::{
     BraceStyle as EmitBraceStyle, Emit, EmitBase, EmitMarkup, EmitNoMarkup, EmitPrettyPrint,
@@ -14366,6 +14367,19 @@ impl PrintC {
         } else {
             (false, false)
         };
+        let force_sized = force_sized
+            || self.lang().caps.integer_suffixes
+                && fd.vbank().get(vn).is_some_and(|v| {
+                    let (negated, magnitude, format) = resolve_integer_format(
+                        v.get_offset(),
+                        v.get_size(),
+                        sign,
+                        display_fmt,
+                        self.context.is_set(modifiers::FORCE_HEX),
+                        self.context.is_set(modifiers::FORCE_DEC),
+                    );
+                    v.get_size() > 4 && negation_needs_long_suffix(negated, magnitude, format)
+                });
         // C++ `sizeSuffix` (printc.cc:2412-2415): "LL" when long and int are
         // the same width, otherwise "L".
         let size_suffix = if force_sized {
