@@ -2403,3 +2403,5 @@ gotos, and not as the unfinished structure, where two tests had lost their jumps
 word after a masked index can overwrite it.
 `kuna-pointerstep.xml` checks that a pointer declared `struct record *` that code moves by 8
 bytes is stepped by 8 bytes in C too, not by one record.
+`kuna-pointer-compare-reversal.xml` checks that a test which structuring reverses keeps
+the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
