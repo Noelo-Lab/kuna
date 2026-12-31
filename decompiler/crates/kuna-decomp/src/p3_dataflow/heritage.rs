@@ -730,6 +730,21 @@ impl LoadGuard {
         fd.obank().get(self.op).map(|o| !o.is_dead() && o.code() == opc).unwrap_or(false)
     }
 
+    // Pointer arithmetic and value sets count addressable units. Frame slots,
+    // guard limits and the stride compared with a varnode width count bytes.
+    fn bytes(&self, units: uintb) -> uintb {
+        AddrSpace::address_to_byte(units, self.spc.get_word_size())
+    }
+
+    // The last byte of the last unit a guard covers.
+    fn last_byte(&self, unit: uintb) -> uintb {
+        self.bytes(unit).wrapping_add(uintb::from(self.spc.get_word_size()) - 1)
+    }
+
+    fn byte_step(&self, units: int4) -> int4 {
+        units.checked_mul(self.spc.get_word_size() as int4).unwrap_or(0)
+    }
+
     /// Convert partial value set analysis into a guard range (C++
     /// `establishRange`, `heritage.cc:741`).
     ///
@@ -750,17 +765,18 @@ impl LoadGuard {
             self.analysis_state = 1; // Don't bother doing more analysis
         } else {
             // Check for consistent step.
-            self.step = if range_size == 3 { range.get_step() } else { 0 };
+            self.step = if range_size == 3 { self.byte_step(range.get_step()) } else { 0 };
             size = 0x1000;
             if value_set.is_left_stable() {
-                self.minimum_offset = range.get_min();
+                self.minimum_offset = self.bytes(range.get_min());
             } else if value_set.is_right_stable() {
-                if self.pointer_base < range.get_end() {
+                let end = self.bytes(range.get_end());
+                if self.pointer_base < end {
                     self.minimum_offset = self.pointer_base;
-                    size = range.get_end() - self.pointer_base;
+                    size = end - self.pointer_base;
                 } else {
-                    self.minimum_offset = range.get_min();
-                    size = range_size.wrapping_mul(range.get_step() as uintb);
+                    self.minimum_offset = self.bytes(range.get_min());
+                    size = self.bytes(range_size.wrapping_mul(range.get_step() as uintb));
                 }
             } else {
                 self.minimum_offset = self.pointer_base;
@@ -797,11 +813,11 @@ impl LoadGuard {
             // Did we converge to something reasonable?
             self.analysis_state = 2; // Mark that we got a definitive result
             if range_size > 2 {
-                self.step = range.get_step();
+                self.step = self.byte_step(range.get_step());
             }
-            self.minimum_offset = range.get_min();
+            self.minimum_offset = self.bytes(range.get_min());
             // NOTE: don't subtract a whole step.
-            self.maximum_offset = range.get_end().wrapping_sub(1) & range.get_mask();
+            self.maximum_offset = self.last_byte(range.get_end().wrapping_sub(1) & range.get_mask());
             if self.maximum_offset < self.minimum_offset {
                 // Values extend into what is usually stack parameters.
                 self.maximum_offset = self.spc.get_highest();
@@ -2478,12 +2494,16 @@ impl Heritage {
             return false;
         }
         let start = addr.get_offset();
-        let (estart, eend) = (entry.get_offset(), entry.get_offset() + 8);
-        if start <= estart && eend <= start + size as u64 {
+        // In the space's own arithmetic: a range at the top of a 64-bit space
+        // does not pass `u64::MAX`.
+        let contains = addr
+            .get_space()
+            .is_some_and(|s| s.range_contains(start, size.max(0) as u64, entry.get_offset(), 8));
+        if contains {
             Self::truncated_input_trial(fd, fc, addr, size, &entry, 8);
             return true;
         }
-        if start != estart {
+        if start != entry.get_offset() {
             return false;
         }
         self.tiled_input_trial(fd, fc, addr, size, &entry, 8)
@@ -2539,40 +2559,30 @@ impl Heritage {
         width: int4,
     ) -> bool {
         use kuna_num::opcodes::OpCode;
-        let start = addr.get_offset();
-        let eend = start + width as u64;
+        let Some(space) = addr.get_space().cloned() else {
+            return false;
+        };
         let Some(pos) = (0..self.disjoint.len())
             .find(|&i| self.disjoint.get(i).addr == *addr && self.disjoint.get(i).size == size)
         else {
             return false;
         };
-        let mut tiles = vec![(addr.clone(), size)];
-        let mut cur = start + size as u64;
-        for i in pos + 1..self.disjoint.len() {
-            if cur >= eend {
-                break;
-            }
+        let following = (pos + 1..self.disjoint.len()).map(|i| {
             let r = self.disjoint.get(i);
-            if r.addr.get_space().map(|s| s.get_index()) != addr.get_space().map(|s| s.get_index())
-                || r.addr.get_offset() != cur
-                || !r.new_addresses()
-            {
-                return false;
-            }
-            tiles.push((r.addr.clone(), r.size));
-            cur += r.size as u64;
-        }
-        if cur < eend {
+            (r.addr.get_space().map(|s| s.get_index()) == Some(space.get_index()) && r.new_addresses())
+                .then(|| (r.addr.get_offset(), r.size))
+        });
+        let Some(tiles) = tile_range(&space, addr.get_offset(), size, width, following) else {
             return false;
-        }
+        };
         let op = fc.get_op();
         let call_addr = fd.obank().get(op).expect("tiledInputTrial: stale call").get_addr().clone();
         let big = addr.is_big_endian();
         let mut parts = Vec::with_capacity(tiles.len());
-        for (taddr, tsize) in tiles {
+        for (toffset, tsize, keep) in tiles {
+            let taddr = Address::new(Rc::clone(&space), toffset);
             let read = fd.new_varnode(tsize, &taddr, None);
             fd.vbank_mut().get_mut(read).expect("tiledInputTrial: read").set_active_heritage();
-            let keep = tsize.min((eend - taddr.get_offset()) as int4);
             if keep == tsize {
                 parts.push(read);
                 continue;
@@ -5857,7 +5867,9 @@ impl Heritage {
                             if other_is_const {
                                 let other_off =
                                     fd.vbank().get(other_vn).expect("INT_ADD const").get_offset();
-                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(other_off));
+                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(
+                                    AddrSpace::address_to_byte(other_off, spc.get_word_size()),
+                                ));
                                 descend_into!(ov, new_offset, cur_traversals);
                             } else {
                                 let moves_sp = fd.vbank().get(ov).is_some_and(|v| {
@@ -5884,7 +5896,7 @@ impl Heritage {
                                 .get(op)
                                 .and_then(|o| o.get_in(1 - o.get_slot(cur_vn)))
                                 .and_then(|v| fd.vbank().get(v))
-                                .is_some_and(|v| v.is_constant() && v.get_offset() < 0x1000);
+                                .is_some_and(|v| v.is_constant() && AddrSpace::address_to_byte(v.get_offset(), spc.get_word_size()) < 0x1000);
                             let ov = match out_vn {
                                 Some(v) if small_const => v,
                                 _ => continue,
@@ -6765,9 +6777,48 @@ impl Default for Heritage {
     }
 }
 
+/// (kuna) The tiles of the `width` bytes from `start` in `space`: the first
+/// tile is the `size` bytes from `start`, then each of `following` in turn
+/// while the tiles hold fewer than `width` bytes, each starting where the last
+/// one ends. With each tile, how many of its bytes lie in the `width` bytes.
+/// Offsets are taken in the space's own arithmetic, so a range that ends at a
+/// 64-bit stack's base (its last slot is at -8, 0xffff_ffff_ffff_fff8) does
+/// not pass `u64::MAX`. `None` when a range of `following` is `None` (not
+/// one the tiling may take), leaves a gap, or they run out short of `width`.
+fn tile_range(
+    space: &AddrSpace,
+    start: u64,
+    size: int4,
+    width: int4,
+    following: impl IntoIterator<Item = Option<(u64, int4)>>,
+) -> Option<Vec<(u64, int4, int4)>> {
+    let width = u64::try_from(width).ok()?;
+    let mut tiles = vec![(start, size)];
+    let mut held = u64::try_from(size).ok()?;
+    let mut rest = following.into_iter();
+    while held < width {
+        let (offset, size) = rest.next()??;
+        if offset != space.wrap_offset(start.wrapping_add(held)) {
+            return None;
+        }
+        tiles.push((offset, size));
+        held += u64::try_from(size).ok()?;
+    }
+    Some(
+        tiles
+            .into_iter()
+            .map(|(offset, size)| {
+                let inside = width - space.byte_distance(start, offset);
+                (offset, size, size.min(inside as int4))
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::funcdata::Funcdata;
     use crate::context::ArchContext;
     use kuna_base::space::{
@@ -6834,6 +6885,27 @@ mod tests {
         }
         g.calc_forward_dominator(root, &[blocks[0]]);
         blocks
+    }
+
+    /// (kuna) A tiling of a 64-bit stack slot that ends at the stack's base:
+    /// the slot at -8 (0xffff_ffff_ffff_fff8) is tiled by its halves, and the
+    /// second ends at 0 without passing `u64::MAX`, which the tiles' absolute
+    /// ends did in a debug build.
+    #[test]
+    fn a_stack_slot_ending_at_the_base_is_tiled() {
+        let stack = AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 0, 0);
+        let (slot, half) = (8u64.wrapping_neg(), 4u64.wrapping_neg());
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 4))]),
+            Some(vec![(slot, 4, 4), (half, 4, 4)])
+        );
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 8))]),
+            Some(vec![(slot, 4, 4), (half, 8, 4)])
+        );
+        assert_eq!(tile_range(&stack, slot, 4, 8, [Some((0, 4))]), None, "a gap");
+        assert_eq!(tile_range(&stack, slot, 4, 8, [None]), None, "a range it may not take");
+        assert_eq!(tile_range(&stack, slot, 4, 8, std::iter::empty()), None, "short of the slot");
     }
 
     #[test]
@@ -7368,6 +7440,20 @@ mod tests {
         assert!(g.is_guarded(&raddr(&fd, 0x80)));
         assert!(!g.is_guarded(&raddr(&fd, 0x3f)));
         assert!(!g.is_guarded(&raddr(&fd, 0x81)));
+    }
+
+    #[test]
+    fn a_guard_covers_every_byte_of_its_last_unit() {
+        let mut fd = build_fd();
+        let pc = raddr(&fd, 0x1000);
+        let op = fd.new_op(2, pc);
+        // Two adjacent units end at byte 1 or, in words of two bytes, at byte 3.
+        for (word, last, top) in [(1, 1, 0xffff), (2, 3, 0x1_ffff)] {
+            let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 2, word, 2, 0, 1, 1));
+            let g = LoadGuard::set(op, &stack, 0);
+            assert_eq!((g.last_byte(1), g.last_byte(0xffff)), (last, top));
+            assert_eq!(g.last_byte(0xffff), stack.get_highest());
+        }
     }
 
     // ---- Heritage construction + accessors --------------------------------

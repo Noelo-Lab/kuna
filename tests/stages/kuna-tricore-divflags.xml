@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- div e2,d4,d5; trapv; ret, the same with div.u, and div.u e2,d4,d5; mfcr
+     d2,$psw; ret. TRAPV and MFCR read flags that DIV and DIV.U left alone. -->
+<bytechunk space="ram" offset="0x00">4b540122 0d000005 0090</bytechunk>
+<bytechunk space="ram" offset="0x20">4b541122 0d000005 0090</bytechunk>
+<bytechunk space="ram" offset="0x40">4b541122 4d40e02f 0090</bytechunk>
+<symbol space="ram" offset="0x00" name="checked_signed"/>
+<symbol space="ram" offset="0x20" name="checked_unsigned"/>
+<symbol space="ram" offset="0x40" name="flags"/>
+</binaryimage>
+<script>
+  <com>lo fu checked_signed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu checked_unsigned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore DIV flags #1: a signed division overflows for two kinds of operands" min="1" max="1">^  if \(!a1 \|\| a1 == -1 &amp;&amp; a0 == -0x80000000\)$</stringmatch>
+<stringmatch name="TriCore DIV flags #2: an unsigned one only for a zero divisor" min="1" max="1">^  if \(!a1\)$</stringmatch>
+<stringmatch name="TriCore DIV flags #3: both trap" min="2" max="2">^    trap\(\);$</stringmatch>
+<stringmatch name="TriCore DIV flags #4: V, SV and AV change and SV is sticky" min="1" max="1">0x8fffffff \| v1 \| .*&amp; 0x20\) &gt;&gt; 5\) &lt;&lt; 0x1d</stringmatch>
+</decompilertest>

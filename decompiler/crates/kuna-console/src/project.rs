@@ -4563,6 +4563,8 @@ struct DataLabel {
 /// `scope`, when given, prints only the named globals it keeps and the ones at
 /// a `dat_` address; the rest still bound a bare `dat_` label's size, so each
 /// label it prints reads as it does in a tail that keeps them all.
+/// A `dat_` token names the default data space, so on a target that keeps data
+/// apart from code it is no alias of a code-space global at the same number.
 pub(crate) fn emit_data_tail(
     prog: &ConsoleProgram,
     sections: &[(u64, u64, u32)],
@@ -4570,16 +4572,20 @@ pub(crate) fn emit_data_tail(
     scope: Option<&crate::kuna_asmscope::TailScope>,
     out: &mut String,
 ) {
+    let manage = prog.arch().manage();
+    let data_space = manage.get_default_data_space();
+    let data_space_index = data_space.map_or(i32::MAX, |space| space.get_index());
+    let code_space_index = manage.get_default_code_space().map(|space| space.get_index());
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
     for (name, address, type_size) in prog.global_data_symbol_addresses() {
         let display_vma = prog.output_address_offset(&address);
+        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
         let kept = match scope {
-            Some(scope) if !dat_addrs.contains(&display_vma) => {
+            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&display_vma) => {
                 scope.rank(&name, [display_vma, address.get_offset()], type_size.max(1) as u64)
             }
             _ => 2,
         };
-        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
         // First named symbol at a displayed address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
@@ -4601,11 +4607,6 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    let data_space_index = prog
-        .arch()
-        .manage()
-        .get_default_data_space()
-        .map_or(i32::MAX, |space| space.get_index());
     for &display_vma in dat_addrs {
         data.entry((display_vma, data_space_index))
             .and_modify(|l| {
@@ -4636,19 +4637,24 @@ pub(crate) fn emit_data_tail(
     }
 
     out.push_str("\n; --- data ---\n");
-    for (&(display_vma, _space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
+    for (&(display_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
         let byte_vma = label.address.as_ref().map_or(display_vma, Address::get_offset);
         // Size: a typed symbol's datatype size; a bare `dat_` gets
         // min(gap to the next label / containing-section end, 32), floor 1.
+        // Only labels of its own space bound it, and sections lie in the code space.
         let size = match label.type_size {
             Some(s) if s > 0 => s as u64,
             _ => {
                 let next_label = data
-                    .range((display_vma.saturating_add(1), i32::MIN)..)
-                    .next()
+                    .range(
+                        (display_vma.saturating_add(1), i32::MIN)
+                            ..=(display_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
+                    )
+                    .find(|((_, space), _)| *space == space_index)
                     .map(|(&(addr, _), _)| addr);
                 let sec_end = sections
                     .iter()
+                    .filter(|_| code_space_index == Some(space_index))
                     .find(|&&(sv, ss, _)| byte_vma >= sv && byte_vma < sv.saturating_add(ss))
                     .map(|&(sv, ss, _)| sv.saturating_add(ss))
                     .map(|byte_end| {
@@ -4682,7 +4688,9 @@ pub(crate) fn emit_data_tail(
         }
         let bytes = match label.address.as_ref() {
             Some(address) => prog.read_bytes_at(address, size as usize),
-            None => prog.read_bytes(byte_vma, size as usize),
+            None => data_space.and_then(|space| {
+                prog.read_bytes_at(&Address::new(space.clone(), byte_vma), size as usize)
+            }),
         };
         match bytes {
             Some(bytes) => {
