@@ -953,6 +953,9 @@ pub struct ArchContext {
     /// (kuna) CALLOTHER ids of the x87 integer conversions read by
     /// [`RuleX87Truncate`](crate::kuna_x87truncate::RuleX87Truncate).
     pub x87_float_to_int_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) CALLOTHER ids of the partial operations read by
+    /// [`RuleHexFloat`](crate::kuna_hexfloat::RuleHexFloat), or none of them.
+    pub hexagon_float_userops: Vec<kuna_base::types::uint4>,
     /// SLEIGH FIST/FISTP conversion userops and their signed output widths.
     /// Resolved by name once when building the architecture snapshot.
     pub x87_integer_userops: Vec<(kuna_base::types::uint4, int4)>,
@@ -1277,6 +1280,8 @@ pub struct ArchContext {
     pub devectorize_reduction: bool,
     /// (kuna) `strlenscan` — collapse an inline `repnz scasb` length into `strlen`.
     pub strlen_scan: bool,
+    /// (kuna) `divsteps` — collapse TriCore divide steps into a division.
+    pub div_steps: int4,
     /// (kuna) `stdiomacro` — print glibc's inlined stdio fast paths as the call.
     pub stdio_macro: bool,
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
@@ -1988,6 +1993,7 @@ impl ArchContext {
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
             x87_float_to_int_userops: Vec::new(),
+            hexagon_float_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
             sve_cntb_userop: None,
@@ -2087,6 +2093,7 @@ impl ArchContext {
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
+            div_steps: 0, // divsteps (live value copied from the Architecture)
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)

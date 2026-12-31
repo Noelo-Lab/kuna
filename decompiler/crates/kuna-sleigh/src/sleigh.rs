@@ -1092,9 +1092,8 @@ impl Drop for ParserContextGuard {
 // ---------------------------------------------------------------------------
 
 /// A parser context fully resolved to `pcode` state, paired with its address.
-/// The engine resolves the main instruction plus any delay-slot / crossbuild
-/// targets into a flat set before p-code emission, so the `SleighBuilder`
-/// can walk them by index without re-entering the (RefCell) caches.
+/// Delay slots are resolved up front. CROSSBUILD targets join the same set
+/// when the builder encounters their address.
 struct ResolvedCtx {
     addr: Address,
     ctx: ParserContextGuard,
@@ -1114,7 +1113,8 @@ struct SleighBuilder<'a> {
     /// Index of the "cross" context for a crossbuild walk (`None` normally).
     cross_ctx: Option<usize>,
     /// All resolved contexts (index 0 is the main instruction).
-    contexts: &'a [ResolvedCtx],
+    contexts: &'a mut Vec<ResolvedCtx>,
+    image: Option<&'a dyn ImageBytes>,
     /// Symbol table (read-only navigation).
     table: &'a SymbolTable,
     /// ConstructTpl store (template lookups during build).
@@ -1486,12 +1486,21 @@ impl PcodeBuilder for SleighBuilder<'_> {
 
         let newaddr = Address::new(Rc::clone(&spc), addr);
         self.set_unique_offset(&newaddr);
-        let idx = self.find_context(&newaddr).ok_or_else(|| {
-            KunaError::lowlevel("Could not obtain cached crossbuild instruction")
-        })?;
-        if self.contexts[idx].ctx.get_parser_state() != ParseState::Pcode {
-            return Err(KunaError::lowlevel("Could not obtain cached crossbuild instruction"));
-        }
+        let idx = if let Some(idx) = self.find_context(&newaddr) {
+            idx
+        } else {
+            // Resolve handles in the target's decode context. Only its named
+            // section runs here: do not replay its globalset or main template.
+            if let Some(image) = self.image {
+                Sleigh::check_mapped_instruction(image, &newaddr, 1)?;
+            }
+            let ctx = self.engine.obtain_context(&newaddr, ParseState::Pcode)?;
+            if let Some(image) = self.image {
+                Sleigh::check_mapped_instruction(image, &newaddr, ctx.get_length())?;
+            }
+            self.contexts.push(ResolvedCtx { addr: newaddr, ctx });
+            self.contexts.len() - 1
+        };
         self.cur_ctx = idx;
         self.cross_ctx = Some(saved_ctx);
         self.cur = WalkCursor::new();
@@ -1514,8 +1523,8 @@ impl PcodeBuilder for SleighBuilder<'_> {
 }
 
 impl SleighBuilder<'_> {
-    /// Find a resolved context by address (C++ `discache->getParserContext`,
-    /// but over the pre-resolved set).
+    /// Look up the main instruction, a delay slot or an earlier CROSSBUILD
+    /// target. All three enter the set with their p-code handles resolved.
     fn find_context(&self, addr: &Address) -> Option<usize> {
         self.contexts.iter().position(|c| &c.addr == addr)
     }
@@ -2816,22 +2825,23 @@ impl Sleigh {
         cache.clear();
         // walker over the main context, baseState
         let mut builder = SleighBuilder {
+            uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
             labelbase: 0,
             labelcount: 0,
             cur: WalkCursor::new(),
             cur_ctx: 0,
             cross_ctx: None,
-            contexts: &contexts,
+            contexts: &mut contexts,
+            image,
             table,
             templates: &self.base.templates,
             engine: self,
             const_space: Rc::clone(&const_space),
             uniq_space,
             uniquemask: umask,
-            uniqueoffset: (contexts[0].addr.get_offset() & u64::from(umask)) << 8,
             cache: &mut cache,
         };
-        builder.cur.point = Some(contexts[0].ctx.base_state);
+        builder.cur.point = Some(builder.contexts[0].ctx.base_state);
         let main_ct = builder.walker().get_constructor_inner()?;
         let handle = table.get_constructor(main_ct)?.get_templ();
         let tpl = handle.map(|h| &self.base.templates[h]);
@@ -2840,11 +2850,12 @@ impl Sleigh {
             Err(KunaError::Unimpl { .. }) => {
                 // C++ rethrows with a descriptive message + instruction_length.
                 let mut s = String::from("Instruction not implemented in pcode:\n ");
-                let mut basewalker = ParserWalker::new(&contexts[builder.cur_ctx].ctx, table, self);
+                let current = &builder.contexts[builder.cur_ctx];
+                let mut basewalker = ParserWalker::new(&current.ctx, table, self);
                 basewalker.base_state();
                 let bct = basewalker.get_constructor_inner()?;
                 let mut a = String::new();
-                contexts[builder.cur_ctx].addr.print_raw(&mut a)?;
+                current.addr.print_raw(&mut a)?;
                 s.push_str(&a);
                 s.push_str(": ");
                 let mut mon = String::new();
@@ -2858,7 +2869,7 @@ impl Sleigh {
             }
             Err(e) => return Err(e),
         }
-        if contexts.len() > 1 {
+        if contexts[0].ctx.get_delay_slot() > 0 {
             kuna_sparctail::finish(&mut cache, &self.base);
         }
         cache.resolve_relatives()?;
