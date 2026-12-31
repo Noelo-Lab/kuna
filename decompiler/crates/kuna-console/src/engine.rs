@@ -5657,8 +5657,12 @@ pub(crate) fn bootstrap_raw_image(
         let entry_units = if arm32 { entry & !1 } else { entry };
         let normalized = address_to_byte(entry_units, "entry")?;
         if normalized < image_base || normalized >= image_end {
+            let decimal = (word_size == 1)
+                .then(|| crate::kuna_decimaladdress::hint(entry, |at| (image_base..image_end).contains(&at)))
+                .flatten()
+                .unwrap_or_default();
             return Err(KunaError::lowlevel(format!(
-                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}"
+                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}{decimal}"
             )));
         }
         if !normalized_entries.contains(&normalized) {

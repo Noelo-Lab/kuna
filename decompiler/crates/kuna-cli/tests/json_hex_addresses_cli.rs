@@ -177,12 +177,47 @@ fn an_unmapped_decimal_copy_is_explained() {
     assert_eq!(doc["count"], 0);
     assert!(doc["coverage"]["notes"].to_string().contains(hint), "{doc}");
 
-    // Neither reading is mapped, or the digits are no decimal number.
-    for argument in ["0x9999999", "0xdeadbeef"] {
+    // Neither reading is mapped, or the digits are no decimal number. 0x3e8 lies
+    // inside the symbol table, which is listed at 0 and never loaded.
+    for argument in ["0x1000", "0x9999999", "0xdeadbeef"] {
         let (_, stderr, code) = kuna(&["read", &fauxware, argument]);
         assert_ne!(code, 0);
         assert!(stderr.contains("no bytes mapped") && !stderr.contains("read as decimal"), "{stderr}");
         let (_, stderr, _) = kuna(&["xrefs", &fauxware, "--to", argument]);
         assert!(!stderr.contains("read as decimal"), "{stderr}");
     }
+
+    // Zero-filled memory is mapped too: 6295632 is .bss, at 0x601050.
+    let (_, stderr, _) = kuna(&["read", &fauxware, "6295632"]);
+    assert!(stderr.contains("6295632 read as decimal is 0x601050, which is mapped"), "{stderr}");
+}
+
+/// `.debug_loc` is 0xe8d9 bytes listed at 0, so 0x9024 lies inside it. Nothing is
+/// loaded there, and 9024 is a function.
+#[test]
+fn a_debug_section_does_not_hide_a_decimal_copy() {
+    let binary = fixture("regglobal_fmt_x86_64");
+    let hint = "9024 read as decimal is 0x2340, which is mapped";
+    let (_, stderr, code) = kuna(&["read", &binary, "9024"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains(hint), "{stderr}");
+    let doc = json(&["xrefs", &binary, "--to", "9024", "--json"]);
+    assert!(doc["coverage"]["notes"].to_string().contains(hint), "{doc}");
+}
+
+/// A raw image refuses an entry while it loads, before any other lookup.
+#[test]
+fn a_raw_image_explains_a_decimal_entry() {
+    let image = scratch_file("json-hex-raw", "bin");
+    std::fs::write(&image, [0x31, 0xc0, 0xc3, 0x90]).unwrap();
+    let image = image.to_str().unwrap();
+    let raw = ["--raw-image", "--target", "x86:LE:64:default:gcc", "--base", "0x401000"];
+    for command in [&["decompile", image, "4198400"][..], &["decompile-all", image, "--addr", "4198400"]] {
+        let (_, stderr, code) = kuna(&[command, &raw].concat());
+        assert_ne!(code, 0);
+        assert!(stderr.contains("raw entry 0x4198400 is outside mapped range"), "{stderr}");
+        assert!(stderr.contains("4198400 read as decimal is 0x401000, which is mapped"), "{stderr}");
+    }
+    let (_, stderr, _) = kuna(&[&["decompile", image, "0x1000"][..], &raw].concat());
+    assert!(stderr.contains("outside mapped range") && !stderr.contains("read as decimal"), "{stderr}");
 }
