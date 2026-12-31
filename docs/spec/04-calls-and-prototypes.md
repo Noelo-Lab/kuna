@@ -3441,7 +3441,10 @@ classified:
   real result buffer at a later one it reaches through a phi. The record is
   cleared with the Varnodes on a restart. Second, a value whose every leaf is a constant below `0x1000` is in
   a page no operating system maps for a program, so it cannot be a result
-  buffer. That answers for callees the walk cannot cover, such as an import or
+  buffer. Neither can a negative number that small, in four bytes or in eight
+  (`is_small`): gcc sets up a `va_list`'s `__vr_offs` with `mov w8,#-128`, and
+  the call that hands the list on printed `vsink(0xffffff80,a0,a1,v2)`
+  (`tests/stages/kuna-hiddenret-negative-a64.xml`). That answers for callees the walk cannot cover, such as an import or
   a glibc helper that reaches an `ldaxr`/`stxr` pair before it writes `x8`. It
   is also what keeps glibc `getcwd`'s syscall number off `__assert_fail`, whose
   body the walk cannot cover. A larger constant, such as the address of a
@@ -7066,8 +7069,8 @@ once the `passthrough` claim has settled. When exactly two trials are active, of
 one width, in little-endian registers, and the model returns one of them alone
 and not the other, the first's value at every live RETURN is a call's result (its
 output, its INDIRECT creation, or a phi of those) and the second's is not, the
-second is dropped only when, at every RETURN, it is the unused word of a
-widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
+second is dropped only in two cases. In the first, at every RETURN, it is the unused
+word of a widening multiply (`dead_multiply_word`): its instruction's p-code multiplies
 into a product twice its width and writes another register the function reads,
 and nothing but a RETURN reads the word. `bl g32s; smull r1,r3,r2,r4; ...; pop
 {r4,pc}` then returns `g32s`'s result alone, not `CONCAT44(junk,g32s(a0))`. Any
@@ -7077,6 +7080,12 @@ r2,r1,[r1]; pop {r3,pc}` and AArch64's `ldp x3,x1,[x1]` return
 `CONCAT44(hi,g())`. A zero stays: `bl g; mov r1,#0` is a zero extension as well,
 and by then dead code has removed the rest of a `-fzero-call-used-regs` scrub
 that would tell the two apart.
+
+In the second case, at every RETURN, some bytes of the second register are what a callee
+left alone (`keeps_leftover`): they come from the INDIRECT creation of a call whose
+decoded body never writes that register. i386 `call g32; movb gc1,%dl; ret` sets one byte
+of `%edx`, and the other three are older than the call, so the function returns `g32`'s
+result alone.
 
 `tests/stages/kuna-retcallhalf.xml` pins the ARM callers and the controls in
 single-function mode: the dummy pop and the `svc` argument stay `void`, and the
@@ -7743,6 +7752,13 @@ it only ever adds a definition: the arm replaces two INDIRECT creations — valu
 standing for "the callee wrote something here" — with two `SUBPIECE`s of a value
 the CALL now produces, so no statement is removed that was not a read of an
 undefined local, and no call can lose an argument. Set it off to restore the stub.
+
+**(kuna) A callee that returns only the first register** (`returns_first_alone`,
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_rustabi.rs`). The caller reads both
+registers after the call, and the veto shows that the callee never writes the second.
+There is no pair then, but the callee still returns the first register, if it does not
+leave that one alone as well. The call gets it as its output. The second register keeps
+its INDIRECT creation: what the caller reads there is older than the call.
 
 **A caller that reads only the second register.** `unsigned hib(unsigned a) {
 return (unsigned char)(full(a) >> 32); }` compiles on 32-bit ARM to `bl full;

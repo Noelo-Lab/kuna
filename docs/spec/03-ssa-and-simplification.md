@@ -1328,8 +1328,12 @@ fold into a constant once the store before the loop reaches it. Once renaming
 has filled every MULTIEQUAL, `kuna_haltloopguard.rs (mark)` follows each
 recorded definition through the MULTIEQUALs it reaches and makes every other
 definition behind it `addrforce`, as the RETURN guard's COPY output is: the
-store before the loop, the INDIRECT of a call before it, and the loop's own
-stores. A MULTIEQUAL is not marked itself: once dead code is gone its block may
+store before the loop, the INDIRECT of a call before it with the store in front
+of that call, and the loop's own stores. Marking the INDIRECT alone is not enough:
+copy propagation gives it the stored value itself, and the store has no reader
+left. A store that copies another global stays unmarked there: no marker takes
+another global, so it is not lost, and marked it would take the value past the
+register that holds it, which moves the read out of its branch. A MULTIEQUAL is not marked itself: once dead code is gone its block may
 do nothing, and removing that block drops it with the mark (an irreducible loop
 of two such blocks lost every store that way), and an `addrforce` join merged a
 register and two globals into one variable. `ActionDeadCode` then keeps the
@@ -1965,7 +1969,39 @@ switch arms a return each, and `loweredswitchkeep`, which compares what the two
 passes print, withdrew a switch whenever a rule the verdict gates printed a call
 differently on them.
 
-The guard's second family guards a slot the function writes with any value,
+Both families need a write of the slot that has already resolved. A STORE
+through `phi(&slot, p)` becomes a write of `slot` only when its merge loses the
+other arms, which can be a pass after the slot's reads were linked: the read then
+kept the function's input value and the STORE, read by nothing, was deleted. So
+each pass collects the STOREs whose pointer may be a frame address through
+copies, merges and constant steps (`kuna_mergedframestore.rs (store_reach)`),
+and `heritage.rs (Heritage::guard_merged_frame_stores)` puts an `indirect_store`
+`INDIRECT` on a stack range at each of them that reaches one of its bytes,
+whether or not the range has another write. A store through a saved
+stack pointer that the function reloads and restores writes a frame link and is left
+to the stack-allocation recovery. Arms that lead outside the frame add
+nothing, and a STORE whose addresses are all elsewhere gets no guard. A pointer
+stepped by a loop, seen by one value recurring at more than 16 offsets, is left to the
+indexed families. A spilled pointer leads where every pointer written to its slot
+does, also while the load of it is unresolved. Each pointer on the way is followed once
+(`kuna_mergedframestore.rs (Pointers)`). A
+pointer arm this same pass has yet to link guards every range provisionally, within the
+budget of `kuna_spillstoreguard.rs (within_budget)`; past it the pointer is left
+to the other families. After every pass, `kuna_mergedframestore.rs
+(MergedFrameStores::prune)` removes a guard whose STORE cannot reach its range: a
+provisional one when the linked arms show no such frame address or turn out to
+be stepped by a loop, any other only when every arm is known to lead elsewhere. A loaded or computed arm, an unlinked
+one and the output of a call are not known, so they keep it.
+
+Once the STORE is a plain write, `RuleIndirectCollapse` replaces the guard by the
+written value. Where the write covers only some of the guarded bytes, upstream
+keeps the `INDIRECT` ("not sure what to do"), which loses the written bytes. On
+the stack kuna builds the slot's value from the written bytes and the bytes it
+already held (`kuna_mergedframestore.rs (resolve_partial)`). In other spaces,
+where that would print a wider write than the program makes, and for a write that
+passes the top of the space, the `INDIRECT` stays.
+
+The stack store guard's second family guards a slot the function writes with any value,
 against indexed STOREs of any width. A stack range whose writes include one
 that is not an `INDIRECT` or `MULTIEQUAL` (`kuna_stackstoreguard.rs
 (indexed_enabled)`) gets an `indirect_store` `INDIRECT` at each STORE that
@@ -2188,6 +2224,30 @@ return its own argument. `heritage.rs (Heritage::decline_late_read_delay)` then
 restores upstream's one bump, marks the function
 (`overrides.rs (Override::decline_late_reads)`, which survives the restart), and
 restarts. That function raises no delay again and keeps upstream's argument.
+
+A late read of a slot in the function's own stack frame raises the delay of the
+stack space in the same way (`kuna_latereaddelay.rs (raised_delay)`). It does so only
+when dead-code removal took a write of those bytes in this run, which every removal
+notes (`Funcdata::note_frame_write_removal`): otherwise nothing was lost, and a restart
+would only change the order of the rules. A slot on the
+caller's side of the incoming stack pointer raises nothing, since its value needs no
+write here, and neither does another space with a base register.
+
+(kuna frame load wait) A load through a pointer that is itself loaded from the
+frame resolves one pass after that pointer. In unoptimized code
+`int *p = &x, **q = &p; return **q;` the read of `x` appeared after its write was
+removed, and every further pointer costs one more pass, so no fixed delay is enough.
+After each pass `heritage.rs (Heritage::note_frame_loads)` looks for LOADs whose
+pointer is the stack pointer plus constants, through copies
+(`kuna_latereaddelay.rs (pending_frame_loads)`). The next rule pass turns each into a
+read of its slot, so while the last pass left one that no earlier pass of this run did, no dead code is removed in
+the stack space (`heritage.rs (Heritage::dead_removal_allowed)`). It does not wait for a load whose slot has only writes that removal keeps
+anyway, unless a STORE in the frame is unresolved or the loaded value addresses a
+further LOAD (`kuna_latereaddelay.rs (may_lose_write)`, `(is_load_address)`). Only a function
+restarted by upstream's one bump waits, since a late read is what the wait is for
+and dead writes kept longer in any other function can end up printed. A load that does
+not resolve is waited for once per run, so removal is never put off for good. Loads through
+merged or indexed pointers are not waited for: they have guards instead.
 
 (kuna early restart) Upstream finishes the pass that asked for
 the restart: every later mainloop iteration, the merges and the structuring of
@@ -5441,9 +5501,12 @@ round-trip for `<=`. The analysis wants one canonical compare form, so
 pool rule `ruleaction_1.rs (RuleIntLessEqual)` — carried in its own group
 `canonicalcompare`, enabled in every root variant — and the two branch-flip
 primitives in `funcdata_op.rs` (`op_normalize_flip` and the flip-in-place
-path). Each rewrite stamps a provenance bit on the op
-(`canonical_lessequal`). At the very end of the drive — after structuring's
-last flips, before prototype/cast/naming fixation —
+path). A flip can follow type inference, so a constant typed as a pointer keeps
+that type: negating `p <= (char *)0xffff` prints `(char *)0x10000 <= p`, not
+`0x10000 <= p`, which orders a pointer against a number. Kuna does not look up
+a string or global at the rebuilt limit, in either comparison form. Each rewrite stamps a
+provenance bit on the op (`canonical_lessequal`). At the very end of the drive —
+after structuring's last flips, before prototype/cast/naming fixation —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_compareform.rs
 (ActionPresentCompareForm)` (group `presentcompare`, `decompile` variant only)
 inverts every still-marked op back to the source `<=` form, re-validating the
@@ -5621,9 +5684,15 @@ pools (§0.6 places them; this section says what each computes).
 `ActionStart`/`ActionStop` are no-ops in kuna — the start/stop bookkeeping the
 C++ did there happens in the drive, which follows flow before the tree runs
 (§0.6) — and exist so the tree's listing stays oracle-identical.
-`ActionConstbase` injects a `COPY #val` at the entry block for every *tracked
-register* the context database pins to a constant at this function's address
-(the console `set track` surface). `ActionStartTypes` flips the function's
+`ActionConstbase` injects a `COPY #val` at the entry block for each nonvolatile
+*tracked register* the context database pins at this function's address
+(the console `set track` surface). A tracked global register starts with
+that value; the function does not write it. For example, tracking MIPS
+`Status` lets `mfc0` return a constant without printing an assignment to
+`Status`. An actual write such as `di` still appears.
+Volatile registers such as Hexagon's `S8` are read at the instruction
+that uses them, even when an entry value is supplied.
+`ActionStartTypes` flips the function's
 type-recovery flag — the gate the oppool2 pointer rules and
 `ActionInferTypes` key on (chapter 05) — and `ActionStartCleanUp` marks the
 transition into the cleanup phase. `ActionNormalizeSetup` (normalize variant

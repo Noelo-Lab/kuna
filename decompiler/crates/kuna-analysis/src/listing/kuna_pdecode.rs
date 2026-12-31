@@ -250,7 +250,7 @@ impl WalkPlan {
             plan.declined = Some(Refusal::ContextCommits);
             return plan;
         }
-        if sleigh.base().max_delay_slot_bytes() != 0 {
+        if sleigh.base().has_delay_slots() {
             plan.declined = Some(Refusal::DelaySlots);
             return plan;
         }

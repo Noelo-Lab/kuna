@@ -623,10 +623,12 @@ impl Rule for RuleIndirectCollapse {
                         data.op_insert_after(op, indop);
                         return 1;
                     }
-                    // STUB(W4): data.warning("Ignoring partial resolution of indirect", indop->getAddr())
-                    // The comment database is the W4 console boundary; the message is
-                    // dropped here.  The C++ then returns 0 (partial overlap).
-                    return 0; // Partial overlap, not sure what to do
+                    // The C++ keeps the INDIRECT here ("not sure what to do"), so the
+                    // bytes the COPY writes never reach the slot's later reads.
+                    return super::kuna_mergedframestore::resolve_partial(data, op, indop) as int4;
+                }
+                if super::kuna_mergedframestore::passes_top(data, vn1) {
+                    return 0; // The overlap test does not see the bytes past the top
                 }
             } else if data
                 .vbank()

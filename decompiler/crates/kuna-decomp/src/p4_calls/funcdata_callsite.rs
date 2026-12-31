@@ -769,8 +769,17 @@ pub fn build_output_from_trials(
         return; // Nothing is a formal output
     }
 
+    // (kuna) The callee writes the first register of the pair and leaves the second
+    // alone: it returns the first by itself, and what the caller reads in the second
+    // is older than the call.
+    let single = n == 1 || crate::kuna_rustabi::returns_first_alone(
+        data,
+        crate::kuna_rustabi::call_model(fc.proto()),
+        &finalvn,
+        fc.get_entry_address(),
+    );
     let mut deletedops: Vec<OpId> = Vec::new();
-    if n == 1 {
+    if single {
         // A single, properly justified output: move it to the CALL's output.
         let finaloutvn = finalvn[0];
         if let Some(indop) = data.vbank().get(finaloutvn).and_then(|v| v.get_def()) {

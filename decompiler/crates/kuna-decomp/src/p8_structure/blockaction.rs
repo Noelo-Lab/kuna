@@ -3062,6 +3062,16 @@ impl<'a> CollapseStructure<'a> {
         Ok(false)
     }
 
+    /// (kuna) Does out edge `i` of the switch `bl` go back to the top of a loop with
+    /// more in it than these two blocks? That top can look like a case once gotos took
+    /// its other entries. As one it would hide the loop's only back edge, and
+    /// [`TraceDAG`] would go round the loop for ever.
+    fn is_top_of_longer_loop(&self, bl: BlockId, i: int4) -> bool {
+        let switch = self.graph.block(bl);
+        let top = self.graph.block(switch.get_out(i));
+        switch.is_back_edge_out(i) && (0..top.size_out()).any(|j| top.get_out(j) != bl)
+    }
+
     /// Attempt to apply the BlockSwitch structure (C++
     /// `CollapseStructure::ruleBlockSwitch`, `blockaction.cc:1649`).
     fn rule_block_switch(&mut self, bl: BlockId) -> KunaResult<bool> {
@@ -3076,6 +3086,10 @@ impl<'a> CollapseStructure<'a> {
             let curbl = self.graph.block(bl).get_out(i);
             if curbl == bl {
                 exitblock = Some(curbl); // Exit back to top of switch (loop)
+                break;
+            }
+            if self.is_top_of_longer_loop(bl, i) {
+                exitblock = Some(curbl);
                 break;
             }
             if self.graph.block(curbl).size_out() > 1 {
@@ -3121,8 +3135,8 @@ impl<'a> CollapseStructure<'a> {
                 if self.graph.block(curbl).size_in() > 1 {
                     return Ok(false); // A case can only have the switch fall into it
                 }
-                if self.graph.block(curbl).is_goto_in(0) {
-                    return Ok(false); // In cannot be a goto
+                if self.graph.block(curbl).is_goto_in(0) || self.is_top_of_longer_loop(bl, i) {
+                    return Ok(false); // In cannot be a goto, nor the top of another loop
                 }
                 if self.graph.block(curbl).size_out() > 1 {
                     return Ok(false); // There can be at most 1 exit from a case

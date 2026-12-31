@@ -411,6 +411,21 @@ impl ImageBytes for SegmentBytes {
         }
         true
     }
+
+    /// The file data only: a zero-filled tail is mapped but not supplied.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        let mut at = lo;
+        while at < hi {
+            let Some((index, _)) = self.find_section(at) else { return false };
+            let segment = &self.segments[index];
+            let size = segment.data.len() as u64; // cast: segment byte count
+            if at.checked_sub(segment.vma).is_none_or(|offset| offset >= size) {
+                return false;
+            }
+            at = segment.vma + size;
+        }
+        true
+    }
 }
 
 /// (kuna) The access a load segment's format states for it.
@@ -2876,13 +2891,9 @@ impl LoadImage for ObjectLoadImage {
     }
 
     fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
-        let supplied = self.in_code_space(addr) && (0..u64::from(size)).all(|i| {
-            let Some(at) = addr.get_offset().checked_add(i) else { return false };
-            let Some((index, _)) = self.bytes.find_section(at) else { return false };
-            let segment = &self.bytes.segments[index];
-            at.checked_sub(segment.vma).is_some_and(|offset| offset < segment.data.len() as u64)
-        });
-        Some(supplied)
+        let start = addr.get_offset();
+        Some(self.in_code_space(addr) && start.checked_add(u64::from(size))
+            .is_some_and(|end| self.bytes.supplied_covers(start, end)))
     }
 
     fn backing_segment_flags(&self, offset: u64) -> Option<u32> {
@@ -3446,6 +3457,7 @@ pub(crate) fn compose_language_id(arch: Architecture, endian: &str, model: Optio
         }
         Architecture::Sparc64 => format!("sparc:{endian}:64:default:{}", model.unwrap_or("default")),
         Architecture::Bpf => format!("eBPF:{endian}:64:default:{}", model.unwrap_or("default")),
+        Architecture::Hexagon if endian == "LE" => format!("Hexagon:LE:32:default:{}", model.unwrap_or("default")),
         _ => return None,
     })
 }
@@ -3500,6 +3512,7 @@ pub fn elf_language_ids() -> Vec<String> {
         (Architecture::Sparc, &["BE"]),
         (Architecture::Sparc64, &["BE"]),
         (Architecture::Bpf, &["LE", "BE"]),
+        (Architecture::Hexagon, &["LE"]),
     ];
     let mut out = Vec::new();
     for &(arch, endians) in arches {
@@ -3824,7 +3837,9 @@ mod tests {
     #[test]
     fn shared_reader_matches_owner_and_blocks_late_overlays() {
         let payload: Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
-        let object = build_elf64(0x1000, &payload, None);
+        let mut object = build_elf64(0x1000, &payload, None);
+        object[68..72].copy_from_slice(&(object::elf::PF_R | object::elf::PF_W).to_le_bytes());
+        object[104..112].copy_from_slice(&800u64.to_le_bytes()); // p_memsz: 100 zero-filled bytes
         let mut owner = ObjectLoadImage::from_bytes("synthetic", &object).unwrap();
         let ram = Rc::clone(manager().get_default_code_space().unwrap());
         owner.attach_to_space(Rc::clone(&ram));
@@ -3834,8 +3849,25 @@ mod tests {
             .expect("object images publish immutable bytes");
         assert!(shared.mapped_covers(0x1000, 0x1000 + payload.len() as u64));
         assert!(!shared.mapped_covers(0x0fff, 0x1001));
-        let mut reader = kuna_sleigh::kuna_sharedbytes::SharedBytesImage::new("synthetic", shared);
+        let mut reader = kuna_sleigh::kuna_sharedbytes::SharedBytesImage::new("synthetic", Arc::clone(&shared));
         reader.attach_to_space(Rc::clone(&ram));
+
+        // [0x1000, 0x12bc) is file data, [0x12bc, 0x1320) the zero-filled tail.
+        for (off, len, mapped, supplied) in [
+            (0x1000, 700, true, true),
+            (0x12bb, 1, true, true),
+            (0x12bb, 2, true, false),
+            (0x12bc, 4, true, false),
+            (0x131f, 2, false, false),
+            (0x0fff, 2, false, false),
+        ] {
+            let addr = Address::new(Rc::clone(&ram), off);
+            let end = off + u64::from(len);
+            assert_eq!(shared.mapped_covers(off, end), mapped, "{off:#x}+{len}");
+            assert_eq!(shared.supplied_covers(off, end), supplied, "{off:#x}+{len}");
+            assert_eq!(owner.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
+            assert_eq!(reader.supplied_bytes(&addr, len), Some(supplied), "{off:#x}+{len}");
+        }
 
         for (off, len) in [(0x1000, 8), (0x1004, 17), (0x11f8, 40), (0x1000, 600)] {
             let addr = Address::new(Rc::clone(&ram), off);

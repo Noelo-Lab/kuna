@@ -186,6 +186,40 @@ pub fn callable_cast(data: &mut Funcdata, op: OpId, slot: int4, cast: Option<Rc<
     Some(built.unwrap_or(cast))
 }
 
+fn matches_stated_call(pieces: &PrototypePieces, nargs: usize) -> bool {
+    let fixed = pieces.intypes.len();
+    let arity = if pieces.has_open_input_tail() { fixed <= nargs } else { fixed == nargs };
+    let returned = pieces.outtype.iter().filter(|t| t.get_metatype() != type_metatype::TYPE_VOID);
+    arity && returned.chain(&pieces.intypes).all(|t| spellable(t, t.get_size()))
+}
+
+/// A site declaration describes the conversion at the call, not the type
+/// of the slot. A slot can already be a function pointer, but with another
+/// signature. Unlike inference, this needs no guess from live clobbers.
+pub(crate) fn stated_target_cast(data: &Funcdata, op: OpId, cur: &Datatype, casting: bool) -> Option<Rc<Datatype>> {
+    if !data.get_arch().call_target_c {
+        return None;
+    }
+    let pieces = stated_pieces(data, op)?;
+    let o = data.obank().get(op)?;
+    let fixed = pieces.intypes.len();
+    let args = (o.num_input() - 1) as usize;
+    if !matches_stated_call(&pieces, args) {
+        return None;
+    }
+    let tlst = data.get_arch().types_rc()?;
+    let code = tlst.get_type_code_proto(&pieces).ok()?;
+    let built = code.get_code_prototype()?;
+    if !casting && cur.get_ptr_to().is_some_and(|to| to.get_code_prototype().is_some_and(|p| same_prototype(p, built))) {
+        return None;
+    }
+    if !passes_like_the_call(data, op, built, fixed, o.get_out()) {
+        return None;
+    }
+    let size = data.vbank().get(o.get_in(0)?)?.get_size();
+    tlst.get_type_pointer(size, code, o.get_addr().get_space()?.get_word_size()).ok()
+}
+
 /// Is `ty` a pointer to a function with a prototype.
 fn function_pointer(ty: &Datatype) -> bool {
     ty.get_metatype() == type_metatype::TYPE_PTR
@@ -323,9 +357,7 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
     let nargs = pieces.intypes.len();
     if let Some(stated) = stated_pieces(data, op) {
         let fixed = stated.intypes.len();
-        let arity = if stated.has_open_input_tail() { fixed <= nargs } else { fixed == nargs };
-        let returned = stated.outtype.iter().filter(|t| t.get_metatype() != type_metatype::TYPE_VOID);
-        if !arity || !returned.chain(&stated.intypes).all(|t| spellable(t, t.get_size())) {
+        if !matches_stated_call(&stated, nargs) {
             return None;
         }
         pieces.outtype = stated.outtype.or(pieces.outtype);

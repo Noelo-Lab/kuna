@@ -68,6 +68,8 @@ mod archive_members_cli;
 mod assert_callee;
 #[path = "varhomes_copied_back.rs"]
 mod varhomes_copied_back;
+#[path = "assert_entry_register.rs"]
+mod assert_entry_register;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -193,11 +195,17 @@ mod call_array_extent;
 #[path = "sparc_delay_slot_storage.rs"]
 mod sparc_delay_slot_storage;
 
+#[path = "delay_slot_mapping.rs"]
+mod delay_slot_mapping;
+
 #[path = "call_wide.rs"]
 mod call_wide;
 
 #[path = "call_result_high_word_reads.rs"]
 mod call_result_high_word_reads;
+
+#[path = "leftover_second_return.rs"]
+mod leftover_second_return;
 
 #[path = "call_result_pair_returns.rs"]
 mod call_result_pair_returns;
@@ -1257,3 +1265,7 @@ mod thumb_plt_entry;
 
 #[path = "hexagon_object.rs"]
 mod hexagon_object;
+#[path = "context_bytes.rs"]
+mod context_bytes;
+#[path = "hexagon_packet_start.rs"]
+mod hexagon_packet_start;

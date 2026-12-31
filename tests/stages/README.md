@@ -24,6 +24,15 @@ address, for words, halfwords and records.
 `kuna-wordpointerwalk.xml` fills a local array through a pointer on a processor
 whose addresses name two bytes. The loop ends at the array's own end, `&v[4]`, and
 a walk that steps over every other element is not bound to it.
+`kuna-latestackread.xml` reads a local through two, four and nine pointers that
+are themselves locals in the frame, as unoptimized code does. The value survives,
+and an argument on the stack read the same way stays the argument.
+`kuna-mergedframestore.xml` stores through a pointer that merges a frame address
+with a parameter behind a branch the decompiler proves dead. The load of the slot
+reads the stored value, whole or in part, a partial store keeps the other bytes,
+and stores that miss the slot or go through the parameter leave it alone. A pointer
+to one of two locals, spilled and reloaded, makes both be read again.
+`kuna-mergedframestore-be.xml` repeats the partial store in big-endian order.
 
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
@@ -116,6 +125,12 @@ scheduler, is named in each site's header as the twin the region repeats, with
 the region's range, op count and agreement. The helper itself and four
 unrelated functions of the same size report nothing, and under `off` no
 header carries a report.
+
+`kuna-haltloopguard-call.xml` checks x86-64 functions that store a register to a global, call a
+function and then loop forever. The store is kept, as it is in front of a return.
+`kuna-haltloopguard-read.xml` checks that a read whose value such a store keeps stays in
+its branch, in RAM and in a volatile range. `kuna-haltloopguard-narrow.xml` checks that a narrowed
+value is no such copy.
 
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
@@ -1163,11 +1178,19 @@ table in `.data.rel.ro`. `kuna-labeltabletail.xml` checks that such a table ends
 its last label where a dynamic section follows it, whose small numbers were read as
 addresses, and that a table whose index the code checks keeps every row.
 
+`kuna-hiddenret-negative-a64.xml` checks that a small negative number left in `x8`
+is not the first argument of a call to an unknown function, while the address of a
+global there still is.
+
 `kuna-switchsingle.xml` checks that a jump table whose four entries all name one
 block becomes straight-line code with the "all go to same destination" warning
 instead of a `switch` with only a `default` arm.
 The conditions around a one-destination jump, and the code behind them, are still
 printed (#4, #5).
+
+`kuna-switchlooptop.xml` checks that the top of a loop does not become a case of the
+switch at the loop's bottom when a goto took the loop's other entry. Before, the
+decompiler ran until memory ran out.
 
 `ghangr-call-argument-extensions.xml` checks explicit and missing parameter
 contracts. The CLI companion executes complete emitted C, Go and Rust callers
@@ -1257,6 +1280,11 @@ an address that is not a call.
 
 `kuna-e500-call-slots.xml` checks the first stack argument at `8(r1)` after
 `stwu` allocates the frame. It compares disabled and automatic call-overlap guards
+`kuna-callprotocast.xml` states a prototype at a call through a slot declared as
+another function pointer: that call casts the slot, and a slot that already has
+the stated type is called without a cast.
+
+`kuna-e500-call-slots.xml` compares disabled and automatic call-overlap guards
 for scalar arguments and results inside e500's wide registers, and decompiles a
 conditional tail-call wrapper with `exclusivecallret` off and on. The CLI tests
 cover both byte orders and execute the recovered wrappers.
@@ -1671,6 +1699,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-vcallthis.xml` | a virtual call loads its target from a slot of a table the object's first word points to and passes the object in rdi; rdi is read by that load too, so only_op_use rejected its trial and `obj->vfn(obj)` printed with no arguments | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs` activates the first argument register's trial at a CALLIND whose target is two loads rooted at the value it holds; a first register holding another value and a one-load call are controls) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-vcallthis-a64.xml` | the AArch64 twin of `kuna-vcallthis.xml`, with the object in x0 | P4 active-input trial scoring (`p4_calls/kuna_vcallthis.rs`) | `option vcallthis off` = the bug, the default = the fix |
 | `kuna-dataname.xml` | naming a global took `data <addr> <decl>`, which also states and locks a type; `map data-name` states the name alone, and `dat_f00` prints as `ticks` with the rest of the C unchanged (hand-assembled x86-64) | P9 naming-policy (`p9_emit/printc.rs (global_data_name)`, `kuna-console/src/kuna_dataname.rs`) | the first decompile, before the directive |
+| `kuna-entry-register.xml` | a register value known at one function's entry could be stated only through `set track`, in the database every function's analyses read; `map entry-register` states it for the named function, and a second function with the same body keeps its read of the register (hand-assembled x86-64) | P3 entry values (`p3_dataflow/kuna_entryregister.rs`, `kuna-console/src/kuna_entryregister.rs`) | the second function |
 | `kuna-dataname-alias.xml` | an authored SPARC function that walks a structure passed by value through its pointer; `map data-name` gives data the name that pointer's local would take (`node_addr`), so the local is `node_addr_1` | P9 emission (`p9_emit/printc.rs (emit_indirect_input_aliases, global_names_taken)`) | always on |
 | `kuna-restart-mints.xml` | a function restarted to recover a lowered switch typed its first parameter with the structure the restarted pass minted after the one the discarded pass left (`struct_1 *`), where a decompile with no restart typed it `struct_0 *` | P5 structure synthesis across a restart (`p5_types/kuna_structsynth/shard.rs (discard_since)` destroys the discarded pass's structures before the re-flow, `infra/decompile_drive.rs (run_pipeline)`) | the first decompile before the fix = the bug; `option loweredswitch off`, which needs no restart, gives `struct_0 *` |
 | `kuna-openparams.xml` | `extern int scale();` was refused as bad syntax; it states the return type alone, so a caller that passes its own second parameter on keeps it (`scale(a0 + 1,a1)`), the function keeps the parameters its body reads, and a list stated before it stays (hand-assembled x86-64) | P4 prototype-source (`kuna-console/src/kuna_openparams.rs`) | the first decompile, before the declaration |
@@ -2397,3 +2426,7 @@ bare statement.
 gotos, and not as the unfinished structure, where two tests had lost their jumps.
 `kuna-word-frame-guard.xml` checks that a CP1600 pop reads the second stack
 word after a masked index can overwrite it.
+`kuna-pointerstep.xml` checks that a pointer declared `struct record *` that code moves by 8
+bytes is stepped by 8 bytes in C too, not by one record.
+`kuna-pointer-compare-reversal.xml` checks that a test which structuring reverses keeps
+the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.

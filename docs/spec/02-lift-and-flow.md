@@ -886,8 +886,7 @@ one-byte RET at the final mapped byte is valid. Touching and overlapping
 mappings may supply one instruction, and mapped zero-filled data tails (the
 `p_memsz` excess the loader maps for non-executable segments only) are valid,
 so flow that branches into one lifts its zeros up to the mapped end; an
-instruction spanning a gap is not. SLEIGH's checked entry point
-declines delay-slot instructions, which this x86 scope does not produce.
+instruction spanning a gap is not.
 No loader error is converted wholesale into a successful halt: a read failure
 on a mapped byte and a genuine decode error keep their existing policies.
 
@@ -958,7 +957,9 @@ its allocation capacities are retained across instructions. Reset empties each
 node's child list without clearing its reserved slots; resolution appends children
 in operand order as plain arena indices. The list length marks the resolved prefix,
 so links need no separate null tag. An operand not yet linked remains unresolved, including during
-instruction-local context evaluation. Simultaneously
+instruction-local context evaluation. When a large instruction grows the
+arena, a pending `globalset` still resolves its target operand in the
+constructor that requested the change. Simultaneously
 live main-instruction, `inst_next2`, and delay-slot resolutions hold distinct
 contexts, and a guard returns each context after successful translation or an
 error. The pool keeps each context in a box, transferring ownership through
@@ -1008,6 +1009,41 @@ read overrides, before replaying p-code; other translators decline by default.
 Changing an override invalidates a key when it changes the decoded context;
 equivalent database and override values still match. This certificate does not suppress any
 translation or context effects inside SLEIGH itself.
+
+A context assignment can read a token field directly or through an operand.
+The high bit of the next word, for example, can select a subtable without
+consuming that word. The image must supply the bytes through the field:
+decoder padding, holes and zero-filled memory with no backing bytes do not
+count. A checked map can rule out bytes, not provide missing ones.
+`ImageBytes::mapped_covers` still governs the instruction's own span;
+`supplied_covers` governs the selector. The extra bytes do not advance
+`inst_next` or enter the instruction mask. A lift that reads past its own
+length gets no reuse key: its encoding and incoming context alone do not
+determine its meaning. A missing selector stops that decode path as a bad
+instruction, leaving the function's other paths available.
+
+A SLEIGH `delayslot(n)` folds whole following instructions until they cover
+at least `n` bytes. Thus `delayslot(1)` covers one MIPS16 instruction,
+whether it occupies two or four bytes. `delayslot_issues(n)` instead
+selects exactly `n` instructions, even when each has a different length.
+Consecutive counted directives in one template consume successive
+parts of the same group, at most 15 instructions in total. Operations
+between directives execute between the parts. A byte directive
+cannot be mixed with an issue count.
+A counted slot cannot transfer control to another instruction, even
+when that transfer has no slots. Local p-code branches are allowed.
+Both modes check each encoding before emitting any p-code. A truncated
+slot cannot supply a padded immediate, and rejecting the group undoes its
+context writes. The transfer's p-code sees `inst_next` after the group.
+The listing still measures the transfer's own encoding.
+
+A `fetch` context action selects a noncontiguous part of an encoding by
+its word address in the current instruction space. Only a span backed in full by
+the image can set its presence bit. An absent span clears all its fields, so a
+specification can print the reference without claiming a lift. Neither
+outcome admits reuse keyed only on the primary instruction. Instruction masks
+and function fingerprints describe the primary bytes, not the referenced table;
+they do not distinguish two images that differ only in the table.
 
 Constructor matching and operand-expression evaluation retain the concrete
 walker type when available, allowing direct instruction and context reads.
@@ -4962,6 +4998,32 @@ does not change the host process interrupt state. An execution adapter must
 provide processor-version and privilege-appropriate reads and masked writes.
 Register and immediate MSR update NZCVQ only when the flag byte is selected,
 preserving arithmetic flags across control-only writes.
+
+### NDS32 EX9.IT tables
+
+The `ex9` language variants use the same 32-bit rows for words in the stream
+and words from the instruction table. Set `ex9_known` and `ex9_base` where the
+base is known and fixed. An indexed jump takes bits 31 to 25 from the address
+of the two-byte instruction, bits 24 to 1 from the entry and a zero low bit.
+A call saves the address after the two-byte instruction, not after the entry.
+An unavailable or 16-bit entry stays opaque. See `tests/stages/kuna-nds32-ex9.xml`
+and the NDS32 example in `docs/sleigh-specs.md`.
+
+### AndeStar V5 EXEC.IT tables
+
+`exec.it` and `nexec.it` execute the 32-bit word at `(uitb.ADDR + index) << 2`
+as if it stood at the site, two bytes long. The rows in
+`specs/Ghidra/Processors/RISCV/data/languages/andestar_v5.exectable.sinc` read that
+word with `fetch` into the `xtword` context bits and decode it in the `xinsn`
+subtable. They apply only when the processor spec sets `xtable=1` and `uitb`, because
+the table address is known only to the program. With `xtable=0`, the default, the three
+rows in `andestar_v5.instr.sinc` still jump to the `ExecTable` overlay.
+
+PC-relative results use the address of the site and links use the site plus 2.
+A table `jal` is **not** PC-relative: its target is `PC[31:21]` joined with the
+21 low bits held in the word. A missing entry, or a word with no row, is `unimpl`.
+Covered by `kuna-sleigh/tests/andes_instruction_table.rs`, which compares each
+form with the ordinary decoding of the same word at the same address.
 
 ### RISC-V Zcmp and Zcmt (GH-1630)
 

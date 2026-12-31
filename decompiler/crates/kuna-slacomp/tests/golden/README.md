@@ -229,7 +229,8 @@ no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
 The Hexagon entry includes the `vhist` constructors and the bit 27 that the
-set-and-jump compounds require to be clear. The pinned C++ compiler reproduces
+set-and-jump compounds require to be clear. It also includes the p-code of
+`vrmpyweh` and `vrmpywoh`. The pinned C++ compiler reproduces
 the previous digest on the previous sources and matches the Rust compiler on
 the updated ones.
 The TriCore entry includes the `DVSTEP.U` destination pair and unsigned

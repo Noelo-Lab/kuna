@@ -639,6 +639,8 @@ pub struct Funcdata {
     /// failed, and why, instead of blaming structuring (`PrintC::emit_function_document`).
     kuna_pipeline_failure: Option<String>,
     pub(crate) kuna_call_mechanisms: crate::kuna_callmechanisms::State,
+    /// (kuna) The entry COPYs that stand for stated register values ([`crate::kuna_entryregister`]).
+    pub(crate) kuna_entry_values: Vec<OpId>,
     /// The \e fspec handles this function's call-spec annotations registered
     /// in the fspec-space side table, released when the function is dropped.
     pub(crate) kuna_fspec_handles: Vec<kuna_base::types::uintb>,
@@ -1195,6 +1197,7 @@ impl Funcdata {
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
             kuna_call_mechanisms: Default::default(),
+            kuna_entry_values: Vec::new(),
             kuna_fspec_handles: Vec::new(),
             kuna_rejected_flow: Vec::new(),
             kuna_rejected_callee: Vec::new(),
@@ -3508,9 +3511,16 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `latereaddelay`) Record the write of the frame that removing `op` loses.
+    pub(crate) fn note_frame_write_removal(&mut self, op: OpId) {
+        let written = crate::p3_dataflow::kuna_latereaddelay::written_frame_bytes(self, op);
+        self.heritage.note_removed_frame_write(written);
+    }
+
     /// (kuna `deadwaves`) Record that dead-op removal is taking out `op`, and
     /// the Varnodes it reads, before it is destroyed.
     pub(crate) fn note_dead_removal(&mut self, op: OpId) {
+        self.note_frame_write_removal(op);
         let Some(log) = self.dead_wave_log.as_mut() else {
             return;
         };
@@ -5533,6 +5543,7 @@ impl Funcdata {
         self.kuna_regsigned_values.clear();
 
         self.kuna_call_mechanisms = Default::default();
+        self.kuna_entry_values.clear();
         self.open_dispatch_returns.clear();
         self.kuna_fpu_trunc_views.clear();
         self.kuna_x87_empty_returns.clear();

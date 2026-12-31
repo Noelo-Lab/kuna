@@ -7,6 +7,7 @@ pub mod heritage;
 pub(crate) mod kuna_memoryguard;
 pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
+pub mod kuna_entryregister; // (kuna) register values stated for one function's entry
 pub(crate) mod kuna_globalcallranges;
 pub(crate) mod kuna_loadguardreads;
 pub(crate) mod kuna_persistcalls;
@@ -65,6 +66,7 @@ pub(crate) mod kuna_repframecopy;
 pub mod kuna_unoptimized;
 pub(crate) mod kuna_spillstate;
 pub(crate) mod kuna_stackalloc;
+pub(crate) mod kuna_mergedframestore;
 pub(crate) mod kuna_spillstoreguard;
 pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;
