@@ -3826,13 +3826,15 @@ impl Funcdata {
     /// this method returns `Err` if a branch op would be stranded).
     pub fn splice_block_basic(&mut self, bl: BlockId) -> KunaResult<()> {
         self.splice_block_only(bl)?;
+        self.bb_set_order(bl);
         self.structure_reset();
         Ok(())
     }
 
-    /// (kuna) [`Self::splice_block_basic`] without [`Self::structure_reset`]: loops and
-    /// dominators stay out of date until the caller does it. Blocks in reverse post-order
-    /// stay so, as `bl` is right in front of the block that joins it.
+    /// (kuna) [`Self::splice_block_basic`] without [`Self::bb_set_order`] and
+    /// [`Self::structure_reset`], which the caller does after its last splice. Until then
+    /// loops and dominators are out of date. The order of ops holds, and so does a reverse
+    /// post-order of blocks, as `bl` is right in front of the block that joins it.
     pub fn splice_block_only(&mut self, bl: BlockId) -> KunaResult<()> {
         // Validate the single-out / single-in chain.
         let outbl = {
@@ -3877,9 +3879,6 @@ impl Funcdata {
                 self.bb_remove_op(outbl, op);
                 self.bb_insert_op(op, bl, None); // append at end; reparents + reorders
             }
-            // bl->setOrder() is implied by the per-insert ordering; force a clean
-            // recompute to mirror the C++ trailing `bl->setOrder()`.
-            self.bb_set_order(bl);
         }
 
         self.merge_basic_range(bl, outbl); // Update the address cover
