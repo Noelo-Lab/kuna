@@ -82,7 +82,7 @@ define register offset=0x200 size=4 [ SA0 LC0 SA1 LC1 P3P0 C5 M0 M1
                                       FRAMELIMIT FRAMEKEY PKTCOUNTLO PKTCOUNTHI C20 C21 C22 C23 
                                       C24 C25 C26 C27 C28 C29 UTIMERLO UTIMERHI ];
                                       
-define register offset=0x210 size=1	[ P3 P2 P1 P0 ]; # corresponds to P3P0
+define register offset=0x210 size=1	[ P0 P1 P2 P3 ]; # corresponds to P3P0
 
 # TODO: Do ALL of the control registers need shadows for writing/flushing ??
 define register offset=0x300 size=8 [ C1C0_ C3C2_ C5C4_ C7C6_ C9C8_ C11C10_ C13C12_ UPCYCLE_ 
@@ -93,7 +93,7 @@ define register offset=0x300 size=4 [ SA0_ LC0_ SA1_ LC1_ P3P0_ C5_ M0_ M1_
                                       FRAMELIMIT_ FRAMEKEY_ PKTCOUNTLO_ PKTCOUNTHI_ C20_ C21_ C22_ C23_ 
                                       C24_ C25_ C26_ C27_ C28_ C29_ UTIMERLO_ UTIMERHI_ ]; # shadow versions
                                       
-define register offset=0x310 size=1 [ P3.new P2.new P1.new P0.new ]; # new/shadow versions, corresponds to P3P0_
+define register offset=0x310 size=1 [ P0.new P1.new P2.new P3.new ]; # new/shadow versions, corresponds to P3P0_
 
 # Guest Registers (see pspec for renaming)
 # TODO: Do all guest registers need shadows for writing/flushing ??
