@@ -422,3 +422,32 @@ fn a_key_after_a_directive_that_can_split_variables_is_rejected() {
     assert!(rejected.is_empty(), "{rejected:?}:\n{code}");
     assert!(contains_declaration(&code, "int4 iteration; // ebx"), "{code}");
 }
+
+/// The same PIC register has an incoming value and a later definition.
+/// Neither the following instruction nor the byte offset names that write.
+#[test]
+fn definition_keys_follow_the_listed_code_words() {
+    for (target, bytes, start, register, next, byte, incoming) in [
+        ("avr8:LE:16:default:gcc", &[0x89, 0x0f, 0x08, 0x95][..], "0x100", "R24", "0x101", "0x200", false),
+        ("PIC-16:LE:16:PIC-16:default", &[1, 0x3e, 0x87, 0, 8, 0][..], "0x20", "STATUS", "0x21", "0x40", true),
+    ] {
+        let path = common::scratch_file("word-key", "bin");
+        std::fs::write(&path, bytes).unwrap();
+        for (at, applied) in [(start, true), (next, false), (byte, false), ("none", incoming), ("0x8000000000000000", false)] {
+            let directive = format!("name %{register}@{at} chosen");
+            let (out, err, _) = common::run_kuna(&[
+                "decompile", path.to_str().unwrap(), start, "--raw-image", "--target", target,
+                "--base", start, "--assert", &directive, "--json",
+            ]);
+            let doc: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}\n{out}"));
+            let c = doc["functions"][0]["code"].as_str().expect("decompiled function");
+            assert_eq!(doc["assertions"][0]["status"], if applied { "applied" } else { "rejected" }, "{directive}: {out}");
+            assert_eq!(c.contains("chosen"), applied, "{directive}: {c}");
+            if applied {
+                let use_site = if at == "none" { "= chosen &" } else if incoming { "chosen =" } else { "chosen +=" };
+                assert!(c.contains(use_site), "{directive}: {c}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
