@@ -570,6 +570,10 @@ pub fn accept(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) ->
 /// AArch64 `ldp x3,x1`) writes two registers too, and its second word is as
 /// likely the high half the function returns. A second register that is
 /// itself a call's result (a callee's own pair) is left alone.
+///
+/// The second register is also dropped when, at every RETURN, some of its bytes are
+/// what a callee left alone ([`keeps_leftover`]): `call g32; movb gc1,%dl; ret` sets one
+/// byte of `%edx`, and no function returns a value whose other bytes nothing set.
 pub fn drop_stray_second(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) {
     let rets: Vec<OpId> = return_ops
         .iter()
@@ -607,13 +611,41 @@ pub fn drop_stray_second(data: &Funcdata, active: &mut ParamActive, return_ops: 
     let seconds: Option<Vec<(OpId, VarnodeId)>> =
         rets.iter().map(|&r| value_at(r, second_slot).map(|vn| (r, vn))).collect();
     let (Some(firsts), Some(seconds)) = (firsts, seconds) else { return };
-    if !firsts.iter().all(|&vn| call_output(data, vn, MAX_DEPTH))
-        || seconds.iter().all(|&(_, vn)| call_output(data, vn, MAX_DEPTH))
-    {
+    if !firsts.iter().all(|&vn| call_output(data, vn, MAX_DEPTH)) {
+        return;
+    }
+    if seconds.iter().all(|&(_, vn)| keeps_leftover(data, vn, MAX_DEPTH)) {
+        active.get_trial_mut(second).mark_inactive();
+        return;
+    }
+    if seconds.iter().all(|&(_, vn)| call_output(data, vn, MAX_DEPTH)) {
         return;
     }
     if seconds.iter().all(|&(_, vn)| dead_multiply_word(data, vn)) {
         active.get_trial_mut(second).mark_inactive();
+    }
+}
+
+/// Does `vn` hold bytes of a register that the last call left alone, by the decode of its
+/// callee? They are older than the call, and nothing here says what they are.
+fn keeps_leftover(data: &Funcdata, vn: VarnodeId, depth: u32) -> bool {
+    let Some(v) = data.vbank().get(vn).filter(|_| depth > 0) else { return false };
+    let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
+    let from = |slot: i32| op.get_in(slot).is_some_and(|i| i != vn && keeps_leftover(data, i, depth - 1));
+    match op.code() {
+        OpCode::CPUI_INDIRECT if op.is_indirect_creation() => {
+            let Some(iop) = op.get_in(1).and_then(|i| data.vbank().get(i)) else { return false };
+            let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+            data.get_call_specs_index(call).map(|i| data.get_call_specs(i)).is_some_and(|spec| {
+                data.kuna_callee_ret_writes(spec.get_entry_address()).is_some_and(|w| {
+                    w.proves_untouched_for(crate::kuna_rustabi::call_model(spec.proto()), v.get_addr(), v.get_size())
+                })
+            })
+        }
+        OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INDIRECT => from(0),
+        OpCode::CPUI_PIECE => from(0) || from(1),
+        OpCode::CPUI_MULTIEQUAL => (0..op.num_input()).all(from),
+        _ => false,
     }
 }
 

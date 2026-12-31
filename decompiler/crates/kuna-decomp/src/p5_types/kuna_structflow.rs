@@ -116,6 +116,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, intb, uint4, uintb};
 use kuna_num::opcodes::OpCode;
 
@@ -123,6 +124,7 @@ use crate::context::VarnodeId;
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
+use crate::op::PcodeOp;
 use crate::p5_types::kuna_structsynth::ledger::{self, FieldKey, Layout, Member};
 
 /// How many times as many fields as a reader's record the union may claim.
@@ -246,8 +248,16 @@ fn copy_root(fd: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
     vn
 }
 
-/// The value an address is computed from and its constant offset, through
-/// `COPY`, `CAST`, a non-creating `INDIRECT` and constant pointer arithmetic.
+/// The value the `LOAD` or `STORE` `op` computes its address from, and the byte
+/// offset of the access.
+fn peel_access(fd: &Funcdata, op: &PcodeOp) -> Option<(VarnodeId, intb)> {
+    let (base, off) = peel_base(fd, op.get_in(1)?)?;
+    Some((base, AddrSpace::address_to_byte_int(off, crate::kuna_structsynth::access_unit(fd, op))))
+}
+
+/// The value an address is computed from and its constant offset in addresses,
+/// through `COPY`, `CAST`, a non-creating `INDIRECT` and constant pointer
+/// arithmetic.
 fn peel_base(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
     let mut off: intb = 0;
     for _ in 0..MAX_COPIES {
@@ -321,7 +331,7 @@ fn loaded_from(fd: &Funcdata, params: &[Param], root: VarnodeId) -> Option<(Sour
     if load.code() != OpCode::CPUI_LOAD {
         return None;
     }
-    let (base, offset) = peel_base(fd, load.get_in(1)?)?;
+    let (base, offset) = peel_access(fd, load)?;
     Some((source_of(fd, params, base)?, offset))
 }
 
@@ -397,13 +407,13 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
     let stores: Vec<_> = fd.obank().iter_code(OpCode::CPUI_STORE).collect();
     for id in stores {
         let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
-        let (Some(addr), Some(val)) = (op.get_in(1), op.get_in(2)) else { continue };
+        let Some(val) = op.get_in(2) else { continue };
         let root = copy_root(fd, val);
         if !is_pointer(fd, val) && !is_pointer(fd, root) {
             continue;
         }
         let Some(value) = source_of(fd, &summary.params, root) else { continue };
-        let Some((b, offset)) = peel_base(fd, addr) else { continue };
+        let Some((b, offset)) = fd.obank().get(id).and_then(|op| peel_access(fd, op)) else { continue };
         let Some(base) = source_of(fd, &summary.params, b) else { continue };
         note_value(fd, &mut summary, value, root);
         note_value(fd, &mut summary, base, b);
@@ -412,11 +422,11 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
     let loads: Vec<_> = fd.obank().iter_code(OpCode::CPUI_LOAD).collect();
     for id in loads {
         let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
-        let (Some(addr), Some(out)) = (op.get_in(1), op.get_out()) else { continue };
+        let Some(out) = op.get_out() else { continue };
         if !indexed_use(fd, out, 0) {
             continue;
         }
-        let Some((b, offset)) = peel_base(fd, addr) else { continue };
+        let Some((b, offset)) = peel_access(fd, op) else { continue };
         if let Some(base) = source_of(fd, &summary.params, b) {
             summary.indexed.push((base, offset));
         }
@@ -708,6 +718,8 @@ struct Minter<'a> {
     classes: &'a mut Classes,
     types: &'a dyn TypeFactory,
     ptr_size: int4,
+    /// Bytes per address of the data space.
+    unit: u32,
     trace: bool,
     /// Class root -> the record every parameter of the class holds, if any.
     done: BTreeMap<Node, Option<Rc<Datatype>>>,
@@ -777,7 +789,7 @@ impl Minter<'_> {
             let ct = if pointee == root {
                 claims.get(&off).map(|(_, t)| Rc::clone(t)).or_else(|| self.opaque_pointer())
             } else {
-                self.resolve(pointee).and_then(|rec| self.types.get_type_pointer(self.ptr_size, rec, 1).ok())
+                self.resolve(pointee).and_then(|rec| self.types.get_type_pointer(self.ptr_size, rec, self.unit).ok())
             };
             let Some(ct) = ct.filter(|t| t.get_size() == self.ptr_size) else {
                 if self.trace {
@@ -871,7 +883,7 @@ impl Minter<'_> {
     /// retypes.
     fn opaque_pointer(&self) -> Option<Rc<Datatype>> {
         let byte = self.types.get_base(1, type_metatype::TYPE_UNKNOWN).ok()?;
-        self.types.get_type_pointer(self.ptr_size, byte, 1).ok()
+        self.types.get_type_pointer(self.ptr_size, byte, self.unit).ok()
     }
 
     /// Mint the union of a class with the members `typed` typed, and decide
@@ -1055,6 +1067,7 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
         classes: &mut classes,
         types: types.as_ref(),
         ptr_size: types.get_size_of_pointer(),
+        unit: arch.manage().get_default_data_space().map_or(1, |s| s.get_word_size()),
         trace,
         done: BTreeMap::new(),
         open: BTreeSet::new(),
@@ -1110,6 +1123,7 @@ pub(crate) fn fits(
     want: &Layout,
     own: &[Member],
     unclaimed: &[(int4, int4)],
+    unit: u32,
 ) -> Option<Rc<Datatype>> {
     if !data.get_arch().struct_merge.flows() {
         return None;
@@ -1124,7 +1138,7 @@ pub(crate) fn fits(
     let ok = covers(&layout, &mine)
         && capped(&layout, u.get_size(), &mine)
         && (unclaimed.is_empty() || ledger::keeps_unclaimed(&held, own, unclaimed));
-    let handed = handed_on_offsets(data, vn);
+    let handed = handed_on_offsets(data, vn, unit);
     let taken = match ok {
         false => None,
         true if keeps_handed_on(&handed, &layout, &mine) => Some(Rc::clone(u)),
@@ -1172,9 +1186,10 @@ fn keeps_handed_on(handed: &BTreeSet<intb>, union: &Layout, want: &Layout) -> bo
     })
 }
 
-/// The nonzero offsets `c` at which `p + c`, for the parameter input `vn`, is
-/// passed to a call, returned or stored as a value.
-fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId) -> BTreeSet<intb> {
+/// The nonzero byte offsets `c` at which `p + c`, for the parameter input `vn`
+/// with `unit` bytes to an address, is passed to a call, returned or stored as
+/// a value.
+fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId, unit: u32) -> BTreeSet<intb> {
     // Calls have no op-code list of their own; their specs list every one.
     let calls = (0..fd.num_calls()).map(|i| (fd.get_call_specs(i).get_op(), 1));
     let rest = [OpCode::CPUI_RETURN, OpCode::CPUI_STORE]
@@ -1187,7 +1202,7 @@ fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId) -> BTreeSet<intb> {
             let Some(input) = op.get_in(slot) else { continue };
             if let Some((root, off)) = interior_of(fd, input, 0) {
                 if root == vn && off != 0 {
-                    out.insert(off);
+                    out.insert(AddrSpace::address_to_byte_int(off, unit));
                 }
             }
         }

@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="NDS32:LE:32:ex9:default">
+<!--
+    NDS32 EX9.IT executes one 32-bit word of the table at ITB. The base is a
+    register, so without a stated base the instruction is an opaque operation
+    and the call it makes is missing from the C.
+
+    Stage: P2 lift (NDS32 SLEIGH spec, nds32_ex9.sinc). The NDS32:*:ex9 languages
+    take the base from the ex9_known and ex9_base context fields. No option.
+
+    Both functions hold the same code: save lp in s0, a0 = 5, ex9.it 1,
+    ex9.it 3, return through s0. Entry 1 is JAL with target field 0x290000, whose
+    target is 0x520000. Entry 3 is movi a0, 0x1234. The base is stated between
+    the two.
+-->
+<bytechunk space="ram" offset="0x500000" readonly="true">80de8405dd41dd43dd86</bytechunk>
+<bytechunk space="ram" offset="0x500020" readonly="true">80de8405dd41dd43dd86</bytechunk>
+<bytechunk space="ram" offset="0x520000" readonly="true">dd9e</bytechunk>
+<bytechunk space="ram" offset="0x540000" readonly="true">04218101492900004928002344001234</bytechunk>
+<symbol space="ram" offset="0x500000" name="unknown_base"/>
+<symbol space="ram" offset="0x500020" name="known_base"/>
+<symbol space="ram" offset="0x520000" name="target"/>
+</binaryimage>
+<script>
+  <com>lo fu unknown_base</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set context ex9_known 1</com>
+  <com>set context ex9_base 0x540000</com>
+  <com>lo fu known_base</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="NDS32 EX9 #1: without a base both uses stay opaque" min="2" max="2">ex9\(</stringmatch>
+<stringmatch name="NDS32 EX9 #2: with it, entry 1 is the call" min="1" max="1">target\(</stringmatch>
+<stringmatch name="NDS32 EX9 #3: with it, entry 3 is the returned constant" min="1" max="1">return 0x1234;</stringmatch>
+</decompilertest>

@@ -294,7 +294,7 @@ fn export_return_integer(ty: &crate::dtype::Datatype) -> Option<bool> {
             && !ty.is_variable_length()
             && crate::kuna_lang::OutLang::C
                 .speller()
-                .unknown_base(8, false, false)
+                .unknown_base(8, false, &crate::kuna_ctypes::CDataModel::ILP32)
                 .as_deref()
                 == Some("unsigned long long"))
         .then_some(false)
