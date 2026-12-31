@@ -306,3 +306,18 @@ fn a_unified_memory_is_unchanged() {
     let got = export(dir.path(), &t, &[("ram:0x200:rw".into(), &[0x12, 0x34, 0x56, 0x78])], WRITABLE);
     assert!(got.data.contains("dat_400:  ; 0x200\n  00000200: 12 34 "), "{}", got.data);
 }
+
+/// The processor spec names every CSR in a memory of its own. The file holds none.
+#[test]
+fn names_of_an_unmapped_memory_stay_out_of_the_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let (_, stderr, status) =
+        common::run_kuna(&["decompile-project", &common::fixture("fmt_riscv64"), "-o", out.to_str().unwrap()]);
+    assert_eq!(status, 0, "{stderr}");
+    let asm = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "asm")).expect("a listing");
+    let text = std::fs::read_to_string(asm).unwrap();
+    let data = text.split_once("; --- data ---").expect("a data tail").1;
+    assert!(!data.contains("csreg:"), "{data}");
+}
