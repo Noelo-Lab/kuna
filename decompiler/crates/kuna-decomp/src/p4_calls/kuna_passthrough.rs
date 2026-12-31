@@ -135,6 +135,8 @@
 //! counts it; past a filled run a stack slot needs the caller's own store into
 //! the first one ([`stores_first_stack_arg`]), and a register the callee's
 //! decode shows it never takes ends the list.
+//! A call that fills every stack parameter the callee states passes the registers
+//! in front of them that the callee uses, forwarded or not ([`passes_last`]).
 //!
 //! # The tail call's result
 //!
@@ -445,15 +447,30 @@ fn body_registers(data: &Funcdata, proto: &crate::fspec::FuncProto, entry: &Addr
     body_run(data, proto, entry, call).map(|(run, _)| run)
 }
 
-/// The general-purpose register entries of `model`'s input list, in order.
+/// The general-purpose register entries of `model`'s input list, in order. An
+/// entry over registers listed before it is another view of them (TriCore E4
+/// after D4 and D5), not a further argument.
+pub(crate) fn general_arg_entries(model: &crate::fspec::ProtoModel) -> Vec<&crate::fspec::ParamEntry> {
+    let mut out: Vec<&crate::fspec::ParamEntry> = Vec::new();
+    for e in model.input().get_entry() {
+        if e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+            && e.get_space().get_type() == spacetype::IPTR_PROCESSOR
+            && !out.iter().any(|b| {
+                e.get_base() <= b.get_base()
+                    && b.get_base() + b.get_size() as u64 <= e.get_base() + e.get_size() as u64
+            })
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// The storage of [`general_arg_entries`].
 pub(crate) fn general_arg_registers(model: &crate::fspec::ProtoModel) -> Vec<(Address, int4)> {
-    model
-        .input()
-        .get_entry()
-        .iter()
-        .filter(|e| e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL)
+    general_arg_entries(model)
+        .into_iter()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()))
-        .filter(|(a, _)| is_register(a))
         .collect()
 }
 
@@ -920,7 +937,14 @@ fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
         }
         if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
             let same = w.get_space().get_index() == v.get_space().get_index();
-            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+            if same
+                && w.get_space().range_contains(
+                    w.get_offset(),
+                    w.get_size().max(0) as u64,
+                    addr.get_offset(),
+                    size.max(0) as u64,
+                )
+            {
                 return true;
             }
         }
@@ -2845,19 +2869,34 @@ pub fn mark_forwarded(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId) {
     }
 }
 
-/// What `forceInactiveChain` reads where a trial of call spec `fc` is
-/// [`mark_forwarded`]: does the caller store into the first stack-argument slot
-/// ([`stores_first_stack_arg`]), which registers does the callee take
-/// ([`stated_registers`]), and which argument registers does its complete
-/// decode show it never takes?
-pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> (bool, Vec<Address>, Vec<Address>) {
+/// What `forceInactiveChain` reads at call spec `fc`: the registers the call may
+/// pass without a trial that shows it, and what the caller's stack store and the
+/// callee's body say about the ones behind them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ForwardedEvidence {
+    /// The caller fills the first stack-argument slot ([`stores_first_stack_arg`]).
+    pub stored: bool,
+    /// The registers the callee takes ([`stated_registers`]).
+    pub takes: Vec<Address>,
+    /// The argument registers the callee's complete decode shows it never takes.
+    pub untaken: Vec<Address>,
+    /// The registers the call passes because it fills the stack parameters behind
+    /// them ([`passes_last`]).
+    pub before_stack: Vec<Address>,
+    /// The stack parameters the callee states, where [`Self::before_stack`] names
+    /// a register: by that evidence, no other stack slot is an argument.
+    pub stated_stack: Vec<Address>,
+}
+
+/// The [`ForwardedEvidence`] of `fc`, empty where no trial is
+/// [`mark_forwarded`] and no register is passed by [`passes_last`].
+pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> ForwardedEvidence {
     let active = fc.active_input();
-    if !(0..active.get_num_trials()).any(|i| active.get_trial(i).is_forwarded()) {
-        return (false, Vec::new(), Vec::new());
+    let (before_stack, stated_stack) = passes_last(data, fc).unwrap_or_default();
+    if before_stack.is_empty() && !(0..active.get_num_trials()).any(|i| active.get_trial(i).is_forwarded()) {
+        return ForwardedEvidence::default();
     }
-    let stored = data.kuna_passthrough_stack_arg_calls().contains(&fc.get_op());
     let entry = fc.get_entry_address();
-    let takes = stated_registers(data, fc.proto(), entry, fc.get_op()).unwrap_or_default();
     let untaken = match data.kuna_callee_entry_dead(entry) {
         Some(dead) if fc.proto().has_model() => general_arg_registers(fc.proto().model())
             .into_iter()
@@ -2866,7 +2905,58 @@ pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> (bool, 
             .collect(),
         _ => Vec::new(),
     };
-    (stored, takes, untaken)
+    ForwardedEvidence {
+        stored: data.kuna_passthrough_stack_arg_calls().contains(&fc.get_op()),
+        takes: stated_registers(data, fc.proto(), entry, fc.get_op()).unwrap_or_default(),
+        untaken,
+        before_stack,
+        stated_stack,
+    }
+}
+
+/// The registers the callee of `fc` takes, when the caller fills every stack
+/// parameter the callee states, with those: the call then passes the registers in
+/// front of them as well. Another slot in front of the last of them may be padding
+/// or the caller's scratch space, and no argument list is built over it.
+///
+/// The callee's body has to read or store each register. One it never touches may
+/// be the padding in front of an aligned 64-bit argument. A store is enough: a
+/// callee that keeps a parameter in its frame does nothing else with the register.
+fn passes_last(data: &Funcdata, fc: &FuncCallSpecs) -> Option<(Vec<Address>, Vec<Address>)> {
+    let entry = fc.get_entry_address();
+    if !data.get_arch().pass_through || entry == data.get_address() || fc.is_input_locked() || fc.is_dotdotdot() {
+        return None;
+    }
+    let stated = data.kuna_binding_statement(entry).filter(|s| s.vararg_tail.is_empty() && s.spilled.is_empty())?;
+    let stack = filled_stack(&stated.inputs, fc.active_input())?;
+    let registers: Vec<Address> = stated
+        .inputs
+        .iter()
+        .filter(|(a, n, _)| is_register(a) && crate::kuna_entryreads::callee_takes(data, entry, a, *n, false))
+        .map(|(a, _, _)| a.clone())
+        .collect();
+    (!registers.is_empty()).then_some((registers, stack))
+}
+
+/// The stack slots of the parameters `inputs`, when the last parameter is one,
+/// an active trial of `active` fills each, and no other stack trial in front of
+/// the last is still open.
+fn filled_stack<T>(inputs: &[(Address, int4, T)], active: &crate::fspec::ParamActive) -> Option<Vec<Address>> {
+    let on_stack = crate::p4_calls::kuna_stackarggap::address_is_spacebase;
+    let trials = || (0..active.get_num_trials()).map(|i| active.get_trial(i));
+    let (last, _, _) = inputs.last().filter(|(a, _, _)| on_stack(a))?;
+    let mut stack = Vec::new();
+    for (addr, size, _) in inputs.iter().filter(|(a, _, _)| on_stack(a)) {
+        if !trials().any(|t| t.is_active() && t.get_address() == addr && t.get_size() >= *size) {
+            return None;
+        }
+        stack.push(addr.clone());
+    }
+    let open = trials().any(|t| {
+        let a = t.get_address();
+        on_stack(a) && a.get_offset() < last.get_offset() && !t.is_definitely_not_used() && !stack.contains(a)
+    });
+    (!open).then_some(stack)
 }
 
 /// Is `vn` the function's own incoming integer register `[addr, addr+size)`

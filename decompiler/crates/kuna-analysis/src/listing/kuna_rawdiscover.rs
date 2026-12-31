@@ -39,6 +39,7 @@ use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::kuna_fasthash::FxHashSet;
+use kuna_decomp::kuna_pcread::{reads_own_pc, Facts};
 use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
 use kuna_sleigh::translate::{PcodeEmit, Translate};
 
@@ -118,9 +119,10 @@ pub fn discover(
     let thumb = arm32 && arch.input_arm_isa_override && arch.with_context_db(|db| {
         db.get_variable_value(b"TMode", &Address::new(Rc::clone(code_space), seeds[0])).ok()
     }) == Some(1);
+    let pc_reads = Facts::new(arch);
     let mut roots: Vec<u64> = seeds.to_vec();
     roots.extend(crate::loader::kuna_realmodecs::without_commits(arch, translate, || {
-        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, || {});
+        let swept = sweep_call_targets(translate, code_space, exec_ranges, mz, pc_reads.as_ref(), || {});
         match mz {
             Some(mz) => swept
                 .into_iter()
@@ -266,6 +268,7 @@ pub(super) fn sweep_call_targets(
     code_space: &Rc<AddrSpace>,
     exec_ranges: &[(u64, u64)],
     mz: Option<&MzEvidence>,
+    pc_reads: Option<&Facts>,
     mut observe_decode: impl FnMut(),
 ) -> Vec<u64> {
     // An instruction can never start off the language's alignment, so that is
@@ -299,6 +302,11 @@ pub(super) fn sweep_call_targets(
                 if run.step(mz, vma, len, &c.flow) {
                     out.extend(c.calls().iter().copied().filter(|t| in_ranges(exec_ranges, *t)));
                 }
+            } else if out.len() == before + 1
+                && reads_own_pc(pc_reads, translate, &Address::new(Rc::clone(code_space), vma), out[before])
+            {
+                // The target is the next code of the same function.
+                out.truncate(before);
             }
             vma = vma.saturating_add(u64::from(len));
         }
@@ -316,6 +324,10 @@ struct CallTargets<'a> {
 }
 
 impl PcodeEmit for CallTargets<'_> {
+    fn only_direct_calls(&self) -> bool {
+        true
+    }
+
     fn dump(&mut self, _addr: &Address, op: OpCode, _out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
         if op != OpCode::CPUI_CALL {
             return;

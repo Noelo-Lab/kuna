@@ -30,7 +30,9 @@ export function createDialogs({ pop, toasts }) {
 
   /**
    * Open a form. `fields`: `[{name, label, value, placeholder, list, textarea,
-   * validate(value, values)}]`; `warn(values)` returns a non-blocking note.
+   * options, validate(value, values)}]`; `options` (`[{value, label,
+   * disabled}]`) makes a menu that starts on `placeholder`; `warn(values)`
+   * returns a non-blocking note.
    * Resolves with the field values, or null when cancelled.
    */
   function openPopover({ anchorEl = null, title, note = '', fields = [], submitLabel = 'Apply', warn = null, danger = false }) {
@@ -47,7 +49,10 @@ export function createDialogs({ pop, toasts }) {
         }
         const common = `id="${id}" name="${escapeHtml(f.name)}" autocomplete="off" autocapitalize="off" spellcheck="false"` +
           `${f.placeholder ? ` placeholder="${escapeHtml(f.placeholder)}"` : ''}${i === 0 ? ' data-first="1"' : ''}`;
-        const input = f.textarea
+        const input = f.options
+          ? `<select ${common}><option value="">${escapeHtml(f.placeholder ?? '')}</option>` +
+            f.options.map((o) => `<option value="${escapeHtml(o.value)}"${o.disabled ? ' disabled' : ''}>${escapeHtml(o.label)}</option>`).join('') + '</select>'
+          : f.textarea
           ? `<textarea ${common} rows="3">${escapeHtml(f.value ?? '')}</textarea>`
           : `<input ${common}${listAttr} value="${escapeHtml(f.value ?? '')}">`;
         return `<label class="d2f"><span>${escapeHtml(f.label)}</span>${input}</label>`;

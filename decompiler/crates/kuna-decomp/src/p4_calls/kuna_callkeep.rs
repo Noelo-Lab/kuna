@@ -190,8 +190,8 @@ pub(crate) fn return_storage(data: &Funcdata, proto: &crate::fspec::FuncProto) -
     out
 }
 
-/// Record, for `entry` (a direct call target whose own walk `walk` stopped at
-/// a returning call), the union of the writes of its call tree.
+/// Record, for `entry` (a direct call target whose own walk `walk` stopped at a
+/// returning call or at its bounds), the union of the writes of its call tree.
 ///
 /// Only the void-helper arm reads the tree, and it needs every byte of the
 /// call's return storage (`storage`) untouched, so a tree is not read when the

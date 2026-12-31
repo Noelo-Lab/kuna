@@ -18,9 +18,11 @@ pub mod kuna_calleefloatreads; // (kuna) pass a float argument register an unsta
 pub mod kuna_laneglue; // (kuna) a trial read out of a wider register is followed through heritage's lane joins
 pub mod kuna_quotientreturn; // (kuna) a division's quotient is no return value when the float return is computed from its remainder
 pub mod kuna_floatlane; // (kuna) an x86-64 float return is the low lane of xmm0, not the register half around it
+pub mod kuna_pairleftover; // (kuna) the upper word a wide result leaves behind is no half of the return value
 pub mod kuna_zerofillreturn; // (kuna) the zero a narrow write leaves in a returned q register's upper half is no part of the value
 pub mod kuna_zerocallregs; // (kuna) a register a -fzero-call-used-regs epilogue clears is no part of the return value
 pub mod kuna_calleepreserves; // (kuna) the decoded callee's writes narrow the cspec killedbycall set
+pub mod kuna_restoredreturn; // (kuna) a register a context restore reloads is no result of the function
 pub mod kuna_callretpair; // (kuna) complete the two-register CALL output arm on any image, not just a Rust one
 pub mod kuna_x87intrinsic; // (kuna) the MSVC x87 one-operand intrinsics' ST0 model
 pub mod kuna_calleereginputs; // (kuna) an x86-32 callee's register inputs choose its model
@@ -35,6 +37,7 @@ pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer i
 pub mod kuna_delphiregister; // (kuna) the stack and ECX around the calls of a Delphi program
 pub mod kuna_hostpop; // (kuna) a Ghidra-sent callee pop yields to the callee's returns and the caller's stack
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
+pub mod kuna_callerbalance; // (kuna) the caller's own returns prove what an undeclared callee pops
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
 pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register
@@ -67,6 +70,7 @@ pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes t
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
+mod kuna_leftover;
 pub mod kuna_passthrough; // (kuna) a register forwarded untouched to a callee that reads it is a parameter
 pub mod kuna_pltlocal; // (kuna) a call through a PLT stub bound to the image's own definition calls that definition
 pub mod kuna_mixedtailret; // (kuna) a value returned beside a claimed tail-call result is returned too
@@ -103,8 +107,10 @@ pub mod kuna_armfloatreturn; // (kuna) an ARM hard-float function returns and ta
 pub mod kuna_x87return;
 pub mod kuna_narrowext; // (kuna) a narrow integer argument or return value is extended as the ABI states
 pub mod kuna_narrowret; // (kuna) a call reads the narrow value its callee returns zero-extended
+pub(crate) mod kuna_highbyteret;
 pub mod kuna_wordreturn; // (kuna) a constant a 32-bit write leaves in the 64-bit return register is the returned word
 pub mod kuna_narrowargs; // (kuna) a parameter whose body reads only its low bytes is declared that narrow
+pub mod kuna_forwardedargs; // (kuna) the argument registers an indirect call may only forward
 pub mod kuna_entryreads; // (kuna) the incoming registers a function's own body reads
 pub mod kuna_callerargs; // (kuna) a 32-bit ARM parameter every caller passes narrow is declared that narrow
 pub mod kuna_typedcallabi; // (kuna) a declared function-pointer prototype only under the image's float convention
@@ -122,6 +128,7 @@ pub mod kuna_varargtransfer;
 pub mod kuna_varargforward; // (kuna) a declared parameter forwarded unchanged to a variadic call
 pub mod kuna_stackpadarg; // (kuna) a stack argument slot whose upper bytes only pad an int
 pub mod kuna_varargsharedfloat; // (kuna) a counted variadic double that also feeds an earlier argument
+pub(crate) mod kuna_returnscratch;
 pub mod kuna_voidret; // (kuna) a function whose result a caller reads returns it
 pub mod kuna_callerreads; // (kuna) a function decompiled alone returns what its callers read
 pub mod kuna_callwide;

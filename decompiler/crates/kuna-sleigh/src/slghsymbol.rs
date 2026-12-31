@@ -18,7 +18,7 @@
 //! lossily to UTF-8 (`.sla` identifiers are ASCII).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +40,8 @@ use crate::slghpatexpress::{
 use crate::slghpattern::{DisjointPattern, Pattern};
 use crate::semantics::{ConstTpl, ConstType, ConstructTpl, VarnodeTpl};
 
+#[path = "kuna_contextfetch.rs"]
+mod kuna_contextfetch;
 #[path = "kuna_operandplan.rs"]
 pub(crate) mod kuna_operandplan;
 
@@ -98,6 +100,11 @@ pub trait SymbolWalker: PatternExpressionContext {
 pub trait SymbolWalkerChange: SymbolWalker {
     /// C++ `walker.getParserContext()->setContextWord(i,val,mask)`.
     fn set_context_word(&mut self, i: i32, val: u32, mask: u32);
+    /// Read a complete span at an instruction-space word address. Walkers
+    /// without a mapped image cannot supply any such span.
+    fn fetch_context_bytes(&mut self, _word: i64, _dst: &mut [u8]) -> KunaResult<bool> {
+        Ok(false)
+    }
     /// C++ `walker.getParserContext()->addCommit(sym,num,mask,flow,point)`:
     /// `sym` is passed as its symbol id; the implementor supplies the
     /// current point (`walker.getPoint()`) itself.
@@ -919,6 +926,69 @@ pub struct ContextOp {
     shift: i32,
 }
 
+/// Reject a context expression that needs what the parse has not found yet: an
+/// operand's offset, or the address of the next instruction, whether named
+/// directly or through the definitions of its operands.
+fn validate_context_expression(patexp: &PatternExpression, table: &SymbolTable) -> KunaResult<()> {
+    const NEXT: &str = "Cannot use 'inst_next' or 'inst_next2' to set context variable";
+    let mut values: Vec<&PatternValue> = Vec::new();
+    patexp.list_values(&mut values); // Get all the expression tokens
+    let mut seen = BTreeSet::new();
+    let mut nested: Vec<&PatternValue> = Vec::new();
+    for value in values {
+        let val = match value {
+            PatternValue::EndInstructionValue(_) | PatternValue::Next2InstructionValue(_) => {
+                return Err(KunaError::sleigh(NEXT));
+            }
+            PatternValue::OperandValue(val) => val,
+            _ => continue,
+        };
+        // Certain operands cannot be used in context expressions
+        // because these are evaluated BEFORE the operand offset
+        // has been recovered. If the offset is not relative to
+        // the base constructor, then we throw an error
+        if !table.operand_value_is_constructor_relative(val)? {
+            return Err(KunaError::sleigh(format!(
+                "{}: cannot be used in context expression",
+                name_text(table.operand_value_name(val)?)
+            )));
+        }
+        nested.push(value);
+        while let Some(value) = nested.pop() {
+            let uses_next = match value {
+                PatternValue::EndInstructionValue(_) | PatternValue::Next2InstructionValue(_) => true,
+                PatternValue::OperandValue(operand) => {
+                    let ct = table.get_constructor(ConstructorRef {
+                        table_id: operand.table_id(),
+                        ct_id: operand.ct_id(),
+                    })?;
+                    let id = ct.get_operand(operand.index())?;
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    let symbol = table.operand_symbol(id)?;
+                    if let Some(definition) = symbol.get_defining_expression() {
+                        definition.list_values(&mut nested);
+                        false
+                    } else if let Some(id) = symbol.get_defining_symbol() {
+                        matches!(table.symbol(id)?.kind(), SymbolKind::End(_) | SymbolKind::Next2(_))
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if uses_next {
+                return Err(KunaError::sleigh(format!(
+                    "{}: {NEXT}",
+                    name_text(table.operand_value_name(val)?)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ContextOp {
     /// C++ `ContextOp(int4 startbit,int4 endbit,PatternExpression *pe)`.
     pub fn new(startbit: i32, endbit: i32, pe: PatternExpression) -> KunaResult<ContextOp> {
@@ -947,30 +1017,13 @@ impl ContextOp {
 
     /// C++ `ContextOp::validate`: error if the expression uses an operand
     /// that is not constructor-relative (such operands are evaluated BEFORE
-    /// their offset is recovered).
+    /// their offset is recovered), or one defined with the next address.
     pub fn validate(&self, table: &SymbolTable) -> KunaResult<()> {
         let patexp = self
             .patexp
             .as_ref()
             .ok_or_else(|| KunaError::sleigh("context op has no expression (not decoded)"))?;
-        let mut values: Vec<&PatternValue> = Vec::new();
-        patexp.list_values(&mut values); // Get all the expression tokens
-        for value in values {
-            let PatternValue::OperandValue(val) = value else {
-                continue;
-            };
-            // Certain operands cannot be used in context expressions
-            // because these are evaluated BEFORE the operand offset
-            // has been recovered. If the offset is not relative to
-            // the base constructor, then we throw an error
-            if !table.operand_value_is_constructor_relative(val)? {
-                return Err(KunaError::sleigh(format!(
-                    "{}: cannot be used in context expression",
-                    name_text(table.operand_value_name(val)?)
-                )));
-            }
-        }
-        Ok(())
+        validate_context_expression(patexp, table)
     }
 
     /// C++ `ContextOp::apply`.
@@ -1090,14 +1143,15 @@ impl ContextCommit {
     }
 }
 
-/// The C++ `ContextChange` virtual base over its two subclasses (the
-/// `clone()` virtual becomes `derive(Clone)`).
+/// An action on context while the constructor tree is being built.
 #[derive(Debug, Clone)]
 pub enum ContextChange {
     /// C++ `ContextOp`.
     Op(ContextOp),
     /// C++ `ContextCommit`.
     Commit(ContextCommit),
+    /// Read local fields from an indexed instruction encoding.
+    Fetch(Box<kuna_contextfetch::ContextFetch>),
 }
 
 impl ContextChange {
@@ -1105,6 +1159,7 @@ impl ContextChange {
     pub fn validate(&self, table: &SymbolTable) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.validate(table),
+            ContextChange::Fetch(fetch) => fetch.validate(table),
             ContextChange::Commit(_) => Ok(()),
         }
     }
@@ -1113,6 +1168,7 @@ impl ContextChange {
     pub fn apply(&self, walker: &mut (impl SymbolWalkerChange + ?Sized)) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.apply(walker),
+            ContextChange::Fetch(fetch) => fetch.apply(walker),
             ContextChange::Commit(c) => {
                 c.apply(walker);
                 Ok(())
@@ -1124,6 +1180,10 @@ impl ContextChange {
     pub fn encode(&self, encoder: &mut dyn Encoder) -> KunaResult<()> {
         match self {
             ContextChange::Op(op) => op.encode(encoder),
+            ContextChange::Fetch(fetch) => {
+                fetch.encode(encoder);
+                Ok(())
+            }
             ContextChange::Commit(c) => {
                 c.encode(encoder);
                 Ok(())
@@ -1651,6 +1711,8 @@ impl Constructor {
             } else if subel == sla::ELEM_CONTEXT_OP {
                 let c_op = ContextOp::decode(decoder, resolver)?;
                 ct.context.push(ContextChange::Op(c_op));
+            } else if subel == sla::ELEM_CONTEXT_FETCH {
+                ct.context.push(kuna_contextfetch::ContextFetch::decode(decoder, resolver)?);
             } else if subel == sla::ELEM_COMMIT {
                 let c_op = ContextCommit::decode(decoder)?;
                 ct.context.push(ContextChange::Commit(c_op));
@@ -2707,9 +2769,8 @@ impl SleighSymbol {
                             ContextChange::Commit(commit) => {
                                 commit.set_sym(map(commit.get_sym()));
                             }
-                            ContextChange::Op(op) => {
-                                op.remap_table_id(&map);
-                            }
+                            ContextChange::Op(op) => op.remap_table_id(&map),
+                            ContextChange::Fetch(f) => f.address.remap_table_id(&map),
                         }
                     }
                 }
@@ -4239,8 +4300,10 @@ impl SymbolTable {
         // through the handmap (C++ shares the operand's localexp pointer; the
         // kuna port clones it into the ContextOp, so it must be remapped here).
         for cc in ct.context.iter_mut() {
-            if let ContextChange::Op(op) = cc {
-                op.remap_operand_index(&handmap);
+            match cc {
+                ContextChange::Op(op) => op.remap_operand_index(&handmap),
+                ContextChange::Fetch(f) => f.address.remap_operand_index(&handmap),
+                ContextChange::Commit(_) => {}
             }
         }
         ct.handmap = handmap;

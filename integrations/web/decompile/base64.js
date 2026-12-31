@@ -21,8 +21,16 @@ export function decodeBase64(text) {
   return bytes;
 }
 
+/** Whether `bytes` read as Intel HEX: text whose first record mark is `:`. */
+export function isIntelHex(bytes) {
+  let i = 0;
+  while (i < bytes.length && (bytes[i] === 0x20 || (bytes[i] >= 0x09 && bytes[i] <= 0x0d && bytes[i] !== 0x0b))) i++;
+  return bytes[i] === 0x3a;
+}
+
 /** A file name for pasted bytes, from their format's magic number. */
 export function pastedName(bytes) {
+  if (isIntelHex(bytes)) return 'pasted.hex';
   const at = (...m) => m.every((b, i) => bytes[i] === b);
   if (at(0x7f, 0x45, 0x4c, 0x46)) return 'pasted.elf';
   if (at(0x4d, 0x5a)) return 'pasted.exe';

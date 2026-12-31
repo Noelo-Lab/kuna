@@ -17,14 +17,24 @@
 //!     (`flow.rs:1067-1109`). Always test `is_constant()` first.
 //!  2. **fall-through is decided by the LAST op, not the first.** An
 //!     instruction's *targets* come from every op, but its *fall-through* is the
-//!     last-op test only: it falls through UNLESS the last op is
+//!     last-op test: it falls through UNLESS the last op is
 //!     BRANCH / BRANCHIND / RETURN (`flow.rs:1170-1183`). An instruction that
-//!     emits NO ops falls through.
+//!     emits NO ops falls through. So does one that can take a relative branch
+//!     past its last op: Hexagon's `if (p0) jump` is a `CBRANCH` over its own
+//!     `BRANCH`. Its form is that of any conditional branch. In front of a RETURN
+//!     or a BRANCHIND, the next instruction is one of the `flows`, as it is for
+//!     ARM's `popeq {pc}`.
 //!  3. **delay slots are already folded into `len`** by `one_instruction`, so
 //!     `fall_vma = vma + len` is correct — never re-decode the delay slot.
 
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
+use kuna_decomp::kuna_pcread::{reads_own_pc, Facts};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::translate::Translate;
 
 use super::model::{FlowKind, FlowType, RawOp};
 
@@ -68,12 +78,25 @@ pub(super) struct FlowCapture {
     call_count: usize,
     conditional: smallvec::SmallVec<[usize; 2]>,
     last_stops: bool,
+    /// How many ops were recorded.
+    ops: i64,
+    /// The relative branches among them: the op and the op it goes to.
+    relative: smallvec::SmallVec<[(i64, i64); 2]>,
+    /// The ops no later op follows: BRANCH, BRANCHIND and RETURN.
+    stops: smallvec::SmallVec<[i64; 2]>,
 }
 
 impl FlowCapture {
     #[inline]
     pub(super) fn record(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
         self.last_stops = matches!(opcode, OpCode::CPUI_BRANCH | OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN);
+        if matches!(opcode, OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCH) {
+            self.relative.extend(relative_input(input).and_then(|by| Some((self.ops, self.ops.checked_add(by)?))));
+        }
+        if self.last_stops {
+            self.stops.push(self.ops);
+        }
+        self.ops += 1;
         let flow = &mut self.flow;
         let flows = &mut self.flows;
         match opcode {
@@ -131,23 +154,74 @@ impl FlowCapture {
         }
     }
 
+    /// Does a path from the first op take a relative branch past the last one?
+    fn skips_to_end(&self) -> bool {
+        if !self.relative.iter().any(|&(_, to)| to == self.ops) {
+            return false;
+        }
+        let mut entered: smallvec::SmallVec<[i64; 4]> = smallvec::smallvec![0];
+        let mut next = 0;
+        while let Some(&start) = entered.get(next) {
+            next += 1;
+            let stop = self.stops.iter().copied().find(|&at| at >= start).unwrap_or(self.ops);
+            for &(at, to) in &self.relative {
+                if (start..=stop).contains(&at) && !entered.contains(&to) {
+                    entered.push(to);
+                }
+            }
+        }
+        entered.contains(&self.ops)
+    }
+
     pub(super) fn finish(self, vma: u64, len: u32) -> Classified {
-        let Self { mut flow, mut flows, call_count, conditional, last_stops } = self;
+        let skips = self.last_stops && self.skips_to_end();
+        let Self { mut flow, mut flows, call_count, conditional, last_stops, .. } = self;
         let fall_vma = vma.wrapping_add(u64::from(len));
-        flow.has_fallthrough = !last_stops;
+        let past_branch = skips && flow.kind == FlowKind::UnconditionalBranch;
+        flow.has_fallthrough = !last_stops || past_branch;
         let fall_through = flow.has_fallthrough.then_some(fall_vma);
-        if flow.is_call && flow.has_fallthrough {
+        // An absolute skip to the next instruction is the same way on.
+        if skips || flow.is_call && flow.has_fallthrough {
             for &index in conditional.iter().rev() {
                 if flows[call_count + index] == fall_vma {
                     flows.remove(call_count + index);
                 }
             }
         }
+        if past_branch && flow.is_conditional {
+            flow.kind = FlowKind::ConditionalBranch;
+        }
+        if skips && !past_branch {
+            flows.push(fall_vma);
+        }
         Classified { flow, flows, call_count, fall_through }
     }
 }
 
 impl Classified {
+    /// Follow a call that only reads the PC as the branch it is
+    /// ([`kuna_decomp::kuna_pcread`]), so its target is no function. One of the
+    /// `entries` is a function on other evidence and keeps the call.
+    pub(super) fn follow_pc_read(
+        &mut self,
+        facts: Option<&Facts>,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        vma: u64,
+        entries: &[u64],
+    ) {
+        let &[target] = self.calls() else { return };
+        if !reads_own_pc(facts, translate, &Address::new(Rc::clone(code_space), vma), target)
+            || entries.contains(&target)
+        {
+            return;
+        }
+        self.flow = FlowType { kind: FlowKind::UnconditionalBranch, is_jump: true, ..Default::default() };
+        self.flows.truncate(1);
+        self.call_count = 0;
+        self.fall_through = None;
+    }
+
     pub(crate) fn calls(&self) -> &[u64] {
         &self.flows[..self.call_count]
     }
@@ -201,6 +275,14 @@ impl Classified {
 /// absent.
 pub(super) fn absolute_branch_target(op: &RawOp) -> Option<u64> {
     absolute_input(op.in0.as_ref())
+}
+
+/// How many ops ahead a p-code-relative branch goes, or `None` for a branch to
+/// a code address.
+fn relative_input(input: Option<&VarnodeData>) -> Option<i64> {
+    let input = input?;
+    let unused = 64 - 8 * input.size.clamp(1, 8);
+    input.get_addr().is_constant().then(|| (input.get_addr().get_offset() as i64) << unused >> unused)
 }
 
 fn absolute_input(input: Option<&VarnodeData>) -> Option<u64> {
@@ -442,9 +524,8 @@ mod tests {
     #[test]
     fn constant_space_branch_in0_is_not_a_target() {
         let (_ram, cst) = spaces();
-        // A relative BRANCH inside a multi-op instruction (offset 1 in the
-        // constant space ⇒ "the next p-code op", not VMA 0x1).
-        let ops = vec![op(OpCode::CPUI_BRANCH, Some(vn(&cst, 1)))];
+        // A relative BRANCH back to the first op of its own instruction.
+        let ops = vec![op(OpCode::CPUI_COPY, None), op(OpCode::CPUI_BRANCH, Some(vn(&cst, u64::MAX)))];
         let c = classify(&ops, 0x1000, 4);
         assert_eq!(c.flow.kind, FlowKind::UnconditionalBranch);
         assert!(
@@ -453,6 +534,93 @@ mod tests {
         );
         // Last op is BRANCH ⇒ still no fall-through.
         assert_eq!(c.fall_through, None);
+    }
+
+    /// Hexagon `if (p0) jump 0x2000`: a relative skip over its own BRANCH.
+    #[test]
+    fn a_relative_skip_over_a_branch_falls_through() {
+        let (ram, cst) = spaces();
+        let skip = |by| op(OpCode::CPUI_CBRANCH, Some(VarnodeData { size: 4, ..vn(&cst, by) }));
+        let jump = |to| op(OpCode::CPUI_BRANCH, Some(vn(&ram, to)));
+        let c = classify(&[skip(2), jump(0x2000)], 0x1000, 4);
+        assert_eq!(c.flow.kind, FlowKind::ConditionalBranch);
+        assert!(c.flow.is_conditional && c.flow.has_fallthrough);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000], Some(0x1004)));
+
+        // Two in one packet: the first skip lands on the second.
+        let c = classify(&[skip(2), jump(0x2000), skip(2), jump(0x3000)], 0x1000, 8);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000, 0x3000], Some(0x1008)));
+
+        // The last jump is taken whenever it is reached.
+        let c = classify(&[skip(2), jump(0x2000), jump(0x3000)], 0x1000, 8);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000, 0x3000], None));
+    }
+
+    /// Hexagon `if (p0) jumpr r31`: the skip has the form of ARM's `bxne lr`.
+    #[test]
+    fn a_relative_skip_over_a_return_goes_to_the_next_instruction() {
+        let (_ram, cst) = spaces();
+        let ops = [op(OpCode::CPUI_CBRANCH, Some(vn(&cst, 2))), op(OpCode::CPUI_RETURN, None)];
+        let c = classify(&ops, 0x1000, 4);
+        assert!(c.flow.is_terminal);
+        assert_eq!((c.flows, c.fall_through), (vec![0x1004], None));
+    }
+
+    /// A skip behind a jump that is always taken is never reached.
+    #[test]
+    fn an_unreachable_relative_skip_is_no_fall_through() {
+        let (ram, cst) = spaces();
+        let skip = || op(OpCode::CPUI_CBRANCH, Some(vn(&cst, 2)));
+        let ret = || op(OpCode::CPUI_RETURN, None);
+        let external = op(OpCode::CPUI_BRANCH, Some(vn(&ram, 0x2000)));
+        let c = classify(&[external, skip(), ret()], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000], None));
+        let over = op(OpCode::CPUI_BRANCH, Some(vn(&cst, 2)));
+        let c = classify(&[over, skip(), ret()], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![], None));
+        // A relative branch into it makes it reachable.
+        let into = op(OpCode::CPUI_CBRANCH, Some(vn(&cst, 2)));
+        let external = op(OpCode::CPUI_BRANCH, Some(vn(&ram, 0x2000)));
+        let c = classify(&[into, external, skip(), ret()], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000, 0x1004], None));
+    }
+
+    /// The next instruction is one way on, however many skips lead there.
+    #[test]
+    fn two_skips_to_the_next_instruction_are_one_edge() {
+        let (ram, cst) = spaces();
+        let absolute = || op(OpCode::CPUI_CBRANCH, Some(vn(&ram, 0x1004)));
+        let relative = || op(OpCode::CPUI_CBRANCH, Some(vn(&cst, 2)));
+        let c = classify(&[absolute(), relative(), op(OpCode::CPUI_RETURN, None)], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![0x1004], None));
+        let c = classify(&[absolute(), relative(), op(OpCode::CPUI_BRANCH, Some(vn(&ram, 0x2000)))], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![0x2000], Some(0x1004)));
+    }
+
+    /// A call in the same instruction drops the absolute skips as well, once.
+    #[test]
+    fn a_call_and_two_skips_in_front_of_a_branch_keep_the_other_edges() {
+        let (ram, cst) = spaces();
+        let branch = |opcode, to| op(opcode, Some(vn(&ram, to)));
+        let relative = op(OpCode::CPUI_CBRANCH, Some(vn(&cst, 2)));
+        for targets in [vec![0x2000], vec![0x2000, 0x3000]] {
+            let mut ops = vec![branch(OpCode::CPUI_CALL, 0x4000), branch(OpCode::CPUI_CBRANCH, 0x1004)];
+            if let [taken, _] = targets[..] {
+                ops.push(branch(OpCode::CPUI_CBRANCH, taken));
+            }
+            ops.extend([relative.clone(), branch(OpCode::CPUI_BRANCH, targets[targets.len() - 1])]);
+            let c = classify(&ops, 0x1000, 4);
+            assert_eq!((c.calls(), c.branches()), (&[0x4000][..], &targets[..]));
+            assert_eq!(c.fall_through, Some(0x1004));
+        }
+    }
+
+    #[test]
+    fn a_relative_branch_out_of_range_goes_nowhere() {
+        let (_ram, cst) = spaces();
+        let far = op(OpCode::CPUI_CBRANCH, Some(vn(&cst, i64::MAX as u64)));
+        let c = classify(&[op(OpCode::CPUI_COPY, None), far, op(OpCode::CPUI_RETURN, None)], 0x1000, 4);
+        assert_eq!((c.flows, c.fall_through), (vec![], None));
     }
 
     /// An ordinary multi-op instruction (no flow break): falls through, no
