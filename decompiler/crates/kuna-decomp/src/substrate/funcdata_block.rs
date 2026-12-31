@@ -3823,6 +3823,17 @@ impl Funcdata {
     /// is dead and removed by later dead-code; W3 has no such later pass yet, so
     /// this method returns `Err` if a branch op would be stranded).
     pub fn splice_block_basic(&mut self, bl: BlockId) -> KunaResult<()> {
+        self.splice_block_only(bl)?;
+        self.bb_set_order(bl);
+        self.structure_reset();
+        Ok(())
+    }
+
+    /// (kuna) [`Self::splice_block_basic`] without [`Self::bb_set_order`] and
+    /// [`Self::structure_reset`], which the caller does after its last splice. Until then
+    /// loops and dominators are out of date. The order of ops holds, and so does a reverse
+    /// post-order of blocks, as `bl` is right in front of the block that joins it.
+    pub fn splice_block_only(&mut self, bl: BlockId) -> KunaResult<()> {
         // Validate the single-out / single-in chain.
         let outbl = {
             let mut o: Option<BlockId> = None;
@@ -3866,16 +3877,11 @@ impl Funcdata {
                 self.bb_remove_op(outbl, op);
                 self.bb_insert_op(op, bl, None); // append at end; reparents + reorders
             }
-            // bl->setOrder() is implied by the per-insert ordering; force a clean
-            // recompute to mirror the C++ trailing `bl->setOrder()`.
-            self.bb_set_order(bl);
         }
 
         self.merge_basic_range(bl, outbl); // Update the address cover
         let graph = self.bblocks_root_pub();
-        self.bblocks_mut().splice_block(graph, bl)?;
-        self.structure_reset();
-        Ok(())
+        self.bblocks_mut().splice_block(graph, bl)
     }
 
     // -----------------------------------------------------------------------
@@ -5107,6 +5113,26 @@ mod tests {
         assert_eq!(fd.bb_ops(bl), vec![op_out]);
         // bl inherited outbl's out edge to succ.
         assert_eq!(fd.bblocks_ref().block(bl).get_out(0), succ);
+    }
+
+    /// Splices without a new structure leave the blocks in the order that a new one gives.
+    #[test]
+    fn splice_block_only_keeps_the_order_of_blocks() {
+        let mut fd = build_fd();
+        let root = fd.bblocks_root_pub();
+        let [a, b, c, left, right, end] = std::array::from_fn(|_| fd.bblocks_mut().new_block_basic(root));
+        for (from, to) in [(a, b), (b, c), (c, right), (c, left), (left, end), (right, end), (end, b)] {
+            fd.bblocks_mut().add_edge(from, to);
+        }
+        fd.bblocks_mut().set_start_block(root, a);
+        fd.structure_reset();
+        fd.splice_block_only(b).unwrap();
+        let order = |fd: &Funcdata| (0..fd.bblocks_get_size()).map(|i| fd.bblocks_get_block(i)).collect::<Vec<_>>();
+        let kept = order(&fd);
+        assert_eq!(kept.len(), 5);
+        fd.structure_reset();
+        assert_eq!(order(&fd), kept);
+        assert_eq!(fd.bblocks_ref().block(end).get_immed_dom(), Some(b));
     }
 
     #[test]
