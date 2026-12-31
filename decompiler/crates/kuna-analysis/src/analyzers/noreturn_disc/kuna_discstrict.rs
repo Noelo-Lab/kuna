@@ -37,7 +37,9 @@
 //!   compiler emitted no code to fall into (a `call` in the last bytes of a
 //!   section);
 //! - the successor is **another function's entry** — the compiler placed the next
-//!   function immediately after the call, leaving the caller no tail at all.
+//!   function immediately after the call, leaving the caller no tail at all. Not where
+//!   nothing names or calls either function: the cases of a switch whose table the walk
+//!   could not read are found that way, and one that ends in a call runs into the next.
 //!
 //! The terminal arm (a call with no fall-through VMA at all — a tail jump lowered
 //! to a call) stays in the caller, ahead of this test: it is a property of the call
@@ -57,17 +59,23 @@
 //! no such record, and `noreturn_propagate` (no threshold, seeded from the Known
 //! list) already covers the padding-tail wrapper shape that motivated the tally.
 
-use crate::listing::Listing;
+use crate::listing::{DiscoveredFunction, Listing};
 
-/// Does the fall-through address `fall` of a call to `callee` carry POSITIVE
+/// Does the fall-through address `fall` of the call at `call` to `callee` carry POSITIVE
 /// evidence that the callee never returns?
 ///
 /// True when the successor is data (outside every executable range) or is another
 /// function's entry. A successor that merely failed to decode is NOT evidence —
-/// that is the GH-312 narrowing; see the module docs.
-pub(super) fn successor_is_positive_evidence(listing: &Listing, fall: u64, callee: u64) -> bool {
+/// that is the GH-312 narrowing; see the module docs. Nor is an entry that was only
+/// guessed, behind a call in a function that was only guessed: these are the cases of
+/// a switch whose table the walk could not read, and one runs into the next.
+pub(super) fn successor_is_positive_evidence(listing: &Listing, call: u64, fall: u64, callee: u64) -> bool {
     if listing.is_data(fall) {
         return true;
     }
-    fall != callee && listing.function_at(fall).is_some()
+    let guessed = |f: &DiscoveredFunction| !f.from_symbol && f.name.is_none() && !listing.is_called(f.entry);
+    fall != callee
+        && listing
+            .function_at(fall)
+            .is_some_and(|next| !(guessed(next) && listing.function_containing(call).is_some_and(guessed)))
 }

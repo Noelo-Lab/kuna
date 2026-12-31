@@ -160,7 +160,7 @@ fn call_site_has_no_fallthrough(listing: &Listing, call_vma: u64, callee: u64) -
         // A call with no fall-through at all (a lowered tail jump) is evidence.
         return true;
     };
-    kuna_discstrict::successor_is_positive_evidence(listing, fall, callee)
+    kuna_discstrict::successor_is_positive_evidence(listing, call_vma, fall, callee)
 }
 
 /// Count the call sites of `callee` that show no valid fall-through (the evidence
@@ -343,6 +343,7 @@ fn discover_noreturn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listing::{DiscoveredFunction, FlowKind, FlowType, Insn, Reference};
 
     // The fixpoint convergence + threshold logic is exercised end-to-end by the
     // cross-crate `verify_noreturn_disc.rs` gate (a real x86-64 fixture with a
@@ -354,6 +355,58 @@ mod tests {
     #[test]
     fn threshold_is_three() {
         assert_eq!(EVIDENCE_THRESHOLD, 3);
+    }
+
+    /// Four pieces of code, each a call of 0x900 that runs into the next piece, whose entry
+    /// the listing has: the evidence that 0x900 never returns, with the names and callers
+    /// of the pieces that `edit` gives.
+    fn evidence(edit: impl Fn(&mut Vec<DiscoveredFunction>, &mut Vec<Reference>)) -> usize {
+        let pieces = [0x100, 0x105, 0x10a, 0x10f];
+        let call = |addr: u64| Insn {
+            addr,
+            len: 5,
+            call_count: 1,
+            fall_through: Some(addr + 5),
+            flow: FlowType { kind: FlowKind::Call, is_call: true, has_fallthrough: true, ..Default::default() },
+            flows: vec![0x900],
+            mnemonic: String::new().into(),
+            operands: String::new(),
+            pcode: None,
+        };
+        let entry = |entry: u64| DiscoveredFunction {
+            entry,
+            name: None,
+            from_symbol: false,
+            has_no_return: false,
+            call_fixup: None,
+        };
+        let refer = |from: u64, to: u64, kind| Reference { from, to, kind, op_index: None };
+        let mut funcs: Vec<_> = pieces.iter().chain(&[0x114, 0x900]).map(|&e| entry(e)).collect();
+        let mut refs: Vec<_> = pieces.iter().map(|&from| refer(from, 0x900, RefKind::Call)).collect();
+        refs.extend(pieces.iter().map(|&from| refer(from, from + 5, RefKind::Code)));
+        edit(&mut funcs, &mut refs);
+        let listing = Listing::from_model_for_test(pieces.map(call).to_vec(), funcs, Vec::new(), vec![(0, 0x1000)]);
+        no_fallthrough_evidence(&listing.with_refs_for_test(refs), 0x900)
+    }
+
+    #[test]
+    fn a_switch_case_that_runs_into_the_next_is_no_evidence() {
+        assert_eq!(evidence(|_, _| {}), 0);
+        let named = |funcs: &mut Vec<DiscoveredFunction>, _: &mut Vec<Reference>| {
+            for f in funcs {
+                f.name = Some(format!("f{:x}", f.entry));
+            }
+        };
+        assert_eq!(evidence(named), 4, "functions with names");
+        let called = |_: &mut Vec<DiscoveredFunction>, refs: &mut Vec<Reference>| {
+            refs.extend([0x100, 0x105, 0x10a, 0x10f].map(|to| Reference {
+                from: 0x800,
+                to,
+                kind: RefKind::Call,
+                op_index: None,
+            }));
+        };
+        assert_eq!(evidence(called), 4, "functions that are called, the last one before a guess");
     }
 
     #[test]
