@@ -300,6 +300,17 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   registerProgram baseline (`Architecture::reset_wire_defaults` + the DIV-77
   ghidra-mode preset layer) and then applies the deltas — a previously-sent
   non-default option reverts when the user sets it back to default.
+- **kuna's own options** have no wire element, and `DecompileProcess` spawns the
+  binary with no argument, so `KUNA_GHIDRA_OPTIONS` carries them: `NAME=VALUE`
+  settings separated by `;`, in the environment Ghidra passes on
+  (`kuna-ghidra/src/kuna_user_options.rs`). They are set on top of the preset
+  layer at registerProgram and again after each reset. A refused one (no such
+  option, an invalid or missing value, an option Ghidra itself sends,
+  `stackstruct=on`) is a `WARNING:` line under the banner of every function and
+  a `Warning:` line in the setOptions answer. It is not reported on
+  registerProgram's answer, where any text fails the program open. A P1 option
+  that acts while kuna loads a file has nothing to act on here: Ghidra loads the
+  program.
 - **The `Kuna v…` banner**: ghidra-mode prints a one-line plate comment
   (`/* Kuna v<MAJOR.MINOR> */`, the release `KUNA_VERSION` bake) at the top of
   every decompiled function so it is visible in the GUI that kuna is the active

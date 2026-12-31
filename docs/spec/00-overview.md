@@ -1030,6 +1030,12 @@ Four front-ends drive one engine assembly:
   would print as the function's return value. The preset holds `stackstruct`
   off because Java looks a structure up by its database id: a local typed with
   a synthesized one gets no type, and the window shows no C for the function.
+  A Ghidra user sets kuna options in the environment variable
+  `KUNA_GHIDRA_OPTIONS` (`NAME=VALUE;...`), since the wire carries only upstream
+  ones. They land on top of the preset at registerProgram and after every
+  `setOptions` reset, and a refused setting prints as a `WARNING:` plate comment
+  on every function
+  (`decompiler/crates/kuna-ghidra/src/kuna_user_options.rs (UserOptions)`).
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 

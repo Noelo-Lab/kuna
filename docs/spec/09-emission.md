@@ -1038,7 +1038,9 @@ those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
 and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
 a P8 structuring rewrite (`kuna_compactc.rs (RESTRUCTURE_SLUGS)`:
 `branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`,
-`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`)
+`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`;
+the `iteboolean` and `paramcopyhoist` notes have no slug and are known by the
+pass name that opens them)
 under either `warnstyle`, marking it emitted, and the brace-elision probe
 does not count it. Engine warnings (`no-return`, `jump-as-call`,
 `tail-call`, `int3-pad`, `outlined`, `warn:` texts) still print. A skipped

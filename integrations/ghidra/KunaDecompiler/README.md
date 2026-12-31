@@ -160,6 +160,43 @@ performs the swap and logs `Decompiler core is now KUNA: <path>` to the applicat
 log; if the binary is missing it shows an error dialog with the build/copy commands and
 leaves the stock core active.
 
+## Set kuna options
+
+Ghidra's Decompiler options hold only Ghidra's own settings. Name kuna's in the
+environment variable `KUNA_GHIDRA_OPTIONS`, as `NAME=VALUE` settings separated by `;`,
+before Ghidra starts:
+
+```bash
+KUNA_GHIDRA_OPTIONS="compactc=on" ./ghidraRun
+KUNA_GHIDRA_OPTIONS="compactc=comments;warnstyle=banner" ./ghidraRun
+```
+
+From Ghidra 12.1, `<GHIDRA_INSTALL_DIR>/support/launch.properties` can keep it, which
+also covers a launch from a desktop icon:
+
+```
+ENVVARS=KUNA_GHIDRA_OPTIONS=compactc=on
+```
+
+Write no space there: Ghidra's launcher would cut the value at it. A variable set in the
+shell wins over the file.
+
+The settings apply to every program, in the Decompiler window, scripts and
+`analyzeHeadless` alike, and to the file-drop seam below. `compactc on` prints C without
+storage comments and structuring notes, for a script that feeds an LLM; the
+`KUNA_BITCAST(F, T, x)` it prints reads the bytes of an `F` as a `T`. The names and
+values are those of `kuna decompile --option`: list them with `kuna catalog --search
+TEXT` or in [`docs/options.md`](../../../docs/options.md). An option that acts while
+kuna loads a file (phase P1, such as `listing` or `fid`) changes nothing here, since
+Ghidra loads the program.
+
+A setting kuna refuses is ignored and named at the top of every function:
+
+```c
+/* Kuna v1.1025 */
+/* WARNING: KUNA_GHIDRA_OPTIONS: "compctc=on" ignored: no such kuna option */
+```
+
 ## Verify
 
 - Run the bundled script `KunaCoreStatus.java` (Script Manager, category *Kuna*): it
