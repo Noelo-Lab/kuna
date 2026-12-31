@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A loop's condition does not wait for a loop that is gone.
+
+    With `loopcondhoist` the test of a loop is folded after the loops inside it. The
+    inner loop here is taken apart by gotos, so it never becomes one block. The test
+    of block 6 waited for it to the end and was printed without its `if`: control
+    always went on to block 7.
+
+    Blocks of 0x30 bytes from 0x1000. Each stores its number and then goes on; `in`
+    are globals at 0x3100.
+      1: go to 6
+      2: return
+      3: go to 7
+      4: return
+      5: if (in[4] == 0) go to 3
+      6: if (in[5] == 0) go to 4
+      7: switch (in[6] & 3)  1, 2, 2, 5
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+c7050030000001000000e9e1000000909090909090909090909090909090909090909090909090909090909090909090
+c7050430000002000000c390909090909090909090909090909090909090909090909090909090909090909090909090
+c7050830000003000000e9b1000000909090909090909090909090909090909090909090909090909090909090909090
+c7050c30000004000000c390909090909090909090909090909090909090909090909090909090909090909090909090
+c7051030000005000000a11031000085c00f8489ffffffe9140000009090909090909090909090909090909090909090
+c7051430000006000000a11431000085c00f8489ffffffe9140000009090909090909090909090909090909090909090
+c7051830000007000000a11831000083e003ff2485002000009090909090909090909090909090909090909090909090
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">
+001000003010000030100000c0100000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="f"/>
+</binaryimage>
+<script>
+  <com>load function f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPCONDWAIT #1: the test of the shared loop keeps its if" min="1" max="1">^  if \(!?dat_3114\) \{$</stringmatch>
+<stringmatch name="LOOPCONDWAIT #2: no test stands alone as a statement" min="0" max="0">^ *\(!?dat_31[0-9a-f]+\);</stringmatch>
+</decompilertest>

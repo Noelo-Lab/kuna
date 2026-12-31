@@ -28,6 +28,7 @@ import {
   birthOrder, describeRegister, newer, oldestClock,
 } from './replica.js';
 import { Group, MAX_REGISTERS, TIMERS } from './group.js';
+import { sameProgram } from './wire.js';
 
 const APPLY_MS = 16;
 const STALL_MS = 20000;
@@ -65,7 +66,7 @@ export class Sync {
   /**
    * `app`: the page (session(), binary(), fileMeta(), mode(), target(),
    * nameOf(addr), toast(), remoteChanged(), clearUndo(), shareStarted(),
-   * refresh(), endShared(), ownSession(hash, bytes, name), openShared()). `ui`: what
+   * refresh(), endShared(), ownSession(hash, bytes, name, processor), openShared()). `ui`: what
    * collab.js shows (nameOf(peer), remember, welcomed, fileProgress,
    * fileOpening, joined, joinFailed, mergeReplaced, roster, where, cursor,
    * ping, event); every hook is optional.
@@ -249,7 +250,7 @@ export class Sync {
     this.app.clearUndo();
     this.app.endShared();
     this.slot = 'own';
-    if (sid && meta && base && this.app.session() === session) this.kept = { sid, hash: meta.hash, session, replica, base };
+    if (sid && meta && base && this.app.session() === session) this.kept = { sid, file: meta, session, replica, base };
     return was;
   }
 
@@ -278,9 +279,9 @@ export class Sync {
     const j = this.join;
     if (!j || this.phase !== 'joining') return;
     const session = this.app.session();
-    Object.assign(j, { sponsor: from, sponsorName: name, file, send, have: this.app.fileMeta()?.hash === file.hash });
+    Object.assign(j, { sponsor: from, sponsorName: name, file, send, have: sameProgram(this.app.fileMeta(), file) });
     const k = this.kept;
-    if (j.have && k && k.sid === sid && k.hash === file.hash && k.session === session) {
+    if (j.have && k && k.sid === sid && sameProgram(k.file, file) && k.session === session) {
       this.replica = k.replica;
       this.base = k.base;
     } else {
@@ -298,7 +299,7 @@ export class Sync {
     const j = this.join;
     if (!j || this.phase !== 'joining') return;
     this.#stall();
-    if (j.have && this.app.fileMeta()?.hash === j.file.hash) this.#merge();
+    if (j.have && sameProgram(this.app.fileMeta(), j.file)) this.#merge();
     else if (!j.send) this.#failJoin('program');
   }
 
@@ -382,7 +383,7 @@ export class Sync {
     const session = new Session();
     applyRegisters(session, this.replica, [...this.replica.regs.keys()]);
     session.orderOf = this.orderOf;
-    const own = this.app.ownSession(hash, bytes, meta.name);
+    const own = this.app.ownSession(hash, bytes, meta.name, j.file.processor);
     const apart = !!own && !holdsAll(session, own);
     this.slot = apart ? 'shared' : 'own';
     const open = this.group.who(j.sponsor)?.where?.fn || null;
@@ -391,7 +392,7 @@ export class Sync {
     try {
       j.opened = true;
       ok = await this.app.openShared({
-        name: meta.name, bytes, hash, session, mode: this.replica.value('setting:mode'), open, slot: this.slot,
+        name: meta.name, bytes, hash, processor: j.file.processor, session, mode: this.replica.value('setting:mode'), open, slot: this.slot,
         still: () => this.join === j && this.phase === 'joining',
       });
     } catch (_) {
@@ -411,7 +412,7 @@ export class Sync {
     const { written, refused } = this.#writeAll(want);
     this.kept = null;
     this.#share();
-    this.aside = apart ? { count: own.size, hash, name: meta.name } : null;
+    this.aside = apart ? { count: own.size, hash, name: meta.name, processor: j.file.processor } : null;
     const before = JSON.stringify(s.toJSON());
     applyRegisters(s, this.replica, [...this.replica.regs.keys()]);
     if (mode) dropUnheldVars(s, this.replica);

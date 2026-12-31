@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- R0:R1 is a big-endian pair. MVI@ and MVO@ through R4 increment it by
+     one word. INCR R4 between accesses skips another word. -->
+<bytechunk space="ram" offset="0x1000">02a0 02a1 00af</bytechunk>
+<bytechunk space="ram" offset="0x1020">02a0 000c 02a1 00af</bytechunk>
+<bytechunk space="ram" offset="0x1040">02a1 02a0 00af</bytechunk>
+<bytechunk space="ram" offset="0x1060">0260 0261 00af</bytechunk>
+<bytechunk space="ram" offset="0x1080">0260 000c 0261 00af</bytechunk>
+<!-- Read through R4 between stores. The first sequence reads the old
+     second word, the second sequence reads the just-written first word. -->
+<bytechunk space="ram" offset="0x10a0">0260 02a2 0014 0261 0090 00af</bytechunk>
+<bytechunk space="ram" offset="0x10c0">0260 0014 02a2 0261 0090 00af</bytechunk>
+<symbol space="ram" offset="0x1000" name="load_pair"/>
+<symbol space="ram" offset="0x1020" name="load_apart"/>
+<symbol space="ram" offset="0x1040" name="load_swapped"/>
+<symbol space="ram" offset="0x1060" name="store_pair"/>
+<symbol space="ram" offset="0x1080" name="store_apart"/>
+<symbol space="ram" offset="0x10a0" name="read_second"/>
+<symbol space="ram" offset="0x10c0" name="read_first"/>
+</binaryimage>
+<script>
+  <com>map return load_pair::[register,0,4] uint4</com>
+  <com>map param load_pair::0 %R4 uint2 *p</com>
+  <com>map return load_apart::[register,0,4] uint4</com>
+  <com>map param load_apart::0 %R4 uint2 *p</com>
+  <com>map return load_swapped::[register,0,4] uint4</com>
+  <com>map param load_swapped::0 %R4 uint2 *p</com>
+  <com>map param store_pair::0 [register,0,4] uint4 value</com>
+  <com>map param store_pair::1 %R4 uint2 *adjacent</com>
+  <com>map param store_apart::0 [register,0,4] uint4 value</com>
+  <com>map param store_apart::1 %R4 uint2 *spaced</com>
+  <com>map param read_second::0 [register,0,4] uint4 value</com>
+  <com>map param read_second::1 %R4 uint2 *second</com>
+  <com>map param read_first::0 [register,0,4] uint4 value</com>
+  <com>map param read_first::1 %R4 uint2 *first</com>
+  <com>lo fu load_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu load_apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu load_swapped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store_apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu read_second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu read_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CP1600: read adjacent words as a pair" min="1" max="1">return \*\(uint4 \*\)p;</stringmatch>
+<stringmatch name="CP1600: skip a word on load" min="1" max="1">return CONCAT22\(\*p,p\[2\]\);</stringmatch>
+<stringmatch name="CP1600: preserve reversed word order" min="1" max="1">return CONCAT22\(p\[1\],\*p\);</stringmatch>
+<stringmatch name="CP1600: write adjacent words as a pair" min="1" max="1">\*\(uint4 \*\)adjacent = value;</stringmatch>
+<stringmatch name="CP1600: skip a word on store" min="1" max="1">spaced\[2\] = \(uint2\)value;</stringmatch>
+<stringmatch name="CP1600: read of the old second word allows a joint store" min="1" max="1">\*\(uint4 \*\)second = value;</stringmatch>
+<stringmatch name="CP1600: read of the first word keeps its earlier store" min="1" max="1">\*first = \(uint2\)\(value &gt;&gt; 0x10\);</stringmatch>
+</decompilertest>

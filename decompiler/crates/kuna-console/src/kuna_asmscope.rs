@@ -84,15 +84,15 @@ pub struct TailScope {
 }
 
 impl TailScope {
-    /// How a narrowed tail keeps the named global `name`, `size` bytes from
-    /// `starts` (its displayed and its byte coordinate): 2 when the C names it,
-    /// 1 when an operand of the swept code points into it, 0 when it is left out.
-    pub(crate) fn rank(&self, name: &str, starts: [u64; 2], size: u64) -> u8 {
+    /// Compare operands in the units the disassembly prints. A C reference
+    /// outranks a numeric operand when two globals alias.
+    pub(crate) fn rank(&self, name: &str, start: u64, size: u64, unit: u64) -> u8 {
         if self.names.contains(name) {
             return 2;
         }
-        let end = |start: u64| start.saturating_add(size.max(1));
-        u8::from(starts.into_iter().any(|start| self.operands.range(start..end(start)).next().is_some()))
+        let first = start / unit;
+        let last = start.saturating_add(size.saturating_sub(1)) / unit;
+        u8::from(self.operands.range(first..=last).next().is_some())
     }
 }
 
@@ -130,11 +130,13 @@ mod tests {
             names: BTreeSet::from(["sneaky".to_string()]),
             operands: BTreeSet::from([0x400915, 0x601054]),
         };
-        assert_eq!(scope.rank("sneaky", [0x9000, 0x9000], 8), 2);
-        assert_eq!(scope.rank("s_400915", [0x400915, 0x400915], 11), 1);
-        assert_eq!(scope.rank("table", [0x601050, 0x601050], 8), 1);
-        assert_eq!(scope.rank("table", [0x601050, 0x601050], 4), 0);
-        assert_eq!(scope.rank("unsized", [0x400915, 0x400915], 0), 1);
-        assert_eq!(scope.rank("elsewhere", [0x1000, 0x400915], 1), 1);
+        assert_eq!(scope.rank("sneaky", 0x9000, 8, 1), 2);
+        assert_eq!(scope.rank("s_400915", 0x400915, 11, 1), 1);
+        assert_eq!(scope.rank("table", 0x601050, 8, 1), 1);
+        assert_eq!(scope.rank("table", 0x601050, 4, 1), 0);
+        assert_eq!(scope.rank("unsized", 0x400915, 0, 1), 1);
+        assert_eq!(scope.rank("table", 0x601050 * 2, 8, 2), 0);
+        assert_eq!(scope.rank("table", 0x601050 * 2, 9, 2), 1);
+        assert_eq!(scope.rank("elsewhere", 0x400915, 1, 2), 0);
     }
 }

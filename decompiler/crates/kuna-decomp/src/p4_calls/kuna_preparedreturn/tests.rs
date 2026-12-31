@@ -142,3 +142,17 @@ fn a_declaration_answers_only_where_nothing_comes_back() {
     assert_eq!(kind(classify(rc(body(Vec::new()).abandoned()), true, || true)), "external");
     assert_eq!(kind(classify(rc(body(Vec::new()).abandoned()), false, || true)), "unknown");
 }
+
+/// At the top of a 64-bit space a range is placed in the space's arithmetic,
+/// without passing `u64::MAX`; a constant's range lies in no register.
+#[test]
+fn a_range_at_the_top_of_a_space_lies_in_a_register() {
+    let wide = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", false, 8, 1, REG, 0, 0, 0));
+    let top = 8u64.wrapping_neg();
+    let regs = vec![(Address::new(Rc::clone(&wide), top), 8)];
+    assert!(held_by(&regs, &Address::new(Rc::clone(&wide), top + 4), 4));
+    assert!(!held_by(&regs, &Address::new(Rc::clone(&wide), top + 4), 8));
+    let constant = Rc::new(kuna_base::space::ConstantSpace::new());
+    let regs = vec![(Address::new(Rc::clone(&constant), u64::MAX), 8)];
+    assert!(!held_by(&regs, &Address::new(constant, u64::MAX), 8));
+}
