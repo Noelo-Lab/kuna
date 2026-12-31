@@ -116,7 +116,7 @@ e2e7076f0104040e22e8210e403c184ec0035fd601c0291e2000669ec0035fd6
 </script>
 <stringmatch name="FCVTROUND control: table_lerp keeps its declared prototype" min="1" max="1">float4 table_lerp\(float4 x,float4 \*t\)</stringmatch>
 <stringmatch name="FCVTROUND #1: no float to int conversion of x is a plain truncation" min="0" max="0">\(u?int4\)x\b</stringmatch>
-<stringmatch name="FCVTROUND #2: fcvtms rounds down (floor_i, ufloor)" min="2" max="2">^\s*return \(int4\)FLOAT_FLOOR\(x\);$</stringmatch>
+<stringmatch name="FCVTROUND #2: fcvtms rounds down (floor_i, ufloor)" min="2" max="2">^\s*return (\(int4\)|\(uint4\)\(int8\))FLOAT_FLOOR\(x\);$</stringmatch>
 <stringmatch name="FCVTROUND #3: fcvtps rounds up (ceil_i, SIMD-scalar ceil_simd)" min="2" max="2">^\s*return \(int4\)FLOAT_CEIL\(x\);$</stringmatch>
 <stringmatch name="FCVTROUND #4: table_lerp computes both the floor and the ceil of x" min="2" max="2">^\s*\w+ = \(uint4\)\(int4\)FLOAT_(FLOOR|CEIL)\(x\);$</stringmatch>
 <stringmatch name="FCVTROUND #5: the lo != hi branch survives" min="1" max="1">^\s*if \(\w+ != \w+\)$</stringmatch>

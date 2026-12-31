@@ -102,6 +102,42 @@ fn untyped_e500_calls_keep_scalar_arguments() {
 }
 
 #[test]
+fn e500_first_stack_word_follows_eight_register_arguments() {
+    // Save LR, allocate 32 bytes, store 9 at 8(r1), load r3..r10 with 1..8,
+    // call an untyped function and increment its result.
+    let words = [
+        0x7c0802a6, 0x90010004, 0x9421ffe0, 0x38000009, 0x90010008, 0x38600001, 0x38800002,
+        0x38a00003, 0x38c00004, 0x38e00005, 0x39000006, 0x39200007, 0x39400008, 0x4800001d,
+        0x60000000, 0x38630001, 0x38210020, 0x80010004, 0x7c0803a6, 0x4e800020,
+    ];
+    for (store, expected) in [
+        (0x90010008, "return sub_1050(1,2,3,4,5,6,7,8,9) + 1;"),
+        (0x90610008, "return sub_1050(1,2,3,4,5,6,7,8,a0) + 1;"), // incoming r3
+        (0x60000000, "return sub_1050(1,2,3,4,5,6,7,8) + 1;"), // no store
+        (0x90010018, "return sub_1050(1,2,3,4,5,6,7,8) + 1;"), // unrelated local
+    ] {
+        let mut single = words;
+        single[4] = store;
+        for little in [false, true] {
+            let code = decompile(&single, little, "e500", None);
+            assert!(code.contains(expected), "little={little} store={store:#x}\n{code}");
+        }
+    }
+
+    // Resolve two independent calls in one frame. Reuse 8(r1) for 10 at the second call.
+    let mut twice = words[..13].to_vec();
+    twice.extend([0x48000049, 0x3800000a]); // bl 0x107c; li r0,10
+    twice.extend_from_slice(&words[4..13]);
+    twice.push(0x48000021); // bl 0x1080
+    twice.extend_from_slice(&words[14..]);
+    for little in [false, true] {
+        let code = decompile(&twice, little, "e500", None);
+        assert!(code.contains("sub_107c(1,2,3,4,5,6,7,8,9);"), "{code}");
+        assert!(code.contains("return sub_1080(1,2,3,4,5,6,7,8,10) + 1;"), "{code}");
+    }
+}
+
+#[test]
 fn e500_call_result_is_defined_by_the_call() {
     let mut words = FRAME_CALL[..FRAME_CALL.len() - 1].to_vec();
     words.extend([0x38630001, 0x4e800020]); // addi r3,r3,1; blr.

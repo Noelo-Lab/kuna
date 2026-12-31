@@ -1140,6 +1140,32 @@ pub fn classify_call_output_pair(
     CallPairRepr::ScalarPair
 }
 
+/// Do the two used output trials `finalvn` hold the return value of a callee that
+/// returns only the first? Its decoded body leaves the second register alone, and does
+/// not leave the first one alone as well. The first must be the one the convention
+/// returns a value in by itself.
+pub fn returns_first_alone(
+    data: &Funcdata,
+    model: Option<&crate::fspec::ProtoModel>,
+    finalvn: &[VarnodeId],
+    callee_entry: &Address,
+) -> bool {
+    let returned_alone = |addr: &Address, size: int4| {
+        model.and_then(|m| m.output_list()).is_none_or(|list| {
+            list.get_entry().iter().any(|e| {
+                e.get_join_record().is_none() && e.is_first_in_class() && e.justified_contain(addr, size) >= 0
+            })
+        })
+    };
+    classify_call_output_pair(data, model, finalvn, Some(callee_entry)) == CallPairRepr::CalleeScalar
+        && register_piece(data, finalvn[0]).is_some_and(|(addr, size)| {
+            returned_alone(&addr, size)
+                && data
+                    .kuna_callee_ret_writes(callee_entry)
+                    .is_some_and(|w| !w.proves_untouched_for(model, &addr, size))
+        })
+}
+
 /// Take the callee-body probe for every direct call in `data`, before the action
 /// pipeline reaches the call-output seam that needs it.
 ///

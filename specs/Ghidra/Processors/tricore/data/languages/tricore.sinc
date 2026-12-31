@@ -577,21 +577,6 @@ macro overflowflags(r) {
         $(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
 }
 
-macro overflowflagsh(r1, r0) {
-        $(PSW_V) = r1[15,1] | r0[15,1];
-        $(PSW_SV) = $(PSW_V) | $(PSW_SV);
-        $(PSW_AV) = (r1[15,1] ^ r1[14,1]) | (r0[15,1] ^ r0[14,1]);
-        $(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
-}
-
-macro overflowflagsb(r3, r2, r1, r0) {
-        $(PSW_V) = r3[7,1] | r2[7,1] | r1[7,1] | r0[7,1];
-        $(PSW_SV) = $(PSW_V) | $(PSW_SV);
-        $(PSW_AV) = (r3[7,1] ^ r3[6,1]) | (r2[7,1] ^ r2[6,1]) | (r1[7,1] ^ r1[6,1]) | (r0[7,1] ^ r0[6,1]);
-        $(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
-}
-
-
 #define pcodeop ssov;
 macro ssov(res,x,y) {
         local max_pos = (1 << (y - 1)) - 1;
@@ -613,13 +598,95 @@ macro int_abs(res, val) {
       local acond = val s< 0;
       res = (val * zext(acond == 0)) + (-val * zext(acond != 0));
 }
-macro int_abs1(res, val) {
-      local acond = val s< 0;
-      res = (val * (acond == 0)) + (-val * (acond != 0));
-}
-
 macro ternary(res, cond, avar, bvar) {
 	res = (avar * zext(cond != 0)) + (bvar * zext(cond == 0));
+}
+
+# Overflow is judged on the exact result, before it is cut to the register.
+macro stickyflags(r) {
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = r[31,1] ^ r[30,1];
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+# w: exact signed 8-byte result
+macro exactflags(w) {
+	$(PSW_V) = (w s> 0x7fffffff) || (w s< -0x80000000);
+	stickyflags(w);
+}
+
+# w: exact 8-byte result of unsigned operands
+macro exactflagsu(w) {
+	$(PSW_V) = (w >> 32) != 0;
+	stickyflags(w);
+}
+
+# w1, w0: exact 4-byte results of the two halves
+macro exactflagsh(w1, w0) {
+	$(PSW_V) = (w1 s> 0x7fff) || (w1 s< -0x8000) || (w0 s> 0x7fff) || (w0 s< -0x8000);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = (w1[15,1] ^ w1[14,1]) | (w0[15,1] ^ w0[14,1]);
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+macro exactflagshu(w1, w0) {
+	$(PSW_V) = ((w1 >> 16) != 0) || ((w0 >> 16) != 0);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = (w1[15,1] ^ w1[14,1]) | (w0[15,1] ^ w0[14,1]);
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+# w3..w0: exact 2-byte results of the four bytes
+macro exactflagsb(w3, w2, w1, w0) {
+	$(PSW_V) = (w3 s> 0x7f) || (w3 s< -0x80) || (w2 s> 0x7f) || (w2 s< -0x80) || (w1 s> 0x7f) || (w1 s< -0x80) || (w0 s> 0x7f) || (w0 s< -0x80);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = (w3[7,1] ^ w3[6,1]) | (w2[7,1] ^ w2[6,1]) | (w1[7,1] ^ w1[6,1]) | (w0[7,1] ^ w0[6,1]);
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+# The flags stay when the condition does not hold.
+macro exactflagsif(on, w) {
+	local v = (w s> 0x7fffffff) || (w s< -0x80000000);
+	local av = w[31,1] ^ w[30,1];
+	$(PSW_V) = (on & v) | (!on & $(PSW_V));
+	$(PSW_SV) = $(PSW_SV) | (on & v);
+	$(PSW_AV) = (on & av) | (!on & $(PSW_AV));
+	$(PSW_SAV) = $(PSW_SAV) | (on & av);
+}
+
+# Saturate an exact 8-byte result to a register.
+macro ssat32(res, w) {
+	local hi = w s> 0x7fffffff;
+	local lo = w s< -0x80000000;
+	res = (0x7fffffff * zext(hi)) | (0x80000000 * zext(lo)) | (w:4 * zext(!(hi || lo)));
+}
+
+# Saturate the exact 4-byte results of two halves.
+macro ssathalves(res, w1, w0) {
+	local h1 = w1 s> 0x7fff;
+	local l1 = w1 s< -0x8000;
+	local h0 = w0 s> 0x7fff;
+	local l0 = w0 s< -0x8000;
+	local r1:4 = (0x7fff * zext(h1)) | (0x8000 * zext(l1)) | ((w1 & 0xffff) * zext(!(h1 || l1)));
+	local r0:4 = (0x7fff * zext(h0)) | (0x8000 * zext(l0)) | ((w0 & 0xffff) * zext(!(h0 || l0)));
+	res = (r1 << 16) | r0;
+}
+
+macro joinhalves(res, w1, w0) {
+	res = (w1 << 16) | (w0 & 0xffff);
+}
+
+# Flags and result of an exact signed value
+macro result32(res, exact) {
+	local w:8 = exact;
+	exactflags(w);
+	res = w:4;
+}
+
+macro result32s(res, exact) {
+	local w:8 = exact;
+	exactflags(w);
+	ssat32(res, w);
 }
 
 @if defined(TRICORE_VERBOSE)
@@ -752,9 +819,9 @@ macro CircularAddressingMode(rege, rego, EA0, off10) {
       local index:2 = rego[0,16];
       local length:2 = rego[16,16];
       EA0 = rege + zext(index);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 macro CircularAddressingMode2(rege, rego, EA0, EA1, off10, circsize) {
@@ -762,9 +829,9 @@ macro CircularAddressingMode2(rege, rego, EA0, EA1, off10, circsize) {
       local length:2 = rego[16,16];
       EA0 = rege + zext(index);
       EA1 = rege + zext((index + circsize) % length);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 macro CircularAddressingMode4(rege, rego, EA0, EA1, EA2, EA3, off10, circsize) {
@@ -774,9 +841,9 @@ macro CircularAddressingMode4(rege, rego, EA0, EA1, EA2, EA3, off10, circsize) {
       EA1 = rege + zext((index + circsize) % length);
       EA2 = rege + zext((index + circsize + circsize) % length);
       EA3 = rege + zext((index + circsize + circsize + circsize) % length);
-      local new_index:2 = index + off10[0,10];
-      ternary(new_index, new_index s< 0, new_index + length, new_index % length);
-      rego[0,16] = new_index;
+      local new_index:4 = zext(index) + off10;
+      ternary(new_index, new_index s< 0, new_index + zext(length), new_index % zext(length));
+      rego[0,16] = new_index:2;
 }
 
 #TODO  Should probably just delete this and any "+i" until referencing a
@@ -916,122 +983,144 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ABS D[c], D[b] (RR)
 :abs Rd2831,Rd1215 is PCPMode=0 & Rd1215 & op0007=0xb & op0811=0 ; Rd2831 & op1627=0x1c0
 {
-	int_abs(Rd2831, Rd1215);
-	overflowflags(Rd2831);
+	local w:8 = sext(Rd1215);
+	int_abs(w, w);
+	exactflags(w);
+	Rd2831 = w:4;
 }
 
 # ABS.B D[c], D[b] (RR)
 :abs.b Rd2831,Rd1215 is PCPMode=0 & Rd1215 & op0007=0xb & op0811=0 ; Rd2831 & op1627=0x5c0
 {
-	local result3:1; int_abs1(result3, Rd1215[24,8]);
-	local result2:1; int_abs1(result2, Rd1215[16,8]);
-	local result1:1; int_abs1(result1, Rd1215[8,8]);
-	local result0:1; int_abs1(result0, Rd1215[0,8]);
-	overflowflagsb(result3, result2, result1, result0);
-	Rd2831[24,8] = result3;
-	Rd2831[16,8] = result2;
-	Rd2831[8,8] = result1;
-	Rd2831[0,8] = result0;
+	local w3:2 = sext(Rd1215[24,8]);
+	int_abs(w3, w3);
+	local w2:2 = sext(Rd1215[16,8]);
+	int_abs(w2, w2);
+	local w1:2 = sext(Rd1215[8,8]);
+	int_abs(w1, w1);
+	local w0:2 = sext(Rd1215[0,8]);
+	int_abs(w0, w0);
+	exactflagsb(w3, w2, w1, w0);
+	Rd2831[24,8] = w3:1;
+	Rd2831[16,8] = w2:1;
+	Rd2831[8,8] = w1:1;
+	Rd2831[0,8] = w0:1;
 }
 
 # ABS.H D[c], D[b] (RR)
 :abs.h Rd2831,Rd1215 is PCPMode=0 & Rd1215 & op0007=0xb & op0811=0 ; Rd2831 & op1627=0x7c0
 {
-	local result1:2; int_abs(result1, Rd1215[16,16]);
-	local result0:2; int_abs(result0, Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	Rd2831[16,16] = result1;
-	Rd2831[0,16] = result0;
+	local w1:4 = sext(Rd1215[16,16]);
+	int_abs(w1, w1);
+	local w0:4 = sext(Rd1215[0,16]);
+	int_abs(w0, w0);
+	exactflagsh(w1, w0);
+	joinhalves(Rd2831, w1, w0);
 }
 
 # ABSDIF D[c], D[a], D[b] (RR)
 :absdif Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xe0
 {
-	int_abs(Rd2831, Rd0811 - Rd1215);
-	overflowflags(Rd2831);
+	local w:8 = sext(Rd0811) - sext(Rd1215);
+	int_abs(w, w);
+	exactflags(w);
+	ternary(Rd2831, Rd0811 s> Rd1215, Rd0811 - Rd1215, Rd1215 - Rd0811);
 }
 
 # ABSDIF D[c], D[a], const9 (RC)
 :absdif Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0xe ) & const1220S
 {
-	int_abs(Rd2831, Rd0811 - const1220S);
-	overflowflags(Rd2831);
+	local w:8 = sext(Rd0811) - sext(const1220S);
+	int_abs(w, w);
+	exactflags(w);
+	ternary(Rd2831, Rd0811 s> const1220S, Rd0811 - const1220S, const1220S - Rd0811);
 }
 
 # ABSDIF.B D[c], D[a], D[b] (RR)
 :absdif.b Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x4e0
 {
-	local result3:1; int_abs1(result3, (Rd0811[24,8] - Rd1215[24,8]));
-	local result2:1; int_abs1(result2, (Rd0811[16,8] - Rd1215[16,8]));
-	local result1:1; int_abs1(result1, (Rd0811[8,8] - Rd1215[8,8]));
-	local result0:1; int_abs1(result0, (Rd0811[0,8] - Rd1215[0,8]));
-	overflowflagsb(result3, result2, result1, result0);
-	Rd2831[24,8] = result3;
-	Rd2831[16,8] = result2;
-	Rd2831[8,8] = result1;
-	Rd2831[0,8] = result0;
+	local w3:2 = sext(Rd0811[24,8]) - sext(Rd1215[24,8]);
+	int_abs(w3, w3);
+	local w2:2 = sext(Rd0811[16,8]) - sext(Rd1215[16,8]);
+	int_abs(w2, w2);
+	local w1:2 = sext(Rd0811[8,8]) - sext(Rd1215[8,8]);
+	int_abs(w1, w1);
+	local w0:2 = sext(Rd0811[0,8]) - sext(Rd1215[0,8]);
+	int_abs(w0, w0);
+	exactflagsb(w3, w2, w1, w0);
+	Rd2831[24,8] = w3:1;
+	Rd2831[16,8] = w2:1;
+	Rd2831[8,8] = w1:1;
+	Rd2831[0,8] = w0:1;
 }
 
 # ABSDIF.H D[c], D[a], D[b] (RR)
 :absdif.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x6e0
 {
-	local result1:2; int_abs(result1, (Rd0811[16,16] - Rd1215[16,16]));
-	local result0:2; int_abs(result0, (Rd0811[0,16] - Rd1215[16,16]));
-	overflowflagsh(result1, result0);
-	Rd2831[16,16] = result1;
-	Rd2831[0,16] = result0;
+	local w1:4 = sext(Rd0811[16,16]) - sext(Rd1215[16,16]);
+	int_abs(w1, w1);
+	local w0:4 = sext(Rd0811[0,16]) - sext(Rd1215[0,16]);
+	int_abs(w0, w0);
+	exactflagsh(w1, w0);
+	joinhalves(Rd2831, w1, w0);
 }
 
 # ABSDIFS D[c], D[a], D[b] (RR)
 :absdifs Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xf0
 {
-	local result:4; int_abs(result, (Rd0811 - Rd1215));
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local w:8 = sext(Rd0811) - sext(Rd1215);
+	int_abs(w, w);
+	exactflags(w);
+	ssat32(Rd2831, w);
 }
 
 # ABSDIFS D[c], D[a], const9 (RC)
 :absdifs Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0xf ) & const1220S
 {
-	local result:4; int_abs(result, (Rd0811 - const1220S));
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local w:8 = sext(Rd0811) - sext(const1220S);
+	int_abs(w, w);
+	exactflags(w);
+	ssat32(Rd2831, w);
 }
 
 # ABSDIFS.H D[c], D[a], D[b] (RR)
 :absdifs.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x6f0
 {
-	local result1:2; int_abs(result1, (Rd0811[16,16] - Rd1215[16,16]));
-	local result0:2; int_abs(result0, (Rd0811[0,16] - Rd1215[16,16]));
-	overflowflagsh(result1, result0);
-	ssov(Rd2831[16,16], result1, 16);
-	ssov(Rd2831[0,16], result0, 16);
+	local w1:4 = sext(Rd0811[16,16]) - sext(Rd1215[16,16]);
+	int_abs(w1, w1);
+	local w0:4 = sext(Rd0811[0,16]) - sext(Rd1215[0,16]);
+	int_abs(w0, w0);
+	exactflagsh(w1, w0);
+	ssathalves(Rd2831, w1, w0);
 }
 
 # ABSS D[c], D[b] (RR)
 :abss Rd2831,Rd1215 is PCPMode=0 & Rd1215 & op0007=0xb & op0811=0 ; Rd2831 & op1627=0x1d0
 {
-	local result:4; int_abs(result, Rd1215);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local w:8 = sext(Rd1215);
+	int_abs(w, w);
+	exactflags(w);
+	ssat32(Rd2831, w);
 }
 
 # ABSS.H D[c], D[b] (RR)
 :abss.h Rd2831,Rd1215 is PCPMode=0 & Rd1215 & op0007=0xb & op0811=0 ; Rd2831 & op1627=0x7d0
 {
-	local result1:2; int_abs(result1, Rd1215[16,16]);
-	local result0:2; int_abs(result0, Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	ssov(Rd2831[16,16], result1, 16);
-	ssov(Rd2831[0,16], result0, 16);
+	local w1:4 = sext(Rd1215[16,16]);
+	int_abs(w1, w1);
+	local w0:4 = sext(Rd1215[0,16]);
+	int_abs(w0, w0);
+	exactflagsh(w1, w0);
+	ssathalves(Rd2831, w1, w0);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # ADD D[a], D[15], D[b] (SRR)
 :add Rd0811,d15,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & d15 & op0007=0x12
 {
+	local w:8 = sext(d15) + sext(Rd1215);
 	Rd0811 = d15 + Rd1215;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 @endif
 
@@ -1039,51 +1128,58 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADD D[a], D[15], const4 (SRC)
 :add Rd0811,d15,const1215S is PCPMode=0 & Rd0811 & const1215S & d15 & op0007=0x92
 {
+	local w:8 = sext(d15) + sext(const1215S);
 	Rd0811 = d15 + const1215S;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 @endif
 
 # ADD D[15], D[a], D[b] (SRR)
 :add d15,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & d15 & op0007=0x1a
 {
+	local w:8 = sext(Rd0811) + sext(Rd1215);
 	d15 = Rd0811 + Rd1215;
-	overflowflags(d15);
+	exactflags(w);
 }
 
 # ADD D[a], D[b] (SRR)
 :add Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x42
 {
+	local w:8 = sext(Rd0811) + sext(Rd1215);
 	Rd0811 = Rd0811 + Rd1215;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 
 # ADD D[15], D[a], const4 (SRC)
 :add d15,Rd0811,const1215S is PCPMode=0 & Rd0811 & const1215S & d15 & op0007=0x9a
 {
+	local w:8 = sext(Rd0811) + sext(const1215S);
 	d15 = Rd0811 + const1215S;
-	overflowflags(d15);
+	exactflags(w);
 }
 
 # ADD D[a], const4 (SRC)
 :add Rd0811,const1215S is PCPMode=0 & Rd0811 & const1215S & op0007=0xc2
 {
+	local w:8 = sext(Rd0811) + sext(const1215S);
 	Rd0811 = Rd0811 + const1215S;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 
 # ADD D[c], D[a], D[b] (RR)
 :add Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x0
 {
+	local w:8 = sext(Rd0811) + sext(Rd1215);
 	Rd2831 = Rd0811 + Rd1215;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # ADD D[c], D[a], const9 (RC)
 :add Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x0 ) & const1220S
 {
+	local w:8 = sext(Rd0811) + sext(const1220S);
 	Rd2831 = Rd0811 + const1220S;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -1111,15 +1207,15 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADD.B D[c], D[a], D[b] (RR)
 :add.b Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x400
 {
-	local result3:4 = zext(Rd0811[24,8] + Rd1215[24,8]);
-	local result2:4 = zext(Rd0811[16,8] + Rd1215[16,8]);
-	local result1:4 = zext(Rd0811[8,8] + Rd1215[8,8]);
-	local result0:4 = zext(Rd0811[0,8] + Rd1215[0,8]);
-	overflowflagsb(result3, result2, result1, result0);
-	Rd2831[24,8] = result3[0,8];
-	Rd2831[16,8] = result2[0,8];
-	Rd2831[8,8] = result1[0,8];
-	Rd2831[0,8] = result0[0,8];
+	local w3:2 = sext(Rd0811[24,8]) + sext(Rd1215[24,8]);
+	local w2:2 = sext(Rd0811[16,8]) + sext(Rd1215[16,8]);
+	local w1:2 = sext(Rd0811[8,8]) + sext(Rd1215[8,8]);
+	local w0:2 = sext(Rd0811[0,8]) + sext(Rd1215[0,8]);
+	exactflagsb(w3, w2, w1, w0);
+	Rd2831[24,8] = w3:1;
+	Rd2831[16,8] = w2:1;
+	Rd2831[8,8] = w1:1;
+	Rd2831[0,8] = w0:1;
 }
 
 @if defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -1135,43 +1231,46 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADD.H D[c], D[a], D[b] (RR)
 :add.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x600
 {
-	local result1:4 = zext(Rd0811[16,16] + Rd1215[16,16]);
-	local result0:4 = zext(Rd0811[0,16] + Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	Rd2831[16,16] = result1[0,16];
-	Rd2831[0,16] = result0[0,16];
+	local w1:4 = sext(Rd0811[16,16]) + sext(Rd1215[16,16]);
+	local w0:4 = sext(Rd0811[0,16]) + sext(Rd1215[0,16]);
+	exactflagsh(w1, w0);
+	joinhalves(Rd2831, w1, w0);
 }
 
 # ADDC D[c], D[a], D[b] (RR)
 :addc Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x50
 {
-	local tmp:5 = zext(Rd0811) + zext(Rd1215) + zext($(PSW_C));
+	local w:8 = sext(Rd0811) + sext(Rd1215) + zext($(PSW_C));
+	local tmp:8 = zext(Rd0811) + zext(Rd1215) + zext($(PSW_C));
 	Rd2831 = tmp[0,32];
 	$(PSW_C) = tmp[32,1];
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # ADDC D[c], D[a], const9 (RC)
 :addc Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x5 ) & const1220S
 {
-	local tmp:5 = zext(Rd0811) + zext(const1220S) + zext($(PSW_C));
+	local w:8 = sext(Rd0811) + sext(const1220S) + zext($(PSW_C));
+	local tmp:8 = zext(Rd0811) + zext(const1220S) + zext($(PSW_C));
 	Rd2831 = tmp[0,32];
 	$(PSW_C) = tmp[32,1];
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # ADDI D[c], D[a], const16 (RLC)
 :addi Rd2831,Rd0811,const1227S is PCPMode=0 & ( Rd0811 & op0007=0x1b ; Rd2831 ) & const1227S
 {
+	local w:8 = sext(Rd0811) + sext(const1227S);
 	Rd2831 = Rd0811 + const1227S;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # ADDIH D[c], D[a], const16 (RLC)
 :addih Rd2831,Rd0811,const1227Z is PCPMode=0 & ( Rd0811 & op0007=0x9b ; Rd2831 ) & const1227Z
 {
+	local w:8 = sext(Rd0811) + sext((const1227Z << 16));
 	Rd2831 = Rd0811 + (const1227Z << 16);
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # ADDIH.A A[c], A[a], const16 (RLC)
@@ -1183,61 +1282,55 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADDS D[a], D[b], (SRR)
 :adds Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x22
 {
-	local result:4 = Rd0811 + Rd1215;
-	overflowflags(result);
-	ssov(Rd0811, result, 32);
+	result32s(Rd0811, sext(Rd0811) + sext(Rd1215));
 }
 
 # ADDS D[c], D[a], D[b] (RR)
 :adds Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x20
 {
-	local result:4 = Rd0811 + Rd1215;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd0811) + sext(Rd1215));
 }
 
 # ADDS D[c], D[a], const9 (RC)
 :adds Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x2 ) & const1220S
 {
-	local result:4 = Rd0811 + const1220S;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd0811) + sext(const1220S));
 }
 
 # ADDS.H D[c], D[a], D[b] (RR)
 :adds.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x620
 {
-	local result1:4 = sext(Rd0811[16,16] + Rd1215[16,16]);
-	local result0:4 = sext(Rd0811[0,16] + Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	ssov(Rd2831[16,16], result1[0,16], 16);
-	ssov(Rd2831[0,16], result0[0,16], 16);
+	local w1:4 = sext(Rd0811[16,16]) + sext(Rd1215[16,16]);
+	local w0:4 = sext(Rd0811[0,16]) + sext(Rd1215[0,16]);
+	exactflagsh(w1, w0);
+	ssathalves(Rd2831, w1, w0);
 }
 
 # ADDS.HU D[c], D[a], D[b] (RR)
 :adds.hu Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x630
 {
-	local result1:4 = sext(Rd0811[16,16] + Rd1215[16,16]);
-	local result0:4 = sext(Rd0811[0,16] + Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	suov(Rd2831[16,16], result1[0,16], 16);
-	suov(Rd2831[0,16], result0[0,16], 16);
+	local w1:4 = zext(Rd0811[16,16]) + zext(Rd1215[16,16]);
+	local w0:4 = zext(Rd0811[0,16]) + zext(Rd1215[0,16]);
+	exactflagshu(w1, w0);
+	w1 = w1 | (0xffff * zext(w1[16,1]));
+	w0 = w0 | (0xffff * zext(w0[16,1]));
+	joinhalves(Rd2831, w1, w0);
 }
 
 # ADDS.U D[c], D[a], D[b] (RR)
 :adds.u Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x30
 {
-	local result:4 = Rd0811 + Rd1215;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(Rd0811) + zext(Rd1215);
+	exactflagsu(w);
+	Rd2831 = w:4 | (0xffffffff * zext(w[32,1]));
 }
 
 # ADDS.U D[c], D[a], const9 (RC)
 :adds.u Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x3 ) & const1220S
 {
-	local result:4 = Rd0811 + const1220S;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(Rd0811) + zext(const1220S);
+	exactflagsu(w);
+	Rd2831 = w:4 | (0xffffffff * zext(w[32,1]));
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -1267,19 +1360,21 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # ADDX D[c], D[a], D[b] (RR)
 :addx Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x40
 {
-	local result:4 = Rd0811 + Rd1215;
-	$(PSW_C) = carry(Rd0811, Rd1215);
-	overflowflags(result);
-	Rd2831 = result;
+	local w:8 = sext(Rd0811) + sext(Rd1215);
+	local tmp:8 = zext(Rd0811) + zext(Rd1215);
+	Rd2831 = tmp[0,32];
+	$(PSW_C) = tmp[32,1];
+	exactflags(w);
 }
 
 # ADDX D[c], D[a], const9 (RC)
 :addx Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x4 ) & const1220S
 {
-	local result:4 = Rd0811 + const1220S;
-	$(PSW_C) = carry(Rd0811, const1220S);
-	overflowflags(result);
-	Rd2831 = result;
+	local w:8 = sext(Rd0811) + sext(const1220S);
+	local tmp:8 = zext(Rd0811) + zext(const1220S);
+	Rd2831 = tmp[0,32];
+	$(PSW_C) = tmp[32,1];
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -1460,6 +1555,8 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.IE = 1;
 	# ICR.CCPN = const8;
 	# if (tmp_FCX == LCX) trap(FCD);
+
+	ICR = (ICR & 0xffff7f00) | 0x8000 | (const0815Z & 0xff);
 }
 @endif
 
@@ -1480,6 +1577,8 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 	# ICR.IE = 1;
 	# ICR.CCPN = const9[7:0];
 	# if (tmp_FCX == LCX) trap(FCD);
+
+	ICR = (ICR & 0xffff7f00) | 0x8000 | (const1220Z & 0xff);
 }
 
 
@@ -1674,55 +1773,55 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # CADD D[a], D[15], const4 (SRC)
 :cadd Rd0811,d15,const1215S is PCPMode=0 & Rd0811 & const1215S & d15 & op0007=0x8a
 {
-	local result:4;
-	ternary(result, d15 != 0, Rd0811 + const1215S, Rd0811);
-	overflowflags(result);
-	Rd0811 = result;
+	local on = d15 != 0;
+	local w:8 = sext(Rd0811) + sext(const1215S);
+	exactflagsif(on, w);
+	ternary(Rd0811, on, Rd0811 + const1215S, Rd0811);
 }
 
 # CADD D[c], D[d], D[a], D[b] (RRR)
 :cadd Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x2b ; Rd2427 & Rd2831 & op1623=0x0
 {
-	local result:4;
-	ternary(result, Rd2427 != 0, Rd0811 + Rd1215, Rd0811);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 != 0;
+	local w:8 = sext(Rd0811) + sext(Rd1215);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 + Rd1215, Rd0811);
 }
 
 # CADD D[c], D[d], D[a], const9 (RCR)
 :cadd Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0xab ; Rd2427 & Rd2831 & op2123=0x0 ) & const1220S
 {
-	local result:4;
-	ternary(result, Rd2427 != 0, Rd0811 + const1220S, Rd0811);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 != 0;
+	local w:8 = sext(Rd0811) + sext(const1220S);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 + const1220S, Rd0811);
 }
 
 # CADDN D[a], D[15], const4 (SRC)
 :caddn Rd0811,d15,const1215S is PCPMode=0 & Rd0811 & const1215S & d15 & op0007=0xca
 {
-	local result:4;
-	ternary(result, d15 == 0, Rd0811 + const1215S, Rd0811);
-	overflowflags(result);
-	Rd0811 = result;
+	local on = d15 == 0;
+	local w:8 = sext(Rd0811) + sext(const1215S);
+	exactflagsif(on, w);
+	ternary(Rd0811, on, Rd0811 + const1215S, Rd0811);
 }
 
 # CADDN D[c], D[d], D[a], D[b] (RRR)
 :caddn Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x2b ; Rd2427 & Rd2831 & op1623=0x10
 {
-	local result:4;
-	ternary(result, Rd2427 == 0, Rd0811 + Rd1215, Rd0811);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 == 0;
+	local w:8 = sext(Rd0811) + sext(Rd1215);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 + Rd1215, Rd0811);
 }
 
 # CADDN D[c], D[d], D[a], const9 (RCR)
 :caddn Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0xab ; Rd2427 & Rd2831 & op2123=0x1 ) & const1220S
 {
-	local result:4;
-	ternary(result, Rd2427 == 0, Rd0811 + const1220S, Rd0811);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 == 0;
+	local w:8 = sext(Rd0811) + sext(const1220S);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 + const1220S, Rd0811);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -1980,19 +2079,19 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # CSUB D[c], D[d], D[a], D[b] (RRR)
 :csub Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x2b ; Rd2427 & Rd2831 & op1623=0x20
 {
-	local result:4;
-	ternary(result, Rd2427 != 0, Rd0811 - Rd1215, Rd0811);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 != 0;
+	local w:8 = sext(Rd0811) - sext(Rd1215);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 - Rd1215, Rd0811);
 }
 
 # CSUBN D[c], D[d], D[a], D[b] (RRR)
 :csubn Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x2b ; Rd2427 & Rd2831 & op1623=0x30
 {
-	local result:4;
-	ternary(result, Rd2427 != 0, Rd0811, Rd1215);
-	overflowflags(result);
-	Rd2831 = result;
+	local on = Rd2427 == 0;
+	local w:8 = sext(Rd0811) - sext(Rd1215);
+	exactflagsif(on, w);
+	ternary(Rd2831, on, Rd0811 - Rd1215, Rd0811);
 }
 
 # DEBUG (SR)
@@ -2041,8 +2140,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV E[c], D[a], D[b] (RR)
 :div Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x201
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0) || ((Rd1215 == 0xFFFFFFFF) && (Rd0811 == 0x80000000));
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 s/ Rd1215;
 	local divmod = Rd0811 s% Rd1215;
 	Ree2831 = divres;
@@ -2052,8 +2152,9 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DIV.U E[c], D[a], D[b] (RR)
 :div.u Ree2831/Reo2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x4b ; Ree2831 & Reo2831 & op1627=0x211
 {
-	#TODO  divide
-	#TODO  flags
+	$(PSW_V) = (Rd1215 == 0);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = 0;
 	local divres = Rd0811 / Rd1215;
 	local divmod = Rd0811 % Rd1215;
 	Ree2831 = divres;
@@ -2081,21 +2182,15 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DVADJ E[c], E[d], D[b] (RRR)
 :dvadj Ree2831/Reo2831,Ree2427/Reo2427,Rd1215 is PCPMode=0 & Rd1215 & op0007=0x6b & op0811=0x0 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & op1623=0xd0
 {
-	#TODO  divide sequence
-	local q_sign = Reo2427[31,1] ^ Rd1215[31,1];
-	local x_sign = Reo2427[31,1];
-	local eq_pos = x_sign & (Reo2427 == Rd1215);
-	local eq_neg = x_sign & (Reo2427 == -Rd1215);
-	local quotient:4;
-	ternary(quotient, ((q_sign & ~eq_neg) | eq_pos), Ree2427 + 1, Ree2427);
-	local remainder:4;
-	ternary(remainder, (eq_pos | eq_neg), 0, Reo2427);
-	local absReo2427:4; int_abs(absReo2427, Reo2427);
-	local absRd1215:4; int_abs(absRd1215, Rd1215);
-	local _gt = absReo2427 > absRd1215;
-	local _eq = !x_sign && (absReo2427 == absRd1215);
-	ternary(Reo2831, (_eq | _gt) != 0, 0, remainder);
-	ternary(Ree2831, (_eq | _gt) != 0, 0, quotient);
+	local divisor = Rd1215;
+	local quotient = Ree2427;
+	local remainder = Reo2427;
+	local negative = remainder s< 0;
+	local eq_pos = negative && (remainder == divisor);
+	local eq_neg = negative && (remainder == -divisor);
+	local differ = negative != (divisor s< 0);
+	Ree2831 = quotient + zext((differ && !eq_neg) || eq_pos);
+	Reo2831 = remainder * zext(!(eq_pos || eq_neg));
 }
 @endif
 
@@ -2230,22 +2325,19 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # DVSTEP.U E[c], E[d], D[b] (RRR)
 :dvstep.u Ree2831/Reo2831,Ree2427/Reo2427,Rd1215 is PCPMode=0 & Rd1215 & op0007=0x6b & op0811=0x0 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & op1623=0xe0
 {
-	#TODO  divide sequence
 	local divisor = Rd1215;
 	local dividend_quotient = Ree2427;
 	local remainder = Reo2427;
-	local temp:4 = 0;
 	local index:1 = 0;
     <loop_start>
 	remainder = (remainder << 1) | zext(dividend_quotient[31,1]);
-	dividend_quotient = dividend_quotient << 1;
-	temp = remainder - divisor;
-	ternary(remainder, temp s< 0, remainder, temp);
-	dividend_quotient = dividend_quotient | zext(!(temp s< 0));
+	local fits = remainder >= divisor;
+	remainder = remainder - divisor * zext(fits);
+	dividend_quotient = (dividend_quotient << 1) | zext(fits);
 	index = index + 1;
 	if (index < 8) goto <loop_start>;
-	Reo2427 = remainder;
-	Ree2427 = dividend_quotient;
+	Reo2831 = remainder;
+	Ree2831 = dividend_quotient;
 }
 @endif
 
@@ -3749,7 +3841,7 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # LT.A D[c], A[a], A[b] (RR)
 :lt.a Rd2831,Ra0811,Ra1215 is PCPMode=0 & Ra0811 & Ra1215 & op0007=0x1 ; Rd2831 & op1627=0x420
 {
-	Rd2831 = zext(Ra0811 s< Ra1215);
+	Rd2831 = zext(Ra0811 < Ra1215);
 }
 
 # LT.B D[c], D[a], D[b] (RR)
@@ -6899,7 +6991,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # OR.GE D[c], D[a], D[b] (RR)
 :or.ge Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x2b0
 {
-	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 s>= Rd0811);
+	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 s>= Rd1215);
 }
 
 # OR.GE D[c], D[a], const9 (RC)
@@ -6923,7 +7015,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # OR.LT D[c], D[a], D[b] (RR)
 :or.lt Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x290
 {
-	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 s< Rd0811);
+	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 s< Rd1215);
 }
 
 # OR.LT D[c], D[a], const9 (RC)
@@ -6935,7 +7027,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # OR.LT.U D[c], D[a], D[b] (RR)
 :or.lt.u Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x2a0
 {
-	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 < Rd0811);
+	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 < Rd1215);
 }
 
 # OR.LT.U D[c], D[a], const9 (RC)
@@ -6947,7 +7039,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # OR.NE D[c], D[a], D[b] (RR)
 :or.ne Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x280
 {
-	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 != Rd0811);
+	Rd2831[0,1] = Rd2831[0,1] | (Rd0811 != Rd1215);
 }
 
 # OR.NE D[c], D[a], const9 (RC)
@@ -7052,7 +7144,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	local result2:1 = Rd0811[16,1] ^ Rd0811[17,1] ^ Rd0811[18,1] ^ Rd0811[19,1] ^ Rd0811[20,1] ^ Rd0811[21,1] ^Rd0811[22,1] ^ Rd0811[23,1];
 	local result1:1 = Rd0811[8,1] ^ Rd0811[9,1] ^ Rd0811[10,1] ^ Rd0811[11,1] ^ Rd0811[12,1] ^ Rd0811[13,1] ^Rd0811[14,1] ^ Rd0811[15,1];
 	local result0:1 = Rd0811[0,1] ^ Rd0811[1,1] ^ Rd0811[2,1] ^ Rd0811[3,1] ^ Rd0811[4,1] ^ Rd0811[5,1] ^ Rd0811[6,1] ^ Rd0811[7,1];
-	Rd2831 = zext(result3 << 24) | zext(result2 << 16) | zext(result1 << 8) | zext(result0);
+	Rd2831 = (zext(result3) << 24) | (zext(result2) << 16) | (zext(result1) << 8) | zext(result0);
 }
 @endif
 
@@ -7218,32 +7310,32 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # RSUB D[a] (SR)
 :rsub Rd0811 is PCPMode=0 & Rd0811 & op0007=0x32 & op1215=0x5
 {
-	Rd0811 = 0 - Rd0811;
-	overflowflags(Rd0811);
+	local w:8 = -sext(Rd0811);
+	Rd0811 = -Rd0811;
+	exactflags(w);
 }
 @endif
 
 # RSUB D[c], D[a], const9 (RC)
 :rsub Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0x8 ) & const1220S
 {
+	local w:8 = sext(const1220S) - sext(Rd0811);
 	Rd2831 = const1220S - Rd0811;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # RSUBS D[c], D[a], const9 (RC)
 :rsubs Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0xa ) & const1220S
 {
-	local result:4 = const1220S - Rd0811;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(const1220S) - sext(Rd0811));
 }
 
 # RSUBS.U D[c], D[a], const9 (RC)
 :rsubs.u Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x8b ; Rd2831 & op2127=0xb ) & const1220S
 {
-	local result:4 = const1220S - Rd0811;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(const1220S) - zext(Rd0811);
+	exactflagsu(w);
+	Rd2831 = w:4 * zext(!w[63,1]);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -8093,30 +8185,34 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SUB D[a], D[15], D[b] (SRR)
 :sub Rd0811,d15,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & d15 & op0007=0x52
 {
+	local w:8 = sext(d15) - sext(Rd1215);
 	Rd0811 = d15 - Rd1215;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 @endif
 
 # SUB D[15], D[a], D[b] (SRR)
 :sub d15,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & d15 & op0007=0x5a
 {
+	local w:8 = sext(Rd0811) - sext(Rd1215);
 	d15 = Rd0811 - Rd1215;
-	overflowflags(d15);
+	exactflags(w);
 }
 
 # SUB D[a], D[b] (SRR)
 :sub Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa2
 {
+	local w:8 = sext(Rd0811) - sext(Rd1215);
 	Rd0811 = Rd0811 - Rd1215;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 
 # SUB D[c], D[a], D[b] (RR)
 :sub Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x80
 {
+	local w:8 = sext(Rd0811) - sext(Rd1215);
 	Rd2831 = Rd0811 - Rd1215;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -8136,12 +8232,15 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SUB.B D[c], D[a], D[b] (RR)
 :sub.b Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x480
 {
-	local result3:4 = zext(Rd0811[24,8] - Rd1215[24,8]);
-	local result2:4 = zext(Rd0811[16,8] - Rd1215[16,8]);
-	local result1:4 = zext(Rd0811[8,8] - Rd1215[8,8]);
-	local result0:4 = zext(Rd0811[0,8] - Rd1215[0,8]);
-	overflowflagsb(result3, result2, result1, result0);
-	Rd2831 = zext(result3[0,8] << 24) | zext(result2[0,8] << 16) | zext(result1[0,8] << 8) | zext(result0[0,8]);
+	local w3:2 = sext(Rd0811[24,8]) - sext(Rd1215[24,8]);
+	local w2:2 = sext(Rd0811[16,8]) - sext(Rd1215[16,8]);
+	local w1:2 = sext(Rd0811[8,8]) - sext(Rd1215[8,8]);
+	local w0:2 = sext(Rd0811[0,8]) - sext(Rd1215[0,8]);
+	exactflagsb(w3, w2, w1, w0);
+	Rd2831[24,8] = w3:1;
+	Rd2831[16,8] = w2:1;
+	Rd2831[8,8] = w1:1;
+	Rd2831[0,8] = w0:1;
 }
 
 @if defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
@@ -8157,72 +8256,70 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SUB.H D[c], D[a], D[b] (RR)
 :sub.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x680
 {
-	local result1:4 = zext(Rd0811[16,16] - Rd1215[16,16]);
-	local result0:4 = zext(Rd0811[0,16] - Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	Rd2831 = (zext(result1[0,16]) << 16) | zext(result0[0,16]);
+	local w1:4 = sext(Rd0811[16,16]) - sext(Rd1215[16,16]);
+	local w0:4 = sext(Rd0811[0,16]) - sext(Rd1215[0,16]);
+	exactflagsh(w1, w0);
+	joinhalves(Rd2831, w1, w0);
 }
 
 # SUBC D[c], D[a], D[b] (RR)
 :subc Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xd0
 {
-	local tmp:5 = zext(Rd0811) - zext(Rd1215) + zext($(PSW_C)) - 1;
+	local w:8 = sext(Rd0811) - sext(Rd1215) + zext($(PSW_C)) - 1;
+	local tmp:8 = zext(Rd0811) + zext(~Rd1215) + zext($(PSW_C));
 	Rd2831 = tmp[0,32];
 	$(PSW_C) = tmp[32,1];
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # SUBS D[a], D[b] (SRR)
 :subs Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x62
 {
-	local result:4 = Rd0811 - Rd1215;
-	overflowflags(result);
-	ssov(Rd0811, result, 32);
+	result32s(Rd0811, sext(Rd0811) - sext(Rd1215));
 }
 
 # SUBS D[c], D[a], D[b] (RR)
 :subs Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xa0
 {
-	local result:4 = Rd0811 - Rd1215;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd0811) - sext(Rd1215));
 }
 
 # SUBS.H D[c], D[a], D[b] (RR)
 :subs.h Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x6a0
 {
-	local result1:4 = zext(Rd0811[16,16] - Rd1215[16,16]);
-	local result0:4 = zext(Rd0811[0,16] - Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	ssov(Rd2831[16,16], result1[0,16], 16);
-	ssov(Rd2831[0,16], result0[0,16], 16);
+	local w1:4 = sext(Rd0811[16,16]) - sext(Rd1215[16,16]);
+	local w0:4 = sext(Rd0811[0,16]) - sext(Rd1215[0,16]);
+	exactflagsh(w1, w0);
+	ssathalves(Rd2831, w1, w0);
 }
 
 # SUBS.HU D[c], D[a], D[b] (RR)
 :subs.hu Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0x6b0
 {
-	local result1:4 = zext(Rd0811[16,16] - Rd1215[16,16]);
-	local result0:4 = zext(Rd0811[0,16] - Rd1215[0,16]);
-	overflowflagsh(result1, result0);
-	suov(Rd2831[16,16], result1[0,16], 16);
-	suov(Rd2831[0,16], result0[0,16], 16);
+	local w1:4 = zext(Rd0811[16,16]) - zext(Rd1215[16,16]);
+	local w0:4 = zext(Rd0811[0,16]) - zext(Rd1215[0,16]);
+	exactflagshu(w1, w0);
+	w1 = w1 * zext(!w1[31,1]);
+	w0 = w0 * zext(!w0[31,1]);
+	joinhalves(Rd2831, w1, w0);
 }
 
 # SUBS.U D[c], D[a], D[b] (RR)
 :subs.u Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xb0
 {
-	local result:4 = Rd0811 - Rd1215;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(Rd0811) - zext(Rd1215);
+	exactflagsu(w);
+	Rd2831 = w:4 * zext(!w[63,1]);
 }
 
 # SUBX D[c], D[a], D[b] (RR)
 :subx Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb ; Rd2831 & op1627=0xc0
 {
-	Rd2831 = Rd0811 - Rd1215;
-	local tmp:5 = zext(Rd0811) + ~zext(Rd1215) + 1;
+	local w:8 = sext(Rd0811) - sext(Rd1215);
+	local tmp:8 = zext(Rd0811) + zext(~Rd1215) + 1;
+	Rd2831 = tmp[0,32];
 	$(PSW_C) = tmp[32,1];
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # SVLCX (SYS)
@@ -8285,6 +8382,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	build BO;
 	local tmp:4 = *[ram]:4 BO;
 	*[ram]:4 BO = (tmp & ~Reo0811) | (Ree0811 & Reo0811);
+	Ree0811 = tmp;
 }
 
 # SWAPMSK.W P[b], off10, E[a] (BO)(Circular Addressing Mode)
@@ -8295,6 +8393,7 @@ macro multiply_u_u(mres0, rega, regb, n) {
 	CircularAddressingMode(Rpe1215, Rpo1215, EA, off10);
 	local tmp:4 = *[ram]:4 EA;
 	*[ram]:4 EA = (tmp & ~Reo0811) | (Ree0811 & Reo0811);
+	Ree0811 = tmp;
 }
 @endif
 

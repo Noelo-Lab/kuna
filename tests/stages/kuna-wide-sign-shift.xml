@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!-- mov r1,#64 (or 32, or 33); asr r0,r0,r1; bx lr. ARM shifts by the low byte
+     of the register, and a count of 32 or more leaves the sign in every bit.
+     The last function shifts r0 left by 64, which leaves zero. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4010a0e3 5001a0e1 1eff2fe1 2010a0e3 5001a0e1 1eff2fe1 2110a0e3 5001a0e1 1eff2fe1
+4010a0e3 1001a0e1 1eff2fe1
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="asr64"/>
+<symbol space="ram" offset="0x100c" name="asr32"/>
+<symbol space="ram" offset="0x1018" name="asr33"/>
+<symbol space="ram" offset="0x1024" name="lsl64"/>
+</binaryimage>
+<script>
+  <com>lo fu asr64</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu asr32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu asr33</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lsl64</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WIDESHIFT #1: every arithmetic shift by the width or more gives the sign" min="3" max="3">^  return a0 &gt;&gt; 0x1f;$</stringmatch>
+<stringmatch name="WIDESHIFT #2: only the left shift gives zero" min="1" max="1">^  return 0;$</stringmatch>
+</decompilertest>
