@@ -1712,6 +1712,16 @@ impl Funcdata {
         self.structure_reset();
     }
 
+    /// (kuna) A block with two ways out and no operation that chooses one. The structure would
+    /// print an `if` without a condition, and what stands below it runs on some paths only.
+    pub fn undecided_block(&self) -> Option<BlockId> {
+        (0..self.bblocks_get_size()).map(|i| self.bblocks_get_block(i)).find(|&bb| {
+            self.bblocks_ref().block(bb).size_out() == 2
+                && !self.bb_op_tail(bb).and_then(|op| self.obank().get(op))
+                    .is_some_and(|op| matches!(op.code(), OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND))
+        })
+    }
+
     /// Remove a basic block splitting its control-flow into two distinct paths
     /// (C++ `Funcdata::removeFromFlowSplit`, `funcdata_block.cc:900`).
     ///

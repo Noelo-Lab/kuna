@@ -3116,6 +3116,7 @@ impl PrintC {
             self.emit_go_atomic_return(fd, arch, &plan);
             self.emit_comment_group(fd, None);
         } else {
+            debug_assert_eq!(fd.undecided_block(), None, "a block with two ways out has no branch");
             self.store_sinks = self.plan_store_sinks(fd, arch);
             self.tls_folds = if self.out_lang == crate::kuna_lang::OutLang::C {
                 crate::p9_emit::kuna_tlsfold::plan(fd, arch)
