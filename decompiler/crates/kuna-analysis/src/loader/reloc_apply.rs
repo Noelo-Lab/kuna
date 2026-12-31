@@ -16,7 +16,9 @@
 //! `WDISP30`/`WPLT30` calls, the `HI22`/`LO10` and `PC22`/`PC10` `sethi`/`or`
 //! pairs, and `DISP32`; and eBPF `64_64` (the two `imm` halves of `lddw`),
 //! `64_32` (the subprogram `call` displacement) and the `ABS`/`NODYLD` data
-//! words. Generic
+//! words; and Hexagon branches, 16-bit halves, data words, constants split
+//! between an `immext` and the instruction it extends, and the forms counted
+//! from the global offset table. Generic
 //! absolute, relative, PLT-relative, and image-offset relocations support
 //! 8/16/32/64-bit fields. Application preserves REL implicit addends and object
 //! endianness, and returns a specific failure classification rather than
@@ -28,6 +30,9 @@ use object::{elf, Architecture, Relocation, RelocationEncoding, RelocationFlags,
 #[path = "reloc_arm_thumb.rs"]
 mod arm_thumb;
 use arm_thumb::ThumbRelocation;
+#[path = "reloc_hexagon.rs"]
+mod hexagon;
+pub(super) use hexagon::{is_immext, HexagonRelocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RelocationFailure {
@@ -82,6 +87,7 @@ enum Specific {
     SparcLo10 { pc: bool },
     BpfImm64,
     BpfCall,
+    Hexagon(HexagonRelocation),
     Generic { bits: u8 },
 }
 
@@ -161,7 +167,18 @@ impl RelocationSpec {
         {
             self.call = read_u32(field, little_endian) & 1 != 0;
         }
+        if matches!(self.specific, Specific::Hexagon(kind) if kind.targets_code()) && field.len() == 4 {
+            // `call` and `if ([!]p) call`.
+            self.call = matches!(read_u32(field, little_endian) >> 24, 0x5a | 0x5b | 0x5d);
+        }
         self
+    }
+
+    pub(super) fn hexagon(self) -> Option<HexagonRelocation> {
+        match self.specific {
+            Specific::Hexagon(kind) => Some(kind),
+            _ => None,
+        }
     }
 
     pub fn requires_symbol(self) -> bool {
@@ -174,6 +191,7 @@ impl RelocationSpec {
     pub fn targets_code(self) -> bool {
         self.is_call()
             || matches!(self.specific, Specific::Thumb(kind) if kind.targets_code())
+            || matches!(self.specific, Specific::Hexagon(kind) if kind.targets_code())
             || matches!(
                 self.specific,
                 Specific::ArmBranch24
@@ -349,6 +367,11 @@ fn classify_info(
             Some((Specific::SparcLo10 { pc: true }, false))
         }
 
+        (Architecture::Hexagon, Some(0)) => return Ok(None),
+        (Architecture::Hexagon, Some(r_type)) => HexagonRelocation::data_word(r_type)
+            .map(|(bytes, pc)| (Specific::Data { bytes, pc }, false))
+            .or_else(|| HexagonRelocation::from_type(r_type).map(|kind| (Specific::Hexagon(kind), false))),
+
         (Architecture::Bpf, Some(elf::R_BPF_NONE)) => return Ok(None),
         (Architecture::Bpf, Some(elf::R_BPF_64_64)) => Some((Specific::BpfImm64, false)),
         (Architecture::Bpf, Some(elf::R_BPF_64_32)) => Some((Specific::BpfCall, true)),
@@ -491,6 +514,8 @@ fn apply_info(
         }
         Specific::BpfImm64 => bpf_imm64(field, little_endian, reloc, symbol),
         Specific::BpfCall => bpf_call(field, little_endian, reloc, symbol, place),
+        // `toc` is the start of the global offset table.
+        Specific::Hexagon(kind) => kind.apply(field, little_endian, reloc, symbol, place, toc),
         Specific::Generic { bits } => generic(field, little_endian, reloc, symbol, place, bits),
     }
 }
