@@ -86,6 +86,7 @@ pub mod kuna_devectorize;
 pub(crate) mod kuna_strbase;
 pub mod kuna_stringcalls;
 pub mod kuna_strlenscan;
+pub mod kuna_divsteps;
 pub mod kuna_strloop;
 pub mod kuna_strmerge;
 pub mod kuna_repstring;

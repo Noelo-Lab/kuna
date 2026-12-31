@@ -1,0 +1,120 @@
+<decompilertest>
+<!--
+    AArch64 FCVT{A,M,N,P,Z}U from a single or a double to 32 bits. Each function is one
+    conversion, a store of its result and ret (clang -target aarch64-linux-gnu -c):
+      zero_s   fcvtzu w8,s0       zero_d   fcvtzu w8,d0       down_s, down_d   fcvtmu
+      up_s, up_d       fcvtpu     even_s, even_d   fcvtnu     away_s, away_d   fcvtau
+      fixed_s  fcvtzu w8,s0,#4    fixed_d  fcvtzu w8,d0,#4
+      elem_zero        fcvtzu s0,s0       elem_down  fcvtmu s0,s0       elem_away  fcvtau s0,s0
+    returned is fcvtzu w0,d0 and ret, so the whole of x0 is the result.
+    Controls: signed_s (fcvtzs w8,s0), signed_away_d (fcvtas w8,d0), elem_signed (fcvtzs s0,s0)
+    and long_d (fcvtzu x8,d0).
+
+    Stage: P2 lift (specs/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc).
+    These shared the constructors of the signed forms, so 3e9 printed as (int4)x, which is wrong
+    from 2^31 up. The result is the low half of a signed 64-bit conversion now, right for a
+    rounded value from 0 up and below 2^32. The signed and the 64-bit forms are unchanged.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0800391e080000b9c0035fd60800791e080000b9c0035fd60800311e080000b9
+c0035fd60800711e080000b9c0035fd60800291e080000b9c0035fd60800691e
+080000b9c0035fd60800211e080000b9c0035fd60800611e080000b9c0035fd6
+0800251e080000b9c0035fd60800651e080000b9c0035fd608f0191e080000b9
+c0035fd608f0591e080000b9c0035fd600b8a17e000000bdc0035fd600b8217e
+000000bdc0035fd600c8217e000000bdc0035fd60800381e080000b9c0035fd6
+0800641e080000b9c0035fd600b8a15e000000bdc0035fd60800799e080000f9
+c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x1000e4" readonly="true">
+0000791ec0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="zero_s"/>
+<symbol space="ram" offset="0x10000c" name="zero_d"/>
+<symbol space="ram" offset="0x100018" name="down_s"/>
+<symbol space="ram" offset="0x100024" name="down_d"/>
+<symbol space="ram" offset="0x100030" name="up_s"/>
+<symbol space="ram" offset="0x10003c" name="up_d"/>
+<symbol space="ram" offset="0x100048" name="even_s"/>
+<symbol space="ram" offset="0x100054" name="even_d"/>
+<symbol space="ram" offset="0x100060" name="away_s"/>
+<symbol space="ram" offset="0x10006c" name="away_d"/>
+<symbol space="ram" offset="0x100078" name="fixed_s"/>
+<symbol space="ram" offset="0x100084" name="fixed_d"/>
+<symbol space="ram" offset="0x100090" name="elem_zero"/>
+<symbol space="ram" offset="0x10009c" name="elem_down"/>
+<symbol space="ram" offset="0x1000a8" name="elem_away"/>
+<symbol space="ram" offset="0x1000b4" name="signed_s"/>
+<symbol space="ram" offset="0x1000c0" name="signed_away_d"/>
+<symbol space="ram" offset="0x1000cc" name="elem_signed"/>
+<symbol space="ram" offset="0x1000d8" name="long_d"/>
+<symbol space="ram" offset="0x1000e4" name="returned"/>
+</binaryimage>
+<script>
+  <com>lo fu zero_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu zero_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu down_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu down_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu up_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu up_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu even_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu even_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu away_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu away_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fixed_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fixed_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu elem_zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu elem_down</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu elem_away</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu signed_s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu signed_away_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu elem_signed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu long_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu returned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="an unsigned AArch64 conversion to 32 bits is the low half of a 64-bit one" min="15" max="15">= \(u?int4\)\(int8\)</stringmatch>
+<stringmatch name="a returned one clears the upper half of x0" min="1" max="1">return \(int8\)a0 &amp; 0xffffffff;</stringmatch>
+<stringmatch name="each unsigned AArch64 conversion keeps its rounding mode" min="10" max="10">\(int8\)FLOAT_(FLOOR|CEIL|ROUND|ROUNDEVEN)\(a0\);</stringmatch>
+<stringmatch name="a signed AArch64 conversion stays a 32-bit one" min="3" max="3">= \(int4\)(a0|FLOAT_ROUND\(a0\));</stringmatch>
+</decompilertest>
