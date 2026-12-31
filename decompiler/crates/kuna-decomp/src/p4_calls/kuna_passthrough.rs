@@ -135,6 +135,8 @@
 //! counts it; past a filled run a stack slot needs the caller's own store into
 //! the first one ([`stores_first_stack_arg`]), and a register the callee's
 //! decode shows it never takes ends the list.
+//! A call that fills every stack parameter the callee states passes the registers
+//! in front of them that the callee uses, forwarded or not ([`passes_last`]).
 //!
 //! # The tail call's result
 //!
@@ -2804,19 +2806,35 @@ pub fn mark_forwarded(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId) {
     }
 }
 
-/// What `forceInactiveChain` reads where a trial of call spec `fc` is
-/// [`mark_forwarded`]: does the caller store into the first stack-argument slot
-/// ([`stores_first_stack_arg`]), which registers does the callee take
-/// ([`stated_registers`]), and which argument registers does its complete
-/// decode show it never takes?
-pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> (bool, Vec<Address>, Vec<Address>) {
+/// What `forceInactiveChain` reads at call spec `fc`: the registers the call may
+/// pass without a trial that shows it, and what the caller's stack store and the
+/// callee's body say about the ones behind them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ForwardedEvidence {
+    /// The caller fills the first stack-argument slot ([`stores_first_stack_arg`]).
+    pub stored: bool,
+    /// The registers the callee takes ([`stated_registers`]).
+    pub takes: Vec<Address>,
+    /// The argument registers the callee's complete decode shows it never takes.
+    pub untaken: Vec<Address>,
+    /// The registers the call passes because it fills the stack parameters behind
+    /// them ([`passes_last`]).
+    pub before_stack: Vec<Address>,
+    /// The last stack parameter the callee states, where [`Self::before_stack`]
+    /// names a register: by that evidence, a stack slot past it is no argument.
+    pub last_stack: Option<Address>,
+}
+
+/// The [`ForwardedEvidence`] of `fc`, empty where no trial is
+/// [`mark_forwarded`] and no register is passed by [`passes_last`].
+pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> ForwardedEvidence {
     let active = fc.active_input();
-    if !(0..active.get_num_trials()).any(|i| active.get_trial(i).is_forwarded()) {
-        return (false, Vec::new(), Vec::new());
+    let (before_stack, last_stack) = passes_last(data, fc).unzip();
+    let before_stack = before_stack.unwrap_or_default();
+    if before_stack.is_empty() && !(0..active.get_num_trials()).any(|i| active.get_trial(i).is_forwarded()) {
+        return ForwardedEvidence::default();
     }
-    let stored = data.kuna_passthrough_stack_arg_calls().contains(&fc.get_op());
     let entry = fc.get_entry_address();
-    let takes = stated_registers(data, fc.proto(), entry, fc.get_op()).unwrap_or_default();
     let untaken = match data.kuna_callee_entry_dead(entry) {
         Some(dead) if fc.proto().has_model() => general_arg_registers(fc.proto().model())
             .into_iter()
@@ -2825,7 +2843,46 @@ pub(crate) fn forwarded_evidence(data: &Funcdata, fc: &FuncCallSpecs) -> (bool, 
             .collect(),
         _ => Vec::new(),
     };
-    (stored, takes, untaken)
+    ForwardedEvidence {
+        stored: data.kuna_passthrough_stack_arg_calls().contains(&fc.get_op()),
+        takes: stated_registers(data, fc.proto(), entry, fc.get_op()).unwrap_or_default(),
+        untaken,
+        before_stack,
+        last_stack,
+    }
+}
+
+/// The registers the callee of `fc` takes, when the caller fills every stack
+/// parameter the callee states, with the last of those: the call then passes the
+/// registers in front of them as well.
+///
+/// The callee's body has to read or store each register. One it never touches may
+/// be the padding in front of an aligned 64-bit argument. A store is enough: a
+/// callee that keeps a parameter in its frame does nothing else with the register.
+fn passes_last(data: &Funcdata, fc: &FuncCallSpecs) -> Option<(Vec<Address>, Address)> {
+    let entry = fc.get_entry_address();
+    if !data.get_arch().pass_through || entry == data.get_address() || fc.is_input_locked() || fc.is_dotdotdot() {
+        return None;
+    }
+    let stated = data.kuna_binding_statement(entry).filter(|s| s.vararg_tail.is_empty() && s.spilled.is_empty())?;
+    let active = fc.active_input();
+    let fills = |(addr, size, _): &(Address, int4, _)| {
+        (0..active.get_num_trials())
+            .map(|i| active.get_trial(i))
+            .any(|t| t.is_active() && t.get_address() == addr && t.get_size() >= *size)
+    };
+    let on_stack = |(a, _, _): &&(Address, int4, _)| crate::p4_calls::kuna_stackarggap::address_is_spacebase(a);
+    let (last, _, _) = stated.inputs.last().filter(on_stack)?;
+    if !stated.inputs.iter().filter(on_stack).all(fills) {
+        return None;
+    }
+    let registers: Vec<Address> = stated
+        .inputs
+        .iter()
+        .filter(|(a, n, _)| is_register(a) && crate::kuna_entryreads::callee_takes(data, entry, a, *n, false))
+        .map(|(a, _, _)| a.clone())
+        .collect();
+    (!registers.is_empty()).then(|| (registers, last.clone()))
 }
 
 /// Is `vn` the function's own incoming integer register `[addr, addr+size)`
