@@ -5031,6 +5031,8 @@
     "data:WINTYPES #7: a cleared record is cleared by member",
     "data:WINTYPES #8: its size is the size of the target layout",
     "data:WINTYPES #9: and 0x68 on x86-64",
+    "data:WORD POINTER WALK #1: the walk by whole elements ends at its own array, the stride of two does not",
+    "data:WORD POINTER WALK #2: the index stays in elements",
     "data:WORD-FRAME #1: initialize the word read back",
     "data:WORD-FRAME #2: write the selected word",
     "data:WORD-FRAME #3: return the updated second word",

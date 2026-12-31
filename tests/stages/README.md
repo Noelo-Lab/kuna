@@ -18,6 +18,10 @@ table stays an address, and so does the middle of a byte table that reads as a
 message. A loop over a table that ends where a message starts compares with the
 address, for words, halfwords and records.
 
+`kuna-wordpointerwalk.xml` fills a local array through a pointer on a processor
+whose addresses name two bytes. The loop ends at the array's own end, `&v[4]`, and
+a walk that steps over every other element is not bound to it.
+
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
 and a negative addend, and of a Thumb function with its state bit in the low
