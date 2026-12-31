@@ -44,5 +44,5 @@ fn importtestedarg_passes_the_values_a_caller_tests() {
     // Each stub's own header is the one other mention.
     assert_eq!(on.matches("ext0(").count(), 5, "{on}");
     assert_eq!(on.matches("ext2(").count(), on.matches("ext2();").count() + 1, "{on}");
-    assert!(on.contains("return ext1(); // tail-call"), "{on}");
+    assert!(on.contains("\n  ext1(); // tail-call"), "{on}");
 }

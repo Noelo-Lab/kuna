@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!-- Machine code written by hand: six blocks, each storing its number + 1 at 0x3000.
+     Two jump tables; an arm of the inner switch goes to the code behind the outer one. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+c7050030000001000000e9e1000000909090909090909090909090909090909090909090909090909090909090909090
+c7050430000002000000a10431000085c00f84b9ffffffe9140000009090909090909090909090909090909090909090
+c7050830000003000000a10831000083e003ff2485002000009090909090909090909090909090909090909090909090
+c7050c30000004000000a10c31000083e003ff2485102000009090909090909090909090909090909090909090909090
+c7051030000005000000c390909090909090909090909090909090909090909090909090909090909090909090909090
+c7051430000006000000e961ffffff909090909090909090909090909090909090909090909090909090909090909090
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">
+9010000030100000c01000003010000030100000901000006010000090100000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="f"/>
+</binaryimage>
+<script>
+  <com>load function f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Break out of two switches: the arm around the inner switch breaks too" min="1" max="1">^          \}$
+^          break;$
+^        case 2:$</stringmatch>
+<stringmatch name="Break out of two switches: the inner arm breaks" min="1" max="1">^            case 0:$
+^              break;$</stringmatch>
+<stringmatch name="Break out of two switches: no jump to the code behind them" min="0" max="0">label_1030</stringmatch>
+</decompilertest>
