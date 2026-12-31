@@ -424,6 +424,11 @@ pub fn check_input_trial_use(
             } {
                 // Not likely a parameter but maybe
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
+            } else if crate::p4_calls::kuna_unsetarg::keeps_place(data, idx, i) {
+                // (kuna) A slot the callee ignores in front of one it reads.
+                let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+                trial.mark_inactive();
+                trial.set_unset();
             } else {
                 // An ancestor is unaffected, an unusual input, or killed by a call
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
@@ -560,6 +565,12 @@ pub fn build_input_from_trials(
         }
         let vn: VarnodeId = if is_unref && crate::kuna_armfloatargs::unread_slot(data, fc, &addr, sz) {
             data.new_constant(sz, 0)
+        } else if let Some(unset) = crate::p4_calls::kuna_unsetarg::holds_nothing(data, fc, i)
+            .then(|| crate::p4_calls::kuna_unsetarg::value(data, fc, op, &addr, sz))
+            .flatten()
+        {
+            // (kuna) A slot the caller leaves unset and the callee ignores.
+            unset
         } else if is_unref {
             // recovered unreferenced address as part of prototype: create the vn.
             data.new_varnode(sz, &Address::new(spc.clone(), off), None)

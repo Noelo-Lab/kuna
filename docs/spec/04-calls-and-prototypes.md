@@ -3487,6 +3487,10 @@ classified:
   the `va_arg` still in the register that it has just saved, and its recovered
   list states that register although a call need not pass it. A use of a register
   the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  A callee that stated no list answers when its walk finished and uses the
+  register, and the caller passes the same value in an earlier register too
+  (`passed_twice`): `mix(ctx,16,buf,buf)` sets `r9` and copies it to `r8`, and
+  the trial of `r9` is refused only for that other argument.
   This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
@@ -3709,6 +3713,30 @@ classified:
   bytes of an `xmm0` the caller zeroed whole with `pxor`, and the call prints
   `setf((float4)a0)`. A register the caller never touches gets no trial to
   score; forwarding one untouched is `passthrough`'s.
+- **Unset argument slot** (kuna,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_unsetarg.rs (keeps_place)`,
+  always on): a compiler that sees a callee ignore a parameter need not load
+  its register. `mix(ctx, n, src, dst)` reads `edx`, `r8` and `r9`, and `if
+  (flag) touch(buf); mix(ctx,16,buf+16,buf)` leaves `rcx` as `touch` left it.
+  `AncestorRealistic` refuses that value, since the earlier call may have
+  overwritten it, and `forceNoUse` took the slot for the end of the list, so
+  the call printed `mix()` on Windows x64 and System V alike. Where the
+  callee's entry walk finished and reads a register of a later slot, but proves
+  this one unread (and no other register of a shared slot read), the trial is
+  scored inactive and marked unset instead of no-use. It is then a hole the
+  arguments behind it fill, and no link of the chain `forceInactiveChain`
+  counts. A locked or variadic prototype, an indirect call and the
+  hidden-return register are left alone. No value of the caller's is in the
+  register, so the call passes one that nothing defines, an `INDIRECT` creation
+  in front of it (`value`), and prints a local with no assignment:
+  `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long v1; // rcx`. The
+  constant 0 would read as a null pointer the source passes, and the register's
+  incoming value would give the caller a parameter for the path that makes no
+  earlier call. A register of the same call that the function never touches and
+  the callee ignores too holds nothing either (`holds_nothing`): MSVC's
+  `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
+  its calls. A callee that ignores its last parameters says nothing of them, so
+  those stay unprinted.
 - A definitely-unused trial has its dataflow **freed immediately** — the CALL
   input is replaced with constant 0 so dead-code elimination can reap the
   producer. This is why P4 must iterate with DCE inside mainloop.

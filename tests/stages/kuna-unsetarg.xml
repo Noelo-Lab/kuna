@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:windows">
+<!--
+    A call keeps the place of an argument register the caller leaves unset and the
+    callee never reads (kuna_unsetarg.rs). It is always on.
+
+    The raw Windows x64 image is authored assembly over
+
+      mix(ctx, n, src, dst)   reads edx, r8 and r9, never rcx
+      third(c1, c2, n)        reads r8d alone
+      touch(p)                writes through rcx
+
+      cond:     if (flag) touch(buf); mix(?, 16, buf + 16, buf)
+      straight: touch(buf); mix(?, 32, buf + 16, buf)
+      two:      touch(buf); third(?, ?, 7)
+      same:     lea buf,%r9; mov %r9,%r8; mov $16,%edx; call mix
+      plain:    touch(buf); touch2(7), whose only argument is set
+
+    touch may overwrite rcx, so no value of the caller's is in it at the second
+    call. The first unfilled slot then ended the list and cond printed mix(). The
+    call passes a value nothing defines, a local with no assignment, and cond
+    and two take no parameter for it. same sets rcx nowhere and hands on its own; its r9
+    trial was refused because the value is in r8 too, and r9 is the last argument
+    register, so it printed three arguments.
+-->
+<bytechunk space="ram" offset="0x1000">4883ec28833d0501000000740c488d0d00010000e8c90000004c8d0df40000004c8d05fd000000ba10000000e8bc0000000fbe05dc0000004883c428c34883ec28488d0dcc000000e8950000004c8d0dc00000004c8d05c9000000ba20000000e8880000000fbe05a80000004883c428c34883ec28488d0d98000000e86100000041b807000000e87a0000000fbe05810000004883c428c34883ec284c8d0d710000004d89c8ba10000000e83d0000000fbe055d0000004883c428c34883ec28488d0d4d000000e816000000b907000000e8100000000fbe05370000004883c428c3c60101c3890d24000000c385d27e1431c0458a1c004130d345881c0148ffc039d07ceec344010503000000c36690000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1114" name="buf"/>
+<symbol space="ram" offset="0x1000" name="cond"/>
+<symbol space="ram" offset="0x1110" name="flag"/>
+<symbol space="ram" offset="0x10ed" name="mix"/>
+<symbol space="ram" offset="0x10bc" name="plain"/>
+<symbol space="ram" offset="0x1098" name="same"/>
+<symbol space="ram" offset="0x103d" name="straight"/>
+<symbol space="ram" offset="0x1106" name="third"/>
+<symbol space="ram" offset="0x10e2" name="touch"/>
+<symbol space="ram" offset="0x10e6" name="touch2"/>
+<symbol space="ram" offset="0x1071" name="two"/>
+</binaryimage>
+<script>
+  <com>lo fu cond</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="unsetarg #1: cond passes the three arguments it sets, and nothing for the first" min="1" max="1">mix\(v1,0x10,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg #2: so does straight, where touch always ran" min="1" max="1">mix\(v1,0x20,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg #3: the value is a local nothing assigns" min="3" max="3">unsigned long long v1; // rcx</stringmatch>
+<stringmatch name="unsetarg #3b: and not a parameter" min="1" max="1">int4 cond\(void\)</stringmatch>
+<stringmatch name="unsetarg #4: two keeps the place of two arguments" min="1" max="1">third\(v1,v2,7\);</stringmatch>
+<stringmatch name="unsetarg #4b: and takes no parameter for the rdx it never touches" min="1" max="1">int4 two\(void\)</stringmatch>
+<stringmatch name="unsetarg #5: same passes the one value in both registers" min="1" max="1">mix\(a0,0x10,buf,buf\);</stringmatch>
+<stringmatch name="unsetarg #6: plain has no argument behind the one it sets" min="1" max="1">touch2\(7\);</stringmatch>
+</decompilertest>

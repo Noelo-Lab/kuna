@@ -1,0 +1,50 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A call keeps the place of an argument register the caller leaves unset and the
+    callee never reads, on System V as on Windows x64 (kuna_unsetarg.rs,
+    kuna-unsetarg.xml).
+
+    The raw x86-64 image is authored assembly over mix(ctx, n, src, dst), which
+    reads esi, rdx and rcx and never rdi, and third(c1, c2, n), which reads edx
+    alone. In cond, straight and two an earlier touch(buf) may have overwritten
+    rdi.
+-->
+<bytechunk space="ram" offset="0x1000">4883ec08833d0501000000740c488d3d00010000e8c8000000488d0df4000000488d15fd000000be10000000e8bb0000000fbe05dc0000004883c408c34883ec08488d3dcc000000e894000000488d0dc0000000488d15c9000000be20000000e8870000000fbe05a80000004883c408c34883ec08488d3d98000000e860000000ba07000000e87a0000000fbe05820000004883c408c34883ec08488d0d720000004889cabe10000000e83d0000000fbe055e0000004883c408c34883ec08488d3d4e000000e816000000bf07000000e8100000000fbe05380000004883c408c3c60701c3893d25000000c385f67e1431c0448a1c024130f344881c0148ffc039f07ceec3011505000000c30f1f4000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1114" name="buf"/>
+<symbol space="ram" offset="0x1000" name="cond"/>
+<symbol space="ram" offset="0x1110" name="flag"/>
+<symbol space="ram" offset="0x10ec" name="mix"/>
+<symbol space="ram" offset="0x10bb" name="plain"/>
+<symbol space="ram" offset="0x1097" name="same"/>
+<symbol space="ram" offset="0x103d" name="straight"/>
+<symbol space="ram" offset="0x1105" name="third"/>
+<symbol space="ram" offset="0x10e1" name="touch"/>
+<symbol space="ram" offset="0x10e5" name="touch2"/>
+<symbol space="ram" offset="0x1071" name="two"/>
+</binaryimage>
+<script>
+  <com>lo fu cond</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="unsetarg-sysv #1: cond passes the three arguments it sets" min="1" max="1">mix\(v1,0x10,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #2: so does straight" min="1" max="1">mix\(v1,0x20,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #3: two keeps the place of two arguments" min="1" max="1">third\(v[12],v[12],7\);</stringmatch>
+<stringmatch name="unsetarg-sysv #4: none of the three takes a parameter" min="3" max="3">int4 (cond|straight|two)\(void\)</stringmatch>
+<stringmatch name="unsetarg-sysv #5: same is unchanged" min="1" max="1">mix\(a0,0x10,buf,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #6: plain has no argument behind the one it sets" min="1" max="1">touch2\(7\);</stringmatch>
+</decompilertest>

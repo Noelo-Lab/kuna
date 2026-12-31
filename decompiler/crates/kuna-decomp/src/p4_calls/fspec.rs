@@ -1023,6 +1023,8 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) The caller leaves this register unset and the callee ignores it.
+    pub const UNSET: uint4 = 0x40000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1212,6 +1214,10 @@ impl ParamTrial {
     }
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
+    /// (kuna) The caller leaves this register unset and the callee ignores it, so
+    /// the slot is no end of the list ([`crate::p4_calls::kuna_unsetarg`]).
+    pub fn set_unset(&mut self) { self.flags |= param_trial_flags::UNSET; }
+    pub fn is_unset(&self) -> bool { self.flags & param_trial_flags::UNSET != 0 }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
     /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
     pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
@@ -3492,7 +3498,9 @@ impl ParamListStandard {
                     active.is_forwarded_untaken(trial.get_address()),
                 )
             };
-            if defnouse {
+            // (kuna) A slot the callee is seen to ignore is no link of a chain
+            // ([`crate::p4_calls::kuna_unsetarg`]).
+            if defnouse || (!is_act && active.get_trial(i).is_unset()) {
                 continue;
             }
             // (kuna) `passthrough`: a run of inactive slots that holds a
