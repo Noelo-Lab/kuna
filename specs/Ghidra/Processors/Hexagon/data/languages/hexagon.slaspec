@@ -122,16 +122,12 @@ define register offset=0x800 size=4 [ S0  S1  S2  S3  S4  S5  S6  S7  S8  S9  S1
 
 # Hidden language registers
 
-# ConditionReg: The condition register set by various 
-# conditional subconstructors which should be built within the 
-# appropriate <<COMMIT_COND>> or <<FLOW>> pcode section for an instruction
-# immediately before using the ConditionReg value.
-#
-# WARNING! This may present a limitation if multiple condition/predicate 
-# registers are utilized within a single execute packet.
+# ConditionReg: The condition of the instruction whose sections are being built.
+# The conditional subconstructors set it in <<EXEC_COND>> or <<FLOW>>, where the
+# instruction builds them first, and in <<SET_COND>>, which the end of the packet
+# builds for each instruction right before its <<FORWARD>> and <<COMMIT_COND>>.
 #
 # <<COMMIT_COND>>
-#   build PuCondXYZ;
 #   if (ConditionReg == 0) goto <nocommit>;
 #   rd5 = rd5_;
 #  <nocommit>

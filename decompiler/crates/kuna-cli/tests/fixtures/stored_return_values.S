@@ -135,6 +135,29 @@ put:
     ret
 .size put, .-put
 
+# Five joins separate every stored result from the common return.
+.macro choose depth, value
+.if \depth
+    testl $(1 << (\depth - 1)), %edi
+    jz .Lzero\@
+    choose (\depth-1), (2*\value+1)
+    jmp .Ljoin\@
+.Lzero\@:
+    choose (\depth-1), (2*\value)
+.Ljoin\@:
+    incl gj(%rip)
+.else
+    movl $\value, %eax
+    movl %eax, gi(%rip)
+.endif
+.endm
+.globl choose_store
+.type choose_store,@function
+choose_store:
+    choose 5, 1
+    ret
+.size choose_store, .-choose_store
+
 .globl reader
 .type reader,@function
 reader:
@@ -157,6 +180,9 @@ reader:
     movl $2, %edi
     leaq cell(%rip), %rsi
     call triple_out
+    addl %eax, %ebx
+    movl $2, %edi
+    call choose_store
     addl %eax, %ebx
     movl $2, %edi
     call triple_void

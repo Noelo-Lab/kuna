@@ -312,3 +312,18 @@ fn unpacking_loads_match_qemu() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Two instructions of a packet have different conditions, and the pointer
+/// follows the condition of its own load.
+#[test]
+fn an_address_advances_under_the_condition_of_its_instruction() {
+    let sla = hexagon_sla();
+    // { if (p1) r3 = add(r4,r5); if (!p2) r6 = memw(r17++#4) }
+    let words = [0xfb044523, 0x9b91ec26];
+    for (p1, p2, r17) in [(0xff, 0xff, 0x100), (0xff, 0, 0x104), (0, 0xff, 0x100), (0, 0, 0x104)] {
+        let inputs = [("P1", p1), ("P2", p2), ("R3", 7), ("R4", 1), ("R5", 2), ("R6", 9), ("R17", 0x100)];
+        let r3 = if p1 == 0 { 7 } else { 3 };
+        let r6 = if p2 == 0 { 0 } else { 9 };
+        assert_eq!(execute(&sla, &words, &inputs, &["R3", "R6", "R17"]).unwrap(), [r3, r6, r17], "{p1} {p2}");
+    }
+}

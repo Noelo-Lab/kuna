@@ -5,7 +5,11 @@
      101c: { v0 = vmem(r1+#0) } { vmemu(r0++#1) = v0 } { jumpr r31 }
      1028: { v2 = vmem(r0+#0) } { r0 = vextract(v2,r1) } { jumpr r31 }
      1034: { v8.cur = vmem(r0+#0); vmem(r1+#0) = v8 } { jumpr r31 }
-     1040: { v9 = vor(v2,v3); v8.cur = vmem(r0+#0); vmem(r1+#0) = v8.new } { jumpr r31 } -->
+     1040: { v9 = vor(v2,v3); v8.cur = vmem(r0+#0); vmem(r1+#0) = v8.new } { jumpr r31 }
+     1050: { p0 = cmp.eq(r2,#0); p1 = cmp.eq(r3,#0) }
+           { if (p0) r4 = add(r4,#1); if (p1) vmem(r1++#1) = v2 }
+           { memw(r5+#0) = r4; r0 = r1 } { jumpr r31 }
+     1068: { v3:2.h = vtmpy(v9:8.b,r3.b); v8.tmp = vmem(r0+#0) } { vmem(r1+#0) = v2 } { jumpr r31 } -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 c948281c 48c00028 09c02128 00c09f52
 00c00175 40c18029 00c09f52
@@ -13,6 +17,8 @@ c948281c 48c00028 09c02128 00c09f52
 02c00028 20c20192 00c09f52
 28400028 08c02128 00c09f52
 c942231c 28400028 22c02128 00c09f52
+00400275 01c00375 24400474 02c9a129 54001070 00c09f52
+02480319 48c00028 02c02128 00c09f52
 </bytechunk>
 <symbol space="ram" offset="0x1000" name="copy_tmp"/>
 <symbol space="ram" offset="0x1010" name="advance_if"/>
@@ -20,6 +26,8 @@ c942231c 28400028 22c02128 00c09f52
 <symbol space="ram" offset="0x1028" name="element"/>
 <symbol space="ram" offset="0x1034" name="copy_cur"/>
 <symbol space="ram" offset="0x1040" name="copy_cur_new"/>
+<symbol space="ram" offset="0x1050" name="two_conditions"/>
+<symbol space="ram" offset="0x1068" name="triple"/>
 </binaryimage>
 <script>
   <com>load function copy_tmp</com>
@@ -40,9 +48,17 @@ c942231c 28400028 22c02128 00c09f52
   <com>load function copy_cur_new</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function two_conditions</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function triple</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="HEXVECTOR #1: operations and stores read the vector that their packet loads" min="3" max="3">a1 &amp; 0xffffff80\) = .*a0 &amp; 0xffffff80</stringmatch>
 <stringmatch name="HEXVECTOR #2: a conditional load advances its pointer" min="1" max="1">a0 (\+=|\+) 0x80</stringmatch>
 <stringmatch name="HEXVECTOR #3: a store uses the pointer before it advances" min="1" max="1">^ *\*a0 = </stringmatch>
 <stringmatch name="HEXVECTOR #4: an element comes from the named vector" min="1" max="1">a0 &amp; 0xffffff80\) &gt;&gt; \(a1 &amp; 0x7c\) \* 8</stringmatch>
+<stringmatch name="HEXVECTOR #5: a pointer advances under its own condition" min="1" max="1">^ *a1 \+= 0x80;</stringmatch>
+<stringmatch name="HEXVECTOR #6: vtmpy reads the vector that its packet loads" min="1" max="1">_0_128_ = \*\(.*a0 &amp; 0xffffff80\);</stringmatch>
 </decompilertest>
