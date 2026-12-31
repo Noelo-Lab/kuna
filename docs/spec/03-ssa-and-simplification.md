@@ -2184,6 +2184,30 @@ restores upstream's one bump, marks the function
 (`overrides.rs (Override::decline_late_reads)`, which survives the restart), and
 restarts. That function raises no delay again and keeps upstream's argument.
 
+A late read of a slot in the function's own stack frame raises the delay of the
+stack space in the same way (`kuna_latereaddelay.rs (raised_delay)`). It does so only
+when dead-code removal took a write of those bytes in this run, which every removal
+notes (`Funcdata::note_frame_write_removal`): otherwise nothing was lost, and a restart
+would only change the order of the rules. A slot on the
+caller's side of the incoming stack pointer raises nothing, since its value needs no
+write here, and neither does another space with a base register.
+
+(kuna frame load wait) A load through a pointer that is itself loaded from the
+frame resolves one pass after that pointer. In unoptimized code
+`int *p = &x, **q = &p; return **q;` the read of `x` appeared after its write was
+removed, and every further pointer costs one more pass, so no fixed delay is enough.
+After each pass `heritage.rs (Heritage::note_frame_loads)` looks for LOADs whose
+pointer is the stack pointer plus constants, through copies
+(`kuna_latereaddelay.rs (pending_frame_loads)`). The next rule pass turns each into a
+read of its slot, so while the last pass left one that no earlier pass of this run did, no dead code is removed in
+the stack space (`heritage.rs (Heritage::dead_removal_allowed)`). It does not wait for a load whose slot has only writes that removal keeps
+anyway, unless a STORE in the frame is unresolved or the loaded value addresses a
+further LOAD (`kuna_latereaddelay.rs (may_lose_write)`, `(is_load_address)`). Only a function
+restarted by upstream's one bump waits, since a late read is what the wait is for
+and dead writes kept longer in any other function can end up printed. A load that does
+not resolve is waited for once per run, so removal is never put off for good. Loads through
+merged or indexed pointers are not waited for: they have guards instead.
+
 (kuna early restart) Upstream finishes the pass that asked for
 the restart: every later mainloop iteration, the merges and the structuring of
 IR known to be missing data flow, all of which the restart throws away. A bump

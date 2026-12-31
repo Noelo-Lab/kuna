@@ -14,6 +14,10 @@ table stays an address, and so does the middle of a byte table that reads as a
 message. A loop over a table that ends where a message starts compares with the
 address, for words, halfwords and records.
 
+`kuna-latestackread.xml` reads a local through two, four and nine pointers that
+are themselves locals in the frame, as unoptimized code does. The value survives,
+and an argument on the stack read the same way stays the argument.
+
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
 and a negative addend, and of a Thumb function with its state bit in the low
