@@ -69,6 +69,12 @@ const FUNCTIONS: [Function; 26] = [
 
 /// The project header and C of all functions in one dialect.
 fn export(dialect: &str) -> (String, String) {
+    let (header, c, _) = export_with(dialect, &[]);
+    (header, c)
+}
+
+/// The same with more directives, and what the export said on stderr.
+fn export_with(dialect: &str, asserts: &[&str]) -> (String, String, String) {
     let mut bytes = vec![0u8; 3 * 0x16c];
     for function in &FUNCTIONS {
         let words: String = function.words.split_whitespace().collect();
@@ -92,12 +98,13 @@ fn export(dialect: &str) -> (String, String) {
             "--assert".into(), format!("prototype {name} {prototype}"),
         ]);
     }
+    argv.extend(asserts.iter().flat_map(|spec| ["--assert".to_string(), spec.to_string()]));
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let (stdout, stderr, status) = common::run_kuna(&argv);
     assert_eq!(status, 0, "{stderr}\n{stdout}");
     let image = file.file_name().unwrap().to_str().unwrap();
     let read = |ext: &str| std::fs::read_to_string(out.path().join(format!("{image}.{ext}"))).unwrap();
-    let texts = (read("h"), read("c"));
+    let texts = (read("h"), read("c"), stderr);
     std::fs::remove_file(&file).unwrap();
     texts
 }
@@ -197,6 +204,25 @@ fn a_mode_comes_from_the_callers() {
     for name in ["limited", "twice_limited"] {
         let c = text(c, name);
         assert!(c.contains("ecfg = 0xd;") && c.contains("ecfg = 0;"), "{name}: {c}");
+    }
+}
+
+/// `sum`, `twice` and `saves` have a caller that passes 13, so 0 is no value of theirs.
+#[test]
+fn a_mode_stated_for_every_function_yields_to_the_callers() {
+    for dialect in ["tasking", "portable"] {
+        let (header, c, stderr) = export_with(dialect, &["entry-register * ecfg 0"]);
+        assert!(header.contains("at the entry of every function: ecfg = 0"), "{dialect}: {header}");
+        assert!(
+            stderr.contains("not applied to 3 functions whose known callers pass another value: 0x68 (0xd), 0x74 (0xd), 0x13c (0xd)\n"),
+            "{dialect}: {stderr}"
+        );
+        let [sum, twice, alone] = ["sum", "twice", "alone"].map(|name| text(&c, name));
+        assert!(sum.contains("0x7fff") && twice.contains("ecfg"), "{dialect}: {sum}\n{twice}");
+        assert!(!alone.contains("ecfg") && !alone.contains("0x7fff"), "{dialect}: {alone}");
+        // A true statement holds everywhere, and nothing is said.
+        let (_, _, stderr) = export_with(dialect, &["entry-register * pacfg 0"]);
+        assert!(!stderr.contains("not applied"), "{dialect}: {stderr}");
     }
 }
 

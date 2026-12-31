@@ -121,6 +121,7 @@ impl Architecture {
         self.kuna_carried_walks.clear();
         self.kuna_loopkeep_cache.clear();
         self.kuna_carmel_queues = None;
+        self.refuted_entry_registers = None;
         self.kuna_loop_callee_owners.clear();
         self.kuna_callee_memory_cache.clear();
         self.kuna_swift_self_first_cache.clear();

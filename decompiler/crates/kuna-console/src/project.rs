@@ -1128,6 +1128,7 @@ pub fn decompile_pulled(
                         crate::kuna_prototype_inputs::Source::Command(_) => None,
                     })
                     .collect();
+                crate::kuna_entryregister::note_refuted(prog);
                 for (slot, warning) in call_warnings {
                     prog.add_assertion_warning(slot, warning);
                 }

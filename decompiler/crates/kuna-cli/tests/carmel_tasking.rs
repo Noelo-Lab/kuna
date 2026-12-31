@@ -301,7 +301,7 @@ fn both_dialects_compute_the_same_at_the_extremes() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
 }
 
-/// `compiled-entry.assert` leaves nothing of the caller to land, and no mode to ask for.
+/// `compiled-entry.assert` leaves nothing of the caller to land. It states no mode.
 #[test]
 fn a_function_entered_as_compiled_code_has_no_entry_state() {
     const N: u32 = 0x2bec00;
@@ -325,8 +325,8 @@ fn a_function_entered_as_compiled_code_has_no_entry_state() {
         assert!(dialect == "tasking" || run(&[]).contains("pending"));
         let c = run(&["--assert", &facts]);
         let (stated, code) = c.split_once("*/").unwrap();
-        assert!(stated.contains("at the entry of every function: ecfg = 0, pacfg = 0, wbReadyN = 0"), "{c}");
-        assert!(!code.contains("pending") && !code.contains("ecfg"), "{dialect}: {c}");
+        assert!(stated.contains("at the entry of every function: wbReadyN = 0") && !stated.contains("cfg"), "{c}");
+        assert!(!code.contains("pending"), "{dialect}: {c}");
         let c = run(&["--assert", &facts, "--assert", "entry-register f lateD1 0x10001"]);
         assert!(c.contains("over the above, lateD1 = 0x10001 at the entry of f"), "{c}");
     }

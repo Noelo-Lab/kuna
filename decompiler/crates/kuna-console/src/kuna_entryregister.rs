@@ -95,6 +95,30 @@ pub(crate) fn without_own<T>(
     Some(answer)
 }
 
+/// Say in the outcome of a directive for every function where it does not hold: the
+/// entries that a known caller reaches with another value.
+pub(crate) fn note_refuted(prog: &mut ConsoleProgram) {
+    const SHOWN: usize = 8;
+    let Some(refuted) = prog.arch().refuted_entry_registers.as_ref().filter(|all| !all.is_empty()) else { return };
+    let notes: Vec<(usize, String)> = prog.assertions().iter().enumerate().filter_map(|(slot, directive)| {
+        let Body::EntryRegister { func, register, .. } = &directive.body else { return None };
+        let loc = storage(prog.arch(), register).ok().filter(|_| func == EVERY)?;
+        let wrong: Vec<String> = refuted.iter().filter_map(|(entry, passed)| {
+            let values: Vec<String> = passed.iter().filter(|value| value.loc == loc).map(|value| format!("{:#x}", value.val)).collect();
+            let unit = u64::from(entry.get_space()?.get_word_size()).max(1);
+            (!values.is_empty()).then(|| format!("{:#x} ({})", entry.get_offset() / unit, values.join(" or ")))
+        }).collect();
+        let more = if wrong.len() > SHOWN { ", ..." } else { "" };
+        (!wrong.is_empty()).then(|| (slot, format!(
+            "not applied to {} functions whose known callers pass another value: {}{more}",
+            wrong.len(), wrong[..wrong.len().min(SHOWN)].join(", "),
+        )))
+    }).collect();
+    for (slot, note) in notes {
+        prog.add_assertion_warning(slot, note);
+    }
+}
+
 /// The comment that a file of C opens with when it was decompiled under values
 /// stated for every function: those, and the ones stated for single functions. It
 /// also lists the registers that `keeps` directives name. Empty if there are none. `outcomes` are those of `directives`, in order.

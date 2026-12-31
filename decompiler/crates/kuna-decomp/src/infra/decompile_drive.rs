@@ -1379,13 +1379,27 @@ fn lift_carmel_callee(arch: &Architecture, at: &Address, instructions: u32) -> O
     Some(flow.data)
 }
 
+/// The mode registers of Carmel that a statement gives a value for at every entry: 0 for
+/// `ecfg` and 1 for `pacfg`.
+fn stated_modes(arch: &Architecture) -> Vec<(usize, kuna_num::pcoderaw::VarnodeData)> {
+    if arch.assumed_entry_registers.is_empty() || !arch.archid.starts_with("Carmel:") {
+        return Vec::new();
+    }
+    ["ecfg", "pacfg"].iter().enumerate()
+        .filter_map(|(i, name)| Some((i, arch.get_register_varnode(name.as_bytes()).ok()?)))
+        .filter(|(_, loc)| arch.assumed_entry_registers.iter().any(|value| value.loc == *loc))
+        .collect()
+}
+
 #[allow(clippy::mutable_key_type)]
-fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
+fn follow_lr_flow(arch: &mut Architecture, mut fd: Funcdata) -> KunaResult<Funcdata> {
     use crate::p2_lift::kuna_ppc32lrflow::{link_register, BranchPlans, Classification};
     let comments = fd.pending_comment_count();
     let lr = link_register(arch);
     // Before any flow: it tells the loop analysis which callees touch the loops.
-    if arch.archid.starts_with("Carmel:") && fd.get_arch().tasking_c && arch.kuna_carmel_queues.is_none() {
+    // Without TASKING C only a statement about the modes at every entry is checked with it.
+    let stated = arch.refuted_entry_registers.is_none() && !stated_modes(arch).is_empty();
+    if arch.archid.starts_with("Carmel:") && (stated || fd.get_arch().tasking_c && arch.kuna_carmel_queues.is_none()) {
         use crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::survey;
         // It reads the whole image, not this function, and a body that the budget cuts short
         // would say nothing true.
@@ -1399,7 +1413,19 @@ fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata>
             };
             crate::flow::kuna_carmelloops::too_deep(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
         });
-        arch.kuna_carmel_queues = Some(Rc::new(queues));
+        if stated {
+            let space = fd.get_address().get_space().cloned();
+            for (register, loc) in stated_modes(arch) {
+                let passed = queues.passed(register).filter_map(|(at, values)| Some((Address::new(space.clone()?, at), values)));
+                crate::kuna_entryregister::refute(arch, &loc, passed);
+            }
+            if arch.refuted_entry_registers.as_ref().is_some_and(|all| all.contains_key(fd.get_address())) {
+                fd.kuna_set_arch(arch.build_arch_handle_for_entry(Some(fd.get_address())));
+            }
+        }
+        if fd.get_arch().tasking_c {
+            arch.kuna_carmel_queues = Some(Rc::new(queues));
+        }
         FN_DEADLINE.with(|d| d.set(deadline));
         uncharge(arch, began.elapsed());
     }

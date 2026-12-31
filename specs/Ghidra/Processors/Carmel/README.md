@@ -581,9 +581,8 @@ See `tests/stages/kuna-carmel-cliw.xml` for an image and its C result.
 A function can be entered with stores, pointers and mode words of its caller
 still on their way, and in any mode. The C of each function therefore starts by
 landing them (`pendingP0`, `pendingReadyN`), and its sums ask for `ecfg` and its pointer steps for
-`activeMode`. Code from the TASKING compiler never does this: nothing is in
-flight at a call or a return, and `ecfg` and `pacfg` are 0. If that is so
-for the callers of all functions, say it. It is never so for an interrupt handler,
+`activeMode`. Code from the TASKING compiler leaves nothing in flight at a call or a
+return. If that is so for the callers of all functions, say it. It is never so for an interrupt handler,
 which starts in whatever state the interrupted code had:
 
 ```sh
@@ -593,7 +592,11 @@ kuna decompile-project carmel.bin --raw-image --target Carmel:LE:24:default --ba
 
 `compiled-entry.assert` has one `entry-register * <register> 0` for each. The
 header of the project lists them, because kuna cannot check them. Hand-written
-code can break them. State what a function is entered with instead, and that
+code can break them. The file says nothing about `ecfg` and `pacfg`: a program with
+hand-written coders enters many routines with saturation on, and their C would be wrong with
+a 0. TASKING C (`--option carmelc tasking`) follows both through all known calls. If you state one for
+every function all the same, it is not applied where a known caller passes another value, and
+the outcome of the directive counts these functions. State what a function is entered with instead, and that
 holds for it: `--assert 'entry-register 0x100 ecfg 13'`. To leave its entry
 open, decompile it without the file. What a function changes itself, and what a
 call may change, is not stated: behind an indirect call `ecfg` is unknown again.

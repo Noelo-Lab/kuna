@@ -365,6 +365,10 @@ pub struct Architecture {
     /// `stated_entry_registers` states none for the same storage.
     pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 
+    /// (kuna) The entries where some of `assumed_entry_registers` do not hold, as a known
+    /// caller passes another value. `None` until the callers are read.
+    pub refuted_entry_registers: Option<std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>>,
+
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
     pub loader_mips_t9: Option<(kuna_num::pcoderaw::VarnodeData, Rc<dyn Fn(&Address) -> Option<u64>>)>,
@@ -3010,6 +3014,7 @@ impl Architecture {
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
             assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
+            refuted_entry_registers: None,
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),

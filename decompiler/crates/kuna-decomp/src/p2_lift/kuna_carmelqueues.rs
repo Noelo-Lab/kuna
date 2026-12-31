@@ -114,6 +114,8 @@ pub(crate) struct Queues {
     edges: BTreeMap<u64, Edges>,
     /// The functions that are printed.
     printed: BTreeSet<u64>,
+    /// The values of the mode registers that known callers pass, by function.
+    passed: BTreeMap<u64, [Vec<u64>; MODE_REGISTERS.len()]>,
     /// The functions that count their hardware loops from the level of the caller.
     shared_blocks: BTreeSet<u64>,
     /// `lsa` and the latch that only a return from an interrupt writes.
@@ -133,6 +135,11 @@ fn is_cut(data: &Funcdata, id: OpId) -> bool {
 
 impl Queues {
     fn at(&self, entry: u64) -> Edges { self.edges.get(&entry).copied().unwrap_or(CONTRACT) }
+
+    /// The values of `ecfg` (0) or `pacfg` (1) that the known callers of each function pass.
+    pub(crate) fn passed(&self, register: usize) -> impl Iterator<Item = (u64, &[u64])> {
+        self.passed.iter().map(move |(&at, values)| (at, values[register].as_slice()))
+    }
 
     /// Does everything in flight land at a call of the function at `entry`, and at its returns?
     pub(super) fn lands(&self, entry: u64) -> [bool; 2] {
@@ -768,6 +775,9 @@ pub(crate) fn survey(
             for i in 0..own.len() { edges.assumed[i] |= from[i] && own[i].is_none() && edges.modes[i].is_some(); }
             if edges.assumed != before { handed.push(to.unwrap()); }
         }
+    }
+    for (&to, from) in &calls {
+        queues.passed.insert(to, std::array::from_fn(|i| from.values().filter_map(|modes| modes[i]).collect::<BTreeSet<_>>().into_iter().collect()));
     }
     queues
 }

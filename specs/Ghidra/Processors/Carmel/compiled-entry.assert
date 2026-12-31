@@ -2,9 +2,8 @@
 # conventions of the TASKING compiler. It states facts about all callers:
 # kuna does not check them. See "Functions entered as compiled code" in README.md.
 
-# The modes the compiler assumes: no saturation, no shift at a store, linear pointers.
-entry-register * ecfg 0
-entry-register * pacfg 0
+# Nothing is said about ecfg and pacfg: a routine that a coder enters with saturation on would
+# get false C. TASKING C follows both modes across the known calls.
 
 # No store, port write, pointer or mode word is still on its way.
 entry-register * wbReadyN 0
