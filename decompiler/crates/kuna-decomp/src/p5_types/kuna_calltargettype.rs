@@ -324,10 +324,23 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
     };
     let wordsize = data.obank().get(op)?.get_addr().get_space().map(|s| s.get_word_size()).unwrap_or(1);
     let mut pieces = PrototypePieces { first_var_arg_slot: -1, ..Default::default() };
+    let mut gains = data.vbank().get(target)?.is_constant();
     pieces.outtype = Some(match out {
         Some(out) => {
             let size = data.vbank().get(out)?.get_size();
             let ty = data.vn_high_type_def_facing(out);
+            // C returns a number elsewhere than the DATA pointer in this register.
+            let pointer = data
+                .get_call_specs_index(op)
+                .filter(|_| ty.get_metatype() != type_metatype::TYPE_PTR)
+                .and_then(|i| crate::p4_calls::kuna_pointerslots::call_result(data, op, data.get_call_specs(i)));
+            let ty = pointer.unwrap_or(ty);
+            // `void *` is what the register alone says, here or in type recovery. A use
+            // that names a pointee made the result a pointer without it.
+            gains |= ty.get_ptr_to().is_some_and(|to| to.get_metatype() == type_metatype::TYPE_VOID)
+                && data
+                    .get_call_specs_index(op)
+                    .is_some_and(|i| crate::p4_calls::kuna_pointerslots::returns_pointer(data, op, data.get_call_specs(i)));
             if !spellable(&ty, size) {
                 return None;
             }
@@ -362,8 +375,9 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
         pieces.innames.truncate(fixed);
         pieces.first_var_arg_slot = stated.first_var_arg_slot;
     }
-    // A call of a constant that gains a type gains a compiler's approval with it.
-    if data.vbank().get(target)?.is_constant()
+    // A call of a constant, or one whose result only its register makes a pointer, was
+    // no C before it had this type. A compiler that accepts it hides a missing argument.
+    if gains
         && stated_pieces(data, op).is_none()
         && crate::p4_calls::kuna_forwardedargs::may_be_missing(data, op)
     {

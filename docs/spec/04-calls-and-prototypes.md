@@ -1183,6 +1183,11 @@ or a use names a pointee, and is converted where the caller computes with the
 number. A caller decompiled while the callee still returned nothing is decompiled
 again, whatever its size (`stale_readers`). What a callee that returns in `a0l`, or
 nothing, leaves in `r0` is no result and is not made a pointer.
+An indirect call has no callee to ask. A result recovered in `r0` is a pointer there
+(`returns_pointer`), and the call is cast to a function that returns `void *`, since C
+returns a number in `a0l`. Where only the register makes the result a pointer (`void *`),
+the call did not compile before, and the cast is withheld if an argument may be missing
+(chapter 05, `kuna_forwardedargs.rs`). A use that names a pointee does without it.
 No other compiler spec has the attribute.
 
 **Accumulators that hold one long or two words (kuna `kuna_sharedslots.rs`,

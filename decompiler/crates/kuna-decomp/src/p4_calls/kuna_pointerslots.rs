@@ -204,7 +204,7 @@ fn results(proto: &FuncProto) -> Option<&[ParamEntry]> {
 }
 
 /// `void *`, for a result in a positional register that returns only DATA pointers,
-/// where the callee was recovered returning in that register. It is declared to
+/// where the callee was recovered returning in that register, or the call is indirect. It is declared to
 /// return a pointer, so a caller that also computes with the value, or merges it
 /// with a number, holds a pointer and converts it at those uses.
 pub(crate) fn call_result(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Option<Rc<Datatype>> {
@@ -217,11 +217,15 @@ pub(crate) fn call_result(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Opti
 /// Does the call `op` take a result from the pointer register that its callee returns
 /// in? What a callee that returns elsewhere, or nothing, leaves there is no result. A
 /// call of the function itself returns what this decompile found, which no record has yet.
+/// An indirect call has no callee to ask: a result recovered in that register is one.
 pub(crate) fn returns_pointer(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> bool {
     let Some(entries) = results(fc.proto()) else { return false };
     let Some(out) = data.obank().get(op).and_then(|o| o.get_out()).and_then(|v| data.vbank().get(v)) else {
         return false;
     };
+    if data.obank().get(op).is_some_and(|o| o.code() == kuna_num::opcodes::OpCode::CPUI_CALLIND) {
+        return takes_pointer(entries, out.get_addr(), out.get_size());
+    }
     let entry = fc.get_entry_address();
     if let Some(own) = data.kuna_result_entry.filter(|_| entry == data.get_address()) {
         return entries.get(own).is_some_and(|e| {

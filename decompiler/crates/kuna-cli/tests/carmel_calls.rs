@@ -1989,3 +1989,45 @@ fn a_register_that_a_nested_block_leaves_alone_lives_across_the_call() {
         assert_eq!(set, kept, "{name}: {h}\n{c}");
     }
 }
+
+/// ccarm code of `int data(int *q) { int *p = slot(q + 1); return p[1] + p[2]; }` and of
+/// `long wide(int n) { long r = tab->l(cells, cells + 2, n); keep = r; return r + 1; }`
+#[test]
+fn an_indirect_call_is_typed_by_the_register_of_its_result() {
+    let image = |name: &str, code: &str| {
+        let bytes: Vec<u8> = (0..code.len()).step_by(2).map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap()).collect();
+        write(name, &bytes)
+    };
+    let data = image(
+        "indirect-data",
+        "5a27b000812c8a373000ec2b50eeb83562c300ecab50cb2b0100a04062c30200a06862c38a33301402125a26b000d82b",
+    );
+    // The body adds to the result, so it holds a number. C returns that in a0l.
+    let declared = [&RAW[..], &["--assert-strict", "--assert", "prototype 0x40 int sub_40(int *q)"]].concat();
+    let (c, _, _) = export(&data, &declared);
+    assert!(c.contains("(*(void *(*)("), "{c}");
+    assert!(!c.contains("(code *)"), "{c}");
+    // Without the declaration a0l may hold an argument of the caller that slot takes.
+    let (c, _, _) = export(&data, &RAW);
+    assert!(c.contains("(*(code *)"), "{c}");
+    // The same for `int *p = slot(); return p[1] + p[n];`, where a0l holds n.
+    let none = image(
+        "indirect-none",
+        "0c27b01c27305a2730c035318a373000ec2b0500b83562c300ecab50cb2b0100a04062c38039acacac318a33301402125a26b01c26300c26b000d82b",
+    );
+    let (c, _, _) = export(&none, &RAW);
+    assert!(c.contains("(*(code *)"), "{c}");
+    // ccarm code of `int kres(int n) { return ((int (*)(int))0x3000)(n) + 1; }`: no
+    // instruction names a0l, and a call without the argument returned 18644 for 32.
+    let forwarded = image("indirect-forwarded", "5a27b08a37300030805442c6009ab100ec2b50cb2b00ec2b20ac218a33305a26b000d82b");
+    let (c, _, _) = export(&forwarded, &RAW);
+    assert!(c.contains("(*(code *)0x3000)()"), "{c}");
+    // The saved long takes the eight bits above the result with it, which no C type
+    // of the call returns.
+    let wide = image(
+        "indirect-wide",
+        "0700b89462c25a27b08a37308ada3100ec2b0a008f8262c20c008f9262c250cb2b00ec2b000088e261c38a333000bc215a26b000d82b",
+    );
+    let (c, _, _) = export(&wide, &RAW);
+    assert!(c.contains("(*(code *)"), "{c}");
+}
