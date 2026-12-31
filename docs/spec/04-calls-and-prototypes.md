@@ -12702,7 +12702,8 @@ These rules apply to the pairs that the compiler specification splits
 
 An operation on the lanes of a pair (Hexagon `vabsw`) is no evidence of one value:
 the integer division helper hands it both of its arguments.
-`tests/stages/kuna-pair-halves.xml` covers TriCore.
+`tests/stages/kuna-pair-halves.xml` covers TriCore, and
+`tests/stages/kuna-pair-inputs.xml` covers Hexagon.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
