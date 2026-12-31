@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A parameter named `format` need not hold printf conversions. `method` calls
+    unpack(args, "ii", &a, &b), as a CPython extension calls PyArg_ParseTuple:
+    the format has no `%`, and both pointers are arguments (argclobber on).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">4883ec184889f7488d4c240c488d542408488d352800000031c0e8110000008b4424080344240c4883c418c30f1f400031c0c366662e0f1f8400000000006690696900</bytechunk>
+<symbol space="ram" offset="0x100000" name="method"/>
+<symbol space="ram" offset="0x100030" name="unpack"/>
+</binaryimage>
+<script>
+<com>parse line extern int4 method(void *self,void *args);</com>
+<com>parse line extern int4 unpack(void *args,char *format,...);</com>
+<com>lo fu method</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="leftover-packformat #1: a format that is not printf's keeps the arguments after it" min="1" max="1">unpack\(args,"ii",(&amp;)?\w+,(&amp;)?\w+\);</stringmatch>
+</decompilertest>

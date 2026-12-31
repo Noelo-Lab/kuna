@@ -2600,6 +2600,43 @@ fn return_only_seed_does_not_unlock_other_input_metadata() {
 }
 
 #[test]
+fn a_short_result_uses_only_the_low_part_of_the_high_register() {
+    use kuna_base::space::JoinSpace;
+    for big in [false, true] {
+        let mut manager = AddrSpaceManager::new();
+        let reg = if big { reg_space_be() } else { reg_space_le() };
+        manager.insert_space(reg.clone()).unwrap();
+        let join = Rc::new(JoinSpace::new(5, big));
+        manager.insert_space(join.clone()).unwrap();
+        let piece = |offset| VarnodeStorage { space: Some(reg.clone()), offset, size: 4 };
+        let full = manager.find_add_join(&[piece(8), piece(0)], 0).unwrap();
+        let low = excl_entry(0, &reg, 0, 4, &[], &manager);
+        let entry = excl_entry(1, &join, full.get_unified().offset, 8, &[low], &manager);
+        let result = |size| entry.get_addr_by_slot(&mut 0, size, 2, &manager).unwrap();
+        let short = manager.find_join(result(6).get_offset()).unwrap();
+        assert_eq!(short.get_unified().size, 6);
+        assert_eq!((short.get_piece(0).offset, short.get_piece(0).size), (if big { 10 } else { 8 }, 2));
+        assert_eq!((short.get_piece(1).offset, short.get_piece(1).size), (0, 4));
+        assert_eq!(result(8).get_offset(), full.get_unified().offset);
+        assert_eq!(result(4), Address::new(reg, 0));
+    }
+}
+
+#[test]
+fn a_float_extension_still_names_the_whole_register() {
+    use kuna_base::space::JoinSpace;
+    let (mut manager, reg) = manager_with_default_data_space();
+    manager.insert_space(Rc::new(JoinSpace::new(3, false))).unwrap();
+    let entry = ParamEntry::seed(0, type_class::TYPECLASS_FLOAT, reg, 8, 8, 4, 0,
+        param_entry_flags::SMALLSIZE_FLOATEXT, true, false, &[], &manager).unwrap();
+    let addr = entry.get_addr_by_slot(&mut 0, 4, 4, &manager).unwrap();
+    let record = manager.find_join(addr.get_offset()).unwrap();
+    assert!(record.is_float_extension());
+    assert_eq!(record.get_unified().size, 4);
+    assert_eq!((record.get_piece(0).offset, record.get_piece(0).size), (8, 8));
+}
+
+#[test]
 fn stack_argument_slots_can_ignore_object_alignment() {
     let manager = AddrSpaceManager::new();
     let stack = stack_space();
