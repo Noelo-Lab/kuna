@@ -1331,9 +1331,9 @@ pub fn get_nz_mask_local(
                     resmask = pcode_right(resmask, sa); // Same as CPUI_INT_RIGHT
                 } else {
                     resmask = pcode_right(resmask, sa);
-                    // C++ `(fullmask >> sa)` relies on x86 shift-count masking;
-                    // a constant-folded sa can be >= 64 for a <=8-byte input.
-                    resmask |= fullmask.wshr(sa as u32) ^ fullmask; // Don't know new high bits
+                    // A constant-folded sa can be >= 64, which leaves only copies
+                    // of the sign bit.
+                    resmask |= pcode_right(fullmask, sa) ^ fullmask; // Don't know new high bits
                 }
                 resmask
             }

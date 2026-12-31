@@ -27,7 +27,7 @@ use kuna_sleigh::kuna_pcodeoverlay::{OverlayInsn, OverlayOp, PcodeOverlay};
 use OpCode::*;
 
 use super::kuna_symemu::{classify_space, LiftedInsn, SymTarget, RawOp, Space};
-use super::kuna_symexpr::{ExprArena, ExprId, ExprKind, VarId};
+use super::kuna_symexpr::{sext,ExprArena, ExprId, ExprKind, VarId};
 use super::kuna_symstate::Loc;
 use super::kuna_devirtflow::{FlatCfg, NodeExit, NodeId};
 use vectorlane::Lane;
@@ -276,13 +276,19 @@ fn dead_body(ops: &[OverlayOp], refs: &[Option<MemRef>], live: &Live, dead: &mut
     if tail == 0 || tail == ops.len() || (0..tail).any(|x| !dead[x] && op_effect(&ops[x], rof(x), pure_userops)) {
         return 0;
     }
-    let read_after: Vec<(u64, u32)> = ops[tail..].iter().flat_map(|op| op.ins.iter().filter_map(unique_vn)).collect();
+    let read_after = |out: &VarnodeData| {
+        let space = out.space.as_ref().map(classify_space);
+        ops[tail..]
+            .iter()
+            .flat_map(|op| &op.ins)
+            .any(|v| v.space.as_ref().map(classify_space) == space && v.offset < out.offset + out.size as u64 && out.offset < v.offset + v.size as u64)
+    };
     let needed = (0..tail).filter(|&x| !dead[x]).any(|x| {
         let op = &ops[x];
         match op.out.as_ref() {
             Some(o) => match (reg_vn(o), unique_vn(o)) {
-                (Some((off, sz)), _) => live.regs.intersects_range(off, sz),
-                (_, Some((uo, us))) => read_after.iter().any(|(ro, rs)| *ro < uo + us as u64 && uo < ro + *rs as u64),
+                (Some((off, sz)), _) => live.regs.intersects_range(off, sz) || read_after(o),
+                (_, Some(_)) => read_after(o),
                 _ => true,
             },
             None => op.opc == CPUI_STORE && rof(x).and_then(mem_range).is_none_or(|(off, sz)| live.mem.intersects_range(off, sz)),
@@ -305,17 +311,38 @@ fn internal_flow(ops: &[OverlayOp]) -> bool {
     ops.iter().any(|op| matches!(op.opc, CPUI_BRANCH | CPUI_CBRANCH) && op.ins[0].space.as_ref().map(classify_space) == Some(Space::Const))
 }
 
+fn jump_target(op: &OverlayOp, x: usize, end: usize) -> Option<usize> {
+    match op.opc {
+        CPUI_BRANCH | CPUI_CBRANCH if op.ins[0].space.as_ref().map(classify_space) == Some(Space::Const) => {
+            Some(x.saturating_add_signed(sext(op.ins[0].offset.into(), op.ins[0].size as u8) as isize))
+        }
+        CPUI_BRANCH | CPUI_CBRANCH | CPUI_BRANCHIND | CPUI_RETURN => Some(end),
+        _ => None,
+    }
+}
+
+fn skippable<'a>(ops: &'a [OverlayOp], dead: &'a [bool]) -> impl Iterator<Item = bool> + 'a {
+    let mut resumes = 0;
+    ops.iter().enumerate().map(move |(x, op)| {
+        let jumped_over = x < resumes;
+        if let Some(target) = jump_target(op, x, ops.len()).filter(|_| !dead[x]) {
+            resumes = resumes.max(target);
+        }
+        jumped_over
+    })
+}
+
 /// Apply one live op backwards to `live` (registers and stack bytes) and to
 /// the instruction-local unique set.
-fn apply_op(op: &OverlayOp, r: Option<&MemRef>, live: &mut Live, uniq: &mut Vec<(u64, u32)>) {
-    if let Some(o) = &op.out {
+fn apply_op(op: &OverlayOp, r: Option<&MemRef>, always_runs: bool, live: &mut Live, uniq: &mut Vec<(u64, u32)>) {
+    if let Some(o) = op.out.as_ref().filter(|_| always_runs) {
         if let Some((off, sz)) = reg_vn(o) {
             live.regs.remove_range(off, sz);
         } else if let Some(u) = unique_vn(o) {
             uniq.retain(|x| *x != u);
         }
     }
-    if op.opc == CPUI_STORE {
+    if op.opc == CPUI_STORE && always_runs {
         if let Some((off, sz)) = r.and_then(mem_range) {
             live.mem.remove_range(off, sz);
         }
@@ -560,6 +587,7 @@ fn sweep_node(
         if !linear {
             newly_ops += dead_body(insn, rrow, &live, &mut dead_ops[j], pure_userops);
         }
+        let may_not_run: Vec<bool> = skippable(insn, &dead_ops[j]).collect();
         let mut uniq: Vec<(u64, u32)> = Vec::new();
         for (x, op) in insn.iter().enumerate().rev() {
             if dead_ops[j][x] {
@@ -581,7 +609,7 @@ fn sweep_node(
                     continue;
                 }
             }
-            apply_op(op, r, &mut live, &mut uniq);
+            apply_op(op, r, !may_not_run[x], &mut live, &mut uniq);
         }
     }
     (live, newly, newly_ops)
@@ -1158,14 +1186,15 @@ impl<'a> Emitter<'a> {
             return (vec![self.nop_op()], vec![None]);
         }
         let order: Vec<usize> = if linear { trace.unwrap().path.clone() } else { (0..insn.ops.len()).collect() };
-        for i in order {
+        for (step, i) in order.into_iter().enumerate() {
             let op = &insn.ops[i];
+            let value = trace.filter(|t| !t.forked).and_then(|t| t.value_at(step, i));
             if linear && !Self::is_flow(op) && matches!(op.opc, CPUI_BRANCH | CPUI_CBRANCH) {
                 self.stats.folded += 1;
                 continue;
             }
             if Self::is_flow(op) {
-                let decided = linear && op.opc == CPUI_CBRANCH && trace.and_then(|t| t.op_out.get(i).copied().flatten()).is_some_and(|c| self.arena.is_const(c).is_some());
+                let decided = linear && op.opc == CPUI_CBRANCH && value.is_some_and(|c| self.arena.is_const(c).is_some());
                 if !is_last || decided {
                     // A conditional the emulation decided against: never taken here.
                     out.push(self.nop_op());
@@ -1247,7 +1276,7 @@ impl<'a> Emitter<'a> {
                     out.push(a);
                 }
             }
-            let mut rewritten = self.rewrite_data(op, i, trace);
+            let mut rewritten = self.rewrite_data(op, i, trace, value);
             if let Some(scratch) = self.last_addr_scratch.take() {
                 // A folded load no longer has an address operand.
                 if rewritten.opc == op.opc && rewritten.ins.len() > 1 {
@@ -1268,33 +1297,27 @@ impl<'a> Emitter<'a> {
             }
             out.push(rewritten);
             // A homeless variable of a select is copied out where an op produces it.
-            if let (Some(trace), Some(out_vn)) = (trace, &op.out) {
-                if let Some(Some(v)) = (!trace.forked).then(|| trace.op_out.get(i).copied().flatten()) {
-                    if let Some((var, &slot)) = self.arena.as_var(v).and_then(|x| self.var_slots.get(&x).map(|s| (x, s))) {
-                        if out_vn.size == self.arena.size(v) as u32 {
-                            out.push(OverlayOp { opc: CPUI_COPY, out: Some(self.vn(&self.conf.register, slot, out_vn.size)), ins: vec![out_vn.clone()] });
-                            self.var_witnessed.insert(var);
-                        }
+            if let (Some(v), Some(out_vn)) = (value, &op.out) {
+                if let Some((var, &slot)) = self.arena.as_var(v).and_then(|x| self.var_slots.get(&x).map(|s| (x, s))) {
+                    if out_vn.size == self.arena.size(v) as u32 {
+                        out.push(OverlayOp { opc: CPUI_COPY, out: Some(self.vn(&self.conf.register, slot, out_vn.size)), ins: vec![out_vn.clone()] });
+                        self.var_witnessed.insert(var);
                     }
                 }
             }
             // Witness a deciding boolean the moment an op computes it.
-            if let (Some(trace), Some(out_vn)) = (trace, &op.out) {
-                if !trace.forked && out_vn.size == 1 {
-                    if let Some(Some(v)) = trace.op_out.get(i).copied() {
-                        let direct = self.slots.get(&v).copied().map(|s| (s, false));
-                        let negated = self.negated.get(&v).and_then(|a| self.slots.get(a).copied()).map(|s| (s, true));
-                        if let Some((slot, neg)) = direct.or(negated) {
-                            let sv = self.slot_vn(slot);
-                            if neg {
-                                out.push(OverlayOp { opc: CPUI_BOOL_NEGATE, out: Some(sv), ins: vec![out_vn.clone()] });
-                            } else {
-                                out.push(OverlayOp { opc: CPUI_COPY, out: Some(sv), ins: vec![out_vn.clone()] });
-                            }
-                            let atom = if neg { self.negated[&v] } else { v };
-                            self.witnessed.insert(atom);
-                        }
+            if let (Some(v), Some(out_vn)) = (value, op.out.as_ref().filter(|o| o.size == 1)) {
+                let direct = self.slots.get(&v).copied().map(|s| (s, false));
+                let negated = self.negated.get(&v).and_then(|a| self.slots.get(a).copied()).map(|s| (s, true));
+                if let Some((slot, neg)) = direct.or(negated) {
+                    let sv = self.slot_vn(slot);
+                    if neg {
+                        out.push(OverlayOp { opc: CPUI_BOOL_NEGATE, out: Some(sv), ins: vec![out_vn.clone()] });
+                    } else {
+                        out.push(OverlayOp { opc: CPUI_COPY, out: Some(sv), ins: vec![out_vn.clone()] });
                     }
+                    let atom = if neg { self.negated[&v] } else { v };
+                    self.witnessed.insert(atom);
                 }
             }
         }
@@ -1903,7 +1926,11 @@ impl<'a> Emitter<'a> {
             return None;
         }
         let trace = trace?;
-        let acc = trace.accesses.iter().find(|a| a.op_index == i)?;
+        let mut passes = trace.accesses.iter().filter(|a| a.op_index == i);
+        let acc = passes.next()?;
+        if passes.any(|a| a.addr_expr != acc.addr_expr) {
+            return None;
+        }
         let (Some(base), k) = self.arena.affine_probe(acc.addr_expr)? else { return None };
         if Some(base) != self.conf.sp0 {
             return None;
@@ -1919,7 +1946,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Fold a data op to its emulated constant or stack-relative form.
-    fn rewrite_data(&mut self, op: &RawOp, i: usize, trace: Option<&super::kuna_symemu::InsnTrace>) -> OverlayOp {
+    fn rewrite_data(&mut self, op: &RawOp, i: usize, trace: Option<&super::kuna_symemu::InsnTrace>, value: Option<ExprId>) -> OverlayOp {
         let Some(trace) = trace else { return Self::raw(op) };
         if trace.forked {
             return Self::raw(op);
@@ -1929,7 +1956,7 @@ impl<'a> Emitter<'a> {
         if !matches!(space, Some(Space::Register) | Some(Space::Unique)) || out_vn.size > 16 {
             return Self::raw(op);
         }
-        let Some(Some(v)) = trace.op_out.get(i).copied() else { return Self::raw(op) };
+        let Some(v) = value else { return Self::raw(op) };
         if self.conf.fold_constants {
             if let Some(c) = self.arena.is_const(v) {
                 if op.opc == CPUI_COPY && op.ins[0].space.as_ref().map(classify_space) == Some(Space::Const) {
@@ -1939,12 +1966,9 @@ impl<'a> Emitter<'a> {
                     // A load from writable memory keeps its load: the image
                     // value is not a fact, except for a fetch through an
                     // in-function interpreter's VPC, read as the file holds it.
-                    if let Some(acc) = trace.accesses.iter().find(|a| a.op_index == i) {
-                        if let Some(a) = acc.addr {
-                            if self.target.is_writable(a) && !acc.trusted {
-                                return Self::raw(op);
-                            }
-                        }
+                    let mut passes = trace.accesses.iter().filter(|a| a.op_index == i);
+                    if passes.any(|acc| !acc.trusted && acc.addr.is_some_and(|a| self.target.is_writable(a))) {
+                        return Self::raw(op);
                     }
                 }
                 if out_vn.size <= 8 {

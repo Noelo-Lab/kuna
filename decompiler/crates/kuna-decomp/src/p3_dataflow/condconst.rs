@@ -575,6 +575,10 @@ fn propagate_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, use_mul
             if !point_block_is_dom {
                 continue;
             }
+            // (kuna) Only the low part of the register is known, and the callee reads more.
+            if opc == OpCode::CPUI_CALL && crate::p4_calls::kuna_wholeinputarg::callee_reads_more(data, op, var_vn) {
+                continue;
+            }
             let op_parent = data.obank().get(op).expect("propagateConstant: stale op").get_parent().unwrap();
             if data.bblocks_ref().dominates(const_block, Some(op_parent)) {
                 if const_vn.is_none() {

@@ -163,6 +163,162 @@ fn wall_clock_backstop_ends_the_exploration_and_names_itself() {
     assert!(caveat.contains("exploration cut short by its wall-clock limit"), "{caveat}");
 }
 
+struct Program {
+    cst: Rc<AddrSpace>,
+    reg: Rc<AddrSpace>,
+    ram: Rc<AddrSpace>,
+    uniq: Rc<AddrSpace>,
+    insns: BTreeMap<u64, Rc<LiftedInsn>>,
+}
+
+impl Program {
+    fn new() -> Self {
+        let reg = AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", false, 4, 1, 2, 0, 0, 0);
+        let ram = AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 3, 0, 0, 0);
+        let uniq = AddrSpace::new(spacetype::IPTR_INTERNAL, "unique", false, 4, 1, 4, 0, 0, 0);
+        Program { cst: Rc::new(ConstantSpace::new()), reg: Rc::new(reg), ram: Rc::new(ram), uniq: Rc::new(uniq), insns: BTreeMap::new() }
+    }
+
+    fn reg(&self, offset: u64, size: u32) -> VarnodeData {
+        Counter::vn(&self.reg, offset, size)
+    }
+
+    fn temp(&self, offset: u64, size: u32) -> VarnodeData {
+        Counter::vn(&self.uniq, offset, size)
+    }
+
+    fn cst(&self, value: u64, size: u32) -> VarnodeData {
+        Counter::vn(&self.cst, value, size)
+    }
+
+    fn ram_at(&self, offset: u64) -> VarnodeData {
+        Counter::vn(&self.ram, offset, 8)
+    }
+
+    fn insn(&mut self, addr: u64, ops: Vec<RawOp>) {
+        self.insns.insert(addr, Rc::new(LiftedInsn { addr, len: 4, ops, asm: String::new() }));
+    }
+}
+
+impl SymImage for Program {
+    fn read_bytes(&self, _addr: u64, _buf: &mut [u8]) -> bool {
+        false
+    }
+    fn is_writable(&self, _addr: u64) -> bool {
+        false
+    }
+}
+
+impl SymTarget for Program {
+    fn lift(&self, addr: u64) -> Result<Rc<LiftedInsn>, String> {
+        self.insns.get(&addr).cloned().ok_or_else(|| format!("nothing at {addr:#x}"))
+    }
+    fn ptr_size(&self) -> u8 {
+        8
+    }
+    fn space_by_index(&self, _index: i32) -> Option<Rc<AddrSpace>> {
+        Some(Rc::clone(&self.ram))
+    }
+    fn is_foreign_code(&self, _addr: u64) -> bool {
+        false
+    }
+    fn is_executable(&self, addr: u64) -> bool {
+        self.insns.contains_key(&addr)
+    }
+    fn is_mapped(&self, addr: u64) -> bool {
+        self.insns.contains_key(&addr)
+    }
+    fn userop_name(&self, _index: u64) -> Option<String> {
+        None
+    }
+    fn is_function_entry(&self, _addr: u64) -> bool {
+        false
+    }
+    fn callee_cleans(&self) -> bool {
+        false
+    }
+    fn declared_pop(&self, _addr: u64) -> Option<u32> {
+        None
+    }
+    fn bytecode_like(&self, _addr: u64) -> bool {
+        false
+    }
+    fn noreturn_interrupt(&self, _vector: u64) -> bool {
+        false
+    }
+}
+
+fn op(opc: OpCode, out: VarnodeData, ins: Vec<VarnodeData>) -> RawOp {
+    RawOp { opc, out: Some(out), ins }
+}
+
+const HALVES: u64 = 0x40;
+const JOIN: u64 = 0x1040;
+const CASES_AT: u64 = 0x1100;
+
+enum Halves {
+    UpperOnly(u64),
+    Both { upper: u64, lower: u64 },
+}
+
+fn joining_program(arms: &[Halves]) -> Program {
+    let mut p = Program::new();
+    let to_join = RawOp { opc: OpCode::CPUI_BRANCH, out: None, ins: vec![p.ram_at(JOIN)] };
+    for (i, arm) in arms.iter().enumerate() {
+        let at = 0x1000 + 8 * i as u64;
+        let taken = RawOp { opc: OpCode::CPUI_CBRANCH, out: None, ins: vec![p.ram_at(at + 8), p.reg(0x300 + i as u64, 1)] };
+        p.insn(at, if i + 1 == arms.len() { Vec::new() } else { vec![taken] });
+        let set = match *arm {
+            Halves::UpperOnly(upper) => op(OpCode::CPUI_COPY, p.reg(HALVES + 4, 4), vec![p.cst(upper, 4)]),
+            Halves::Both { upper, lower } => op(OpCode::CPUI_COPY, p.reg(HALVES, 8), vec![p.cst(upper << 32 | lower, 8)]),
+        };
+        p.insn(at + 4, vec![set, to_join.clone()]);
+    }
+    let address = p.temp(0x100, 8);
+    let jump = vec![
+        op(OpCode::CPUI_INT_ZEXT, address.clone(), vec![p.reg(HALVES + 4, 4)]),
+        op(OpCode::CPUI_INT_MULT, address.clone(), vec![address.clone(), p.cst(4, 8)]),
+        op(OpCode::CPUI_INT_ADD, address.clone(), vec![address.clone(), p.cst(CASES_AT, 8)]),
+        RawOp { opc: OpCode::CPUI_BRANCHIND, out: None, ins: vec![address] },
+    ];
+    p.insn(JOIN, jump);
+    for case in 0..8 {
+        p.insn(CASES_AT + 4 * case, vec![RawOp { opc: OpCode::CPUI_BRANCH, out: None, ins: vec![p.ram_at(CASES_AT + 4 * case)] }]);
+    }
+    p
+}
+
+fn explored(p: &Program) -> (Explorer<'_>, FlatCfg) {
+    let mut explorer = Explorer::new(p, abi(), Config { trace: None, ..Config::default() }, 0x1000);
+    explorer.probe = false;
+    let cfg = explorer.run();
+    assert!(explorer.stats.converged);
+    (explorer, cfg)
+}
+
+fn cases_reached_through_the_upper_half(arms: &[Halves]) -> Vec<u64> {
+    let p = joining_program(arms);
+    let (explorer, cfg) = explored(&p);
+    assert_eq!(caveats_of(&explorer.stats), None);
+    let reached: BTreeSet<u64> = cfg.nodes.iter().map(|n| n.key.addr).filter(|&addr| addr >= CASES_AT).collect();
+    reached.into_iter().map(|addr| (addr - CASES_AT) / 4).collect()
+}
+
+#[test]
+fn a_narrow_difference_is_not_a_value_of_the_whole_register() {
+    let p = joining_program(&[Halves::UpperOnly(1), Halves::UpperOnly(3), Halves::Both { upper: 2, lower: 7 }]);
+    let (explorer, _) = explored(&p);
+    let whole = SymLoc { loc: Loc::Reg { off: HALVES }, size: 8 };
+    let recorded: Vec<u128> = explorer.to_symbolize.values().filter_map(|locs| locs.get(&whole)).flatten().copied().collect();
+    assert!(!recorded.is_empty() && recorded.iter().all(|value| value >> 32 != 0), "{recorded:x?}");
+}
+
+#[test]
+fn a_jump_on_half_a_register_takes_the_case_of_a_path_that_set_all_of_it() {
+    let arms = [Halves::UpperOnly(1), Halves::Both { upper: 2, lower: 7 }, Halves::UpperOnly(3)];
+    assert_eq!(cases_reached_through_the_upper_half(&arms), [1, 2, 3]);
+}
+
 #[test]
 fn work_budget_cuts_at_the_same_point_every_run() {
     let (full, work) = explore_counting(|_| {});
