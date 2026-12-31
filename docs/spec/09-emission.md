@@ -2944,7 +2944,10 @@ the translator's register-name shortcut disabled. Copy propagation can merge
 the input stack pointer with register and unique-space members; printing each
 member's own address would otherwise make one value appear under unrelated,
 undeclared names such as `RAX` and `Unique10000064`. This spelling change does
-not synthesize the definition that may be absent after the merge.
+not synthesize the definition that may be absent after the merge. At a join,
+P6 first copies an incoming entry stack pointer on its edge (§6.4). The
+variable that changes after the join has its own name, so only the read of
+the stack pointer uses this spelling.
 
 The same leaf serves the **spacebase** arm of `printc.rs
 (PrintC::op_ptrsub_ir)`. A `PTRSUB(sp, off)` is a reference into the stack (or
