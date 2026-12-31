@@ -32,6 +32,7 @@ use kuna_base::types::int4;
 use crate::dtype::type_class;
 use crate::fspec::{FuncCallSpecs, ParamEntry};
 use crate::funcdata::Funcdata;
+use crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead;
 use crate::p4_calls::kuna_passthrough::touched;
 
 /// The shared slots of `call`'s model: the general register and the float one of each.
@@ -61,27 +62,35 @@ fn asked(data: &Funcdata, call: &FuncCallSpecs) -> Option<Address> {
 /// reads every argument register makes no such claim: MSVC's `ImageDrawLineV(dst, start, end,
 /// color)` computes in `xmm0` and calls `ImageDrawLine(dst, x0, y0, x1, y1, color)` with its
 /// own `rcx`.
+///
+/// None is passed behind a slot that has no trial and is not passed on here itself: `take4(3, x,
+/// p, m)` leaves `x` alone in `xmm1`, for which `passthrough` makes no claim either, and the `p`
+/// behind it would print in its place.
 pub fn untouched(data: &Funcdata, idx: int4) -> Vec<(Address, int4)> {
     let call = data.get_call_specs(idx);
     let Some(entry) = asked(data, call) else { return Vec::new() };
     let saved = saved_tail(data, call, &entry);
     let storage = |e: &ParamEntry| (Address::new(Rc::clone(e.get_space()), e.get_base()), e.get_size());
-    slots(call)
-        .into_iter()
-        .map(|(general, float)| (storage(general), storage(float)))
-        .filter(|((a, s), (fa, fs))| {
-            !saved.contains(a)
-                && call.active_input().which_trial(a, *s) < 0
-                && touched(data, fa, *fs)
-                && takes(data, &entry, a, *s)
-                && !takes(data, &entry, fa, *fs)
-        })
-        .map(|((a, s), _)| {
-            let width = data.kuna_callee_entry_dead(&entry).and_then(|walk| walk.live_input_width(&a, s)).unwrap_or(s);
-            (a, width)
-        })
-        .filter(|(a, width)| data.get_func_proto().possible_input_param(a, *width))
-        .collect()
+    let tried = |(a, s): &(Address, int4)| call.active_input().which_trial(a, *s) >= 0;
+    let mut out = Vec::new();
+    for (general, float) in slots(call) {
+        let (general, float) = (storage(general), storage(float));
+        if tried(&general) {
+            continue;
+        }
+        let (a, s) = &general;
+        let passed = !saved.contains(a)
+            && touched(data, &float.0, float.1)
+            && takes(data, &entry, a, *s)
+            && !takes(data, &entry, &float.0, float.1);
+        let width = data.kuna_callee_entry_dead(&entry).and_then(|walk| walk.live_input_width(a, *s)).unwrap_or(*s);
+        if passed && data.get_func_proto().possible_input_param(a, width) {
+            out.push((a.clone(), width));
+        } else if !tried(&float) {
+            break;
+        }
+    }
+    out
 }
 
 /// Before `fillinMap` chooses one trial of each shared slot of `call`, mark no-use the trial in
@@ -93,7 +102,8 @@ pub fn untouched(data: &Funcdata, idx: int4) -> Vec<(Address, int4)> {
 ///
 /// Nothing is marked for a locked or variadic prototype, a slot the callee may save for its
 /// `va_list` ([`saved_tail`]), or one of which the body reads both registers or neither. A read
-/// that only stores the register answers where no other does.
+/// that only stores the register answers where no other does, and one that only pushes it (`push
+/// rcx` makes room on the stack) never ([`reads`]).
 pub fn settle(call: &mut FuncCallSpecs, data: &Funcdata) {
     let Some(entry) = asked(data, call) else { return };
     let saved = saved_tail(data, call, &entry);
@@ -119,7 +129,7 @@ pub fn settle(call: &mut FuncCallSpecs, data: &Funcdata) {
             }
         };
         let stores = |a: &Address, s: int4| {
-            data.kuna_callee_entry_dead(&entry).is_some_and(|walk| walk.reads_low_byte(a, s, true, true))
+            data.kuna_callee_entry_dead(&entry).is_some_and(|walk| walk.reads_low_byte(a, s, true, true) && reads(walk, a, s))
         };
         let choice = by(&|a, s| takes(data, &entry, a, s)).or_else(|| by(&stores));
         choices.extend(choice.map(|(unread, read, is_float)| {
@@ -152,10 +162,18 @@ fn saved_tail(data: &Funcdata, call: &FuncCallSpecs, entry: &Address) -> Vec<Add
     registers.into_iter().rev().take_while(|(a, s)| walk.saves_low_byte(a, *s)).map(|(a, _)| a).collect()
 }
 
+/// Does a callee's `walk` use the value of `[addr, addr+size)`, or store it? A push alone does
+/// neither: compilers push a register that holds nothing to make room or to align the stack.
+fn reads(walk: &CalleeEntryDead, addr: &Address, size: int4) -> bool {
+    walk.uses_low_byte(addr, size) || walk.saves_low_byte(addr, size)
+}
+
 /// Does the callee at `entry` compute with `[addr, addr+size)` as it was entered with, or hand
 /// it to a callee of its own that does?
 fn computes(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
+    let walk = data.kuna_callee_entry_through(entry).or_else(|| data.kuna_callee_entry_dead(entry));
     crate::kuna_entryreads::body_reads(data, entry, addr, size, true)
+        && walk.filter(|w| w.is_complete()).is_none_or(|w| reads(w, addr, size))
         || crate::kuna_entryreads::overlaps(&crate::kuna_entryreads::callee_passes(data, entry), addr, size)
 }
 
