@@ -1,0 +1,25 @@
+<decompilertest>
+<binaryimage arch="SuperH4:LE:32:default">
+<!-- fipr fv4,fv0; ftrv xmtrx,fv0; store fr0 and fr1 through r4 and r5; rts; nop -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+edf1fdf10af41af50b000900
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="project"/>
+</binaryimage>
+<script>
+  <com>load function project</com><com>decompile</com>
+  <com>print raw</com><com>print C</com><com>quit</com>
+</script>
+<stringmatch name="SH4 LE dot product pairs lane 0" min="1" max="1">fr0\(i\) \* fr4\(i\)</stringmatch>
+<stringmatch name="SH4 LE dot product pairs lane 1" min="1" max="1">fr1\(i\) \* fr5\(i\)</stringmatch>
+<stringmatch name="SH4 LE dot product pairs lane 2" min="1" max="1">fr2\(i\) \* fr6\(i\)</stringmatch>
+<stringmatch name="SH4 LE dot product pairs lane 3" min="1" max="1">fr3\(i\) \* fr7\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 0 lane 0" min="1" max="1">xf0\(i\) \* fr0\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 0 lane 1" min="1" max="1">xf4\(i\) \* fr1\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 0 lane 2" min="1" max="1">xf8\(i\) \* fr2\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 0 lane 3" min="1" max="1">xf12\(i\) \* u0x</stringmatch>
+<stringmatch name="SH4 LE matrix row 1 lane 0" min="1" max="1">xf1\(i\) \* fr0\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 1 lane 1" min="1" max="1">xf5\(i\) \* fr1\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 1 lane 2" min="1" max="1">xf9\(i\) \* fr2\(i\)</stringmatch>
+<stringmatch name="SH4 LE matrix row 1 lane 3" min="1" max="1">xf13\(i\) \* u0x</stringmatch>
+</decompilertest>

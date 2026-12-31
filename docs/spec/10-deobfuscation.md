@@ -440,8 +440,15 @@ The state (`decompiler/crates/kuna-decomp/src/deobf/kuna_symstate.rs
 (State)`) is byte-granular: registers, temporaries and memory hold
 (expression, byte index) cells, so overlapping x86 sub-registers and
 mixed-width stack accesses compose exactly. Memory is split into regions by
-the address's symbolic base. Distinct symbolic bases never alias, which is the
-paper's stack assumption. Unwritten read-only memory reads the image, and
+the address's symbolic base. The function's own frame and the image stay apart
+from every pointer, which is the paper's stack assumption. Two other pointers
+may hold one address (`decompiler/crates/kuna-decomp/src/deobf/kuna_devirtalias.rs
+(AliasRule)`): a store through one forgets what was stored under the others and
+renames their unwritten bytes, so a later read is a new variable and both sides
+of a test on it are explored. A store also keeps the frame addresses it cannot
+have changed, and a pointer that was itself read from overwritten memory may
+point into the image too. Paths that overwrote differently start their join with
+fresh names. Unwritten read-only memory reads the image, and
 unwritten symbolic memory and registers read a stable symbol, the same one on
 every path. Unwritten memory in a writable data section is not the file's
 either (`SymImage::is_mutable`): its image contents are only the value it
@@ -661,7 +668,11 @@ a byte that is the same value through two different identities would keep the
 top byte of Themida's frame pointer (saved in a context slot whose low bytes
 hold junk that differs every loop iteration) through a loop merge, but costs
 VMProtect samples symbolization rounds (blaster_ultra_vmp: 5 to 9, +70% time),
-so it is not done; that Themida exit stays unresolved and says so. Each
+so it is not done; that Themida exit stays unresolved and says so. A
+difference inside a location already recorded is read again at that location's
+width, and a difference that overlaps other recorded locations is recorded at
+each of them, at their own widths, so a jump on the upper half of a register
+also sees the value of a path that set all of it. Each
 recorded location keeps the constants it was seen to hold (up to 32) and the
 bits all of them agreed on. A side that is not a constant contributes the
 constants its atoms decide, nothing when it is the location's own symbol, and
@@ -880,7 +891,19 @@ with these edits:
   that a dispatch's `ret` becomes a computed jump, since it is not the function
   returning; an unexplored node is a dead end.
   Within a node where nothing forked, the executed path is emitted (loops
-  unrolled) and the decided internal branches are dropped.
+  unrolled) and the decided internal branches are dropped. An instruction that
+  forked keeps its ops and relative branches, and a write one of those
+  branches may skip (the move of a `cmov`) does not end the life of the value
+  before it (`kuna_devirtemit.rs (skippable)`).
+- Loops inside one instruction. SLEIGH writes `bsf`, `bsr`, `tzcnt`, `pdep`,
+  `pext` and a nesting `enter` as loops over their own ops. The branch back is
+  an op distance in a sized constant and is sign-extended at that size
+  (`kuna_symemu/oploop.rs (relative_target)`). A loop whose conditions the
+  emulation decides runs pass by pass, up to 128 passes. Otherwise every
+  register and temporary the loop writes becomes a fresh unknown and emulation
+  goes on where the loop leaves to (`Emulator::leave_loop`), while the emitted
+  instruction keeps the whole loop. A loop that stores or runs a user-defined
+  op ends the path.
 - Folding. A data op whose result the emulation fixed to a constant becomes a
   COPY of that constant, which removes the bytecode fetches, key arithmetic and
   handler addresses. The exception is a load from writable memory, which stays
@@ -944,7 +967,14 @@ with these edits:
   because an escaped pointer can reach any of that. It keeps nothing below.
   It also ends the life of what it overwrites. These are the scratch registers
   the call's summary replaced with clobber symbols (`Node::call_clobbers`:
-  every one the callee was not shown to keep). The return register stays
+  every one the callee was not shown to keep). The vector registers the default
+  convention does not keep are among them (on Windows x64 XMM0-XMM5 and the
+  upper parts of the others), as is the x87 stack: a later read is unknown, and
+  where paths lost such a register in different calls the join starts with it
+  lost. The first eight vector registers, and ST0 and ST1 on x86, also count as
+  arguments the call may read, and a vector argument register that holds only
+  leftovers on some path gets a placeholder like the integer ones below, judged
+  in 4-byte lanes (`kuna_devirtemit/vectorlane.rs`). The return register stays
   alive, because the decompiler knows callees that keep it, MSVC's
   `__security_check_cookie` among them; a `mov eax, -1` before that check is
   the function's return value. The call also ends every stack byte below the

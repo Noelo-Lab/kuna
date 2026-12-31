@@ -1,0 +1,46 @@
+<decompilertest>
+<!--
+A store through a pointer that several choices move, and a read of the first element behind it; x86-64, GCC -O2.
+
+  int up(int a, int b, unsigned i, u8 c) {
+    u8 buf[16]; u8 *p = buf; buf[0] = next(); buf[4] = 9;
+    if (a) { p = buf + 1; hit(1); }
+    if (b) { p++; hit(2); }
+    p[i &amp; 7] = c; int v = buf[0]; hit(v); return v * 3 + buf[4]; }
+
+down starts at buf + 2 and takes one back in the second choice. The store may change buf[0]. Heritage walked a phi
+once, with the offset of the path it took first. That was the highest place here, so buf[0] was left out of the
+store's window and its value printed in front of the store.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+415641554189fd41544189f45589cd5389d34883ec10e8f5ff0f004989e6c644
+2404098804244585ed752e4585e4753d83e30741882c1e0fb61c2489dfe8deff
+0f000fb65424048d045b4883c4105b5d01d0415c415d415ec3bf010000004c8d
+742401e8b8ff0f004585e474c3bf020000004983c601e8a5ff0f00ebb3415641
+554189fd41544189f45589cd5389d34883ec10e878ff0f004c8d742402c64424
+04098804244585ed752e4585e4753d83e30741882c1e0fb61c2489dfe85fff0f
+000fb65424048d045b4883c4105b5d01d0415c415d415ec3bf010000004c8d74
+2401e839ff0f004585e474c3bf020000004983ee01e826ff0f00ebb341564155
+4189fd41544189f45589cd534863da4883ec10e8f8fe0f004989e6c644240409
+8804244585ed752b4585e4753a41882c1e0fb61c2489dfe8e4fe0f000fb65424
+048d045b4883c4105b5d01d0415c415d415ec3bf010000004c8d742401e8befe
+0f004585e474c6bf020000004983c601e8abfe0f00ebb6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="up"/>
+<symbol space="ram" offset="0x10007d" name="down"/>
+<symbol space="ram" offset="0x200010" name="next"/>
+<symbol space="ram" offset="0x200020" name="hit"/>
+</binaryimage>
+<script>
+  <com>lo fu up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu down</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CHOICESTORE #1: the element is read behind the store that may change it" min="2" max="2">\[a2 &amp; 7\] = a3;
+v[0-9]+ = v[0-9]+\[0\];</stringmatch>
+</decompilertest>
