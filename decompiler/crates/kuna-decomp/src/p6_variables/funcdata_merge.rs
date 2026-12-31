@@ -1085,8 +1085,8 @@ impl MergeContext for Funcdata {
     }
 
     // --- IR-surgery hooks -------------------------------------------------
-    fn copy_trim_op(&mut self, in_vn: VarnodeId, addr: Address, trim_op: OpId) -> KunaResult<OpId> {
-        self.build_copy_trim_op(in_vn, addr, trim_op)
+    fn copy_trim_op(&mut self, in_vn: VarnodeId, addr: Address, readers: &[OpId]) -> KunaResult<OpId> {
+        self.build_copy_trim_op(in_vn, addr, readers)
     }
     fn trim_op_output(&mut self, op: OpId) -> KunaResult<()> {
         self.do_trim_op_output(op)

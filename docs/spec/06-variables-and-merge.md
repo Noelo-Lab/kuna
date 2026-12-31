@@ -3654,6 +3654,11 @@ still sees the binding and keeps the dynamic temporary a distinct variable.
 
 ## 6.4 kuna extensions
 
+**An integer read from a union.** A copy inserted to shorten a live range
+keeps the common integer type of the fields when every redirected reader
+copies that type or joins integers of the same width. A join can change the
+signedness, not the bits. Mixed field types do not qualify.
+
 Shipped defaults below are the `phases.toml` settable rows (mirrored into
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs
 (reset_defaults_internal)`); module doc-comments in this folder predate the
