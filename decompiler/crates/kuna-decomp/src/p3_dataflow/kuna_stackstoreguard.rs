@@ -6,7 +6,7 @@ use kuna_base::address::Address;
 use kuna_base::types::{int4, uintm};
 use std::rc::Rc;
 
-use crate::p6_variables::kuna_storereach::{pointer_walk, unfollowed_walk, PointerWalk, StoreWalks};
+use crate::p6_variables::kuna_storereach::{pointer_pieces, pointer_walk, unfollowed_walk, PointerWalk, StoreWalks};
 
 pub(super) fn enabled(
     fd: &crate::funcdata::Funcdata,
@@ -102,6 +102,11 @@ pub(super) struct StoreReach {
     /// Where the pointer starts and by what it moves, where every start is known. Only
     /// asked for once the analysis without it has given a guard up.
     walk: Option<PointerWalk>,
+    /// Is it the walk of a pointer `pointer_pieces` cannot follow? A range the value sets
+    /// call final may then leave out some of its addresses.
+    unfollowed: bool,
+    /// Every address of a pointer that is a choice of fixed ones, with no index or step.
+    fixed: Option<PointerWalk>,
     slots: Vec<u64>,
 }
 
@@ -116,12 +121,15 @@ fn store_bound<'a>(
             .get(guard.op)
             .and_then(|op| op.get_in(1))
             .zip(fd.find_spacebase_input(&guard.spc));
+        let walked = pointer.and_then(|(pointer, base)| pointer_walk(fd, pointer, base, &guard.spc));
+        let follow = fd.stack_store_walks() != StoreWalks::Off;
         StoreReach {
+            unfollowed: follow
+                && pointer.is_some_and(|(pointer, base)| pointer_pieces(fd, pointer, base, 0).is_none()),
+            fixed: walked.clone().filter(|walk| walk.stride == 0),
             bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
                 .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
-            walk: pointer
-                .filter(|_| fd.stack_store_walks() != StoreWalks::Off)
-                .and_then(|(pointer, base)| pointer_walk(fd, pointer, base, &guard.spc)),
+            walk: walked.filter(|_| follow),
             slots: index_slots(fd, guard.op, &guard.spc),
         }
     })
@@ -289,10 +297,14 @@ fn reaches(
     narrow: bool,
 ) -> bool {
     let (bound, slots) = (reach.bound, reach.slots.as_slice());
+    // A range over a choice of addresses holds the slots between them, or starts above one.
+    if let Some(fixed) = reach.fixed.as_ref().filter(|_| guard.analysis_state != 0) {
+        return fixed.touches(store_size, signed_offset(&guard.spc, lo), size);
+    }
     // The guard's own base is the address on the one path discovery took. For a pointer
     // that moves by a choice of steps that may be `start + 1`, or 0 where it came through
     // `sp + i`. The walk knows every start, and the stride: each start opens a window.
-    let walk = reach.walk.as_ref().filter(|_| guard.analysis_state == 1);
+    let walk = reach.walk.as_ref().filter(|_| guard.analysis_state == 1 || reach.unfollowed);
     if walk.is_some_and(|walk| !walk.touches(store_size, signed_offset(&guard.spc, lo), size)) {
         return false;
     }
@@ -301,8 +313,9 @@ fn reaches(
         let mut started = guard.clone();
         started.pointer_base = entry;
         started.minimum_offset = entry;
-        if started.maximum_offset < entry {
+        if started.maximum_offset < entry || guard.analysis_state == 2 {
             started.maximum_offset = guard.spc.get_highest();
+            started.analysis_state = 1;
         }
         started
     };
@@ -451,7 +464,7 @@ fn walk_reaches(
     lo: u64,
     size: int4,
 ) -> bool {
-    guard.analysis_state == 1
+    guard.analysis_state != 0
         && !guard.dynamic_stack
         && fd
             .obank()

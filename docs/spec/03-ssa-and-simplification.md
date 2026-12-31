@@ -2201,7 +2201,9 @@ start from, found through copies, merges and additions, and the greatest common
 divisor of its steps; there is none when the pointer may also start anywhere
 else, or is the stack pointer itself. A constant on the way is part of the
 address. It is a step only as the difference between two ways to one value, as
-around a loop. Each start then opens a window, which
+around a loop. A pointer that is a choice of fixed addresses, with no step or
+index, may write only those: its guards need no second analysis and no range of
+the value sets (`kuna_stackstoreguard.rs (StoreReach)`). Each start then opens a window, which
 also reaches the walk's next step however wide the structures it steps over
 are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
 reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that

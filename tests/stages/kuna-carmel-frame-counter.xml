@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- { int i; _accum a = (_accum)gl; for (i = 0; i < 4; i++) a = a + (_accum)gm; gl = (long)a; }
+     ccarm -O0 keeps a and i in the frame. The store in flight at the head of the loop
+     goes to the slot of i or to that of a. The range of the value sets starts above the
+     slot of i, so i kept its first value and the function was an empty endless loop. -->
+<bytechunk space="CODE" offset="0x1aa">
+fbffbf 9f02c6 05e0b8 2962c3 3e123e 00ec2b fe008a 9e61c3 000082 1e60c3 009431 00ec2b fd009a 9e60c3 b0002b 00ec2b fe00a7 2962c3 8eae31 00ec2b 07e0b8 2562c3 3e09be 220d13 fe008a 9e61c3 000082 1e60c3 00ecab 00ec2b fd00a7 6862c3 b4ae21 00ec2b fd009a 9e60c3 0894b1 00ec2b fd009a 9e40c2 a02528 00ec2b fe00a7 2962c3 8eaeb1 c2123e 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x1aa" name="asum"/>
+</binaryimage>
+<script>
+<com>set track ecfg 0</com>
+<com>set track wbReadyN 0</com>
+<com>set track wbYoungN 0</com>
+<com>set track d2P0 0</com>
+<com>set track d2P1 0</com>
+<com>set track lateD1 0</com>
+<com>set track lateD2 0</com>
+<com>set track lateDA 0</com>
+<com>set track lateOF 0</com>
+<com>set track extYoungAt 0</com>
+<com>set track extMiddleAt 0</com>
+<com>set track extReadyAt 0</com>
+<com>set track lsaAge 0</com>
+<com>set track leaAge 0</com>
+<com>set track lcAge 0</com>
+<com>set track statusAge 0</com>
+<com>set track countAge 0</com>
+<com>set track startAge 0</com>
+<com>set track onePass 0</com>
+<com>set track ofValid 0</com>
+<com>set track pstatus 0</com>
+<com>load function asum</com>
+<com>decompile</com>
+<com>print C</com>
+
+<com>quit</com>
+</script>
+<stringmatch name="Carmel counter in the frame: the loop ends after four rounds" min="1" max="1">^    if \(4 &lt;= v[0-9]+\) break;$</stringmatch>
+<stringmatch name="Carmel counter in the frame: each round counts" min="1" max="1">^    v[0-9]+ = v[0-9]+ \+ 1;$</stringmatch>
+<stringmatch name="Carmel counter in the frame: the sum is stored" min="1" max="1">volatile int2 \*\)&amp;dat_1c00a = </stringmatch>
+</decompilertest>
