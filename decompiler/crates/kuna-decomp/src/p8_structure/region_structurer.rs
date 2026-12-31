@@ -2480,9 +2480,8 @@ impl<'a> RegionStructurer<'a> {
     /// Preconditions for a clean, valid-C fold (else returns `false`, honest-partial):
     ///   * the head component is live and is the only body member with an external
     ///     (non-body) in-edge — i.e. the region is single-entry (the preheader);
-    ///   * every body member's structural out-edges stay inside the body EXCEPT at
-    ///     most one retained exit edge (the loop successor / `break` target); other
-    ///     boundary edges are already gotos (continues/breaks).
+    ///   * every body member's structural out-edges lead to the next member, or from
+    ///     the last one to the head; all others are already gotos (continues/breaks).
     fn try_absorb_body_region(&mut self, head_addr: uintb) -> KunaResult<bool> {
         let Some(body_addrs) = self.pending_body_addrs.get(&head_addr) else {
             return Ok(false);
@@ -2527,26 +2526,16 @@ impl<'a> RegionStructurer<'a> {
             }
         }
 
-        // Exit check: count the retained structural (non-goto) out-edges that leave
-        // the body.  At most one (the loop successor) is allowed; more means the body
-        // has multiple live exits and is not yet ready to wrap.
-        let mut exits = 0;
-        for &m in members.iter() {
+        // The loop prints its members one after the other, so a live edge can only
+        // lead to the next member, or from the last one back to the head. Any other
+        // one, such as a test nothing has folded yet, would print nowhere.
+        for (k, &m) in members.iter().enumerate() {
+            let next = members.get(k + 1).copied().unwrap_or(head);
             let mb = self.graph.block(m);
-            for e in 0..mb.size_out() {
-                let dst = mb.get_out(e);
-                if member_set.contains(&dst) || dst == m {
-                    continue; // internal / self
-                }
-                if mb.is_goto_out(e) {
-                    continue; // already a break/continue goto
-                }
-                exits += 1;
+            if (0..mb.size_out()).any(|e| !mb.is_goto_out(e) && mb.get_out(e) != next) {
+                if dbg { eprintln!("[rs]   absorb bail: member#{} has a live edge out of order", mb.get_index()); }
+                return Ok(false);
             }
-        }
-        if exits > 1 {
-            if dbg { eprintln!("[rs]   absorb bail: {} live exits (members={})", exits, members.len()); }
-            return Ok(false);
         }
 
         // Every member must already be structured enough to render (no live bare
@@ -2600,9 +2589,9 @@ impl<'a> RegionStructurer<'a> {
     ///
     /// Conservative match (honest-partial): the component must (a) cover a pending
     /// head address as its front leaf, (b) not still be a bare switch mid-collapse,
-    /// and (c) have AT MOST ONE structural (non-goto, non-self) out-edge — the loop
-    /// successor (the `break` target).  The switch's continue/break cases inside the
-    /// body must already be virtualized to gotos.  Anything else is left for a later
+    /// and (c) have no structural (non-goto) out-edge that leaves the loop.  The
+    /// switch's continue/break cases inside the body must already be virtualized to
+    /// gotos.  Anything else is left for a later
     /// round; if the body never converges the pending entry never fires and the loop
     /// falls back cleanly.
     fn match_pending_inf_loop(&mut self) -> KunaResult<bool> {
@@ -3957,6 +3946,8 @@ mod tests {
         assert!(!st.match_pending_inf_loop().unwrap());
         assert_eq!(st.pending_body_addrs[&20].len(), 2);
         st.graph.block_mut(b[1]).clear_flag(crate::block::block_flags::f_switch_out);
+        assert!(!st.match_pending_inf_loop().unwrap(), "the test that leaves the loop is not folded yet");
+        st.graph.set_goto_branch(b[1], 1).unwrap();
         assert!(st.match_pending_inf_loop().unwrap());
         assert!(st.pending_body_addrs.is_empty() && st.pending_inf_loops.is_empty());
         assert_eq!(st.size(), 2);
