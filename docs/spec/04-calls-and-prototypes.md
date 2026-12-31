@@ -12434,8 +12434,8 @@ These rules apply to the pairs that the compiler specification splits
 - **The function's own parameters.** Heritage reads the two registers at entry
   (`split_pair`, from `Heritage::entry_partition`).
   `RuleDoubleOut::join_argument` joins them again when an operation takes the
-  pair as one value (`takes_whole`): an arithmetic, floating or
-  processor-specific operation, or a call whose callee states a parameter of
+  pair as one value (`takes_whole`): an arithmetic, comparing, floating
+  or processor-specific operation, or a call whose callee states a parameter of
   that width in that position. A pair that is only copied, stored or returned
   stays two parameters, because `(long long)hi << 32 | lo` looks the same.
 - **The arguments of a call** (`pair_arguments`). The callee's recovered
