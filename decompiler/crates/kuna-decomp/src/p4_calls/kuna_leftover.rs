@@ -257,7 +257,7 @@ fn converts_nothing(format: &[u8]) -> bool {
 
 enum Format {
     Fixed,
-    Writable,
+    Unproven,
 }
 
 fn plain_format(data: &Funcdata, fc: &FuncCallSpecs) -> Option<Format> {
@@ -265,8 +265,9 @@ fn plain_format(data: &Funcdata, fc: &FuncCallSpecs) -> Option<Format> {
         .proto()
         .get_param(fc.proto().num_params().checked_sub(1)?)?;
     let named = format.get_name().to_ascii_lowercase();
+    let is_printf = fc.get_name().contains("printf");
     if fc.get_name().contains("scanf")
-        || !(fc.get_name().contains("printf") || named.contains("fmt") || named.contains("format"))
+        || !(is_printf || named.contains("fmt") || named.contains("format"))
         || !format
             .get_type()?
             .get_ptr_to()
@@ -286,10 +287,12 @@ fn plain_format(data: &Funcdata, fc: &FuncCallSpecs) -> Option<Format> {
     let at = call.get_addr();
     if let Some(bytes) = super::kuna_formatwitness::pointed_readonly_format(data, value, width, at)
     {
-        return converts_nothing(&bytes).then_some(Format::Fixed);
+        // `PyArg_ParseTuple(args, "ii", &a, &b)`: a parameter named `format` need not use `%`.
+        let plain = if is_printf { Format::Fixed } else { Format::Unproven };
+        return converts_nothing(&bytes).then_some(plain);
     }
     let bytes = super::kuna_formatwitness::pointed_format(data, value, width, at)?;
-    converts_nothing(&bytes).then_some(Format::Writable)
+    converts_nothing(&bytes).then_some(Format::Unproven)
 }
 
 fn lost_on_some_path(data: &Funcdata, vn: VarnodeId, addr: &Address, size: int4) -> bool {
@@ -333,7 +336,7 @@ pub(super) fn drop_unformatted_arguments(fc: &mut FuncCallSpecs, data: &Funcdata
             .and_then(|o| o.get_in(trial.get_slot()));
         let extra = match format {
             Format::Fixed => true,
-            Format::Writable => {
+            Format::Unproven => {
                 !trial.is_unref()
                     && argument.is_some_and(|vn| lost_on_some_path(data, vn, &addr, size))
             }

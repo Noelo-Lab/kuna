@@ -1530,11 +1530,14 @@ offered to the next, and `tests/stages/kuna-formatstring-static.xml` shows three
 calls of gnulib's `version_etc` gaining the slots a fourth lost. The callee must be a
 `printf` by name, or name its last parameter `fmt` or `format`, as for the format
 of a variadic tail above; `scanf` is excluded. The format must be a constant
-pointer to text in which every `%` is doubled. Where the text is read-only that
-settles it. Text in writable memory may be different at run time, so there each
-argument must also be, on some path, what an earlier call left in its register. An
+pointer to text in which every `%` is doubled. Where the text is read-only and the
+callee is a `printf` by name, that settles it. Text in writable memory may be
+different at run time, and a parameter named `format` need not hold `%` conversions
+(`PyArg_ParseTuple(args,"ii",&a,&b)`), so in both cases each argument must also be, on
+some path, what an earlier call left in its register. An
 empty string in writable memory is taken for a buffer and proves nothing.
-Both are pinned by `tests/stages/kuna-leftover.xml`.
+Both are pinned by `tests/stages/kuna-leftover.xml`, and the format without a `%` by
+`tests/stages/kuna-leftover-packformat.xml`.
 
 The `Register` (unordered) variant skips all ordering logic: every active
 trial that lands justified in an entry is a parameter

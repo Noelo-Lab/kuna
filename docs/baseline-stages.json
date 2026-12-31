@@ -6439,6 +6439,7 @@
     "data:leftover #6: a result one path leaves to the caller's rax is not returned",
     "data:leftover #7: and is not assigned to a variable nobody reads",
     "data:leftover #8: a zero on that path is returned",
+    "data:leftover-packformat #1: a format that is not printf's keeps the arguments after it",
     "data:length-only keeps the verified physical length",
     "data:libcnames #10: a local only passed to write takes write's parameter name n",
     "data:libcnames #11: strcmp's s1 and s2 on one local disagree, so it keeps its vN",
