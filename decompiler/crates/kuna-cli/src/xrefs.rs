@@ -366,15 +366,15 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         object::Object::architecture(&file),
         object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
     );
-    let (pointers, unlisted) = if args.pointers {
+    let (pointers, undecided) = if args.pointers {
         data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands)
     } else {
         (Vec::new(), 0)
     };
-    if unlisted > 0 {
-        let (noun, holds) = if unlisted == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
+    if undecided > 0 {
+        let (noun, holds) = if undecided == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
         eprintln!(
-            "note: {unlisted} data-held {noun} not listed: {holds} an odd address in code where the walk neither \
+            "note: {undecided} data-held {noun} listed as stored: {holds} an odd address in code where the walk neither \
              decoded an instruction nor knows a function entry at the even address below, so it may name Thumb \
              code there or the byte at the odd address"
         );
@@ -872,9 +872,8 @@ struct DataRef {
 /// it composes ([`XrefIndex::stored_pointer`]), so on 32-bit ARM a Thumb
 /// function's stored pointer answers `--to` the function, without bit 0, and
 /// an odd pointer outside code, a byte's address, answers `--to` that byte.
-/// Only an odd pointer into code the walk cannot file is no row; the count
-/// beside the rows is how many of those the query would have read: `--to` an
-/// address whose even half is the pointer's, `--from` a word of the target.
+/// An odd pointer into code the walk cannot file is a row as stored; the count
+/// beside the rows is how many of them are.
 fn data_rows(
     prog: &ConsoleProgram,
     index: &XrefIndex,
@@ -889,31 +888,28 @@ fn data_rows(
             flags & kuna_sleigh::loadimage::section_flags::CODE != 0 && vma >= lo && vma - lo < size
         })
     };
-    let (mut filed, mut unfiled) = (Vec::with_capacity(pointers.len()), Vec::new());
-    for p in pointers {
-        match index.stored_pointer(p.target) {
-            Some(target) => filed.push(kuna_analysis::loader::kuna_dataptrs::DataPointer { target, ..*p }),
-            None => unfiled.push(*p),
-        }
-    }
+    let filed: Vec<_> = pointers
+        .iter()
+        .map(|p| kuna_analysis::loader::kuna_dataptrs::DataPointer {
+            target: index.stored_pointer(p.target).unwrap_or(p.target),
+            ..*p
+        })
+        .collect();
     let pointers = filed.as_slice();
-    let (selected, unlisted): (Vec<_>, usize) = match direction {
-        Direction::To => (
-            pointers.iter().filter(|p| target.class.contains(&p.target)).collect(),
-            unfiled.iter().filter(|p| p.target & !1 == target.addr & !1).count(),
-        ),
-        Direction::From if in_code(target.addr) || index.is_function_entry(target.addr) => (Vec::new(), 0),
+    let selected: Vec<_> = match direction {
+        Direction::To => pointers.iter().filter(|p| target.class.contains(&p.target)).collect(),
+        Direction::From if in_code(target.addr) || index.is_function_entry(target.addr) => Vec::new(),
         Direction::From => {
             let extent = prog
                 .global_data_symbols()
                 .into_iter()
                 .find(|(_, vma, _)| *vma == target.addr)
                 .map_or(0, |(_, _, size)| size.max(0) as u64);
-            let holds = |p: &&kuna_analysis::loader::kuna_dataptrs::DataPointer| {
-                p.slot >= target.addr && p.slot < target.addr.saturating_add(extent.max(u64::from(p.width)))
-            };
             let first = pointers.partition_point(|p| p.slot < target.addr);
-            (pointers[first..].iter().take_while(holds).collect(), unfiled.iter().filter(holds).count())
+            pointers[first..]
+                .iter()
+                .take_while(|p| p.slot < target.addr.saturating_add(extent.max(u64::from(p.width))))
+                .collect()
         }
     };
     let code_space = prog.arch().manage().get_default_code_space().cloned().filter(|_| operands);
@@ -928,8 +924,9 @@ fn data_rows(
     };
     let selected: Vec<_> = selected.into_iter().filter(|p| !operand(p)).collect();
     if selected.is_empty() {
-        return (Vec::new(), unlisted);
+        return (Vec::new(), 0);
     }
+    let undecided = selected.iter().filter(|p| index.stored_pointer(p.target).is_none()).count();
     let data = prog.global_data_symbols();
     let holder = |slot: u64| -> Option<String> {
         data.iter()
@@ -950,7 +947,7 @@ fn data_rows(
             target_name: name_at(prog, index, names, p.target),
         })
         .collect();
-    (rows, unlisted)
+    (rows, undecided)
 }
 
 // --- target resolution -------------------------------------------------------

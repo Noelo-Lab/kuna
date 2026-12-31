@@ -586,8 +586,8 @@ impl XrefIndex {
     /// - a Thumb pointer, filed at that even half, where the walk decoded an
     ///   instruction or knows a function entry there;
     /// - `None` where it knows neither: `v` may name Thumb code at the even
-    ///   half or a byte at `v`, and nothing the walk saw tells which. Only
-    ///   such a pointer is filed nowhere; a caller leaves it out and counts it.
+    ///   half or a byte at `v`, and nothing the walk saw tells which. A caller
+    ///   lists such a pointer as stored and says so.
     ///
     /// An odd `v` whose even half lies outside the executable sections is the
     /// address of a byte, such as a string's at an odd address. No instruction
@@ -4205,11 +4205,11 @@ mod tests {
     /// `.text` is `[0x1000, 0x1100)` on a 32-bit ARM image, where the walk
     /// decoded an instruction at 0x1040 and knows a function at 0x1060: a
     /// stored pointer one past either is that code's, at its even address; one
-    /// past 0x1080, where it decoded nothing, is filed nowhere. An even pointer,
+    /// past 0x1080, where it decoded nothing, is undecided. An even pointer,
     /// an odd one into data and any pointer of another architecture's walk are
     /// filed as stored.
     #[test]
-    fn a_stored_thumb_pointer_is_filed_at_its_code_or_not_at_all() {
+    fn a_stored_thumb_pointer_is_filed_at_its_code_or_undecided() {
         let mut index = empty();
         index.thumb_code = vec![(0x1000, 0x1100)];
         index.decoded.insert(0x1040);
