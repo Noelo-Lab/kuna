@@ -57,3 +57,22 @@ fn library_callback_slots_are_known() {
     assert!(!is_callback_slot("qsort", 0));
     assert!(!is_callback_slot("memcpy", 0));
 }
+
+#[test]
+fn a_call_through_word_four_finds_the_callback_at_byte_eight() {
+    use crate::dtype::TypeField;
+    let mut record = Datatype::new(16, type_metatype::TYPE_STRUCT);
+    record.kind = DatatypeKind::Struct {
+        field: vec![
+            TypeField::new(0, 0, "data", Rc::new(Datatype::new(8, type_metatype::TYPE_UINT))),
+            TypeField::new(1, 8, "callback", Rc::new(pointer(code(None)))),
+        ],
+        bitfield: Vec::new(),
+    };
+    let mut ptr = pointer(Rc::new(record));
+    assert!(uncallable_member(&ptr, 4).is_none());
+    if let DatatypeKind::Pointer { wordsize, .. } = &mut ptr.kind {
+        *wordsize = 2;
+    }
+    assert_eq!(uncallable_member(&ptr, 4).unwrap().1, 8);
+}

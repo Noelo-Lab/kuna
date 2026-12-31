@@ -50,8 +50,10 @@ fn main() {
         avr_break();
         avr_break();
         assert_eq!(BREAKS.load(SeqCst), 2);
-        let zero_register = R1;
-        assert_eq!(zero_register, 0);
+        // BREAK and RET do not write R1. Its tracked zero is an entry
+        // assumption, not a reason to overwrite the caller's sentinel.
+        let preserved = R1;
+        assert_eq!(preserved, 255);
         for (index, value) in [0, 1, 0x80000000, u32::MAX].iter().enumerate() {
             cooperate(*value);
             assert_eq!(YIELDS.load(SeqCst), index as u32 + 1);
