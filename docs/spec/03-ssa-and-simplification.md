@@ -3511,6 +3511,14 @@ to 63 must keep the 64-bit operation, while a byte rotate's `x >> (n & 31)`
 still prints narrow in C. Rust, which shifts at the operand's own width, keeps
 the `V`-width bound. This is a correctness requirement, with no option.
 
+`RuleSubCommute` in the same file holds a left shift to the same bound. It turns
+the low bytes of `zext(V) << n` or `concat(U, V) << n` into a shift at the width of
+those bytes only when a variable `n` is proven below that width, with the same
+promotion to 32 bits in C. Where promotion makes both shifts 32 bits wide, as for a
+byte of a 4-byte shift, the narrow form loses nothing and is kept. The low 4 bytes of a 64-bit `x << (n & 63)` are zero from
+count 32 on, so they stay a cast of the 64-bit shift. A constant count still
+commutes: one at or past the narrow width folds to zero and is never printed.
+
 **Lowering a non-least-significant truncation.** A SUBPIECE carries a byte
 offset, and only the offset-0 form has a C spelling: it is a cast. Every other
 offset is a p-code-level slice with no operator in the language, so the printer
