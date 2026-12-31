@@ -245,6 +245,7 @@ pub struct Funcdata {
     /// (kuna) Whether the function subtracts the entry stack pointer from the
     /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
     pub(crate) kuna_frame_bases_subtracted: bool,
+    pub(crate) kuna_frame_rounding_assumed: std::cell::Cell<bool>,
     /// (kuna) Whether the image says a call enters the function, read once
     /// (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_call_entered: std::cell::Cell<Option<bool>>,
@@ -427,6 +428,13 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) An earlier analysis gave a guard up over a pointer it could
+    /// not follow: follow the walks of this function's stores, and lay out what they may
+    /// write as one local.
+    stack_store_walks: std::cell::Cell<crate::p6_variables::kuna_storereach::StoreWalks>,
+    /// (kuna `stackstoreguard`) A guard was spoiled, or removed though its store may reach
+    /// the slot, over a pointer `pointer_pieces` cannot follow.
+    unfollowed_store_seen: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when a layout pass ran an array on over the
     /// zero stores after it (`p6_variables/kuna_storereach.rs`).
     zero_run_seen: std::cell::Cell<bool>,
@@ -639,6 +647,8 @@ pub struct Funcdata {
     /// failed, and why, instead of blaming structuring (`PrintC::emit_function_document`).
     kuna_pipeline_failure: Option<String>,
     pub(crate) kuna_call_mechanisms: crate::kuna_callmechanisms::State,
+    /// (kuna) The entry COPYs that stand for stated register values ([`crate::kuna_entryregister`]).
+    pub(crate) kuna_entry_values: Vec<OpId>,
     /// The \e fspec handles this function's call-spec annotations registered
     /// in the fspec-space side table, released when the function is dropped.
     pub(crate) kuna_fspec_handles: Vec<kuna_base::types::uintb>,
@@ -855,6 +865,9 @@ pub struct Funcdata {
     /// (kuna `voidret`) Whether `ancestor_op_use` is scoring that storage, where a
     /// call's result used only on the way to the RETURN counts as the return value.
     kuna_forced_scoring: bool,
+    /// (kuna) The return trial being scored may leave a value computed from it in
+    /// a later result register ([`crate::p4_calls::kuna_returnscratch`]).
+    pub(crate) kuna_return_scratch: bool,
     /// (kuna `varargsharedfloat`) The call whose other active argument slots a
     /// scored value may also reach.
     kuna_shared_float_call: Option<OpId>,
@@ -1084,6 +1097,7 @@ impl Funcdata {
             kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
+            kuna_frame_rounding_assumed: std::cell::Cell::new(false),
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
@@ -1136,6 +1150,8 @@ impl Funcdata {
             touched_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            stack_store_walks: Default::default(),
+            unfollowed_store_seen: std::cell::Cell::new(false),
             zero_run_seen: std::cell::Cell::new(false),
             zero_runs_off: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
@@ -1195,6 +1211,7 @@ impl Funcdata {
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
             kuna_call_mechanisms: Default::default(),
+            kuna_entry_values: Vec::new(),
             kuna_fspec_handles: Vec::new(),
             kuna_rejected_flow: Vec::new(),
             kuna_rejected_callee: Vec::new(),
@@ -1250,6 +1267,7 @@ impl Funcdata {
             kuna_float_pair_halves: std::collections::BTreeSet::new(),
             kuna_vfp_core_moves: std::collections::BTreeSet::new(),
             kuna_forced_scoring: false,
+            kuna_return_scratch: false,
             kuna_shared_float_call: None,
             kuna_callret_returned: Vec::new(),
             kuna_passthrough_claims: Vec::new(),
@@ -3031,19 +3049,47 @@ impl Funcdata {
     }
 
     /// Find the jump table associated with a BRANCHIND op, or `None` (C++
-    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`): look up the table whose
-    /// `getOpAddress()` matches the op's address.
+    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`).
     pub fn find_jump_table(&self, op: OpId) -> Option<&crate::jumptable::JumpTable> {
-        let addr = self.obank().get(op)?.get_addr();
-        self.jumpvec.iter().find(|jt| jt.get_op_address() == addr)
+        self.find_jump_table_index(op).map(|idx| &self.jumpvec[idx])
+    }
+
+    /// Does the instruction of `op` hold another BRANCHIND or CALLIND? What is
+    /// kept under its address alone then names no single transfer. An unresolved
+    /// BRANCHIND becomes a CALLIND. A destroyed operation stays in the bank as a
+    /// dead one, but every operation is dead while flow is followed, so only
+    /// those in the state of `op` count.
+    pub fn shares_transfer_address(&self, op: OpId) -> bool {
+        self.obank().get(op).is_some_and(|o| {
+            self.obank().iter_at(o.get_addr()).any(|(_, other)| {
+                other != op
+                    && self.obank().get(other).is_some_and(|other| {
+                        matches!(other.code(), OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND)
+                            && other.is_dead() == o.is_dead()
+                    })
+            })
+        })
     }
 
     /// Index of the jump table associated with a BRANCHIND op (companion to
     /// [`find_jump_table`](Self::find_jump_table) for the `collectEdges` consult,
     /// which needs the index to read the out-edge address table).
+    ///
+    /// (kuna) The table linked to `op` itself comes first. Upstream takes the
+    /// first one at its address, which is only right for the single BRANCHIND
+    /// of an instruction.
     pub fn find_jump_table_index(&self, op: OpId) -> Option<usize> {
-        let addr = self.obank().get(op)?.get_addr().clone();
-        self.jumpvec.iter().position(|jt| *jt.get_op_address() == addr)
+        let addr = self.obank().get(op)?.get_addr();
+        let mut at_address = None;
+        for (idx, jt) in self.jumpvec.iter().enumerate() {
+            if jt.get_op_address() == addr {
+                if jt.get_indirect_op() == Some(op) {
+                    return Some(idx);
+                }
+                at_address.get_or_insert(idx);
+            }
+        }
+        at_address.filter(|_| !self.shares_transfer_address(op))
     }
 
     /// Perform an entire heritage pass linking Varnode reads to writes (C++
@@ -3480,9 +3526,16 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `latereaddelay`) Record the write of the frame that removing `op` loses.
+    pub(crate) fn note_frame_write_removal(&mut self, op: OpId) {
+        let written = crate::p3_dataflow::kuna_latereaddelay::written_frame_bytes(self, op);
+        self.heritage.note_removed_frame_write(written);
+    }
+
     /// (kuna `deadwaves`) Record that dead-op removal is taking out `op`, and
     /// the Varnodes it reads, before it is destroyed.
     pub(crate) fn note_dead_removal(&mut self, op: OpId) {
+        self.note_frame_write_removal(op);
         let Some(log) = self.dead_wave_log.as_mut() else {
             return;
         };
@@ -3628,6 +3681,24 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?
     pub fn stack_store_guard_spoiled(&self) -> bool {
         self.stack_store_guard_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Follow the walks of guarded stores, in this and every later
+    /// pass of the function.
+    pub fn follow_stack_store_walks(&self, walks: crate::p6_variables::kuna_storereach::StoreWalks) {
+        self.stack_store_walks.set(walks);
+    }
+
+    pub fn note_unfollowed_store(&self) {
+        self.unfollowed_store_seen.set(true);
+    }
+
+    pub fn unfollowed_store_seen(&self) -> bool {
+        self.unfollowed_store_seen.get()
+    }
+
+    pub fn stack_store_walks(&self) -> crate::p6_variables::kuna_storereach::StoreWalks {
+        self.stack_store_walks.get()
     }
 
     /// (kuna `stackstoreguard`) Record that a layout pass ran an array on over
@@ -5509,6 +5580,7 @@ impl Funcdata {
         self.kuna_regsigned_values.clear();
 
         self.kuna_call_mechanisms = Default::default();
+        self.kuna_entry_values.clear();
         self.open_dispatch_returns.clear();
         self.kuna_fpu_trunc_views.clear();
         self.kuna_x87_empty_returns.clear();
@@ -5534,6 +5606,7 @@ impl Funcdata {
         self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
+        self.kuna_frame_rounding_assumed.set(false);
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
@@ -6321,21 +6394,33 @@ impl Funcdata {
     }
 
     /// C++ `Merge::allocateCopyTrim` (`merge.cc:411`): build a COPY of `in_vn`
-    /// into a fresh unique, returning the new (unattached) COPY op.  The union
-    /// `needsResolution` arm is the conservative default (no union types in the
-    /// merged tree).
+    /// into a fresh unique, returning the new (unattached) COPY op.
     pub(crate) fn build_copy_trim_op(
         &mut self,
         in_vn: VarnodeId,
         addr: Address,
-        _trim_op: OpId,
+        readers: &[OpId],
     ) -> KunaResult<OpId> {
         let copy_op = self.new_op(1, addr);
         self.op_set_opcode(copy_op, crate::typeop::type_op_for(OpCode::CPUI_COPY));
-        let (ct, size) = {
-            let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
-            (Rc::clone(v.get_type()), v.get_size())
-        };
+        let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
+        let size = v.get_size();
+        // Do not put the storage type back on a join whose inputs resolved
+        // to integers. A shared temporary must suit every redirected read.
+        let integer = crate::p5_types::coreaction_infertypes::union_integer(v.get_type()).filter(|integer| {
+            use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+            !readers.is_empty() && readers.iter().all(|&id| {
+                let Some(op) = self.obank.get(id) else { return false };
+                let Some(out) = op.get_out().and_then(|out| self.vbank.get(out)) else { return false };
+                match op.code() {
+                    OpCode::CPUI_MULTIEQUAL => out.get_size() == size
+                        && matches!(out.get_type().get_metatype(), TYPE_INT | TYPE_UINT),
+                    OpCode::CPUI_COPY => Rc::ptr_eq(out.get_type(), integer),
+                    _ => false,
+                }
+            })
+        });
+        let ct = Rc::clone(integer.unwrap_or_else(|| v.get_type()));
         let out_vn = self.new_unique(size, Some(ct));
         self.op_set_output(copy_op, out_vn)?;
         self.op_set_input(copy_op, in_vn, 0)?;

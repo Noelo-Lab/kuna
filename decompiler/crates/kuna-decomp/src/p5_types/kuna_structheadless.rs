@@ -28,7 +28,7 @@
 //! of every access (`kuna_structsynth::points_past`), since a record typed on the
 //! accesses would spell that address as an element of a record array
 //! (`&a0[1].field_0x0[0x14]`). The bytes before the first access become
-//! `undefined1` filler, exactly as a hole does. `any` (the default) applies it to
+//! array filler, exactly as a hole does. `any` (the default) applies it to
 //! every function; `closed` only to one every caller of which is a known direct
 //! call (`Funcdata::kuna_calleevote_closed`), which exists on x86-64 in a
 //! whole-binary run alone.
@@ -214,11 +214,11 @@ pub(crate) fn bare_pointer_for(
     }
     let types = data.get_arch().types()?;
     let void = types.get_type_void().ok()?;
-    types.get_type_pointer(vote.get_size(), void, 1).ok()
+    types.get_type_pointer(vote.get_size(), void, vote.get_word_size().unwrap_or(1)).ok()
 }
 
 /// Does an access of `size` bytes at `off` land in bytes `vote`, a headless
-/// record a callee measured, leaves as `undefined1` filler?  The caller then
+/// record a callee measured, leaves as array filler?  The caller then
 /// reads what the callee's partial view never claimed -- most often the
 /// record's first member, which no headless record has -- and taking the record
 /// would print the caller's `*a2` as `a2->field_0x0[0]`.
@@ -230,9 +230,7 @@ pub(crate) fn reads_filler(data: &Funcdata, vote: &Datatype, off: i64, size: kun
     let Some(pt) = vote.get_ptr_to() else { return false };
     (0..pt.num_depend()).filter_map(|i| pt.get_field(i)).any(|f| {
         let lo = f.offset as i64;
-        let filler = f.field_type.get_array_base().is_some_and(|b| {
-            b.get_size() == 1 && b.get_metatype() == type_metatype::TYPE_UNKNOWN
-        });
+        let filler = f.field_type.get_array_base().is_some_and(|b| b.get_metatype() == type_metatype::TYPE_UNKNOWN);
         filler && off < lo + f.field_type.get_size() as i64 && lo < off + size as i64
     })
 }

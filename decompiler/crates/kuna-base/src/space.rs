@@ -934,6 +934,43 @@ impl AddrSpace {
         res as u64
     }
 
+    /// Whether an offset of this space names a byte, so a varnode in it holds
+    /// the bytes from its offset on. Not in the constant space, whose offset is
+    /// a value (an 8-byte -1 is `u64::MAX`), nor in the spaces whose offset
+    /// names a call or an op (`fspec`, `iop`).
+    pub fn holds_bytes(&self) -> bool {
+        !matches!(
+            self.get_type(),
+            spacetype::IPTR_CONSTANT | spacetype::IPTR_FSPEC | spacetype::IPTR_IOP
+        )
+    }
+
+    /// How far the byte at `at` lies past `offset`, in this space's arithmetic:
+    /// offsets wrap past the highest one to 0 ([`Self::wrap_offset`]), so the
+    /// distance is right where `offset` plus a size would pass the top of the
+    /// space, as a stack slot just below a 64-bit stack's base does.
+    pub fn byte_distance(&self, offset: u64, at: u64) -> u64 {
+        self.wrap_offset(at.wrapping_sub(offset))
+    }
+
+    /// Whether the `size` bytes from `offset` hold all `inner_size` bytes from
+    /// `inner`, in this space's arithmetic. A space whose offsets name no bytes
+    /// ([`Self::holds_bytes`]) holds none.
+    pub fn range_contains(&self, offset: u64, size: u64, inner: u64, inner_size: u64) -> bool {
+        self.holds_bytes()
+            && u128::from(self.byte_distance(offset, inner)) + u128::from(inner_size) <= u128::from(size)
+    }
+
+    /// Whether the `a_size` bytes from `a` and the `b_size` bytes from `b` share
+    /// one, in this space's arithmetic. A space whose offsets name no bytes
+    /// ([`Self::holds_bytes`]) holds none.
+    pub fn ranges_overlap(&self, a: u64, a_size: u64, b: u64, b_size: u64) -> bool {
+        self.holds_bytes()
+            && a_size > 0
+            && b_size > 0
+            && (self.byte_distance(a, b) < a_size || self.byte_distance(b, a) < b_size)
+    }
+
     /// Get the shortcut character.  Return a unique short cut character that
     /// is associated with this space.  The shortcut character can be used by
     /// the read method to quickly specify the space of an address.
@@ -3532,6 +3569,42 @@ mod tests {
         // wordsize scaling: highest = mask * wordsize + (wordsize-1)
         let word = AddrSpace::new(spacetype::IPTR_PROCESSOR, "word", false, 2, 2, 5, 0, 0, 0);
         assert_eq!(word.get_highest(), 0xffffu64 * 2 + 1);
+    }
+
+    /// A byte range is taken in the space's own arithmetic. In a 64-bit space,
+    /// one that ends at the top (a stack slot at -8) is measured without
+    /// passing `u64::MAX`, and one that passes it wraps to 0, as it does in a
+    /// 16-bit space at 0x10000.
+    #[test]
+    fn a_byte_range_wraps_as_its_space_does() {
+        let ram = ram_space(3);
+        let slot = 8u64.wrapping_neg();
+        assert!(ram.holds_bytes());
+        assert_eq!(ram.byte_distance(slot, 0), 8);
+        assert!(ram.range_contains(slot, 8, slot + 4, 4));
+        assert!(!ram.range_contains(slot, 8, slot + 4, 8));
+        assert!(ram.range_contains(slot, 16, 0, 8));
+        assert!(ram.ranges_overlap(slot, 8, u64::MAX, 1));
+        assert!(!ram.ranges_overlap(slot, 8, 0, 8));
+        assert!(ram.ranges_overlap(slot, 16, 4, 4));
+        assert!(ram.ranges_overlap(4, 4, slot, 16));
+        assert!(!ram.ranges_overlap(slot, 0, slot, 8));
+        let small = AddrSpace::new(spacetype::IPTR_PROCESSOR, "io", false, 2, 1, 4, 0, 0, 0);
+        assert_eq!(small.byte_distance(0xfffe, 1), 3);
+        assert!(small.ranges_overlap(0xfffe, 4, 0, 1));
+        assert!(!small.ranges_overlap(0xfffe, 2, 0, 1));
+        assert!(small.range_contains(0xfffe, 4, 0xffff, 2));
+    }
+
+    /// A constant's offset is its value, not a place: no range of it holds a
+    /// byte, though an 8-byte -1's offset plus its size passes `u64::MAX`.
+    #[test]
+    fn a_constant_holds_no_bytes() {
+        let constant = ConstantSpace::new();
+        assert!(!constant.holds_bytes());
+        assert!(!constant.range_contains(u64::MAX, 8, u64::MAX, 8));
+        assert!(!constant.ranges_overlap(u64::MAX, 8, u64::MAX, 8));
+        assert!(!constant.ranges_overlap(0, 4, 0, 4));
     }
 
     #[test]

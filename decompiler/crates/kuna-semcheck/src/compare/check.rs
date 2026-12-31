@@ -155,6 +155,13 @@ pub struct Prepared<'p> {
     assumed: bool,
 }
 
+impl<'p> Prepared<'p> {
+    /// The state both sides start from.
+    pub fn env(&self) -> &Env<'p> {
+        &self.env
+    }
+}
+
 /// What the checks of one function's mutants share: its setup, and the
 /// machine's unmodified runs, which no mutant of kuna's side changes.
 pub struct Shared<'e, 'p> {

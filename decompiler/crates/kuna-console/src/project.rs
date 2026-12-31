@@ -308,6 +308,79 @@ pub struct DecompileOptions {
     pub want_pointer_arguments: bool,
 }
 
+/// Record what the decompile `fd` of the function at `entry` found that the
+/// decompiles of other functions read.
+fn record_for_others(
+    prog: &mut ConsoleProgram,
+    entry: &Address,
+    name: &str,
+    byte_address: u64,
+    fd: &mut Funcdata,
+    opts: &DecompileOptions,
+) {
+    // (kuna `narrowargs callers`) Record what this function passes at each call.
+    if prog.arch().kuna_callerargs.recording {
+        kuna_decomp::kuna_callerargs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleereginputs custom`) Record what this function read on
+    // entry and the calls it printed, for the two-sided decision.
+    if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+        kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `protoorder`) State what this function's recovery found for its callers.
+    if opts.park_recovered_proto {
+        let mode = prog.arch().protoorder;
+        let outcome = kuna_decomp::kuna_protoorder::park_recovered(
+            prog.arch_mut(),
+            entry,
+            name,
+            fd,
+            fd.get_func_proto(),
+            mode,
+        );
+        if protoorder_trace() {
+            match &outcome {
+                Ok(r) => eprintln!(
+                    "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
+                    r.pieces.intypes.len(),
+                    r.trimmed
+                ),
+                Err(reason) => eprintln!(
+                    "[protoorder] decline {name} @0x{byte_address:x} {}",
+                    reason.as_str()
+                ),
+            }
+        }
+    }
+    // (kuna `callrettype`) State what this function returns for its callers.
+    if opts.park_recovered_proto {
+        kuna_decomp::kuna_callrettype::record(prog.arch_mut(), entry, fd);
+        // (kuna `narrowret`) And the narrow value it returns zero-extended.
+        kuna_decomp::kuna_narrowret::record(prog.arch_mut(), entry, fd);
+        // (kuna `voidret`) And whether it returns nothing a caller reads.
+        kuna_decomp::kuna_voidret::record(prog.arch_mut(), entry, fd);
+        // (kuna `elemptr`) And which of its pointers are indexed buffers.
+        kuna_decomp::kuna_elemptr::state(prog.arch_mut(), entry, fd);
+        // (kuna `gottailcall`) And whether a tail call to it loses nothing.
+        kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleevote`) Record what this function passes at each call.
+    if prog.arch().kuna_calleevote.recording {
+        kuna_decomp::kuna_calleevote::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `structmerge flow`) And which pointers it passes on unchanged.
+    if prog.arch().kuna_structflow.recording {
+        kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `callbacktype`) Record every constant it hands to a
+    // declared callback slot.
+    if prog.arch().kuna_callbacktype.recording {
+        kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `elemptr`) Record what this function said about each global.
+    kuna_decomp::kuna_elemptr::record(prog.arch_mut(), fd);
+}
+
 /// Decompile each `(name, entry)` target in turn against the already-loaded
 /// program, returning one [`FuncResult`] per target (success or per-function
 /// `error` — a bad function never aborts the batch).  `want_proto`
@@ -864,10 +937,7 @@ pub fn decompile_pulled(
         // decompile below; the park needs the address afterwards.
         let park_entry = entry.clone();
         let replay = crate::assertions::has_symbol_scoped(prog, &name, single_target);
-        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
-        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
-        prog.arch_mut().kuna_record_names = replay;
-        let step = {
+        let drive = |prog: &mut ConsoleProgram| {
             let (arch, extent) = prog.arch_and_declared_extents();
             crate::decompile_step::decompile_one_prefollowed(
                 arch,
@@ -889,6 +959,21 @@ pub fn decompile_pulled(
                 &|vma, _| raw_return_override_owners.binary_search(&vma).is_err().then(|| extent(vma)),
             )
         };
+        // What other functions learn of this one is what holds without the register
+        // values stated for its entry, so with other functions in the run it is
+        // decompiled without them first.
+        let unstated = (!single_target)
+            .then(|| prog.arch_mut().stated_entry_registers.remove(&entry))
+            .flatten()
+            .map(|stated| {
+                let plain = drive(prog).result.ok();
+                prog.arch_mut().stated_entry_registers.insert(entry.clone(), stated);
+                plain
+            });
+        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
+        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        prog.arch_mut().kuna_record_names = replay;
+        let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
         // (kuna `--assert`) The symbol-scoped second pass. `name`/`type` name a
         // LOCAL, and a local does not exist until a decompile has produced it --
@@ -985,67 +1070,15 @@ pub fn decompile_pulled(
                 // would otherwise abort the WHOLE binary and discard every function
                 // already decompiled. Containing it here honors the per-function
                 // isolation contract (one bad function → one `error` record).
-                // (kuna `narrowargs callers`) Record what this function passes at each call.
-                if prog.arch().kuna_callerargs.recording {
-                    kuna_decomp::kuna_callerargs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleereginputs custom`) Record what this function read on
-                // entry and the calls it printed, for the two-sided decision.
-                if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
-                    kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `protoorder`) State what this function's recovery found for its callers.
-                if opts.park_recovered_proto {
-                    let mode = prog.arch().protoorder;
-                    let outcome = kuna_decomp::kuna_protoorder::park_recovered(
-                        prog.arch_mut(),
-                        &park_entry,
-                        &name,
-                        &fd,
-                        fd.get_func_proto(),
-                        mode,
-                    );
-                    if protoorder_trace() {
-                        match &outcome {
-                            Ok(r) => eprintln!(
-                                "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
-                                r.pieces.intypes.len(),
-                                r.trimmed
-                            ),
-                            Err(reason) => eprintln!(
-                                "[protoorder] decline {name} @0x{byte_address:x} {}",
-                                reason.as_str()
-                            ),
-                        }
+                match unstated {
+                    None => record_for_others(prog, &park_entry, &name, byte_address, &mut fd, opts),
+                    Some(Some(mut plain)) => {
+                        crate::kuna_entryregister::check_signature(prog, &park_entry, &plain, &fd);
+                        record_for_others(prog, &park_entry, &name, byte_address, &mut plain, opts);
                     }
+                    // As for a function that does not decompile, there is nothing to record.
+                    Some(None) => {}
                 }
-                // (kuna `callrettype`) State what this function returns for its callers.
-                if opts.park_recovered_proto {
-                    kuna_decomp::kuna_callrettype::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `narrowret`) And the narrow value it returns zero-extended.
-                    kuna_decomp::kuna_narrowret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `voidret`) And whether it returns nothing a caller reads.
-                    kuna_decomp::kuna_voidret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `elemptr`) And which of its pointers are indexed buffers.
-                    kuna_decomp::kuna_elemptr::state(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `gottailcall`) And whether a tail call to it loses nothing.
-                    kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleevote`) Record what this function passes at each call.
-                if prog.arch().kuna_calleevote.recording {
-                    kuna_decomp::kuna_calleevote::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `structmerge flow`) And which pointers it passes on unchanged.
-                if prog.arch().kuna_structflow.recording {
-                    kuna_decomp::kuna_structflow::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `callbacktype`) Record every constant it hands to a
-                // declared callback slot.
-                if prog.arch().kuna_callbacktype.recording {
-                    kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `elemptr`) Record what this function said about each global.
-                kuna_decomp::kuna_elemptr::record(prog.arch_mut(), &fd);
                 let original_display = fd.get_display_name().to_string();
                 if header_carries_types {
                     if let Some(display) = crate::kuna_projectfunctionnames::display(prog.arch(), &fd) {
@@ -4625,6 +4658,8 @@ struct DataLabel {
 /// `scope`, when given, prints only the named globals it keeps and the ones at
 /// a `dat_` address; the rest still bound a bare `dat_` label's size, so each
 /// label it prints reads as it does in a tail that keeps them all.
+/// A `dat_` token names the default data space, so on a target that keeps data
+/// apart from code it is no alias of a code-space global at the same number.
 pub(crate) fn emit_data_tail(
     prog: &ConsoleProgram,
     sections: &[(u64, u64, u32)],
@@ -4632,16 +4667,20 @@ pub(crate) fn emit_data_tail(
     scope: Option<&crate::kuna_asmscope::TailScope>,
     out: &mut String,
 ) {
+    let manage = prog.arch().manage();
+    let data_space = manage.get_default_data_space();
+    let data_space_index = data_space.map_or(i32::MAX, |space| space.get_index());
+    let code_space_index = manage.get_default_code_space().map(|space| space.get_index());
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
     for (name, address, type_size) in prog.global_data_symbol_addresses() {
         let display_vma = prog.output_address_offset(&address);
+        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
         let kept = match scope {
-            Some(scope) if !dat_addrs.contains(&display_vma) => {
+            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&display_vma) => {
                 scope.rank(&name, [display_vma, address.get_offset()], type_size.max(1) as u64)
             }
             _ => 2,
         };
-        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
         // First named symbol at a displayed address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
@@ -4663,11 +4702,6 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    let data_space_index = prog
-        .arch()
-        .manage()
-        .get_default_data_space()
-        .map_or(i32::MAX, |space| space.get_index());
     for &display_vma in dat_addrs {
         data.entry((display_vma, data_space_index))
             .and_modify(|l| {
@@ -4698,19 +4732,24 @@ pub(crate) fn emit_data_tail(
     }
 
     out.push_str("\n; --- data ---\n");
-    for (&(display_vma, _space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
+    for (&(display_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
         let byte_vma = label.address.as_ref().map_or(display_vma, Address::get_offset);
         // Size: a typed symbol's datatype size; a bare `dat_` gets
         // min(gap to the next label / containing-section end, 32), floor 1.
+        // Only labels of its own space bound it, and sections lie in the code space.
         let size = match label.type_size {
             Some(s) if s > 0 => s as u64,
             _ => {
                 let next_label = data
-                    .range((display_vma.saturating_add(1), i32::MIN)..)
-                    .next()
+                    .range(
+                        (display_vma.saturating_add(1), i32::MIN)
+                            ..=(display_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
+                    )
+                    .find(|((_, space), _)| *space == space_index)
                     .map(|(&(addr, _), _)| addr);
                 let sec_end = sections
                     .iter()
+                    .filter(|_| code_space_index == Some(space_index))
                     .find(|&&(sv, ss, _)| byte_vma >= sv && byte_vma < sv.saturating_add(ss))
                     .map(|&(sv, ss, _)| sv.saturating_add(ss))
                     .map(|byte_end| {
@@ -4744,7 +4783,9 @@ pub(crate) fn emit_data_tail(
         }
         let bytes = match label.address.as_ref() {
             Some(address) => prog.read_bytes_at(address, size as usize),
-            None => prog.read_bytes(byte_vma, size as usize),
+            None => data_space.and_then(|space| {
+                prog.read_bytes_at(&Address::new(space.clone(), byte_vma), size as usize)
+            }),
         };
         match bytes {
             Some(bytes) => {

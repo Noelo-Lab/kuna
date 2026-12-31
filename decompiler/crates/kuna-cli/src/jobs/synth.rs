@@ -250,6 +250,9 @@ fn rename_result(
         }
         for call in &mut record.calls {
             call.actual = text(&call.actual)?;
+            if call.site == kuna_decomp::kuna_pointerargs::Site::UnionAddress {
+                call.expression = text(&call.expression)?;
+            }
         }
     }
     out.proto = match r.proto.as_deref() {

@@ -1,0 +1,74 @@
+<decompilertest>
+<!--
+    What a call passes after TriCore's `rslcx` when nothing is known about the callee. No
+    proof that it reads a register is no proof that it does not. A reloaded register the
+    function never set counts for what an untouched incoming one does, so each call prints
+    the same arguments as its plain twin without the save and the restore.
+
+    Assembled with GNU as 2.20 for TC1.6.2; 0x80001000 is outside the image:
+        call_ext  svlcx ; mov d4,99 ; rslcx ; call 0x80001000     plain_ext  call 0x80001000
+        set_ext   mov d4,7 before the save                        plain_set_ext  mov d4,7 ; call
+        after_ext mov d4,8 after the restore
+        call_ind, set_ind and their twins call the pointer in A4
+        load_ext  ldlcx from an area that the function did not store: eight real loads
+-->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x80000000" readonly="true">
+0d0000023b3006400d004002ed8000080090ed800008009082740d0000023b30
+06400d004002ed80000800908274ed80000800900d0000023b3006400d004002
+3b800040ed8000080090404f0d0000023b3006400d0040022d0f00000090404f
+2d0f00000090404f82740d0000023b3006400d0040022d0f00000090404f8274
+2d0f00000090910000fdd9ff000249f00009ed8000080090
+</bytechunk>
+<symbol space="ram" offset="0x80000000" name="call_ext"/>
+<symbol space="ram" offset="0x80000012" name="plain_ext"/>
+<symbol space="ram" offset="0x80000018" name="set_ext"/>
+<symbol space="ram" offset="0x8000002c" name="plain_set_ext"/>
+<symbol space="ram" offset="0x80000034" name="after_ext"/>
+<symbol space="ram" offset="0x8000004a" name="call_ind"/>
+<symbol space="ram" offset="0x8000005e" name="plain_ind"/>
+<symbol space="ram" offset="0x80000066" name="set_ind"/>
+<symbol space="ram" offset="0x8000007c" name="plain_set_ind"/>
+<symbol space="ram" offset="0x80000086" name="load_ext"/>
+</binaryimage>
+<script>
+  <com>load function call_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function set_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_set_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function after_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function call_ind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_ind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function set_ind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_set_ind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load_ext</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Context external #1: an untouched register is not passed, as without the restore" min="2" max="2">^  sub_80001000\(\);$</stringmatch>
+<stringmatch name="Context external #2: the value set before the save is passed" min="1" max="1">sub_80001000\([^,]*restoreLowerContext\(\) \+ 0x30\)\);$</stringmatch>
+<stringmatch name="Context external #3: and so is the one its twin sets" min="1" max="1">^  sub_80001000\(7\);$</stringmatch>
+<stringmatch name="Context external #4: a value set after the restore is passed" min="1" max="1">^  sub_80001000\(8\);$</stringmatch>
+<stringmatch name="Context external #5: the same through a pointer, twins included" min="2" max="2">\)\(\);$</stringmatch>
+<stringmatch name="Context external #6: and for one set before the save" min="1" max="1">\)\([^,()]*\([^()]*\)\([^,]*restoreLowerContext\(\) \+ 0x30\)\);$|0xfffffffe\)\)\([^,]*restoreLowerContext\(\) \+ 0x30\)\);$</stringmatch>
+<stringmatch name="Context external #7: a loaded context is passed whole" min="1" max="1">sub_80001000\(dat_d0002020,(dat_[0-9a-f]+,){6}dat_d000203c\);$</stringmatch>
+</decompilertest>

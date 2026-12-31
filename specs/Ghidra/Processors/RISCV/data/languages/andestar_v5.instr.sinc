@@ -460,12 +460,12 @@ imm11_exec: val is cop1212 & cop1011 & cop0909 & cop0808 & cop0506 & cop0404 & c
 
 
 #100 imm[10|4:3|8] imm[11] 0 imm[7:6|2|9|5] 00
-:exec.it imm11_exec is ecdv=0 & cop1315=4 & imm11_exec & cop0707=0 & cop0001=0 {
+:exec.it imm11_exec is ecdv=0 & xtable=0 & cop1315=4 & imm11_exec & cop0707=0 & cop0001=0 {
 	ExecRetAddr = inst_next;
 	goto imm11_exec;
 }
 
-:ex9.it imm11_exec is ecdv=0 & cop1315=4 & imm11_exec & cop0708=0 & cop0001=0 {
+:ex9.it imm11_exec is ecdv=0 & xtable=0 & cop1315=4 & imm11_exec & cop0708=0 & cop0001=0 {
 	ExecRetAddr = inst_next;
 	goto imm11_exec;
 }
@@ -479,7 +479,7 @@ imm11_nexec: val is cop1011 & cop0909 & cop0808 & cop0707 & cop0506 & cop0404 & 
 }
 
 # 100 1 imm[4:3|8] imm[11] imm[10] imm[7:6|2|9|5] 00
-:nexec.it imm11_nexec is ecdv=1 & cop1315=4 & cop1212=1 & imm11_nexec & cop0001=0 {
+:nexec.it imm11_nexec is ecdv=1 & xtable=0 & cop1315=4 & cop1212=1 & imm11_nexec & cop0001=0 {
 	ExecRetAddr = inst_next;
 	goto imm11_nexec;
 }
