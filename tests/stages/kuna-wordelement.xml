@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="Toy:BE:32:wordSize2">
+<!-- Hand-written. Each address names two bytes. r12 is the base, r11 the
+     index. Shift the four-byte load so the element is a number, not another
+     pointer. Only the first load walks whole consecutive elements.
+     lsl r11,#1; add r12,r11; add r12,#2; load r12,[r12]; lsl r12,#1; ret
+     half: add one address instead of two. skip: scale by four addresses.
+     put: shift r10 and store it at r12 + r11 * 2.
+     member: shift r11 by two instead, indexing eight-byte records.
+     gap: the address between a short and the next aligned int. -->
+<bytechunk space="ram" offset="0x1000">ddb1c0cbc8c2d6ccddc1f400</bytechunk>
+<bytechunk space="ram" offset="0x1040">ddb1c0cbc8c1d6ccddc1f400</bytechunk>
+<bytechunk space="ram" offset="0x1080">ddb2c0cbd6ccddc1f400</bytechunk>
+<bytechunk space="ram" offset="0x10c0">ddb1c0cbdda1d7caf400</bytechunk>
+<bytechunk space="ram" offset="0x1100">ddb2c0cbc8c2d6ccf400</bytechunk>
+<bytechunk space="ram" offset="0x1140">ddb2c0cbc8c1d6ccf400</bytechunk>
+<symbol space="ram" offset="0x1000" name="next"/>
+<symbol space="ram" offset="0x1040" name="half"/>
+<symbol space="ram" offset="0x1080" name="skip"/>
+<symbol space="ram" offset="0x10c0" name="put"/>
+<symbol space="ram" offset="0x1100" name="member"/>
+<symbol space="ram" offset="0x1140" name="gap"/>
+</binaryimage>
+<script>
+<com>load function next</com><com>decompile</com><com>print C</com>
+<com>load function half</com><com>decompile</com><com>print C</com>
+<com>load function skip</com><com>decompile</com><com>print C</com>
+<com>load function put</com><com>decompile</com><com>print C</com>
+<com>parse line struct Pair { int4 x; int4 y; };</com>
+<com>parse line extern int4 member(struct Pair *p, int4 i);</com>
+<com>load function member</com><com>decompile</com><com>print C</com>
+<com>parse line struct Padded { int2 x; int4 y; };</com>
+<com>parse line extern int4 gap(struct Padded *p, int4 i);</com>
+<com>load function gap</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="WORD ELEMENT #1: two addresses displace one element" min="1" max="1">return a0\[a1 \+ 1\] &lt;&lt; 1;</stringmatch>
+<stringmatch name="WORD ELEMENT #2: no element vote for a half displacement or a double step" min="2" max="2">return \*\(int4 \*\)\(a0 \+ a1 \* (2 \+ 1|4)\) &lt;&lt; 1;</stringmatch>
+<stringmatch name="WORD ELEMENT #3: a store steps in elements too" min="1" max="1">a0\[a1\] = a2 &lt;&lt; 1;</stringmatch>
+<stringmatch name="WORD ELEMENT #4: the indexed record retains its member" min="1" max="1">return p\[i\]\.y;</stringmatch>
+<stringmatch name="WORD ELEMENT #5: the address in padding stays arithmetic" min="1" max="1">return .*(&amp;p\[i\]|\(int4\)p \+ i \* 4) \+ 1\);</stringmatch>
+</decompilertest>

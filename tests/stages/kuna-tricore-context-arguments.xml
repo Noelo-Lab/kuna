@@ -1,0 +1,70 @@
+<decompilertest>
+<!--
+    TriCore's `rslcx` reloads every argument register, so a call after it seemed to pass all
+    eight. Startup code that ends in `ldlcx ; j _sync_on_halt_end` printed eight arguments
+    for a function that reads none. A reloaded register is an argument where the callee
+    takes it, or where the function set it before the save.
+
+    Assembled with GNU as 2.20 for TC1.6.2:
+        tail_none   svlcx ; mov d4,99 ; rslcx ; j takes_none        (reads no argument)
+        tail_reads  the same, j takes_d4 (d2 = d4 + 1)
+        tail_set    mov d4,7 ; the same, j takes_d4
+        tail_fwd    the same as tail_reads, j forwards, which only jumps to takes_d4
+        plain_fwd   j forwards, without the save and the restore
+        upper_only  svlcx ; mov d4,7 ; stucx ; rslcx ; j takes_none
+        upper_ret   svlcx ; mov d2,7 ; stucx ; rslcx ; ret
+    QEMU's tc37x returns 6 and 8 from tail_reads and tail_set for D4 = 5. STUCX saves D8 to
+    D15 and not D2 or D4, so the 7 in the last two is lost, and neither value is theirs.
+-->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x80000000" readonly="true">
+a5df004000908b14002000901dfffdff9d8000080d0000023b3006400d004002
+1dfff0ff0d0000023b3006400d0040021dffebff82740d0000023b3006400d00
+40021dffe2ff0d0000023b3006400d0040021dffddff1dffdbff0d0000023b30
+06400d0040021dffd5ff1dffd3ff0d0000023b3006400d0040029d8000089d80
+000882740d0000023b3006400d0040029d80000882749d8000080d0000023b30
+06400d004002dc0fdc0f910000fdd9ff000249f000099d8000080d0000028274
+910000fdd9ff000249f0c0090d0040021dff98ff0d0000028272910000fdd9ff
+000249f0c0090d0040020090
+</bytechunk>
+<symbol space="ram" offset="0x80000000" name="takes_none"/>
+<symbol space="ram" offset="0x80000006" name="takes_d4"/>
+<symbol space="ram" offset="0x8000000c" name="forwards"/>
+<symbol space="ram" offset="0x80000014" name="tail_none"/>
+<symbol space="ram" offset="0x80000024" name="tail_reads"/>
+<symbol space="ram" offset="0x80000034" name="tail_set"/>
+<symbol space="ram" offset="0x80000046" name="tail_fwd"/>
+<symbol space="ram" offset="0x80000056" name="plain_fwd"/>
+<symbol space="ram" offset="0x800000ba" name="upper_only"/>
+<symbol space="ram" offset="0x800000d4" name="upper_ret"/>
+</binaryimage>
+<script>
+  <com>load function tail_none</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function tail_reads</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function tail_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function tail_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain_fwd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function upper_only</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function upper_ret</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Context arguments #1: a callee that reads nothing gets nothing" min="2" max="2">^  takes_none\(\); // tail-call$</stringmatch>
+<stringmatch name="Context arguments #2: a callee gets the one register it reads" min="2" max="2">^  return takes_d4\([^,()]+\); // tail-call$</stringmatch>
+<stringmatch name="Context arguments #3: a callee that hands the register on gets it, as without the restore" min="2" max="2">^  (return )?forwards\([^,()]+\); // tail-call$</stringmatch>
+<stringmatch name="Context arguments #4: every argument read after the restore is the saved D4" min="3" max="3">restoreLowerContext\(\) \+ 0x30\)</stringmatch>
+<stringmatch name="Context arguments #5: an upper context saves no result" min="1" max="1">^void upper_ret\(void\)</stringmatch>
+</decompilertest>

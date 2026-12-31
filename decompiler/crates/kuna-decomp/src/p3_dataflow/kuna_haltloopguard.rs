@@ -145,21 +145,66 @@ pub(crate) fn guard(
 /// writes it joins rather than marked itself: the block holding it may do
 /// nothing once dead code is gone, and removing that block drops it. An input
 /// the function never wrote needs nothing.
+///
+/// An INDIRECT carries the value across a call, and the write in front of the call is
+/// marked too. Otherwise copy propagation gives the INDIRECT the value that write
+/// stores, and the write is left without a reader. A write that copies another
+/// global is not lost that way, since a marker never takes another global. Marked,
+/// it would take that value past the register it was read into, and the read would move
+/// from its branch to where the global got the value ([`stores_a_global`]).
 pub(crate) fn mark(fd: &mut Funcdata, reaching: &[VarnodeId]) {
-    let mut seen: FxHashSet<VarnodeId> = FxHashSet::default();
-    let mut work: Vec<VarnodeId> = reaching.to_vec();
-    while let Some(vn) = work.pop() {
-        if !seen.insert(vn) {
+    let mut seen: FxHashSet<(VarnodeId, bool)> = FxHashSet::default();
+    // With each value: does a later call's INDIRECT carry it on?
+    let mut work: Vec<(VarnodeId, bool)> = reaching.iter().map(|&vn| (vn, false)).collect();
+    while let Some((vn, carried)) = work.pop() {
+        if !seen.insert((vn, carried)) {
             continue;
         }
         let Some(def) = fd.vbank().get(vn).and_then(|v| v.get_def()) else { continue };
         let Some(op) = fd.obank().get(def) else { continue };
         if op.code() == OpCode::CPUI_MULTIEQUAL {
-            work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
+            work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)).map(|v| (v, carried)));
+            continue;
+        }
+        if op.code() == OpCode::CPUI_INDIRECT {
+            if !op.is_indirect_creation() {
+                work.extend(op.get_in(0).map(|v| (v, true)));
+            }
+            if carried {
+                continue;
+            }
+        } else if carried && stores_a_global(fd, vn) {
             continue;
         }
         if let Some(v) = fd.vbank_mut().get_mut(vn) {
             v.set_addr_force();
         }
     }
+}
+
+/// Is `vn` written with an unchanged copy of a global? Registers may hold the value in
+/// between, and wider: ARM reads a byte with a zero extension and stores the low byte.
+/// Every step has to pass all bytes on in their place, so a value that was narrower on
+/// the way, or is taken from higher bytes, is none. Such a store stays an operation of
+/// its own that nothing moves.
+fn stores_a_global(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let get = |v: VarnodeId| fd.vbank().get(v);
+    let Some(size) = get(vn).map(|v| v.get_size()) else { return false };
+    let mut at = vn;
+    while let Some(op) = get(at).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) {
+        let in_place = match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => true,
+            OpCode::CPUI_SUBPIECE => op.get_in(1).and_then(get).is_some_and(|c| c.is_constant() && c.get_offset() == 0),
+            _ => false,
+        };
+        let Some((from, v)) = op.get_in(0).filter(|_| in_place).and_then(|f| Some((f, get(f)?))) else { return false };
+        if v.get_size() < size {
+            return false;
+        }
+        if v.is_persist() {
+            return v.get_size() == size;
+        }
+        at = from;
+    }
+    false
 }
