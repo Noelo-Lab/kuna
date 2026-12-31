@@ -2397,3 +2397,5 @@ bare statement.
 gotos, and not as the unfinished structure, where two tests had lost their jumps.
 `kuna-word-frame-guard.xml` checks that a CP1600 pop reads the second stack
 word after a masked index can overwrite it.
+`kuna-pointerstep.xml` checks that a pointer declared `struct record *` that code moves by 8
+bytes is stepped by 8 bytes in C too, not by one record.
