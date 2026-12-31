@@ -14,8 +14,8 @@
 //!
 //! * a constant from -4096 to -2, such as an error number;
 //! * -1 where another path returns 0. A lone -1 is often the largest unsigned value
-//!   (`uid_t`, an index that means "none"): against debug info of 32-bit ARM
-//!   firmware, three in four such results are signed, and with a 0 beside it 24 in 25;
+//!   (`uid_t`, an index that means "none"): against debug info of 32-bit ARM compiled
+//!   code, three in four such results are signed, and with a 0 beside it 24 in 25;
 //! * a signed comparison of a returned value.
 //!
 //! Any unsigned use refuses: an unsigned comparison, division, right shift or
