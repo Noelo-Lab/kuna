@@ -407,18 +407,16 @@ fn a_refused_byte_resumes_the_listing_on_the_instruction_grid() {
     assert_eq!(as_u64(field(&parse_doc(&doc), "bytes")), 48);
 }
 
-/// The grid is inferred from the listing's own rows, so a walk that has decoded
-/// nothing yet has none and keeps the byte-at-a-time recovery: asked for the
-/// refused word on its own, the command still shows the byte it would not decode
-/// rather than inventing a four-byte row around it.
+/// A walk that has decoded nothing yet takes the grid from the instruction set,
+/// so the refused word asked for on its own is the row it is in the listing above.
 #[test]
-fn a_walk_that_has_decoded_nothing_yet_still_recovers_one_byte_at_a_time() {
+fn a_walk_that_has_decoded_nothing_yet_resumes_on_the_instruction_grid() {
     let bin = fixture("armpoolgrid_le32");
     let alone = listing(&[&bin, "0x10020", "--addr", "--count", "1"]);
     let listed = rows(&alone);
     assert_eq!(
         columns(listed[0]),
-        ("0x10020", "b8", ".byte 0xb8".to_string()),
+        ("0x10020", "b8feffff", ".byte 0xb8,0xfe,0xff,0xff".to_string()),
         "{alone}"
     );
 }

@@ -82,8 +82,9 @@ fn the_resume_grid_is_the_alignment_the_decoded_rows_share() {
     // A variable-length architecture keeps its byte-at-a-time recovery
     // however aligned the rows it happens to have decoded are.
     assert_eq!(resume_grid(1, 0x401000 | 4), 1);
-    // Nothing decoded yet: no grid to infer.
-    assert_eq!(resume_grid(4, 0), 1);
+    // Nothing decoded yet: what the instruction set needs.
+    assert_eq!(resume_grid(4, 0), 4);
+    assert_eq!(resume_grid(1, 0), 1);
     // An odd row address says this listing is not on a grid at all.
     assert_eq!(resume_grid(2, 0x695 | 4), 1);
     // A short listing whose rows happen to share more alignment than any

@@ -6,7 +6,9 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_sleigh::loadimage::section_flags;
 
 use crate::engine::{ConsoleProgram, FixedRefs};
@@ -66,6 +68,10 @@ const FOLLOW_DECODE_SLACK: usize = 64;
 /// No instruction set aligns further than this, so a wider shared alignment is
 /// a coincidence of a short listing, not a grid.
 const MAX_RESUME_GRID: u64 = 16;
+
+/// The context variables that select an instruction set's compressed encoding
+/// when set, and its four-byte one when clear ([`instruction_grid`]).
+const STANDARD_WHEN_CLEAR: [&[u8]; 3] = [b"TMode", b"ISA_MODE", b"vle"];
 
 /// One listed instruction.
 pub struct Row {
@@ -535,7 +541,6 @@ fn decode_rows(
     let cap = if region.derived { Some(DERIVED_INSTRUCTION_CAP) } else { None };
     let stop = region.stop();
     let word_size = prog.code_unit_bytes();
-    let alignment = u64::try_from(prog.arch().translate().get_alignment()).unwrap_or(1);
     let mut rows: Vec<Row> = Vec::new();
     let mut evidence = FixedRefs::default();
     let mut truncated = false;
@@ -582,7 +587,8 @@ fn decode_rows(
                 addr = addr.saturating_add(len as u64);
             }
             _ => {
-                let grid = if word_size > 1 { word_size } else { resume_grid(alignment, witness) };
+                let grid = instruction_grid(prog, addr);
+                let grid = if word_size > 1 { grid } else { resume_grid(grid, witness) };
                 let want = recovery_span(addr, grid, stop);
                 // A span that will not read whole falls back to the one byte
                 // that is always safe; a row never claims bytes it cannot show.
@@ -605,6 +611,29 @@ fn decode_rows(
     (rows, truncated, evidence)
 }
 
+/// The alignment an instruction at `addr` needs, which is where a linear sweep
+/// resumes after bytes the translator refused there: one addressable unit on a
+/// word-addressed raw image, else the architecture's declared minimum (SLEIGH
+/// `define alignment`). A language with a compressed mode declares that mode's
+/// two bytes, so where the context at `addr` selects the standard one (A32,
+/// MIPS32, PowerPC outside VLE) the answer is four.
+pub(crate) fn instruction_grid(prog: &ConsoleProgram, addr: u64) -> u64 {
+    let unit = prog.code_unit_bytes();
+    if unit > 1 {
+        return unit;
+    }
+    let alignment = u64::try_from(prog.arch().translate().get_alignment()).unwrap_or(1).max(1);
+    if alignment != 2 {
+        return alignment;
+    }
+    let Some(space) = prog.arch().manage().get_default_code_space() else { return alignment };
+    let at = Address::new(Rc::clone(space), addr);
+    let standard = prog.arch().with_context_db(|db| {
+        STANDARD_WHEN_CLEAR.iter().any(|mode| db.get_variable_value(mode, &at).is_ok_and(|v| v == 0))
+    });
+    if standard { 4 } else { alignment }
+}
+
 /// The address grid a listing resumes on after bytes the translator refused.
 ///
 /// One byte is the right answer on a variable-length architecture: any address
@@ -614,16 +643,16 @@ fn decode_rows(
 /// every row after the data off it, which is how an ARM function's five-word
 /// literal pool came back as one `.byte` and four invented instructions.
 ///
-/// `alignment` is the architecture's declared minimum (SLEIGH `define
-/// alignment`); `1` means nothing is aligned and the byte-at-a-time recovery
-/// stands. Above that the grid is the alignment the rows already decoded all
+/// `alignment` is what an instruction there needs ([`instruction_grid`]); `1`
+/// means nothing is aligned and the byte-at-a-time recovery stands. Above that
+/// the grid is the alignment the rows already decoded all
 /// share — `witness`, the OR of each decoded row's address and size — so an ARM
 /// listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a
 /// 2-byte row resumes on 2. With nothing decoded yet there is no grid to infer
-/// and the walk steps one byte.
+/// from the rows and it is `alignment`.
 fn resume_grid(alignment: u64, witness: u64) -> u64 {
     if alignment <= 1 || witness == 0 {
-        return 1;
+        return alignment.max(1);
     }
     (1u64 << witness.trailing_zeros().min(u64::BITS - 1)).min(MAX_RESUME_GRID)
 }
@@ -632,7 +661,7 @@ fn resume_grid(alignment: u64, witness: u64) -> u64 {
 /// boundary — a whole grid step when `addr` is already on one, since an
 /// undecodable slot on an aligned architecture is one instruction's worth of
 /// bytes — clipped to the region's end and never zero.
-fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
+pub(crate) fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
     let span = if grid > 1 { grid - addr % grid } else { 1 };
     match end {
         Some(end) => span.min(end.saturating_sub(addr)).max(1),

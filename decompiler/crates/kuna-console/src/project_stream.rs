@@ -22,6 +22,7 @@ use std::io::{self, Write};
 
 use kuna_sleigh::loadimage::section_flags;
 
+use crate::disasm::{instruction_grid, recovery_span};
 use crate::engine::{ConsoleProgram, FunctionEntry};
 use crate::project::{self, AssemblyScratch, FuncResult};
 
@@ -256,7 +257,8 @@ impl AsmSweep {
 }
 
 /// Sweep one unit at `addr`: the labels anchored there, then either the
-/// instruction that decodes there or one raw byte.  Returns the bytes consumed.
+/// instruction that decodes there or the raw bytes up to where the next one can
+/// start ([`instruction_grid`]).  Returns the bytes consumed.
 fn sweep_one(
     prog: &ConsoleProgram,
     labels: &BTreeMap<u64, Vec<AsmLabel>>,
@@ -296,15 +298,19 @@ fn sweep_one(
             len as u64
         }
         _ => {
-            // Decode failure (or a decode that would cross the next label): one
-            // raw byte, coalesced into up-to-8-byte `db` lines.
-            if prog.read_bytes_into(addr, 1, &mut scratch.raw) {
-                scratch.push_db(prog.output_code_offset(addr), scratch.raw[0], out);
-            } else {
-                scratch.flush_db(out);
-                scratch.emit_unreadable(prog.output_code_offset(addr), out);
+            // Decode failure (or a decode that would cross the next label): raw
+            // bytes to the next instruction boundary, coalesced into
+            // up-to-8-byte `db` lines.
+            let span = recovery_span(addr, instruction_grid(prog, addr), Some(next_stop));
+            for at in addr..addr.saturating_add(span) {
+                if prog.read_bytes_into(at, 1, &mut scratch.raw) {
+                    scratch.push_db(prog.output_code_offset(at), scratch.raw[0], out);
+                } else {
+                    scratch.flush_db(out);
+                    scratch.emit_unreadable(prog.output_code_offset(at), out);
+                }
             }
-            1
+            span
         }
     }
 }
